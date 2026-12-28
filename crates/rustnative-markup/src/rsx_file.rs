@@ -43,7 +43,9 @@ pub struct CompileOptions {
     /// The macro path each markup expression is wrapped in; `None` for
     /// `::rustnative_core::rsx!`. The formatter uses a private marker, so it
     /// can tell the wrappers it must remove from `rsx!` calls a developer
-    /// wrote.
+    /// wrote. With one, the wrappers are all that changes: a `mod name;` and
+    /// an inner doc comment stay as written, for the formatter gives the file
+    /// back.
     pub wrapper: Option<String>,
 }
 
@@ -281,6 +283,9 @@ pub(crate) fn read(source: &str, options: &CompileOptions) -> Result<Reading, Ve
     };
     scanner.scan(tokens, &FnContext::None, 0);
     let Scanner { mut edits, errors, cuts, closed, modules, .. } = scanner;
+    if options.wrapper.is_some() {
+        edits.clear();
+    }
     let wrapper = options.wrapper.as_deref().unwrap_or("::rustnative_core::rsx!");
     for site in scanner.sites {
         let prefix = site

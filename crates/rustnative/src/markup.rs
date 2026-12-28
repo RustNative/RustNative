@@ -688,6 +688,7 @@ mod laws;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proc_macro2::Group;
 
     // L2-F26, the CLI part: `rustnative fmt` lets proc-macro2 forget each
     // file once it is formatted, so a run over a project keeps one file's
@@ -1110,6 +1111,25 @@ mod tests {
         }
     }
 
+    // `pub mod view;` became the `include!` that a build puts in its place,
+    // and that was written into the file; with a child in a `.rs` file, or a
+    // `//!` above it, the file was refused.
+    #[test]
+    fn fmt_leaves_what_only_a_build_changes_in_an_rsx_file() {
+        let folder = std::env::temp_dir().join(format!("rn-fmt-mods-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("src/screen")).expect("folders");
+        std::fs::write(folder.join("src/screen/child.rs"), "").expect("a module");
+        std::fs::write(folder.join("src/screen/view.rsx"), "").expect("a module");
+        for head in ["pub mod view;", "mod child;", "//! A screen.", "/*! A screen. */"] {
+            let path = folder.join("src/screen.rsx");
+            let file = |markup: &str| format!("{head}\n\nfn v() -> Node {{\n    {markup}\n}}\n");
+            std::fs::write(&path, file("<Label   key=\"a\" text=\"A\" />")).expect("write");
+            let formatted = format_file(&path).unwrap_or_else(|error| panic!("{head}: {error}"));
+            assert_eq!(formatted, file("<Label key=\"a\" text=\"A\" />"));
+        }
+        std::fs::remove_dir_all(&folder).expect("removed");
+    }
+
     // Found by the formatter laws: the comment came to stand after the markup
     // and took the rest of the line into it, so the file was refused.
     #[test]
@@ -1202,31 +1222,49 @@ mod tests {
         );
     }
 
-    /// What `text` means: its tokens, with every markup site replaced by
-    /// what it lowers to (or the error it lowers to).
+    /// `tokens` with every `rsx!` call among them as what it lowers to (or
+    /// the error it lowers to), so that its layout (`/ >` for `/>`) does not
+    /// count. One that cannot be read stays: nothing may change in it.
+    pub(super) fn lowered_calls(tokens: TokenStream) -> TokenStream {
+        let mut out: Vec<TokenTree> = Vec::new();
+        for token in tokens {
+            match token {
+                TokenTree::Group(group) => {
+                    let call = matches!(
+                        out.as_slice(),
+                        [.., TokenTree::Ident(name), TokenTree::Punct(bang)]
+                            if name == "rsx" && bang.as_char() == '!'
+                    );
+                    let inside = if call {
+                        match parse_markup(group.stream()) {
+                            Ok(markup) => {
+                                lower(&markup).unwrap_or_else(|error| error.to_compile_error())
+                            }
+                            Err(_) => group.stream(),
+                        }
+                    } else {
+                        group.stream()
+                    };
+                    out.push(Group::new(group.delimiter(), lowered_calls(inside)).into());
+                }
+                token => out.push(token),
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// What `text` means: its tokens, with [`lowered_calls`].
     pub(super) fn meaning(path: &Path, text: &str) -> String {
         let text = text.replace("\r\n", "\n");
         let code =
             if is_rsx(path) { compile_rsx(path, &text, None).expect("compiles") } else { text };
-        let mut out = String::new();
-        let mut cursor = 0;
-        for site in macro_sites(&code, "rsx").expect("lexes") {
-            out.push_str(code.get(cursor..site.start).unwrap_or_default());
-            let lowered = parse_markup(site.body).and_then(|markup| lower(&markup)).map_or_else(
-                |error| format!("compile_error!({:?})", error.to_string()),
-                |tokens| tokens.to_string(),
-            );
-            out.push_str(&lowered);
-            cursor = site.end;
-        }
-        out.push_str(code.get(cursor..).unwrap_or_default());
         // `rustfmt` adds or drops a trailing comma in a list it re-wraps.
-        TokenStream::from_str(&out)
-            .expect("lexes")
+        lowered_calls(TokenStream::from_str(&code).expect("lexes"))
             .to_string()
-            .replace(" ,)", ")")
-            .replace(" ,]", "]")
-            .replace(" , }", " }")
+            .replace(" ,", ",")
+            .replace(",)", ")")
+            .replace(",]", "]")
+            .replace(", }", " }")
     }
 
     // Formatter laws (Task 2.3): over every markup site in the repository,

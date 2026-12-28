@@ -12,15 +12,19 @@
 //! two tokens, so a comment is tried in every place where the lexer allows
 //! one. All of it parses: generated markup that does not is a fault here and
 //! fails the test.
+//!
+//! In a `.rsx` file the Rust around the markup is written plainly: `rustfmt`
+//! lays that out, and its own laws are not ours to test.
 
 use std::path::Path;
 
+use proc_macro2::TokenStream;
 use proptest::prelude::*;
 use rustnative_markup::ast::{AttrValue, Child, Element, ElseBranch, IfChild};
 use rustnative_markup::{lower, parse_markup};
 
-use super::tests::{comment_texts, meaning};
-use super::{format_text, macro_sites};
+use super::tests::{comment_texts, lowered_calls, meaning};
+use super::{compile_rsx, format_text, is_rsx, macro_sites};
 
 /// One token as written, and what stands before it.
 #[derive(Debug, Clone)]
@@ -335,11 +339,13 @@ fn child(components: bool) -> BoxedStrategy<Tokens> {
         .boxed()
 }
 
+/// An element; `components` too, which need a context.
+fn root(components: bool) -> BoxedStrategy<Tokens> {
+    prop_oneof![1 => leaf(components), 4 => container(list(child(components), 0..4))].boxed()
+}
+
 /// A whole markup expression, with a component context or without one.
 fn markup() -> BoxedStrategy<Tokens> {
-    let root = |components| {
-        prop_oneof![1 => leaf(components), 4 => container(list(child(components), 0..4))].boxed()
-    };
     let contexts =
         one_of(&["in cx ,", "in & mut self . cx ,", "in ( Cx :: < A , B > :: get ( ) ) ,"]);
     prop_oneof![3 => joined(vec![contexts, root(true)]), 1 => root(false)].boxed()
@@ -394,6 +400,49 @@ fn rust_file() -> impl Strategy<Value = String> {
     })
 }
 
+/// What may be at the top of a `.rsx` file.
+const HEADS: &[&str] = &["", "//! A screen.\n", "mod child;\n", "pub(crate) mod view;\n\n"];
+
+/// Statements with markup between their halves. `rustfmt` puts a long body of a
+/// closure or an arm in braces, so these have theirs: a bare one that long is
+/// formatted by no test (`markup_file.rsx` has short ones).
+const AROUND: &[(&str, &str)] = &[
+    ("let x = ", ";"),
+    ("g(a, ", ");"),
+    ("return ", ";"),
+    ("let x = |a| { b(a); ", " };"),
+    ("let x = if a { ", " } else { b };"),
+    ("let x = match a { 1 => { b(); ", " } _ => b };"),
+];
+
+/// A `.rsx` file: functions whose tail is an element, and more before it.
+fn rsx_file() -> impl Strategy<Value = String> {
+    // What stands before the first `<` is not the markup's. And `rustfmt`
+    // refuses a call that has a space at the end of a line (OWED.md).
+    let element = || {
+        root(true).prop_map(|mut tokens| {
+            if let Some(first) = tokens.first_mut() {
+                first.gap.clear();
+            }
+            text(&tokens).split('\n').map(str::trim_end).collect::<Vec<_>>().join("\n")
+        })
+    };
+    let statement = (prop::sample::select(AROUND), element())
+        .prop_map(|((before, after), element)| format!("    {before}{element}{after}\n"));
+    let function = (prop::collection::vec(statement, 0..3), element()).prop_map(|(body, tail)| {
+        let head = "fn v(cx: &mut ComponentContext<'_, ()>) -> Node {\n";
+        format!("{head}{}    {tail}\n}}\n", body.concat())
+    });
+    (prop::sample::select(HEADS), prop::collection::vec(function, 1..3))
+        .prop_map(|(head, functions)| format!("{head}{}", functions.join("\n")))
+}
+
+/// Rust as the laws compare it: by its tokens, and by what the markup in it
+/// lowers to.
+fn written(rust: TokenStream) -> String {
+    lowered_calls(rust).to_string()
+}
+
 /// An element's parse, written out: what [`parse_markup`] found, without
 /// where it found it.
 fn tree(element: &Element, out: &mut Vec<String>) {
@@ -403,11 +452,13 @@ fn tree(element: &Element, out: &mut Vec<String>) {
         let value = match &attribute.value {
             AttrValue::Flag => String::new(),
             AttrValue::Lit(value) => quote::quote!(= #value).to_string(),
-            AttrValue::Expr(value) => quote::quote!(= #value).to_string(),
+            AttrValue::Expr(value) => written(quote::quote!(= #value)),
         };
         out.push(format!("{} {value}", attribute.name));
     }
-    out.extend(element.spreads.iter().map(|spread| format!("..{}", quote::quote!(#spread))));
+    out.extend(
+        element.spreads.iter().map(|spread| format!("..{}", written(quote::quote!(#spread)))),
+    );
     trees(&element.children, out);
 }
 
@@ -416,19 +467,23 @@ fn trees(children: &[Child], out: &mut Vec<String>) {
     for child in children {
         match child {
             Child::Element(element) => tree(element, out),
-            Child::Expr(value) => out.push(format!("{{{}}}", quote::quote!(#value))),
+            Child::Expr(value) => out.push(format!("{{{}}}", written(quote::quote!(#value)))),
             Child::Fragment(children) => trees(children, out),
             Child::If(branch) => if_tree(branch, out),
             Child::Match { expr, arms } => {
-                out.push(quote::quote!(match #expr).to_string());
+                out.push(written(quote::quote!(match #expr)));
                 for arm in arms {
                     let (pattern, guard) = (&arm.pat, &arm.guard);
-                    out.push(format!("{} if {}", quote::quote!(#pattern), quote::quote!(#guard)));
+                    out.push(format!(
+                        "{} if {}",
+                        quote::quote!(#pattern),
+                        written(quote::quote!(#guard))
+                    ));
                     trees(&arm.body, out);
                 }
             }
             Child::For { pat, expr, body } => {
-                out.push(quote::quote!(for #pat in #expr).to_string());
+                out.push(written(quote::quote!(for #pat in #expr)));
                 trees(body, out);
             }
         }
@@ -438,7 +493,7 @@ fn trees(children: &[Child], out: &mut Vec<String>) {
 
 fn if_tree(branch: &IfChild, out: &mut Vec<String>) {
     let condition = &branch.cond;
-    out.push(quote::quote!(if #condition).to_string());
+    out.push(written(quote::quote!(if #condition)));
     trees(&branch.then, out);
     match branch.otherwise.as_deref() {
         None => {}
@@ -453,14 +508,18 @@ fn if_tree(branch: &IfChild, out: &mut Vec<String>) {
     }
 }
 
-/// The tree of every `rsx!` call in `source`, all of which parse and lower.
-fn parsed(source: &str) -> Vec<String> {
+/// The tree of all markup in `source`, all of which parses and lowers.
+fn parsed(path: &Path, source: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for site in macro_sites(&source.replace("\r\n", "\n"), "rsx").expect("lexes") {
+    let mut rust = source.replace("\r\n", "\n");
+    if is_rsx(path) {
+        rust = compile_rsx(path, &rust, None).unwrap_or_else(|error| panic!("{error}:\n{source}"));
+    }
+    for site in macro_sites(&rust, "rsx").expect("lexes") {
         let markup = parse_markup(site.body).unwrap_or_else(|error| panic!("{error}:\n{source}"));
         lower(&markup).unwrap_or_else(|error| panic!("{error}:\n{source}"));
         let context = &markup.context;
-        out.push(quote::quote!(in #context).to_string());
+        out.push(written(quote::quote!(in #context)));
         tree(&markup.root, &mut out);
     }
     out
@@ -469,9 +528,9 @@ fn parsed(source: &str) -> Vec<String> {
 /// The laws, for the text of the file `name`.
 fn obeys_the_laws(name: &str, source: &str) {
     let path = Path::new(name);
-    let before = parsed(source);
+    let before = parsed(path, source);
     let once = format_text(path, source).unwrap_or_else(|error| panic!("{error}:\n{source}"));
-    assert_eq!(parsed(&once), before, "same parse:\n{source}\nformats to\n{once}");
+    assert_eq!(parsed(path, &once), before, "same parse:\n{source}\nformats to\n{once}");
     assert_eq!(
         meaning(path, &once),
         meaning(path, source),
@@ -490,6 +549,18 @@ proptest! {
     #[test]
     fn formatting_generated_markup_obeys_the_laws(source in rust_file()) {
         obeys_the_laws("generated.rs", &source);
+    }
+}
+
+proptest! {
+    // `rustfmt` is started some five times for each.
+    #![proptest_config(ProptestConfig {
+        cases: ProptestConfig::default().cases / 8,
+        ..ProptestConfig::default()
+    })]
+    #[test]
+    fn formatting_a_generated_rsx_file_obeys_the_laws(source in rsx_file()) {
+        obeys_the_laws("generated.rsx", &source);
     }
 }
 
