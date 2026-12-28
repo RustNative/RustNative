@@ -151,7 +151,8 @@ a click.
 ends with Home/End (Ctrl for the text); Shift extends the selection; typing,
 paste, Backspace, and Delete replace it; Ctrl+A selects all; Ctrl+C copies,
 Ctrl+X cuts, Ctrl+V pastes (from the terminal's clipboard where it answers
-OSC 52 reads, otherwise from what was copied in the application — the
+OSC 52 reads, within 30 seconds for one that asks the person first,
+otherwise from what was copied in the application — the
 terminal's own paste, Ctrl+Shift+V or right-click, arrives as a bracketed
 paste either way). A field keeps what was typed until a render supplies a
 different value, the controlled-input contract every backend implements.

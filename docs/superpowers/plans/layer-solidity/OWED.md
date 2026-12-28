@@ -146,6 +146,7 @@ Work that could not be completed or verified on the implementation machine, with
 - Task 3.10 step 2 on Windows (tui-hosts) — `cargo test -p rustnative-tui --test real_services` in a ConPTY — no Windows here
 - A clipboard answer that comes after its read gave up, while the next read or a paste waits (tui-hosts) — nothing to run: OSC 52 answers carry no identifier, so it is taken for the next one's; `RUSTNATIVE_TUI_CLIPBOARD_MS` makes giving up rarer — the protocol cannot say which read it answers
 - Task 3.6 step 2 on Windows (tui-hosts) — build `rustnative-tui`, then `cargo test -p rustnative-tui --test host_traits` in a ConPTY without `LANG`: the system's locale (`GetUserDefaultLocaleName`) arrives — no Windows here
+- A clipboard answer after its question's deadline (found in the review of tui-hosts) — an application's read gives up after 500 ms and a paste after 30 s; when the terminal answers later still (kitty asks the person), after a copy and another read, that answer is taken for the second read's and replaces what was copied — not known how: an OSC 52 answer does not say which question it answers
 - L6-F1 on Windows (tui-hosts) — `cargo test -p rustnative-tui --test real_terminal` in a ConPTY — no Windows here
 - Task 6.7 (U45) — `cargo +nightly fuzz run tui_decode` on Linux, after the decoder's bounds moved — fuzzing needs nightly and libFuzzer
 - U45 on macOS — `tests/real_terminal.rs`, with the job-control and every-way-out tests — no Mac here; the descriptor count is Linux's and Windows's only (`/proc/self/fd`, `GetProcessHandleCount`)

@@ -48,7 +48,7 @@ use crate::measure::TuiMeasurer;
 use crate::model::{RealizedNode, TuiModel};
 use crate::paint::{self, CursorSpot, PaintContext};
 use crate::probe::{self, ClipboardSupport, TerminalProfile};
-use crate::services::Channel;
+use crate::services::{Channel, PASTE_TIMEOUT, Read};
 use crate::term::{Pushed, Readiness, Signal, Terminal};
 use crate::width::Width;
 
@@ -222,7 +222,7 @@ pub struct Session<T: Terminal> {
     channel: Arc<Channel>,
     press: Option<Press>,
     pointer_capture: Option<(NodeId, u32)>,
-    paste_pending: Option<(WindowId, NodeId)>,
+    pastes: Vec<(WindowId, NodeId, Arc<Read>)>,
     stats: SessionStats,
     quit: bool,
     failure: Option<SessionError>,
@@ -315,7 +315,7 @@ impl<T: Terminal> Session<T> {
             channel,
             press: None,
             pointer_capture: None,
-            paste_pending: None,
+            pastes: Vec::new(),
             stats: SessionStats::default(),
             quit: false,
             failure: None,
@@ -719,6 +719,7 @@ impl<T: Terminal> Session<T> {
             self.contained(Self::finish_probe);
         }
         self.channel.expire_reads(Instant::now());
+        self.pastes.retain(|(_, _, read)| read.ended().is_none());
         self.pump();
         let outbox = self.channel.take_outbox();
         self.write(&outbox);
@@ -1353,9 +1354,12 @@ impl<T: Terminal> Session<T> {
 
     fn reply(&mut self, reply: &Reply) {
         if let Reply::Clipboard(text) = &reply {
-            let pasting = self.paste_pending.take();
-            self.channel.clipboard_reply(text, pasting.is_some());
-            if let Some((window, target)) = pasting {
+            self.channel.clipboard_reply(text);
+            let (answered, waiting) = std::mem::take(&mut self.pastes)
+                .into_iter()
+                .partition(|(_, _, read)| read.ended().is_some());
+            self.pastes = waiting;
+            for (window, target, _) in answered {
                 self.insert_into(window, target, text);
             }
         }
@@ -1535,8 +1539,8 @@ impl<T: Terminal> Session<T> {
             }
             if outcome.paste {
                 if self.profile.clipboard == ClipboardSupport::ReadWrite {
-                    self.paste_pending = Some((window, target));
-                    self.write(b"\x1b]52;c;?\x07");
+                    let read = self.channel.read_clipboard(PASTE_TIMEOUT);
+                    self.pastes.push((window, target, read));
                 } else if let Some(text) = self.channel.local_clipboard() {
                     self.insert_into(window, target, &text);
                 }

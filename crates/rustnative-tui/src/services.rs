@@ -46,15 +46,51 @@ fn clipboard_read_timeout() -> Duration {
         .map_or(CLIPBOARD_READ_TIMEOUT, Duration::from_millis)
 }
 
+/// How long a paste into a field waits for the terminal to answer: long enough
+/// to ask the person, as kitty does. Then nothing is typed: whoever pressed
+/// the key looks elsewhere by now.
+pub(crate) const PASTE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How a read of the terminal's clipboard ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Ended {
+    Answered(String),
+    GaveUp,
+}
+
+/// A read of the terminal's clipboard, a component's or a field's.
+#[derive(Debug)]
+pub(crate) struct Read {
+    /// How many copies this process had made when it asked.
+    copies: u64,
+    deadline: Instant,
+    state: Mutex<(Option<Ended>, Option<TaskWaker>)>,
+}
+
+impl Read {
+    /// How it ended; `None` while it waits.
+    pub(crate) fn ended(&self) -> Option<Ended> {
+        self.state.lock().0.clone()
+    }
+
+    fn end(&self, how: Ended) {
+        let waker = {
+            let mut state = self.state.lock();
+            state.0 = Some(how);
+            state.1.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
+/// The text copied last inside the process, or read from the terminal since.
 #[derive(Debug, Default)]
-#[allow(
-    clippy::option_option,
-    reason = "outer: whether the read has ended; inner: what the clipboard held"
-)]
-struct ReadSlot {
-    result: Option<Option<String>>,
-    waker: Option<TaskWaker>,
-    deadline: Option<Instant>,
+struct Local {
+    text: Option<String>,
+    /// How many copies were made: an answer is as old as its question.
+    copies: u64,
 }
 
 /// What the loop and the services share.
@@ -63,8 +99,10 @@ pub struct Channel {
     outbox: Mutex<Vec<u8>>,
     profile: Mutex<Option<TerminalProfile>>,
     waker: Mutex<Option<Waker>>,
-    local: Mutex<Option<String>>,
-    reads: Mutex<Vec<Arc<Mutex<ReadSlot>>>>,
+    /// Locked before `reads`, where both are.
+    local: Mutex<Local>,
+    /// The oldest first.
+    reads: Mutex<Vec<Arc<Read>>>,
 }
 
 impl std::fmt::Debug for Channel {
@@ -108,78 +146,94 @@ impl Channel {
     /// The text copied last, inside the process.
     #[must_use]
     pub fn local_clipboard(&self) -> Option<String> {
-        self.local.lock().clone()
-    }
-
-    pub(crate) fn set_local_clipboard(&self, text: &str) {
-        *self.local.lock() = Some(text.to_owned());
+        self.local.lock().text.clone()
     }
 
     /// Copies `text`: kept in the process, and sent with OSC 52 where the
     /// terminal takes it. Returns whether it reached the terminal.
     pub fn copy(&self, text: &str) -> bool {
-        self.set_local_clipboard(text);
         let supported =
             self.profile().is_some_and(|profile| profile.clipboard != ClipboardSupport::None);
+        // Counted and queued as one, so that the count says which questions
+        // the terminal gets before this copy.
+        let mut local = self.local.lock();
+        local.text = Some(text.to_owned());
+        local.copies += 1;
         if supported {
             self.send(format!("\x1b]52;c;{}\x07", base64_encode(text.as_bytes())).as_bytes());
         }
         supported
     }
 
-    /// A clipboard reply arrived: every waiting read gets it. One that comes
-    /// when nothing waits (after a read's deadline, and no field is
-    /// `pasting`) is dropped: what was copied since is newer.
-    pub(crate) fn clipboard_reply(&self, text: &str, pasting: bool) {
+    /// Asks the terminal for its clipboard, after what was copied before,
+    /// and waits for the answer until `limit` has passed.
+    pub(crate) fn read_clipboard(&self, limit: Duration) -> Arc<Read> {
+        let local = self.local.lock();
         let mut reads = self.reads.lock();
-        if reads.is_empty() && !pasting {
-            return;
+        let read = Arc::new(Read {
+            copies: local.copies,
+            deadline: Instant::now() + limit,
+            state: Mutex::default(),
+        });
+        // One answer ends every read of the same age, so a second question
+        // would be answered to a later one.
+        let asked = reads.iter().any(|waiting| waiting.copies == read.copies);
+        reads.push(Arc::clone(&read));
+        if !asked {
+            self.send(b"\x1b]52;c;?\x07");
         }
-        self.set_local_clipboard(text);
-        for slot in reads.drain(..) {
-            let mut slot = slot.lock();
-            slot.result = Some(Some(text.to_owned()));
-            if let Some(waker) = slot.waker.take() {
-                waker.wake();
-            }
-        }
+        drop((reads, local));
+        read
     }
 
-    /// Ends waiting reads whose deadline passed, with the in-process copy.
-    pub(crate) fn expire_reads(&self, now: Instant) {
-        let local = self.local_clipboard();
-        self.reads.lock().retain(|slot| {
-            let mut slot = slot.lock();
-            if slot.deadline.is_some_and(|deadline| now >= deadline) {
-                slot.result = Some(local.clone());
-                if let Some(waker) = slot.waker.take() {
-                    waker.wake();
-                }
-                false
-            } else {
-                true
+    /// A clipboard reply arrived. It answers the oldest read, and those that
+    /// asked with no copy in between; one that comes when nothing waits is
+    /// dropped. What was copied since it was asked for is newer, and stays
+    /// the process's own copy.
+    pub(crate) fn clipboard_reply(&self, text: &str) {
+        let mut local = self.local.lock();
+        let mut reads = self.reads.lock();
+        let Some(copies) = reads.first().map(|read| read.copies) else { return };
+        if local.copies == copies {
+            local.text = Some(text.to_owned());
+        }
+        reads.retain(|read| {
+            let answered = read.copies == copies;
+            if answered {
+                read.end(Ended::Answered(text.to_owned()));
             }
+            !answered
         });
     }
 
-    /// Whether a clipboard read is waiting (the loop then wakes at its
-    /// deadline).
+    /// Ends the reads whose deadline passed.
+    pub(crate) fn expire_reads(&self, now: Instant) {
+        self.reads.lock().retain(|read| {
+            let waits = now < read.deadline;
+            if !waits {
+                read.end(Ended::GaveUp);
+            }
+            waits
+        });
+    }
+
+    /// When the first clipboard read gives up (the loop then wakes).
     pub(crate) fn next_read_deadline(&self) -> Option<Instant> {
-        self.reads.lock().iter().filter_map(|slot| slot.lock().deadline).min()
+        self.reads.lock().iter().map(|read| read.deadline).min()
     }
 }
 
-struct ClipboardRead(Arc<Mutex<ReadSlot>>);
+struct ClipboardRead(Arc<Read>);
 
 impl Future for ClipboardRead {
-    type Output = Option<String>;
+    type Output = Ended;
 
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut slot = self.0.lock();
-        if let Some(result) = slot.result.take() {
-            Poll::Ready(result)
+        let mut state = self.0.state.lock();
+        if let Some(ended) = state.0.clone() {
+            Poll::Ready(ended)
         } else {
-            slot.waker = Some(context.waker().clone());
+            state.1 = Some(context.waker().clone());
             Poll::Pending
         }
     }
@@ -207,13 +261,11 @@ impl ClipboardService for Osc52Clipboard {
         if support == ClipboardSupport::None {
             return Ok(self.channel.local_clipboard());
         }
-        let slot = Arc::new(Mutex::new(ReadSlot {
-            deadline: Some(Instant::now() + clipboard_read_timeout()),
-            ..ReadSlot::default()
-        }));
-        self.channel.reads.lock().push(Arc::clone(&slot));
-        self.channel.send(b"\x1b]52;c;?\x07");
-        Ok(ClipboardRead(slot).await)
+        let read = self.channel.read_clipboard(clipboard_read_timeout());
+        Ok(match ClipboardRead(read).await {
+            Ended::Answered(text) => Some(text),
+            Ended::GaveUp => self.channel.local_clipboard(),
+        })
     }
 
     async fn write_text(&self, value: String) -> Result<(), ServiceError> {
@@ -480,7 +532,13 @@ fn without_store(display_name: &str, channel: &Arc<Channel>) -> Services {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustnative_core::{
+        Component, Event, KeyCode, KeyModifiers, Node, NodeId, Size, Theme, Window,
+    };
+
     use crate::color::DetectInput;
+    use crate::emulator::Answers;
+    use crate::harness::TuiHarness;
 
     fn channel(
         clipboard: ClipboardSupport,
@@ -549,12 +607,13 @@ mod tests {
     #[test]
     fn a_read_ends_with_the_reply_or_the_local_copy() {
         let terminal = channel(ClipboardSupport::Write, None);
-        terminal.set_local_clipboard("local");
+        terminal.copy("local");
+        drop(terminal.take_outbox());
         let clipboard = Osc52Clipboard::new(Arc::clone(&terminal));
         let mut read = Box::pin(clipboard.read_text());
         assert!(poll_once(read.as_mut()).is_none());
         assert_eq!(terminal.take_outbox(), b"\x1b]52;c;?\x07");
-        terminal.clipboard_reply("from the terminal", false);
+        terminal.clipboard_reply("from the terminal");
         assert_eq!(poll_once(read.as_mut()), Some(Ok(Some("from the terminal".to_owned()))));
         let mut read = Box::pin(clipboard.read_text());
         assert!(poll_once(read.as_mut()).is_none());
@@ -562,11 +621,113 @@ mod tests {
         assert_eq!(poll_once(read.as_mut()), Some(Ok(Some("from the terminal".to_owned()))));
         // The answer to that read, late: nothing waits for it, and what was
         // copied since is kept.
-        terminal.set_local_clipboard("copied since");
-        terminal.clipboard_reply("late", false);
+        terminal.copy("copied since");
+        terminal.clipboard_reply("late");
         assert_eq!(terminal.local_clipboard().as_deref(), Some("copied since"));
-        terminal.clipboard_reply("pasted", true);
-        assert_eq!(terminal.local_clipboard().as_deref(), Some("pasted"), "a field waits");
+    }
+
+    // The review of the suites' repairs: an answer replaced what was copied
+    // after its question, and answered a question that came after that copy.
+    #[test]
+    fn an_answer_is_as_old_as_its_question() {
+        let terminal = channel(ClipboardSupport::ReadWrite, None);
+        let clipboard = Osc52Clipboard::new(Arc::clone(&terminal));
+        let mut before = Box::pin(clipboard.read_text());
+        assert!(poll_once(before.as_mut()).is_none());
+        terminal.copy("copied");
+        let mut after = Box::pin(clipboard.read_text());
+        assert!(poll_once(after.as_mut()).is_none());
+        terminal.clipboard_reply("old");
+        assert_eq!(poll_once(before.as_mut()), Some(Ok(Some("old".to_owned()))));
+        assert_eq!(terminal.local_clipboard().as_deref(), Some("copied"));
+        assert!(poll_once(after.as_mut()).is_none(), "its own answer comes");
+        terminal.clipboard_reply("copied");
+        assert_eq!(poll_once(after.as_mut()), Some(Ok(Some("copied".to_owned()))));
+    }
+
+    // The review of that: two reads asked, one answer ended both, and the
+    // second answer was taken for that of a read made after a copy.
+    #[test]
+    fn reads_that_wait_together_ask_once() {
+        let terminal = channel(ClipboardSupport::ReadWrite, None);
+        let clipboard = Osc52Clipboard::new(Arc::clone(&terminal));
+        let mut reads = [Box::pin(clipboard.read_text()), Box::pin(clipboard.read_text())];
+        assert!(reads.iter_mut().all(|read| poll_once(read.as_mut()).is_none()));
+        assert_eq!(terminal.take_outbox(), b"\x1b]52;c;?\x07");
+        terminal.clipboard_reply("old");
+        for read in &mut reads {
+            assert_eq!(poll_once(read.as_mut()), Some(Ok(Some("old".to_owned()))));
+        }
+        let mut next = Box::pin(clipboard.read_text());
+        assert!(poll_once(next.as_mut()).is_none());
+        assert_eq!(terminal.take_outbox(), b"\x1b]52;c;?\x07", "answered, so it asks again");
+    }
+
+    struct Field;
+
+    impl Component for Field {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::text_input("input", "here")
+        }
+        fn update(&mut self, _: Event) {}
+    }
+
+    /// A field with the focus, all of it selected, on a terminal that has
+    /// answered for its clipboard once, and does again if it `answers`.
+    fn field(answers: bool) -> TuiHarness {
+        let answers = Answers { clipboard_read: answers, ..Answers::modern() };
+        let window = Window::new("field", Size::new(0, 0));
+        let mut terminal =
+            TuiHarness::launch_with(window, 40, 5, answers, Theme::default(), || Field);
+        terminal.click_key("input");
+        terminal.send(b"\x1b]52;c;\x07");
+        assert_eq!(terminal.session().profile().clipboard, ClipboardSupport::ReadWrite);
+        terminal
+            .press(KeyCode::Character('a'), KeyModifiers { ctrl: true, ..KeyModifiers::default() });
+        terminal
+    }
+
+    fn typed(terminal: &TuiHarness) -> String {
+        terminal.model().value(NodeId::from_key("input"))
+    }
+
+    // The review of the suites' repairs: the terminal was asked for its
+    // clipboard before it was told of a copy made in the same read.
+    #[test]
+    fn a_paste_right_after_a_copy_is_what_was_copied() {
+        let mut terminal = field(true);
+        terminal.terminal().with_emulator(|emulator| emulator.set_clipboard("older"));
+        terminal.send(b"\x03\x16");
+        assert_eq!(typed(&terminal), "here");
+        assert_eq!(terminal.session().channel().local_clipboard().as_deref(), Some("here"));
+    }
+
+    // The same review: a field waited for ever, and the answer to a question
+    // of the application's was typed into it.
+    #[test]
+    fn a_paste_nobody_answered_types_nothing_later() {
+        let mut terminal = field(false);
+        terminal.send(b"\x16");
+        let channel = Arc::clone(terminal.session().channel());
+        channel.expire_reads(Instant::now() + PASTE_TIMEOUT / 2);
+        terminal.settle();
+        terminal.send(b"\x1b]52;c;c2xvdw==\x07");
+        assert_eq!(typed(&terminal), "slow", "the person was asked first");
+        terminal.send(b"\x16");
+        channel.expire_reads(Instant::now() + PASTE_TIMEOUT);
+        terminal.settle();
+        drop(channel.read_clipboard(CLIPBOARD_READ_TIMEOUT));
+        terminal.send(b"\x1b]52;c;bGF0ZQ==\x07");
+        assert_eq!(typed(&terminal), "slow");
     }
 
     #[test]
