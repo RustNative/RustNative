@@ -146,7 +146,7 @@ impl Tray {
     ///
     /// # Errors
     ///
-    /// No session bus, or no tray host accepted the icon.
+    /// No session bus, a taken bus name, or no tray host accepted the icon.
     pub fn show(
         id: &str,
         icon: &str,
@@ -319,7 +319,7 @@ impl Tray {
         // Also when the bus did not answer: it may have granted the name.
         let owned = Held::name(&connection, &name);
         if !matches!(request, Some(1 | 4)) {
-            return Err("the tray item's bus name is taken".to_owned());
+            return Err(DesktopError::TrayNameTaken);
         }
         let tray = Self { connection, state, name, _owned: owned, _objects: objects };
         tray.connection
@@ -334,7 +334,7 @@ impl Tray {
                 2_000,
                 gio::Cancellable::NONE,
             )
-            .map_err(|error| format!("no tray host accepted the icon: {error}"))?;
+            .map_err(DesktopError::NoTrayHost)?;
         Ok(tray)
     }
 

@@ -203,7 +203,7 @@ pub(crate) mod tests {
     fn an_image_declaring_a_huge_size_is_refused_before_it_is_allocated() {
         let huge = png_declaring(65_535);
         assert_eq!(WicDecoder.dimensions(&huge), Some((65_535, 65_535)), "WIC reads the header");
-        let refused = WicDecoder.decode(&huge, None).unwrap_err();
+        let refused = WicDecoder.decode(&huge, None).unwrap_err().to_string();
         assert!(refused.contains("pixels"), "{refused}");
     }
 

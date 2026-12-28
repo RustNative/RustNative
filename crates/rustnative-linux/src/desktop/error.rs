@@ -38,6 +38,10 @@ pub enum DesktopError {
     },
     /// There is no notification server, and the portal refused.
     NotNotified(Box<DesktopError>),
+    /// Another program holds the bus name of the tray icon.
+    TrayNameTaken,
+    /// There is no tray host, or it refused the icon.
+    NoTrayHost(glib::Error),
     /// The portal did not say whether it opened the URL.
     MaybeOpened {
         /// The URL.
@@ -71,6 +75,8 @@ impl fmt::Display for DesktopError {
             Self::NotNotified(cause) => {
                 write!(f, "no notification server, and the portal refused: {cause}")
             }
+            Self::TrayNameTaken => f.write_str("the tray item's bus name is taken"),
+            Self::NoTrayHost(cause) => write!(f, "no tray host accepted the icon: {cause}"),
             Self::MaybeOpened { url, cause } => {
                 write!(f, "the portal did not answer for {url}: {cause}")
             }
@@ -82,13 +88,16 @@ impl fmt::Display for DesktopError {
 impl Error for DesktopError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Bus(error) => Some(error),
+            Self::Bus(error) | Self::NoTrayHost(error) => Some(error),
             Self::Policy(error) => Some(error),
             Self::NoRequest { cause, .. }
             | Self::NoSession { cause, .. }
             | Self::NotNotified(cause) => Some(&**cause),
             Self::MaybeOpened { cause, .. } | Self::NotOpened { cause, .. } => Some(cause),
-            Self::NoAnswer(_) | Self::UnexpectedAnswer | Self::PortalStopped => None,
+            Self::NoAnswer(_)
+            | Self::UnexpectedAnswer
+            | Self::PortalStopped
+            | Self::TrayNameTaken => None,
         }
     }
 }

@@ -293,7 +293,7 @@ mod tests {
         // L8-F2: gdk-pixbuf's PNG loader decodes at the declared size and
         // only then scales, so the size is refused before it allocates.
         let error = PixbufDecoder.decode(&png_header(100_000, 100_000), Some((64, 64)));
-        let error = error.err().unwrap_or_default();
+        let error = error.err().map(|error| error.to_string()).unwrap_or_default();
         assert!(error.contains("cannot scale while decoding"), "{error}");
     }
 
@@ -323,7 +323,8 @@ mod tests {
         let images = if reads_svg { vec![jpeg, svg.to_vec()] } else { vec![jpeg] };
         for image in images {
             for fit in [None, Some((8_192, 8_192))] {
-                let error = PixbufDecoder.decode(&image, fit).err().unwrap_or_default();
+                let error = PixbufDecoder.decode(&image, fit).err();
+                let error = error.map(|error| error.to_string()).unwrap_or_default();
                 assert!(error.contains("would be decoded at 5000x4000"), "{fit:?}: {error:?}");
             }
         }
@@ -334,7 +335,7 @@ mod tests {
         }
         // So is a JPEG: refused, if at all, for the picture it does not hold.
         let error = PixbufDecoder.decode(&jpeg_header(5_000, 4_000), Some((50, 50)));
-        let error = error.err().unwrap_or_default();
+        let error = error.err().map(|error| error.to_string()).unwrap_or_default();
         assert!(!error.contains("would be decoded at"), "{error}");
     }
 
@@ -346,7 +347,8 @@ mod tests {
         let mut ani = b"RIFF".to_vec();
         ani.extend_from_slice(&4_u32.to_le_bytes());
         ani.extend_from_slice(b"ACON");
-        let error = PixbufDecoder.decode(&ani, Some((64, 64))).err().unwrap_or_default();
+        let error = PixbufDecoder.decode(&ani, Some((64, 64))).err();
+        let error = error.map(|error| error.to_string()).unwrap_or_default();
         // A gdk-pixbuf built without that loader has none to refuse.
         let none =
             gdk_pixbuf::PixbufLoader::with_mime_type("application/x-navi-animation").is_err();
