@@ -640,7 +640,8 @@ pub(crate) fn bucket(request: &RequestContext, owner: &str) -> String {
 }
 
 /// What a write's key is checked against: its method, path, query and body.
-pub(crate) fn fingerprint(method: &str, path: &str, query: &str, body: &[u8]) -> [u8; 32] {
+#[must_use]
+pub fn fingerprint(method: &str, path: &str, query: &str, body: &[u8]) -> [u8; 32] {
     let mut hash = Sha256::new();
     for part in [method.as_bytes(), path.as_bytes(), query.as_bytes()] {
         hash.update((part.len() as u64).to_le_bytes());

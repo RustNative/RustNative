@@ -328,13 +328,28 @@ documents.ask("doc-1", Edit::Append(who, words)).await?;
   first, with the request's `Authorization` header; a refused request is
   `403` and reaches no actor. The id is decoded once from the path
   (`docs/web/deploy.md`), and it is the one the storage and the alarm use.
-- **A message sent to the edge again runs again**: it has no idempotency key.
-  - `503`: the actor's storage could not be read, and no message ran.
-  - `500`: the message ran, and its reply cannot be written as JSON (it used
-    to be answered `200` with `null`). `edge::serve` marks this answer
-    `x-rn-replayed`, with `x-rn-first-status: 500`, so `Endpoint::write` and
-    the service worker do not send the message again. If you call
-    `edge::answer` yourself, send its `answer_headers` too.
+- **A message sent to the edge again runs once if it has a key**: the header
+  `idempotency-key`, which an `Endpoint` called by a mutation's handler
+  sends. What the message stored, its key and its answer are stored in one
+  write, and a repeat gets the first answer, marked `x-rn-replayed`.
+  - The same key with another message is `422`. A reply over 64 KiB is not
+    kept: the repeat gets `409`, with the first status in
+    `x-rn-first-status`.
+  - A key counts for one actor and is kept for a day and a margin, at most
+    256 of them. Whoever may send to the actor, and knows a key, can be given
+    its answer.
+  - All that one such message writes must fit in one value of the host's
+    store. If not, the answer is `503`, nothing has happened, and the log says
+    why.
+  - An effect outside the actor (a payment, a mail) can still happen twice,
+    if the run is cut off before that write. Pass a key on.
+  - Without a key it runs again each time it is sent.
+- **What the edge answers.** `503`: nothing was stored, or the actor could not
+  be read; a message without a key may have stored a part. `500`: the message
+  ran, and its reply cannot be written as JSON (it used to be answered `200`
+  with `null`); it is marked so that `Endpoint::write` and the service worker
+  do not send it again. If you call `edge::answer` yourself, send the headers
+  of its `EdgeAnswer`.
 
 ## Supervision
 
@@ -362,3 +377,8 @@ returns a `String` id; `state` and `cancel` take the owner; `mount` takes
 the function that names a principal's owner; `follow` and `cancel` take
 the id as `&str`. `Actor::start` and `Backend::get` return `Result`;
 `edge::answer` takes an `EdgeRequest` and an `Authorize`.
+
+Migrating code (breaking, 2026-12): `EdgeRequest` has a `key` (the
+`idempotency-key` header, or `None`), `edge::answer` returns an `EdgeAnswer`
+with headers to send, and an `AlarmClock` of your own keeps notes (`noted`,
+`note`).

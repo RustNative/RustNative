@@ -422,6 +422,14 @@ fn an_actor_session_serializes_and_persists_on_the_edge() {
         "every request's instance finds its storage"
     );
     assert_eq!(again["Ok"]["reminders"], 1);
+    // A line whose answer was lost, and which is sent again, is there once.
+    let append = r#"{"Append":["ada","once"]}"#;
+    let headers = [("content-type", "application/json"), ("idempotency-key", "k-1")];
+    let [first, repeat] = [(); 2].map(|()| send(port, "POST", "/actors/doc-3", &headers, append));
+    assert_eq!((first.status, repeat.status), (200, 200), "{} {}", first.body, repeat.body);
+    assert_eq!(first.body, repeat.body);
+    assert_eq!((first.header("x-rn-replayed"), repeat.header("x-rn-replayed")), (None, Some("1")));
+    assert_eq!(post("/actors/doc-3", r#""Read""#)["Ok"]["text"], "ada: once\n");
     // Another actor is another document.
     assert_eq!(post("/actors/doc-2", r#""Read""#)["Ok"]["text"], "");
 }

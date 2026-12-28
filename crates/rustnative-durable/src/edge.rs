@@ -8,11 +8,14 @@
 //!   actor's reply as JSON. The id is the path's segment, decoded once
 //!   ([`path::actor`], which the emulator's turns use too); one that is
 //!   empty, not UTF-8, or holds a `/` or a control character is `400`.
-//! - **A message runs once per request, and has no key**: sent again, it runs
-//!   again. So `503` means that no message ran, and may be sent again. `500`
-//!   means that it ran and its reply cannot be written; [`answer_headers`]
-//!   then mark the answer as one to a write that ran, and `Endpoint::write`
-//!   and the service worker do not send it again.
+//! - **A message sent again** runs again, unless it has an idempotency key
+//!   ([`EdgeRequest::key`]): then it runs once, and a repeat gets the first
+//!   answer. See [below](#a-message-with-a-key).
+//!   - `503` means that no message took effect in the actor's storage: it may
+//!     be sent again.
+//!   - `500` means that it ran and its reply cannot be written. The answer is
+//!     marked as one to a write that ran ([`EdgeAnswer::headers`]), so
+//!     `Endpoint::write` and the service worker do not send it again.
 //! - **Who may ask**: every message passes the application's [`Authorize`]
 //!   check first, with the actor id and the request's `Authorization`
 //!   header; a refused request is `403` and reaches no actor.
@@ -22,25 +25,80 @@
 //!   `503`, never an empty state.
 //! - **Storage**: the host's key-value store ([`KvBackend`], on `wasm32-wasip1`, through the
 //!   `rn_kv` import): `actor/{id}/{key}` for values, `alarm/{id}` for the
-//!   alarm. On a provider, its per-object storage takes the same three
-//!   operations.
+//!   alarm, `replay/{id}` and `replay/{id}/{key}` for the messages that had
+//!   a key. On a provider, its per-object storage takes the same operations;
+//!   what it must give is said at [`AlarmClock`].
 //! - **Alarms**: the host's scheduler calls `POST {prefix}{id}/alarm`; the
 //!   alarm runs if it is due, and is cleared once handled: at least once
 //!   (a crash between handling and clearing runs it again on the next
 //!   call). It needs no credentials: it runs nothing that is not due.
 //!
+//! # A message with a key
+//!
+//! The key is the server's (`rustnative_server::deferred`): the header
+//! `idempotency-key`, random and the same on every attempt, which an
+//! `Endpoint` called by a mutation's handler sends. The message's effect on
+//! the actor's storage, its key, and its answer are stored **in one write**,
+//! so there is no moment at which one is there without the others:
+//!
+//! 1. While the message runs, what the actor stores and the alarm it sets
+//!    wait in memory, where only the actor reads them.
+//! 2. One write of the actor's record holds all of it: the key, a digest of
+//!    the message, the answer, and the waiting writes. Before it nothing has
+//!    happened; from then on all of it has. A task the handler left behind
+//!    stores nothing more: its write is an error.
+//! 3. The waiting writes and the answer are copied to keys of their own, and
+//!    the record forgets them.
+//! 4. Each later request for the actor, an alarm or a message without a key
+//!    too, first finishes the copying if it was cut off. A copied alarm is
+//!    the first thing written, but one whose copying was cut off before that
+//!    is not known to the host's scheduler until the next request.
+//!
+//! What this means:
+//!
+//! - A repeat gets the first answer, marked `x-rn-replayed`, with its status
+//!   in `x-rn-first-status`. A reply larger than [`REPLY_BYTES`], or one that
+//!   could not be written, is not kept: the repeat gets `409` with the same
+//!   marks. The same key with another message is `422`, and nothing runs.
+//! - **A key counts for one actor, not for one person**: the adapter knows
+//!   who asks only by a header that changes when a token is renewed. The
+//!   application's [`Authorize`] is asked each time first. So whoever may
+//!   send to an actor, and knows a key, can be given its kept answer.
+//! - A key is kept for `rustnative_server::deferred::WINDOW`, and an actor
+//!   keeps [`KEYS`] of them. One forgotten earlier to make room would run
+//!   again; that is logged, and the answer that made room says
+//!   `x-rn-dedupe-forgot`.
+//! - **All that one message writes has to fit in one value of the host's
+//!   store.** A store that refuses it answers `503`, with the reason in the
+//!   log, and nothing has happened, however often it is sent again. Without a
+//!   key each write is a value of its own.
+//! - An effect outside the actor's storage (a payment, a mail) can happen
+//!   twice when the run is cut off before the one write. Pass a key on.
+//! - It costs three writes and one or two reads more than the same message
+//!   without a key; and each request without one costs one read more, of the
+//!   record.
+//!
 //! [`answer`] is the adapter over any [`Backend`], so the same actor code
 //! is exercised natively and on the edge.
+//!
+//! Migration, 2026-12 (breaking): [`EdgeRequest`] has a `key`, [`answer`]
+//! returns an [`EdgeAnswer`], whose headers must be sent, and an
+//! [`AlarmClock`] keeps notes.
+
+mod replay;
 
 use std::sync::Arc;
 
+use rustnative_server::deferred::{FIRST_STATUS, FORGOT, REPLAYED};
 use rustnative_server::serverless::kv;
 use rustnative_server::serverless::path::{self, ActorPath};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::actor::{Actor, ActorContext, Backend, Storage};
+use crate::actor::{Actor, ActorContext, Backend, Held, Storage, StorageError, Writes};
 use crate::clock::WallClock;
+
+pub use replay::{KEYS, REPLY_BYTES};
 
 /// Who may send a message to an actor: given the actor id and the
 /// request's `Authorization` header, whether the request may go through.
@@ -55,26 +113,46 @@ pub struct EdgeRequest<'a> {
     pub path: &'a str,
     /// The `Authorization` header, if any.
     pub authorization: Option<&'a str>,
+    /// The `idempotency-key` header, if any: see the
+    /// [module documentation](self#a-message-with-a-key).
+    pub key: Option<&'a str>,
     /// The body.
     pub body: &'a [u8],
 }
 
-/// The headers of an [`answer`] of `status`. They tell the clients that look
-/// at them (`rustnative_server::deferred`) not to send a message again that
-/// has run: by itself a `500` says to them that it may.
-#[must_use]
-pub const fn answer_headers(status: u16) -> &'static [(&'static str, &'static str)] {
-    use rustnative_server::deferred::{FIRST_STATUS, REPLAYED};
-    match status {
-        500 => &[(REPLAYED, "1"), (FIRST_STATUS, "500")],
-        _ => &[],
+/// The answer to an [`EdgeRequest`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EdgeAnswer {
+    /// The status.
+    pub status: u16,
+    /// The body, as JSON.
+    pub body: String,
+    /// The headers to send with it, beside the content type. They tell a
+    /// client whether the message ran (`rustnative_server::deferred`): by
+    /// itself a `500` says that it may be sent again.
+    pub headers: Vec<(&'static str, String)>,
+}
+
+impl EdgeAnswer {
+    const fn new(status: u16, body: String) -> Self {
+        Self { status, body, headers: Vec::new() }
+    }
+
+    fn error(status: u16, message: &str) -> Self {
+        Self::new(status, serde_json::json!({ "error": message }).to_string())
+    }
+
+    /// Marks it as the answer to a message that ran, and was answered
+    /// `first` when it did.
+    fn ran(mut self, first: u16) -> Self {
+        self.headers.extend([(REPLAYED, "1".to_owned()), (FIRST_STATUS, first.to_string())]);
+        self
     }
 }
 
-/// Answers one request for an actor: its status and JSON body, to be sent
-/// with its [`answer_headers`]. `backend`
-/// must also implement alarm reads, through [`AlarmClock`]. A message goes
-/// through only if `authorize` allows it.
+/// Answers one request for an actor. `backend` also reads alarms and keeps
+/// notes ([`AlarmClock`]). A message goes through only if `authorize` allows
+/// it.
 ///
 /// It waits on the calling thread until the request is answered: an edge
 /// host runs one request in one instance.
@@ -83,7 +161,7 @@ pub fn answer<A>(
     prefix: &str,
     request: &EdgeRequest<'_>,
     authorize: &Authorize,
-) -> (u16, String)
+) -> EdgeAnswer
 where
     A: Actor,
     A::Message: DeserializeOwned,
@@ -97,76 +175,164 @@ async fn answered<A>(
     prefix: &str,
     request: &EdgeRequest<'_>,
     authorize: &Authorize,
-) -> (u16, String)
+) -> EdgeAnswer
 where
     A: Actor,
     A::Message: DeserializeOwned,
     A::Reply: Serialize,
 {
-    let error =
-        |status: u16, message: &str| (status, serde_json::json!({ "error": message }).to_string());
     let (id, action) = match path::actor(request.path, prefix) {
         ActorPath::Actor { id, action } => (id, action),
-        ActorPath::Refused => return error(400, "not an actor id"),
-        ActorPath::Elsewhere => return error(404, "not an actor path"),
+        ActorPath::Refused => return EdgeAnswer::error(400, "not an actor id"),
+        ActorPath::Elsewhere => return EdgeAnswer::error(404, "not an actor path"),
     };
     let id = id.as_str();
     if request.method != "POST" {
-        return error(405, "actors take POST");
+        return EdgeAnswer::error(405, "actors take POST");
     }
-    let storage_backend: Arc<dyn Backend> = backend.clone().as_backend();
-    let storage = Storage::new(storage_backend, id);
-    let context = ActorContext::new(id.to_owned(), storage.clone());
-    match action.as_deref() {
+    let answered = match action.as_deref() {
         None => {
             if !authorize(id, request.authorization) {
-                return error(403, "not allowed to message this actor");
+                return EdgeAnswer::error(403, "not allowed to message this actor");
             }
             let Ok(message) = serde_json::from_slice::<A::Message>(request.body) else {
-                return error(400, "not a message this actor takes");
+                return EdgeAnswer::error(400, "not a message this actor takes");
             };
-            let mut actor = match A::start(id, &storage).await {
-                Ok(actor) => actor,
-                Err(failure) => return error(503, &failure.to_string()),
-            };
-            let reply = actor.handle(message, &context).await;
-            match serde_json::to_string(&reply) {
-                Ok(reply) => (200, reply),
-                Err(failure) => {
-                    rustnative_core::log::error(&format!(
-                        "rustnative-durable: actor {id:?} handled a message, but its reply cannot \
-                         be written: {}",
-                        rustnative_core::log::json_error(&failure)
-                    ));
-                    error(500, "the message was handled, but its reply cannot be written")
+            match request.key {
+                Some(key) if replay::is_key(key) => {
+                    once::<A>(backend, id, message, key, request.body).await
                 }
+                Some(_) => return EdgeAnswer::error(400, "the idempotency key is not valid"),
+                None => plain::<A>(backend, id, message).await,
             }
         }
-        Some("alarm") => {
-            // The alarm is cleared only after it has been handled, and only
-            // if the actor did not set another meanwhile: a storage error
-            // (503) leaves it for the scheduler's next call.
-            let at = match backend.due_alarm(id, WallClock::SYSTEM.now_i64()).await {
-                Ok(Some(at)) => at,
-                Ok(None) => return (200, serde_json::json!({ "fired": false }).to_string()),
-                Err(failure) => return error(503, &failure.to_string()),
-            };
-            let mut actor = match A::start(id, &storage).await {
-                Ok(actor) => actor,
-                Err(failure) => return error(503, &failure.to_string()),
-            };
-            actor.alarm(&context).await;
-            if let Err(failure) = backend.finish_alarm(id, at).await {
-                return error(503, &failure.to_string());
-            }
-            (200, serde_json::json!({ "fired": true }).to_string())
-        }
-        Some(_) => error(404, "no such actor action"),
-    }
+        Some("alarm") => alarm::<A>(backend, id).await,
+        Some(_) => return EdgeAnswer::error(404, "no such actor action"),
+    };
+    answered.unwrap_or_else(|failure| EdgeAnswer::error(503, &failure.to_string()))
 }
 
-/// A [`Backend`] whose alarms the adapter can read: an alarm that is due
-/// is handled, then cleared, so it fires at least once.
+/// An instance of the actor handles `message`: the answer, and whether the
+/// reply can be given again.
+async fn handle<A>(
+    id: &str,
+    storage: &Storage,
+    message: A::Message,
+) -> Result<(EdgeAnswer, bool), StorageError>
+where
+    A: Actor,
+    A::Reply: Serialize,
+{
+    let context = ActorContext::new(id.to_owned(), storage.clone());
+    let mut actor = A::start(id, storage).await?;
+    let reply = actor.handle(message, &context).await;
+    Ok(match serde_json::to_string(&reply) {
+        Ok(reply) => {
+            let kept = reply.len() <= REPLY_BYTES;
+            (EdgeAnswer::new(200, reply), kept)
+        }
+        Err(failure) => {
+            rustnative_core::log::error(&format!(
+                "rustnative-durable: actor {id:?} handled a message, but its reply cannot be \
+                 written: {}",
+                rustnative_core::log::json_error(&failure)
+            ));
+            let error = "the message was handled, but its reply cannot be written";
+            (EdgeAnswer::error(500, error).ran(500), false)
+        }
+    })
+}
+
+/// [`handle`]s `message`, which has no key: each of its writes is stored by
+/// itself.
+async fn plain<A>(
+    backend: &Arc<dyn AlarmClock>,
+    id: &str,
+    message: A::Message,
+) -> Result<EdgeAnswer, StorageError>
+where
+    A: Actor,
+    A::Reply: Serialize,
+{
+    replay::recover(backend.as_ref(), id).await?;
+    let storage = Storage::new(Arc::clone(backend).as_backend(), id);
+    Ok(handle::<A>(id, &storage, message).await?.0)
+}
+
+/// [`handle`]s `message` unless `key` has run; what it does is stored with
+/// the key and the answer, all or nothing.
+async fn once<A>(
+    backend: &Arc<dyn AlarmClock>,
+    id: &str,
+    message: A::Message,
+    key: &str,
+    body: &[u8],
+) -> Result<EdgeAnswer, StorageError>
+where
+    A: Actor,
+    A::Reply: Serialize,
+{
+    let record = replay::recover(backend.as_ref(), id).await?;
+    let digest = rustnative_server::deferred::fingerprint("POST", id, "", body);
+    if let Some(kept) = replay::kept(backend.as_ref(), id, key).await? {
+        return Ok(kept.answer(&digest));
+    }
+    let held = Arc::new(Held::new(Arc::clone(backend)));
+    held.hold();
+    let (mut answer, whole) = handle::<A>(id, &Storage::new(held.clone(), id), message).await?;
+    let reply = whole.then(|| answer.body.clone());
+    let kept = replay::Kept::new(digest, answer.status, reply);
+    let now = WallClock::SYSTEM.now_i64();
+    // A task the handler left behind runs while this is stored.
+    let effect = held.take(Writes::Refused);
+    let forgot = replay::commit(backend.as_ref(), id, record, key, kept, effect, now)
+        .await
+        .inspect_err(|failure| {
+            rustnative_core::log::error(&format!(
+                "rustnative-durable: what a message with a key did to actor {id:?} was not \
+                 stored, nor its answer; it may be sent again ({failure})"
+            ));
+        })?;
+    if forgot {
+        answer.headers.push((FORGOT, "1".to_owned()));
+    }
+    Ok(answer)
+}
+
+/// Runs the actor's alarm, if it is due. It is cleared only after it has been
+/// handled, and only if the actor did not set another meanwhile: an error
+/// leaves it for the scheduler's next call.
+async fn alarm<A: Actor>(
+    backend: &Arc<dyn AlarmClock>,
+    id: &str,
+) -> Result<EdgeAnswer, StorageError> {
+    replay::recover(backend.as_ref(), id).await?;
+    let due = backend.due_alarm(id, WallClock::SYSTEM.now_i64()).await?;
+    if let Some(at) = due {
+        let storage = Storage::new(Arc::clone(backend).as_backend(), id);
+        let context = ActorContext::new(id.to_owned(), storage.clone());
+        let mut actor = A::start(id, &storage).await?;
+        actor.alarm(&context).await;
+        backend.finish_alarm(id, at).await?;
+    }
+    Ok(EdgeAnswer::new(200, serde_json::json!({ "fired": due.is_some() }).to_string()))
+}
+
+/// A [`Backend`] whose alarms the adapter can read, and in which it keeps
+/// notes: an alarm that is due is handled, then cleared, so it fires at least
+/// once.
+///
+/// **What a host's store must give**, so that a message with an idempotency
+/// key takes effect once
+/// ([module documentation](self#a-message-with-a-key)):
+///
+/// - One write ([`Self::note`]) is stored whole and durably before it
+///   returns, or not at all. One that reports an error after all is found by
+///   the next request.
+/// - Requests for one actor run one at a time, and each sees what the one
+///   before it wrote.
+/// - A limit on the size of one value is a limit on what one such message can
+///   write. The store must refuse a larger one, not shorten it.
 #[async_trait::async_trait]
 pub trait AlarmClock: Backend {
     /// The time `actor`'s alarm is set for, if it is due at `now`.
@@ -174,14 +340,30 @@ pub trait AlarmClock: Backend {
     /// # Errors
     ///
     /// The store could not be read, or the stored time is not a time.
-    async fn due_alarm(&self, actor: &str, now: i64) -> Result<Option<i64>, crate::StorageError>;
+    async fn due_alarm(&self, actor: &str, now: i64) -> Result<Option<i64>, StorageError>;
 
     /// Clears `actor`'s alarm, if it is still the one set for `at`.
     ///
     /// # Errors
     ///
     /// The store refused.
-    async fn finish_alarm(&self, actor: &str, at: i64) -> Result<(), crate::StorageError>;
+    async fn finish_alarm(&self, actor: &str, at: i64) -> Result<(), StorageError>;
+
+    /// The note `name` the adapter keeps of `actor`, apart from the actor's
+    /// own values, or `None`.
+    ///
+    /// # Errors
+    ///
+    /// The store could not be read.
+    async fn noted(&self, actor: &str, name: &str) -> Result<Option<String>, StorageError>;
+
+    /// Stores the note `name` of `actor`; `None` deletes it, if it is there.
+    /// `name` is empty, or visible ASCII and spaces.
+    ///
+    /// # Errors
+    ///
+    /// The store refused.
+    async fn note(&self, actor: &str, name: &str, note: Option<&str>) -> Result<(), StorageError>;
 
     /// This, as a plain backend.
     fn as_backend(self: Arc<Self>) -> Arc<dyn Backend>;
@@ -191,7 +373,7 @@ pub trait AlarmClock: Backend {
 /// not read or write is an error, never an empty state.
 pub struct KvBackend;
 
-impl From<kv::KvError> for crate::StorageError {
+impl From<kv::KvError> for StorageError {
     fn from(error: kv::KvError) -> Self {
         Self(error.to_string())
     }
@@ -199,36 +381,36 @@ impl From<kv::KvError> for crate::StorageError {
 
 #[async_trait::async_trait]
 impl Backend for KvBackend {
-    async fn get(&self, actor: &str, key: &str) -> Result<Option<String>, crate::StorageError> {
+    async fn get(&self, actor: &str, key: &str) -> Result<Option<String>, StorageError> {
         kv::get(&format!("actor/{actor}/{key}"))?
             .map(|bytes| {
                 String::from_utf8(bytes)
-                    .map_err(|_| crate::StorageError(format!("the value at {key:?} is not text")))
+                    .map_err(|_| StorageError(format!("the value at {key:?} is not text")))
             })
             .transpose()
     }
 
-    async fn put(&self, actor: &str, key: &str, value: &str) -> Result<(), crate::StorageError> {
+    async fn put(&self, actor: &str, key: &str, value: &str) -> Result<(), StorageError> {
         Ok(kv::set(&format!("actor/{actor}/{key}"), value.as_bytes())?)
     }
 
-    async fn set_alarm(&self, actor: &str, at: i64) -> Result<(), crate::StorageError> {
+    async fn set_alarm(&self, actor: &str, at: i64) -> Result<(), StorageError> {
         Ok(kv::set(&format!("alarm/{actor}"), at.to_string().as_bytes())?)
     }
 }
 
 #[async_trait::async_trait]
 impl AlarmClock for KvBackend {
-    async fn due_alarm(&self, actor: &str, now: i64) -> Result<Option<i64>, crate::StorageError> {
+    async fn due_alarm(&self, actor: &str, now: i64) -> Result<Option<i64>, StorageError> {
         let Some(bytes) = kv::get(&format!("alarm/{actor}"))? else { return Ok(None) };
         let at = String::from_utf8(bytes)
             .ok()
             .and_then(|text| text.parse::<i64>().ok())
-            .ok_or_else(|| crate::StorageError(format!("the alarm of {actor:?} is not a time")))?;
+            .ok_or_else(|| StorageError(format!("the alarm of {actor:?} is not a time")))?;
         Ok((at <= now).then_some(at))
     }
 
-    async fn finish_alarm(&self, actor: &str, at: i64) -> Result<(), crate::StorageError> {
+    async fn finish_alarm(&self, actor: &str, at: i64) -> Result<(), StorageError> {
         // ponytail: a read then a delete; the host routes one request per
         // actor id at a time, so nothing sets the alarm in between.
         if self.due_alarm(actor, i64::MAX).await? == Some(at) {
@@ -237,9 +419,32 @@ impl AlarmClock for KvBackend {
         Ok(())
     }
 
+    async fn noted(&self, actor: &str, name: &str) -> Result<Option<String>, StorageError> {
+        kv::get(&note_key(actor, name))?
+            .map(|bytes| {
+                String::from_utf8(bytes)
+                    .map_err(|_| StorageError(format!("the note {name:?} is not text")))
+            })
+            .transpose()
+    }
+
+    async fn note(&self, actor: &str, name: &str, note: Option<&str>) -> Result<(), StorageError> {
+        let key = note_key(actor, name);
+        match note {
+            Some(note) => kv::set(&key, note.as_bytes())?,
+            None => kv::delete(&key)?,
+        }
+        Ok(())
+    }
+
     fn as_backend(self: Arc<Self>) -> Arc<dyn Backend> {
         self
     }
+}
+
+/// Where a note is: an actor id holds no `/`, so no two share a key.
+fn note_key(actor: &str, name: &str) -> String {
+    if name.is_empty() { format!("replay/{actor}") } else { format!("replay/{actor}/{name}") }
 }
 
 /// Serves actor type `A` for this run's one request (WAGI): the request
@@ -257,6 +462,7 @@ where
     let method = std::env::var("REQUEST_METHOD").unwrap_or_default();
     let path = path::requested();
     let authorization = std::env::var("HTTP_AUTHORIZATION").ok();
+    let key = std::env::var("HTTP_IDEMPOTENCY_KEY").ok();
     let mut body = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut body);
     let backend: Arc<dyn AlarmClock> = Arc::new(KvBackend);
@@ -264,15 +470,16 @@ where
         method: &method,
         path: &path,
         authorization: authorization.as_deref(),
+        key: key.as_deref(),
         body: &body,
     };
-    let (status, reply) = answer::<A>(&backend, prefix, &request, authorize);
-    let mut out = std::io::stdout().lock();
+    let EdgeAnswer { status, body, headers } = answer::<A>(&backend, prefix, &request, authorize);
     let headers: String =
-        answer_headers(status).iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
+        headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
+    let mut out = std::io::stdout().lock();
     let _ = write!(
         out,
-        "Status: {status}\r\ncontent-type: application/json\r\ncache-control: no-store\r\n{headers}\r\n{reply}"
+        "Status: {status}\r\ncontent-type: application/json\r\ncache-control: no-store\r\n{headers}\r\n{body}"
     );
     let _ = out.flush();
     std::process::ExitCode::SUCCESS
@@ -288,7 +495,6 @@ mod tests {
     use rustnative_server::serverless::block_on;
 
     use super::*;
-    use crate::StorageError;
 
     #[derive(Default)]
     struct Memory(Mutex<HashMap<String, String>>);
@@ -324,6 +530,23 @@ mod tests {
             }
             Ok(())
         }
+        async fn noted(&self, actor: &str, name: &str) -> Result<Option<String>, StorageError> {
+            Ok(self.0.lock().unwrap().get(&format!("replay/{actor}/{name}")).cloned())
+        }
+        async fn note(
+            &self,
+            actor: &str,
+            name: &str,
+            note: Option<&str>,
+        ) -> Result<(), StorageError> {
+            let key = format!("replay/{actor}/{name}");
+            let mut map = self.0.lock().unwrap();
+            match note {
+                Some(note) => map.insert(key, note.to_owned()),
+                None => map.remove(&key),
+            };
+            Ok(())
+        }
         fn as_backend(self: Arc<Self>) -> Arc<dyn Backend> {
             self
         }
@@ -350,7 +573,23 @@ mod tests {
     }
 
     fn post<'a>(path: &'a str, body: &'a [u8]) -> EdgeRequest<'a> {
-        EdgeRequest { method: "POST", path, authorization: Some("Bearer ada"), body }
+        EdgeRequest { method: "POST", path, authorization: Some("Bearer ada"), key: None, body }
+    }
+
+    /// The status and the body of an answer.
+    fn asked<A>(
+        backend: &Arc<dyn AlarmClock>,
+        prefix: &str,
+        request: &EdgeRequest<'_>,
+        authorize: &Authorize,
+    ) -> (u16, String)
+    where
+        A: Actor,
+        A::Message: DeserializeOwned,
+        A::Reply: Serialize,
+    {
+        let EdgeAnswer { status, body, .. } = answer::<A>(backend, prefix, request, authorize);
+        (status, body)
     }
 
     fn ada_only(_: &str, authorization: Option<&str>) -> bool {
@@ -360,8 +599,7 @@ mod tests {
     #[test]
     fn each_request_is_an_instance_that_finds_its_storage() {
         let backend: Arc<dyn AlarmClock> = Arc::new(Memory::default());
-        let ask =
-            |path, body| answer::<Counter>(&backend, "/actors/", &post(path, body), &ada_only);
+        let ask = |path, body| asked::<Counter>(&backend, "/actors/", &post(path, body), &ada_only);
         assert_eq!(ask("/actors/a", b"2"), (200, "2".into()));
         assert_eq!(ask("/actors/a", b"3"), (200, "5".into()));
         assert_eq!(ask("/actors/b", b"1"), (200, "1".into()));
@@ -369,7 +607,7 @@ mod tests {
         assert_eq!(ask("/actors/a/alarm", b"").1, r#"{"fired":false}"#);
         assert_eq!(ask("/actors/a", b"1"), (200, "1".into()));
         let get = EdgeRequest { method: "GET", ..post("/actors/a", b"") };
-        assert_eq!(answer::<Counter>(&backend, "/actors/", &get, &ada_only).0, 405);
+        assert_eq!(asked::<Counter>(&backend, "/actors/", &get, &ada_only).0, 405);
         assert_eq!(ask("/actors/a", br#""x""#).0, 400);
     }
 
@@ -395,7 +633,7 @@ mod tests {
     fn a_reply_that_cannot_be_written_is_an_error_not_a_null() {
         let backend: Arc<dyn AlarmClock> = Arc::new(Memory::default());
         let ask =
-            |body| answer::<Unwritable>(&backend, "/actors/", &post("/actors/a", body), &ada_only);
+            |body| asked::<Unwritable>(&backend, "/actors/", &post("/actors/a", body), &ada_only);
         let (status, reply) = ask(b"2");
         assert_eq!(status, 500, "{reply}");
         assert!(reply.contains("was handled"), "{reply}");
@@ -413,10 +651,10 @@ mod tests {
             assert!(request.url().ends_with(message.path), "{}", request.url());
             // Each request is an instance, with a runtime of its own.
             let run = || answer::<Unwritable>(&self.0, "/actors/", &message, &ada_only);
-            let (status, reply) = std::thread::scope(|scope| scope.spawn(run).join()).unwrap();
-            let headers = answer_headers(status).iter();
-            let headers = headers.map(|(name, value)| ((*name).into(), (*value).into()));
-            Ok(HttpResponse::new(status, headers.collect(), reply.into_bytes()))
+            let EdgeAnswer { status, body, headers } =
+                std::thread::scope(|scope| scope.spawn(run).join()).unwrap();
+            let headers = headers.into_iter().map(|(name, value)| (name.into(), value));
+            Ok(HttpResponse::new(status, headers.collect(), body.into_bytes()))
         }
     }
 
@@ -430,8 +668,6 @@ mod tests {
         let sent = ADD.write(&client, &[], Some(&2)).await;
         assert!(matches!(sent, Err(MutationError::OutcomeUnknown(_))), "{sent:?}");
         assert_eq!(*host.1.lock().unwrap(), 1);
-        // What did not run may be sent again.
-        assert_eq!(answer_headers(503), []);
     }
 
     // L9-F35: a message from a requester the application refuses reaches
@@ -440,11 +676,11 @@ mod tests {
     fn a_refused_requester_reaches_no_actor() {
         let backend: Arc<dyn AlarmClock> = Arc::new(Memory::default());
         let stranger = EdgeRequest { authorization: Some("Bearer eve"), ..post("/actors/a", b"5") };
-        assert_eq!(answer::<Counter>(&backend, "/actors/", &stranger, &ada_only).0, 403);
+        assert_eq!(asked::<Counter>(&backend, "/actors/", &stranger, &ada_only).0, 403);
         let anonymous = EdgeRequest { authorization: None, ..post("/actors/a", b"5") };
-        assert_eq!(answer::<Counter>(&backend, "/actors/", &anonymous, &ada_only).0, 403);
+        assert_eq!(asked::<Counter>(&backend, "/actors/", &anonymous, &ada_only).0, 403);
         let ada = post("/actors/a", b"1");
-        assert_eq!(answer::<Counter>(&backend, "/actors/", &ada, &ada_only), (200, "1".into()));
+        assert_eq!(asked::<Counter>(&backend, "/actors/", &ada, &ada_only), (200, "1".into()));
     }
 
     // U49 W1: who may ask, the storage and the alarm are of one actor,
@@ -453,15 +689,15 @@ mod tests {
     fn an_actor_is_the_same_one_however_its_id_is_sent() {
         let memory = Arc::new(Memory::default());
         let backend: Arc<dyn AlarmClock> = memory.clone();
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let noted = Arc::clone(&asked);
+        let for_whom = Arc::new(Mutex::new(Vec::new()));
+        let noted = Arc::clone(&for_whom);
         let note = move |id: &str, _: Option<&str>| {
             noted.lock().unwrap().push(id.to_owned());
             true
         };
         let ask = |variable: &str, value: &str, body: &[u8]| {
             let path = path::sent(|name| (name == variable).then(|| value.into()));
-            answer::<Counter>(&backend, "/actors/", &post(&path, body), &note)
+            asked::<Counter>(&backend, "/actors/", &post(&path, body), &note)
         };
         let raw = "X_RAW_PATH_INFO";
         for (id, spellings) in [
@@ -473,7 +709,7 @@ mod tests {
             assert_eq!(ask(raw, spellings[0], b"1"), (200, "1".into()), "{id}");
             assert_eq!(ask(raw, spellings[1], b"1"), (200, "2".into()), "{id}");
             assert_eq!(ask("PATH_INFO", &decoded, b"1"), (200, "3".into()), "{id}");
-            assert_eq!(std::mem::take(&mut *asked.lock().unwrap()), [id; 3]);
+            assert_eq!(std::mem::take(&mut *for_whom.lock().unwrap()), [id; 3]);
             assert!(memory.0.lock().unwrap().contains_key(&format!("alarm/{id}")), "{id}");
             let alarm = format!("{}/alarm", spellings[1]);
             assert_eq!(ask(raw, &alarm, b"").1, r#"{"fired":true}"#, "{id}");
@@ -487,7 +723,7 @@ mod tests {
         // `%2F`: no actor takes that message either.
         assert_eq!(ask("PATH_INFO", "/actors/a/b", b"1").0, 404);
         assert_eq!(*memory.0.lock().unwrap(), stored);
-        assert!(asked.lock().unwrap().is_empty(), "refused before anyone is asked");
+        assert!(for_whom.lock().unwrap().is_empty(), "refused before anyone is asked");
     }
 
     struct Unreadable;
@@ -513,6 +749,12 @@ mod tests {
         async fn finish_alarm(&self, _: &str, _: i64) -> Result<(), StorageError> {
             panic!("an alarm whose actor could not start was cleared")
         }
+        async fn noted(&self, _: &str, _: &str) -> Result<Option<String>, StorageError> {
+            Err(StorageError("the disk is busy".into()))
+        }
+        async fn note(&self, _: &str, _: &str, _: Option<&str>) -> Result<(), StorageError> {
+            panic!("a note that could not be read was written")
+        }
         fn as_backend(self: Arc<Self>) -> Arc<dyn Backend> {
             self
         }
@@ -524,13 +766,13 @@ mod tests {
     fn unreadable_storage_starts_no_instance() {
         let backend: Arc<dyn AlarmClock> = Arc::new(Unreadable);
         let (status, body) =
-            answer::<Counter>(&backend, "/actors/", &post("/actors/a", b"1"), &ada_only);
+            asked::<Counter>(&backend, "/actors/", &post("/actors/a", b"1"), &ada_only);
         assert_eq!(status, 503, "{body}");
         assert!(body.contains("busy"), "{body}");
         // I2 (U14 review): its due alarm is kept, not cleared before the
         // actor could start (`finish_alarm` panics if it is called).
         let (status, body) =
-            answer::<Counter>(&backend, "/actors/", &post("/actors/a/alarm", b""), &ada_only);
+            asked::<Counter>(&backend, "/actors/", &post("/actors/a/alarm", b""), &ada_only);
         assert_eq!(status, 503, "{body}");
     }
 
@@ -541,7 +783,7 @@ mod tests {
         let backend: Arc<dyn AlarmClock> = Arc::new(KvBackend);
         for path in ["/actors/a", "/actors/a/alarm"] {
             let (status, body) =
-                answer::<Counter>(&backend, "/actors/", &post(path, b"1"), &ada_only);
+                asked::<Counter>(&backend, "/actors/", &post(path, b"1"), &ada_only);
             assert_eq!(status, 503, "{path}: {body}");
             assert!(body.contains("key-value store"), "{path}: {body}");
         }
@@ -564,7 +806,7 @@ mod tests {
         let backend: Arc<dyn AlarmClock> = memory.clone();
         let request = post("/actors/a/alarm", b"");
         assert_eq!(
-            answer::<Rearms>(&backend, "/actors/", &request, &ada_only).1,
+            asked::<Rearms>(&backend, "/actors/", &request, &ada_only).1,
             r#"{"fired":true}"#
         );
         assert!(memory.0.lock().unwrap().contains_key("alarm/a"), "the new alarm is kept");

@@ -169,6 +169,16 @@ at a time, private storage, alarms) runs in two places:
   before `authorize` is asked. A host that gives only the decoded path has
   lost that a `/` was sent as `%2F`; no actor takes that message either.
 
+A message with an `idempotency-key` takes effect once, however often it is sent
+(`docs/durable.md`), and its notes are at `replay/{id}` and `replay/{id}/{key}`.
+For that the host must:
+
+- store one `set` whole and durably before it returns, or not at all;
+- run the requests for one actor one at a time, each seeing what the one before
+  it wrote;
+- refuse a value that is over its limit, not shorten it. All that one such
+  message writes is one value, so this limit is a limit on a message.
+
 `examples/edge-actors` runs one collaborative document under both:
 `tests/local.rs`, and `crates/rustnative/tests/serverless.rs` on the edge.
 

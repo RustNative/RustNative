@@ -24,20 +24,21 @@
 //! give it a key made from the state. Migration (2026-12): a write in
 //! `alarm` was durable when `put` returned, and an alarm that was handled
 //! but could not be cleared was handled again on top of it. At the edge,
-//! whose store has no transactions, that is still so.
+//! whose store has no transactions, that is still so for an alarm; what a
+//! message with an idempotency key does there is stored at once
+//! ([`edge`](crate::edge)).
 //!
 //! An alarm that is not handled (its handler panics, its storage cannot be
 //! read, its end cannot be stored) waits 2, 4, 8, … seconds, an hour at
 //! most, before it is delivered again; setting it starts over (migration,
 //! 2026-12: it was delivered again by the next `fire_alarms`).
 
+use std::collections::BTreeMap;
 #[cfg(feature = "local")]
-use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::collections::HashMap;
 #[cfg(feature = "local")]
 use std::sync::atomic::AtomicU64;
-#[cfg(feature = "local")]
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::clock::{WallClock, ms_i64};
@@ -51,8 +52,8 @@ use rustnative_core::panic::catch_async;
 use rustnative_server::db::{Db, DbError, OwnTables};
 #[cfg(feature = "local")]
 use rustnative_server::jobs::Jobs;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 #[cfg(feature = "local")]
 use tokio::sync::{mpsc, oneshot};
 
@@ -149,9 +150,10 @@ impl Storage {
     }
 
     /// Stores a value, durably, before returning. In [`Actor::alarm`] of a
-    /// `LocalActorSystem` the write waits for the alarm's end, with which it
-    /// is stored: until then only the actor reads it, and it is gone if the
-    /// handler panics, the end cannot be stored, or the process stops. So do
+    /// `LocalActorSystem`, and at the edge in [`Actor::handle`] of a message
+    /// with an idempotency key, the write waits for the handler's end, with
+    /// which it is stored: until then only the actor reads it, and it is gone
+    /// if the handler panics, the end cannot be stored, or the process stops. So do
     /// nothing there that relies on it being stored, such as a request to
     /// another server that names it.
     ///
@@ -392,53 +394,89 @@ impl Backend for SqliteBackend {
     }
 }
 
-/// What an alarm's handler stored, and the alarm it set.
-#[cfg(feature = "local")]
-#[derive(Default)]
-struct Unsaved {
-    values: BTreeMap<String, String>,
-    alarm: Option<i64>,
+/// What a handler stored, and the alarm it set, while its writes wait.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Unsaved {
+    pub(crate) values: BTreeMap<String, String>,
+    pub(crate) alarm: Option<i64>,
 }
 
-/// The storage of one actor id: SQLite's, but what the actor stores while it
-/// handles an alarm waits for the alarm's end. Every [`Storage`] of the actor
+/// The storage of one actor id: `store`, but what the actor stores between
+/// [`Self::hold`] and [`Self::take`] waits. Every [`Storage`] of the actor
 /// goes through it, one kept from [`Actor::start`] too.
-#[cfg(feature = "local")]
-struct ActorStore {
-    sqlite: Arc<SqliteBackend>,
-    /// Some while an alarm is handled.
-    unsaved: Mutex<Option<Unsaved>>,
+pub(crate) struct Held<B: ?Sized> {
+    store: Arc<B>,
+    writes: Mutex<Writes>,
 }
 
-#[cfg(feature = "local")]
-impl ActorStore {
-    fn unsaved(&self) -> MutexGuard<'_, Option<Unsaved>> {
-        self.unsaved.lock().unwrap_or_else(PoisonError::into_inner)
+/// What becomes of a write.
+pub(crate) enum Writes {
+    /// It is stored at once.
+    Stored,
+    /// It waits here.
+    Wait(Unsaved),
+    /// What waited was taken to be stored with the end of the message, and
+    /// this is from a task the handler left behind.
+    Refused,
+}
+
+impl<B: ?Sized> Held<B> {
+    pub(crate) const fn new(store: Arc<B>) -> Self {
+        Self { store, writes: Mutex::new(Writes::Stored) }
+    }
+
+    fn writes(&self) -> MutexGuard<'_, Writes> {
+        self.writes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Writes wait from now on.
+    pub(crate) fn hold(&self) {
+        *self.writes() = Writes::Wait(Unsaved::default());
+    }
+
+    /// What waited; `next` is what becomes of later writes.
+    pub(crate) fn take(&self, next: Writes) -> Unsaved {
+        match std::mem::replace(&mut *self.writes(), next) {
+            Writes::Wait(unsaved) => unsaved,
+            Writes::Stored | Writes::Refused => Unsaved::default(),
+        }
+    }
+
+    /// Whether `write` waits, and is not to be stored now.
+    fn waits(&self, write: impl FnOnce(&mut Unsaved)) -> Result<bool, StorageError> {
+        match &mut *self.writes() {
+            Writes::Stored => Ok(false),
+            Writes::Wait(unsaved) => {
+                write(unsaved);
+                Ok(true)
+            }
+            Writes::Refused => {
+                Err(StorageError("the message has ended, and stores nothing more".into()))
+            }
+        }
     }
 }
 
-#[cfg(feature = "local")]
 #[async_trait::async_trait]
-impl Backend for ActorStore {
+impl<B: Backend + ?Sized> Backend for Held<B> {
     async fn get(&self, actor: &str, key: &str) -> Result<Option<String>, StorageError> {
-        let unsaved = self.unsaved().as_ref().and_then(|unsaved| unsaved.values.get(key).cloned());
-        if unsaved.is_some() { Ok(unsaved) } else { self.sqlite.get(actor, key).await }
+        let unsaved = match &*self.writes() {
+            Writes::Wait(unsaved) => unsaved.values.get(key).cloned(),
+            Writes::Stored | Writes::Refused => None,
+        };
+        if unsaved.is_some() { Ok(unsaved) } else { self.store.get(actor, key).await }
     }
 
     async fn put(&self, actor: &str, key: &str, value: &str) -> Result<(), StorageError> {
-        if let Some(unsaved) = self.unsaved().as_mut() {
+        let write = |unsaved: &mut Unsaved| {
             unsaved.values.insert(key.to_owned(), value.to_owned());
-            return Ok(());
-        }
-        self.sqlite.put(actor, key, value).await
+        };
+        if self.waits(write)? { Ok(()) } else { self.store.put(actor, key, value).await }
     }
 
     async fn set_alarm(&self, actor: &str, at: i64) -> Result<(), StorageError> {
-        if let Some(unsaved) = self.unsaved().as_mut() {
-            unsaved.alarm = Some(at);
-            return Ok(());
-        }
-        self.sqlite.set_alarm(actor, at).await
+        let waits = self.waits(|unsaved| unsaved.alarm = Some(at))?;
+        if waits { Ok(()) } else { self.store.set_alarm(actor, at).await }
     }
 }
 
@@ -616,7 +654,7 @@ impl<A: Actor> LocalActorSystem<A> {
         let (sender, receiver) = mpsc::channel::<Input<A>>(self.mailbox);
         running.insert(id.to_owned(), Slot { sender: sender.clone(), turn: Arc::clone(&turn) });
         let sqlite = Arc::clone(&self.backend);
-        let store = Arc::new(ActorStore { sqlite, unsaved: Mutex::default() });
+        let store = Arc::new(Held::new(sqlite));
         let backend: Arc<dyn Backend> = store.clone();
         let mut context = ActorContext::new(id.to_owned(), Storage::new(backend, id));
         context.clock = self.clock.clone();
@@ -748,7 +786,7 @@ struct ActorTask<A: Actor> {
     running: Mailboxes<A>,
     sender: mpsc::Sender<Input<A>>,
     turn: Arc<tokio::sync::Mutex<()>>,
-    store: Arc<ActorStore>,
+    store: Arc<Held<SqliteBackend>>,
     idle: Duration,
 }
 
@@ -786,14 +824,14 @@ impl<A: Actor> ActorTask<A> {
     /// It was not handled, and is delivered again.
     async fn release(&self, firing: &Firing) {
         let (id, clock) = (&self.context.id, &self.context.clock);
-        self.store.sqlite.release_alarm(id, firing, true, clock).await;
+        self.store.store.release_alarm(id, firing, true, clock).await;
     }
 
     /// Whether the alarm is still to be handled. A slow one may have been
     /// sent again when its lease ran out, and be done by now.
     async fn is_due(&self, firing: &Firing) -> bool {
         let (id, at) = (&self.context.id, firing.at);
-        let error = match self.store.sqlite.has_alarm(id, at) {
+        let error = match self.store.store.has_alarm(id, at) {
             Ok(due) => return due,
             Err(error) => error,
         };
@@ -807,10 +845,10 @@ impl<A: Actor> ActorTask<A> {
     /// Runs the alarm; `false` when the instance is to be started again from
     /// storage.
     async fn alarm(&self, instance: &mut A, firing: &Firing) -> bool {
-        let (id, sqlite, at) = (&self.context.id, &self.store.sqlite, firing.at);
-        *self.store.unsaved() = Some(Unsaved::default());
+        let (id, sqlite, at) = (&self.context.id, &self.store.store, firing.at);
+        self.store.hold();
         let handled = catch_async(instance.alarm(&self.context)).await;
-        let done = self.store.unsaved().take().unwrap_or_default();
+        let done = self.store.take(Writes::Stored);
         if handled.is_ok() {
             match sqlite.finish_alarm(id, at, done).await {
                 Ok(true) => return true,
