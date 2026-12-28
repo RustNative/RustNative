@@ -12,7 +12,7 @@ use crate::emit::{ident, string};
 use crate::expr::{R, paren, seq};
 use crate::ir::Seq;
 use crate::items::{Cx, Shape, V};
-use crate::ty::{IntK, Ty, is_own, last_segment};
+use crate::ty::{FloatK, IntK, Ty, is_own, last_segment};
 
 const USIZE: Ty = Ty::Int(IntK::Usize);
 
@@ -72,7 +72,7 @@ pub fn framework_struct_fields(name: &str) -> Option<Vec<(String, Ty)>> {
         "Point" => vec![("x".into(), Ty::Int(IntK::I32)), ("y".into(), Ty::Int(IntK::I32))],
         "Position" => ["latitude", "longitude", "accuracy"]
             .iter()
-            .map(|field| ((*field).to_owned(), Ty::Float(false)))
+            .map(|field| ((*field).to_owned(), Ty::Float(FloatK::F64)))
             .collect(),
         "FileData" => vec![("name".into(), Ty::Str), ("text".into(), Ty::Str)],
         _ => return None,
@@ -343,14 +343,12 @@ fn writes_anything(expr: &syn::Expr) -> bool {
 
 /// A JavaScript function writing an error of type `ty` as `{:?}` does,
 /// for a panic message; `None` where the subset does not write it.
-fn error_debug(ty: &Ty) -> Option<String> {
+fn error_debug(cx: &Cx<'_>, ty: &Ty) -> Option<String> {
     Some(match ty {
         Ty::Str => "((e) => rn.debugString(e, \"\\\"\"))".to_owned(),
         Ty::Char => "((e) => rn.debugString(e, \"'\"))".to_owned(),
         Ty::Int(_) | Ty::Bool => "String".to_owned(),
-        Ty::Float(f32) => {
-            format!("((e) => rn.debugFloat(e, {}))", if *f32 { "\"f32\"" } else { "\"f64\"" })
-        }
+        Ty::Float(kind) => format!("((e) => rn.debugFloat(e, {}))", cx.float_js(*kind)),
         Ty::Unit => "(() => \"()\")".to_owned(),
         Ty::ParseError => "rn.debugError".to_owned(),
         _ => return None,
@@ -668,10 +666,18 @@ impl Cx<'_> {
                 "it is beyond ±(2^53 − 1), which JavaScript cannot represent exactly",
             );
         }
-        let f32 = segments.iter().any(|segment| segment == "f32");
+        let named = |kind: &str| segments.iter().any(|segment| segment == kind);
+        if owner == "consts" && !named("f32") && !named("f64") {
+            return self.fail(
+                span,
+                &format!("`consts::{name}`"),
+                "it is an `f32` or an `f64`; write which, as in `std::f64::consts::PI`",
+            );
+        }
         if owner == "f64" || owner == "f32" || owner == "consts" {
-            if let Some(value) = float_const(&name, f32) {
-                return Ok(V::new(value, Ty::Float(f32)));
+            if let Some(value) = float_const(&name, named("f32")) {
+                let kind = if named("f32") { FloatK::F32 } else { FloatK::F64 };
+                return Ok(V::new(value, Ty::Float(kind)));
             }
         }
         if owner == "Option" && name == "Some" {
@@ -1345,8 +1351,7 @@ impl Cx<'_> {
                 let ty = crate::ty::read(&syn::parse_str(kind).map_err(|_| ())?, &|_| false);
                 let value = &args[0];
                 let js = match &ty {
-                    Ty::Float(true) => format!("Math.fround(Number({value}))"),
-                    Ty::Float(false) => format!("Number({value})"),
+                    Ty::Float(kind) => self.round(&format!("Number({value})"), *kind),
                     Ty::Int(kind) => {
                         // A lossless `From`: from an integer, a `bool`, or
                         // a `char`, as the source type says.
@@ -1820,9 +1825,7 @@ impl Cx<'_> {
                 let js = match &ty {
                     Ty::Str | Ty::Char | Ty::NodeId => r.clone(),
                     Ty::Int(_) => format!("String({r})"),
-                    Ty::Float(f32) => {
-                        format!("rn.float({r}, {})", if *f32 { "\"f32\"" } else { "\"f64\"" })
-                    }
+                    Ty::Float(kind) => format!("rn.float({r}, {})", self.float_js(*kind)),
                     Ty::Bool => format!("String({r})"),
                     Ty::ServerFnError | Ty::ParseError => format!("rn.errorText({r})"),
                     Ty::Date => format!("rn.dateText({r})"),
@@ -1918,7 +1921,7 @@ impl Cx<'_> {
                             checked_receiver(call);
                             format!("rn.parseInt_({r}, {})", self.kind_js(*kind))
                         }
-                        Some(Ty::Float(f32)) => format!("rn.parseFloat_({r}, {})", if *f32 { "\"f32\"" } else { "\"f64\"" }),
+                        Some(Ty::Float(kind)) => format!("rn.parseFloat_({r}, {})", self.float_js(*kind)),
                         Some(Ty::Bool) => format!("rn.parseBool({r})"),
                         _ => return self.fail(span, "`.parse()` without its type", "write `.parse::<i32>()` (numbers and `bool`)"),
                     };
@@ -2006,8 +2009,8 @@ impl Cx<'_> {
                     _ => unknown(self, &ty),
                 }
             }
-            Ty::Float(f32) => {
-                let wrap = |js: String| if f32 { format!("Math.fround({js})") } else { js };
+            Ty::Float(kind) => {
+                let wrap = |cx: &Self, js: String| cx.round(&js, kind);
                 let unary = |name: &str| -> Option<&'static str> {
                     Some(match name {
                         "abs" => "Math.abs",
@@ -2033,11 +2036,11 @@ impl Cx<'_> {
                     })
                 };
                 if let Some(function) = unary(method) {
-                    done!(wrap(format!("{function}({r})")), Ty::Float(f32));
+                    done!(wrap(self, format!("{function}({r})")), Ty::Float(kind));
                 }
                 match method {
                     "powi" | "powf" | "min" | "max" | "atan2" | "hypot" => {
-                        let expected = if method == "powi" { Ty::Int(IntK::I32) } else { Ty::Float(f32) };
+                        let expected = if method == "powi" { Ty::Int(IntK::I32) } else { Ty::Float(kind) };
                         let (args, _) = args!(expected);
                         let function = match method {
                             "powi" | "powf" => "Math.pow",
@@ -2046,18 +2049,23 @@ impl Cx<'_> {
                             "atan2" => "Math.atan2",
                             _ => "Math.hypot",
                         };
-                        done!(wrap(format!("{function}({r}, {})", args[0])), Ty::Float(f32));
+                        done!(wrap(self, format!("{function}({r}, {})", args[0])), Ty::Float(kind));
                     }
                     "clamp" => {
-                        let (args, _) = args!(Ty::Float(f32), Ty::Float(f32));
-                        done!(format!("rn.clamp({r}, {}, {}, true)", args[0], args[1]), Ty::Float(f32));
+                        let (args, _) = args!(Ty::Float(kind), Ty::Float(kind));
+                        done!(format!("rn.clamp({r}, {}, {}, true)", args[0], args[1]), Ty::Float(kind));
                     }
                     "is_nan" => done!(format!("Number.isNaN({r})"), Ty::Bool),
                     "is_finite" => done!(format!("Number.isFinite({r})"), Ty::Bool),
                     "is_infinite" => done!(format!("(Math.abs({r}) === Infinity)"), Ty::Bool),
                     "is_sign_negative" => done!(format!("({r} < 0 || Object.is({r}, -0))"), Ty::Bool),
-                    "to_degrees" => done!(wrap(format!("({r} * 180 / Math.PI)")), Ty::Float(f32)),
-                    "to_radians" => done!(wrap(format!("({r} * Math.PI / 180)")), Ty::Float(f32)),
+                    // By a factor that is itself of the type, as in Rust.
+                    "to_degrees" | "to_radians" => {
+                        let degrees = method == "to_degrees";
+                        let factor = if degrees { "180 / Math.PI" } else { "Math.PI / 180" };
+                        let factor = wrap(self, factor.to_owned());
+                        done!(wrap(self, format!("({r} * ({factor}))")), Ty::Float(kind));
+                    }
                     _ => unknown(self, &ty),
                 }
             }
@@ -2079,14 +2087,14 @@ impl Cx<'_> {
                 "button" => done!(format!("{r}.button"), Ty::Opt(Box::new(Ty::PointerButton))),
                 "buttons" => done!(format!("{r}.buttons"), Ty::PointerButtons),
                 "modifiers" => done!(format!("{r}.modifiers"), Ty::Modifiers),
-                "pressure" => done!(format!("{r}.pressure"), Ty::Opt(Box::new(Ty::Float(true)))),
+                "pressure" => done!(format!("{r}.pressure"), Ty::Opt(Box::new(Ty::Float(FloatK::F32)))),
                 "region" => done!(format!("{r}.region"), Ty::Opt(Box::new(Ty::Int(IntK::U32)))),
                 "tilt" => done!(
                     format!("{r}.tilt"),
-                    Ty::Opt(Box::new(Ty::Tuple(vec![Ty::Float(true), Ty::Float(true)])))
+                    Ty::Opt(Box::new(Ty::Tuple(vec![Ty::Float(FloatK::F32), Ty::Float(FloatK::F32)])))
                 ),
-                "roll" => done!(format!("{r}.roll"), Ty::Opt(Box::new(Ty::Float(true)))),
-                "hover_distance" => done!(format!("{r}.hover"), Ty::Opt(Box::new(Ty::Float(true)))),
+                "roll" => done!(format!("{r}.roll"), Ty::Opt(Box::new(Ty::Float(FloatK::F32)))),
+                "hover_distance" => done!(format!("{r}.hover"), Ty::Opt(Box::new(Ty::Float(FloatK::F32)))),
                 "coalesced" => done!(format!("{r}.coalesced"), Ty::Vec(Box::new(Ty::Pointer))),
                 "predicted" => done!(format!("{r}.predicted"), Ty::Vec(Box::new(Ty::Pointer))),
                 _ => unknown(self, &ty),
@@ -2166,7 +2174,7 @@ impl Cx<'_> {
                     "err" => done!(format!("(\"Err\" in {r} ? {r}.Err : null)"), Ty::Opt(Box::new(err))),
                     // The panic shows the error's `Debug` (L7-F12).
                     "unwrap" | "expect" => {
-                        let Some(debug) = error_debug(&err) else {
+                        let Some(debug) = error_debug(self, &err) else {
                             return self.fail(
                                 span,
                                 &format!("`.{method}()` of a `Result` whose error is a {err}"),
@@ -2646,7 +2654,7 @@ impl Cx<'_> {
                         checked_receiver(call);
                         self.kind_js(*kind)
                     }
-                    Ty::Float(true) => "\"f32\"".to_owned(),
+                    Ty::Float(kind) => self.float_js(*kind),
                     _ => "\"f64\"".to_owned(),
                 };
                 all.finish(format!("rn.{method}({it}, {kind})"), ty)
@@ -2765,7 +2773,7 @@ impl Cx<'_> {
             "with_accessibility" => (vec![Ty::A11y], "withAccessibility"),
             "with_style" => (vec![Ty::Visual], "withStyle"),
             "with_state_style" => (vec![Ty::ControlState, Ty::Visual], "withStateStyle"),
-            "with_opacity" => (vec![Ty::Float(true)], "withOpacity"),
+            "with_opacity" => (vec![Ty::Float(FloatK::F32)], "withOpacity"),
             "with_cursor" => (vec![Ty::Cursor], "withCursor"),
             "with_input" => (vec![Ty::Input], "withInput"),
             "with_item_index" => (vec![USIZE], "withItemIndex"),
@@ -2867,7 +2875,7 @@ impl Cx<'_> {
                 (vec![Ty::Str], format!("rn.push({r}, \"{field}\", String($0))"))
             }
             (Ty::A11y, "range") => {
-                (vec![Ty::Float(true); 4], format!("rn.a11yRange({r}, $0, $1, $2)"))
+                (vec![Ty::Float(FloatK::F32); 4], format!("rn.a11yRange({r}, $0, $1, $2)"))
             }
             (Ty::Visual, "foreground" | "background" | "border") => {
                 let field = match method {
@@ -3027,6 +3035,7 @@ impl Cx<'_> {
                 // The operands are read once each, in order; the message is
                 // formatted only when the assertion fails, as in Rust.
                 let written = Written::assertion(&name, &args[..count]);
+                let condition = crate::compare::source(quote!(#(#args),*));
                 let mut pre = Seq::new();
                 let mut types = Vec::new();
                 for arg in args.iter_mut().take(count) {
@@ -3060,8 +3069,12 @@ impl Cx<'_> {
                         cx.w.line(&format!("$message = {js};"), None);
                     }))
                 } else {
+                    // `assert!` writes the condition as it reads here, which
+                    // is no longer as it was written.
+                    let message = format!("assertion failed: {condition}");
+                    let message = (!pairwise).then(|| quote!(, "{}", #message));
                     let rewritten = &args;
-                    mac.mac.tokens = quote!(#(#rewritten),*);
+                    mac.mac.tokens = quote!(#(#rewritten),* #message);
                     None
                 };
                 // Rust's message: the condition's text for `assert!`; for
@@ -3070,7 +3083,7 @@ impl Cx<'_> {
                     let op = if name.contains("_ne") { "!=" } else { "==" };
                     format!("assertion `left {op} right` failed")
                 } else {
-                    format!("assertion failed: {}", quote!(#(#args),*))
+                    format!("assertion failed: {condition}")
                 };
                 let mut body = String::new();
                 match &custom {
@@ -3322,9 +3335,9 @@ impl Cx<'_> {
         let js = &value.js;
         let numeric = value.ty.is_numeric();
         let text = match (spec.kind.as_str(), &value.ty) {
-            ("", Ty::Float(f32)) => match spec.precision {
+            ("", Ty::Float(kind)) => match spec.precision {
                 Some(precision) => format!("rn.fixed({js}, {precision})"),
-                None => format!("rn.float({js}, {})", if *f32 { "\"f32\"" } else { "\"f64\"" }),
+                None => format!("rn.float({js}, {})", self.float_js(*kind)),
             },
             ("", Ty::Int(_)) => format!("String({js})"),
             ("", Ty::Str | Ty::Char | Ty::NodeId) => match spec.precision {

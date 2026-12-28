@@ -508,3 +508,115 @@ fn what_is_written_into_a_value_never_changes_the_constant_it_was() {
     let start = constants::Constants { log: Vec::new(), draft, rows: Vec::new() };
     agree(start, &[click("new"), click("new")], false);
 }
+
+/// Float literals whose type is decided somewhere else (web review 8).
+#[rustnative_web::client]
+#[allow(
+    clippy::float_cmp,
+    clippy::excessive_precision,
+    clippy::unnecessary_cast,
+    reason = "what the module is about"
+)]
+pub mod floats {
+    use rustnative_core::{Event, Node, NodeId};
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    const TENTH: f32 = 0.1;
+    const SAME: bool = 0.1 == TENTH;
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Floats {
+        pub log: Vec<String>,
+        pub scale: f32,
+        pub wide: f64,
+        pub count: i32,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Msg {}
+
+    fn part(scale: f32) -> f32 {
+        let part = 0.7;
+        if scale > 0.05 { part } else { 0.7 * scale }
+    }
+
+    impl Floats {
+        fn note(&mut self, name: &str, text: String) {
+            self.log.push(format!("{name} {text}"));
+        }
+
+        pub fn update(&mut self, event: Event, _fx: &mut Effects<Msg>) {
+            if let Event::Click { target } = event {
+                if target == NodeId::from_key("float") {
+                    assert!(self.scale > 0.25);
+                }
+                if target == NodeId::from_key("count") {
+                    assert!(self.count + 1 > 25, "{} is too few", self.count);
+                }
+            }
+            let scale = self.scale;
+            self.note("left", format!("{} {}", 0.1 == scale, 0.1 < scale));
+            self.note("product", format!("{} {}", 0.1 * scale, 1.0 / 3.0 * scale));
+            let third = 1.0 / 3.0;
+            self.note("before", format!("{third}"));
+            self.note("after", format!("{}", third * scale));
+            let step = 0.1;
+            self.scale += step;
+            self.note("step", format!("{} {}", self.scale, step * 3.0));
+            let list = [0.1, 0.2, 0.7];
+            let sum: f32 = list.iter().sum();
+            self.note("sum", format!("{sum}"));
+            let folded = list.iter().fold(0.0, |sum, part| sum + part * scale);
+            self.note("fold", format!("{folded}"));
+            let pick = if scale > 0.2 { 0.1 } else { scale };
+            self.note("pick", format!("{}", pick * 3.0));
+            let mut turns = 0;
+            let found = loop {
+                turns += 1;
+                if turns > self.count {
+                    break 0.1;
+                }
+                if turns > 5 {
+                    break scale;
+                }
+            };
+            let chosen = match turns {
+                9 => 0.2,
+                4 => 0.1,
+                _ => scale,
+            };
+            self.note("found", format!("{} {}", found * 3.0, chosen * 3.0));
+            let (low, high) = (0.1, 0.9);
+            let pair: (f32, f64) = (low, high);
+            self.note("pair", format!("{} {} {}", low * 3.0, high * 3.0, pair.0 == low));
+            self.note("part", format!("{} {}", part(scale), part(0.01)));
+            let some = if turns > 99 { None } else { Some(0.3) };
+            self.note("some", format!("{}", some.unwrap_or(scale) * 3.0));
+            self.note("wide", format!("{} {}", 0.1 * self.wide, 0.1 + 0.2));
+            self.note("cast", format!("{} {}", (third * 1.0e8) as i32, 0.1 as f32 as f64));
+            self.note("whole", format!("{}", 16_777_217_f32));
+            self.note("near", format!("{}", 1.000_000_059_604_644_775_390_625_000_001_f32));
+            self.note("greater", format!("{} {}", scale.max(0.1), 0.1_f32.min(scale)));
+            self.note("same", format!("{} {}", SAME, 0.1 == TENTH));
+            for angle in [0.1, 1.1, 2.3, 57.0, 123.456] {
+                let wide = angle * self.wide;
+                self.note("wide", format!("{} {}", wide.to_degrees(), wide.to_radians()));
+            }
+            for angle in [0.1, 1.1, 2.3, 57.0, 123.456] {
+                let small = angle * scale;
+                self.note("small", format!("{} {}", small.to_degrees(), small.to_radians()));
+            }
+        }
+
+        pub fn view(&self) -> Node {
+            Node::label("root", self.log.join("; "))
+        }
+    }
+}
+
+#[test]
+fn a_float_literal_is_of_the_type_that_rust_gives_it() {
+    let start = floats::Floats { log: Vec::new(), scale: 0.1, wide: 1.7, count: 3 };
+    agree(start, &[click("a"), click("b"), click("count"), click("float")], false);
+}

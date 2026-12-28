@@ -18,9 +18,9 @@ use syn::spanned::Spanned;
 use crate::compare::Written;
 use crate::emit::{ident, string};
 use crate::ir::{Seq, V};
-use crate::items::{Cx, Shape, writable};
+use crate::items::{Cx, FLOAT_SUFFIX, Shape, writable};
 use crate::refuse;
-use crate::ty::{IntK, Ty, is_own, last_segment};
+use crate::ty::{FloatK, IntK, Ty, is_own, last_segment};
 
 pub type R<T> = Result<T, ()>;
 
@@ -309,7 +309,8 @@ impl Cx<'_> {
                         Some(target) => self.kept(value, None).map(|value| {
                             let ty = value.ty.clone();
                             let js = self.flush(value);
-                            self.break_ty = Some(ty);
+                            let known = self.break_ty.take().unwrap_or(Ty::Unit);
+                            self.break_ty = Some(self.either(known, ty));
                             self.w.line(&format!("{target} = {js};"), Some(span));
                             self.w.line(&format!("break{label};"), Some(span));
                         }),
@@ -358,6 +359,10 @@ impl Cx<'_> {
     /// copy, where JavaScript would share the object (L7-F12).
     pub fn expr(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
         let value = self.expr_ref(expr, expect)?;
+        if let Some(expect) = expect {
+            // A variable that holds a literal is what is expected of it.
+            self.meet(expect, &value.ty);
+        }
         if value.mutref.is_none() && reads_place(expr) && self.module.copies(&value.ty) {
             return Ok(value.map(|js| format!("rn.clone({js})")));
         }
@@ -617,7 +622,7 @@ impl Cx<'_> {
     fn expr_any(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
         let span = expr.span();
         match expr {
-            syn::Expr::Lit(literal) => self.literal(&literal.lit, expect),
+            syn::Expr::Lit(literal) => self.literal(&mut literal.lit, expect),
             syn::Expr::Paren(inner) => {
                 let value = self.expr_ref(&mut inner.expr, expect)?;
                 if value.mutref.is_some() {
@@ -824,21 +829,23 @@ impl Cx<'_> {
         result.map(|ty| (text, ty))
     }
 
-    fn literal(&mut self, literal: &syn::Lit, expect: Option<&Ty>) -> R<V> {
+    fn literal(&mut self, literal: &mut syn::Lit, expect: Option<&Ty>) -> R<V> {
         match literal {
             syn::Lit::Int(int) => {
                 let kind = if int.suffix().is_empty() {
                     match expect {
                         Some(Ty::Int(kind)) => *kind,
-                        Some(Ty::Float(f32)) => {
-                            return Ok(V::new(int.base10_digits(), Ty::Float(*f32)));
+                        Some(Ty::Float(kind)) => {
+                            let js = self.number(int.base10_digits(), *kind);
+                            return Ok(V::new(js, Ty::Float(*kind)));
                         }
                         _ => self.fresh_int(),
                     }
                 } else if let Some(kind) = IntK::from_name(int.suffix()) {
                     kind
                 } else if int.suffix() == "f64" || int.suffix() == "f32" {
-                    return Ok(V::new(int.base10_digits(), Ty::Float(int.suffix() == "f32")));
+                    let kind = if int.suffix() == "f32" { FloatK::F32 } else { FloatK::F64 };
+                    return Ok(V::new(self.number(int.base10_digits(), kind), Ty::Float(kind)));
                 } else {
                     return self.fail(int.span(), "this literal", "its type is not in the subset");
                 };
@@ -855,12 +862,39 @@ impl Cx<'_> {
                 Ok(V::new(digits, Ty::Int(kind)))
             }
             syn::Lit::Float(float) => {
-                let f32 = float.suffix() == "f32" || matches!(expect, Some(Ty::Float(true)));
-                let digits = float.base10_digits();
-                Ok(V::new(
-                    if f32 { format!("Math.fround({digits})") } else { digits.to_owned() },
-                    Ty::Float(f32),
-                ))
+                let digits = float.base10_digits().to_owned();
+                let suffix = float.suffix().to_owned();
+                let kind = match (suffix.as_str(), expect) {
+                    ("f32", _) => FloatK::F32,
+                    ("f64", _) => FloatK::F64,
+                    ("", _) => {
+                        // Its type may be decided by what it meets later.
+                        // Rust is told the one the browser computes with.
+                        let kind = self.fresh_float();
+                        if let Some(Ty::Float(known)) = expect {
+                            self.unify_float(kind, *known);
+                        }
+                        let point = if digits.ends_with('.') { "0" } else { "" };
+                        let index = self.floats.len() - 1;
+                        let text = format!("{digits}{point}{FLOAT_SUFFIX}{index}");
+                        *float = syn::LitFloat::new(&text, float.span());
+                        kind
+                    }
+                    (suffix, _) => {
+                        // One that was read before, in a copy that was kept.
+                        let index = suffix.strip_prefix(FLOAT_SUFFIX);
+                        let Some(index) = index.and_then(|it| it.parse::<u32>().ok()) else {
+                            let span = float.span();
+                            return self.fail(
+                                span,
+                                "this literal",
+                                "its type is not in the subset",
+                            );
+                        };
+                        FloatK::Var(index)
+                    }
+                };
+                Ok(V::new(self.number(&digits, kind), Ty::Float(kind)))
             }
             syn::Lit::Str(text) => Ok(V::new(string(&text.value()), Ty::Str)),
             syn::Lit::Char(ch) => Ok(V::new(string(&ch.value().to_string()), Ty::Char)),
@@ -1125,7 +1159,10 @@ impl Cx<'_> {
                 let right = &operands[right];
                 match &ty {
                     Ty::Int(_) => format!("{place} = rn.{name}({place}, {right}, {kind_js});"),
-                    Ty::Float(true) => format!("{place} = Math.fround({place} {symbol} {right});"),
+                    Ty::Float(kind) => {
+                        let sum = format!("{place} {symbol} {right}");
+                        format!("{place} = {};", self.round(&sum, *kind))
+                    }
                     _ => format!("{place} = {place} {symbol} {right};"),
                 }
             }));
@@ -1158,7 +1195,7 @@ impl Cx<'_> {
                     *expr = rt_call(name, &kind_ty, span, &[&l, &r]);
                     Ok(pre.map(|_| js).typed(Ty::Int(*kind)))
                 }
-                Ty::Float(f32) => {
+                Ty::Float(kind) => {
                     let symbol = match name {
                         "add" => "+",
                         "sub" => "-",
@@ -1166,9 +1203,10 @@ impl Cx<'_> {
                         "div" => "/",
                         _ => "%",
                     };
-                    let js = format!("({a} {symbol} {b})");
-                    let js = if *f32 { format!("Math.fround{js}") } else { js };
-                    Ok(pre.map(|_| js).typed(Ty::Float(*f32)))
+                    let js = format!("{a} {symbol} {b}");
+                    let whole = self.float(*kind) == FloatK::F64;
+                    let js = if whole { format!("({js})") } else { self.round(&js, *kind) };
+                    Ok(pre.map(|_| js).typed(Ty::Float(*kind)))
                 }
                 Ty::Str if name == "add" => Ok(pre.map(|_| format!("({a} + {b})")).typed(Ty::Str)),
                 other => self.fail(
@@ -1218,7 +1256,10 @@ impl Cx<'_> {
         let syn::Expr::Cast(cast) = expr else { return Err(()) };
         let span = cast.span();
         let target = self.module.read(&cast.ty);
-        let value = self.expr(&mut cast.expr, None)?;
+        // A float literal is of the type it is cast to, as in Rust.
+        let float = matches!(bare(&cast.expr), syn::Expr::Lit(it) if matches!(it.lit, syn::Lit::Float(_)))
+            && matches!(target, Ty::Float(_));
+        let value = self.expr(&mut cast.expr, float.then_some(&target))?;
         match (&value.ty, &target) {
             (from @ (Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char), Ty::Int(kind)) => {
                 let kind = *kind;
@@ -1242,10 +1283,7 @@ impl Cx<'_> {
                     Ty::Int(_) => {
                         *expr = syn::parse_quote_spanned!(span=> #path::<_, #ty>(#operand));
                     }
-                    Ty::Float(true) => {
-                        *expr = syn::parse_quote_spanned!(span=> #path_float::<#ty>(f64::from(#operand)));
-                    }
-                    Ty::Float(false) => {
+                    Ty::Float(_) => {
                         *expr = syn::parse_quote_spanned!(span=> #path_float::<#ty>(#operand));
                     }
                     _ => {}
@@ -1254,9 +1292,9 @@ impl Cx<'_> {
                     .map(|js| format!("rn.castInt({js}, {kind_js}, \"{source}\")"))
                     .typed(Ty::Int(kind)))
             }
-            (Ty::Int(_) | Ty::Float(_) | Ty::Bool, Ty::Float(f32)) => {
-                let kind = if *f32 { "\"f32\"" } else { "\"f64\"" };
-                Ok(value.map(|js| format!("rn.castFloat({js}, {kind})")).typed(Ty::Float(*f32)))
+            (Ty::Int(_) | Ty::Float(_) | Ty::Bool, Ty::Float(kind)) => {
+                let name = self.float_js(*kind);
+                Ok(value.map(|js| format!("rn.castFloat({js}, {name})")).typed(Ty::Float(*kind)))
             }
             (Ty::Int(_), Ty::Char) => {
                 Ok(value.map(|js| format!("rn.charFromU8({js})")).typed(Ty::Char))
@@ -1301,9 +1339,7 @@ impl Cx<'_> {
             if let Some((_, otherwise)) = &mut if_expr.else_branch {
                 self.w.open(&format!("if (!{matched}) {{"), None);
                 let other = self.else_branch(otherwise, target, expect)?;
-                if ty == Ty::Unit {
-                    ty = other;
-                }
+                ty = self.either(ty, other);
                 self.w.close("}");
             }
             return Ok(ty);
@@ -1316,12 +1352,19 @@ impl Cx<'_> {
             self.w.close("} else {");
             self.w.open("", None);
             let other = self.else_branch(otherwise, target, expect)?;
-            if ty == Ty::Unit {
-                ty = other;
-            }
+            ty = self.either(ty, other);
         }
         self.w.close("}");
         Ok(ty)
+    }
+
+    /// The type of a value that is one of two branches': where one has none
+    /// (it returns, or goes on with a loop) the other's.
+    fn either(&mut self, one: Ty, other: Ty) -> Ty {
+        match (one, other) {
+            (Ty::Unit, ty) | (ty, Ty::Unit) => ty,
+            (one, other) => self.unify(&one, &other),
+        }
     }
 
     fn else_branch(
@@ -1476,10 +1519,11 @@ impl Cx<'_> {
                     .unwrap_or_default();
                 self.w.open(&format!("{label}while (true) {{"), Some(span));
                 let saved = self.break_target.replace(target.map(ToOwned::to_owned));
+                let outer = self.break_ty.take();
                 self.block_into(&mut looped.body, None, None);
                 self.break_target = saved;
                 self.w.close("}");
-                Ok(self.break_ty.take().unwrap_or(Ty::Unit))
+                Ok(std::mem::replace(&mut self.break_ty, outer).unwrap_or(Ty::Unit))
             }
             syn::Expr::While(looped) => {
                 let label = looped

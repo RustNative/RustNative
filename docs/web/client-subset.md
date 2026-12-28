@@ -101,7 +101,11 @@ even, exactly as Rust does), `{:x}`, `{:X}`, `{:b}`, `{:o}`, and `{:?}` of
 strings, chars, integers and `bool` (not of floats, collections, options, or
 the module's types: join a collection's items instead). Floats display as
 Rust displays them (the shortest representation that round-trips), and an
-`f32` is computed and displayed as an `f32`.
+`f32` is computed and displayed as an `f32`. A float literal is of the type
+that what it meets decides, before or after it, and an `f64` where nothing
+does; the Rust is compiled with that type written out, so a literal whose
+type the translator got wrong (a field of a type from outside the module) is
+a compile error: write it, as in `0.5_f32`.
 
 **Strings.** Lengths are UTF-8 byte counts; comparison is by code point;
 `trim` uses Rust's `White_Space`. The methods: `len`, `is_empty`, `trim`,

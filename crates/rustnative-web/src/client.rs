@@ -2004,10 +2004,10 @@ pub mod rt {
         clippy::cast_precision_loss,
         reason = "saturating float-to-integer conversion is `as`'s own"
     )]
-    pub fn cast_float<T: Cast>(value: f64) -> T {
+    pub fn cast_float<T: Cast>(value: impl Into<f64>) -> T {
         // Narrow targets saturate, as `as` does; a wide result beyond
         // JavaScript's range is an overflow.
-        let saturated = saturate::<T>(value);
+        let saturated = saturate::<T>(value.into());
         if saturated.is_safe() { saturated } else { overflow("cast") }
     }
 

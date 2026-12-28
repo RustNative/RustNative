@@ -98,6 +98,10 @@ fn constant(js: &str) -> bool {
     if js.parse::<f64>().is_ok() && !js.contains(['e', 'E', 'I', 'N']) {
         return true;
     }
+    // A float literal whose type is not known yet (`Cx::number`).
+    if js.strip_prefix("\u{1}n").is_some_and(|rest| rest.find('\u{1}') == Some(rest.len() - 1)) {
+        return true;
+    }
     // A string literal from `emit::string` (JSON).
     js.len() >= 2
         && js.starts_with('"')

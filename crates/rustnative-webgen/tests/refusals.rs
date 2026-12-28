@@ -817,3 +817,61 @@ fn a_name_the_framework_has_is_held_to_the_frameworks_type() {
     assert!(held("Event", "Event") && held("Node", "Node"), "{rust}");
     assert_eq!(rust.matches("framework_type").count(), 4, "{rust}");
 }
+
+/// Web review 8: Rust is told the type the browser computes with, so a type
+/// the translator got wrong is a compile error and no other number.
+#[test]
+fn a_float_literal_is_written_with_the_type_the_browser_computes_with() {
+    let mut module: syn::ItemMod = syn::parse_quote! {
+        mod sample {
+            pub struct State { pub scale: f32 }
+            impl State {
+                pub fn update(&mut self, event: Event, fx: &mut Effects<()>) {
+                    let early = 0.25;
+                    self.scale = 0.5 * early;
+                    let free = 0.75;
+                    let text = format!("{}", 1.5 + self.scale);
+                    let outside = super::Item { ratio: 2.5 };
+                }
+                pub fn view(&self) -> Node { Node::label("x", "x") }
+            }
+        }
+    };
+    rustnative_webgen::translate(&mut module).unwrap();
+    let rust = quote!(#module).to_string();
+    for written in ["0.25f32", "0.5f32", "0.75f64", "1.5f32", "2.5f64"] {
+        assert!(rust.contains(written), "no `{written}` in {rust}");
+    }
+}
+
+#[test]
+fn a_float_constant_of_a_type_the_subset_cannot_see_is_refused() {
+    let unseen = |items| module_refusals(items).concat();
+    let refusal = "a float in a constant whose type the subset cannot see";
+    assert!(
+        unseen(quote!(
+            const ITEM: super::Item = super::Item { ratio: 0.1 };
+        ))
+        .contains(refusal)
+    );
+    assert_eq!(
+        unseen(quote!(
+            const ITEM: super::Item = super::Item { ratio: 0.1_f32 };
+        )),
+        ""
+    );
+    assert_eq!(
+        unseen(quote!(
+            const HALF: f32 = 0.5;
+        )),
+        ""
+    );
+    assert!(
+        unseen(quote!(
+            fn f() -> f64 {
+                consts::PI
+            }
+        ))
+        .contains("`consts::PI`")
+    );
+}

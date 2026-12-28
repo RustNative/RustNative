@@ -183,7 +183,7 @@ impl Cx<'_> {
 
 /// Rust's tokens as a person writes them: `a.id == b.id`, where the tokens
 /// by themselves print as `a . id == b . id`.
-fn source(tokens: TokenStream) -> String {
+pub fn source(tokens: TokenStream) -> String {
     /// What stands before the next token.
     #[derive(PartialEq, Clone, Copy)]
     enum Before {

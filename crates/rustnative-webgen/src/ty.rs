@@ -58,6 +58,22 @@ impl IntK {
     }
 }
 
+/// A float type; `Var` is a literal's whose type is not known yet, as an
+/// integer's is (web review 8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloatK {
+    F32,
+    F64,
+    Var(u32),
+}
+
+impl FloatK {
+    /// Its name; a literal nothing decides is an `f64`, as in Rust.
+    pub fn name(self) -> &'static str {
+        if self == Self::F32 { "f32" } else { "f64" }
+    }
+}
+
 /// The framework's types (and the standard library's errors) by name: what
 /// each is here, and whether it is `Copy`, which
 /// `every_framework_type_is_copied_as_rust_copies_it` holds to the types
@@ -122,8 +138,7 @@ pub static FRAMEWORK: &[(&str, Ty, bool)] = &[
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum Ty {
     Int(IntK),
-    /// `true` for `f32`.
-    Float(bool),
+    Float(FloatK),
     Bool,
     Char,
     Str,
@@ -222,7 +237,7 @@ impl fmt::Display for Ty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Int(kind) => f.write_str(kind.name()),
-            Self::Float(f32) => f.write_str(if *f32 { "f32" } else { "f64" }),
+            Self::Float(kind) => f.write_str(kind.name()),
             Self::Bool => f.write_str("bool"),
             Self::Char => f.write_str("char"),
             Self::Str => f.write_str("String"),
@@ -330,8 +345,7 @@ impl Ty {
     /// The display kind `rn.display` takes.
     pub fn display_kind(&self) -> &'static str {
         match self {
-            Self::Float(true) => "f32",
-            Self::Float(false) => "f64",
+            Self::Float(kind) => kind.name(),
             Self::Int(_) => "int",
             Self::Str | Self::NodeId => "str",
             Self::Char => "char",
@@ -438,8 +452,8 @@ pub fn read(ty: &syn::Type, local: &dyn Fn(&str) -> bool) -> Ty {
                 return Ty::Adt(name);
             }
             match name.as_str() {
-                "f64" => Ty::Float(false),
-                "f32" => Ty::Float(true),
+                "f64" => Ty::Float(FloatK::F64),
+                "f32" => Ty::Float(FloatK::F32),
                 "bool" => Ty::Bool,
                 "char" => Ty::Char,
                 "String" | "str" => Ty::Str,

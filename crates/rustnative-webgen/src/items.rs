@@ -8,7 +8,7 @@ use syn::spanned::Spanned;
 
 use crate::compare::unnamed;
 use crate::emit::{Writer, ident, string};
-use crate::ty::{IntK, Ty, read};
+use crate::ty::{FloatK, IntK, Ty, read};
 use crate::{Translation, refuse};
 
 /// A struct's fields.
@@ -318,6 +318,8 @@ pub struct Cx<'a> {
     pub scopes: Vec<Vec<(String, Binding)>>,
     pub names: HashSet<String>,
     pub vars: Vec<Option<IntK>>,
+    /// What each float literal without a type became, once that is known.
+    pub floats: Vec<Option<FloatK>>,
     pub temps: u32,
     pub errors: Vec<syn::Error>,
     pub ret: Ty,
@@ -350,6 +352,7 @@ impl<'a> Cx<'a> {
             scopes: vec![Vec::new()],
             names: module.top_level_names(),
             vars: Vec::new(),
+            floats: Vec::new(),
             temps: 0,
             errors: Vec::new(),
             ret: Ty::Unit,
@@ -477,6 +480,92 @@ impl<'a> Cx<'a> {
         }
     }
 
+    pub fn fresh_float(&mut self) -> FloatK {
+        self.floats.push(None);
+        FloatK::Var(u32::try_from(self.floats.len() - 1).unwrap_or(0))
+    }
+
+    /// What the type of each float literal became.
+    pub fn float_kinds(&self) -> Vec<FloatK> {
+        (0..self.floats.len())
+            .map(|index| self.float(FloatK::Var(u32::try_from(index).unwrap_or(0))))
+            .collect()
+    }
+
+    /// The float type `kind` is known to be, if it is.
+    pub fn float(&self, kind: FloatK) -> FloatK {
+        let mut kind = kind;
+        // Each step goes to another literal's type, and never in a circle.
+        for _ in 0..=self.floats.len() {
+            let FloatK::Var(index) = kind else { break };
+            let Some(next) = self.floats.get(index as usize).copied().flatten() else { break };
+            kind = next;
+        }
+        kind
+    }
+
+    /// Makes two float types one, and gives it. Two different ones stay so:
+    /// Rust refuses them itself, as each literal is written with its type.
+    pub fn unify_float(&mut self, a: FloatK, b: FloatK) -> FloatK {
+        let (a, b) = (self.float(a), self.float(b));
+        let (literal, other) = if matches!(a, FloatK::Var(_)) { (a, b) } else { (b, a) };
+        if let (FloatK::Var(index), true) = (literal, a != b) {
+            if let Some(slot) = self.floats.get_mut(index as usize) {
+                *slot = Some(other);
+            }
+        }
+        other
+    }
+
+    /// Makes the float types in `got` those of `want`, where a value of
+    /// `got` is one of `want`.
+    pub fn meet(&mut self, want: &Ty, got: &Ty) {
+        match (want, got) {
+            (Ty::Float(x), Ty::Float(y)) => {
+                self.unify_float(*x, *y);
+            }
+            (Ty::Vec(x) | Ty::Array(x), Ty::Vec(y) | Ty::Array(y))
+            | (Ty::Opt(x), Ty::Opt(y))
+            | (Ty::Iter(x, _), Ty::Iter(y, _))
+            | (Ty::Mut(x), Ty::Mut(y)) => self.meet(x, y),
+            (Ty::Tuple(x), Ty::Tuple(y)) => {
+                x.iter().zip(y).for_each(|(x, y)| self.meet(x, y));
+            }
+            (Ty::Res(ok, err), Ty::Res(other, failed)) => {
+                self.meet(ok, other);
+                self.meet(err, failed);
+            }
+            _ => {}
+        }
+    }
+
+    /// A float type as a JavaScript string literal, by a placeholder where
+    /// it is not known yet.
+    pub fn float_js(&self, kind: FloatK) -> String {
+        match self.float(kind) {
+            FloatK::Var(index) => format!("\"\u{1}k{index}\u{1}\""),
+            known => format!("\"{}\"", known.name()),
+        }
+    }
+
+    /// `js` rounded to its type: an `f32`'s operations are computed as an
+    /// `f64`'s, and rounded.
+    pub fn round(&self, js: &str, kind: FloatK) -> String {
+        match self.float(kind) {
+            FloatK::F32 => format!("Math.fround({js})"),
+            FloatK::F64 => js.to_owned(),
+            FloatK::Var(index) => format!("\u{1}r{index}\u{1}({js})"),
+        }
+    }
+
+    /// The number written with `digits`.
+    pub fn number(&self, digits: &str, kind: FloatK) -> String {
+        match self.float(kind) {
+            FloatK::Var(index) => format!("\u{1}n{index}:{digits}\u{1}"),
+            known => number_js(digits, known),
+        }
+    }
+
     /// Whether a value of type `got` can stand where `want` is expected,
     /// making literal kinds one as [`Cx::unify`] does: integer kinds must
     /// agree, and an integer never stands for another scalar or the reverse.
@@ -484,6 +573,10 @@ impl<'a> Cx<'a> {
         let scalar = |ty: &Ty| matches!(ty, Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str);
         match (want, got) {
             (Ty::Int(x), Ty::Int(y)) => self.unify_int(*x, *y),
+            (Ty::Float(_), Ty::Float(_)) => {
+                self.meet(want, got);
+                true
+            }
             (Ty::Vec(x) | Ty::Array(x), Ty::Vec(y) | Ty::Array(y))
             | (Ty::Opt(x), Ty::Opt(y))
             | (Ty::Mut(x), Ty::Mut(y)) => self.fits(x, y),
@@ -499,6 +592,13 @@ impl<'a> Cx<'a> {
             (Ty::Int(x), Ty::Int(y)) => {
                 self.unify_int(*x, *y);
                 Ty::Int(self.resolve(*x))
+            }
+            (Ty::Float(x), Ty::Float(y)) => Ty::Float(self.unify_float(*x, *y)),
+            (Ty::Tuple(x), Ty::Tuple(y)) if x.len() == y.len() => {
+                Ty::Tuple(x.iter().zip(y).map(|(x, y)| self.unify(x, y)).collect())
+            }
+            (Ty::Res(ok, err), Ty::Res(other, failed)) => {
+                Ty::Res(Box::new(self.unify(ok, other)), Box::new(self.unify(err, failed)))
             }
             (Ty::Vec(x), Ty::Vec(y) | Ty::Array(y)) => Ty::Vec(Box::new(self.unify(x, y))),
             (Ty::Array(x), Ty::Vec(y) | Ty::Array(y)) => Ty::Array(Box::new(self.unify(x, y))),
@@ -527,9 +627,15 @@ impl<'a> Cx<'a> {
         self.errors.push(error);
     }
 
-    /// Resolves integer placeholders in the written lines.
-    pub fn finish(self) -> (Writer, Vec<syn::Error>) {
-        let Self { w, vars, errors, .. } = self;
+    /// Resolves the placeholders of literals' types in the written lines.
+    pub fn finish(mut self) -> (Writer, Vec<syn::Error>) {
+        let floats: Vec<FloatK> = self.float_kinds();
+        let w = std::mem::take(&mut self.w);
+        let Self { vars, errors, .. } = self;
+        let float = |index: &str| {
+            let index = index.parse::<usize>().ok();
+            index.and_then(|index| floats.get(index).copied()).unwrap_or(FloatK::F64)
+        };
         let resolve = |index: u32| {
             let mut kind = IntK::Var(index);
             for _ in 0..64 {
@@ -553,7 +659,18 @@ impl<'a> Cx<'a> {
                 let mut inside = true;
                 for part in parts {
                     if inside {
-                        out.push_str(resolve(part.parse().unwrap_or(0)));
+                        if let Some(index) = part.strip_prefix('k') {
+                            out.push_str(float(index).name());
+                        } else if let Some(index) = part.strip_prefix('r') {
+                            let rounds = float(index) == FloatK::F32;
+                            out.push_str(if rounds { "Math.fround" } else { "" });
+                        } else if let Some((index, digits)) =
+                            part.strip_prefix('n').and_then(|part| part.split_once(':'))
+                        {
+                            out.push_str(&number_js(digits, float(index)));
+                        } else {
+                            out.push_str(resolve(part.parse().unwrap_or(0)));
+                        }
                     } else {
                         out.push_str(part);
                     }
@@ -564,6 +681,17 @@ impl<'a> Cx<'a> {
             errors,
         )
     }
+}
+
+/// The JavaScript number that is the `kind` written with `digits`: an `f32`
+/// by the exact value it has, as reading its digits as an `f64` and rounding
+/// that can give its neighbour.
+fn number_js(digits: &str, kind: FloatK) -> String {
+    let value = match kind {
+        FloatK::F32 => digits.parse::<f32>().map(f64::from),
+        _ => digits.parse::<f64>(),
+    };
+    value.map_or_else(|_| digits.to_owned(), |value| format!("{value:?}"))
 }
 
 impl Writer {
@@ -893,14 +1021,26 @@ fn signature(sig: &syn::Signature, local: &dyn Fn(&str) -> bool) -> FnSig {
     FnSig { params, ret, receiver }
 }
 
-/// Writes resolved integer kinds in place of their placeholders.
-struct Kinds<'a>(&'a [&'static str]);
+/// Writes resolved kinds in place of their placeholders: of the integers
+/// that rewritten arithmetic names, and of the float literals.
+struct Kinds<'a>(&'a [&'static str], &'a [FloatK]);
+
+/// The suffix of a float literal whose type is not known yet: Rust is told
+/// the type the browser computes with, so that it refuses another one.
+pub const FLOAT_SUFFIX: &str = "rn_float_";
 
 impl Kinds<'_> {
     /// The kind a placeholder identifier stands for.
     fn kind(&self, ident: &proc_macro2::Ident) -> Option<&'static str> {
         let index = ident.to_string().strip_prefix("__rn_int_")?.parse::<usize>().ok()?;
         self.0.get(index).copied()
+    }
+
+    /// The float literal `text` with the type that its placeholder became.
+    fn number(&self, text: &str, span: Span) -> Option<syn::LitFloat> {
+        let (digits, index) = text.split_once(FLOAT_SUFFIX)?;
+        let kind = self.1.get(index.parse::<usize>().ok()?)?;
+        Some(syn::LitFloat::new(&format!("{digits}{}", kind.name()), span))
     }
 
     fn tokens(&self, tokens: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
@@ -919,7 +1059,11 @@ impl Kinds<'_> {
                     inner.set_span(group.span());
                     proc_macro2::TokenTree::Group(inner)
                 }
-                other => other,
+                proc_macro2::TokenTree::Literal(literal) => {
+                    let number = self.number(&literal.to_string(), literal.span());
+                    proc_macro2::TokenTree::Literal(number.map_or(literal, |it| it.token()))
+                }
+                sign @ proc_macro2::TokenTree::Punct(_) => sign,
             })
             .collect()
     }
@@ -939,6 +1083,12 @@ impl syn::visit_mut::VisitMut for Kinds<'_> {
             return;
         }
         syn::visit_mut::visit_type_mut(self, ty);
+    }
+
+    fn visit_lit_float_mut(&mut self, float: &mut syn::LitFloat) {
+        if let Some(number) = self.number(&float.to_string(), float.span()) {
+            *float = number;
+        }
     }
 
     // An operand inside a macro's arguments (`format!("{}", n + 1)`) is a
@@ -1039,7 +1189,8 @@ fn function(
     cx.body(&mut function.block, &ret);
     cx.w.close("}");
     let kinds: Vec<&'static str> = cx.kinds.iter().map(|kind| cx.resolve(*kind).name()).collect();
-    syn::visit_mut::VisitMut::visit_block_mut(&mut Kinds(&kinds), &mut function.block);
+    let floats = cx.float_kinds();
+    syn::visit_mut::VisitMut::visit_block_mut(&mut Kinds(&kinds, &floats), &mut function.block);
     let (written, mut refusals) = cx.finish();
     out.append(written);
     errors.append(&mut refusals);
@@ -1218,6 +1369,14 @@ pub fn translate_module(module: &mut syn::ItemMod) -> Result<Translation, Vec<sy
                 // checked `rt::` call is not `const`.
                 let mut expr = item.expr.clone();
                 match cx.expr(&mut expr, Some(&ty)) {
+                    // What rustc would refuse in a function it accepts here,
+                    // as the constant stays as it is written.
+                    Ok(_) if cx.float_kinds().iter().any(|it| matches!(it, FloatK::Var(_))) => cx
+                        .error(refuse(
+                            item.expr.span(),
+                            "a float in a constant whose type the subset cannot see",
+                            "write its type, as in `0.5_f32`",
+                        )),
                     Ok(value) if !value.has_statements() => {
                         let line =
                             format!("const {} = {};", ident(&item.ident.to_string()), value.js);
