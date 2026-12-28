@@ -182,9 +182,11 @@ impl StateCache {
     }
 
     /// Reports, once, that this window does not persist.
-    fn note_unpersisted(&mut self, key: &str) {
+    fn note_unpersisted(&mut self) {
         if let Some(why) = self.unpersisted.take() {
-            self.report(key, why);
+            // Not under the value's key, where the next report of the value
+            // would replace it.
+            self.report(&why.clone(), why);
         }
     }
 
@@ -192,7 +194,7 @@ impl StateCache {
     /// the store's (read once, then remembered). An unreadable key reads as
     /// nothing, so its component shows its default rather than failing.
     fn read(&mut self, key: &str) -> Option<Vec<u8>> {
-        self.note_unpersisted(key);
+        self.note_unpersisted();
         match self.values.get(key) {
             Some(value) => value.clone(),
             None => self.load(key),
@@ -200,7 +202,7 @@ impl StateCache {
     }
 
     fn write(&mut self, key: &str, value: Option<Vec<u8>>) {
-        self.note_unpersisted(key);
+        self.note_unpersisted();
         if self.unreadable.contains(key) || self.undecodable.contains(key) {
             // The value was computed from a default shown in place of what
             // is stored: refused. Loading an unreadable key again lets the
@@ -281,9 +283,12 @@ impl StateCache {
 
     /// A window opens again on the buffer that the one before it left: only
     /// what is not known to be stored counts. Everything else is read again,
-    /// as another process may have changed it.
+    /// as another process may have changed it, and what could not be read is
+    /// refused and reported only if it still cannot be.
     pub(crate) fn reopen(&mut self) {
-        let Self { values, dirty, writing, .. } = self;
+        let Self { values, dirty, writing, unreadable, undecodable, .. } = self;
+        unreadable.clear();
+        undecodable.clear();
         values.retain(|key, _| {
             dirty.contains_key(key)
                 || writing.as_ref().is_some_and(|writing| writing.keys.contains_key(key))
@@ -1033,6 +1038,50 @@ mod tests {
         )]
         let _ = cache.borrow_mut().flush();
         assert_eq!(inner.load("a/n").unwrap().as_deref(), Some(&b"\"not a number\""[..]));
+    }
+
+    // L3-RP4: what could not be read in the window before was refused in the
+    // next one too, though another process had taken it away.
+    #[test]
+    fn a_window_that_opens_again_judges_anew_what_could_not_be_read() {
+        let inner = MemoryStateStore::new();
+        inner.save("w/n", b"\"not a number\"").unwrap();
+        let store = Arc::new(NoQuarantine(inner.clone()));
+        let cache = Rc::new(RefCell::new(StateCache::new(Some(store))));
+        let value = Persisted::new("w/n".to_owned(), 1u32, Rc::clone(&cache));
+        assert_eq!(value.get(), 1);
+        assert!(cache.borrow_mut().flush().is_err(), "it could not be set aside");
+        inner.remove("w/n").unwrap();
+        cache.borrow_mut().reopen();
+        assert_eq!(value.get(), 1);
+        value.set(&2);
+        cache.borrow_mut().flush().expect("nothing is there to keep");
+        assert_eq!(inner.load("w/n").unwrap().as_deref(), Some(&b"2"[..]));
+
+        let store = Arc::new(UnreadableOnce { inner, failed: false.into() });
+        let cache = Rc::new(RefCell::new(StateCache::new(Some(store.clone()))));
+        let value = Persisted::new("w/n".to_owned(), 1u32, Rc::clone(&cache));
+        for window in ["first", "second"] {
+            store.failed.store(false, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(value.get(), 1);
+            assert!(cache.borrow_mut().flush().is_err(), "reported in the {window} window");
+            cache.borrow_mut().reopen();
+        }
+        assert_eq!(value.get(), 2);
+    }
+
+    #[test]
+    fn a_window_that_does_not_persist_says_so_beside_what_else_went_wrong() {
+        let cache = StateCache::unpersisted("`About` does not persist".to_owned());
+        let cache = Rc::new(RefCell::new(cache));
+        // No key of a map in JSON.
+        let value =
+            Persisted::new("n".to_owned(), HashMap::<(u8, u8), u8>::new(), Rc::clone(&cache));
+        assert!(value.get().is_empty());
+        value.set(&HashMap::from([((1, 2), 3)]));
+        let told = cache.borrow_mut().flush().unwrap_err().to_string();
+        assert!(told.contains("`About` does not persist"), "{told}");
+        assert!(told.contains("`n` could not be serialized"), "{told}");
     }
 
     // L3-F10 migration: a value saved under the root type's name is read
