@@ -2098,3 +2098,362 @@ mod moves {
         }
     }
 }
+
+// ---------------------------------------------------------------------
+// The engine against a CSS flexbox engine (OWED: Task 3.3 step 4). The web
+// backend has the browser compute the layout, from the CSS that
+// `docs/web/layout-mapping.md` states; `taffy` computes the same CSS here.
+// ---------------------------------------------------------------------
+
+#[allow(clippy::expect_used, reason = "a failed expectation in a test is the test failing")]
+mod flexbox {
+    use proptest::prelude::*;
+    use taffy::prelude::{
+        AlignSelf, AvailableSpace, FlexDirection, FromLength, TaffyMaxContent as _, TaffyTree,
+        TraversePartialTree as _, auto, length, percent, zero,
+    };
+
+    use rustnative_core::{
+        Alignment, ColumnStyle, EdgeInsets, IntrinsicMeasurer, LayoutEngine, LayoutStyle, Node,
+        NodeId, NodeKind, RowStyle, Size, SizeMode, TreeSnapshot,
+    };
+
+    /// Every length is a multiple of this, so that space shared by two or
+    /// four children in each of four levels, and halved to centre one, stays
+    /// a whole number: the engine gives whole pixels and a browser does not
+    /// ("Pixel distribution" in the mapping).
+    const UNIT: u32 = 512;
+    const LETTER: u32 = 8 * UNIT;
+    const LINE: u32 = 32 * UNIT;
+
+    /// Text that is one word, breaks at any letter and has at least one to a
+    /// line.
+    struct Letters;
+
+    impl IntrinsicMeasurer for Letters {
+        // In a row too narrow for them, texts give way down to their widest
+        // word, which the page does not do ("Flexbox" in the mapping): these
+        // have nothing to give.
+        fn breaks_inside_words(&self) -> bool {
+            false
+        }
+
+        fn measure(&self, _: NodeKind, text: Option<&str>, max_width: Option<i32>) -> Size {
+            let letters = u32::try_from(text.map_or(0, str::len)).expect("short");
+            let room = max_width.map_or(u32::MAX, |width| u32::try_from(width).unwrap_or(0));
+            let per_line = (room / LETTER).max(1);
+            Size::new((letters * LETTER).min(room), letters.div_ceil(per_line) * LINE)
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    struct Item {
+        layout: LayoutStyle,
+        content: Content,
+    }
+
+    #[derive(Debug, Clone)]
+    enum Content {
+        Text(usize),
+        Flow { row: bool, gap: i32, padding: EdgeInsets, align: Alignment, items: Vec<Item> },
+    }
+
+    fn units(range: std::ops::Range<u32>) -> impl Strategy<Value = u32> {
+        range.prop_map(|count| count * UNIT)
+    }
+
+    fn insets() -> impl Strategy<Value = EdgeInsets> {
+        let side = || units(0..12).prop_map(SizeMode::px);
+        (side(), side(), side(), side()).prop_map(|(top, end, bottom, start)| EdgeInsets {
+            top,
+            end,
+            bottom,
+            start,
+        })
+    }
+
+    fn mode() -> impl Strategy<Value = SizeMode> {
+        prop_oneof![
+            Just(SizeMode::Auto),
+            Just(SizeMode::Fill),
+            units(0..400).prop_map(SizeMode::Fixed)
+        ]
+    }
+
+    fn alignment() -> impl Strategy<Value = Alignment> {
+        prop_oneof![
+            Just(Alignment::Start),
+            Just(Alignment::Center),
+            Just(Alignment::End),
+            Just(Alignment::Stretch),
+        ]
+    }
+
+    fn layout() -> impl Strategy<Value = LayoutStyle> {
+        (mode(), mode(), insets(), proptest::option::of(alignment())).prop_map(
+            |(width, height, margin, align)| {
+                let layout = LayoutStyle::new().width(width).height(height).margin(margin);
+                align.map_or(layout, |align| layout.align_self(align))
+            },
+        )
+    }
+
+    fn item() -> impl Strategy<Value = Item> {
+        let text = (layout(), 0..60_usize)
+            .prop_map(|(layout, letters)| Item { layout, content: Content::Text(letters) });
+        text.prop_recursive(3, 24, 4, |inner| {
+            let items = proptest::collection::vec(inner, 0..5);
+            (layout(), any::<bool>(), units(0..16), insets(), alignment(), items).prop_map(
+                |(layout, row, gap, padding, align, mut items)| {
+                    // Three equal shares are no whole number.
+                    let fills = |item: &Item| {
+                        (if row { item.layout.width } else { item.layout.height }) == SizeMode::Fill
+                    };
+                    if items.iter().filter(|item| fills(item)).count() == 3 {
+                        items.retain(|item| !fills(item));
+                    }
+                    let gap = SizeMode::px(gap);
+                    Item { layout, content: Content::Flow { row, gap, padding, align, items } }
+                },
+            )
+        })
+    }
+
+    fn window() -> impl Strategy<Value = (u32, u32)> {
+        (units(0..1500), units(0..1500))
+    }
+
+    /// An item as the framework's node and as the element the page makes of
+    /// it, with the identity of each node made so far.
+    struct Pair {
+        web: TaffyTree<String>,
+        ids: Vec<(NodeId, taffy::NodeId, EdgeInsets)>,
+    }
+
+    impl Pair {
+        fn add(&mut self, item: &Item, row: bool, align: Alignment) -> (Node, taffy::NodeId) {
+            let key = format!("n{}", self.ids.len());
+            let id = NodeId::from_key(&key);
+            let at = self.ids.len();
+            self.ids.push((id, taffy::NodeId::new(0), EdgeInsets::all(0)));
+            let (layout, mut style) = css(item.layout, row, align);
+            let (node, made) = match &item.content {
+                Content::Text(letters) => {
+                    let text = "x".repeat(*letters);
+                    let made = self.web.new_leaf_with_context(style, text.clone());
+                    (Node::label_with_layout(key, text, layout), made)
+                }
+                Content::Flow { row, gap, padding, align, items } => {
+                    let (nodes, ids): (Vec<_>, Vec<_>) =
+                        items.iter().map(|item| self.add(item, *row, *align)).unzip();
+                    self.ids[at].2 = *padding;
+                    style.padding = sides(*padding);
+                    style.gap = taffy::Size { width: px(*gap), height: px(*gap) };
+                    let node = if *row {
+                        let style = RowStyle::new().gap(*gap).padding(*padding).align_items(*align);
+                        Node::row_with_layout(key, nodes, layout, style)
+                    } else {
+                        style.flex_direction = FlexDirection::Column;
+                        let style =
+                            ColumnStyle::new().gap(*gap).padding(*padding).align_items(*align);
+                        Node::column_with_layout(key, nodes, layout, style)
+                    };
+                    (node, self.web.new_with_children(style, &ids))
+                }
+            };
+            self.ids[at].1 = made.expect("a new element");
+            (node, self.ids[at].1)
+        }
+    }
+
+    #[allow(clippy::cast_precision_loss, reason = "every length is a small multiple of `UNIT`")]
+    fn px<T: FromLength>(value: i32) -> T {
+        length(value as f32)
+    }
+
+    fn sides<T: FromLength>(insets: EdgeInsets) -> taffy::Rect<T> {
+        taffy::Rect {
+            left: px(insets.start),
+            right: px(insets.end),
+            top: px(insets.top),
+            bottom: px(insets.bottom),
+        }
+    }
+
+    /// The table "A child in a column" of the mapping, as
+    /// `rustnative_web::css::layout_css` writes it, with two differences the
+    /// mapping names under "Flexbox" taken out: a child that does not stretch
+    /// has no margins across its container, and one with a natural width there
+    /// is capped as one with a fixed width is (a height: `too_little_room`).
+    fn css(mut layout: LayoutStyle, row: bool, align: Alignment) -> (LayoutStyle, taffy::Style) {
+        let (main, cross) =
+            if row { (layout.width, layout.height) } else { (layout.height, layout.width) };
+        let align = layout.align_self.unwrap_or(align);
+        let stretches =
+            cross == SizeMode::Fill || (cross == SizeMode::Auto && align == Alignment::Stretch);
+        let natural_height = row && cross == SizeMode::Auto;
+        let most = if stretches || natural_height { auto() } else { percent(1.0_f32) };
+        if !stretches {
+            let margin = &mut layout.margin;
+            let across = if row {
+                [&mut margin.top, &mut margin.bottom]
+            } else {
+                [&mut margin.start, &mut margin.end]
+            };
+            for side in across {
+                *side = 0;
+            }
+        }
+        let size = |mode| match mode {
+            SizeMode::Fixed(value) => px(SizeMode::px(value)),
+            SizeMode::Auto | SizeMode::Fill => auto(),
+        };
+        let style = taffy::Style {
+            size: taffy::Size { width: size(layout.width), height: size(layout.height) },
+            min_size: zero(),
+            max_size: if row {
+                taffy::Size { width: auto(), height: most }
+            } else {
+                taffy::Size { width: most, height: auto() }
+            },
+            margin: sides(layout.margin),
+            align_self: Some(match align {
+                _ if stretches => AlignSelf::STRETCH,
+                Alignment::Start | Alignment::Stretch => AlignSelf::FLEX_START,
+                Alignment::Center => AlignSelf::CENTER,
+                Alignment::End => AlignSelf::FLEX_END,
+            }),
+            flex_grow: if main == SizeMode::Fill { 1.0 } else { 0.0 },
+            flex_shrink: 0.0,
+            ..taffy::Style::DEFAULT
+        };
+        (layout, style)
+    }
+
+    /// The width a box with a natural one came to, where its children's
+    /// `max-width:100%` counts from it. A browser lays them out in that width;
+    /// taffy takes their heights before it has it (measured in Edge 159).
+    fn natural_width(web: &TaffyTree<String>, element: taffy::NodeId) -> Option<f32> {
+        let parent = web.parent(element).expect("inside the window");
+        let [style, of_parent] = [element, parent].map(|of| web.style(of).expect("a style"));
+        let given = if of_parent.flex_direction == FlexDirection::Row {
+            style.flex_grow > 0.0
+        } else {
+            style.align_self == Some(AlignSelf::STRETCH)
+        };
+        let natural = !given && style.size.width == auto() && web.child_count(element) > 0;
+        natural.then(|| web.layout(element).expect("placed").size.width)
+    }
+
+    /// The room a row has for a child whose natural height is more than that,
+    /// where the engine caps the child and the page does not.
+    fn too_little_room(web: &TaffyTree<String>, element: taffy::NodeId) -> Option<f32> {
+        let row = web.parent(element).expect("inside the window");
+        let [style, of_row] = [element, row].map(|of| web.style(of).expect("a style"));
+        let [own, room] = [element, row].map(|of| web.layout(of).expect("placed"));
+        let room = room.content_box_height().max(0.0);
+        let natural = of_row.flex_direction == FlexDirection::Row
+            && style.size.height == auto()
+            && style.align_self != Some(AlignSelf::STRETCH);
+        (natural && own.size.height > room).then_some(room)
+    }
+
+    /// Text in the browser: as wide as its letters or as the room there is.
+    #[allow(clippy::cast_possible_truncation, reason = "whole numbers, far below `i32::MAX`")]
+    fn measure(text: &str, known: Option<f32>, room: AvailableSpace) -> taffy::Size<f32> {
+        let width = known.or(match room {
+            AvailableSpace::Definite(width) => Some(width),
+            AvailableSpace::MinContent => Some(0.0),
+            AvailableSpace::MaxContent => None,
+        });
+        let size = Letters.measure(NodeKind::Label, Some(text), width.map(|width| width as i32));
+        taffy::Size { width: size.width, height: size.height }.map(|side| px(SizeMode::px(side)))
+    }
+
+    // Task 3.3 step 4: the mapping says a browser's flexbox computes what the
+    // engine would.
+    #[test]
+    #[allow(clippy::float_cmp, reason = "whole numbers on both sides")]
+    fn a_page_places_columns_and_rows_where_the_engine_does() {
+        let left_out = std::cell::Cell::new(0);
+        proptest!(ProptestConfig::with_cases(2_000), |(
+            item in item(),
+            (width, height) in window(),
+        )| {
+            let mut pair = Pair { web: TaffyTree::new(), ids: Vec::new() };
+            pair.web.disable_rounding();
+            let (node, element) = pair.add(&item, false, Alignment::Stretch);
+
+            let bare = ColumnStyle::new().gap(0).padding(EdgeInsets::all(0));
+            let root = Node::column_with_layout("root", [node], LayoutStyle::new(), bare);
+            let snapshot = TreeSnapshot::from_node(&root).expect("unique keys");
+            let window = Size::new(width, height);
+            let ours = LayoutEngine::new().layout_with(&snapshot, window, &Letters);
+            // The mapping names this difference too: a CSS box holds its padding.
+            if pair.ids.iter().any(|(id, _, padding)| {
+                ours[id].width < padding.horizontal() || ours[id].height < padding.vertical()
+            }) {
+                left_out.set(left_out.get() + 1);
+                return Err(TestCaseError::reject("a box smaller than its padding"));
+            }
+
+            let body = taffy::Style {
+                flex_direction: FlexDirection::Column,
+                size: taffy::Size { width, height }.map(|side| px(SizeMode::px(side))),
+                ..taffy::Style::DEFAULT
+            };
+            let body = pair.web.new_with_children(body, &[element]).expect("a new element");
+            place(&mut pair.web, body);
+            // From the outermost in, widths first: a height follows them.
+            for (_, element, _) in &pair.ids {
+                if let Some(width) = natural_width(&pair.web, *element) {
+                    let mut style = pair.web.style(*element).expect("a style").clone();
+                    style.size.width = length(width);
+                    pair.web.set_style(*element, style).expect("a known element");
+                    place(&mut pair.web, body);
+                }
+            }
+            // From the outermost in: `max-height:100%` would not do, as it is
+            // nothing where the row's own height is natural.
+            for (_, element, _) in &pair.ids {
+                if let Some(room) = too_little_room(&pair.web, *element) {
+                    let mut style = pair.web.style(*element).expect("a style").clone();
+                    style.size.height = length(room);
+                    pair.web.set_style(*element, style).expect("a known element");
+                    place(&mut pair.web, body);
+                }
+            }
+
+            for (id, element, _) in &pair.ids {
+                let taffy::Layout { location, size, .. } = pair.web.layout(*element).expect("placed");
+                let rect = ours[id];
+                let engine = [rect.x, rect.y, rect.width, rect.height].map(f64::from);
+                let page = [location.x, location.y, size.width, size.height].map(f64::from);
+                prop_assert_eq!(engine, page, "{:?}", id);
+            }
+        });
+        println!("left out for a box smaller than its padding: {} beside 2000", left_out.get());
+    }
+
+    /// Lays the page out as a browser does.
+    fn place(web: &mut TaffyTree<String>, body: taffy::NodeId) {
+        web.compute_layout_with_measure(
+            body,
+            taffy::Size::MAX_CONTENT,
+            |inputs, _, text, style| {
+                taffy::compute_leaf_layout(
+                    inputs,
+                    style,
+                    |_, _| 0.0,
+                    |known, room| {
+                        let size = text.map_or(taffy::Size::ZERO, |text| {
+                            measure(text, known.width, room.width)
+                        });
+                        known.unwrap_or(size)
+                    },
+                )
+            },
+        )
+        .expect("a layout");
+    }
+}

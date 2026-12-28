@@ -80,6 +80,8 @@ inspect-in-release = []
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "test-util"] }
 proptest = "1"
+# The flexbox the layout engine is compared with (`tests/property_tests.rs`).
+taffy = { version = "0.17", default-features = false, features = ["std", "flexbox", "taffy_tree"] }
 
 # The scheduler's models run every interleaving on Ubuntu, with `--cfg loom`.
 [target.'cfg(target_os = "linux")'.dev-dependencies]

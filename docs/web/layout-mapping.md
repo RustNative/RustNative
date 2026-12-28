@@ -112,6 +112,22 @@ Named here rather than discovered:
   own rule, in whole pixels. In a grid with less room than their content asks
   for, a browser narrows `auto` columns of text, and the engine keeps each as
   wide as its text is on one line.
+- **Flexbox: a margin beside a capped size.** The engine caps a fixed cross
+  size at the space its margins leave; `max-width:100%` caps it at the whole
+  space, so where it is capped a child with margins is wider by them, and
+  reaches past its container's content box.
+- **Flexbox: a natural size wider than the space.** The engine caps a cross
+  `Auto` under `Start`, `Center` or `End` at the space available and lets its
+  content reach past it; in the browser the child itself grows past the space,
+  as far as its content cannot be made narrower.
+- **Flexbox: a row too narrow for its texts.** The engine lets text in it give
+  way, the longest first, down to its widest word, so that it wraps; the
+  page's `flex:0 0 auto` leaves each text on one line, and the row overflows.
+  Owed: the page is to follow.
+- **Flexbox: less space than the padding.** A CSS box is never smaller than
+  its own padding; the engine gives a container the size it was told, or the
+  space there is, and its padding reaches past it. By the table above the
+  engine is right (`Fixed(n)` is exactly `n`); it is owed.
 - **Text metrics.** Wrapping and natural sizes come from the browser's fonts,
   so a label's measured size differs from a native backend's by what the
   fonts differ by.
@@ -145,6 +161,13 @@ the framework. `rem` is the CSS `rem`. The framework rounds nothing: the
 browser lays out in fractional CSS pixels.
 
 ## Verified
+
+`a_page_places_columns_and_rows_where_the_engine_does`
+(`crates/rustnative-core/tests/property_tests.rs`) lays out 2 000 generated
+trees of columns, rows and text, with every size mode, alignment, margin,
+padding and gap, by the engine and by a flexbox implementation (`taffy`) under
+the CSS of the table above: each box is at the same place to the pixel, the
+differences named under "Flexbox" and "Pixel distribution" left out.
 
 `crates/rustnative-web/tests/browser_dom.rs`, in headless Microsoft Edge: a
 right-to-left row puts its first child at the right edge inside its start
