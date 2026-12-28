@@ -1014,8 +1014,8 @@ jobs:
 
   coverage:
     # Plan task 1.8: line coverage of the portable crates, and at least 80 %
-    # of the lines this push changed covered (compared with the previous
-    # commit: work lands directly on master). Non-blocking for two weeks.
+    # of the lines this push changed covered (all its commits:
+    # `tools/gate/changed.sh`). Non-blocking for two weeks.
     name: coverage of changed lines (ubuntu)
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -1027,7 +1027,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 2
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.99.1
@@ -1046,9 +1046,13 @@ jobs:
         # Windows and Android backends do not build their tests here.
         run: cargo llvm-cov --workspace --exclude rustnative-windows --exclude rustnative-android --exclude rustnative-linux --lcov --output-path lcov.info
       - name: diff-cover, 80 % of the changed lines
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
+          base="$(tools/gate/changed.sh base)"
           pipx install diff-cover==12.0.0
-          diff-cover lcov.info --compare-branch=HEAD~1 --fail-under=80
+          # Two points: the base can be the empty tree, which has no history.
+          diff-cover lcov.info --compare-branch="$base" --diff-range-notation=.. --fail-under=80
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -1056,7 +1060,8 @@ jobs:
           path: lcov.info
 
   mutants-diff:
-    # Plan task 1.8: mutation testing of the lines this push changed. A
+    # Plan task 1.8: mutation testing of the lines this push changed, in all
+    # its commits (`tools/gate/changed.sh`). A
     # surviving mutant in the update channel or the server's auth, security
     # and cache code fails the job (once it is out of quarantine);
     # elsewhere the survivors are reported only. Whole crates run weekly
@@ -1065,10 +1070,12 @@ jobs:
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 90
+    env:
+      CRITICAL: crates/rustnative-update crates/rustnative-server/src/auth crates/rustnative-server/src/security.rs crates/rustnative-server/src/cache.rs
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 2
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.99.1
@@ -1080,14 +1087,20 @@ jobs:
           tool: cargo-mutants
       - name: GTK 4 and libsoup 3 (the workspace builds the Linux backend)
         run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+      - name: what this push changed
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          base="$(tools/gate/changed.sh base)"
+          echo "BASE=$base" >> "$GITHUB_ENV"
       - name: the security-critical set (blocking)
         run: |
-          git diff HEAD~1 -- crates/rustnative-update crates/rustnative-server/src/auth crates/rustnative-server/src/security.rs crates/rustnative-server/src/cache.rs > critical.diff
+          tools/gate/changed.sh diff "$BASE" critical.diff $CRITICAL
           if [ -s critical.diff ]; then cargo mutants --in-diff critical.diff --no-shuffle --output mutants-critical; fi
       - name: everything else that changed (report only)
         continue-on-error: true
         run: |
-          git diff HEAD~1 -- crates ':!crates/rustnative-update' ':!crates/rustnative-server/src/auth' ':!crates/rustnative-server/src/security.rs' ':!crates/rustnative-server/src/cache.rs' ':!crates/rustnative-windows' ':!crates/rustnative-android' > rest.diff
+          tools/gate/changed.sh diff "$BASE" rest.diff crates $(printf ':!%s ' $CRITICAL crates/rustnative-windows crates/rustnative-android)
           if [ -s rest.diff ]; then cargo mutants --in-diff rest.diff --no-shuffle --output mutants-rest; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()

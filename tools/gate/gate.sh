@@ -77,17 +77,19 @@ FAKE
         tried=1
     done
     [ -n "$tried" ] || echo "gate.ps1 not tried: no PowerShell here"
+    PYTHON="$PYTHON" "$BASH" tools/gate/self-test.sh || return 1
     echo "gate self-test: ok"
 }
+# The first Python that runs: Windows' `python3` can be a Store stub.
+for PYTHON in ${PYTHON:-python3 python}; do "$PYTHON" -c '' 2>/dev/null && break; done
 if [ "$mode" = --self-test ]; then
     self_test
     exit
 fi
 
 OUT="${GATE_OUT:-target/gate}"
+WORKFLOWS="${GATE_WORKFLOWS:-.github/workflows}"
 mkdir -p "$OUT"
-# The first Python that runs: Windows' `python3` can be a Store stub.
-for PYTHON in ${PYTHON:-python3 python}; do "$PYTHON" -c '' 2>/dev/null && break; done
 failed=()
 
 # step <name> <command...>: runs the command with its output in $OUT/<name>.log.
@@ -187,7 +189,13 @@ quarantine() {
 ci_scripts() {
     "$PYTHON" -I tools/gate/targets.py --self-test &&
         "$PYTHON" -I tools/gate/targets.py --lint &&
-        "$PYTHON" -I tools/gate/flakes.py --self-test
+        "$PYTHON" -I tools/gate/flakes.py --self-test &&
+        whole_pushes
+}
+
+# A job that compares with `HEAD~1` judges the last commit of a push alone.
+whole_pushes() {
+    ! grep -nE 'HEAD[~^]' "$WORKFLOWS"/*.yml || { echo "error: compare with what tools/gate/changed.sh says"; return 1; }
 }
 
 linux_backend() {

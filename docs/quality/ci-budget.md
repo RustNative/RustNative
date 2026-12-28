@@ -46,7 +46,7 @@ figure. A job's `timeout-minutes` caps it whatever the estimate says.
 | terminal tests (macOS) | ~5 | estimate |
 | browser runtime in Firefox, in Safari (2 jobs, U41) | ~10 each | estimate |
 | coverage | ~20 | estimate: an instrumented workspace test run |
-| mutants on changed lines | 0–90 | depends on the diff; capped at 90 |
+| mutants on changed lines | 0–90 | depends on the diff, which is that of all the commits pushed; capped at 90. If a push of many commits reaches the cap, split the rest that is only reported, not the critical set |
 | deployment exports (U47) | ~20 | estimate: a release build of the notes server, an image build, and a ZAP baseline |
 | public API snapshots (U26) | ~30 | estimate: `cargo install cargo-public-api` and 29 nightly rustdoc builds |
 
