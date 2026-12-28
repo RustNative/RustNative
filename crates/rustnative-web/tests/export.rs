@@ -705,6 +705,30 @@ fn an_exported_page_with_a_list_notes_its_scrolls_under_the_policy() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+// Found by the first run of `build web --mode client` in a browser: a static
+// host serves the page at `/drawn/`, whose policy forbade its module.
+#[test]
+fn a_page_with_a_module_may_run_it_at_each_of_its_addresses() {
+    let folder = fresh("wasm-addresses");
+    let page = || Page::new::<InTheBrowser>(Head::new("Drawn", "A page the browser draws."), ());
+    let module = b"module".to_vec();
+    Site::new()
+        .page("/", page)
+        .page("/a/drawn", page)
+        .wasm_module("app", module)
+        .export(&folder)
+        .unwrap();
+    let headers = std::fs::read_to_string(folder.join("_headers")).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+    for address in ["/", "/a/drawn", "/a/drawn/"] {
+        let rule = headers.split("\n\n").find(|rule| rule.lines().next() == Some(address));
+        assert!(
+            rule.is_some_and(|rule| rule.contains("'wasm-unsafe-eval'")),
+            "{address}: {headers}"
+        );
+    }
+}
+
 // The worker lies in a folder and is the whole site's: without this a browser
 // refuses it.
 #[test]

@@ -383,7 +383,7 @@ impl Site {
              Referrer-Policy: strict-origin-when-cross-origin\n  Permissions-Policy: {policy}\n\n",
             csp(false)
         );
-        for path in wasm_pages {
+        for path in wasm_pages.iter().flat_map(|path| page_addresses(path)) {
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "formatting into a `String` cannot fail"
@@ -433,6 +433,16 @@ fn visible_text(html: &str) -> String {
 fn page_file(path: &str) -> String {
     let trimmed = path.trim_matches('/');
     if trimmed.is_empty() { "/index.html".to_owned() } else { format!("/{trimmed}/index.html") }
+}
+
+/// The addresses a host answers with a route's page: a rule for one is not a
+/// rule for the other, and a host may send a browser from the one to the other.
+fn page_addresses(path: &str) -> Vec<String> {
+    let trimmed = path.trim_matches('/');
+    if trimmed.is_empty() {
+        return vec!["/".to_owned()];
+    }
+    vec![format!("/{trimmed}"), format!("/{trimmed}/")]
 }
 
 /// The error for `name`, which an export cannot write.

@@ -43,8 +43,15 @@ context.child_with_props::<WasmSubtree<Notes>, _>("notes", props, WasmSubtree::n
 
 A static site is given its modules the same way, with `Site::wasm_module`, and
 the export writes them. `rustnative` builds the `[web] subtrees` first and names
-their folder in `RUSTNATIVE_WASM_DIR`, each as `{name}.wasm`. A page with a
-subtree whose module nobody gave says so in the error log.
+their folder in `RUSTNATIVE_WASM_DIR`, each as `{name}.wasm`:
+
+```rust
+let folder = std::env::var_os("RUSTNATIVE_WASM_DIR").ok_or("run by `rustnative`")?;
+let notes = std::fs::read(std::path::Path::new(&folder).join("web-subtree.wasm"))?;
+let site = Site::new().page("/notes", notes_page).wasm_module("web-subtree", notes);
+```
+
+A page with a subtree whose module nobody gave says so in the error log.
 
 `WasmSubtree<C>` renders `C` natively for the page's first bytes, so the
 subtree is there before the module loads, and registers it as an island. The

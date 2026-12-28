@@ -100,12 +100,15 @@ fn a_new_web_application_develops_in_the_browser() {
         .unwrap();
     assert!(status.success());
     let project = parent.join("hello-web");
+    // With the workspace's versions, which are on this machine.
+    std::fs::copy(workspace().join("Cargo.lock"), project.join("Cargo.lock")).unwrap();
 
     // Its test passes as generated.
     let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .current_dir(&project)
         .arg("test")
         .env("CARGO_TARGET_DIR", &target)
+        .env("CARGO_NET_OFFLINE", "true")
         .status()
         .unwrap();
     assert!(status.success(), "the generated project's test");
@@ -120,6 +123,7 @@ fn a_new_web_application_develops_in_the_browser() {
             .current_dir(&project)
             .args(["dev", "web"])
             .env("CARGO_TARGET_DIR", &target)
+            .env("CARGO_NET_OFFLINE", "true")
             .stdout(Stdio::null()),
     );
     let built = (0..1200).any(|_| {
