@@ -100,6 +100,16 @@ impl ListSelection {
         self.selected.retain(|index| *index < count);
     }
 
+    /// Takes a selection made elsewhere, as by the application: `index` is
+    /// selected and focused, or, with `None`, nothing is selected and the
+    /// focus stays. An index past the end selects nothing.
+    pub fn select(&mut self, index: Option<usize>) {
+        let index = index.filter(|index| *index < self.count);
+        self.selected = index.into_iter().collect();
+        self.focused = index.unwrap_or(self.focused);
+        self.anchor = self.focused;
+    }
+
     /// Selects `index` as a click would.
     pub fn click(&mut self, index: usize, modifiers: KeyModifiers) -> Outcome {
         if index >= self.count {
@@ -128,6 +138,14 @@ impl ListSelection {
     /// Handles a key press.
     pub fn key(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Outcome {
         if let Some(next) = step(self.focused, self.count, key, self.page) {
+            // A single selection begins at the focused item, which nothing
+            // shows, not after it.
+            let begins = !self.multiple && !modifiers.ctrl && self.selected.is_empty();
+            let next = if begins && !matches!(key, KeyCode::Home | KeyCode::End) {
+                self.focused
+            } else {
+                next
+            };
             self.focused = next;
             if self.multiple && modifiers.shift {
                 self.extend_to(next);

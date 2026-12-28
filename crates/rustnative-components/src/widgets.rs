@@ -875,7 +875,8 @@ pub struct ListViewProps {
     pub items: Vec<String>,
     /// Section headers, each before the item index it names.
     pub sections: Vec<(usize, String)>,
-    /// The bound selection.
+    /// The bound selection. It becomes `None` when the item it names is gone,
+    /// but not while the list has no items, which may still be loading.
     pub selected: Store<Option<usize>>,
     /// Its height; `None` fills the parent, or, where the parent sizes to
     /// its content, is as high as the rows, up to ten.
@@ -922,6 +923,8 @@ impl ListView {
             }
             rows.push(ListRow::Item(item));
         }
+        // A section with no items, at or past the end, still has its header.
+        rows.extend(sections.map(|(section, _)| ListRow::Header(section)));
         rows
     }
 }
@@ -949,6 +952,11 @@ impl Component for ListView {
         match event {
             Event::VisibleRangeChanged { range, .. } => self.range = range,
             Event::KeyDown { key, modifiers, .. } => {
+                // From where the selection is, whoever made it.
+                let selected = self.props.selected.get();
+                if self.behaviour.selected().first().copied() != selected {
+                    self.behaviour.select(selected);
+                }
                 if self.behaviour.key(key, modifiers) == Outcome::Selected {
                     self.props.selected.set(self.behaviour.selected().first().copied());
                 }
@@ -974,8 +982,18 @@ impl Component for ListView {
     }
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         let selected = context.select(&self.props.selected, |selected| *selected);
+        // The application would read the index of an item that is gone. A list
+        // without items may be one whose items are still to come.
+        let items = self.props.items.len();
+        let store = self.props.selected.clone();
+        context.effect("selection", (items, selected), move |_| {
+            if store.read(|selected| selected.is_some_and(|index| items > 0 && index >= items)) {
+                store.set(None);
+            }
+            Box::new(|| {})
+        });
         let rows = &self.rows;
-        let count = u32::try_from(self.props.items.len()).unwrap_or(u32::MAX);
+        let count = u32::try_from(items).unwrap_or(u32::MAX);
         let visible = self.range.indices().filter_map(|row| {
             let node = match rows.get(row)? {
                 ListRow::Header(section) => Node::label(

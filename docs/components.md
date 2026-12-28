@@ -342,6 +342,8 @@ renders every script (`TextProfile::full()`).
   polite status (U36b): a screen reader read the Dismiss button out with every
   message. A test that looks for `AccessibilityRole::Status` finds the label.
 
+- The store bound to a `ListView` becomes `None` when the item it names is gone.
+  While the list has no items it stays, as they may still be loading.
 ## Further reading
 
 - `docs/idioms/windows.md`: the per-host idioms.

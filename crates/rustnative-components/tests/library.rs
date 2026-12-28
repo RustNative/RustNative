@@ -797,3 +797,110 @@ fn a_text_field_for_a_secret_is_masked_with_an_error_and_without() {
         }
     }
 }
+
+/// A list of `items`, which the test changes, bound to `fruit`.
+fn list_of(items: &Store<Vec<String>>, sections: Vec<(usize, String)>) -> HeadlessApp {
+    struct Listing(Store<Vec<String>>, Vec<(usize, String)>);
+    impl Component for Listing {
+        type Props = (Store<Vec<String>>, Vec<(usize, String)>);
+        type Message = ();
+        fn new((items, sections): Self::Props) -> Self {
+            Self(items, sections)
+        }
+        fn props(&self) -> &Self::Props {
+            unreachable!("a root")
+        }
+        fn set_props(&mut self, _: Self::Props) {}
+        fn view(&self) -> Node {
+            Node::column("page", [])
+        }
+        fn update(&mut self, _: Event) {}
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            let items = context.select(&self.0, Vec::clone);
+            let props = ListViewProps {
+                label: "Fruit".into(),
+                items,
+                sections: self.1.clone(),
+                selected: stores().fruit,
+                height: Some(560),
+            };
+            Node::column(
+                "page",
+                [context.child_with_props::<ListView, _>("l", props, ListView::new)],
+            )
+        }
+    }
+    drop(launch());
+    let items = items.clone();
+    HeadlessApp::launch_with(
+        Window::new("List", Size::new(300, 600)),
+        Services::default(),
+        with_roles(rustnative_core::Theme::default()),
+        move || Listing::new((items.clone(), sections.clone())),
+    )
+}
+
+/// Presses `key` in the node `key_of`.
+fn press_in(app: &mut HeadlessApp, node: &str, key: KeyCode) {
+    let target = Some(app.find(&Query::key(node)).unwrap().id);
+    app.dispatch(Event::KeyDown { target, key, modifiers: KeyModifiers::default() });
+}
+
+#[test]
+fn a_list_goes_on_from_the_selection_whoever_made_it() {
+    let items = Store::new("items", (0..60).map(|item| format!("Fruit {item}")).collect());
+    let mut app = list_of(&items, vec![]);
+    press_in(&mut app, "list", KeyCode::ArrowDown);
+    assert_eq!(stores().fruit.get(), Some(0), "nothing was selected");
+    press_in(&mut app, "list", KeyCode::ArrowDown);
+    assert_eq!(stores().fruit.get(), Some(1));
+    // The application's own.
+    stores().fruit.set(Some(40));
+    app.settle();
+    press_in(&mut app, "list", KeyCode::ArrowDown);
+    assert_eq!(stores().fruit.get(), Some(41));
+    stores().fruit.set(None);
+    app.settle();
+    press_in(&mut app, "list", KeyCode::ArrowDown);
+    assert_eq!(stores().fruit.get(), Some(41), "where the focus still is");
+}
+
+#[test]
+fn a_list_that_loses_the_selected_item_has_none_selected() {
+    let items = Store::new("items", vec!["Apple".to_owned(), "Banana".into(), "Cherry".into()]);
+    let mut app = list_of(&items, vec![]);
+    stores().fruit.set(Some(2));
+    app.settle();
+    items.update(|items| items.truncate(2));
+    app.settle();
+    assert_eq!(stores().fruit.get(), None, "there is no third item");
+    stores().fruit.set(Some(1));
+    items.update(|items| items.push("Date".into()));
+    app.settle();
+    assert_eq!(stores().fruit.get(), Some(1), "one that is still there stays selected");
+}
+
+#[test]
+fn a_list_whose_items_are_still_to_come_keeps_what_is_selected() {
+    let items = Store::new("items", Vec::new());
+    let mut app = list_of(&items, vec![]);
+    stores().fruit.set(Some(1));
+    app.settle();
+    assert_eq!(stores().fruit.get(), Some(1), "restored before the items came");
+    items.set(vec!["Apple".to_owned(), "Banana".into()]);
+    app.settle();
+    assert_eq!(stores().fruit.get(), Some(1));
+}
+
+#[test]
+fn a_section_after_the_last_item_shows_its_header() {
+    let items = Store::new("items", vec!["Apple".to_owned()]);
+    let sections = vec![(0, "Here".to_owned()), (1, "Sold out".into()), (7, "Ordered".into())];
+    let app = list_of(&items, sections);
+    for (key, title) in [("section-1", "Sold out"), ("section-2", "Ordered")] {
+        assert_eq!(text(&app, key), title);
+    }
+    let (sold, ordered) = (Query::key("section-1"), Query::key("section-2"));
+    let top = |query| app.find(query).unwrap().window_rect.y;
+    assert!(top(&sold) < top(&ordered));
+}
