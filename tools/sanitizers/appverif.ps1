@@ -5,17 +5,19 @@
 # CI's runner is one. Non-blocking in CI (E2) until a clean baseline exists.
 #
 #   powershell -File tools/sanitizers/appverif.ps1 [-Package rustnative-windows]
-param([string]$Package = "rustnative-windows")
+param([string]$Package = "rustnative-windows",
+    [string]$AppVerif = "$env:WINDIR\System32\appverif.exe")
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
 
-$appverif = Join-Path $env:WINDIR "System32\appverif.exe"
 if (-not (Test-Path $appverif)) { throw "Application Verifier is not installed ($appverif)" }
 
-$executables = cargo test -p $Package --no-run --message-format=json |
+$executables = cargo test -p $Package --no-run --message-format=json-render-diagnostics |
     ForEach-Object { try { $_ | ConvertFrom-Json } catch { $null } } |
     Where-Object { $_.reason -eq "compiler-artifact" -and $_.profile.test -and $_.executable } |
     ForEach-Object { $_.executable }
+# The others are built and listed also where one does not compile.
+if ($LASTEXITCODE -ne 0) { throw "cargo test --no-run ended with $LASTEXITCODE" }
 if (-not $executables) { throw "cargo built no test binaries for $Package" }
 
 $logs = Join-Path (Get-Location) "target\appverif"

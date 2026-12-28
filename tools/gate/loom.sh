@@ -5,7 +5,7 @@
 # others have code of their own under it. Linux only, as the dependency is.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-program="$(cargo rustc -p rustnative-core --lib --profile test --message-format=json-render-diagnostics -- --cfg loom |
+program="$(cargo rustc -p rustnative-core --lib --profile=test --message-format=json-render-diagnostics -- --cfg loom |
     python3 -Ic 'import json, sys
 for line in sys.stdin:
     message = json.loads(line)

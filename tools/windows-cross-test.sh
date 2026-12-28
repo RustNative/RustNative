@@ -150,15 +150,13 @@ RUSTC_BOOTSTRAP=1 cargo build \
     --target "$TARGET" --workspace --all-targets
 
 echo "== Running rustnative-core and rustnative-windows test binaries under Wine =="
-for crate in rustnative_core rustnative_windows; do
-    exe="$(find "target/$TARGET/debug/deps" -maxdepth 1 -name "${crate}-*.exe" \
-        ! -name "*.d" | sort | tail -1)"
-    if [[ -z "$exe" ]]; then
-        echo "warning: no test binary found for $crate, skipping" >&2
-        continue
-    fi
+executables="$(RUSTC_BOOTSTRAP=1 cargo test --no-run --message-format=json-render-diagnostics \
+    -Z build-std=core,alloc,std,panic_abort,test \
+    --target "$TARGET" --workspace --all-targets |
+    python3 -I tools/gate/test-binaries.py rustnative_core rustnative_windows)"
+for exe in $executables; do
     echo "--- $exe ---"
-    wine "$exe" --test-threads=1
+    python3 -I tools/gate/ran.py -- wine "$exe" --test-threads=1
 done
 
 if [[ "${1:-}" == "--run-example" ]]; then

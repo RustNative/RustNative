@@ -137,7 +137,7 @@ jobs:
           # On its own line: a list that fails stops the step, where inside
           # the command it would name nothing, and so every test there is.
           tests="$(python3 -I tools/ratchets/property.py --filters)"
-          cargo test --workspace --exclude rustnative-linux --release --no-fail-fast -- $tests
+          python3 -I tools/gate/ran.py $tests -- cargo test --workspace --exclude rustnative-linux --release --no-fail-fast -- $tests
       # Plan task 5.2 (L7-F4): generated client-subset programs, each run
       # in Rust and as JavaScript under Node, must mean the same.
       - name: client subset, 10 000 generated programs
@@ -241,7 +241,7 @@ jobs:
         env:
           CC: clang
           ADOPTION_LIBRARY_DIR: ${{ github.workspace }}/target/x86_64-unknown-linux-gnu/debug
-        run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p adoption-library --test hosts a_c_program_misusing
+        run: python3 -I tools/gate/ran.py a_c_program_misusing -- cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p adoption-library --test hosts a_c_program_misusing
 
   asan-gtk:
     # The GTK backend under AddressSanitizer, on Xvfb. GLib and GTK keep
@@ -401,12 +401,7 @@ jobs:
         shell: bash
         run: |
           filter="$(${{ matrix.python }} -I tools/ratchets/quarantine.py --nextest-filter)"
-          mkdir -p flake-junit
-          for run in $(seq 1 20); do
-            if [ $((run % 2)) -eq 1 ]; then threads=1; else threads=64; fi
-            cargo nextest run ${{ matrix.packages }} --profile ci --test-threads "$threads" -E "$filter" || true
-            cp target/nextest/ci/junit.xml "flake-junit/run-$run.xml"
-          done
+          tools/gate/flake-runs.sh 20 flake-junit ${{ matrix.packages }} -E "$filter"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

@@ -26,7 +26,7 @@ check() { # check <description> <condition...>
 case "${1:-tests}" in
 tests)
     # 100 × 30, set on the pty `script` makes.
-    script -qec "stty cols 100 rows 30; cargo test -p rustnative-tui --test real_terminal -- --include-ignored --skip over_ssh" /dev/null
+    python3 -I tools/gate/ran.py -- script -qec "stty cols 100 rows 30; cargo test -p rustnative-tui --test real_terminal -- --include-ignored --skip over_ssh" /dev/null
     exit $?
     ;;
 tmux)
@@ -111,7 +111,7 @@ CONFIG
     "$(command -v sshd || echo /usr/sbin/sshd)" -f "$state/sshd_config" -E "$state/sshd.log" || exit 1
     sleep 0.5
     export RUSTNATIVE_TUI_SSH="$(id -un)@127.0.0.1:2222:$state/client_ed25519"
-    cargo test -p rustnative-tui --test real_terminal -- --include-ignored over_ssh
+    python3 -I tools/gate/ran.py over_ssh -- cargo test -p rustnative-tui --test real_terminal -- --include-ignored over_ssh
     status=$?
     kill "$(cat "$state/sshd.pid")" 2>/dev/null
     exit $status

@@ -14,6 +14,8 @@ mkdir -p "$OUT"
 # shellcheck source=../android-env.sh
 source tools/android-env.sh
 export MSYS_NO_PATHCONV=1
+# The first Python that runs: Windows' `python3` can be a Store stub.
+for PYTHON in ${PYTHON:-python3 python}; do "$PYTHON" -c '' 2>/dev/null && break; done
 failed=()
 
 step() {
@@ -39,7 +41,10 @@ check_abis() {
         cargo check -p rustnative-android --target "$target" || return 1
     done
 }
-host_tests() { cargo test -p rustnative-android && cargo test -p rustnative-build android; }
+host_tests() {
+    cargo test -p rustnative-android &&
+        "$PYTHON" -I tools/gate/ran.py android -- cargo test -p rustnative-build android
+}
 
 step clippy-android clippy_android
 step check-abis check_abis

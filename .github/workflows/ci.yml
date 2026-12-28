@@ -96,7 +96,7 @@ jobs:
       # from their first round: they build and run `examples/soak-app`, so
       # they are `#[ignore]`d in the run above.
       - name: the soak scenarios, briefly
-        run: 'cargo test -p rustnative-cli --lib -- soak:: --ignored --test-threads 1'
+        run: 'python3 -I tools/gate/ran.py soak:: -- cargo test -p rustnative-cli --lib -- soak:: --ignored --test-threads 1'
       # An application may choose `panic = "abort"` (`docs/guarantees.md`):
       # the framework must compile and link under it.
       - name: the reference application, with panics that abort
@@ -175,7 +175,7 @@ jobs:
       - name: an application starts whatever its arguments are (L5-F23)
         run: tools/linux-session.sh xvfb cargo test -p rustnative-host --test arguments
       - name: the Linux packages, read back by the distribution's own tools
-        run: cargo test -p rustnative-cli --lib -- package::linux toolchain::linux_distro doctor
+        run: 'python3 -I tools/gate/ran.py package::linux toolchain::linux_distro doctor -- cargo test -p rustnative-cli --lib -- package::linux toolchain::linux_distro doctor'
 
   package-lint:
     # Each package family's own linter on the packages `rustnative package
@@ -212,10 +212,10 @@ jobs:
         with:
           key: ${{ matrix.linter }}
       - name: the linter reads the package
-        run: cargo test -p rustnative-cli --lib -- --ignored --nocapture each_linter_reads_its_package
+        run: python3 -I tools/gate/ran.py each_linter_reads_its_package -- cargo test -p rustnative-cli --lib -- --ignored --nocapture each_linter_reads_its_package
       - name: the linter finds no error
         continue-on-error: true
-        run: cargo test -p rustnative-cli --lib -- --ignored --nocapture the_distributions_linters_find_no_error
+        run: python3 -I tools/gate/ran.py the_distributions_linters_find_no_error -- cargo test -p rustnative-cli --lib -- --ignored --nocapture the_distributions_linters_find_no_error
 
   linux-wayland:
     # Task 6.5: the same tests as a Wayland client of a headless Weston.
@@ -379,12 +379,15 @@ jobs:
           done
           RUSTDOCFLAGS="-D warnings" cargo doc -p rustnative-android --target aarch64-linux-android --no-deps
       - name: host tests
-        run: cargo test -p rustnative-android && cargo test -p rustnative-build android && tools/android-device-test.sh --self-test
+        run: |
+          cargo test -p rustnative-android
+          python3 -I tools/gate/ran.py android -- cargo test -p rustnative-build android
+          tools/android-device-test.sh --self-test
       - name: the APK, the App Bundle, and release signing, read back
         run: |
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           source tools/android-env.sh
-          cargo test -p rustnative-cli --test android_packaging -- --ignored --test-threads 1
+          python3 -I tools/gate/ran.py -- cargo test -p rustnative-cli --test android_packaging -- --ignored --test-threads 1
       - name: KVM for the emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -714,7 +717,7 @@ jobs:
       # which need the SDK and run in the `android` job.
       - name: cargo test (interactive-desktop tests)
         shell: bash
-        run: cargo test --workspace -- --ignored $(python -I tools/ratchets/quarantine.py --skip) --skip an_unsigned_release_is_an_apk --skip a_release_with_a_keystore_is_signed
+        run: python -I tools/gate/ran.py -- cargo test --workspace -- --ignored $(python -I tools/ratchets/quarantine.py --skip) --skip an_unsigned_release_is_an_apk --skip a_release_with_a_keystore_is_signed
       - name: cargo clippy (native backend included)
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
@@ -793,7 +796,7 @@ jobs:
       - name: cargo test -p rustnative-tui -p rustnative-drawlist -p tui-demo
         run: cargo test -p rustnative-tui -p rustnative-drawlist -p tui-demo
       - name: the real-terminal tests under a pty of a known size
-        run: script -q /dev/null sh -c "stty cols 100 rows 30; cargo test -p rustnative-tui --test real_terminal -- --include-ignored --skip over_ssh"
+        run: python3 -I tools/gate/ran.py -- script -q /dev/null sh -c "stty cols 100 rows 30; cargo test -p rustnative-tui --test real_terminal -- --include-ignored --skip over_ssh"
 
   browser-firefox:
     # Plan task 5.3: the runtime's own tests in Firefox, over geckodriver

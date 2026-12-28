@@ -16,7 +16,9 @@ tools/gate/gate.sh lint
 base="$(git rev-parse --verify --quiet '@{u}' || git rev-parse --verify --quiet origin/master || true)"
 [ -n "$base" ] || { echo "pre-push: no upstream to compare with; tests skipped"; exit 0; }
 packages=()
-for dir in $(git diff --name-only "$base"...HEAD -- crates examples | cut -d/ -f1-2 | sort -u); do
+# On its own: in the loop's list a git that fails looks like no change.
+changed="$(git diff --name-only "$base"...HEAD -- crates examples)"
+for dir in $(cut -d/ -f1-2 <<< "$changed" | sort -u); do
     [ -f "$dir/Cargo.toml" ] || continue
     packages+=(-p "$(sed -n 's/^name = "\(.*\)"/\1/p' "$dir/Cargo.toml" | head -1)")
 done

@@ -66,6 +66,10 @@ FAKE
     done
     gate nothing "" > /dev/null
     [ $? = 2 ] || { echo "GATE_WITHOUT=nothing is taken"; return 1; }
+    # Workflows that cannot be read are not workflows in order.
+    said="$(GATE_WORKFLOWS="$folder/none" gate "browser node" "")"
+    [[ "$said" == *"== failed: pinned-actions toolchains "* ]] ||
+        { echo "no fault found in workflows that are not there: $said"; return 1; }
     # The one in PowerShell, on a machine without cargo.
     local shell tried=
     for shell in pwsh powershell; do
@@ -112,17 +116,20 @@ step() {
 
 # Every `uses:` names a full commit SHA (L11-F4); the tag is a comment.
 pinned_actions() {
-    ! grep -nE '^\s*(- )?uses:\s*[^.]' .github/workflows/*.yml | grep -vE '@[0-9a-f]{40}(\s|$)'
+    local uses
+    uses="$(grep -nE '^\s*(- )?uses:\s*[^.]' "$WORKFLOWS"/*.yml)" || { echo "error: found no action in $WORKFLOWS"; return 1; }
+    ! grep -vE '@[0-9a-f]{40}(\s|$)' <<< "$uses"
 }
 
 # The toolchains workflows install are the pinned one, the MSRV, nightly,
 # or `stable` (the latest-stable lane): moving rust-toolchain.toml without
 # the workflows fails here rather than as a missing target on CI.
 toolchains_agree() {
-    local pinned msrv
+    local pinned msrv installed
     pinned="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
     msrv="$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)"
-    ! grep -nE '^\s*toolchain:' .github/workflows/*.yml | grep -vE "toolchain: ($pinned|$msrv|nightly(-[0-9]{4}-[0-9]{2}-[0-9]{2})?|stable)\s*$" &&
+    installed="$(grep -nE '^\s*toolchain:' "$WORKFLOWS"/*.yml)" || { echo "error: found no toolchain in $WORKFLOWS"; return 1; }
+    ! grep -vE "toolchain: ($pinned|$msrv|nightly(-[0-9]{4}-[0-9]{2}-[0-9]{2})?|stable)\s*$" <<< "$installed" &&
         overrides_agree "$pinned"
 }
 
@@ -131,7 +138,7 @@ toolchains_agree() {
 # `RUSTUP_TOOLCHAIN: X`, or its cargo quietly runs the pin.
 overrides_agree() {
     local file found=0
-    for file in .github/workflows/*.yml; do
+    for file in "$WORKFLOWS"/*.yml; do
         awk -v pinned="$1" '
             function flush(  v) {
                 for (v in want) if (!(v in have)) print FILENAME ": job " job " installs " v " without RUSTUP_TOOLCHAIN: " v
@@ -190,6 +197,7 @@ ci_scripts() {
     "$PYTHON" -I tools/gate/targets.py --self-test &&
         "$PYTHON" -I tools/gate/targets.py --lint &&
         "$PYTHON" -I tools/gate/flakes.py --self-test &&
+        "$PYTHON" -I tools/gate/ran.py --lint &&
         whole_pushes
 }
 
