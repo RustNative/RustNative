@@ -29,6 +29,23 @@ use super::runtime::Runtime;
 /// then the measurement it settles at).
 const MAX_PASSES: usize = 8;
 
+/// A runtime whose lists are being asked, for as long as this is held: also
+/// when an answer panics and the application goes on.
+struct Dispatching<'a>(&'a mut Runtime);
+
+impl<'a> Dispatching<'a> {
+    fn of(runtime: &'a mut Runtime) -> Self {
+        runtime.renderer.virtual_lists.set_dispatching(true);
+        Self(runtime)
+    }
+}
+
+impl Drop for Dispatching<'_> {
+    fn drop(&mut self) {
+        self.0.renderer.virtual_lists.set_dispatching(false);
+    }
+}
+
 /// Reports every virtual list whose visible range changed, rendering the
 /// items each component returns in answer.
 pub(crate) fn after_render(runtime: &mut Runtime) {
@@ -37,18 +54,16 @@ pub(crate) fn after_render(runtime: &mut Runtime) {
         // pick up whatever this one queued.
         return;
     }
-    runtime.renderer.virtual_lists.set_dispatching(true);
+    let runtime = Dispatching::of(runtime);
     for _ in 0..MAX_PASSES {
-        let changes = runtime.renderer.take_range_changes();
+        let changes = runtime.0.renderer.take_range_changes();
         if changes.is_empty() {
             break;
         }
         for (target, range) in changes {
-            if !runtime.dispatch_or_quit(Event::VisibleRangeChanged { target, range }) {
-                runtime.renderer.virtual_lists.set_dispatching(false);
+            if !runtime.0.dispatch_or_quit(Event::VisibleRangeChanged { target, range }) {
                 return;
             }
         }
     }
-    runtime.renderer.virtual_lists.set_dispatching(false);
 }

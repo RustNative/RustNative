@@ -29,6 +29,8 @@ const OVERSCAN: usize = 1;
 struct Props {
     renders: Rc<Cell<u32>>,
     ranges: Rc<RefCell<Vec<VirtualRange>>>,
+    /// Which of the ranges asked for makes the component panic, from 1.
+    fails_at: Rc<Cell<usize>>,
 }
 
 /// A list of `count` items, of which only `range` is ever rendered.
@@ -127,6 +129,8 @@ impl Component for Rows {
         match event {
             Event::VisibleRangeChanged { range, .. } => {
                 self.props.ranges.borrow_mut().push(range);
+                let asked = self.props.ranges.borrow().len();
+                assert_ne!(asked, self.props.fails_at.get(), "the component's own");
                 self.range = range;
             }
             // Ten data items arrive at the top of the list.
@@ -146,16 +150,21 @@ impl Component for Rows {
 struct Fixture {
     renders: Rc<Cell<u32>>,
     ranges: Rc<RefCell<Vec<VirtualRange>>>,
+    fails_at: Rc<Cell<usize>>,
 }
 
 impl Fixture {
     fn new() -> Self {
-        Self { renders: Rc::new(Cell::new(0)), ranges: Rc::new(RefCell::new(Vec::new())) }
+        Self { renders: Rc::default(), ranges: Rc::default(), fails_at: Rc::default() }
     }
 
     fn application(&self) -> Application {
         Application::new(
-            Rows::new(Props { renders: self.renders.clone(), ranges: self.ranges.clone() }),
+            Rows::new(Props {
+                renders: self.renders.clone(),
+                ranges: self.ranges.clone(),
+                fails_at: self.fails_at.clone(),
+            }),
             Window::new("virtual list", Size::new(320, 400)),
         )
     }
@@ -276,6 +285,26 @@ fn scrolling_inside_a_range_never_renders_and_crossing_one_renders_once() {
     wheel(&mut harness, 1);
     assert_eq!(fixture.renders.get(), settled + 1, "crossing a boundary renders exactly once");
     assert!(fixture.last_range().first > first_range.first, "and it moved down the list");
+}
+
+/// Catches: a panic in the answer to a list, which the application's policy
+/// contained, after which no list of the window asked for rows again.
+#[test]
+fn a_list_asks_for_rows_again_after_an_answer_panicked() {
+    let fixture = Fixture::new();
+    let mut application = fixture.application();
+    application.set_panic_policy(rustnative_core::PanicPolicy::ReportAndContinue);
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let asked = || fixture.ranges.borrow().len();
+    let before = asked();
+    fixture.fails_at.set(before + 1);
+    wheel(&mut harness, 1);
+    assert_eq!(asked(), before + 1, "the answer that panics");
+    wheel(&mut harness, 1);
+    assert_eq!(asked(), before + 2, "asked again");
+    let range = fixture.last_range();
+    assert_eq!(realized(&harness), range.last_exclusive - range.first, "and the rows are there");
 }
 
 /// The windows a scroll frees are the windows the newly visible rows are
@@ -561,8 +590,11 @@ fn a_container_that_no_longer_scrolls_is_at_its_start() {
 #[test]
 fn rows_past_two_to_the_31_pixels_are_where_they_are_scrolled_to() {
     let fixture = Fixture::new();
-    let mut component =
-        Rows::new(Props { renders: fixture.renders.clone(), ranges: fixture.ranges.clone() });
+    let mut component = Rows::new(Props {
+        renders: fixture.renders.clone(),
+        ranges: fixture.ranges.clone(),
+        fails_at: fixture.fails_at.clone(),
+    });
     component.count = 200_000_000;
     let window = Window::new("a long virtual list", Size::new(320, 400));
     let mut application = Application::new(component, window);
