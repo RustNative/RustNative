@@ -133,15 +133,22 @@ impl Migrations {
     }
 
     /// What migrating each of `keys` in `store` to `to` would do, without
-    /// writing anything.
+    /// writing anything. A key under which nothing is stored is left out; one
+    /// that the store could not read is not: its [`Planned::from`] is `None`,
+    /// and its outcome says why.
     #[must_use]
     pub fn dry_run(&self, store: &dyn StateStore, keys: &[&str], to: u32) -> Vec<Planned> {
         keys.iter()
             .filter_map(|key| {
-                let bytes = store.load(key).ok().flatten()?;
-                let (from, outcome) = match open(&bytes) {
-                    Some((from, value)) => (from, self.migrate(value, from, to)),
-                    None => (1, Err(not_json(1))),
+                let (from, outcome) = match store.load(key).transpose()? {
+                    Ok(bytes) => match open(&bytes) {
+                        Some((from, value)) => (Some(from), self.migrate(value, from, to)),
+                        None => (Some(1), Err(not_json(1))),
+                    },
+                    Err(error) => {
+                        let message = format!("the stored value could not be read: {error}");
+                        (None, Err(MigrationError { version: to, message }))
+                    }
                 };
                 Some(Planned { key: (*key).to_owned(), from, to, outcome })
             })
@@ -154,8 +161,9 @@ impl Migrations {
 pub struct Planned {
     /// Its key.
     pub key: String,
-    /// Its version now.
-    pub from: u32,
+    /// Its version now; `None` when it could not be read (2026-12; it was a
+    /// `u32`, and such a key was left out).
+    pub from: Option<u32>,
     /// The version it would move to.
     pub to: u32,
     /// The value it would become, or why it cannot.

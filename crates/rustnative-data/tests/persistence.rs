@@ -737,6 +737,16 @@ impl StateStore for Locked {
 }
 
 #[test]
+fn a_dry_run_names_what_the_store_could_not_read() {
+    // It was left out, as one is under which nothing is stored.
+    let dry = two_versions().dry_run(&Locked(MemoryStateStore::new()), &["counter"], 2);
+    let [counter] = &dry[..] else { panic!("nothing is said of it: {dry:?}") };
+    assert_eq!((counter.key.as_str(), counter.from), ("counter", None));
+    let why = counter.outcome.as_ref().unwrap_err().to_string();
+    assert!(why.contains("the stored value could not be read: locked"), "{why}");
+}
+
+#[test]
 fn two_tables_under_one_key_keep_each_others_rows() {
     // U46 (H2, the same shape): each saved the table it remembered over the
     // other's.

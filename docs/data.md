@@ -401,7 +401,9 @@ version.
   JSON. `quarantine` sets such a value aside, and keeps it.
 - `save` refuses bytes that are not JSON once there are migrations. With no
   migrations, bytes that are not JSON pass through untouched.
-- `dry_run` reports what a migration would do without writing anything.
+- `dry_run` reports what a migration would do without writing anything. It
+  names a key that the store could not read, with the reason, and leaves out
+  only one under which nothing is stored.
 
 ## Navigation state
 
