@@ -103,7 +103,10 @@ impl ComponentTree {
                     }
                     return None;
                 }
-                let open = self.composing.as_ref().is_some_and(|composing| composing.at == at);
+                let open = self
+                    .composing
+                    .as_ref()
+                    .is_some_and(|composing| composing.at == at && composing.told);
                 match composition {
                     Composition::Started => {
                         self.start_composition(at, first).then_some(Event::Composition {
@@ -211,9 +214,14 @@ impl ComponentTree {
         events
     }
 
-    /// Ends the session in progress, committing what it was composing.
+    /// Ends the session in progress, committing what it was composing. No
+    /// one hears of the end of one whose start was not heard: a panic ended
+    /// the events it was one of.
     fn end_composition(&mut self, first: &mut Vec<Event>) {
-        let Some(Composing { at: target, text, .. }) = self.composing.take() else { return };
+        let Some(Composing { at: target, text, told }) = self.composing.take() else { return };
+        if !told {
+            return;
+        }
         if text.is_empty() || !self.takes_text(target) {
             first.push(Event::Composition { target, composition: Composition::Cancelled });
         } else {

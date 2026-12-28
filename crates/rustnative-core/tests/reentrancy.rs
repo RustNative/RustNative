@@ -75,6 +75,8 @@ enum Act {
     Compose(u8),
     /// The input method says so of the focused node.
     ComposeFocused(u8),
+    /// The host ends the composition: its input method lost the text.
+    EndComposition,
 }
 
 const SHADE: EnvKey<u32> = EnvKey::new("reentrancy.shade", || 0);
@@ -503,6 +505,7 @@ fn events(act: Act, target: NodeId, focused: &mut Option<NodeId>) -> Vec<Event> 
         Act::ComposeFocused(step) => {
             return focused.map(|focused| compose(focused, step)).into_iter().collect();
         }
+        Act::EndComposition => return Vec::new(),
         Act::Focus => Some(target),
         Act::Blur => None,
     };
@@ -549,6 +552,11 @@ fn play(program: &[(u8, Act, Vec<Op>)]) -> Result<Vec<String>, String> {
             world.scripts.borrow_mut().push_back(script.clone());
             let target = buttons[usize::from(*pick) % buttons.len()];
             *world.open.borrow_mut() = application.window_ids();
+            if matches!(act, Act::EndComposition) {
+                host(&world, &mut application, &mut |application| {
+                    application.end_composition(WindowId::PRIMARY);
+                });
+            }
             for event in events(*act, target, &mut focused) {
                 host(&world, &mut application, &mut |application| {
                     application.dispatch(event.clone());
@@ -626,6 +634,7 @@ fn act() -> impl Strategy<Value = Act> {
         1 => Just(Act::Blur),
         1 => any::<u8>().prop_map(Act::Compose),
         3 => any::<u8>().prop_map(Act::ComposeFocused),
+        1 => Just(Act::EndComposition),
     ]
 }
 
@@ -696,6 +705,30 @@ fn a_program_reaches_a_panic_no_boundary_contains() {
     ];
     let log = play(&program).unwrap();
     assert_eq!(escaped(&log), 1, "{}", log.join("\n"));
+}
+
+/// The input method starts anew in a node that is composing. The component
+/// hears that the old session was cancelled, and what that changes panics
+/// before it hears of the new one.
+#[test]
+fn a_session_whose_start_a_panic_lost_is_not_ended() {
+    let program = |last| {
+        [
+            (0, Act::Click, vec![Op::Mount(0)]),
+            (1, Act::Focus, vec![]),
+            (0, Act::ComposeFocused(0), vec![Op::Fail(2)]),
+            (0, Act::ComposeFocused(0), vec![Op::Mount(2)]),
+            (0, last, vec![]),
+        ]
+    };
+    let says = (0..4).map(Act::ComposeFocused);
+    for last in says.chain([Act::Blur, Act::EndComposition]) {
+        let log = play(&program(last)).unwrap_or_else(|why| panic!("{last:?}: {why}"));
+        assert!(log.iter().any(|line| line == "a panic reached the host"));
+        let typed = log.iter().any(|line| line.starts_with("0 hears TextInput"));
+        let commits = matches!(last, Act::ComposeFocused(2));
+        assert_eq!(typed, commits, "what was committed is typed: {}", log.join("\n"));
+    }
 }
 
 #[test]
