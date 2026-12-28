@@ -11,6 +11,7 @@ use std::time::Duration;
 use super::{Above, Bound, ComponentTree, RenderError, node_at};
 use crate::identity::ComponentId;
 use crate::node::Node;
+use crate::panic::Kept;
 use crate::scheduler::TaskHandle;
 use crate::state::Store;
 
@@ -355,7 +356,7 @@ pub struct Deferred<T> {
 }
 
 struct DeferredSlot<I, O: 'static> {
-    input: RefCell<Option<I>>,
+    input: RefCell<Option<Kept<I>>>,
     requested: Cell<u64>,
     result: Store<(Option<O>, u64)>,
     task: RefCell<Option<TaskHandle>>,
@@ -410,7 +411,12 @@ impl<M: Send + 'static> crate::ComponentContext<'_, M> {
                 .push(RenderError::DuplicateDeferredKey { component, key: key.to_owned() });
             return Deferred { current: None, pending: false };
         }
-        let kept = self.tree.deferreds.get(&owner).and_then(|kept| kept.get(key)).cloned();
+        let kept = self
+            .tree
+            .deferreds
+            .get(&owner)
+            .and_then(|kept| kept.get(key))
+            .map(|kept| Rc::clone(kept));
         let slot = match kept.map(Rc::downcast::<DeferredSlot<I, O>>) {
             Some(Ok(slot)) => slot,
             missing_or_other => {
@@ -426,14 +432,14 @@ impl<M: Send + 'static> crate::ComponentContext<'_, M> {
                     result: Store::new(format!("deferred {key}"), (None, 0)),
                     task: RefCell::new(None),
                 });
-                let kept = Rc::clone(&slot) as Rc<dyn Any>;
+                let kept = Kept::new("a deferred value", Rc::clone(&slot) as Rc<dyn Any>);
                 self.tree.deferreds.entry(owner).or_default().insert(key.to_owned(), kept);
                 slot
             }
         };
-        let changed = slot.input.borrow().as_ref() != Some(&input);
+        let changed = slot.input.borrow().as_deref() != Some(&input);
         if changed {
-            *slot.input.borrow_mut() = Some(input.clone());
+            *slot.input.borrow_mut() = Some(Kept::new("a deferred value's input", input.clone()));
             let generation = slot.requested.get() + 1;
             slot.requested.set(generation);
             if let Some(previous) = slot.task.borrow_mut().take() {

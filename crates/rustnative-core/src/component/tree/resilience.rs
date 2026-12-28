@@ -1,7 +1,7 @@
 //! The tree's side of Milestone 47: containing a failed subtree at its
 //! boundary, store selections, and values provided to a subtree by type.
 
-use std::any::{Any, TypeId};
+use std::any::TypeId;
 use std::cell::RefCell;
 use std::panic::resume_unwind;
 use std::rc::Rc;
@@ -10,8 +10,9 @@ use super::{ComponentEntry, ComponentTree, Failures, RenderCause};
 use crate::component::boundary::{BoundaryState, Failure};
 use crate::component::context::AnimationRequest;
 use crate::identity::ComponentId;
+use crate::panic::{Kept, Payload, spend};
+use crate::scheduler::SupervisionPolicy;
 use crate::scheduler::suspend::Removal;
-use crate::scheduler::{SupervisionPolicy, panic_message};
 use crate::state::{Selection, Store};
 
 /// How [`ComponentTree::call`] went.
@@ -64,7 +65,7 @@ impl ComponentTree {
                 self.note_removed(id, &entry);
                 entry.task_scope.cancel_all();
                 Self::dispose_effects(&mut entry, &mut failures, true);
-                failures.extend(crate::panic::catch(true, || entry.component.unmounted()).err());
+                Self::unmount(&mut entry, &mut failures, true);
             }
             self.paths.remove(&id);
             self.forget(id);
@@ -130,11 +131,11 @@ impl ComponentTree {
     /// Contains a panic raised by component `id` outside rendering, at the
     /// nearest boundary above it that contains failures; with none, the
     /// panic continues to the application's panic policy.
-    pub(crate) fn fail(&mut self, id: ComponentId, payload: Box<dyn Any + Send>) {
+    pub(crate) fn fail(&mut self, id: ComponentId, payload: Payload) {
         let Some(boundary) = self.containing_boundary(id) else {
             resume_unwind(payload);
         };
-        self.contain(boundary, panic_message(&*payload));
+        self.contain(boundary, spend(payload));
         self.mark_dirty(boundary, RenderCause::Failure);
     }
 
@@ -224,7 +225,10 @@ impl ComponentTree {
     }
 
     pub(crate) fn provide_scoped<T: Clone + 'static>(&mut self, id: ComponentId, value: T) {
-        self.scoped.entry(id).or_default().insert(TypeId::of::<T>(), Rc::new(value));
+        self.scoped
+            .entry(id)
+            .or_default()
+            .insert(TypeId::of::<T>(), Kept::new("a scoped value", Rc::new(value)));
     }
 
     pub(crate) fn provide_scoped_with<T: Clone + 'static>(
@@ -233,8 +237,9 @@ impl ComponentTree {
         make: impl FnOnce() -> T,
     ) -> T {
         let values = self.scoped.entry(id).or_default();
-        let value =
-            values.entry(TypeId::of::<T>()).or_insert_with(|| Rc::new(make()) as Rc<dyn Any>);
+        let value = values
+            .entry(TypeId::of::<T>())
+            .or_insert_with(|| Kept::new("a scoped value", Rc::new(make())));
         value.downcast_ref::<T>().cloned().unwrap_or_else(|| unreachable!("keyed by its type"))
     }
 

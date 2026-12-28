@@ -5,6 +5,7 @@ use std::any::Any;
 use std::future::Future;
 use std::time::Duration;
 
+use crate::panic::Kept;
 use crate::scheduler::{SleepFuture, TaskHandle, TaskScope};
 
 /// Work performed when an effect is replaced or its component is unmounted.
@@ -54,7 +55,7 @@ impl EffectContext {
 /// downcasting back to its original concrete type and calling `==` — never
 /// approximated.
 pub(crate) struct EffectDependencies {
-    value: Box<dyn Any>,
+    value: Kept<Box<dyn Any>>,
     type_id: std::any::TypeId,
     equals: fn(&dyn Any, &dyn Any) -> bool,
 }
@@ -62,7 +63,7 @@ pub(crate) struct EffectDependencies {
 impl EffectDependencies {
     pub(crate) fn new<D: PartialEq + 'static>(value: D) -> Self {
         Self {
-            value: Box::new(value),
+            value: Kept::new("an effect's dependencies", Box::new(value)),
             type_id: std::any::TypeId::of::<D>(),
             equals: |left, right| {
                 left.downcast_ref::<D>()
@@ -73,14 +74,14 @@ impl EffectDependencies {
     }
 
     pub(crate) fn equals(&self, other: &Self) -> bool {
-        self.type_id == other.type_id && (self.equals)(self.value.as_ref(), other.value.as_ref())
+        self.type_id == other.type_id && (self.equals)(&**self.value, &**other.value)
     }
 }
 
 pub(crate) struct DeclaredEffect {
     pub(crate) key: String,
     pub(crate) dependencies: EffectDependencies,
-    pub(crate) run: Box<dyn FnOnce(EffectContext) -> EffectCleanup>,
+    pub(crate) run: Kept<Box<dyn FnOnce(EffectContext) -> EffectCleanup>>,
 }
 
 pub(crate) struct EffectEntry {

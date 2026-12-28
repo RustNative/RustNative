@@ -498,6 +498,16 @@
 //! - **A contained panic that fails nothing more** is a line in the error log
 //!   ([`log`]): that of a cleanup or an `unmounted` while its component is
 //!   taken down for another failure, and that of a task already cancelled.
+//! - **A panic in the drop of a component** is a failure of that component, as
+//!   one in its `unmounted` is: contained by the boundary above it, once its
+//!   parents and siblings that go with it are unmounted too. One in the drop of
+//!   a future that has ended is a failure of its task. One in the drop of
+//!   anything else the runtime holds for the application and has no more use
+//!   for (a message to a component that is gone, the result of a cancelled
+//!   task, an effect's dependencies, a provided value) is a line in the error
+//!   log ([`log`]). It used to go out of whatever dropped the value, and left a
+//!   teardown half done; where another panic was unwinding, it ended the
+//!   process.
 //! - **Crash reports need a private directory**: where the one given to
 //!   [`crash::install_in`] exists and another user owns it or can reach it
 //!   (mode `0755`, say), capture is not installed. Let the framework create

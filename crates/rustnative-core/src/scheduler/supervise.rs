@@ -52,7 +52,7 @@ use std::time::Duration;
 
 use super::{ExecutorHandle, LocalExecutor, Scheduler, TaskHandle, TaskId, TaskScope};
 use crate::lock::{Lock, call_out};
-use crate::panic::{WorkDropped, resume};
+use crate::panic::{Kept, WorkDropped, resume, spend};
 
 /// How many items of one [`TaskScope::collect`] may wait undelivered before
 /// the stream is no longer pulled (L3-F24).
@@ -179,8 +179,12 @@ pub use crate::panic::panic_message;
 /// the panic is handled where it is caught (a supervised restart);
 /// otherwise it is delivered on, and its fate — and its crash report — is
 /// decided where it arrives ([`crate::panic::catch_deferred`]).
+///
+/// The future is dropped with its last poll, as a part of it: a panic of
+/// that drop fails the work, whatever it had returned. Made before the
+/// `async` block it is awaited in, so that a future never polled is its too.
 pub(crate) struct CatchUnwind<F> {
-    future: Pin<Box<F>>,
+    future: Kept<Pin<Box<F>>>,
     contained: bool,
 }
 
@@ -188,7 +192,15 @@ impl<F> CatchUnwind<F> {
     /// A task's own catch: its panic is delivered to its component, which
     /// contains it or not.
     pub(crate) fn delivered(future: F) -> Self {
-        Self { future: Box::pin(future), contained: false }
+        Self::new(future, false)
+    }
+
+    fn new(future: F, contained: bool) -> Self {
+        Self { future: Kept::new("a task", Box::pin(future)), contained }
+    }
+
+    fn catch<R>(contained: bool, f: impl FnOnce() -> R) -> std::thread::Result<R> {
+        if contained { crate::panic::catch(true, f) } else { crate::panic::catch_deferred(f) }
     }
 }
 
@@ -198,17 +210,14 @@ impl<F: Future> Future for CatchUnwind<F> {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let contained = self.contained;
         let future = self.future.as_mut();
-        let poll = move || future.poll(cx);
-        let outcome = if contained {
-            crate::panic::catch(true, poll)
-        } else {
-            crate::panic::catch_deferred(poll)
+        let value = match Self::catch(contained, move || future.poll(cx)) {
+            Ok(Poll::Pending) => return Poll::Pending,
+            Ok(Poll::Ready(value)) => Kept::new("a task's result", value),
+            Err(payload) => return Poll::Ready(Err(payload)),
         };
-        match outcome {
-            Ok(Poll::Pending) => Poll::Pending,
-            Ok(Poll::Ready(value)) => Poll::Ready(Ok(value)),
-            Err(payload) => Poll::Ready(Err(payload)),
-        }
+        let done = self.future.take();
+        let dropped = Self::catch(contained, move || drop(done));
+        Poll::Ready(dropped.map(|()| value.into_inner()))
     }
 }
 
@@ -244,16 +253,15 @@ impl TaskScope {
         Make: Fn() -> F + Send + 'static,
     {
         let scheduler = self.scheduler().clone();
+        let make = Kept::new("a task's maker", make);
+        let deliver = Kept::new("a task's delivery", deliver);
         let work = async move {
             let mut attempt = 0_u32;
             loop {
                 attempt += 1;
                 // An escalated panic goes on to the component, like an
                 // unsupervised task's.
-                let attempt_run = CatchUnwind {
-                    future: Box::pin(make()),
-                    contained: policy != SupervisionPolicy::Escalate,
-                };
+                let attempt_run = CatchUnwind::new(make(), policy != SupervisionPolicy::Escalate);
                 match attempt_run.await {
                     Ok(value) => return Ok(value),
                     Err(payload) => {
@@ -263,20 +271,21 @@ impl TaskScope {
                         if policy == SupervisionPolicy::Escalate || payload.is::<WorkDropped>() {
                             resume(payload);
                         }
+                        let message = spend(payload);
                         match policy.restart_delay(attempt) {
                             Some(delay) => scheduler.sleep(delay).await,
                             None => {
-                                return Err(TaskFailure {
-                                    message: panic_message(&*payload),
-                                    attempts: attempt,
-                                });
+                                return Err(TaskFailure { message, attempts: attempt });
                             }
                         }
                     }
                 }
             }
         };
-        self.spawn(async move { deliver(work.await) })
+        self.spawn(async move {
+            let outcome = work.await;
+            deliver.into_inner()(outcome)
+        })
     }
 
     /// Delivers every item of `stream`, mapped by `map`, as a message; see
@@ -293,13 +302,14 @@ impl TaskScope {
         let settled = self.settlement();
         let suspension = std::sync::Arc::clone(&self.inner.suspension);
         let credit = Arc::new(Credit { state: Lock::new((COLLECT_WINDOW, None)) });
+        let mut stream = Kept::new("a stream", Box::pin(stream));
+        let map = Kept::new("a stream's mapping", map);
         let handle = self.scheduler().spawn_posting(
             self.inner.target,
             move |post| super::suspend::Gated {
                 // Paused while the component is hidden: a stream is pulled
                 // only while its items can be shown.
                 future: Box::pin(async move {
-                    let mut stream = Box::pin(stream);
                     loop {
                         // A place in the window before the stream is pulled:
                         // a full window leaves the producer waiting, not the
@@ -370,9 +380,10 @@ impl Scheduler {
         // Filled whatever becomes of the work: with its outcome, or with
         // `WorkDropped` if it is refused or dropped first (T7).
         let mut unfilled = Unfilled(Some(Arc::clone(&slot)));
+        let work = Kept::new("offloaded work", work);
         let handle = self.inner.executor.spawn_blocking(Box::new(move || {
             // A panic is the awaiting task's, raised where it awaits.
-            let outcome = crate::panic::catch_deferred(work);
+            let outcome = crate::panic::catch_deferred(work.into_inner());
             if let Some(slot) = unfilled.0.take() {
                 fill(&slot, outcome);
             }
@@ -398,13 +409,13 @@ impl Scheduler {
         });
         let cancelled = Arc::new(AtomicBool::new(false));
         let poster = Poster { scheduler: self.clone(), target, cancelled: Arc::clone(&cancelled) };
-        let future = body(poster);
+        let work = CatchUnwind::delivered(body(poster));
         let settle = super::SettleOnDrop { settled: Arc::clone(&settled), id };
         let scheduler = self.clone();
         let task_cancelled = Arc::clone(&cancelled);
         let handle = self.inner.executor.spawn(Box::pin(async move {
             let _settle = settle;
-            if let Err(payload) = CatchUnwind::delivered(future).await {
+            if let Err(payload) = work.await {
                 // Offloaded work dropped before it ran: cancelled, settled
                 // with nothing delivered.
                 if !payload.is::<WorkDropped>() {
@@ -458,10 +469,11 @@ impl std::fmt::Debug for Background {
 }
 
 /// Where offloaded work leaves its outcome, and who to wake for it.
-type Slot<T> = Arc<Lock<(Option<std::thread::Result<T>>, Option<Waker>)>>;
+type Slot<T> = Arc<Lock<(Option<Kept<std::thread::Result<T>>>, Option<Waker>)>>;
 
 /// Fills `slot` with `value` and wakes whoever awaits it, with no lock held.
 fn fill<T>(slot: &Slot<T>, value: std::thread::Result<T>) {
+    let value = Kept::new("offloaded work's result", value);
     let waiting = {
         let mut slot = slot.lock();
         slot.0 = Some(value);
@@ -512,7 +524,7 @@ impl<T> Future for Offloaded<T> {
         // Cloned, and the replaced waker dropped, with no lock held.
         let waker = cx.waker().clone();
         let mut slot = self.slot.lock();
-        match slot.0.take() {
+        match slot.0.take().map(Kept::into_inner) {
             Some(Ok(value)) => return Poll::Ready(value),
             Some(Err(payload)) => {
                 drop(slot);
@@ -557,11 +569,12 @@ impl Background {
         let inner = Arc::clone(&self.scheduler.inner);
         let owner = self.owner;
         let contained = Arc::clone(&self.contained);
+        let work = CatchUnwind::delivered(future);
         let handle = self.local.spawn_local(Box::pin(async move {
             if flag.load(Ordering::Acquire) {
                 return;
             }
-            let outcome = CatchUnwind::delivered(future).await;
+            let outcome = work.await;
             // Offloaded work it awaited was dropped: cancelled (V1).
             if dropped_work(&outcome) {
                 return;
@@ -584,9 +597,10 @@ impl Background {
         // Filled whatever becomes of the work: with its outcome, or with
         // `WorkDropped` if it is refused or dropped first (T7).
         let mut unfilled = Unfilled(Some(Arc::clone(&slot)));
+        let work = CatchUnwind::delivered(future);
         let handle = self.scheduler.inner.executor.spawn(Box::pin(async move {
             // A panic is the awaiting task's, raised where it awaits.
-            let outcome = CatchUnwind::delivered(future).await;
+            let outcome = work.await;
             if let Some(slot) = unfilled.0.take() {
                 fill(&slot, outcome);
             }

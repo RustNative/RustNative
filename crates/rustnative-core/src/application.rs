@@ -20,7 +20,7 @@ use crate::component::{Component, ComponentTree, RenderError, RootTree, WindowCo
 use crate::event::Event;
 use crate::identity::WindowId;
 use crate::node::Node;
-use crate::panic::{PanicAction, PanicPolicy, PanicReport};
+use crate::panic::{Kept, PanicAction, PanicPolicy, PanicReport};
 use crate::scheduler::Scheduler;
 use crate::services::Services;
 use crate::style::Theme;
@@ -119,7 +119,7 @@ pub struct Application {
     windows: HashMap<WindowId, WindowEntry>,
     primary_window: WindowId,
     next_window_id: u64,
-    services: Services,
+    services: Kept<Services>,
     theme: Theme,
     panic_policy: PanicPolicy,
     /// Makes each window's scheduler, when the host supplied a way
@@ -153,6 +153,20 @@ impl fmt::Debug for Application {
             .field("windows", &self.windows.len())
             .field("primary_window", &self.primary_window)
             .finish_non_exhaustive()
+    }
+}
+
+/// Every window goes, whatever a component of another does as it goes: left
+/// to the map, the first panic would leave the rest neither unmounted nor
+/// dropped.
+impl Drop for Application {
+    fn drop(&mut self) {
+        let mut failures = Vec::new();
+        for id in self.window_ids() {
+            let entry = self.windows.remove(&id);
+            failures.extend(crate::panic::catch(false, || drop(entry)).err());
+        }
+        crate::panic::conclude("the application", failures);
     }
 }
 
@@ -260,6 +274,7 @@ impl Application {
         theme: Theme,
         schedulers: Option<std::rc::Rc<dyn Fn(WindowId) -> Scheduler>>,
     ) -> Self {
+        let services = Kept::new("the services", services);
         let primary_window = WindowId::PRIMARY;
         let key = window.state_key().unwrap_or(crate::window::MAIN).to_owned();
         let (state_root, state) = if crate::window::usable_state_key(&key) {
@@ -763,7 +778,7 @@ impl Application {
     /// Rebuilds the application's services with `change` — what later
     /// windows are opened with.
     pub(crate) fn replace_services(&mut self, change: impl FnOnce(Services) -> Services) {
-        self.services = change(self.services.clone());
+        self.services = Kept::new("the services", change(self.services.clone()));
     }
 
     pub(crate) fn components_mut(&mut self, id: WindowId) -> Option<&mut ComponentTree> {
@@ -1001,11 +1016,16 @@ impl Application {
         // flush, so closing a window never loses what it saved.
         let mut closing = closing.into_iter().collect::<Vec<_>>();
         closing.sort();
+        let mut failures = Vec::new();
         for window in closing {
             if let Some(entry) = self.windows.remove(&window) {
                 let cache = entry.components.state_cache();
                 let key = entry.state_root.clone();
-                drop(entry);
+                // A panic of the closing one goes on once the others are
+                // closed too and what they saved is kept.
+                if let Err(payload) = crate::panic::catch(false, || drop(entry)) {
+                    failures.push(payload);
+                }
                 let flushed = cache.borrow_mut().flush();
                 if let Err(error) = flushed {
                     crate::log::error(&format!("a closing window's state was not saved: {error}"));
@@ -1017,6 +1037,7 @@ impl Application {
                 }
             }
         }
+        crate::panic::conclude("a window", failures);
         true
     }
 

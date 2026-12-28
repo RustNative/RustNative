@@ -105,6 +105,7 @@ use std::time::Duration;
 
 use crate::identity::ComponentId;
 use crate::lock::{Lock, call_out};
+use crate::panic::Kept;
 use supervise::{CatchUnwind, CreditToken};
 
 /// Stable identity for one spawned task.
@@ -383,7 +384,7 @@ pub(crate) struct CompletedTask {
     pub(crate) target: ComponentId,
     /// The message, or the panic that ended the task instead (L3-F21): a
     /// task's panic is its component's, raised on the component's thread.
-    pub(crate) message: std::thread::Result<Box<dyn Any + Send>>,
+    pub(crate) message: Kept<std::thread::Result<Box<dyn Any + Send>>>,
     cancelled: Arc<AtomicBool>,
     /// Whether the work may outlive `target` ([`Background`]): its panic
     /// matters to whoever waits for it even when the component is gone.
@@ -432,7 +433,7 @@ impl SchedulerInner {
     ) {
         self.push_completed(CompletedTask {
             target,
-            message,
+            message: Kept::new("a task's result", message),
             cancelled: Arc::clone(cancelled),
             outlives_target: false,
             contained: None,
@@ -451,7 +452,7 @@ impl SchedulerInner {
     ) {
         self.push_completed(CompletedTask {
             target: owner,
-            message: Err(payload),
+            message: Kept::new("a task's panic", Err(payload)),
             cancelled: Arc::clone(cancelled),
             outlives_target: true,
             contained: Some(contained),
@@ -891,9 +892,10 @@ impl Scheduler {
         let inner = Arc::clone(&self.inner);
         let task_cancelled = Arc::clone(&cancelled);
         let settle = SettleOnDrop { settled: Arc::clone(&settled), id };
+        let work = CatchUnwind::delivered(future);
         let handle = self.inner.executor.spawn(Box::pin(async move {
             let _settle = settle;
-            let outcome = CatchUnwind::delivered(future).await;
+            let outcome = work.await;
             // Offloaded work dropped before it ran: cancelled, settled with
             // nothing delivered (T7).
             if supervise::dropped_work(&outcome) {
@@ -934,9 +936,10 @@ impl Scheduler {
         let inner = Arc::clone(&self.inner);
         let task_cancelled = Arc::clone(&cancelled);
         let settle = SettleOnDrop { settled: Arc::clone(&settled), id };
+        let work = CatchUnwind::delivered(future);
         let handle = local.spawn_local(Box::pin(async move {
             let _settle = settle;
-            let outcome = CatchUnwind::delivered(future).await;
+            let outcome = work.await;
             if supervise::dropped_work(&outcome) {
                 return;
             }
@@ -1398,11 +1401,7 @@ mod tests {
             // `drain` filters on the shared flag, but this loop additionally
             // counts deliveries for the assertion below.
             delivered_from_cancelled.fetch_add(1, Ordering::SeqCst);
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the message is dropped on purpose: only its delivery is counted"
-            )]
-            let _ = completed.message;
+            drop(completed);
         }
 
         // Roughly the odd-indexed half should have been delivered; none of
@@ -1488,7 +1487,7 @@ mod tests {
                 break;
             }
             for completed in batch {
-                if let Ok(message) = completed.message {
+                if let Ok(message) = completed.message.into_inner() {
                     delivered.extend(message.downcast::<u32>().ok().map(|item| *item));
                 }
             }

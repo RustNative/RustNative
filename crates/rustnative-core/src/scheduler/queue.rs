@@ -24,6 +24,7 @@ use std::task::{Context, Wake, Waker};
 
 use super::ExecutorHandle;
 use crate::lock::{Lock, call_out};
+use crate::panic::Kept;
 
 /// The callback that tells a host to call the executor again.
 pub(super) type HostWake = Arc<dyn Fn() + Send + Sync>;
@@ -110,7 +111,7 @@ impl ExecutorHandle for Handle {
 
 struct Slot<F: ?Sized> {
     /// `None` while the task is being polled.
-    future: Option<Pin<Box<F>>>,
+    future: Option<Kept<Pin<Box<F>>>>,
     state: Arc<TaskState>,
     /// A pass dequeued the task while another pass (nested, or on another
     /// thread) was polling it: whoever puts the future back queues it
@@ -162,6 +163,7 @@ impl<F: ?Sized + Future<Output = ()>> RunQueue<F> {
     /// no lock held, and its handle reads as finished: work given after
     /// the end is over, never held where nothing polls it.
     pub(super) fn spawn(&self, future: Pin<Box<F>>) -> Box<dyn ExecutorHandle> {
+        let future = Kept::new("a task", future);
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let state = Arc::new(TaskState::default());
         let handle =
@@ -243,7 +245,7 @@ impl<F: ?Sized + Future<Output = ()>> RunQueue<F> {
             };
             // Dropped with no lock held: a future's drop may reach the
             // executor (a delay it holds disarms itself). A drop that panics
-            // is the task's own: it is finished either way.
+            // is said and stops there ([`Kept`]).
             drop(tasks);
             drop(dropped);
             pass.polling = None;

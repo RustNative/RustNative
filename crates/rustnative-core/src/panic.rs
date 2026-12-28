@@ -74,12 +74,19 @@ pub fn catch<R>(contains: bool, f: impl FnOnce() -> R) -> std::thread::Result<R>
 /// The panic's payload, when `work` panicked; [`is_cancellation`] tells
 /// dropped offloaded work from a panic.
 pub async fn catch_async<F: Future>(work: F) -> std::thread::Result<F::Output> {
-    let mut work = std::pin::pin!(work);
-    std::future::poll_fn(|context| match catch(false, || work.as_mut().poll(context)) {
-        Ok(poll) => poll.map(Ok),
-        Err(payload) => std::task::Poll::Ready(Err(payload)),
-    })
-    .await
+    let mut work = Kept::new("a future", Box::pin(work));
+    let outcome =
+        std::future::poll_fn(|context| match catch(false, || work.as_mut().poll(context)) {
+            Ok(poll) => poll.map(Ok),
+            Err(payload) => std::task::Poll::Ready(Err(payload)),
+        })
+        .await;
+    // What it held is dropped as a part of it.
+    let output = outcome.map(|output| Kept::new("a future's output", output))?;
+    match work.release(false) {
+        Some(payload) => Err(payload),
+        None => Ok(output.into_inner()),
+    }
 }
 
 /// Whether a panic raised on this thread now will be contained — for a
@@ -127,7 +134,112 @@ pub(crate) fn is_deferred() -> bool {
 /// around it (a task's poll that sent the message) does not make a panic
 /// it will not contain look contained.
 pub fn guarded<R>(entry: &'static str, contains: bool, f: impl FnOnce() -> R) -> Result<R, String> {
-    panicking::guarded(entry, Some(contains), f).map_err(|payload| panic_message(payload.as_ref()))
+    panicking::guarded(entry, Some(contains), f).map_err(spend)
+}
+
+/// The payload of a caught panic.
+pub(crate) type Payload = Box<dyn std::any::Any + Send>;
+
+/// A value of the application's that the runtime holds — a component, a
+/// message, a future, a closure — whose drop is the application's code, and
+/// so can panic.
+///
+/// Let out of a destructor, that panic would skip whatever the runtime had
+/// still to do there, and end the process if the thread was unwinding
+/// already. So wherever a `Kept` is dropped, its value is dropped in a catch
+/// of its own and a panic is written to the error log, as `what` it was: by
+/// then nobody waits for the value. Whoever has someone to tell uses
+/// [`Self::release`]: a component's own drop fails the component.
+///
+/// One thing is out of reach: a value of whose own fields two panic as it is
+/// dropped ends the process before any catch can see it. That is Rust's rule
+/// for every value.
+pub(crate) struct Kept<T> {
+    what: &'static str,
+    /// `None` once it was released.
+    value: Option<T>,
+}
+
+impl<T> Kept<T> {
+    pub(crate) const fn new(what: &'static str, value: T) -> Self {
+        Self { what, value: Some(value) }
+    }
+
+    /// The value, for code of the application's to take over.
+    pub(crate) fn into_inner(mut self) -> T {
+        self.value.take().unwrap_or_else(|| used_after_release(self.what))
+    }
+
+    /// The value, left out from here on, for a catch other than
+    /// [`Self::release`]'s.
+    pub(crate) const fn take(&mut self) -> Option<T> {
+        self.value.take()
+    }
+
+    /// Drops the value now, and returns the panic of its drop. `contains` is
+    /// [`catch`]'s. The value cannot be used after this.
+    pub(crate) fn release(&mut self, contains: bool) -> Option<Payload> {
+        let value = self.take()?;
+        catch(contains, || drop(value)).err()
+    }
+}
+
+/// The runtime's own mistake: what [`Kept::release`] dropped was asked for.
+#[cold]
+fn used_after_release(what: &str) -> ! {
+    unreachable!("{what} was released")
+}
+
+impl<T> std::ops::Deref for Kept<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        self.value.as_ref().unwrap_or_else(|| used_after_release(self.what))
+    }
+}
+
+impl<T> std::ops::DerefMut for Kept<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.value.as_mut().unwrap_or_else(|| used_after_release(self.what))
+    }
+}
+
+impl<T> Drop for Kept<T> {
+    fn drop(&mut self) {
+        if let Some(payload) = self.release(true) {
+            let message = spend(payload);
+            let what = self.what;
+            crate::log::error(&format!("rustnative-core: the drop of {what} failed: {message}"));
+        }
+    }
+}
+
+/// The message of a caught panic nobody passes on, whose payload is dropped:
+/// it is the application's value too (`std::panic::panic_any`).
+pub(crate) fn spend(payload: Payload) -> String {
+    let message = panic_message(&*payload);
+    if let Err(another) = catch(true, || drop(payload)) {
+        // A payload whose drop panics with a payload: dropping that one too
+        // could go on for good.
+        std::mem::forget(another);
+    }
+    message
+}
+
+/// Ends what was done with `what`, which went on after each of `failures`:
+/// the first panic goes on, and the others are written to the error log. So
+/// is the first where this thread unwinds already, as in a destructor that
+/// another panic runs: a second one let out there would end the process.
+pub(crate) fn conclude(what: &str, failures: impl IntoIterator<Item = Payload>) {
+    let mut failures = failures.into_iter();
+    let first = if std::thread::panicking() { None } else { failures.next() };
+    for payload in failures {
+        let message = spend(payload);
+        crate::log::error(&format!("rustnative-core: {what} failed further: {message}"));
+    }
+    if let Some(payload) = first {
+        resume_unwind(payload);
+    }
 }
 
 /// The text of a panic payload.
@@ -164,7 +276,7 @@ impl WorkDropped {
 
 /// Unwinds with a `payload` that was caught, saying whether it is a
 /// cancellation ([`is_cancelling`]).
-pub(crate) fn resume(payload: Box<dyn std::any::Any + Send>) -> ! {
+pub(crate) fn resume(payload: Payload) -> ! {
     panicking::set_cancelling(payload.is::<WorkDropped>());
     resume_unwind(payload)
 }

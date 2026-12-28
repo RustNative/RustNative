@@ -54,6 +54,7 @@ use std::sync::Arc;
 
 use crate::input::Scalar;
 use crate::layout::{EdgeInsets, LayoutDirection, Rect};
+use crate::panic::Kept;
 
 /// A typed key into the environment.
 ///
@@ -104,6 +105,7 @@ type DebugFn = dyn Fn(&(dyn Any + Send + Sync)) -> String + Send + Sync;
 #[derive(Clone)]
 pub(crate) struct Stored {
     pub(crate) version: u64,
+    /// A [`Kept`] one: the last to hold it may be anyone.
     pub(crate) value: Arc<dyn Any + Send + Sync>,
     pub(crate) debug: Arc<DebugFn>,
 }
@@ -112,19 +114,20 @@ impl Stored {
     pub(crate) fn new<T: EnvValue>(version: u64, value: T) -> Self {
         Self {
             version,
-            value: Arc::new(value),
+            value: Arc::new(Kept::new("an environment value", value)),
             debug: Arc::new(|value| {
-                value.downcast_ref::<T>().map_or_else(String::new, |value| format!("{value:?}"))
+                let value = value.downcast_ref::<Kept<T>>();
+                value.map_or_else(String::new, |value| format!("{:?}", **value))
             }),
         }
     }
 
     pub(crate) fn get<T: EnvValue>(&self) -> Option<T> {
-        self.value.downcast_ref::<T>().cloned()
+        self.value.downcast_ref::<Kept<T>>().map(|value| T::clone(value))
     }
 
     pub(crate) fn same_as<T: EnvValue>(&self, value: &T) -> bool {
-        self.value.downcast_ref::<T>().is_some_and(|current| current == value)
+        self.value.downcast_ref::<Kept<T>>().is_some_and(|current| **current == *value)
     }
 }
 

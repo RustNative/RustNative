@@ -20,6 +20,7 @@ use crate::environment::{EnvKey, EnvValue, Environment, Preference, PreferenceKe
 use crate::event::Event;
 use crate::identity::{ComponentId, NodeId};
 use crate::node::Node;
+use crate::panic::{Kept, Payload, spend};
 use crate::scheduler::{CompletedTask, Scheduler, TaskScope};
 use crate::services::Services;
 use crate::style::Theme;
@@ -120,7 +121,7 @@ impl<C: Component> ManagedComponent for C {
 }
 
 struct ComponentEntry {
-    component: Box<dyn ManagedComponent>,
+    component: Kept<Box<dyn ManagedComponent>>,
     component_type: std::any::TypeId,
     children: HashMap<String, ComponentId>,
     view: Option<Node>,
@@ -226,7 +227,7 @@ pub struct ComponentTree {
     logged_lines: Vec<String>,
     /// How many renders in a row ended before the tree settled.
     unsettled: u32,
-    services: Services,
+    services: Kept<Services>,
     theme: Theme,
     /// Each component's key path — the chain of child keys from this tree's
     /// root — which is what persisted state is keyed by (see
@@ -307,7 +308,7 @@ pub struct ComponentTree {
     /// Whether the whole window is in the background (minimized).
     backgrounded: bool,
     /// Deferred values, by component and key.
-    deferreds: HashMap<ComponentId, HashMap<String, Rc<dyn Any>>>,
+    deferreds: HashMap<ComponentId, HashMap<String, Kept<Rc<dyn Any>>>>,
     /// Props types seen to compare unequal to their own clone.
     unskippable: std::collections::BTreeSet<&'static str>,
     /// The node its focus events last left focused.
@@ -358,13 +359,15 @@ impl ComponentTree {
     /// path root `state_root` (the window's [`crate::Window::state_key`]),
     /// buffered in `state`.
     pub(crate) fn with_state<C: Component>(
-        mut root: C,
+        root: C,
         services: Services,
         theme: Theme,
         scheduler: Scheduler,
         state_root: String,
         state: Rc<RefCell<crate::persistence::StateCache>>,
     ) -> Self {
+        let mut root = Kept::new("a component", root);
+        let services = Kept::new("the services", services);
         root.mounted();
         let local: Rc<dyn crate::LocalExecutor> =
             Rc::new(crate::LocalPool::new(scheduler.host_waker()));
@@ -448,7 +451,7 @@ impl ComponentTree {
             ComponentId::ROOT,
             ComponentEntry {
                 component_type: std::any::TypeId::of::<C>(),
-                component: Box::new(root),
+                component: Kept::new("a component", Box::new(root.into_inner())),
                 children: HashMap::new(),
                 view: None,
                 node_ids: HashMap::new(),
@@ -717,7 +720,7 @@ impl ComponentTree {
             Ok(view) => view,
             Err(payload) => {
                 crate::i18n::truncate(depth);
-                self.contain(id, crate::scheduler::panic_message(&*payload));
+                self.contain(id, spend(payload));
                 self.mark_dirty(id, RenderCause::Failure);
                 self.render_or_reuse(id, generation)
             }
@@ -1825,7 +1828,7 @@ impl ComponentTree {
             // It went with a failure ([`Self::removed`]): this is more of
             // it, cancelled or not.
             if let (Some(removal), Err(payload)) =
-                (completed_task.contained_in(), &completed_task.message)
+                (completed_task.contained_in(), &*completed_task.message)
             {
                 let message = crate::scheduler::panic_message(&**payload);
                 crate::crash::settle_deferred(&message, true);
@@ -1844,7 +1847,7 @@ impl ComponentTree {
             if cancelled || (!mounted && !outlives_target) {
                 // Nobody waits for it, so its panic hurt nothing still
                 // running; it is only said.
-                if let Err(payload) = &message {
+                if let Err(payload) = &*message {
                     let text = crate::scheduler::panic_message(&**payload);
                     crate::crash::settle_deferred(&text, true);
                     let owner =
@@ -1855,8 +1858,8 @@ impl ComponentTree {
                 }
                 continue;
             }
-            let message = match message {
-                Ok(message) => message,
+            let message = match message.into_inner() {
+                Ok(message) => Kept::new("a message", message as Box<dyn Any>),
                 Err(payload) => {
                     // The task panicked (L3-F21): that is its component's
                     // failure, contained where the component's own would be.
@@ -1977,7 +1980,7 @@ impl ComponentTree {
         component: ComponentId,
         key: String,
         dependencies: EffectDependencies,
-        run: Box<dyn FnOnce(EffectContext) -> super::effects::EffectCleanup>,
+        run: Kept<Box<dyn FnOnce(EffectContext) -> super::effects::EffectCleanup>>,
     ) {
         let effects = self.pending_effects.entry(component).or_default();
         if effects.iter().any(|effect| effect.key == key) {
@@ -2004,9 +2007,9 @@ impl ComponentTree {
     /// and an id is never given to a component of another type (L3-F11).
     /// That is the application's mistake, so it is reported rather than
     /// asserted.
-    fn deliver(&mut self, target: ComponentId, message: Box<dyn Any>) -> bool {
+    fn deliver(&mut self, target: ComponentId, message: Kept<Box<dyn Any>>) -> bool {
         let called = self.call(target, |_, entry| {
-            if entry.component.message_any(message) {
+            if entry.component.message_any(message.into_inner()) {
                 entry.component.updated();
                 Ok(())
             } else {
@@ -2114,6 +2117,8 @@ impl ComponentTree {
         C: Component,
         F: FnOnce(C::Props) -> C,
     {
+        let props = Kept::new("a component's props", props);
+        let constructor = Kept::new("a component's constructor", constructor);
         if !self.composed.entry(parent).or_default().insert(key.clone()) {
             let component = self.path_of(parent);
             self.pending_render_errors
@@ -2134,12 +2139,13 @@ impl ComponentTree {
 
         if reused.is_none() {
             if let Some(replaced) = keyed {
-                self.remove_component(replaced);
+                self.remove_components(&[replaced]);
             }
 
             // Built before anything records it: a constructor or `mounted`
             // that panics leaves no half-registered component behind.
-            let mut component = constructor(props);
+            let component = constructor.into_inner()(props.into_inner());
+            let mut component = Kept::new("a component", component);
             component.mounted();
             let path = format!(
                 "{}/{}",
@@ -2151,7 +2157,7 @@ impl ComponentTree {
             self.components.insert(
                 id,
                 ComponentEntry {
-                    component: Box::new(component),
+                    component: Kept::new("a component", Box::new(component.into_inner())),
                     component_type: std::any::TypeId::of::<C>(),
                     children: HashMap::new(),
                     view: None,
@@ -2167,10 +2173,10 @@ impl ComponentTree {
             let changed = self
                 .components
                 .get(&id)
-                .is_some_and(|entry| !entry.component.props_equal(&props as &dyn Any));
+                .is_some_and(|entry| !entry.component.props_equal(&*props as &dyn Any));
             // A props type unequal to its own clone can never be skipped
             // (`C04-1`): report it rather than silently re-render it.
-            if changed && cfg!(debug_assertions) && props != props.clone() {
+            if changed && cfg!(debug_assertions) && *props != C::Props::clone(&props) {
                 self.unskippable.insert(std::any::type_name::<C>());
             }
 
@@ -2182,7 +2188,7 @@ impl ComponentTree {
                 // Back in the map however `set_props` or `props_changed`
                 // return (L3-F2); a panic goes on to the parent's boundary.
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if entry.component.set_props_any(Box::new(props)) {
+                    if entry.component.set_props_any(Box::new(props.into_inner())) {
                         entry.component.props_changed();
                     }
                 }));
@@ -2399,7 +2405,8 @@ impl ComponentTree {
                     id,
                     Arc::clone(entry.task_scope.suspension()),
                 );
-                let cleanup = (declaration.run)(EffectContext { task_scope: scope.clone() });
+                let cleanup =
+                    declaration.run.into_inner()(EffectContext { task_scope: scope.clone() });
                 entry.effects.insert(
                     key,
                     EffectEntry {
@@ -2505,30 +2512,31 @@ impl ComponentTree {
             entry.children.retain(|_, id| !stale.contains(id));
         }
 
-        for id in stale {
-            self.remove_component(id);
-        }
+        self.remove_components(&stale);
     }
 
-    fn remove_component(&mut self, id: ComponentId) {
-        if id == ComponentId::ROOT {
-            return;
+    /// Takes `ids` down, each whatever the others do, before the first panic
+    /// of them goes on: a component left over would have no parent.
+    fn remove_components(&mut self, ids: &[ComponentId]) {
+        let mut first = None;
+        for id in ids.iter().copied().filter(|id| *id != ComponentId::ROOT) {
+            let path = self.path_of(id);
+            let mut failures = Failures::new();
+            self.teardown(id, &mut failures, false);
+            if first.is_some() {
+                self.log_teardown(&path, failures);
+            } else {
+                first = self.first_of_teardown(&path, failures);
+            }
         }
-        let path = self.path_of(id);
-        let mut failures = Failures::new();
-        self.teardown(id, &mut failures, false);
-        if let Some(payload) = self.first_of_teardown(&path, failures) {
+        if let Some(payload) = first {
             std::panic::resume_unwind(payload);
         }
     }
 
     /// The panic that goes on out of the teardown of `path`, the first one;
     /// the others are only said.
-    fn first_of_teardown(
-        &mut self,
-        path: &str,
-        mut failures: Failures,
-    ) -> Option<Box<dyn Any + Send>> {
+    fn first_of_teardown(&mut self, path: &str, mut failures: Failures) -> Option<Payload> {
         let first = (!failures.is_empty()).then(|| failures.remove(0));
         self.log_teardown(path, failures);
         first
@@ -2538,7 +2546,7 @@ impl ComponentTree {
     /// that is reported already.
     fn log_teardown(&mut self, path: &str, failures: Failures) {
         for payload in failures {
-            let message = crate::scheduler::panic_message(&*payload);
+            let message = spend(payload);
             self.log_once(format!(
                 "rustnative-core: a cleanup failed as {path} was taken down: {message}"
             ));
@@ -2572,7 +2580,15 @@ impl ComponentTree {
         for child in children {
             self.teardown(child, failures, contains);
         }
+        Self::unmount(&mut entry, failures, contains);
+    }
+
+    /// Ends `entry`'s component: its `unmounted`, and then its own drop,
+    /// which is its code too. Whatever the one does, the other runs, and a
+    /// panic of either is its component's, left in `failures`.
+    fn unmount(entry: &mut ComponentEntry, failures: &mut Failures, contains: bool) {
         failures.extend(crate::panic::catch(contains, || entry.component.unmounted()).err());
+        failures.extend(entry.component.release(contains));
     }
 
     /// Drops the invalidation and environment bookkeeping of a removed
@@ -2642,16 +2658,13 @@ impl Drop for ComponentTree {
         // A task still in the pool can hold the pool itself (a `deferred`
         // keeps its `Background`), so nothing else would ever drop it (M7).
         self.local.shutdown();
-        if let Some(payload) = self.first_of_teardown(&path, failures) {
-            if !std::thread::panicking() {
-                std::panic::resume_unwind(payload);
-            }
-        }
+        let first = self.first_of_teardown(&path, failures);
+        crate::panic::conclude("a window", first);
     }
 }
 
 /// The panics a teardown caught, in order: it finishes whatever fails.
-type Failures = Vec<Box<dyn Any + Send>>;
+type Failures = Vec<Payload>;
 
 /// A component taken out of the tree ([`ComponentTree::removed`]).
 struct Removed {

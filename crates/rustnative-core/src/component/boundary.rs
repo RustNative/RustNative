@@ -35,7 +35,8 @@ use super::{Component, ComponentContext};
 use crate::event::Event;
 use crate::identity::NodeId;
 use crate::node::Node;
-use crate::scheduler::{SupervisionPolicy, panic_message};
+use crate::panic::{panic_message, spend};
+use crate::scheduler::SupervisionPolicy;
 
 /// A contained failure of a subtree.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -141,6 +142,7 @@ impl<C: Component> Component for Boundary<C> {
                     if policy == SupervisionPolicy::Escalate {
                         resume_unwind(payload);
                     }
+                    drop(spend(payload));
                 }
             }
         }

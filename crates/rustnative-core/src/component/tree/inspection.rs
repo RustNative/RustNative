@@ -81,7 +81,7 @@ impl ComponentTree {
             .ok_or_else(|| format!("`{path}` does not make `{field}` editable to {value}"))?;
         self.message_sink.borrow_mut().push_back(QueuedMessage {
             target: id,
-            message,
+            message: crate::panic::Kept::new("a message", message),
             priority: crate::scheduler::Priority::Normal,
         });
         self.drain_messages();
@@ -188,7 +188,8 @@ impl ComponentTree {
     /// Replaces the message catalogues and re-renders exactly the
     /// components that show messages (those that read the locale).
     pub fn set_catalogues(&mut self, catalogues: std::sync::Arc<crate::i18n::Catalogues>) {
-        self.services = self.services.clone().with_catalogues(catalogues);
+        let services = self.services.clone().with_catalogues(catalogues);
+        self.services = crate::panic::Kept::new("the services", services);
         let locale = crate::environment::keys::LOCALE.name();
         let readers: Vec<ComponentId> = self
             .env_seen

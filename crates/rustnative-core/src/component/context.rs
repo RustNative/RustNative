@@ -17,6 +17,7 @@ use crate::identity::{ComponentId, NodeId, WindowId};
 use crate::input::DropEffect;
 use crate::layout::Rect;
 use crate::node::Node;
+use crate::panic::Kept;
 use crate::persistence::StateCache;
 use crate::scheduler::{Scheduler, SleepFuture, TaskHandle, TaskScope};
 use crate::services::Services;
@@ -25,22 +26,23 @@ use crate::window::Window;
 
 pub(crate) struct QueuedMessage {
     pub(crate) target: ComponentId,
-    pub(crate) message: Box<dyn Any>,
+    pub(crate) message: Kept<Box<dyn Any>>,
     pub(crate) priority: crate::scheduler::Priority,
 }
 
 /// A window's root component, its type erased, until the application makes
 /// its tree with what the window shares with the others.
-pub(crate) struct RootTree(MakeTree);
+pub(crate) struct RootTree(Kept<MakeTree>);
 
 type MakeTree =
     Box<dyn FnOnce(Services, Theme, Scheduler, String, Rc<RefCell<StateCache>>) -> ComponentTree>;
 
 impl RootTree {
     pub(crate) fn new<C: Component>(component: C) -> Self {
-        Self(Box::new(move |services, theme, scheduler, state_root, state| {
+        let make = move |services, theme, scheduler, state_root, state| {
             ComponentTree::with_state(component, services, theme, scheduler, state_root, state)
-        }))
+        };
+        Self(Kept::new("a window's root component", Box::new(make)))
     }
 
     /// The tree, its root rendered (see [`ComponentTree::with_state`]).
@@ -52,7 +54,7 @@ impl RootTree {
         state_root: String,
         state: Rc<RefCell<StateCache>>,
     ) -> ComponentTree {
-        (self.0)(services, theme, scheduler, state_root, state)
+        self.0.into_inner()(services, theme, scheduler, state_root, state)
     }
 }
 
@@ -467,7 +469,7 @@ impl<M: 'static> Callback<M> {
     pub fn send_with(&self, priority: crate::scheduler::Priority, message: M) {
         self.sink.borrow_mut().push_back(QueuedMessage {
             target: self.target,
-            message: Box::new(message),
+            message: Kept::new("a message", Box::new(message)),
             priority,
         });
     }
@@ -825,7 +827,7 @@ impl<M: Send + 'static> ComponentContext<'_, M> {
             self.parent,
             key.into(),
             super::effects::EffectDependencies::new(dependencies),
-            Box::new(effect),
+            Kept::new("an effect", Box::new(effect)),
         );
     }
 

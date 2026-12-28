@@ -34,6 +34,7 @@ pub(crate) use context::{RootTree, WindowCommand};
 
 use crate::event::Event;
 use crate::node::Node;
+use crate::panic::{Kept, catch, conclude};
 
 /// The application/component contract.
 ///
@@ -174,12 +175,13 @@ pub trait Component: 'static {
 /// [`ComponentTree`]. Kept for low-level ownership scenarios; application
 /// code should prefer [`ComponentContext::child`].
 pub struct ComponentHost<C: Component> {
-    component: C,
+    component: Kept<C>,
 }
 
 impl<C: Component> ComponentHost<C> {
     /// Wraps `component`, calling its [`Component::mounted`] hook.
-    pub fn new(mut component: C) -> Self {
+    pub fn new(component: C) -> Self {
+        let mut component = Kept::new("a component", component);
         component.mounted();
         Self { component }
     }
@@ -228,16 +230,20 @@ impl<C: Component> ComponentHost<C> {
     }
 
     /// Unmounts the current component and mounts `component` in its place.
-    pub fn replace(&mut self, mut component: C) {
+    pub fn replace(&mut self, component: C) {
+        let mut component = Kept::new("a component", component);
         self.component.unmounted();
         component.mounted();
-        self.component = component;
+        let mut replaced = std::mem::replace(&mut self.component, component);
+        conclude("a component", replaced.release(false));
     }
 }
 
 impl<C: Component> Drop for ComponentHost<C> {
     fn drop(&mut self) {
-        self.component.unmounted();
+        let unmounted = catch(false, || self.component.unmounted()).err();
+        let dropped = self.component.release(false);
+        conclude("a component", unmounted.into_iter().chain(dropped));
     }
 }
 

@@ -76,6 +76,8 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::{Rc, Weak};
 
+use crate::panic::Kept;
+
 thread_local! {
     /// Bumped by every store update on this thread, so a component tree can
     /// tell in one comparison whether any selection might be stale.
@@ -125,7 +127,7 @@ struct Inner<T> {
     name: String,
     value: RefCell<T>,
     version: Cell<u64>,
-    pending: RefCell<Vec<PendingUpdate<T>>>,
+    pending: RefCell<Vec<Kept<PendingUpdate<T>>>>,
     applying: Cell<bool>,
     snapshot: Option<fn(&T) -> serde_json::Value>,
 }
@@ -277,7 +279,8 @@ impl<T: 'static> Store<T> {
     /// have, part way), and the store takes updates again (L3-F40).
     pub fn update(&self, change: impl FnOnce(&mut T) + 'static) {
         if self.inner.applying.get() {
-            self.inner.pending.borrow_mut().push(Box::new(change));
+            let change = Kept::new("a store's pending update", Box::new(change) as _);
+            self.inner.pending.borrow_mut().push(change);
             return;
         }
         let _applying = Applying::begin(&self.inner);
@@ -288,7 +291,7 @@ impl<T: 'static> Store<T> {
                 if pending.is_empty() { None } else { Some(pending.remove(0)) }
             };
             let Some(next) = next else { break };
-            next(&mut self.inner.value.borrow_mut());
+            next.into_inner()(&mut self.inner.value.borrow_mut());
         }
     }
 }
@@ -306,7 +309,9 @@ impl<'a, T> Applying<'a, T> {
 impl<T> Drop for Applying<'_, T> {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            self.0.pending.borrow_mut().clear();
+            // Out of the cell first: a drop may reach the store.
+            let pending = std::mem::take(&mut *self.0.pending.borrow_mut());
+            drop(pending);
         }
         self.0.applying.set(false);
         self.0.version.set(self.0.version.get().wrapping_add(1));
@@ -317,7 +322,7 @@ impl<T> Drop for Applying<'_, T> {
 /// A recorded [`ComponentContext::select`](crate::ComponentContext::select):
 /// answers whether the component that made it must render again.
 pub(crate) struct Selection {
-    stale: Box<dyn Fn() -> bool>,
+    stale: Kept<Box<dyn Fn() -> bool>>,
 }
 
 impl Selection {
@@ -327,7 +332,8 @@ impl Selection {
     {
         let store = store.clone();
         let version = store.version();
-        Self { stale: Box::new(move || store.version() != version && store.read(&select) != seen) }
+        let stale = move || store.version() != version && store.read(&select) != seen;
+        Self { stale: Kept::new("a store's selection", Box::new(stale)) }
     }
 
     pub(crate) fn is_stale(&self) -> bool {
@@ -393,7 +399,7 @@ impl<I: PartialEq + Clone, O: Clone> Derived<I, O> {
 
 /// Values provided to a subtree by type (see
 /// [`ComponentContext::provide_scoped`](crate::ComponentContext::provide_scoped)).
-pub(crate) type ScopedValues = std::collections::HashMap<std::any::TypeId, Rc<dyn Any>>;
+pub(crate) type ScopedValues = std::collections::HashMap<std::any::TypeId, Kept<Rc<dyn Any>>>;
 
 #[cfg(test)]
 mod tests {
