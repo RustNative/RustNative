@@ -1,0 +1,183 @@
+//! The driver does what a person could do on a host, and says why where a
+//! person could not.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a failed expectation is the test failing"
+)]
+
+use rustnative_core::{
+    CalendarDate, ColumnStyle, Component, Control, Event, KeyCode, KeyModifiers, LayoutStyle, Node,
+    NodeId, Overflow, Size, SizeMode, Window, WindowId,
+};
+use rustnative_headless::{HeadlessApp, Query, QueryError};
+
+/// One of each control, and how many inputs reached the component.
+struct Everything {
+    heard: usize,
+}
+
+fn date() -> CalendarDate {
+    CalendarDate::new(2026, 12, 28).unwrap()
+}
+
+impl Component for Everything {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { heard: 0 }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let options = ["One".to_owned(), "Two".to_owned()].to_vec();
+        let tall = LayoutStyle::new().height(SizeMode::Fixed(900));
+        Node::column_with_layout(
+            "page",
+            [
+                Node::label("heard", format!("heard {}", self.heard)),
+                Node::button("button", "Button"),
+                Node::checkbox("check", "Check", false),
+                Node::slider("slider", 5, 0, 10),
+                Node::control("select", Control::Select { options, selected: None }),
+                Node::control("date", Control::DatePicker { date: date() }),
+                Node::text_input("text", ""),
+                Node::tab_bar("tabs", ["One", "Two"], 0, LayoutStyle::default()),
+                Node::label_with_layout("tall", "tall", tall),
+            ],
+            LayoutStyle::new().height(SizeMode::Fixed(600)),
+            ColumnStyle::new().overflow(Overflow::Scroll),
+        )
+    }
+    fn update(&mut self, event: Event) {
+        let input = matches!(
+            event,
+            Event::Click { .. }
+                | Event::Toggled { .. }
+                | Event::ValueChanged { .. }
+                | Event::SelectionChanged { .. }
+                | Event::DateChanged { .. }
+                | Event::TextChanged { .. }
+                | Event::TabSelected { .. }
+                | Event::KeyDown { .. }
+                | Event::FocusGained { .. }
+        );
+        self.heard += usize::from(input);
+    }
+}
+
+fn everything() -> HeadlessApp {
+    let window = Window::new("Main", Size::new(400, 600));
+    HeadlessApp::launch(window, || Everything::new(()))
+}
+
+fn refusal(result: Result<(), QueryError>) -> String {
+    match result {
+        Err(QueryError::NotInteractable { reason, .. }) => reason,
+        other => format!("not refused: {other:?}"),
+    }
+}
+
+type Act = fn(&mut HeadlessApp) -> Result<(), QueryError>;
+
+const ACTS: [(&str, Act); 10] = [
+    ("click", |app| app.click(&Query::key("button"))),
+    ("click_point", |app| {
+        let point = app.find(&Query::key("button"))?.center();
+        app.click_point(point)
+    }),
+    ("select_tab", |app| app.select_tab(&Query::key("tabs"), 1)),
+    ("toggle", |app| app.toggle(&Query::key("check"))),
+    ("set_value", |app| app.set_value(&Query::key("slider"), 7)),
+    ("choose", |app| app.choose(&Query::key("select"), 1)),
+    ("pick_date", |app| app.pick_date(&Query::key("date"), date())),
+    ("type_text", |app| app.type_text(&Query::key("text"), "a")),
+    ("set_text", |app| app.set_text(&Query::key("text"), "a")),
+    ("scroll", |app| app.scroll(&Query::key("page"), 40)),
+];
+
+/// A person reaches nothing in a window while a dialog is open over it, so a
+/// test that forgot to answer the dialog passed here and hung on a host.
+#[test]
+fn nothing_reaches_a_window_behind_a_dialog() {
+    for (name, act) in ACTS {
+        let mut app = everything();
+        let window = Window::new("Delete it?", Size::new(200, 600));
+        let dialog =
+            app.application_mut().open_window(Everything::new(()), window, Some(WindowId::PRIMARY));
+        app.settle();
+        let before = app.golden();
+        let reason = refusal(act(&mut app));
+        assert!(reason.contains("the dialog \"Delete it?\" is open"), "{name}: {reason}");
+        assert_eq!(app.golden(), before, "{name}: nothing happened");
+
+        app.focus_window(dialog);
+        act(&mut app).unwrap_or_else(|error| panic!("{name} in the dialog: {error}"));
+        app.application_mut().close_window(dialog);
+        app.settle();
+        app.focus_window(WindowId::PRIMARY);
+        act(&mut app).unwrap_or_else(|error| panic!("{name} once it is closed: {error}"));
+    }
+}
+
+#[test]
+#[should_panic(expected = "the dialog \"Delete it?\" is open over it")]
+fn a_key_does_not_reach_a_window_behind_a_dialog() {
+    let mut app = everything();
+    let window = Window::new("Delete it?", Size::new(200, 600));
+    app.application_mut().open_window(Everything::new(()), window, Some(WindowId::PRIMARY));
+    app.settle();
+    app.press(KeyCode::Tab, KeyModifiers::default());
+}
+
+/// Disables or removes the button that takes the focus.
+struct Shy {
+    remove: bool,
+    focused: bool,
+    clicks: usize,
+}
+
+impl Component for Shy {
+    type Props = bool;
+    type Message = ();
+    fn new(remove: bool) -> Self {
+        Self { remove, focused: false, clicks: 0 }
+    }
+    fn props(&self) -> &bool {
+        &self.remove
+    }
+    fn set_props(&mut self, remove: bool) {
+        self.remove = remove;
+    }
+    fn view(&self) -> Node {
+        let button = Node::button("button", "Button").disabled(self.focused);
+        let button = (!(self.focused && self.remove)).then_some(button);
+        let clicks = Node::label("clicks", format!("{} clicks", self.clicks));
+        Node::column("root", std::iter::once(clicks).chain(button))
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::FocusGained { target } if target == NodeId::from_key("button") => {
+                self.focused = true;
+            }
+            Event::Click { .. } => self.clicks += 1,
+            _ => {}
+        }
+    }
+}
+
+/// The press gives the focus, and the release clicks what is there by then.
+#[test]
+fn a_button_that_goes_as_it_takes_the_focus_is_not_clicked() {
+    for (remove, why) in [(false, "disabled"), (true, "removed")] {
+        let window = Window::new("Shy", Size::new(300, 200));
+        let mut app = HeadlessApp::launch(window, move || Shy::new(remove));
+        let reason = refusal(app.click(&Query::key("button")));
+        assert!(reason.contains(why), "{reason}");
+        assert!(app.find(&Query::text("0 clicks")).is_ok());
+    }
+}

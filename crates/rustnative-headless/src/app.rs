@@ -446,6 +446,49 @@ impl HeadlessApp {
     // Input — through hit testing and host focus rules
     // ------------------------------------------------------------------
 
+    /// Refuses what a person cannot do in the current window while a dialog
+    /// is open over it: a host disables it until the dialog closes.
+    fn reachable(&self) -> Result<(), QueryError> {
+        let over = |id: &WindowId| {
+            let state = self.app.window_state(*id);
+            state.and_then(rustnative_core::WindowState::modal_parent) == Some(self.window)
+        };
+        let Some(dialog) = self.app.window_ids().into_iter().find(over) else { return Ok(()) };
+        let title = |id| self.app.window_for(id).map_or("", Window::title);
+        Err(QueryError::NotInteractable {
+            node: format!("the window {:?}", title(self.window)),
+            reason: format!(
+                "the dialog {:?} is open over it (`focus_window` turns to the dialog)",
+                title(dialog)
+            ),
+        })
+    }
+
+    /// The node matching `query`, in a window a person can use.
+    fn reach(&self, query: &Query) -> Result<crate::tree::RealizedNode, QueryError> {
+        self.reachable()?;
+        self.find(query).cloned()
+    }
+
+    /// Whether `node` of `window` can still be used, once the events of the
+    /// focus that came to it are answered: a component may have opened a
+    /// dialog, or disabled or removed it.
+    fn still_there(
+        &self,
+        window: WindowId,
+        node: &crate::tree::RealizedNode,
+    ) -> Result<(), QueryError> {
+        let now = self.realized().get(node.id).filter(|_| self.window == window);
+        let Some(now) = now else {
+            return Err(not_interactable(node, "the application removed it meanwhile"));
+        };
+        self.reachable()?;
+        if now.disabled || now.hidden {
+            return Err(not_interactable(now, "the application disabled or hid it meanwhile"));
+        }
+        Ok(())
+    }
+
     /// Clicks the node matching `query`, as a pointer would: the click lands
     /// at the centre of the node's visible area, is hit-tested, moves focus
     /// if the control takes it, and activates it.
@@ -453,27 +496,23 @@ impl HeadlessApp {
     /// # Errors
     ///
     /// The query failed, or the node could not be clicked (disabled,
-    /// hidden, scrolled out of view, covered, or not a clickable control).
+    /// hidden, scrolled out of view, covered, behind a dialog, or not a
+    /// clickable control).
     pub fn click(&mut self, query: &Query) -> Result<(), QueryError> {
-        let (id, center) = {
-            let node = self.find(query)?;
-            if !node.is_interactable() {
-                return Err(not_interactable(
-                    node,
-                    "it is disabled, hidden, or has no visible area",
-                ));
-            }
-            (node.id, node.center())
-        };
-        self.click_at(center, Some(id))
+        let node = self.reach(query)?;
+        if !node.is_interactable() {
+            return Err(not_interactable(&node, "it is disabled, hidden, or has no visible area"));
+        }
+        self.click_at(node.center(), Some(node.id))
     }
 
     /// Clicks at `point` in window coordinates.
     ///
     /// # Errors
     ///
-    /// Nothing clickable is at `point`.
+    /// Nothing clickable is at `point`, or a dialog is open over the window.
     pub fn click_point(&mut self, point: Point) -> Result<(), QueryError> {
+        self.reachable()?;
         self.click_at(point, None)
     }
 
@@ -527,10 +566,12 @@ impl HeadlessApp {
                 return Err(not_interactable(&node, "it is not a clickable control"));
             }
         };
+        let window = self.window;
         if node.accessibility.is_focusable() || is_text_field(&node) {
             self.move_focus(Some(target), true);
         }
         if let Some(event) = event {
+            self.still_there(window, &node)?;
             self.dispatch(event);
         }
         Ok(())
@@ -553,14 +594,16 @@ impl HeadlessApp {
     /// The query failed, the node is not a tab bar, or `index` is past its
     /// last tab.
     pub fn select_tab(&mut self, query: &Query, index: usize) -> Result<(), QueryError> {
-        let node = self.find(query)?.clone();
+        let node = self.reach(query)?;
         let Some(tabs) = &node.tabs else {
             return Err(not_interactable(&node, "it is not a tab bar"));
         };
         if index >= tabs.labels().len() || !node.is_interactable() {
             return Err(not_interactable(&node, "no such tab, or the tab bar is disabled"));
         }
+        let window = self.window;
         self.move_focus(Some(node.id), true);
+        self.still_there(window, &node)?;
         self.dispatch(Event::TabSelected { target: node.id, index });
         Ok(())
     }
@@ -572,14 +615,16 @@ impl HeadlessApp {
         query: &Query,
         pressed: bool,
     ) -> Result<(rustnative_core::Control, NodeId), QueryError> {
-        let node = self.find(query)?.clone();
+        let node = self.reach(query)?;
         let Some(control) = node.control.clone() else {
             return Err(not_interactable(&node, "it is not a native control"));
         };
         if !node.is_interactable() {
             return Err(not_interactable(&node, "it is disabled"));
         }
+        let window = self.window;
         self.move_focus(Some(node.id), pressed);
+        self.still_there(window, &node)?;
         Ok((control, node.id))
     }
 
@@ -663,11 +708,13 @@ impl HeadlessApp {
     ///
     /// The query failed, or the node is not an enabled text field.
     pub fn type_text(&mut self, query: &Query, text: &str) -> Result<(), QueryError> {
-        let node = self.find(query)?.clone();
+        let node = self.reach(query)?;
         if !is_text_field(&node) || !node.is_interactable() {
             return Err(not_interactable(&node, "it is not an enabled text field"));
         }
+        let window = self.window;
         self.move_focus(Some(node.id), false);
+        self.still_there(window, &node)?;
         for character in text.chars() {
             let tree = self.realized();
             let mut value = tree
@@ -694,11 +741,13 @@ impl HeadlessApp {
     ///
     /// See [`Self::type_text`].
     pub fn set_text(&mut self, query: &Query, text: &str) -> Result<(), QueryError> {
-        let node = self.find(query)?.clone();
+        let node = self.reach(query)?;
         if !is_text_field(&node) || !node.is_interactable() {
             return Err(not_interactable(&node, "it is not an enabled text field"));
         }
+        let window = self.window;
         self.move_focus(Some(node.id), false);
+        self.still_there(window, &node)?;
         self.set_native_value(node.id, text.to_owned());
         self.dispatch(Event::TextChanged { target: node.id, value: text.to_owned() });
         Ok(())
@@ -718,7 +767,16 @@ impl HeadlessApp {
     /// of a container to the next and chooses it, and Enter and Space activate
     /// a focused button — the host behaviours a native control provides, and which a
     /// component therefore never implements itself.
+    ///
+    /// # Panics
+    ///
+    /// When a dialog is open over the window: a person's keys go to the
+    /// dialog ([`Self::focus_window`] turns to it).
+    #[allow(clippy::panic, reason = "documented: a key that reaches nothing must fail the test")]
     pub fn press(&mut self, key: KeyCode, modifiers: KeyModifiers) {
+        if let Err(error) = self.reachable() {
+            panic!("{key:?} was not pressed: {error}");
+        }
         let focused = self.realized().focused();
         if key == KeyCode::Tab && !modifiers.ctrl && !modifiers.alt {
             if let Some(next) = self.realized().next_focus(modifiers.shift) {
@@ -757,6 +815,10 @@ impl HeadlessApp {
     }
 
     /// Presses Tab.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::press`].
     pub fn tab(&mut self) {
         self.press(KeyCode::Tab, KeyModifiers::default());
     }
@@ -782,7 +844,7 @@ impl HeadlessApp {
     ///
     /// As [`Self::scroll`].
     pub fn scroll_by(&mut self, query: &Query, dx: i32, dy: i32) -> Result<(), QueryError> {
-        let node = self.find(query)?.clone();
+        let node = self.reach(query)?;
         if node.scroll_range == ContentSize::default() && self.virtual_style(node.id).is_none() {
             return Err(not_interactable(&node, "it does not scroll"));
         }
