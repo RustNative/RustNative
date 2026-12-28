@@ -592,6 +592,26 @@ async fn a_finished_operation_is_kept_for_as_long_as_the_clock_says() {
     assert_eq!(operations.state("ada", &done), None);
 }
 
+// Durable review D6: it was forgotten only when another one started.
+#[tokio::test(start_paused = true)]
+async fn a_finished_operation_is_forgotten_though_no_other_starts() {
+    for cancels in [false, true] {
+        let clock = Arc::new(AtomicU64::new(1_000_000));
+        let operations =
+            Operations::new().with_clock(Arc::clone(&clock)).keep(Duration::from_secs(60));
+        let done = operations.start("ada", "Export", |_| async { Ok(json!(1)) });
+        let look = || {
+            if cancels { operations.cancel("ada", &done) } else { operations.state("ada", &done) }
+        };
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        clock.fetch_add(59_999, Ordering::SeqCst);
+        let result = Some(RemoteState::Succeeded { result: json!(1) });
+        assert_eq!(look(), result, "within the minute");
+        clock.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(look(), None, "cancels: {cancels}");
+    }
+}
+
 // A panicking operation finishes as failed, so its follower returns.
 #[tokio::test(start_paused = true)]
 async fn a_panicking_operation_fails() {

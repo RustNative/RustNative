@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::clock::{WallClock, ms};
@@ -211,24 +211,27 @@ impl Operations {
             ending.store(clock.now(), Ordering::SeqCst);
         })
         .abort_handle();
+        self.kept()
+            .insert(id.clone(), Entry { owner: owner.to_owned(), state, cancelled, task, ended });
+        id
+    }
+
+    /// The operations, without those that finished long enough ago: whoever
+    /// looks, nobody finds one after its time.
+    fn kept(&self) -> MutexGuard<'_, HashMap<String, Entry>> {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        // Forget what finished long enough ago.
         let before = self.clock.now().saturating_sub(ms(self.keep));
         entries.retain(|_, entry| {
             let ended = entry.ended.load(Ordering::SeqCst);
             ended == 0 || ended > before
         });
         entries
-            .insert(id.clone(), Entry { owner: owner.to_owned(), state, cancelled, task, ended });
-        id
     }
 
     /// Where operation `id` is, if `owner` started it.
     #[must_use]
     pub fn state(&self, owner: &str, id: &str) -> Option<RemoteState> {
-        self.entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.kept()
             .get(id)
             .filter(|entry| entry.owner == owner)
             .map(|entry| entry.state.lock().unwrap_or_else(PoisonError::into_inner).clone())
@@ -236,7 +239,7 @@ impl Operations {
 
     /// Cancels operation `id`, if `owner` started it. Returns its state.
     pub fn cancel(&self, owner: &str, id: &str) -> Option<RemoteState> {
-        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let entries = self.kept();
         let entry = entries.get(id).filter(|entry| entry.owner == owner)?;
         entry.cancelled.store(true, Ordering::SeqCst);
         entry.task.abort();
