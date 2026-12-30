@@ -860,13 +860,15 @@ impl Jobs {
 
     /// The kinds that are scheduled here, or wait in the queue, and that this
     /// worker has not registered.
-    fn unregistered(&self) -> Result<BTreeSet<String>, DbError> {
-        let connection = self.db.get()?;
-        let mut statement = connection
-            .prepare("SELECT DISTINCT kind FROM _jobs WHERE status IN ('queued', 'running')")?;
-        let waiting = statement
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+    async fn unregistered(&self) -> Result<BTreeSet<String>, DbError> {
+        // It reads the whole queue: not on the thread of other tasks.
+        let waiting = self.db.run(|connection| {
+            let mut statement = connection
+                .prepare("SELECT DISTINCT kind FROM _jobs WHERE status IN ('queued', 'running')")?;
+            let kinds = statement.query_map([], |row| row.get::<_, String>(0))?;
+            Ok(kinds.collect::<rusqlite::Result<Vec<_>>>()?)
+        });
+        let waiting = waiting.await?;
         let scheduled = self.schedules.iter().map(|(_, kind, ..)| (*kind).to_owned());
         Ok(waiting
             .into_iter()
@@ -887,9 +889,11 @@ impl Jobs {
             .map_err(|error| DbError::Task(error.to_string()))?;
         let lease = crate::random_token(16);
         let lease_secs = self.lease.as_secs().max(1);
-        let row = {
-            let due = rusqlite::params![as_i64(self.now()), kinds];
-            let row = self.db.get()?.query_row(CLAIM, due, |row| {
+        let now = as_i64(self.now());
+        // It passes over what is due and not registered here, which may be
+        // much: not on the thread of other tasks.
+        let due = self.db.run(move |connection| {
+            let due = connection.query_row(CLAIM, rusqlite::params![now, kinds], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
                     row.get::<_, String>(1)?,
@@ -897,13 +901,9 @@ impl Jobs {
                     row.get::<_, u32>(3)?,
                 ))
             });
-            match row {
-                Ok(row) => row,
-                Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(false),
-                Err(error) => return Err(error.into()),
-            }
-        };
-        let (id, kind, payload, max) = row;
+            Ok(due.optional()?)
+        });
+        let Some((id, kind, payload, max)) = due.await? else { return Ok(false) };
         let (token, clock) = (lease.clone(), self.clock.clone());
         let claim = move |transaction: &rusqlite::Transaction<'_>| -> Result<Option<u32>, DbError> {
             // Read once it may write (U51 D2): the wait for that, behind this
@@ -1026,7 +1026,7 @@ impl Jobs {
     /// again after `interval`. Kinds of work that wait or are scheduled, and
     /// that this worker did not register, are named there once, at the start.
     pub async fn run(&self, interval: Duration, shutdown: impl Future<Output = ()>) {
-        match self.unregistered() {
+        match self.unregistered().await {
             Ok(kinds) if kinds.is_empty() => {}
             Ok(kinds) => {
                 let kinds = kinds.into_iter().collect::<Vec<_>>().join(", ");

@@ -328,7 +328,10 @@ pub trait EndedSessions: Send + Sync {
     /// error, so no one is told they are signed out when they may not be.
     async fn end(&self, key: &str, until: u64) -> Result<(), ServerError>;
 
-    /// Whether `key` has ended.
+    /// Whether `key` has ended. Asked on the request's own thread, twice for
+    /// each request with a session, since middleware is not async: answer from
+    /// memory, or with one look by a key ([`DatabaseEnded`] reads a row by its
+    /// primary key, and such a read waits for no writer).
     ///
     /// # Errors
     ///

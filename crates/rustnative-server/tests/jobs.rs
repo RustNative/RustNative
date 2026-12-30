@@ -1103,3 +1103,34 @@ async fn jobs_that_wait_for_nothing_leave_a_turn_to_who_sends_the_shutdown() {
     let ran = QUICK_RUNS.load(Ordering::SeqCst);
     assert!(ran < 50, "it heard of it only when no job was left");
 }
+
+// Review of server and sync, 20: both read the queue on the thread that
+// answers requests, for as long as it takes to pass over what others left.
+#[tokio::test]
+async fn what_reads_the_whole_queue_holds_up_no_other_task() {
+    for starts in [false, true] {
+        // The one place for work that blocks is taken, so whoever asks for it
+        // waits; and the task that gives it back runs on this thread.
+        let db = Db::memory(&format!("jobs-reads-{starts}"), 1).unwrap();
+        let jobs = Jobs::new(db.clone()).unwrap().register::<Quick>();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (say, began) = tokio::sync::oneshot::channel();
+        let taken = tokio::spawn(async move {
+            db.run(move |_| {
+                say.send(()).unwrap();
+                released.recv().unwrap();
+                Ok(())
+            })
+            .await
+        });
+        began.await.unwrap();
+        let other = tokio::spawn(async move { release.send(()) });
+        if starts {
+            jobs.run(Duration::from_secs(60), std::future::ready(())).await;
+        } else {
+            assert!(!jobs.work_one().await.unwrap());
+        }
+        assert!(other.is_finished(), "starts: {starts}: it held the thread");
+        taken.await.unwrap().unwrap();
+    }
+}
