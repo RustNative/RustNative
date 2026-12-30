@@ -3410,6 +3410,10 @@ mod tests {
                 terminal.send(b"Q");
                 turn(&mut session);
                 assert!(!fault::is_armed(), "{step:?} is not reached");
+                assert!(
+                    closes || !session.is_dirty(),
+                    "{step:?}: the frame that failed is not tried again"
+                );
                 turn(&mut session);
                 assert!(!session.is_finished() && !terminal.is_given_back(), "{step:?}");
                 let open = session.application().window_ids();
