@@ -123,8 +123,11 @@ Each backend is verified on its own host:
   device suite on a phone or emulator (`quick` skips it). It needs the SDK
   and NDK that `tools/android-env.sh` finds.
 - `rustnative-web` and `rustnative-server`: the browser tests need Microsoft
-  Edge (or Chromium) installed; they run in headless mode. The client
-  translator's differential tests need Node.js. Both skip when the tool is
+  Edge (or Chromium) installed; they run in headless mode. Each starts a
+  browser of its own, so on a PC with many cores run them with
+  `RUST_TEST_THREADS=4`, as CI does on Windows: with 24 at once, pages do not
+  load in time. The client translator's differential tests
+  need Node.js. Both skip when the tool is
   missing, unless `RUSTNATIVE_BROWSER_REQUIRED` / `RUSTNATIVE_NODE_REQUIRED`
   is set, as CI and the gate set them: then a missing tool fails the test.
   The tests of WebAssembly subtrees also need the target

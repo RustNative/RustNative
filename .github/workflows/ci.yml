@@ -686,6 +686,11 @@ jobs:
         run: cargo check --workspace --all-targets
       - name: cargo test (native backend included)
         run: cargo test --workspace
+        env:
+          # Each browser test starts a browser of its own. On a PC with 24
+          # threads, 8 of `browser_runtime`'s 54 pages did not load in 30 s;
+          # with 6 tests at a time and with 3, all did.
+          RUST_TEST_THREADS: 4
       # A visual golden is kept per machine class (`native::capture`); a
       # failed or missing one leaves its capture as `*.actual.bmp`, which is
       # what gets reviewed and committed.
