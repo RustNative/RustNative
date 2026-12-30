@@ -620,6 +620,145 @@ pub(super) fn a_target_a_render_gives_the_focus_is_typed_into(instrumentation: &
     });
 }
 
+/// An editor that draws its text, or two; a click takes the first away, and
+/// another one shows it again. The label says what they heard.
+struct Taken {
+    two: bool,
+    away: bool,
+    seen: Vec<String>,
+}
+
+impl Component for Taken {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { two: false, away: false, seen: Vec::new() }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let drawn = |key: &str| {
+            let size = LayoutStyle::new().height(SizeMode::Fixed(60)).width(SizeMode::Fixed(200));
+            Node::canvas(key, DrawList::new(), size).with_accessibility(
+                AccessibilityInfo::new(AccessibilityRole::TextInput).name(key).focusable(true),
+            )
+        };
+        let mut children = vec![Node::label("seen", self.seen.join(", "))];
+        if !self.away {
+            children.push(drawn("first"));
+        }
+        if self.two {
+            children.push(drawn("second"));
+        }
+        Node::column("root", children)
+    }
+    fn update(&mut self, event: Event) {
+        let key = |target: Option<NodeId>| target.and_then(NodeId::local_key).unwrap_or_default();
+        self.seen.push(match event {
+            Event::Click { .. } => {
+                self.away = !self.away;
+                return;
+            }
+            Event::FocusGained { target } => format!("{} gained", key(Some(target))),
+            Event::FocusLost { target } => format!("{} lost", key(Some(target))),
+            Event::Composition { target, composition } => match composition {
+                Composition::Started => format!("{} compose", key(target)),
+                Composition::Updated { text, .. } => format!("{} composing {text}", key(target)),
+                Composition::Committed { text } => format!("{} committed {text}", key(target)),
+                Composition::Cancelled => format!("{} cancelled", key(target)),
+            },
+            Event::TextInput { text, .. } => format!("text {text}"),
+            _ => return,
+        });
+    }
+}
+
+// A render that takes an editor away with a word open in it: its component
+// heard of neither the word's end nor the focus's.
+pub(super) fn an_editor_taken_away_in_a_word_says_so_once(instrumentation: &Instrumentation) {
+    let _soft = instrumentation.set("secure", "show_ime_with_hard_keyboard", "1");
+    // Android gives the focus to the next editor, if there is one, while the
+    // view goes.
+    for (touch, two) in [(true, false), (true, true), (false, true)] {
+        let how = format!("by touch: {touch}, another editor: {two}");
+        let _mode = instrumentation.touch_mode(touch);
+        on_main(move || {
+            keep(Harness::launch(Application::new(
+                Taken { two, ..Taken::new(()) },
+                Window::new("Taken", Size::new(360, 400)),
+            )));
+        });
+        instrumentation.wait_idle();
+        no_keyboard(instrumentation);
+        if touch {
+            instrumentation.tap(&view("first"));
+            assert!(keyboard_is(instrumentation, true), "a tap shows it");
+        } else {
+            on_main(|| {
+                with_kept(|harness| {
+                    let first = harness.expect("first");
+                    java(Class::Views, "focus", "(Landroid/view/View;)V", &[Arg::Obj(&first)]);
+                    harness.pump();
+                });
+            });
+        }
+        let click = |harness: &Harness| {
+            let target = harness.node("seen").expect("the label");
+            harness
+                .with_registry(|registry| {
+                    registry.dispatch(WindowId::PRIMARY, Event::Click { target })
+                })
+                .expect("a click");
+            harness.pump();
+        };
+        let late = |harness: &Harness, view: &JavaRef, what: &str| {
+            let word = [Arg::Obj(view), Arg::Str(what), Arg::Str("late"), Arg::Int(0), Arg::Int(0)];
+            java(
+                Class::Instrumentation,
+                "type",
+                "(Landroid/view/View;Ljava/lang/String;Ljava/lang/String;II)Ljava/lang/String;",
+                &word,
+            );
+            harness.pump();
+        };
+        let said = move || on_main(|| with_kept(|h| h.text("seen").unwrap_or_default()));
+        on_main(move || {
+            with_kept(|harness| {
+                let first = harness.expect("first");
+                let held = java(
+                    Class::Instrumentation,
+                    "composeHeld",
+                    "(Landroid/view/View;Ljava/lang/String;)Z",
+                    &[Arg::Obj(&first), Arg::Str("word")],
+                );
+                assert!(held.bool(), "the editor offers a connection");
+                harness.pump();
+                click(harness);
+                late(harness, &first, "commit");
+                late(harness, &first, "finish");
+            });
+        });
+        instrumentation.wait_idle();
+        let mut heard = "first gained, first compose, first composing word, first cancelled, \
+                         first lost"
+            .to_owned();
+        if two {
+            heard.push_str(", second gained");
+        }
+        assert_eq!(said(), heard, "{how}");
+        if touch {
+            assert!(keyboard_is(instrumentation, two), "it is there to type with: {how}");
+        }
+        on_main(move || with_kept(click));
+        instrumentation.wait_idle();
+        assert_eq!(said(), heard, "shown again, {how}");
+        let has = on_main(|| with_kept(|harness| focused(harness).and_then(NodeId::local_key)));
+        assert_eq!(has.as_deref(), two.then_some("second"), "{how}");
+    }
+}
+
 /// What can take the focus with keys: a plain container, one whose text is
 /// only read, a canvas and a container that take text, and a button in the
 /// last.

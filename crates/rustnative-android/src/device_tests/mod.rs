@@ -42,6 +42,7 @@ const TESTS: &[(&str, Test)] = &[
     ("input::a_focus_no_person_gave_shows_no_keyboard", input::a_focus_no_person_gave_shows_no_keyboard),
     ("input::a_focus_that_never_rests_leaves_the_looper_its_turns", input::a_focus_that_never_rests_leaves_the_looper_its_turns),
     ("input::a_target_a_render_gives_the_focus_is_typed_into", input::a_target_a_render_gives_the_focus_is_typed_into),
+    ("input::an_editor_taken_away_in_a_word_says_so_once", input::an_editor_taken_away_in_a_word_says_so_once),
     ("input::a_tap_gives_a_custom_text_target_the_focus", input::a_tap_gives_a_custom_text_target_the_focus),
     ("input::the_centre_key_shows_the_keyboard_for_a_custom_text_target", input::the_centre_key_shows_the_keyboard_for_a_custom_text_target),
     ("input::a_new_activity_has_no_keyboard_of_the_last", input::a_new_activity_has_no_keyboard_of_the_last),
