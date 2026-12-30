@@ -1337,8 +1337,9 @@ impl Driver for AndroidDriver<'_> {
     // U38 fix round 1 (review H1): keys are real KeyEvents dispatched to the
     // activity, as the window delivers them: the backend's shortcut check
     // (`RnActivity.dispatchKeyEvent`) sees each first, then the focused
-    // view. Tab is then the focus navigation the view root performs for an
-    // unconsumed Tab (`ViewRootImpl`'s `performFocusNavigation`).
+    // view. Tab and the arrows are then the focus navigation the view root
+    // performs for one nothing consumed (`ViewRootImpl`'s
+    // `performFocusNavigation`).
     fn press(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Result<(), Unsupported> {
         let code = key_code(key).ok_or(Unsupported)?;
         // Among radio buttons an arrow moves the focus by place and chooses
@@ -1356,8 +1357,14 @@ impl Driver for AndroidDriver<'_> {
         for action in [0, 1] {
             consumed |= self.key_event(&activity, action, code, meta);
         }
-        if code == KEYCODE_TAB && !consumed {
-            let direction = if modifiers.shift { FOCUS_BACKWARD } else { FOCUS_FORWARD };
+        let direction = match key {
+            KeyCode::Tab if modifiers.shift => Some(FOCUS_BACKWARD),
+            KeyCode::Tab => Some(FOCUS_FORWARD),
+            KeyCode::ArrowDown => Some(FOCUS_DOWN),
+            KeyCode::ArrowRight => Some(FOCUS_RIGHT),
+            _ => None,
+        };
+        if let Some(direction) = direction.filter(|_| !consumed) {
             let root = self.harness.root().ok_or(Unsupported)?;
             let focused = call_obj(&root, "findFocus", "()Landroid/view/View;", &[]);
             let next = match &focused {
@@ -1376,7 +1383,7 @@ impl Driver for AndroidDriver<'_> {
                 }
                 None => false,
             };
-            assert!(moved || focused.is_some(), "Tab focused something");
+            assert!(moved || focused.is_some(), "{key:?} focused something");
             self.harness.pump();
         }
         Ok(())
@@ -1636,6 +1643,8 @@ const META_ALT_ON: i32 = 0x2;
 const META_CTRL_ON: i32 = 0x1000;
 const FOCUS_BACKWARD: i32 = 1;
 const FOCUS_FORWARD: i32 = 2;
+const FOCUS_RIGHT: i32 = 66;
+const FOCUS_DOWN: i32 = 130;
 
 /// The code of `key`, one of those the suites press.
 fn key_code(key: KeyCode) -> Option<i32> {
