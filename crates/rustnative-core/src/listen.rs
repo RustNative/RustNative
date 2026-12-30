@@ -15,7 +15,9 @@
 mod deadline;
 
 #[cfg(feature = "listen")]
-pub use deadline::{MIN_SEND_RATE, WRITE_WINDOW, WriteDeadline};
+pub use deadline::WriteDeadline;
+
+pub use crate::pace::{MIN_SEND_RATE, WRITE_WINDOW};
 
 use std::io;
 use std::net::SocketAddr;

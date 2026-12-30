@@ -57,7 +57,8 @@
 //! few seconds to send its `CONNECT`, only so many connections are served
 //! at once, a connection silent past its keep-alive (capped, so 0 does not
 //! mean forever) is closed, as is one that does not take what is written
-//! to it, and only so many deliveries wait for acknowledgement per
+//! to it ([`rustnative_core::listen::WriteDeadline`]: less than 4 KiB a
+//! second for 30 s of waiting), and only so many deliveries wait for acknowledgement per
 //! connection.
 //!
 //! The client has a largest packet too ([`MqttClientOptions`]). It cannot
@@ -85,9 +86,10 @@ use std::io;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use rustnative_core::listen::{MIN_SEND_RATE, WRITE_WINDOW, WriteDeadline};
 use rustnative_core::panic::catch_async;
 use rustnative_core::secret::Secret;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinSet;
@@ -117,7 +119,7 @@ pub struct MqttLimits {
     /// connection silent for 1.5 times its keep-alive is closed; a
     /// keep-alive of 0 ("none") or past this maximum counts as this
     /// maximum, so an idle client cannot hold a connection slot for longer
-    /// (L9-F44). It also bounds how long one write to the client may take.
+    /// (L9-F44).
     pub max_keep_alive: Duration,
     /// Deliveries at `QoS` 1 and 2 waiting for the client's acknowledgement
     /// on one connection (default 64). Past it, further deliveries wait in
@@ -861,7 +863,8 @@ impl MqttServer {
         S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     {
         let limits = self.limits;
-        let (mut reader, mut writer) = tokio::io::split(stream);
+        let (mut reader, mut writer) =
+            tokio::io::split(WriteDeadline::new(stream, WRITE_WINDOW, MIN_SEND_RATE));
         let first = Packet::read_limited(&mut reader, limits.max_packet_size);
         let Ok(Ok(Packet::Connect { client_id, clean_session, keep_alive, will, login })) =
             tokio::time::timeout(limits.connect_timeout, first).await
@@ -871,11 +874,11 @@ impl MqttServer {
         let idle = idle_timeout(keep_alive, limits.max_keep_alive);
         let refuse = |code| Packet::ConnAck { session_present: false, code };
         let Some(principal) = self.authority.authenticate(&client_id, login.as_ref()) else {
-            send(&mut writer, &refuse(if login.is_some() { 4 } else { 5 }), idle).await;
+            send(&mut writer, &refuse(if login.is_some() { 4 } else { 5 })).await;
             return;
         };
         if will.as_ref().is_some_and(|will| !self.authority.may_publish(&principal, &will.topic)) {
-            send(&mut writer, &refuse(5), idle).await;
+            send(&mut writer, &refuse(5)).await;
             return;
         }
         let bus = match self.broker.attach(&principal, Connect { client_id, clean_session, will }) {
@@ -885,28 +888,27 @@ impl MqttServer {
                     Refused::TooManySessions | Refused::TooManySessionsForPrincipal => 3,
                     Refused::EmptyClientId | Refused::TakenByAnother => 2,
                 };
-                send(&mut writer, &refuse(code), idle).await;
+                send(&mut writer, &refuse(code)).await;
                 return;
             }
         };
         let accepted = Packet::ConnAck { session_present: bus.session_present(), code: 0 };
-        if !send(&mut writer, &accepted, idle).await {
+        if !send(&mut writer, &accepted).await {
             bus.vanish();
             return;
         }
         self.session(bus, &principal, reader, writer, idle).await;
     }
 
-    async fn session<R, W>(
+    async fn session<S>(
         &self,
         mut bus: LocalBus,
         principal: &Principal,
-        mut reader: R,
-        mut writer: W,
+        mut reader: ReadHalf<WriteDeadline<S>>,
+        mut writer: Writes<S>,
         idle: Duration,
     ) where
-        R: AsyncRead + Send + Unpin + 'static,
-        W: AsyncWrite + Unpin,
+        S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     {
         // Packets are read on their own task: a read dropped half-way by
         // `select!` would lose the bytes it had consumed. The task ends with
@@ -923,6 +925,7 @@ impl MqttServer {
                 }
             }
         }));
+        let kicked = bus.kicked();
         // What an earlier connection sent and the client did not acknowledge
         // comes first, under the ids it had: by them the client knows what
         // it has already.
@@ -932,7 +935,11 @@ impl MqttServer {
                 Some(message) => Packet::Publish { message, id: Some(id), duplicate: true },
                 None => Packet::PubRel(id),
             };
-            open = send(&mut writer, &packet, idle).await;
+            let Ok(bytes) = packet.encode() else {
+                open = false;
+                break;
+            };
+            open = write_until(&kicked, &mut writer, &bytes).await;
             if !open {
                 break;
             }
@@ -940,7 +947,6 @@ impl MqttServer {
         // A delivery taken from the buffer that a newer connection has to send.
         let mut unsent = None;
         let mut graceful = false;
-        let kicked = bus.kicked();
         while open {
             let room = bus.inflight() < self.limits.max_inflight;
             tokio::select! {
@@ -975,7 +981,7 @@ impl MqttServer {
                             break;
                         }
                     }
-                    open = write(&mut writer, &bytes, idle).await;
+                    open = write_until(&kicked, &mut writer, &bytes).await;
                 }
                 packet = packets.recv() => {
                     let Some(packet) = packet else { break };
@@ -1032,7 +1038,7 @@ impl MqttServer {
                     };
                     if let Some(reply) = reply {
                         let Ok(bytes) = reply.encode() else { break };
-                        open = write(&mut writer, &bytes, idle).await;
+                        open = write_until(&kicked, &mut writer, &bytes).await;
                     }
                 }
             }
@@ -1056,6 +1062,9 @@ fn idle_timeout(keep_alive: u16, max: Duration) -> Duration {
     honoured * 3 / 2
 }
 
+/// The one way to write to a client: it cannot be waited for without a limit.
+type Writes<S> = WriteHalf<WriteDeadline<S>>;
+
 /// Writes `bytes` and sees them off: a stream that buffers, as a TLS one
 /// does, may keep the end of them until it is flushed.
 async fn put(writer: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> io::Result<()> {
@@ -1063,15 +1072,28 @@ async fn put(writer: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> io::Result
     writer.flush().await
 }
 
-/// Writes `bytes` within `within`; `false` when the client failed or did
-/// not take them in time.
-async fn write(writer: &mut (impl AsyncWrite + Unpin), bytes: &[u8], within: Duration) -> bool {
-    matches!(tokio::time::timeout(within, put(writer, bytes)).await, Ok(Ok(())))
+/// Writes `bytes` to a client; `false` when it failed, or read too little of
+/// them ([`WriteDeadline`]).
+async fn write<S: AsyncRead + AsyncWrite + Unpin>(writer: &mut Writes<S>, bytes: &[u8]) -> bool {
+    put(writer, bytes).await.is_ok()
 }
 
-async fn send(writer: &mut (impl AsyncWrite + Unpin), packet: &Packet, within: Duration) -> bool {
+/// [`write`], given up when `kicked`: a client that reads slowly can take long
+/// over one message, and its session may be another connection's by then.
+async fn write_until<S: AsyncRead + AsyncWrite + Unpin>(
+    kicked: &Notify,
+    writer: &mut Writes<S>,
+    bytes: &[u8],
+) -> bool {
+    tokio::select! {
+        () = kicked.notified() => false,
+        written = write(writer, bytes) => written,
+    }
+}
+
+async fn send<S: AsyncRead + AsyncWrite + Unpin>(writer: &mut Writes<S>, packet: &Packet) -> bool {
     match packet.encode() {
-        Ok(bytes) => write(writer, &bytes, within).await,
+        Ok(bytes) => write(writer, &bytes).await,
         Err(_) => false,
     }
 }

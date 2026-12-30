@@ -154,6 +154,7 @@
 //! | [`services`] | Platform-independent service contracts (HTTP, storage, clipboard, ...) |
 //! | [`grant`] | Scoped grants: which services a part of the application may reach |
 //! | [`package`] | Third-party capability packages |
+//! | [`pace`] | How long a server waits for a client that does not read what it is sent |
 //! | `listen` | Accepting connections on a listener that must keep serving |
 //! | [`inspect`] | The inspection protocol, overlays, traces, and recordings |
 //! | [`component`] | [`Component`], [`ComponentContext`], and the framework-managed [`ComponentTree`] |
@@ -928,6 +929,7 @@ pub mod menu;
 mod motion;
 pub mod navigation;
 pub mod node;
+pub mod pace;
 pub mod package;
 pub mod panic;
 pub mod perf;

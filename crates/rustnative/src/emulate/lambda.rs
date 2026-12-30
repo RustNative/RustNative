@@ -20,13 +20,14 @@
 //!   enforces it; the emulator is for behavior, not isolation.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use rustnative_core::pace::PacedStream;
 use serde_json::{Map, Value, json};
 
 use super::{HttpRequest, io, read_request, read_request_or, write_error, write_response};
@@ -96,20 +97,6 @@ enum Ended {
     TimedOut,
 }
 
-/// Whether the other end of `stream` is still there. A function that was
-/// killed as it waited must not be given the next one's invocation.
-fn is_connected(stream: &TcpStream) -> bool {
-    if stream.set_nonblocking(true).is_err() {
-        return false;
-    }
-    let seen = stream.peek(&mut [0]);
-    let waiting = match seen {
-        Ok(bytes) => bytes > 0,
-        Err(error) => error.kind() == std::io::ErrorKind::WouldBlock,
-    };
-    stream.set_nonblocking(false).is_ok() && waiting
-}
-
 /// Whether `request` can be the function's: a page can make a browser post
 /// here with an `Origin`, or under another host's name; a runtime sends
 /// neither.
@@ -160,11 +147,12 @@ impl Runtime {
     }
 
     /// The next invocation, for the function waiting on `stream`; `None`
-    /// once it is gone.
-    fn next(&self, stream: &TcpStream) -> Option<Invocation> {
+    /// once it is gone: one that was killed as it waited must not be given
+    /// the next one's invocation.
+    fn next(&self, stream: &PacedStream) -> Option<Invocation> {
         let mut queue = self.queue();
         loop {
-            if !is_connected(stream) {
+            if !stream.is_connected() {
                 return None;
             }
             if let Some(invocation) = queue.waiting.pop_front() {
@@ -213,7 +201,7 @@ impl Runtime {
     }
 
     /// Answers one exchange from the function.
-    fn answer(&self, mut stream: TcpStream) {
+    fn answer(&self, mut stream: PacedStream) {
         let refused = |request: &HttpRequest| self.refuse(request);
         let Some(request) = read_request_or(&mut stream, PAYLOAD_LIMIT, refused) else { return };
         if !is_from_the_function(&request) {
@@ -544,7 +532,7 @@ pub fn serve_on(front: &TcpListener, binary: &Path, options: LambdaOptions) -> R
     Ok(())
 }
 
-fn front_request(mut stream: TcpStream, runtime: &Runtime, instance: &Mutex<Instance>) {
+fn front_request(mut stream: PacedStream, runtime: &Runtime, instance: &Mutex<Instance>) {
     let peer = stream.peer_addr().ok();
     let Some(request) = read_request(&mut stream, PAYLOAD_LIMIT) else { return };
     let raw =
@@ -591,6 +579,7 @@ fn front_request(mut stream: TcpStream, runtime: &Runtime, instance: &Mutex<Inst
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::tests::pair;
 
     #[test]
     fn base64_round_trips() {
@@ -723,12 +712,6 @@ mod tests {
         assert_eq!(http_event(&odd, None)["cookies"], json!(["a=b", "\u{a0}__Host-csrf=c"]));
     }
 
-    fn pair() -> (TcpStream, TcpStream) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        (client, listener.accept().unwrap().0)
-    }
-
     // L10-F17: a function killed while it waited is not given the next
     // one's invocation, and one that timed out is not delivered again.
     #[test]
@@ -746,7 +729,8 @@ mod tests {
         let (living, wait) = pair();
         drop(killed);
         // The end arrives a moment after the close: this waits for it.
-        assert_eq!(its_wait.peek(&mut [0]).unwrap_or(0), 0);
+        its_wait.set_read_timeout(Some(Duration::from_secs(9))).unwrap();
+        assert_eq!(std::io::Read::read(&mut &its_wait, &mut [0]).unwrap_or(0), 0);
         let (ended, passed_over) = std::thread::scope(|scope| {
             let dead = scope.spawn(|| runtime.next(&its_wait).is_none());
             scope.spawn(|| {

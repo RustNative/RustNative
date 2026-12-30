@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use super::{PROTOCOL_VERSION, Reply, Request};
 use crate::listen::accept_blocking;
 use crate::lock::Lock;
+use crate::pace::{PacedStream, unless_shut};
 use crate::secret;
 
 /// How long a connection waits for the UI thread to answer.
@@ -120,12 +121,12 @@ struct Envelope {
     request: Request,
 }
 
-/// A stream whose reads and writes all fail once a deadline passes. A
-/// socket's own timeouts restart with every byte, so a peer that drips
-/// bytes would never meet one (L9-F45).
+/// A stream whose reads all fail once a deadline passes. A socket's own
+/// timeouts restart with every byte, so a peer that drips bytes would never
+/// meet one (L9-F45). It is written to as a [`PacedStream`].
 struct Timed {
     stream: TcpStream,
-    /// When its reads and writes stop; `None` for never.
+    /// When its reads stop; `None` for never.
     deadline: Option<Instant>,
 }
 
@@ -140,30 +141,10 @@ impl Timed {
     }
 }
 
-/// macOS refuses a timeout on a connection shut both ways. Nothing blocks on
-/// one, and the read or write itself says what is left of it.
-fn unless_shut(set: io::Result<()>) -> io::Result<()> {
-    set.or_else(|error| match error.kind() {
-        io::ErrorKind::InvalidInput => Ok(()),
-        _ => Err(error),
-    })
-}
-
 impl Read for Timed {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         unless_shut(self.stream.set_read_timeout(self.left()?))?;
         self.stream.read(buffer)
-    }
-}
-
-impl Write for Timed {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        unless_shut(self.stream.set_write_timeout(self.left()?))?;
-        self.stream.write(bytes)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.stream.flush()
     }
 }
 
@@ -260,11 +241,13 @@ impl InspectServer {
             while let Ok((stream, _)) = accept_blocking(&listener) {
                 // Without a second handle to close it by, it cannot be served.
                 let Ok(handle) = stream.try_clone() else { continue };
-                let mut stream = Timed { stream, deadline: Instant::now().checked_add(handshake) };
+                let writer = stream.try_clone().and_then(PacedStream::new);
+                let Ok(mut writer) = writer else { continue };
+                let stream = Timed { stream, deadline: Instant::now().checked_add(handshake) };
                 let admitted = connections.lock().admit(handle);
                 let Some(id) = admitted else {
                     let busy = Reply::Error("too many inspection connections".into());
-                    refuse(&mut stream, &busy);
+                    refuse(&mut writer, &busy);
                     continue;
                 };
                 let slot = Slot { id, connections: Arc::clone(&connections) };
@@ -273,7 +256,7 @@ impl InspectServer {
                 let _ = std::thread::Builder::new()
                     .name("rustnative-inspect-connection".into())
                     .spawn(move || {
-                        serve(stream, &slot, &sender, wake.as_ref(), &token);
+                        serve(stream, writer, &slot, &sender, wake.as_ref(), &token);
                     });
             }
         })?;
@@ -497,16 +480,16 @@ fn refuse(writer: &mut impl Write, reply: &Reply) {
     let _ = writeln!(writer, "{}", encode(reply));
 }
 
-/// Serves one connection, whose deadline is the one for its token.
+/// Serves one connection, read as `stream`, whose deadline is the one for its
+/// token, and written to as `writer`.
 fn serve(
     stream: Timed,
+    mut writer: PacedStream,
     slot: &Slot,
     sender: &Sender<Pending>,
     wake: &(dyn Fn() + Send + Sync),
     token: &str,
 ) {
-    let Ok(writer) = stream.stream.try_clone() else { return };
-    let mut writer = Timed { stream: writer, deadline: stream.deadline };
     let mut authenticated = false;
     let mut reader = BufReader::new(stream);
     loop {
@@ -568,7 +551,6 @@ fn serve(
             }
         };
         // A client that stops reading cannot hold the thread on a reply.
-        writer.deadline = Instant::now().checked_add(ANSWER_TIMEOUT);
         if writeln!(writer, "{}", encode(&reply)).is_err() {
             return;
         }
@@ -610,15 +592,16 @@ pub fn request(endpoint: &Endpoint, request: &Request) -> io::Result<Reply> {
 /// [`request`], over one connection.
 fn ask(endpoint: &Endpoint, request: &Request) -> io::Result<Reply> {
     let stream = TcpStream::connect(endpoint.addr)?;
+    let mut writer = PacedStream::new(stream.try_clone()?)?;
     let mut client = BufReader::new(Timed { stream, deadline: None });
     let line = envelope(endpoint, request)?;
     if line.len() > MAX_FIRST_LINE {
-        let hello = exchange(&mut client, &envelope(endpoint, &Request::Hello)?)?;
+        let hello = exchange(&mut writer, &mut client, &envelope(endpoint, &Request::Hello)?)?;
         if matches!(hello, Reply::Error(_)) {
             return Ok(hello);
         }
     }
-    exchange(&mut client, &line)
+    exchange(&mut writer, &mut client, &line)
 }
 
 /// `request` as the line `endpoint` takes.
@@ -633,9 +616,13 @@ fn envelope(endpoint: &Endpoint, request: &Request) -> io::Result<String> {
 
 /// Sends `line` and waits for its reply, for a little longer than the
 /// server waits for the application.
-fn exchange(client: &mut BufReader<Timed>, line: &str) -> io::Result<Reply> {
+fn exchange(
+    writer: &mut PacedStream,
+    client: &mut BufReader<Timed>,
+    line: &str,
+) -> io::Result<Reply> {
+    writeln!(writer, "{line}")?;
     client.get_mut().deadline = Instant::now().checked_add(ANSWER_TIMEOUT + Duration::from_secs(5));
-    writeln!(client.get_mut(), "{line}")?;
     let mut reply = String::new();
     if client.read_line(&mut reply)? == 0 {
         return Err(io::ErrorKind::UnexpectedEof.into());
@@ -687,6 +674,38 @@ mod tests {
         assert!(refused.contains(&path.display().to_string()), "{refused}");
         assert!(refused.contains("format 2") && !refused.contains("t0ken"), "{refused}");
         assert_eq!(endpoint_in(&path).unwrap(), None, "it is gone");
+    }
+
+    // Windows takes one write of any size whole: no time limit on it ever began.
+    #[test]
+    #[cfg_attr(miri, ignore = "it opens a TCP socket and waits on it in another thread")]
+    fn a_client_that_reads_nothing_of_a_large_reply_is_cut_off() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let stream = listener.accept().unwrap().0;
+        let window = Duration::from_millis(500);
+        let rate = crate::pace::MIN_SEND_RATE;
+        let writer = PacedStream::with_pace(stream.try_clone().unwrap(), window, rate).unwrap();
+        let connections = Arc::new(Lock::new(Connections::default()));
+        let id = connections.lock().admit(stream.try_clone().unwrap()).unwrap();
+        let slot = Slot { id, connections };
+        let (sender, requests) = mpsc::channel::<Pending>();
+        let (ended, end) = mpsc::channel();
+        std::thread::spawn(move || {
+            serve(Timed { stream, deadline: None }, writer, &slot, &sender, &|| {}, "token");
+            ended.send(()).unwrap();
+        });
+        let addr = client.peer_addr().unwrap();
+        let endpoint = Endpoint { addr, token: "token".into(), pid: 0 };
+        writeln!(client, "{}", envelope(&endpoint, &Request::Hello).unwrap()).unwrap();
+        let size = 64 << 20;
+        requests.recv().unwrap().reply.send(Reply::Error("x".repeat(size))).unwrap();
+        end.recv_timeout(window * 60).expect("cut off for reading nothing");
+        let (mut held, mut part) = (0, vec![0; 64 << 10]);
+        while let Ok(more @ 1..) = client.read(&mut part) {
+            held += more;
+        }
+        assert!(held < size / 4, "the system held {held} bytes nobody read");
     }
 
     /// Writes `bytes` to every stream over and over, as a client that is

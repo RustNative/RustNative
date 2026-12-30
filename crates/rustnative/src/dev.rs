@@ -36,7 +36,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -44,6 +44,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use rustnative_core::inspect::{Endpoint, Reply, Request, published_endpoint, send_request};
+use rustnative_core::pace::PacedStream;
 use rustnative_core::secret;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -991,9 +992,9 @@ const EXECUTABLE_WITHIN: Duration = Duration::from_secs(600);
 
 /// Connects to the agent and sends `header`: the connection, once the agent
 /// says it is ready for what follows.
-fn ask_agent(remote: &Remote, header: &impl Serialize) -> Result<TcpStream> {
+fn ask_agent(remote: &Remote, header: &impl Serialize) -> Result<PacedStream> {
     let io = |cause| Error::Io { what: format!("reach the agent at {}", remote.addr), cause };
-    let stream = TcpStream::connect(remote.addr).map_err(io)?;
+    let stream = net::connect(remote.addr).map_err(io)?;
     net::write_line(&stream, &message(header)).map_err(io)?;
     // The agent answers the header first — ready, or why not — so a refused
     // deployment is not sent at all.
@@ -1006,7 +1007,7 @@ fn ask_agent(remote: &Remote, header: &impl Serialize) -> Result<TcpStream> {
 
 /// The agent's next line. Starting an application can take it
 /// [`START_TIMEOUT`].
-fn agent_line(stream: &TcpStream) -> Result<String> {
+fn agent_line(stream: &PacedStream) -> Result<String> {
     net::read_until(stream, b"\n", LINE_LIMIT, START_TIMEOUT * 2)
         .map(|line| String::from_utf8_lossy(&line).into_owned())
         .ok_or_else(|| Error::Usage("the agent closed the connection without an answer".into()))
@@ -1174,7 +1175,7 @@ impl Agent {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn answer(&self, stream: &TcpStream) -> Answered {
+    fn answer(&self, stream: &PacedStream) -> Answered {
         let Some(line) = net::read_until(stream, b"\n", LINE_LIMIT, net::HEAD_WITHIN) else {
             return Answered::Other;
         };
@@ -1212,7 +1213,7 @@ impl Agent {
     /// and to nothing else on this machine.
     fn relay(
         &self,
-        stream: &TcpStream,
+        stream: &PacedStream,
         asked: &Relayed,
     ) -> std::result::Result<Option<Deployed>, String> {
         self.knows(&asked.token)?;
@@ -1221,14 +1222,18 @@ impl Agent {
             .map(|endpoint| endpoint.addr)
             .filter(|addr| addr.port() == asked.relay)
             .ok_or("no application is running there")?;
-        let application = TcpStream::connect(addr)
-            .map_err(|error| format!("cannot reach the application: {error}"))?;
+        let application =
+            net::connect(addr).map_err(|error| format!("cannot reach the application: {error}"))?;
         net::write_line(stream, READY).map_err(|error| error.to_string())?;
         net::tunnel(stream, &application);
         Ok(None)
     }
 
-    fn deploy(&self, stream: &TcpStream, header: &Deploy) -> std::result::Result<Deployed, String> {
+    fn deploy(
+        &self,
+        stream: &PacedStream,
+        header: &Deploy,
+    ) -> std::result::Result<Deployed, String> {
         self.knows(&header.token)?;
         if header.size > EXECUTABLE_LIMIT {
             return Err("too large".into());
@@ -1338,8 +1343,8 @@ mod tests {
         }
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut asking = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (asked, _) = listener.accept().unwrap();
+        let mut asking = net::connect(listener.local_addr().unwrap()).unwrap();
+        let asked = PacedStream::new(listener.accept().unwrap().0).unwrap();
         // The token is right, and is not looked at.
         asking.write_all(b"{\"format\":2,\"token\":\"secret\",\"build\":[]}\n").unwrap();
         let folder = std::env::temp_dir().join("rustnative-agent-of-another-format");

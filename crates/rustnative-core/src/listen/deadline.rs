@@ -18,20 +18,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::Instant;
 
-/// The window a peer's reading is judged in, unless a server is told
-/// otherwise.
-pub const WRITE_WINDOW: Duration = Duration::from_secs(30);
-
-/// The fewest bytes a second a peer must take while the server waits on it,
-/// unless a server is told otherwise.
-pub const MIN_SEND_RATE: u64 = 4096;
-
-/// The least and the most handed to the system in one write. Windows takes a
-/// write of any size whole while its own buffer has room, and keeps in memory
-/// what the peer does not: such a write never waits, so the time it takes the
-/// peer was never counted, and a peer that reads nothing made the machine hold
-/// all of it.
-const PIECES: (usize, usize) = (4 * 1024, 64 * 1024);
+use crate::pace::Pace;
 
 /// The most buffers in one such write; further ones wait for the next.
 const BUFFERS: usize = 64;
@@ -41,14 +28,8 @@ const BUFFERS: usize = 64;
 /// does not read.
 pub struct WriteDeadline<T> {
     io: T,
-    limit: Duration,
-    floor: u64,
-    /// The most handed on in one write.
-    piece: usize,
-    /// Bytes the peer took in this window.
-    taken: u64,
-    /// Waiting counted in this window, besides the wait in progress.
-    waited: Duration,
+    /// The window, without the wait in progress.
+    pace: Pace,
     /// When the wait in progress began, and the end of the window it is in.
     waiting: Option<(Instant, Pin<Box<tokio::time::Sleep>>)>,
 }
@@ -57,13 +38,7 @@ impl<T> WriteDeadline<T> {
     /// `io`, whose peer must take `rate` bytes a second in each window of
     /// `limit` that writes wait for it: at least one byte in all.
     pub fn new(io: T, limit: Duration, rate: u64) -> Self {
-        // At least one byte: a peer that takes nothing is always too slow.
-        let floor =
-            u64::try_from(u128::from(rate) * limit.as_millis() / 1000).unwrap_or(u64::MAX).max(1);
-        // Several to a window: a peer is seen to read only as pieces leave, and
-        // one that is just fast enough must be seen in every window.
-        let piece = usize::try_from(floor / 4).unwrap_or(usize::MAX).clamp(PIECES.0, PIECES.1);
-        Self { io, limit, floor, piece, taken: 0, waited: Duration::ZERO, waiting: None }
+        Self { io, pace: Pace::new(limit, rate), waiting: None }
     }
 
     /// What a write that returned `poll` comes to.
@@ -73,51 +48,31 @@ impl<T> WriteDeadline<T> {
         poll: Poll<io::Result<usize>>,
     ) -> Poll<io::Result<usize>> {
         match poll {
-            Poll::Ready(Ok(written)) => {
-                self.moved(written);
-                Poll::Ready(Ok(written))
-            }
+            Poll::Ready(Ok(written)) => Poll::Ready(self.moved(written).map(|()| written)),
             Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
             Poll::Pending => self.wait(cx),
         }
     }
 
     /// The peer took `written` bytes: the wait in progress, if any, ends.
-    fn moved(&mut self, written: usize) {
-        self.taken = self.taken.saturating_add(u64::try_from(written).unwrap_or(u64::MAX));
-        if let Some((since, _)) = self.waiting.take() {
-            self.waited += since.elapsed();
-        }
-        if self.waited >= self.limit {
-            self.next_window();
-        }
-    }
-
-    fn next_window(&mut self) {
-        self.taken = 0;
-        self.waited = Duration::ZERO;
+    fn moved(&mut self, written: usize) -> io::Result<()> {
+        let waited = self.waiting.take().map_or(Duration::ZERO, |(since, _)| since.elapsed());
+        self.pace.count(written, waited)
     }
 
     /// A write waits on the peer: the window's end is armed, and reaching
     /// it with too little taken is an error.
     fn wait<R>(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<R>> {
         loop {
-            let left = self.limit.saturating_sub(self.waited);
+            let left = self.pace.left();
             let (_, end) = self
                 .waiting
                 .get_or_insert_with(|| (Instant::now(), Box::pin(tokio::time::sleep(left))));
             if end.as_mut().poll(cx).is_pending() {
                 return Poll::Pending;
             }
-            if self.taken < self.floor {
-                return Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "the peer is not reading its response",
-                )));
-            }
-            // Enough was taken: the wait goes on in a new window.
-            self.waiting = None;
-            self.next_window();
+            // With enough taken, the wait goes on in a new window.
+            self.moved(0)?;
         }
     }
 }
@@ -139,7 +94,7 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for WriteDeadline<T> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        let piece = buf.get(..this.piece).unwrap_or(buf);
+        let piece = buf.get(..this.pace.piece()).unwrap_or(buf);
         let poll = Pin::new(&mut this.io).poll_write(cx, piece);
         this.watch(cx, poll)
     }
@@ -152,7 +107,7 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for WriteDeadline<T> {
         let this = self.get_mut();
         // One piece in all, whichever buffers it is in.
         let mut piece = [io::IoSlice::new(&[]); BUFFERS];
-        let (mut room, mut count) = (this.piece, 0);
+        let (mut room, mut count) = (this.pace.piece(), 0);
         for (part, buf) in piece.iter_mut().zip(bufs.iter().filter(|buf| !buf.is_empty())) {
             if room == 0 {
                 break;
@@ -175,10 +130,7 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for WriteDeadline<T> {
         let this = self.get_mut();
         match Pin::new(&mut this.io).poll_flush(cx) {
             // Nothing waits any more: what follows is quiet, not waiting.
-            Poll::Ready(result) => {
-                this.moved(0);
-                Poll::Ready(result)
-            }
+            Poll::Ready(result) => Poll::Ready(this.moved(0).and(result)),
             Poll::Pending => this.wait(cx),
         }
     }
@@ -196,6 +148,7 @@ mod tests {
     use tokio::net::{TcpSocket, TcpStream};
 
     use super::*;
+    use crate::pace::{MIN_SEND_RATE, WRITE_WINDOW};
 
     /// More than any system holds of a connection with buffers of 32 KiB: 78 KiB
     /// on Linux, 150 on Windows, 350 on macOS.
@@ -284,7 +237,7 @@ mod tests {
         let writing = tokio::spawn(async move {
             let (mut taken, mut waits) = (0, 0);
             // Each size around a piece's own, one after the other.
-            let piece = server.piece;
+            let piece = server.pace.piece();
             let sizes = [1, 99, piece - 1, piece, piece + 1, 5 * piece + 7, 300_000];
             for (round, size) in sizes.into_iter().cycle().enumerate() {
                 let end = sent.len().min(taken + size);
@@ -437,8 +390,8 @@ mod tests {
     async fn a_write_fails_at_the_end_of_the_first_window_that_took_less_than_its_floor() {
         let all = vec![7; 1 << 20];
         let mut to = WriteDeadline::new(Socket::new(0), WRITE_WINDOW, MIN_SEND_RATE);
-        let (begun, piece) = (Instant::now(), to.floor / 4);
-        assert_eq!(u64::try_from(to.piece).unwrap(), piece);
+        let (begun, piece) = (Instant::now(), WRITE_WINDOW.as_secs() * MIN_SEND_RATE / 4);
+        assert_eq!(u64::try_from(to.pace.piece()).unwrap(), piece);
         // The socket has room for three pieces, and for one more whenever the
         // peer reads one. So four leave in each of the first two windows, which
         // is just enough, and three in the last.

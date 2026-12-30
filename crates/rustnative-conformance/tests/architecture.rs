@@ -632,11 +632,12 @@ fn the_core_takes_no_lock_its_callbacks_check_cannot_see() {
 /// a browser's host replaces, and what only a native host reaches (its frames
 /// and startup, crash reports, the inspector's socket, a server's sockets,
 /// state in files).
-const CLOCK_FILES: [&str; 6] = [
+const CLOCK_FILES: [&str; 7] = [
     "clock.rs",
     "crash.rs",
     "inspect/server.rs",
     "listen/deadline.rs",
+    "pace.rs",
     "perf.rs",
     "services/file_state.rs",
 ];

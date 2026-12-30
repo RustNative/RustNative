@@ -22,6 +22,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use rustnative_core::pace::PacedStream;
 use rustnative_server::serverless::path;
 use serde::{Deserialize, Serialize};
 
@@ -326,7 +327,7 @@ struct Head {
 }
 
 impl Head {
-    fn read(stream: &TcpStream) -> Option<Self> {
+    fn read(stream: &PacedStream) -> Option<Self> {
         let bytes = net::read_until(stream, b"\r\n\r\n", net::HEAD_LIMIT, net::HEAD_WITHIN)?;
         let text = String::from_utf8_lossy(&bytes);
         let path = text.lines().next()?.split_whitespace().nth(1)?.to_owned();
@@ -347,7 +348,7 @@ impl Head {
 
 /// Answers a request whose body, if it has one, was not read.
 fn answer_unread(
-    stream: &mut TcpStream,
+    stream: &mut PacedStream,
     head: &Head,
     status: u16,
     headers: &[(String, String)],
@@ -413,6 +414,11 @@ pub fn serve_static_on(
 /// The most pages told of a rebuild; the longest-open is dropped first.
 const LISTENERS: usize = 64;
 
+/// How long the other pages wait for one that has no room for news, and the
+/// bytes a second it must read while they do.
+const NEWS_WITHIN: Duration = Duration::from_secs(1);
+const NEWS_RATE: u64 = 64 * 1024;
+
 /// What the development proxy tells the open pages.
 #[derive(Default)]
 struct DevState {
@@ -423,7 +429,7 @@ struct DevState {
     /// The last build's errors, while it is broken.
     error: Option<String>,
     /// The pages listening for news (`/_rn/dev`).
-    listeners: Vec<TcpStream>,
+    listeners: Vec<PacedStream>,
     /// How many times there has been news, whoever was listening.
     news: u64,
 }
@@ -552,7 +558,7 @@ impl Gate {
     }
 }
 
-fn proxy(mut client: TcpStream, state: &Mutex<DevState>, gate: &Gate) {
+fn proxy(mut client: PacedStream, state: &Mutex<DevState>, gate: &Gate) {
     let Some(head) = Head::read(&client) else { return };
     match gate.admit(&head) {
         Entry::Open => {}
@@ -576,7 +582,7 @@ fn proxy(mut client: TcpStream, state: &Mutex<DevState>, gate: &Gate) {
         return listen(client, state);
     }
     let backend = lock(state).backend;
-    let Some(mut upstream) = backend.and_then(|address| TcpStream::connect(address).ok()) else {
+    let Some(mut upstream) = backend.and_then(|address| net::connect(address).ok()) else {
         let error = lock(state).error.clone();
         let text = error.unwrap_or_else(|| "The server is starting…".to_owned());
         let body = format!(
@@ -636,14 +642,12 @@ fn catch_up(
 }
 
 /// Keeps `client` among the pages told of each rebuild.
-fn listen(mut client: TcpStream, state: &Mutex<DevState>) {
+fn listen(client: PacedStream, state: &Mutex<DevState>) {
     let start =
         "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\n\r\n"
             .to_owned();
     // An event is a few bytes: a page that has no room for one is gone.
-    if client.set_write_timeout(Some(Duration::from_secs(1))).is_err() {
-        return;
-    }
+    let Ok(mut client) = client.at_pace(NEWS_WITHIN, NEWS_RATE) else { return };
     let told = catch_up(state, start, |text| client.write_all(text.as_bytes()).is_ok());
     if let Some(mut state) = told {
         if state.listeners.len() >= LISTENERS {
@@ -815,6 +819,7 @@ mod tests {
     use std::io::Read as _;
 
     use super::*;
+    use crate::net::tests::pair;
 
     const RULES: &str = "/*\n  Content-Security-Policy: default-src 'self'\n  X-Frame-Options: DENY\n\n/_rn/*\n  Cache-Control: public, max-age=31536000, immutable\n\n/_rn/sw.js\n  ! Cache-Control\n  Cache-Control: no-cache\n\n/game\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'\n";
 
@@ -875,17 +880,21 @@ mod tests {
     #[test]
     fn a_stalled_page_does_not_hold_the_development_proxy() {
         let state = Arc::new(Mutex::new(DevState::default()));
-        let (_stalled, server) = pair();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _stalled = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let server = listener.accept().unwrap().0;
         let mut sockets = server.try_clone().unwrap();
         let piece = vec![b'x'; 64 * 1024];
-        listen(server, &state);
+        listen(PacedStream::new(server).unwrap(), &state);
+        // On Unix it is the socket's, not the handle's.
+        let set = sockets.write_timeout().unwrap();
+        assert_eq!(set, Some(NEWS_WITHIN), "the others wait no longer than that");
         for _ in 0..20 {
             // Fill the sockets' buffers, a piece at a time: Windows takes one
             // write of any size whole while there is room for its first byte.
             sockets.set_write_timeout(Some(Duration::from_millis(300))).unwrap();
             while sockets.write(&piece).is_ok() {}
-            // As `listen` set it: on Unix it is the socket's, not the handle's.
-            sockets.set_write_timeout(Some(Duration::from_secs(1))).unwrap();
+            sockets.set_write_timeout(set).unwrap();
             let announcing = {
                 let state = Arc::clone(&state);
                 std::thread::spawn(move || announce(&state, "reload", ""))
@@ -954,13 +963,6 @@ mod tests {
         let mut heard = String::new();
         pages[0].read_to_string(&mut heard).unwrap();
         assert_eq!(heard, event("reload", ""), "told, then the longest-open is dropped");
-    }
-
-    /// A page's end of a connection, and the proxy's.
-    fn pair() -> (TcpStream, TcpStream) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let page = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        (page, listener.accept().unwrap().0)
     }
 
     // L10-F18: a server that exits as it starts is an error to show, not an

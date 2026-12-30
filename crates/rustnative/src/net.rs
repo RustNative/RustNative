@@ -1,5 +1,6 @@
 //! The sockets the command line listens on: one accept loop, one way to
-//! read with a deadline, and what counts as this machine.
+//! read with a deadline, one limit on a client that does not read
+//! ([`PacedStream`]), and what counts as this machine.
 //!
 //! Every server here (`serve static`, `dev web`'s proxy, the emulators,
 //! `dev-agent`) goes through [`serve`], so a client that connects and says
@@ -11,6 +12,8 @@ use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use rustnative_core::pace::{MIN_SEND_RATE, PacedStream, WRITE_WINDOW};
+
 use crate::error::{Error, Result};
 
 /// How long a request's head may take to arrive.
@@ -20,8 +23,6 @@ pub const BODY_WITHIN: Duration = Duration::from_secs(120);
 /// The longest head read.
 pub const HEAD_LIMIT: usize = 64 * 1024;
 
-/// How long one write may wait for a client that has stopped reading.
-const WRITE_WITHIN: Duration = Duration::from_secs(10);
 /// How many connections are answered at once; the next waits its turn.
 const CONNECTIONS: usize = 256;
 
@@ -55,8 +56,19 @@ impl Drop for Slot<'_> {
 /// Answers each connection to `listener` with `handle`, on a thread of its
 /// own: until the process is stopped or, with `requests`, after that many
 /// (once all of them are answered); or until the listener itself is unusable,
-/// which is said.
-pub fn serve(listener: &TcpListener, requests: Option<usize>, handle: impl Fn(TcpStream) + Sync) {
+/// which is said. A client that does not read what it is sent is cut off.
+pub fn serve(listener: &TcpListener, requests: Option<usize>, handle: impl Fn(PacedStream) + Sync) {
+    serve_at((WRITE_WINDOW, MIN_SEND_RATE), listener, requests, handle);
+}
+
+/// [`serve`], with the window a client's reading is judged in and the bytes a
+/// second it must read.
+fn serve_at(
+    (window, rate): (Duration, u64),
+    listener: &TcpListener,
+    requests: Option<usize>,
+    handle: impl Fn(PacedStream) + Sync,
+) {
     let (slots, handle) = (Slots::default(), &handle);
     std::thread::scope(|scope| {
         let mut served = 0;
@@ -71,9 +83,7 @@ pub fn serve(listener: &TcpListener, requests: Option<usize>, handle: impl Fn(Tc
                 }
             };
             served += 1;
-            if stream.set_write_timeout(Some(WRITE_WITHIN)).is_err() {
-                continue;
-            }
+            let Ok(stream) = PacedStream::with_pace(stream, window, rate) else { continue };
             let slot = slots.take();
             let spawned = std::thread::Builder::new().spawn_scoped(scope, move || {
                 handle(stream);
@@ -88,13 +98,13 @@ pub fn serve(listener: &TcpListener, requests: Option<usize>, handle: impl Fn(Tc
 
 /// A connection read against one deadline, however slowly it sends.
 pub struct Timed<'a> {
-    stream: &'a TcpStream,
+    stream: &'a PacedStream,
     until: Instant,
 }
 
 impl<'a> Timed<'a> {
     /// Reads from `stream` for at most `within` from now.
-    pub fn new(stream: &'a TcpStream, within: Duration) -> Self {
+    pub fn new(stream: &'a PacedStream, within: Duration) -> Self {
         Self { stream, until: Instant::now() + within }
     }
 }
@@ -114,7 +124,7 @@ impl Read for Timed<'_> {
 /// Reads up to and including `end`; `None` when it does not come within
 /// `limit` bytes and `within`, or the connection closes first.
 pub fn read_until(
-    stream: &TcpStream,
+    stream: &PacedStream,
     end: &[u8],
     limit: usize,
     within: Duration,
@@ -133,7 +143,7 @@ pub fn read_until(
 
 /// Reads exactly `length` bytes; `None` when they do not all come within
 /// `within`. Memory is taken as they arrive, not as `length` promises.
-pub fn read_body(stream: &TcpStream, length: u64, within: Duration) -> Option<Vec<u8>> {
+pub fn read_body(stream: &PacedStream, length: u64, within: Duration) -> Option<Vec<u8>> {
     let mut body = Vec::new();
     Timed::new(stream, within).take(length).read_to_end(&mut body).ok()?;
     (u64::try_from(body.len()) == Ok(length)).then_some(body)
@@ -142,7 +152,7 @@ pub fn read_body(stream: &TcpStream, length: u64, within: Duration) -> Option<Ve
 /// Ends an exchange whose request was answered before all of it was read:
 /// reads and drops what still comes, for a while. A connection closed over
 /// unread bytes is reset, and the client can lose the answer to that.
-pub fn drain(stream: &TcpStream) {
+pub fn drain(stream: &PacedStream) {
     const WITHIN: Duration = Duration::from_secs(2);
     const LIMIT: u64 = 64 * 1024 * 1024;
     if stream.shutdown(Shutdown::Write).is_ok() {
@@ -151,9 +161,14 @@ pub fn drain(stream: &TcpStream) {
     }
 }
 
+/// Connects to `address`, for writing as [`serve`]'s clients are written to.
+pub fn connect(address: SocketAddr) -> std::io::Result<PacedStream> {
+    TcpStream::connect(address).and_then(PacedStream::new)
+}
+
 /// Passes bytes both ways between `client` and `server` until either is
-/// done.
-pub fn tunnel(client: &TcpStream, server: &TcpStream) {
+/// done, or stops reading.
+pub fn tunnel(client: &PacedStream, server: &PacedStream) {
     // The deadlines were for the request; what follows may be a stream with
     // long silences.
     if client.set_read_timeout(None).is_err() || server.set_read_timeout(None).is_err() {
@@ -166,7 +181,7 @@ pub fn tunnel(client: &TcpStream, server: &TcpStream) {
 }
 
 /// Copies `from` to `to` until either closes, then shuts `to` down.
-fn pass(mut from: &TcpStream, mut to: &TcpStream, how: Shutdown) {
+fn pass(mut from: &PacedStream, mut to: &PacedStream, how: Shutdown) {
     let copied = std::io::copy(&mut from, &mut to);
     // Either call fails when a side has already closed, which is the end
     // this waits for.
@@ -174,7 +189,7 @@ fn pass(mut from: &TcpStream, mut to: &TcpStream, how: Shutdown) {
 }
 
 /// Writes `line` and a line break.
-pub fn write_line(mut stream: &TcpStream, line: &str) -> std::io::Result<()> {
+pub fn write_line(mut stream: &PacedStream, line: &str) -> std::io::Result<()> {
     stream.write_all(format!("{line}\n").as_bytes())
 }
 
@@ -226,14 +241,101 @@ pub fn is_loopback_host(host: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    /// A connection's two ends.
-    pub fn pair() -> (TcpStream, TcpStream) {
+    /// A client's end of a connection, and the server's.
+    pub fn pair() -> (TcpStream, PacedStream) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        (client, listener.accept().unwrap().0)
+        (client, PacedStream::new(listener.accept().unwrap().0).unwrap())
+    }
+
+    /// What `handle` gives for one connection of a server that judges its
+    /// client's reading in windows of half a second, while `client` has the
+    /// other end.
+    fn served<T: Send>(
+        rate: u64,
+        handle: impl Fn(PacedStream) -> T + Sync,
+        client: impl FnOnce(TcpStream),
+    ) -> T {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (told, outcome) = std::sync::mpsc::channel();
+        let handle = &handle;
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                serve_at((Duration::from_millis(500), rate), &listener, Some(1), |stream| {
+                    told.send(handle(stream)).unwrap();
+                });
+            });
+            client(TcpStream::connect(address).unwrap());
+        });
+        outcome.recv().unwrap()
+    }
+
+    // Windows takes one write of any size whole: no time limit on it ever began,
+    // and the machine held all that the client did not read.
+    #[test]
+    fn a_client_that_reads_nothing_is_cut_off_from_an_answer_of_any_size() {
+        let all = vec![7; 64 << 20];
+        let (wait, waiting) = std::sync::mpsc::channel::<()>();
+        let sent = served(
+            MIN_SEND_RATE,
+            |mut stream| {
+                let sent = stream.write_all(&all);
+                wait.send(()).unwrap();
+                sent
+            },
+            |_client| waiting.recv_timeout(WRITE_WINDOW).expect("the write ends"),
+        );
+        assert_eq!(sent.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    // The limit is on the answer, not on each write of it.
+    #[test]
+    fn a_client_that_reads_steadily_gets_all_of_an_answer_however_slowly() {
+        let all: Vec<u8> = (0_u8..251).cycle().take(8 << 20).collect();
+        let mut got = vec![0; all.len()];
+        let sent = served(
+            MIN_SEND_RATE,
+            |mut stream| stream.write_all(&all),
+            |mut client| {
+                for part in got.chunks_mut(64 << 10) {
+                    client.read_exact(part).unwrap();
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                assert_eq!(client.read(&mut [0]).unwrap(), 0, "nothing after it");
+            },
+        );
+        sent.unwrap();
+        assert!(got == all, "every byte once, in its place");
+    }
+
+    // What is passed on is bounded as an answer is: the end that does not read
+    // ends the tunnel, and the other end is told.
+    #[test]
+    fn a_tunnel_ends_when_its_client_reads_nothing() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (ended, end) = std::sync::mpsc::channel::<()>();
+        served(
+            MIN_SEND_RATE,
+            |stream| {
+                tunnel(&stream, &connect(address).unwrap());
+                ended.send(()).unwrap();
+            },
+            |_client| {
+                let mut server = listener.accept().unwrap().0;
+                server.set_write_timeout(Some(WRITE_WINDOW)).unwrap();
+                // In pieces, or Windows takes it all here already.
+                let part = vec![7; 64 << 10];
+                let stopped = (0..1024).any(|_| server.write_all(&part).is_err());
+                assert!(stopped, "64 MiB went to a client that read none");
+                drop(server);
+                end.recv_timeout(WRITE_WINDOW).expect("the tunnel ends");
+            },
+        );
     }
 
     // L10-F23, L10-F13: a client that drips never holds a thread past the
@@ -282,7 +384,7 @@ mod tests {
             });
         });
         let silent = TcpStream::connect(address).unwrap();
-        let talking = TcpStream::connect(address).unwrap();
+        let talking = connect(address).unwrap();
         write_line(&talking, "hello").unwrap();
         let answer = read_until(&talking, b"\n", 64, Duration::from_secs(5));
         assert_eq!(answer.unwrap(), b"hello\n");

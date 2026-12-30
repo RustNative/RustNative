@@ -10,7 +10,8 @@ pub mod wagi;
 
 use std::fmt::Write as _;
 use std::io::{BufReader, Read, Write};
-use std::net::TcpStream;
+
+use rustnative_core::pace::PacedStream;
 
 use crate::error::Error;
 use crate::net;
@@ -179,14 +180,14 @@ fn parse_head(head: &[u8]) -> Option<(String, Headers)> {
 /// Reads one request, with a body of at most `limit` bytes. One that is too
 /// large, or that does not say plainly how long it is, is answered here, as
 /// the hosts do, and is `None`.
-pub fn read_request(stream: &mut TcpStream, limit: u64) -> Option<HttpRequest> {
+pub fn read_request(stream: &mut PacedStream, limit: u64) -> Option<HttpRequest> {
     read_request_or(stream, limit, |_| {})
 }
 
 /// [`read_request`], telling `refused` of a request that was answered here,
 /// which has its head and no body.
 pub fn read_request_or(
-    stream: &mut TcpStream,
+    stream: &mut PacedStream,
     limit: u64,
     refused: impl FnOnce(&HttpRequest),
 ) -> Option<HttpRequest> {
@@ -217,7 +218,7 @@ pub fn read_request_or(
 
 /// Writes a whole response and closes the exchange.
 pub fn write_response(
-    stream: &mut TcpStream,
+    stream: &mut PacedStream,
     status: u16,
     headers: &[(String, String)],
     body: &[u8],
@@ -266,7 +267,7 @@ pub fn write_response(
 }
 
 /// A plain-text error response.
-pub fn write_error(stream: &mut TcpStream, status: u16, message: &str) {
+pub fn write_error(stream: &mut PacedStream, status: u16, message: &str) {
     write_response(
         stream,
         status,
@@ -359,9 +360,7 @@ mod tests {
     // room is made for it.
     #[test]
     fn a_request_larger_than_the_host_allows_is_refused_by_its_head() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let mut server = listener.accept().unwrap().0;
+        let (mut client, mut server) = net::tests::pair();
         client.write_all(b"POST / HTTP/1.1\r\nContent-Length: 67108864\r\n\r\n").unwrap();
         assert_eq!(read_request(&mut server, 1024), None);
         drop(server);
@@ -374,9 +373,7 @@ mod tests {
     // answer, not a reset connection.
     #[test]
     fn a_client_still_sending_gets_the_refusal() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let mut server = listener.accept().unwrap().0;
+        let (mut client, mut server) = net::tests::pair();
         let refusing = std::thread::spawn(move || read_request(&mut server, 1024));
         let body = vec![b'x'; 8 << 20];
         let head = format!("POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\n", body.len());
@@ -391,9 +388,7 @@ mod tests {
 
     #[test]
     fn a_header_with_a_line_break_is_not_sent() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let mut server = listener.accept().unwrap().0;
+        let (mut client, mut server) = net::tests::pair();
         let headers = [("x".to_owned(), "a\r\nset-cookie: b".to_owned()), ("y".into(), "c".into())];
         write_response(&mut server, 200, &headers, b"");
         drop(server);

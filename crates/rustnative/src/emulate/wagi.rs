@@ -38,6 +38,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use rustnative_core::pace::{MIN_SEND_RATE, PacedStream};
 use rustnative_server::serverless::path::{self, ActorPath};
 use wasmi::core::{LimiterError, ResourceLimiter, TrapCode};
 use wasmi::{Caller, Config, Engine, Extern, ExternType, Linker, Memory, Module, Store};
@@ -244,11 +245,9 @@ fn exchange(
         .map_err(unreachable)?
         .next()
         .ok_or_else(|| format!("{authority} has no address"))?;
-    let mut stream = TcpStream::connect_timeout(&address, left()).map_err(unreachable)?;
-    stream
-        .set_write_timeout(Some(left()))
-        .and_then(|()| stream.write_all(&bytes))
-        .map_err(|error| format!("could not send: {error}"))?;
+    let stream = TcpStream::connect_timeout(&address, left()).map_err(unreachable)?;
+    let stream = PacedStream::with_pace(stream, left(), MIN_SEND_RATE).map_err(unreachable)?;
+    (&stream).write_all(&bytes).map_err(|error| format!("could not send: {error}"))?;
     let head = net::read_until(&stream, b"\r\n\r\n", net::HEAD_LIMIT, left())
         .ok_or("no response in time")?;
     let (first, headers) = parse_head(&head).ok_or("no response")?;
@@ -1222,7 +1221,7 @@ mod tests {
             // Not waited for: a fetch that failed before it connected would
             // leave it waiting too.
             std::thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
+                let mut stream = PacedStream::new(listener.accept().unwrap().0).unwrap();
                 net::read_until(&stream, b"\r\n\r\n", 4096, net::HEAD_WITHIN).unwrap();
                 stream.write_all(response).unwrap();
             });
