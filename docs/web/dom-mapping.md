@@ -36,7 +36,7 @@ same inputs, and a test holds them equal.
 | list box | `<select size>` | |
 | date picker | `<input type="date">` | |
 | separator | `<hr>` | |
-| link | `<a>` | |
+| link | `<a>` | without its address, and with `role="link"`, while disabled |
 | multi-line text | `<textarea>` | |
 | image | `<img>` | an address in the application's image store, or a WebP `data:` URI for one of 64 by 64 pixels or fewer and in a subtree the browser renders, with its intrinsic `width` and `height`, so it reserves its space before it decodes |
 | canvas | `<div>` with an inline `<svg>` | the draw list as SVG shapes; hit regions are transparent shapes with `data-region` |

@@ -920,6 +920,25 @@ impl<'a> Realizer<'a> {
         self.decorate(element, node, flow, &kind, container, native, None)
     }
 
+    fn link(&mut self, node: &Node, flow: Flow, text: &str) -> Element {
+        // A real address where the page gave one: it works with no
+        // JavaScript, opens in a new tab, and can be bookmarked.
+        let href = match self.marks.notes.get(&node.id()) {
+            Some(Note::Link(href)) => href.as_str(),
+            _ => "#",
+        };
+        // One that is disabled goes nowhere, script or none. Without an
+        // address HTML has no role for it: it says that it is a link.
+        let mut element = Element::new("a").text(text);
+        let native = if self.disabled {
+            AccessibilityRole::None
+        } else {
+            element.set("href", href);
+            AccessibilityRole::Link
+        };
+        self.decorate(element, node, flow, "rn-control", Container::None, native, Some(text))
+    }
+
     fn control(&mut self, node: &Node, flow: Flow) -> Element {
         let Some(control) = node.control_state() else {
             return self.decorate(
@@ -1043,28 +1062,7 @@ impl<'a> Realizer<'a> {
                 AccessibilityRole::Separator,
                 None,
             ),
-            Control::Link { text } => {
-                // A real address where the page gave one: it works with no
-                // JavaScript, opens in a new tab, and can be bookmarked.
-                let href = match self.marks.notes.get(&node.id()) {
-                    Some(Note::Link(href)) => href.as_str(),
-                    _ => "#",
-                };
-                // One that is disabled goes nowhere, script or none.
-                let mut element = Element::new("a").text(text.clone());
-                if !self.disabled {
-                    element.set("href", href);
-                }
-                self.decorate(
-                    element,
-                    node,
-                    flow,
-                    "rn-control",
-                    Container::None,
-                    AccessibilityRole::Link,
-                    Some(text),
-                )
-            }
+            Control::Link { text } => self.link(node, flow, text),
             Control::MultilineText { value } => {
                 let element = Element::new("textarea").text(value.clone());
                 self.decorate(
@@ -1767,6 +1765,8 @@ mod tests {
         let html = crate::html::render(&element);
         assert_eq!(html.matches("<a ").count(), 3, "{html}");
         assert_eq!(html.matches(" href=").count(), 1, "{html}");
+        // And is still a link to a screen reader, a disabled one.
+        assert_eq!(html.matches(" role=\"link\"").count(), 2, "{html}");
     }
 
     // L3-F46: a control in a disabled container could still be used.

@@ -39,12 +39,12 @@ const LOG_MODULE: &str = r#"export default (rn) => ({
 });"#;
 
 /// An island whose button does what the page's `act` says, with its effects,
-/// and that notes each message in `told`.
+/// and that notes each message in `told` and lets the page's `hear` answer it.
 const ACT_MODULE: &str = r#"export default (rn) => ({
   name: "act", shape: "a",
   init(state, fx) { globalThis.begin?.(fx); },
   update(state, event, fx) { if (event.type === "Click") act(fx); },
-  message(state, message) { (globalThis.told ??= []).push(message); },
+  message(state, message, fx) { (globalThis.told ??= []).push(message); globalThis.hear?.(fx, message); },
   view: () => rn.button("act", "Act"),
 });"#;
 
@@ -1398,29 +1398,36 @@ fn what_is_published_is_heard_while_an_earlier_island_still_loads() {
 
 // Web review, 9: a socket that is still connecting refuses what it is given.
 #[test]
-fn what_is_sent_on_a_connecting_socket_goes_out_once_it_is_open() {
-    let Some(site) = Site::start("what_is_sent_on_a_connecting_socket_goes_out_once_it_is_open")
-    else {
-        return;
-    };
+fn what_is_sent_on_a_connecting_socket_goes_out_first_once_it_is_open() {
+    let test = "what_is_sent_on_a_connecting_socket_goes_out_first_once_it_is_open";
+    let Some(site) = Site::start(test) else { return };
+    // An `EventSource`, since its "open" is the browser's own event, between
+    // two listeners of which it lets the island hear of the first: one that a
+    // script dispatches does not.
     let sends = "<script>
         globalThis.sent = [];
-        globalThis.WebSocket = class extends EventTarget {
-          constructor() { super(); this.readyState = 0; globalThis.socket = this; }
-          send(text) { if (this.readyState === 0) throw new DOMException('Still in CONNECTING state', 'InvalidStateError'); sent.push(text); }
-          close() { this.closed = true; }
+        globalThis.WebSocket = class extends EventSource {
+          constructor() { super('/news'); (globalThis.sockets ??= []).push(this); }
+          send(text) { if (this.readyState !== 1) throw new DOMException('Still in CONNECTING state', 'InvalidStateError'); sent.push(text); }
+          close() { const { readyState } = this; super.close(); if (readyState === 0) this.onerror?.(); this.onclose?.(); }
         };
-        act = (fx) => { fx.socketOpen('news', '/news', (it) => it); for (const text of ['a', 'b']) fx.socketSend('news', text); };
+        act = (fx) => {
+          fx.socketOpen('news', '/news', (it) => ['former', it]);
+          fx.socketOpen('news', '/news', (it) => ['new', it]);
+          for (const text of ['a', 'b']) fx.socketSend('news', text);
+        };
+        hear = (fx, [, it]) => { if (it === 'Opened') fx.socketSend('news', 'c'); };
       </script>";
+    // It is not opened again within the test.
+    site.server.set("/news", Response::ok("text/event-stream", "retry: 3600000\n\n"));
     site.page("/", sends, &[act(0)]);
     let page = site.open("/");
     click(&page, "act");
-    page.wait_until("globalThis.socket", WAIT).unwrap();
-    let opened = "socket.readyState = 1; socket.dispatchEvent(new Event('open')); sent";
-    assert_eq!(page.eval(opened).unwrap(), json!(["a", "b"]));
-    // Another of its name takes its place.
-    page.eval("globalThis.first = socket; document.getElementById('i0-act').click()").unwrap();
-    page.wait_until("socket !== first && first.closed", WAIT).unwrap();
+    page.wait_until("sent.length === 3", WAIT).unwrap();
+    assert_eq!(page.eval("sent").unwrap(), json!(["a", "b", "c"]));
+    // Another of its name took its place, and nothing more is heard of it.
+    assert_eq!(page.eval("sockets.map((it) => it.readyState === 2)").unwrap()[0], true);
+    assert_eq!(page.eval("told[0]").unwrap(), json!(["new", "Opened"]));
 }
 
 // Web review, 1: at a shared browser, what one person had typed was put into
@@ -2293,6 +2300,19 @@ fn a_page_whose_build_was_replaced_before_it_listened_loads_the_new_one() {
         page.goto(&site.server.url("/")).unwrap();
         page.wait_until("sessionStorage.loads > 2", WAIT).unwrap();
     }
+}
+
+// Web review, small: the runtime before this one wrote it in another form,
+// and it lay there until the next reload.
+#[test]
+fn what_another_build_left_for_its_reload_is_taken_away() {
+    let test = "what_another_build_left_for_its_reload_is_taken_away";
+    let Some(site) = Site::start(test) else { return };
+    let left = "<script>sessionStorage.setItem('rn:restore', '/ {}')</script>";
+    site.page("/", left, &[log(0, 3)]);
+    let page = site.open("/");
+    assert_eq!(page.eval("document.getElementById('i0-count').textContent").unwrap(), "3");
+    assert_eq!(page.eval("sessionStorage.getItem('rn:restore')").unwrap(), json!(null));
 }
 
 /// A session's server written in the page, in place of `WebSocket`.

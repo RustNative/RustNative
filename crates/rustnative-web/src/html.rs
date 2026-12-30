@@ -242,7 +242,7 @@ pub fn render_into(out: &mut String, element: &Element) {
     }
     // The parser drops a line break that comes first in these.
     if let ("textarea" | "pre", Some(Child::Text(text))) = (tag, element.children.first()) {
-        if text.starts_with('\n') {
+        if text.starts_with(['\n', '\r']) {
             out.push('\n');
         }
     }
@@ -319,6 +319,9 @@ mod tests {
         for tag in ["textarea", "pre"] {
             let element = Element::new(tag).text("\none");
             assert_eq!(render(&element), format!("<{tag}>\n\none</{tag}>"));
+            // The parser makes one line break of these two first.
+            let element = Element::new(tag).text("\r\none");
+            assert_eq!(render(&element), format!("<{tag}>\n\r\none</{tag}>"));
         }
         assert_eq!(render(&Element::new("p").text("\none")), "<p>\none</p>");
         assert_eq!(render(&Element::new("pre").text("one")), "<pre>one</pre>");

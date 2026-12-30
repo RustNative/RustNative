@@ -1637,7 +1637,7 @@ export class Realizer {
         const element = el("a");
         if (!this.disabled) setAttr(element, "href", safeUrl(data.href) ?? "#");
         element.c.push(data.text);
-        return decorate(element, "Link", undefined, data.text);
+        return decorate(element, this.disabled ? "None" : "Link", undefined, data.text);
       }
       case "MultilineText": return decorate(el("textarea", {}, value), "TextInput", "rn-input");
       default:
@@ -1847,8 +1847,10 @@ function owe(id, declared) {
   forgetOtherOwners();
   let entry = null;
   try {
-    const [of, left] = decoded(sessionStorage.getItem("rn:restore") || "[]");
+    const text = sessionStorage.getItem("rn:restore") || "[]";
+    // First, since what another build wrote may be no JSON.
     sessionStorage.removeItem("rn:restore");
+    const [of, left] = decoded(text);
     if (of === id) entry = left;
   // May fail: storage refused.
   } catch {}
@@ -3926,8 +3928,12 @@ const capabilityEffects = {
     island.sockets[name] = socket;
     const drop = island.hold(() => socket.close());
     // It takes the name of the one before, of which nothing more is heard.
-    if (former) { former.onclose = null; former.close(); }
-    socket.onopen = () => reply(answer("Opened"));
+    if (former) { former.onclose = former.onerror = null; former.close(); }
+    // What is sent before it is open goes out first of all: before what the
+    // island sends as it hears of that.
+    /** @type {string[]} */
+    const early = socket.early = [];
+    socket.onopen = () => { early.forEach((text) => socket.send(text)); reply(answer("Opened")); };
     socket.onmessage = (/** @type {any} */ message) => reply(answer({ Message: String(message.data) }));
     socket.onerror = () => reply(answer({ Failed: "the connection failed" }));
     socket.onclose = () => { drop(); if (island.sockets[name] === socket) delete island.sockets[name]; reply(answer("Closed")); };
@@ -3936,7 +3942,7 @@ const capabilityEffects = {
   socketSend(island, [name, text]) {
     const socket = island.sockets?.[name];
     // One that is still connecting takes nothing yet.
-    if (socket?.readyState === 0) socket.addEventListener("open", () => socket.send(text));
+    if (socket?.readyState === 0) socket.early.push(text);
     else socket?.send(text);
   },
   /** @param {any} island @param {unknown} arg1 */
