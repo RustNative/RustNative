@@ -4,8 +4,9 @@ name: Nightly
 # property tests at 100 000 cases (plan tasks 1.4 and 1.5), Miri and the
 # sanitizers (task 1.14). Weekly (Sunday, the second cron): the fuzzing
 # canary, which must crash, twenty runs of the test suite for flakes (1.6),
-# whole-crate mutation testing (1.8), and Application Verifier (1.14). A
-# separate workflow, so the schedule does not rerun every job in `ci.yml`.
+# whole-crate mutation testing (1.8), Application Verifier (1.14), and every
+# feature combination, however many features deep (U1). A separate workflow,
+# so the schedule does not rerun every job in `ci.yml`.
 # What all of it costs, and the rule when it costs too much:
 # `docs/quality/ci-budget.md` (gap E13).
 on:
@@ -112,6 +113,28 @@ jobs:
             exit 1
           fi
           ls fuzz/artifacts/canary/crash-*
+
+  features-weekly:
+    # U1, L11.8: every feature combination there is; `ci.yml`'s `features`
+    # stops at two features deep. The Windows and the Android backend have
+    # none deeper. After `fuzz-canary`, in the slot that one had
+    # (docs/quality/ci-budget.md).
+    name: every feature combination
+    needs: fuzz-canary
+    if: "!cancelled() && (github.event.schedule == '0 3 * * 0' || github.event_name == 'workflow_dispatch')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+      - name: every combination, every depth
+        run: python3 -I tools/gate/features.py --every-depth --except rustnative-windows rustnative-android
 
   property-nightly:
     # Plan task 1.5: every property test at 100 000 cases, by its name:

@@ -77,7 +77,7 @@ next. Over budget, cut `-max_total_time` first, as E13 says.
 
 | Job | Wall minutes | Slots | Cap | Source |
 | --- | --- | --- | --- | --- |
-| fuzz canary | ~10 | 1 | 30 | estimate |
+| fuzz canary, then in its slot every feature combination | ~10 + ~20 | 1 | 30 + 90 | estimate: 177 `cargo check`s on Ubuntu, half as many again as per push |
 | flakes, 20 runs (Ubuntu) | ~100 | 1 | 330 | estimate: 20 × the ~5 min test step of `build + test (ubuntu)` |
 | flakes, 20 runs (Windows) | ~240 | 1 | 330 | estimate: 20 × ~12 min |
 | mutants, 6 crates | ~45 each | 6 | 75 | estimate |
