@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::steady;
+use common::{steady, written};
 use rustnative_core::{HttpRequest, HttpResponse, HttpService, ServiceError, SupervisionPolicy};
 use rustnative_durable::operations::{RemoteError, RemoteState, cancel, follow};
 use rustnative_durable::{
@@ -272,6 +272,53 @@ impl Actor for Document {
         self.reminders += 1;
         context.storage().put("reminders", &self.reminders).await.unwrap();
     }
+}
+
+/// Passes each wake on to `task`, and counts those from another thread.
+struct Wakes {
+    task: std::task::Waker,
+    thread: std::thread::ThreadId,
+    others: AtomicU32,
+}
+
+impl std::task::Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        if std::thread::current().id() != self.thread {
+            self.others.fetch_add(1, Ordering::SeqCst);
+        }
+        self.task.wake_by_ref();
+    }
+}
+
+// What `steady` relies on: one such wake, and the paused clock may run ahead
+// of a write.
+#[tokio::test(start_paused = true)]
+async fn no_other_thread_wakes_the_task_that_holds_the_clock() {
+    let db = Db::memory("held-clock", 1).unwrap();
+    let (open, gate) = std::sync::mpsc::channel::<()>();
+    let writing = db.clone();
+    let before = tokio::spawn(async move {
+        writing.write(move |_| Ok(gate.recv_timeout(Duration::from_secs(10)).is_ok())).await
+    });
+    tokio::task::yield_now().await;
+    let counts = std::future::poll_fn(|context| {
+        std::task::Poll::Ready(Arc::new(Wakes {
+            task: context.waker().clone(),
+            thread: std::thread::current().id(),
+            others: AtomicU32::new(0),
+        }))
+    })
+    .await;
+    let waker = std::task::Waker::from(Arc::clone(&counts));
+    let mut context = std::task::Context::from_waker(&waker);
+    let mut waits = std::pin::pin!(written(&db));
+    assert!(waits.as_mut().poll(&mut context).is_pending(), "a write is before it");
+    open.send(()).unwrap();
+    std::future::poll_fn(|_| waits.as_mut().poll(&mut context)).await;
+    assert!(before.await.unwrap().unwrap(), "it was let through");
+    // The thread that writes is through with the one before this by then.
+    db.write(|_| Ok(())).await.unwrap();
+    assert_eq!(counts.others.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test(start_paused = true)]

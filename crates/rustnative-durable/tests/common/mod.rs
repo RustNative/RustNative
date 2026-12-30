@@ -21,13 +21,15 @@ pub fn steady(db: &Db) {
 
 /// Returns once the writes asked for so far are done; the paused clock
 /// stands still meanwhile.
+///
+/// The write has a task of its own, since no other thread may wake the one
+/// that yields. Such a wake takes the place of the task's own, and until that
+/// thread has put it into Tokio's queue, no task seems able to go on: the clock
+/// went to the next timer, once in some hundred runs.
 pub async fn written(db: &Db) {
-    let mut last = std::pin::pin!(db.write(|_| Ok(())));
-    loop {
-        tokio::select! {
-            biased;
-            _ = &mut last => return,
-            () = tokio::task::yield_now() => {}
-        }
+    let db = db.clone();
+    let last = tokio::spawn(async move { drop(db.write(|_| Ok(())).await) });
+    while !last.is_finished() {
+        tokio::task::yield_now().await;
     }
 }
