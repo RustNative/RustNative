@@ -1095,6 +1095,17 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn what_a_process_takes_is_seen_in_its_usage_on_macos() {
+        // In a process of its own: the other tests of this one end threads
+        // and close files meanwhile.
+        const ALONE: &str = "RUSTNATIVE_TEST_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let name = "bench::tests::what_a_process_takes_is_seen_in_its_usage_on_macos";
+            let mut alone = Command::new(std::env::current_exe().unwrap());
+            let alone = alone.args(["--exact", name]).env(ALONE, "1").output().unwrap();
+            let said = String::from_utf8_lossy(&alone.stdout);
+            assert!(alone.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
         let of_this = || usage(std::process::id()).unwrap();
         let before = of_this();
         let memory = std::hint::black_box(vec![1u8; 64 << 20]);
