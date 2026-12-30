@@ -88,6 +88,9 @@ impl HttpSync {
                 .into(),
             ));
         }
+        if response.status() == 413 {
+            return Err(SyncError::TooLarge);
+        }
         if !(200..300).contains(&response.status()) {
             return Err(SyncError::Unreachable(
                 format!("the server answered {}", response.status()).into(),

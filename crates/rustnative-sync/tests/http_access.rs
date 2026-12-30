@@ -18,7 +18,8 @@ use rustnative_server::{AppService, RequestContext, Response, ServerApp};
 use rustnative_sync::http::HttpSync;
 use rustnative_sync::replica::{Access, Operation, SyncTransport as _};
 use rustnative_sync::{
-    Change, ConflictPolicy, Hlc, Pull, PullReply, Push, PushReply, Record, SyncServer, Wait, Waited,
+    Change, ConflictPolicy, Hlc, Pull, PullReply, Push, PushReply, Record, SyncError, SyncServer,
+    Wait, Waited,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -258,6 +259,32 @@ async fn a_body_of_another_format_is_refused_by_both_ends() {
         let error = sync.wait("notes", 0, 0).await.unwrap_err().to_string();
         assert!(error.contains(said) && !error.contains("typed"), "{error}");
     }
+}
+
+/// The application, as a client that is signed in reaches it.
+struct Reached(AppService);
+
+#[async_trait::async_trait]
+impl HttpService for Reached {
+    async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ServiceError> {
+        let path = request.url().trim_start_matches("https://api.example").to_owned();
+        let body = request.body_bytes().to_vec();
+        let (status, body) = post(&self.0, &path, Some("alice"), body).await;
+        Ok(HttpResponse::new(status, vec![], body.to_vec()))
+    }
+}
+
+// Review of server and sync, 2: it was said to be unreachable.
+#[tokio::test]
+async fn a_request_the_server_finds_too_large_is_told_as_that() {
+    let sync = HttpSync::new(Arc::new(Reached(service())), "https://api.example", vec![]);
+    let push = |bytes: usize| {
+        let mut push: Push = body(&push());
+        push.changes[0].value = Some(json!({ "id": "n1", "text": "x".repeat(bytes) }));
+        push
+    };
+    assert_eq!(sync.push(push(2 * 1024 * 1024)).await, Err(SyncError::TooLarge));
+    assert_eq!(sync.push(push(600_000)).await.unwrap().accepted.len(), 1, "of the usual limit");
 }
 
 /// A server that answers every request with a value of the wrong type.

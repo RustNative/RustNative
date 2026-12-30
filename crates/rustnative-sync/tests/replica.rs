@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use rustnative_sync::{
     Access, Change, Channel, ConflictPolicy, Filter, Hlc, HlcClock, InMemory, LocalHub, Presence,
-    Pull, PullReply, Push, Record, SyncError, SyncServer, SyncedCollection,
+    Pull, PullReply, Push, PushReply, Record, SyncError, SyncServer, SyncTransport,
+    SyncedCollection,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -299,4 +300,141 @@ async fn presence_follows_heartbeats_and_channels_deliver() {
     assert_eq!(members.keys().collect::<Vec<_>>(), ["ada"], "Grace stopped heartbeating");
     hub.leave("doc-1", "ada");
     assert!(hub.members("doc-1").is_empty());
+}
+
+/// A server that takes no push above `limit` bytes, and what went over the
+/// wire: the bytes of each push, of its answer, and of each page.
+struct Narrow {
+    inner: InMemory,
+    limit: usize,
+    pushes: Mutex<Vec<usize>>,
+    answers: Mutex<Vec<usize>>,
+    /// How many pushes were over the limit.
+    refused: Mutex<usize>,
+}
+
+impl Narrow {
+    fn new(server: &Arc<Mutex<SyncServer>>, limit: usize) -> Self {
+        let inner = InMemory::new(Arc::clone(server), "ada");
+        let (pushes, answers) = (Mutex::default(), Mutex::default());
+        Self { inner, limit, pushes, answers, refused: Mutex::default() }
+    }
+
+    fn largest(sizes: &Mutex<Vec<usize>>) -> usize {
+        sizes.lock().unwrap().iter().copied().max().unwrap_or_default()
+    }
+}
+
+#[async_trait::async_trait]
+impl SyncTransport for Narrow {
+    async fn push(&self, push: Push) -> Result<PushReply, SyncError> {
+        let size = serde_json::to_vec(&push).unwrap().len();
+        if size > self.limit {
+            *self.refused.lock().unwrap() += 1;
+            return Err(SyncError::TooLarge);
+        }
+        self.pushes.lock().unwrap().push(size);
+        let reply = self.inner.push(push).await?;
+        self.answers.lock().unwrap().push(serde_json::to_vec(&reply).unwrap().len());
+        Ok(reply)
+    }
+
+    async fn pull(&self, pull: Pull) -> Result<PullReply, SyncError> {
+        let reply = self.inner.pull(pull).await?;
+        self.answers.lock().unwrap().push(serde_json::to_vec(&reply).unwrap().len());
+        Ok(reply)
+    }
+}
+
+const MIB: usize = 1024 * 1024;
+
+// Review of server and sync, 2: everything went in one push, and a page was
+// bounded by its records alone. Past 1 MiB the server answered 413 for good.
+#[tokio::test]
+async fn what_is_larger_than_a_request_goes_in_parts_both_ways() {
+    // The server's own limit, and one that nobody told the replica of.
+    for limit in [MIB, 60_000] {
+        let server = server(ConflictPolicy::LastWriterWins);
+        let link = Narrow::new(&server, limit);
+        let mut writer = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(1)));
+        for n in 0..300 {
+            writer.put(&note(&format!("n{n}"), "ada", &"x".repeat(10_000))).unwrap();
+        }
+        assert_eq!(writer.sync(&link).await.unwrap().sent, 300);
+        assert_eq!(writer.pending(), 0);
+        assert!(writer.too_large().is_empty());
+
+        let mut reader = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(2)));
+        assert_eq!(reader.sync(&link).await.unwrap().received, 300);
+        assert_eq!(reader.list(), writer.list());
+        assert!(reader.is_complete());
+        let largest = Narrow::largest(&link.answers);
+        assert!(largest < 600_000, "an answer had {largest} bytes");
+        let pushes = link.pushes.lock().unwrap().len();
+        assert!(pushes < 150, "{pushes} pushes: and not one by one");
+    }
+}
+
+#[tokio::test]
+async fn a_record_too_large_for_the_server_is_named_and_stops_no_other() {
+    let server = server(ConflictPolicy::LastWriterWins);
+    let link = Narrow::new(&server, MIB);
+    let mut other = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(2)));
+    other.put(&note("theirs", "ada", "from another device")).unwrap();
+    other.sync(&link).await.unwrap();
+
+    let mut notes = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(1)));
+    for id in ["a", "m", "z"] {
+        notes.put(&note(id, "ada", "small")).unwrap();
+    }
+    notes.put(&note("large", "ada", &"x".repeat(MIB))).unwrap();
+    let report = notes.sync(&link).await.unwrap();
+    assert_eq!(report.sent, 3);
+    assert_eq!(notes.get("theirs").unwrap().text, "from another device");
+    assert_eq!(notes.too_large().iter().collect::<Vec<_>>(), ["large"]);
+    assert_eq!(notes.pending(), 1);
+    assert_eq!(notes.get("large").unwrap().text.len(), MIB, "as it was written");
+
+    // It is not sent at each sync, but once more after a restart.
+    let refused = Narrow::new(&server, 0);
+    notes.sync(&refused).await.unwrap();
+    assert_eq!(*refused.refused.lock().unwrap(), 0);
+    assert!(!notes.too_large().is_empty());
+    let mut again = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(1)));
+    again.restore(notes.snapshot().unwrap()).unwrap();
+    assert!(again.too_large().is_empty());
+    again.sync(&link).await.unwrap();
+    assert_eq!(again.too_large().len(), 1);
+
+    // Nor is one named that the restored copy may not have.
+    again.restore(again.snapshot().unwrap()).unwrap();
+    assert!(again.too_large().is_empty());
+
+    // One of more than a part, and less than the server's limit, goes alone.
+    again.sync(&link).await.unwrap();
+    assert_eq!(again.too_large().len(), 1);
+    again.put(&note("large", "ada", &"x".repeat(MIB / 4 * 3))).unwrap();
+    assert!(again.too_large().is_empty());
+    assert_eq!(again.sync(&link).await.unwrap().sent, 1);
+    assert_eq!(again.pending(), 0);
+}
+
+#[tokio::test]
+async fn the_answer_to_small_writes_of_large_records_is_bounded_too() {
+    let server = server(ConflictPolicy::ServerAuthority);
+    let link = Narrow::new(&server, MIB);
+    let mut writer = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(1)));
+    let mut outdated = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(2)));
+    for n in 0..60 {
+        writer.put(&note(&format!("n{n}"), "ada", &"x".repeat(50_000))).unwrap();
+        // Made without having seen the server's.
+        outdated.put(&note(&format!("n{n}"), "ada", "short")).unwrap();
+    }
+    writer.sync(&link).await.unwrap();
+    let report = outdated.sync(&link).await.unwrap();
+    assert_eq!(report.refused, 60, "every one is settled");
+    assert_eq!((outdated.pending(), outdated.conflicts().len()), (0, 60));
+    assert_eq!(outdated.list(), writer.list());
+    let largest = Narrow::largest(&link.answers);
+    assert!(largest < 600_000, "an answer had {largest} bytes");
 }

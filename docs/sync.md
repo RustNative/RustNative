@@ -68,8 +68,17 @@ notes.sync(&transport).await?; // push what changed, pull what others changed
   longer read, which it hands over as it was written.
 - **Partial replication.** A `Filter` (a field equal to a value) limits
   what a replica pulls.
-- **Paged pulls.** A pull returns at most `PAGE` (1000) changes; `sync`
-  pulls until nothing more is waiting.
+- **In parts.** A pull returns at most `PAGE` (1000) changes, and about
+  `PAGE_BYTES` (512 KiB) of them; `sync` pulls until nothing more is waiting.
+  It pushes in parts of that size too, or in smaller ones to a server that
+  takes less, and settles each before the next.
+- **The largest record.** A record travels whole, so it has to fit in one
+  request: 1 MiB of JSON by default (`Security::body_limit`). One character of
+  an `Rga<char>` is over 100 bytes of it. A record that the server does not
+  take stops no other: it stays pending, and `SyncedCollection::too_large()`
+  names it until it is written again. Tell the person: nobody else has it. A
+  server with a higher limit has clients that take answers as large (16 MiB
+  by default).
 - **Restarts.** The server's records have an epoch. A replica
   whose cursor is from another epoch reads everything again. It keeps its
   own writes not yet accepted (and sends them as usual) and drops its
@@ -86,8 +95,8 @@ notes.sync(&transport).await?; // push what changed, pull what others changed
   - `SyncServer::with_database(db)` (`server` feature, after the
     collections are declared) keeps records, owners, and the epoch in the
     server's `Db`: a restart loses nothing and resets no replica, and a
-    write sent again after one keeps its first owner. A push is stored
-    whole or refused whole, in memory too. A server that has accepted
+    write sent again after one keeps its first owner. What a push was
+    answered for is stored whole or not at all, in memory too. A server that has accepted
     writes in memory cannot be given one: that is an error. Several servers may share the database; each
     wakes only those who wait at itself, so a waiter at another one hears
     when its wait ends (25 s). After a backup is put back, delete the row
@@ -122,6 +131,9 @@ notes.sync(&transport).await?; // push what changed, pull what others changed
   `GET` that answered a number: a client from before gets an error there,
   and its pushes and pulls work as they did. Replicas of a server that
   restarts into this version read everything again, as after any restart.
+- **Migration, 2026-12.** `SyncError` has `TooLarge`, for a `413`, which was
+  `Unreachable`. A `PushReply` may answer for the first of the writes only;
+  push the rest again, as `sync` does.
 - **Schema versions.**
   - Records carry the version they were written at.
   - `Record::upgrade` brings an older record up to date, on the server and

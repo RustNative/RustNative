@@ -63,8 +63,8 @@
 //! `POST` with a [`Wait`]: a client from before is refused there, and syncs
 //! as it does without it.
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rustnative_core::AppError;
@@ -179,6 +179,31 @@ impl std::fmt::Debug for Access {
 /// rest ([`PullReply::Changes::more`]).
 pub const PAGE: usize = 1_000;
 
+/// About the most bytes of JSON in the changes of one push, of its answer, and
+/// of the answer to one pull: half of what a server takes in a request by
+/// default. One change alone may be larger: it travels by itself, if the
+/// server takes it ([`SyncedCollection::too_large`]).
+pub const PAGE_BYTES: usize = 512 * 1024;
+
+/// How many bytes `change` is on its way.
+fn bytes(change: &Change) -> usize {
+    struct Count(usize);
+
+    impl std::io::Write for Count {
+        fn write(&mut self, part: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(part.len());
+            Ok(part.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, change).map_or(usize::MAX, |()| count.0)
+}
+
 /// One write, as it travels.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Change {
@@ -265,7 +290,9 @@ pub struct Pull {
 }
 
 /// The server's answer to a push: every write is either accepted or
-/// refused.
+/// refused, or in neither list when the answer to the ones before it was
+/// already as large as one may be ([`PAGE_BYTES`]). Nothing was done with
+/// those: they are to be pushed again.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PushReply {
     /// Writes accepted, with the server's sequence numbers and stamps.
@@ -333,6 +360,9 @@ pub enum SyncError {
     NeedsUpgrade(u32),
     /// A record or snapshot could not be read or written.
     Decode(String),
+    /// The server takes no request as large as this one (`413`). A
+    /// [`SyncedCollection`] sends less at a time then.
+    TooLarge,
 }
 
 impl std::fmt::Display for SyncError {
@@ -343,6 +373,7 @@ impl std::fmt::Display for SyncError {
                 write!(formatter, "update the application (schema {minimum} or later)")
             }
             Self::Decode(error) => write!(formatter, "a record could not be read: {error}"),
+            Self::TooLarge => formatter.write_str("the server takes no request as large as this"),
         }
     }
 }
@@ -352,7 +383,7 @@ impl std::error::Error for SyncError {
         match self {
             Self::Unreachable(error) => Some(error.as_error()),
             // A JSON error is text with the values taken out.
-            Self::NeedsUpgrade(_) | Self::Decode(_) => None,
+            Self::NeedsUpgrade(_) | Self::Decode(_) | Self::TooLarge => None,
         }
     }
 }
@@ -626,7 +657,8 @@ impl SyncServer {
     }
 
     /// Applies a push from `principal` (the application's stable id for
-    /// the signed-in user). Every write is accepted or refused.
+    /// the signed-in user). Every write is accepted or refused, up to the one
+    /// that makes the answer as large as one may be ([`PushReply`]).
     ///
     /// A write keeps the stamp its writer gave it, so last writer wins
     /// follows the order edits were written in, but the stamp is clamped to
@@ -683,7 +715,7 @@ impl SyncServer {
     }
 
     /// Answers a pull from `principal`: the records it may read, newer than
-    /// its cursor, at most [`PAGE`] at a time.
+    /// its cursor, at most [`PAGE`] and [`PAGE_BYTES`] at a time.
     ///
     /// # Errors
     ///
@@ -715,14 +747,19 @@ impl SyncServer {
             // whether its filter wants it or not. One it may not read is
             // looked at again by the next pull, and never told of.
             let mut cursor = if reset { 0 } else { pull.since };
-            let (mut changes, mut more) = (Vec::new(), false);
+            let (mut changes, mut size, mut more) = (Vec::new(), 0_usize, false);
             records.after(&on, cursor, &readable, &mut |stored| {
-                if changes.len() == PAGE {
+                let wanted =
+                    pull.filter.as_ref().is_none_or(|filter| filter.matches(&stored.change));
+                if wanted {
+                    size = size.saturating_add(bytes(&stored.change));
+                }
+                if changes.len() == PAGE || (size > PAGE_BYTES && !changes.is_empty()) {
                     more = true;
                     return false;
                 }
                 cursor = stored.change.sequence;
-                if pull.filter.as_ref().is_none_or(|filter| filter.matches(&stored.change)) {
+                if wanted {
                     changes.push(stored.change);
                 }
                 true
@@ -787,7 +824,15 @@ impl Settling<'_> {
         let mut settled = BTreeMap::<Shelf, Settled>::new();
         let mut reply = PushReply { accepted: Vec::new(), refused: Vec::new() };
         let bases_trusted = push.epoch == self.epoch;
+        let (mut size, mut counted) = (0_usize, (0, 0));
         for mut change in push.changes {
+            let news = reply.accepted[counted.0..].iter().chain(&reply.refused[counted.1..]);
+            size = news.map(bytes).fold(size, usize::saturating_add);
+            counted = (reply.accepted.len(), reply.refused.len());
+            // A refusal carries the server's copy, however small the write.
+            if size >= PAGE_BYTES {
+                break;
+            }
             let Some(state) = self.collections.get(&change.collection) else {
                 reply.refused.push(change.absent());
                 continue;
@@ -1018,6 +1063,13 @@ impl Local {
 /// A local-first replicated collection of `T`.
 pub struct SyncedCollection<T: Record> {
     local: Local,
+    /// Written records that the server did not take, each alone in a push.
+    /// Not in the snapshot: a restart tries them again, for the server's
+    /// limit may be another by then.
+    too_large: BTreeSet<String>,
+    /// The most bytes in a push of several writes: less than [`PAGE_BYTES`]
+    /// once the server refused as much. Not in the snapshot either.
+    part: usize,
     clock: Arc<HlcClock>,
     filter: Option<Filter>,
     _record: std::marker::PhantomData<fn() -> T>,
@@ -1072,7 +1124,14 @@ impl<T: Record> SyncedCollection<T> {
     /// ([`SyncServer::collection`]), so every replica settles alike.
     #[must_use]
     pub fn new(clock: Arc<HlcClock>) -> Self {
-        Self { local: Local::default(), clock, filter: None, _record: std::marker::PhantomData }
+        Self {
+            local: Local::default(),
+            too_large: BTreeSet::new(),
+            part: PAGE_BYTES,
+            clock,
+            filter: None,
+            _record: std::marker::PhantomData,
+        }
     }
 
     /// Replicates only what `filter` selects.
@@ -1108,6 +1167,8 @@ impl<T: Record> SyncedCollection<T> {
             .map_err(SyncError::Decode)?;
         self.local = serde_json::from_value(snapshot)
             .map_err(|error| SyncError::Decode(rustnative_core::log::json_error(&error)))?;
+        self.too_large.clear();
+        self.part = PAGE_BYTES;
         Ok(())
     }
 
@@ -1160,8 +1221,7 @@ impl<T: Record> SyncedCollection<T> {
             base: self.local.base(&record.id()),
             sequence: 0,
         };
-        self.local.records.insert(change.id.clone(), change.clone());
-        self.local.pending.insert(change.id.clone(), change);
+        self.wrote(change);
         Ok(())
     }
 
@@ -1176,14 +1236,29 @@ impl<T: Record> SyncedCollection<T> {
             base: self.local.base(id),
             sequence: 0,
         };
-        self.local.records.insert(id.to_owned(), change.clone());
-        self.local.pending.insert(id.to_owned(), change);
+        self.wrote(change);
+    }
+
+    fn wrote(&mut self, change: Change) {
+        self.too_large.remove(&change.id);
+        self.local.records.insert(change.id.clone(), change.clone());
+        self.local.pending.insert(change.id.clone(), change);
     }
 
     /// Writes not yet accepted.
     #[must_use]
     pub fn pending(&self) -> usize {
         self.local.pending.len()
+    }
+
+    /// The records written here that the server does not take, as one of them
+    /// alone is more than it accepts in a request: tell the person, by name.
+    /// Each stays as it was written, and [`Self::pending`]; what others write to
+    /// it does not arrive. It is sent again once it is written again (with less
+    /// in it), and after a restart. The others are not held up.
+    #[must_use]
+    pub const fn too_large(&self) -> &BTreeSet<String> {
+        &self.too_large
     }
 
     /// The local writes that the server refused, each with what was written,
@@ -1240,6 +1315,80 @@ impl<T: Record> SyncedCollection<T> {
         self.local.epoch
     }
 
+    /// Pushes every local write, as many at a time as a request takes. Each
+    /// push is settled before the next: one that fails undoes none before it.
+    async fn send(
+        &mut self,
+        transport: &dyn SyncTransport,
+        report: &mut SyncReport,
+    ) -> Result<(), SyncError> {
+        let mut waiting = self
+            .local
+            .pending
+            .keys()
+            .filter(|id| !self.too_large.contains(*id))
+            .cloned()
+            .collect::<VecDeque<_>>();
+        while !waiting.is_empty() {
+            let (mut changes, mut size) = (Vec::new(), 0_usize);
+            for change in waiting.iter().filter_map(|id| self.local.pending.get(id)) {
+                let with_it = size.saturating_add(bytes(change));
+                if with_it > self.part && !changes.is_empty() {
+                    break;
+                }
+                size = with_it;
+                changes.push(change.clone());
+            }
+            let sent = changes.len();
+            let versions = BTreeMap::from([(T::COLLECTION.to_owned(), T::VERSION)]);
+            // While the records are read again, the bases are of the old ones,
+            // which may have the same epoch (an older copy was put back): no
+            // server has epoch 0, so none of them is taken for a match.
+            let epoch = if self.local.rebuild.is_some() { 0 } else { self.local.epoch };
+            match transport.push(Push { changes, versions, epoch }).await {
+                Ok(reply) => self.settle(reply, report),
+                // This server's limit is a lower one.
+                Err(SyncError::TooLarge) if sent > 1 => {
+                    self.part = size / 2;
+                    continue;
+                }
+                Err(SyncError::TooLarge) => {
+                    self.too_large.extend(waiting.pop_front());
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+            let before = waiting.len();
+            waiting.retain(|id| self.local.pending.contains_key(id));
+            if waiting.len() == before {
+                // It answered for none of them; the next sync asks again.
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn settle(&mut self, reply: PushReply, report: &mut SyncReport) {
+        for accepted in reply.accepted {
+            self.adopt(accepted.stamp, report);
+            self.local.pending.remove(&accepted.id);
+            self.local.records.insert(accepted.id.clone(), accepted);
+            report.sent += 1;
+        }
+        for refused in reply.refused {
+            self.adopt(refused.stamp, report);
+            if let Some(wrote) = self.local.pending.remove(&refused.id) {
+                let conflicts = &mut self.local.conflicts;
+                let text_waits = wrote.value.is_none() && conflicts.contains_key(&wrote.id);
+                if wrote.value != refused.value && !text_waits {
+                    conflicts.insert(refused.id.clone(), wrote);
+                }
+            }
+            self.local.records.insert(refused.id.clone(), refused);
+            report.refused += 1;
+        }
+    }
+
     /// Pushes local writes and pulls remote ones, every page of them.
     ///
     /// When the server is in a new epoch (its records are others), the replica reads
@@ -1260,33 +1409,7 @@ impl<T: Record> SyncedCollection<T> {
     /// kept), or the server needs a newer application.
     pub async fn sync(&mut self, transport: &dyn SyncTransport) -> Result<SyncReport, SyncError> {
         let mut report = SyncReport::default();
-        if !self.local.pending.is_empty() {
-            let changes: Vec<Change> = self.local.pending.values().cloned().collect();
-            let versions = BTreeMap::from([(T::COLLECTION.to_owned(), T::VERSION)]);
-            // While the records are read again, the bases are of the old ones,
-            // which may have the same epoch (an older copy was put back): no
-            // server has epoch 0, so none of them is taken for a match.
-            let epoch = if self.local.rebuild.is_some() { 0 } else { self.local.epoch };
-            let reply = transport.push(Push { changes, versions, epoch }).await?;
-            for accepted in reply.accepted {
-                self.adopt(accepted.stamp, &mut report);
-                self.local.pending.remove(&accepted.id);
-                self.local.records.insert(accepted.id.clone(), accepted);
-                report.sent += 1;
-            }
-            for refused in reply.refused {
-                self.adopt(refused.stamp, &mut report);
-                if let Some(wrote) = self.local.pending.remove(&refused.id) {
-                    let conflicts = &mut self.local.conflicts;
-                    let text_waits = wrote.value.is_none() && conflicts.contains_key(&wrote.id);
-                    if wrote.value != refused.value && !text_waits {
-                        conflicts.insert(refused.id.clone(), wrote);
-                    }
-                }
-                self.local.records.insert(refused.id.clone(), refused);
-                report.refused += 1;
-            }
-        }
+        self.send(transport, &mut report).await?;
         loop {
             let (since, epoch) = match &self.local.rebuild {
                 Some(rebuild) => (rebuild.cursor, rebuild.epoch),
