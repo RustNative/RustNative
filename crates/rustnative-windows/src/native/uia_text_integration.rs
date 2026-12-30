@@ -160,7 +160,7 @@ fn read(field: &IUIAutomationElement) -> String {
         format!(
             "name {:?}, help {:?}, id {:?}, type {:?}, required {}, described by {:?}, \
              enabled {}, focusable {}, password {}, read-only {}, value {:?}, text {:?}, \
-             first character {:?}, first word {:?}, legacy {:?}",
+             first character {:?}, first word {:?}, legacy {:?}, selected {:?}",
             field.CurrentName().unwrap().to_string(),
             field.CurrentHelpText().unwrap().to_string(),
             field.CurrentAutomationId().unwrap().to_string(),
@@ -176,6 +176,7 @@ fn read(field: &IUIAutomationElement) -> String {
             text(Some(TextUnit_Character)),
             text(Some(TextUnit_Word)),
             legacy.map(|said| said.to_string()),
+            selected(field),
         )
     }
 }
@@ -215,13 +216,18 @@ fn read_by_another_process(harness: &mut NativeHarness, fields: &[usize]) -> Vec
 /// Catches: this backend's provider in the place of the system's, which
 /// alone has Text (U38 to U51k: no screen reader could read a field by
 /// character or word); a name, description, error or state that only the
-/// spinner's arrows, or nobody, told; and a masked text in any answer.
+/// spinner's arrows, or nobody, told; a selection that only this process is
+/// told; and a masked text in any answer, also by way of what is selected.
 #[test]
 fn native_uia_every_edit_is_read_by_character_and_says_what_its_node_says() {
     let mut application = form();
     // SAFETY: `application` outlives `harness`.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
     let fields = fields(&harness);
+    for (key, from, to) in [("email", 4, 6), ("unnamed secret", 3, 5), ("secret", 0, -1)] {
+        let hwnd = harness.expect_control(WindowId::PRIMARY, key);
+        harness.send(hwnd, EM_SETSEL, from, to);
+    }
     let here = {
         let fields = fields.clone();
         with_client(&mut harness, move |automation| read_all(automation, &fields))
@@ -260,6 +266,7 @@ fn native_uia_every_edit_is_read_by_character_and_says_what_its_node_says() {
             let name = told.split('"').nth(1).unwrap();
             assert!(legacy.starts_with(&format!("[{name:?}, ")), "{place}: {said}");
         }
+        assert!(said[0].ends_with("selected (\"at\", \"ada \")"), "{place}: {}", said[0]);
         assert!(said[3].contains("name \"Order number\""), "{place}: {}", said[3]);
         assert!(said[3].contains("read-only true, value Some(\"kept\")"), "{place}: {}", said[3]);
         assert!(said[4].contains("name \"\""), "{place}: {}", said[4]);
@@ -267,6 +274,8 @@ fn native_uia_every_edit_is_read_by_character_and_says_what_its_node_says() {
         for masked in &said[4..] {
             assert!(masked.contains("password true"), "{place}: {masked}");
             assert!(!masked.contains(SECRET), "{place}: {masked}");
+            let (_, selected) = masked.rsplit_once(", selected ").unwrap();
+            assert!(!selected.contains(|c| SECRET.contains(c)), "{place}: {masked}");
             for reading in ["value None", "first character None"] {
                 let empty = reading.replace("None", "Some(\"\")");
                 assert!(masked.contains(reading) || masked.contains(&empty), "{place}: {masked}");
