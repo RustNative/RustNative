@@ -18,6 +18,9 @@ on:
 permissions:
   contents: read
 
+# One push should tell all that is wrong with it: test runs go on past a red
+# program (`--no-fail-fast`), and steps that do not build on the one before
+# run all the same (`!cancelled()`).
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
@@ -31,6 +34,7 @@ jobs:
   lint:
     name: fmt + clippy (ubuntu)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -48,6 +52,7 @@ jobs:
       # Plan task 5.3: the browser runtime under TypeScript's strict check.
       # Its types are comments (`crates/rustnative-web/build.rs` strips them).
       - name: tsc --checkJs --strict (the browser runtime)
+        if: "!cancelled()"
         # `npm ci` installs what tools/tsc/package-lock.json names by hash, or fails.
         run: |
           npm ci --prefix tools/tsc --ignore-scripts --no-audit --no-fund
@@ -57,6 +62,7 @@ jobs:
   test-linux:
     name: build + test (ubuntu)
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     env:
       # The runner has Chrome and Node: the browser tests and the client
       # translator's differential tests must run, not skip (L11-F2).
@@ -86,22 +92,27 @@ jobs:
       - name: cargo clippy (wasm32-unknown-unknown)
         run: cargo clippy -p rustnative-web --target wasm32-unknown-unknown -- -D warnings
       - name: cargo test
+        if: "!cancelled()"
         # The GTK backend's own tests need a display; `linux-backend` runs them.
-        run: cargo test --workspace --exclude rustnative-linux
+        run: cargo test --workspace --exclude rustnative-linux --no-fail-fast
       # The scheduler's own code in every order its threads can take (plan
       # task 3.5): built apart, with loom's locks and atomics in it.
       - name: the scheduler's models (loom)
+        if: "!cancelled()"
         run: tools/gate/loom.sh
       # The soak scenarios (`rustnative soak`, plan task 1.7), seconds each
       # from their first round: they build and run `examples/soak-app`, so
       # they are `#[ignore]`d in the run above.
       - name: the soak scenarios, briefly
+        if: "!cancelled()"
         run: 'python3 -I tools/gate/ran.py soak:: -- cargo test -p rustnative-cli --lib -- soak:: --ignored --test-threads 1'
       # An application may choose `panic = "abort"` (`docs/guarantees.md`):
       # the framework must compile and link under it.
       - name: the reference application, with panics that abort
+        if: "!cancelled()"
         run: CARGO_PROFILE_DEV_PANIC=abort cargo build -p reference-app
       - name: tools/gate/gate.sh doc
+        if: "!cancelled()"
         run: tools/gate/gate.sh doc
 
   linux-backend:
@@ -110,6 +121,7 @@ jobs:
     # a keyring, and the test locales the services' tests read back.
     name: Linux backend (GTK 4 on Xvfb)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       # The session bus, keyring, locales and private X server this job
       # provides: a test that finds one missing fails (L11-F2).
@@ -126,10 +138,12 @@ jobs:
           sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev xvfb xdotool dbus dbus-x11 at-spi2-core gnome-keyring locales
           sudo locale-gen en_NZ.UTF-8 de_DE.UTF-8 fr_FR.UTF-8 tr_TR.UTF-8
       - name: cargo test -p rustnative-linux -p adoption-gtk (Xvfb)
-        run: tools/linux-session.sh xvfb cargo test -p rustnative-linux -p adoption-gtk
+        run: tools/linux-session.sh xvfb cargo test -p rustnative-linux -p adoption-gtk --no-fail-fast
       - name: an application starts whatever its arguments are (L5-F23)
+        if: "!cancelled()"
         run: tools/linux-session.sh xvfb cargo test -p rustnative-host --test arguments
       - name: the session script stops its display server (L4-F22)
+        if: "!cancelled()"
         run: tools/linux-session.sh check xvfb
 
   linux-backend-distros:
@@ -139,6 +153,7 @@ jobs:
     # packages `rustnative package linux` writes.
     name: Linux backend (${{ matrix.distro }}, GTK 4 on Xvfb)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -171,10 +186,12 @@ jobs:
         with:
           key: ${{ matrix.distro }}
       - name: cargo test -p rustnative-linux -p adoption-gtk (Xvfb)
-        run: tools/linux-session.sh xvfb cargo test -p rustnative-linux -p adoption-gtk
+        run: tools/linux-session.sh xvfb cargo test -p rustnative-linux -p adoption-gtk --no-fail-fast
       - name: an application starts whatever its arguments are (L5-F23)
+        if: "!cancelled()"
         run: tools/linux-session.sh xvfb cargo test -p rustnative-host --test arguments
       - name: the Linux packages, read back by the distribution's own tools
+        if: "!cancelled()"
         run: 'python3 -I tools/gate/ran.py package::linux toolchain::linux_distro doctor -- cargo test -p rustnative-cli --lib -- package::linux toolchain::linux_distro doctor'
 
   package-lint:
@@ -185,6 +202,7 @@ jobs:
     # blocks.
     name: Package linters (${{ matrix.linter }})
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -214,6 +232,7 @@ jobs:
       - name: the linter reads the package
         run: python3 -I tools/gate/ran.py each_linter_reads_its_package -- cargo test -p rustnative-cli --lib -- --ignored --nocapture each_linter_reads_its_package
       - name: the linter finds no error
+        if: "!cancelled()"
         continue-on-error: true
         run: python3 -I tools/gate/ran.py the_distributions_linters_find_no_error -- cargo test -p rustnative-cli --lib -- --ignored --nocapture the_distributions_linters_find_no_error
 
@@ -223,6 +242,7 @@ jobs:
     # declared complete here.
     name: Linux backend (GTK 4 on headless Weston)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     continue-on-error: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -239,8 +259,9 @@ jobs:
         run: |
           command -v weston
           tools/linux-session.sh wayland bash -c '[[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]'
-          tools/linux-session.sh wayland cargo test -p rustnative-linux
+          tools/linux-session.sh wayland cargo test -p rustnative-linux --no-fail-fast
       - name: the session script stops its Weston (L4-F22)
+        if: "!cancelled()"
         run: tools/linux-session.sh check wayland
 
   linux-portal:
@@ -248,6 +269,7 @@ jobs:
     # of the tests' stand-in.
     name: Linux backend (a real desktop portal)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     continue-on-error: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -280,6 +302,7 @@ jobs:
     # application a link nor pass for it. The runner's sudo asks nothing.
     name: Linux backend (another user on the bus)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     continue-on-error: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -306,6 +329,7 @@ jobs:
     # and into a node the application draws.
     name: Linux backend (ibus-hangul)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     continue-on-error: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -368,18 +392,22 @@ jobs:
       - name: tools/gate/gate-android.sh, its steps for the device target
         run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" tools/gate/gate-android.sh clippy-android check-abis doc
       - name: tools/gate/gate-android.sh, its host tests
+        if: "!cancelled()"
         run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" tools/gate/gate-android.sh test-host device-verdict
       - name: the APK, the App Bundle, and release signing, read back
+        if: "!cancelled()"
         run: |
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           source tools/android-env.sh
           python3 -I tools/gate/ran.py -- cargo test -p rustnative-cli --test android_packaging -- --ignored --test-threads 1
       - name: KVM for the emulator
+        if: "!cancelled()"
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: the device suite on an emulator
+        if: "!cancelled()"
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 35
@@ -455,6 +483,7 @@ jobs:
     # for a bare-metal target with neither `std` nor `alloc`.
     name: no_std value types (thumbv7em-none-eabihf)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -473,6 +502,7 @@ jobs:
     # reference profile until a device matrix exists.
     name: headless backend (ubuntu, and one core)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -480,9 +510,10 @@ jobs:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: cargo test -p rustnative-headless
-        run: cargo test -p rustnative-headless
+        run: cargo test -p rustnative-headless --no-fail-fast
       - name: cargo test -p rustnative-headless (one core)
-        run: taskset -c 0 cargo test -p rustnative-headless -- --test-threads=1
+        if: "!cancelled()"
+        run: taskset -c 0 cargo test -p rustnative-headless --no-fail-fast -- --test-threads=1
 
   terminal:
     # Milestone 38: the terminal backend on real Unix terminals — its tests
@@ -490,6 +521,7 @@ jobs:
     # driven inside tmux, and the backend run over SSH to a private sshd.
     name: "terminal backend (ubuntu: pty, tmux, ssh)"
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -499,12 +531,15 @@ jobs:
       - name: tmux and an SSH server
         run: sudo apt-get update && sudo apt-get install -y tmux openssh-server
       - name: cargo test -p rustnative-tui -p rustnative-drawlist -p tui-demo
-        run: cargo test -p rustnative-tui -p rustnative-drawlist -p tui-demo
+        run: cargo test -p rustnative-tui -p rustnative-drawlist -p tui-demo --no-fail-fast
       - name: the real-terminal tests under a pty of a known size
+        if: "!cancelled()"
         run: tools/tui-session.sh tests
       - name: the demo inside tmux
+        if: "!cancelled()"
         run: tools/tui-session.sh tmux
       - name: the backend over SSH
+        if: "!cancelled()"
         run: tools/tui-session.sh ssh
 
   budgets:
@@ -548,6 +583,7 @@ jobs:
             os: ubuntu-latest
             bench: cargo run --release -p rustnative-cli -- bench --target serverless && jq -e .verdicts.lambda_memory_mb.measured target/budget-report.json
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -576,6 +612,7 @@ jobs:
     # than to a desktop backend.
     name: portable crates (macOS and iOS, cargo check)
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -586,8 +623,10 @@ jobs:
       - name: cargo check (macOS)
         run: cargo check -p rustnative-core -p rustnative-host -p rustnative-headless -p rustnative-components -p rustnative-data -p rustnative-update -p rustnative-server -p rustnative-sync
       - name: cargo check -p rustnative-tui (the Unix terminal on macOS; its tests are owed to a Mac, docs/tui.md)
+        if: "!cancelled()"
         run: cargo check -p rustnative-tui -p rustnative-drawlist -p tui-demo --all-targets
       - name: cargo check (iOS)
+        if: "!cancelled()"
         run: cargo check --target aarch64-apple-ios -p rustnative-core -p rustnative-host -p rustnative-components -p rustnative-update
 
   instructions:
@@ -596,6 +635,7 @@ jobs:
     # runner is, so it blocks where a time could not.
     name: instruction counts (callgrind)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -610,6 +650,7 @@ jobs:
   supply-chain:
     name: cargo-deny + cargo-audit
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
@@ -621,6 +662,7 @@ jobs:
       - name: tools/gate/gate.sh deny
         run: tools/gate/gate.sh deny
       - name: cargo audit
+        if: "!cancelled()"
         run: cargo audit
 
   windows-cross-wine:
@@ -664,6 +706,7 @@ jobs:
   test-windows:
     name: build + test (windows, native backend)
     runs-on: windows-latest
+    timeout-minutes: 120
     env:
       # The runner has Edge, Chrome and Node (L11-F2).
       RUSTNATIVE_BROWSER_REQUIRED: "1"
@@ -685,7 +728,8 @@ jobs:
       - name: cargo check (native backend included)
         run: cargo check --workspace --all-targets
       - name: cargo test (native backend included)
-        run: cargo test --workspace
+        if: "!cancelled()"
+        run: cargo test --workspace --no-fail-fast
         env:
           # Each browser test starts a browser of its own. On a PC with 24
           # threads, 8 of `browser_runtime`'s 54 pages did not load in 30 s;
@@ -709,9 +753,11 @@ jobs:
       # real-cursor hover is there) and the two Android packaging tests,
       # which need the SDK and run in the `android` job.
       - name: cargo test (interactive-desktop tests)
+        if: "!cancelled()"
         shell: bash
-        run: python -I tools/gate/ran.py -- cargo test --workspace -- --ignored $(python -I tools/ratchets/quarantine.py --skip) --skip an_unsigned_release_is_an_apk --skip a_release_with_a_keystore_is_signed
+        run: python -I tools/gate/ran.py -- cargo test --workspace --no-fail-fast -- --ignored $(python -I tools/ratchets/quarantine.py --skip) --skip an_unsigned_release_is_an_apk --skip a_release_with_a_keystore_is_signed
       - name: cargo clippy (native backend included)
+        if: "!cancelled()"
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
   fuzz-smoke:
@@ -787,8 +833,9 @@ jobs:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: cargo test -p rustnative-tui -p rustnative-drawlist -p tui-demo
-        run: cargo test -p rustnative-tui -p rustnative-drawlist -p tui-demo
+        run: cargo test -p rustnative-tui -p rustnative-drawlist -p tui-demo --no-fail-fast
       - name: the real-terminal tests under a pty of a known size
+        if: "!cancelled()"
         run: python3 -I tools/gate/ran.py -- script -q /dev/null sh -c "stty cols 100 rows 30; cargo test -p rustnative-tui --test real_terminal -- --include-ignored --skip over_ssh"
 
   browser-firefox:

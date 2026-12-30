@@ -257,15 +257,17 @@ jobs:
           toolchain: nightly-2026-12-01
           components: rust-src
       - name: cargo test -p rustnative-tui -p rustnative-interop
-        run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p rustnative-tui -p rustnative-interop
+        run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p rustnative-tui -p rustnative-interop --no-fail-fast
       # The C program that misuses the interface, with the sanitizer on both
       # sides of it: the library's undefined `__asan_` symbols are the
       # program's, which clang links the runtime into.
       - name: The library a C program loads, instrumented
+        if: "!cancelled()"
         run: |
           cargo build -Zbuild-std --target x86_64-unknown-linux-gnu -p adoption-library --lib
           nm -D --undefined-only target/x86_64-unknown-linux-gnu/debug/libcounter.so | grep __asan_report
       - name: cargo test -p adoption-library --test hosts a_c_program_misusing
+        if: "!cancelled()"
         env:
           CC: clang
           ADOPTION_LIBRARY_DIR: ${{ github.workspace }}/target/x86_64-unknown-linux-gnu/debug
@@ -302,7 +304,7 @@ jobs:
           sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev xvfb xdotool dbus dbus-x11 at-spi2-core gnome-keyring locales
           sudo locale-gen en_NZ.UTF-8 de_DE.UTF-8 fr_FR.UTF-8 tr_TR.UTF-8
       - name: cargo test -p rustnative-linux (Xvfb)
-        run: LSAN_OPTIONS="suppressions=$PWD/tools/sanitizers/glib.supp" tools/linux-session.sh xvfb cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p rustnative-linux
+        run: LSAN_OPTIONS="suppressions=$PWD/tools/sanitizers/glib.supp" tools/linux-session.sh xvfb cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p rustnative-linux --no-fail-fast
 
   tsan-core:
     # Plan task 1.14: data races in the core's scheduler, executor and
@@ -324,7 +326,7 @@ jobs:
           toolchain: nightly-2026-12-01
           components: rust-src
       - name: cargo test -p rustnative-core
-        run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p rustnative-core
+        run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p rustnative-core --no-fail-fast
 
   tsan:
     # Data races in the crates that share state across threads and tokio
@@ -349,7 +351,7 @@ jobs:
           components: rust-src
           targets: wasm32-unknown-unknown
       - name: cargo test -p rustnative-server -p rustnative-sync -p rustnative-observe
-        run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p rustnative-server -p rustnative-sync -p rustnative-observe
+        run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p rustnative-server -p rustnative-sync -p rustnative-observe --no-fail-fast
 
   kani:
     # Gap E.6 (L0, L3): the geometry's arithmetic and the layout constraints,
