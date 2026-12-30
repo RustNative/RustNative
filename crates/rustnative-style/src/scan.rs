@@ -171,13 +171,25 @@ impl Iterator for Scan<'_> {
 
 /// The parts of `text` between top-level `separator`s (an ASCII byte), with
 /// the finished scan.
-#[allow(clippy::string_slice, reason = "every cut is at, or just past, an ASCII separator")]
 pub(crate) fn split_scanned(text: &str, separator: u8) -> (Vec<&str>, Scan<'_>) {
+    split_where(text, |byte| byte == separator)
+}
+
+/// The words of `text`: its parts between top-level white space, which a tab
+/// and a line break are too.
+pub(crate) fn split_words(text: &str) -> Vec<&str> {
+    let (mut words, _) = split_where(text, |byte| byte.is_ascii_whitespace());
+    words.retain(|word| !word.is_empty());
+    words
+}
+
+#[allow(clippy::string_slice, reason = "every cut is at, or just past, an ASCII separator")]
+fn split_where(text: &str, separates: impl Fn(u8) -> bool) -> (Vec<&str>, Scan<'_>) {
     let mut scan = Scan::new(text, 0);
     let mut parts = Vec::new();
     let mut start = 0;
     for (index, byte, depth) in scan.by_ref() {
-        if byte == separator && depth == 0 {
+        if separates(byte) && depth == 0 {
             parts.push(&text[start..index]);
             start = index + 1;
         }

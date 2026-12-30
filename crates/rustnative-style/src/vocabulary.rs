@@ -18,7 +18,7 @@ use crate::model::{
     Color, Condition, ConditionalDeclaration, Declaration, Direction, Fixed, Keyword, Length,
     Pointer, Scheme, State, StyleProperty, StyleValue, ValueKind,
 };
-use crate::scan::{Scan, blank_comments, split_scanned, split_top_level};
+use crate::scan::{Scan, blank_comments, split_scanned, split_top_level, split_words};
 use crate::sheet::{self, Item, StyleError, UtilityItem};
 use crate::token_table::TokenTable;
 use crate::value::{parse_value, token_kind, type_token};
@@ -530,8 +530,7 @@ impl Vocabulary {
         let name = name.to_ascii_lowercase();
         let boxed =
             |properties: [StyleProperty; 4]| -> Result<Vec<ConditionalDeclaration>, String> {
-                let values: Vec<&str> =
-                    split_top_level(value, b' ').into_iter().filter(|v| !v.is_empty()).collect();
+                let values = split_words(value);
                 // top, end, bottom, start
                 let [top, end, bottom, start] = match values.as_slice() {
                     [all] => [*all; 4],
@@ -549,8 +548,7 @@ impl Vocabulary {
         let pair = |first: StyleProperty,
                     second: StyleProperty|
          -> Result<Vec<ConditionalDeclaration>, String> {
-            let values: Vec<&str> =
-                split_top_level(value, b' ').into_iter().filter(|v| !v.is_empty()).collect();
+            let values = split_words(value);
             let (a, b) = match values.as_slice() {
                 [both] => (*both, *both),
                 [a, b] => (*a, *b),
@@ -904,32 +902,12 @@ impl Vocabulary {
             return self.color_utility(utility, P::Foreground, value);
         }
         if let Some(value) = body.strip_prefix("font-") {
-            if self.tokens.contains_key(&format!("font-weight-{value}")) {
-                return one(
-                    P::FontWeight,
-                    StyleValue::Token(format!("font-weight-{value}").into()),
-                );
-            }
-            if self.tokens.contains_key(&format!("font-{value}")) {
-                return one(P::FontFamily, StyleValue::Token(format!("font-{value}").into()));
-            }
-            if let Some(arbitrary) = bracketed(value) {
-                // L1-F18: a number is a weight or an error, never a family
-                // named `900x`.
-                if arbitrary.starts_with(|c: char| c.is_ascii_digit()) {
-                    return parse(ValueKind::Weight, &arbitrary)
-                        .map_err(|reason| format!("`{utility}`: {reason}"))
-                        .and_then(|weight| one(P::FontWeight, weight));
-                }
-                // Read by the one family parser, as a declared family is
-                // (U31 fix round 4).
-                return parse(ValueKind::Family, &arbitrary)
-                    .map_err(|reason| format!("`{utility}`: {reason}"))
-                    .and_then(|family| one(P::FontFamily, family));
-            }
-            return Err(unknown_class(utility, self));
+            return self.font_utility(utility, value);
         }
         if let Some(value) = body.strip_prefix("rounded-") {
+            if let Some(token) = variable(value) {
+                return one(P::BorderRadius, token);
+            }
             if let Some(arbitrary) = bracketed(value) {
                 return self
                     .lowered(P::BorderRadius, &arbitrary)
@@ -949,6 +927,9 @@ impl Vocabulary {
             return Err(unknown_class(utility, self));
         }
         if let Some(value) = body.strip_prefix("shadow-") {
+            if let Some(token) = variable(value) {
+                return one(P::Shadow, token);
+            }
             if let Some(arbitrary) = bracketed(value) {
                 return self.lowered(P::Shadow, &arbitrary).map(|declaration| vec![declaration]);
             }
@@ -963,6 +944,9 @@ impl Vocabulary {
             return Err(unknown_class(utility, self));
         }
         if let Some(value) = body.strip_prefix("opacity-") {
+            if let Some(token) = variable(value) {
+                return one(P::Opacity, token);
+            }
             if let Some(arbitrary) = bracketed(value) {
                 return self.lowered(P::Opacity, &arbitrary).map(|declaration| vec![declaration]);
             }
@@ -972,6 +956,48 @@ impl Vocabulary {
                 }
                 None => Err(unknown_class(utility, self)),
             };
+        }
+        Err(unknown_class(utility, self))
+    }
+
+    /// `font-…`: a weight, or a family.
+    fn font_utility(
+        &self,
+        utility: &str,
+        value: &str,
+    ) -> Result<Vec<ConditionalDeclaration>, String> {
+        use StyleProperty as P;
+        let one =
+            |property, value| self.checked(property, value).map(|declaration| vec![declaration]);
+        // As upstream: a weight, unless it says that it is a family.
+        if let Some(token) = variable(value) {
+            return one(P::FontWeight, token);
+        }
+        if let Some(name) = value.strip_prefix("(family-name:") {
+            let Some(token) = variable(&format!("({name}")) else {
+                return Err(unknown_class(utility, self));
+            };
+            return one(P::FontFamily, token);
+        }
+        if self.tokens.contains_key(&format!("font-weight-{value}")) {
+            return one(P::FontWeight, StyleValue::Token(format!("font-weight-{value}").into()));
+        }
+        if self.tokens.contains_key(&format!("font-{value}")) {
+            return one(P::FontFamily, StyleValue::Token(format!("font-{value}").into()));
+        }
+        if let Some(arbitrary) = bracketed(value) {
+            // L1-F18: a number is a weight or an error, never a family
+            // named `900x`.
+            if arbitrary.starts_with(|c: char| c.is_ascii_digit()) {
+                return parse(ValueKind::Weight, &arbitrary)
+                    .map_err(|reason| format!("`{utility}`: {reason}"))
+                    .and_then(|weight| one(P::FontWeight, weight));
+            }
+            // Read by the one family parser, as a declared family is
+            // (U31 fix round 4).
+            return parse(ValueKind::Family, &arbitrary)
+                .map_err(|reason| format!("`{utility}`: {reason}"))
+                .and_then(|family| one(P::FontFamily, family));
         }
         Err(unknown_class(utility, self))
     }
@@ -991,8 +1017,7 @@ impl Vocabulary {
             let parsed = typed(property, &arbitrary)?;
             return if negative { negated(parsed) } else { Ok(parsed) };
         }
-        if let Some(name) = value.strip_prefix("(--").and_then(|rest| rest.strip_suffix(')')) {
-            let token = StyleValue::Token(name.to_owned().into());
+        if let Some(token) = variable(value) {
             return if negative { negated(token) } else { Ok(token) };
         }
         let sized = matches!(property, StyleProperty::Width | StyleProperty::Height);
@@ -1057,9 +1082,8 @@ impl Vocabulary {
         let base = if let Some(arbitrary) = bracketed(color) {
             parse(ValueKind::Color, &arbitrary)
                 .map_err(|reason| format!("`{utility}`: {reason}"))?
-        } else if let Some(name) = color.strip_prefix("(--").and_then(|rest| rest.strip_suffix(')'))
-        {
-            StyleValue::Token(name.to_owned().into())
+        } else if let Some(token) = variable(color) {
+            token
         } else if color == "transparent" {
             StyleValue::Color(Color::rgba(0, 0, 0, 0))
         } else if matches!(color, "current" | "inherit") {
@@ -1076,7 +1100,7 @@ impl Vocabulary {
             Some(modifier) => {
                 let percent = match bracketed(modifier) {
                     Some(arbitrary) => match parse(ValueKind::Ratio, &arbitrary) {
-                        Ok(StyleValue::Number(ratio)) => ratio.milli() / 10,
+                        Ok(StyleValue::Number(ratio)) => (ratio.milli() + 5) / 10,
                         _ => return Err(format!("`{utility}`: `{modifier}` is not an opacity")),
                     },
                     None => whole_percent(modifier).map(i32::from).ok_or_else(|| {
@@ -1107,6 +1131,12 @@ fn border_width(utility: &str) -> String {
     format!(
         "`{utility}`: border width has no typed property (a node's border is the host's own); the colour is `border-{{colour}}`"
     )
+}
+
+/// The token of `(--name)`.
+fn variable(value: &str) -> Option<StyleValue> {
+    let name = value.strip_prefix("(--")?.strip_suffix(')')?;
+    Some(StyleValue::Token(name.to_owned().into()))
 }
 
 /// An arbitrary value's text: `_` is a space, and `\_` an underscore
@@ -1161,7 +1191,8 @@ fn custom_condition(text: &str) -> Result<Condition, String> {
     let mut condition = Condition::ALWAYS;
     let normalized: String =
         text.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
-    if let Some(query) = normalized.strip_prefix("@media ") {
+    let media = normalized.strip_prefix("@media").filter(|query| query.starts_with([' ', '(']));
+    if let Some(query) = media {
         let query = query.trim().trim_start_matches('(').trim_end_matches(')');
         let (feature, value) =
             query.split_once(':').map_or((query, ""), |(f, v)| (f.trim(), v.trim()));
@@ -1383,6 +1414,46 @@ mod tests {
 
     fn error(classes: &str) -> StyleError {
         Vocabulary::defaults().resolve_classes(classes).unwrap_err().remove(0)
+    }
+
+    #[test]
+    fn a_custom_variant_needs_no_space_after_media() {
+        let unspaced = "@custom-variant wide (@media(pointer: fine));";
+        assert!(Vocabulary::with_style_file(unspaced).is_ok());
+    }
+
+    #[test]
+    fn an_opacity_in_brackets_is_rounded_to_a_whole_percentage() {
+        for (written, percent) in [("[0.045]", 5), ("[12.5%]", 13), ("[0.5]", 50), ("[0.004]", 0)] {
+            assert_eq!(
+                resolve(&format!("bg-blue-500/{written}")),
+                [format!(
+                    "background-color: color-mix(in oklab, var(--color-blue-500) {percent}%, transparent)"
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn every_utility_of_a_token_takes_a_variable() {
+        assert_eq!(
+            resolve("rounded-(--radius-lg) shadow-(--shadow-md) font-(--font-weight-bold)"),
+            [
+                "border-radius: var(--radius-lg)",
+                "box-shadow: var(--shadow-md)",
+                "font-weight: var(--font-weight-bold)"
+            ]
+        );
+        assert_eq!(resolve("font-(family-name:--font-mono)"), ["font-family: var(--font-mono)"]);
+        assert!(error("rounded-(--shadow-md)").message.contains("border-radius"));
+        assert!(error("opacity-(--nope)").message.contains("not defined"));
+    }
+
+    #[test]
+    fn a_shorthand_goes_on_in_the_next_line() {
+        let lowered = |text: &str| Vocabulary::defaults().resolve_declarations(text).unwrap();
+        assert_eq!(lowered("padding: 1rem\n\t2px"), lowered("padding: 1rem 2px"));
+        assert_eq!(lowered("padding-inline: 1rem\t2px"), lowered("padding-inline: 1rem 2px"));
     }
 
     #[test]

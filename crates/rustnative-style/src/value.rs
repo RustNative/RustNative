@@ -14,7 +14,7 @@ use std::ops::Range;
 
 use crate::color::{self, ParsedColor};
 use crate::model::{Fixed, Keyword, Length, ShadowLayer, StyleValue, ValueKind};
-use crate::scan::split_top_level;
+use crate::scan::{split_top_level, split_words};
 use crate::sheet::StyleError;
 
 /// How deeply `calc()`, its parentheses, and `color-mix()` may nest.
@@ -191,7 +191,7 @@ impl<'a, 's> Calc<'a, 's> {
         while index < bytes.len() {
             let character = bytes[index];
             match character {
-                b' ' | b'\t' | b'\n' => index += 1,
+                space if space.is_ascii_whitespace() => index += 1,
                 b'(' => {
                     tokens.push(CalcToken::Open);
                     index += 1;
@@ -206,7 +206,7 @@ impl<'a, 's> Calc<'a, 's> {
                 }
                 // A `-` is an operator after a value, a sign before one.
                 b'-' if matches!(tokens.last(), Some(CalcToken::Value(_) | CalcToken::Close))
-                    && bytes.get(index + 1) == Some(&b' ') =>
+                    && bytes.get(index + 1).is_some_and(u8::is_ascii_whitespace) =>
                 {
                     tokens.push(CalcToken::Operator('-'));
                     index += 1;
@@ -217,7 +217,8 @@ impl<'a, 's> Calc<'a, 's> {
                     while index < bytes.len() {
                         match bytes[index] {
                             b'(' => depth += 1,
-                            b')' | b' ' | b'*' | b'/' | b'+' if depth == 0 => break,
+                            b')' | b'*' | b'/' | b'+' if depth == 0 => break,
+                            space if depth == 0 && space.is_ascii_whitespace() => break,
                             b')' => depth -= 1,
                             _ => {}
                         }
@@ -511,9 +512,7 @@ fn shadow(spans: &Spans, text: &str) -> Result<Vec<ShadowLayer>, StyleError> {
             let mut inset = false;
             let mut lengths = Vec::new();
             let mut color = None;
-            for part in
-                split_top_level(layer.trim(), b' ').into_iter().filter(|part| !part.is_empty())
-            {
+            for part in split_words(layer) {
                 if part.eq_ignore_ascii_case("inset") {
                     inset = true;
                 } else if let Ok(length) = literal_length(spans, part) {
@@ -620,6 +619,22 @@ pub fn type_token(name: &str, raw: &str) -> Option<StyleValue> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A value may go on in the next line.
+    #[test]
+    fn a_tab_and_a_line_break_separate_as_a_space_does() {
+        let length = |text| parse_value(ValueKind::Length, text);
+        assert_eq!(length("calc(8px -\n\t2px)"), length("calc(8px - 2px)"));
+        assert_eq!(length("calc(8px\t*\r\n2)"), length("calc(8px * 2)"));
+        assert!(length("calc(8px - 2px)").is_ok());
+        let shadow = |text| parse_shadow(text).unwrap();
+        assert_eq!(shadow("0\t1px\n2px #000"), shadow("0 1px 2px #000"));
+        let color = |text| parse_value(ValueKind::Color, text);
+        assert_eq!(color("rgb(1\n2\t3)"), color("rgb(1 2 3)"));
+        let mixed = color("color-mix(in oklab, #f00 50%, transparent)");
+        assert_eq!(color("color-mix(in oklab, #f00\n50%, transparent)"), mixed);
+        assert!(mixed.is_ok());
+    }
 
     #[test]
     fn lengths_and_calc_forms() {

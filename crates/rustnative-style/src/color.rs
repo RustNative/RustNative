@@ -100,8 +100,11 @@ fn channels(arguments: &str) -> (Vec<&str>, Option<&str>) {
         Some((body, alpha)) => (body, Some(alpha.trim())),
         None => (arguments, None),
     };
-    let mut parts: Vec<&str> =
-        body.split([',', ' ']).map(str::trim).filter(|part| !part.is_empty()).collect();
+    let mut parts: Vec<&str> = body
+        .split(|c: char| c == ',' || c.is_ascii_whitespace())
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
     // The legacy comma syntax carries alpha as a fourth argument.
     let alpha = alpha.or_else(|| (parts.len() == 4).then(|| parts.remove(3)));
     (parts, alpha)
@@ -269,7 +272,7 @@ fn color_mix(spans: &Spans, arguments: &str, depth: usize) -> Result<ParsedColor
     }
     let split = |part: &str| -> Result<(ParsedColor, Option<f64>), StyleError> {
         let part = part.trim();
-        match part.rsplit_once(' ') {
+        match part.rsplit_once(|c: char| c.is_ascii_whitespace()) {
             Some((color_text, percent))
                 if percent.ends_with('%') && !color_text.trim().is_empty() =>
             {

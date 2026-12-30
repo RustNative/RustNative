@@ -379,6 +379,10 @@ added for the browser alone.
 - `-m-[var(--x)]` is the opposite of `m-[var(--x)]` (U51k); the minus was
   dropped without a word. Where the sign was not wanted, drop it. A minus
   before a value that has no negative (`-m-[auto]`) is refused.
+- An opacity in brackets is rounded to a whole percentage, as in
+  `color-mix()`: `bg-red-500/[12.5%]` is 13 %, and was 12 %.
+- A `@custom-variant` with the name of a breakpoint is refused also where it
+  stands before the `@theme` that has the breakpoint.
 
 ## Where each piece is specified
 
