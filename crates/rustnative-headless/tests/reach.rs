@@ -9,8 +9,9 @@
 )]
 
 use rustnative_core::{
-    CalendarDate, ColumnStyle, Component, ComponentContext, Control, Event, KeyCode, KeyModifiers,
-    LayoutStyle, Node, NodeId, Overflow, Size, SizeMode, Window, WindowId,
+    AccessibilityInfo, AccessibilityRole, AccessibleAction, AccessibleActionKind, CalendarDate,
+    ColumnStyle, Component, ComponentContext, Control, EdgeInsets, Event, InputInterest, KeyCode,
+    KeyModifiers, LayoutStyle, Node, NodeId, Overflow, Size, SizeMode, Window, WindowId,
 };
 use rustnative_headless::{HeadlessApp, Query, QueryError};
 
@@ -84,7 +85,7 @@ fn refusal(result: Result<(), QueryError>) -> String {
 
 type Act = fn(&mut HeadlessApp) -> Result<(), QueryError>;
 
-const ACTS: [(&str, Act); 10] = [
+const ACTS: [(&str, Act); 11] = [
     ("click", |app| app.click(&Query::key("button"))),
     ("click_point", |app| {
         let point = app.find(&Query::key("button"))?.center();
@@ -98,6 +99,7 @@ const ACTS: [(&str, Act); 10] = [
     ("type_text", |app| app.type_text(&Query::key("text"), "a")),
     ("set_text", |app| app.set_text(&Query::key("text"), "a")),
     ("scroll", |app| app.scroll(&Query::key("page"), 40)),
+    ("perform", |app| app.perform(&Query::key("button"), AccessibleAction::Invoke)),
 ];
 
 /// A person reaches nothing in a window while a dialog is open over it, so a
@@ -488,4 +490,134 @@ fn a_control_made_read_only_as_it_takes_the_focus_is_not_changed() {
         assert_eq!(refusal(act(&mut app)), "it is read-only", "{name}");
         assert_eq!(heard(&app), "", "{name}");
     }
+}
+
+/// Pads that take pointer events and assistive actions, each with something
+/// in its way, and the actions and clicks the application heard of.
+struct Pads {
+    heard: Vec<String>,
+}
+
+fn pad(key: &str, children: impl IntoIterator<Item = Node>) -> Node {
+    let info = AccessibilityInfo::new(AccessibilityRole::Slider)
+        .action(AccessibleActionKind::Invoke)
+        .action(AccessibleActionKind::SetValue)
+        .action(AccessibleActionKind::Toggle);
+    let size = LayoutStyle::new().width(SizeMode::Fixed(80)).height(SizeMode::Fixed(40));
+    // Without the usual padding: what is in it covers all of it.
+    let style = ColumnStyle::new().padding(EdgeInsets::all(0));
+    Node::column_with_layout(key, children, size, style)
+        .with_input(InputInterest::new().pointer())
+        .with_accessibility(info)
+}
+
+impl Component for Pads {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { heard: Vec::new() }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let full = LayoutStyle::new().width(SizeMode::Fixed(80)).height(SizeMode::Fixed(40));
+        let label = || Node::label_with_layout("label", "Label", full);
+        Node::column_with_layout(
+            "page",
+            [
+                Node::label("heard", self.heard.join(" ")),
+                pad("free", []),
+                pad("labelled", [label()]),
+                pad("covered", [pad("inner", [])]),
+                pad("disabled", []).disabled(true),
+                Node::column("group", [pad("grouped", [])]).disabled(true),
+                pad("hidden", []).hidden(true),
+                read_only(pad("held", []), true),
+                Node::button("button", "Button"),
+                Node::checkbox("check", "Check", false),
+                Node::label_with_layout(
+                    "tall",
+                    "tall",
+                    LayoutStyle::new().height(SizeMode::Fixed(900)),
+                ),
+                pad("below", []),
+            ],
+            LayoutStyle::new().height(SizeMode::Fixed(600)),
+            ColumnStyle::new().overflow(Overflow::Scroll),
+        )
+    }
+    fn update(&mut self, event: Event) {
+        self.heard.push(match event {
+            Event::AccessibilityAction { action, .. } => format!("{:?}", action.kind()),
+            Event::Click { .. } => "click".to_owned(),
+            Event::FocusGained { .. } => "focus".to_owned(),
+            _ => return,
+        });
+    }
+}
+
+fn pads() -> HeadlessApp {
+    HeadlessApp::launch(Window::new("Pads", Size::new(400, 600)), || Pads::new(()))
+}
+
+/// A test that hovered or dragged on such a node passed, or failed with
+/// nothing said, where a person's pointer never reaches it.
+#[test]
+fn a_pointer_reaches_only_what_it_can_on_a_host() {
+    let mut app = pads();
+    for key in ["free", "labelled", "inner", "held"] {
+        let id = app.pointed_at(&Query::key(key)).map(|node| node.id);
+        assert_eq!(id, Ok(NodeId::from_key(key)), "{key}");
+    }
+    let unseen = "it is disabled, hidden, or has no visible area";
+    for (key, why) in [
+        ("covered", "it is covered by Slider (key \"inner\")"),
+        ("disabled", unseen),
+        ("grouped", unseen),
+        ("below", unseen),
+        ("button", "it takes no pointer events"),
+    ] {
+        let reason = refusal(app.pointed_at(&Query::key(key)).map(drop));
+        assert_eq!(reason, why, "{key}");
+    }
+    let hidden = app.pointed_at(&Query::key("hidden")).map(drop);
+    assert!(matches!(hidden, Err(QueryError::NotFound { .. })), "{hidden:?}");
+    app.scroll(&Query::key("page"), 900).unwrap();
+    assert_eq!(refusal(app.pointed_at(&Query::key("below")).map(drop)), "not refused: Ok(())");
+}
+
+/// Assistive technology goes by the tree, not by the screen, and does what a
+/// person may.
+#[test]
+fn assistive_technology_acts_only_where_a_person_may() {
+    let set = || AccessibleAction::SetValue("7".to_owned());
+    for (key, action, heard) in [
+        ("free", AccessibleAction::Invoke, "Invoke"),
+        ("free", set(), "SetValue"),
+        ("covered", AccessibleAction::Toggle, "Toggle"),
+        ("below", AccessibleAction::Invoke, "Invoke"),
+        ("held", AccessibleAction::Invoke, "Invoke"),
+        ("button", AccessibleAction::Invoke, "click"),
+    ] {
+        let mut app = pads();
+        app.perform(&Query::key(key), action).unwrap();
+        assert_eq!(self::heard(&app), heard, "{key}: once, and no focus moved");
+    }
+    for (key, action, why) in [
+        ("disabled", AccessibleAction::Invoke, "it is disabled or hidden"),
+        ("grouped", AccessibleAction::Invoke, "it is disabled or hidden"),
+        ("held", set(), "it is read-only"),
+        ("held", AccessibleAction::Toggle, "it is read-only"),
+        ("free", AccessibleAction::Expand, "it does not declare the action Expand"),
+        ("check", AccessibleAction::Expand, "it does not declare the action Expand"),
+    ] {
+        let mut app = pads();
+        let reason = refusal(app.perform(&Query::key(key), action));
+        assert!(reason.starts_with(why), "{key}: {reason}");
+        assert_eq!(self::heard(&app), "", "{key}");
+    }
+    let hidden = pads().perform(&Query::key("hidden"), AccessibleAction::Invoke);
+    assert!(matches!(hidden, Err(QueryError::NotFound { .. })), "{hidden:?}");
 }

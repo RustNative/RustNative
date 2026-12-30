@@ -3,12 +3,17 @@
 //! `rustnative-windows`'s `native::guarantees_integration`.
 
 use std::cell::RefCell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
-use rustnative_conformance::host::HeadlessHost;
+use rustnative_conformance::host::{ConformanceHost, Driver, HeadlessHost};
 use rustnative_conformance::suites;
 use rustnative_conformance::walk::{Step, Walk, steps, turns};
-use rustnative_core::{Axis, Component, LayoutDirection, Locale, Rect, Size, Window};
+use rustnative_core::{
+    AccessibilityInfo, AccessibilityRole, AccessibleAction, AccessibleActionKind, Axis, Component,
+    Composition, Event, InputInterest, LayoutDirection, LayoutStyle, Locale, Node, Rect, Size,
+    SizeMode, Window,
+};
 use rustnative_headless::{HeadlessApp, Query, QueryError};
 
 #[test]
@@ -248,4 +253,63 @@ fn a_read_only_field_can_be_copied_from() {
 #[test]
 fn assistive_technology_is_told_what_is_read_only() {
     suites::assistive_technology_is_told_what_is_read_only(&mut HeadlessHost);
+}
+
+/// An editor that takes every input a driver gives, usable and `off`.
+struct Editors;
+
+impl Component for Editors {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let editor = |key: &str| {
+            let size = LayoutStyle::new().width(SizeMode::Fixed(80)).height(SizeMode::Fixed(40));
+            let info = AccessibilityInfo::new(AccessibilityRole::TextInput)
+                .focusable(true)
+                .action(AccessibleActionKind::Expand);
+            Node::label_with_layout(key, key, size)
+                .with_input(InputInterest::new().pointer())
+                .with_accessibility(info)
+        };
+        Node::column("root", [editor("on"), editor("off").disabled(true)])
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+/// The reference driver gave a disabled node what no person can give it, and
+/// said nothing: a suite that expects nothing there passed for no reason.
+#[test]
+fn the_reference_driver_refuses_what_no_person_could_do() {
+    type Act = fn(&mut dyn Driver, &str);
+    let acts: [(&str, Act); 4] = [
+        ("hover", |driver, key| driver.hover(key).unwrap()),
+        ("drag", |driver, key| driver.drag(key, 8, 8).unwrap()),
+        ("input_method", |driver, key| driver.input_method(key, Composition::Started).unwrap()),
+        ("accessibility_action", |driver, key| {
+            driver.accessibility_action(key, AccessibleAction::Expand).unwrap();
+        }),
+    ];
+    for (name, act) in acts {
+        for key in ["on", "off"] {
+            let window = Window::new("Editors", Size::new(200, 200));
+            HeadlessHost.run(window, || Editors, &mut |driver| {
+                let done = catch_unwind(AssertUnwindSafe(|| act(driver, key)));
+                let refused = done.err().map(|why| *why.downcast::<String>().unwrap());
+                match (key, refused) {
+                    ("on", refused) => assert_eq!(refused, None, "{name}"),
+                    (_, refused) => {
+                        let why = refused.unwrap_or_default();
+                        assert!(why.contains("it is disabled"), "{name} on a disabled one: {why}");
+                    }
+                }
+            });
+        }
+    }
 }

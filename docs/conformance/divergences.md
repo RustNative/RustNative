@@ -95,10 +95,10 @@ What the suites accept from more than one backend, and why:
   logical pixels (`rustnative_style::TUI_UNITS`), a wheel notch scrolls three
   rows, and a resize or a drag lands on the nearest cell; the resize and drag
   suites accept a difference of up to one cell.
-- **An accessibility Invoke may arrive as a click.** On the headless model
-  the component receives `Event::AccessibilityAction`; a native host whose
-  control implements Invoke itself raises the control's click instead. The
-  suite accepts either, exactly once.
+- **An accessibility Invoke may arrive as a click.** A host whose button
+  implements Invoke itself raises its click, and so does the headless model;
+  otherwise the component receives `Event::AccessibilityAction`. The suite
+  accepts either, exactly once.
 - **On GTK and Android a press scrolls to the focus too.** Everywhere a move
   of the focus by the keyboard, the application or an accessibility client
   scrolls the control into view (`tab_scrolls_the_focused_control_into_view`).

@@ -605,6 +605,84 @@ impl HeadlessApp {
         false
     }
 
+    /// The node matching `query`, which a pointer over the centre of its
+    /// visible area belongs to: ask before you [dispatch](Self::dispatch)
+    /// pointer events to it. As on every host they go to the innermost node
+    /// there that takes any ([`rustnative_core::InputInterest`]), so what it
+    /// contains does not cover it.
+    ///
+    /// # Errors
+    ///
+    /// The query failed, or no pointer reaches the node (it takes no pointer
+    /// events, or is disabled, hidden, out of view, covered or behind a
+    /// dialog).
+    pub fn pointed_at(&self, query: &Query) -> Result<&crate::tree::RealizedNode, QueryError> {
+        self.reachable()?;
+        let node = self.find(query)?;
+        let tree = self.realized();
+        let wants = |id| tree.snapshot().get(id).is_some_and(|node| node.input.wants_pointer());
+        if !wants(node.id) {
+            return Err(not_interactable(node, "it takes no pointer events"));
+        }
+        if !node.is_interactable() {
+            return Err(not_interactable(node, "it is disabled, hidden, or has no visible area"));
+        }
+        let hit = tree.hit_test(node.center()).and_then(|hit| tree.get(hit));
+        let mut under = hit;
+        while let Some(inner) = under.filter(|inner| !wants(inner.id)) {
+            under = inner.parent.and_then(|parent| tree.get(parent));
+        }
+        if under.map(|under| under.id) != Some(node.id) {
+            let covering = hit.map_or_else(String::new, describe);
+            return Err(not_interactable(node, &format!("it is covered by {covering}")));
+        }
+        Ok(node)
+    }
+
+    /// Performs `action` on the node matching `query`, as assistive technology
+    /// does, which reaches what is out of view or covered as well and moves no
+    /// focus. A button or a link that is invoked is clicked, as a native one
+    /// does by itself; of anything else the application hears
+    /// [`Event::AccessibilityAction`].
+    ///
+    /// # Errors
+    ///
+    /// The query failed, or the node could not be acted on: it is disabled,
+    /// hidden or behind a dialog, does not declare `action`
+    /// ([`rustnative_core::AccessibilityInfo::action`]), or is read-only and
+    /// `action` changes its value.
+    pub fn perform(
+        &mut self,
+        query: &Query,
+        action: rustnative_core::AccessibleAction,
+    ) -> Result<(), QueryError> {
+        use rustnative_core::AccessibleActionKind::{
+            Decrement, Increment, Invoke, Select, SetValue, Toggle,
+        };
+        let node = self.reach(query)?;
+        if node.disabled || node.hidden {
+            return Err(not_interactable(&node, "it is disabled or hidden"));
+        }
+        let (target, kind) = (node.id, action.kind());
+        let link = matches!(node.control, Some(rustnative_core::Control::Link { .. }));
+        if kind == Invoke && (link || node.kind == NodeKind::Button) {
+            self.dispatch(Event::Click { target });
+            return Ok(());
+        }
+        if !node.accessibility.supports(kind) {
+            let reason = format!(
+                "it does not declare the action {kind:?} (what a native control does by itself \
+                 arrives as its own event: use toggle, set_value, choose, pick_date or set_text)"
+            );
+            return Err(not_interactable(&node, &reason));
+        }
+        if matches!(kind, Decrement | Increment | Select | SetValue | Toggle) {
+            changeable(&node)?;
+        }
+        self.dispatch(Event::AccessibilityAction { target, element: None, action });
+        Ok(())
+    }
+
     /// Chooses tab `index` of the tab bar matching `query`.
     ///
     /// # Errors

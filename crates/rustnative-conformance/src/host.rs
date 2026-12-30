@@ -338,17 +338,7 @@ impl HeadlessDriver {
     }
 
     pub(crate) fn pointer(&self, key: &str) -> (NodeId, Point) {
-        let node = or_panic(&format!("find `{key}`"), self.0.find(&Query::key(key)));
-        let interested = self
-            .0
-            .realized()
-            .snapshot()
-            .get(node.id)
-            .is_some_and(|snapshot| snapshot.input.wants_pointer());
-        assert!(
-            interested,
-            "`{key}` takes no pointer input: no host delivers pointer events to it"
-        );
+        let node = or_panic(&format!("point at `{key}`"), self.0.pointed_at(&Query::key(key)));
         (node.id, node.center())
     }
 
@@ -495,7 +485,14 @@ impl Driver for HeadlessDriver {
     }
 
     fn input_method(&mut self, key: &str, step: Composition) -> Result<(), Unsupported> {
-        let target = Some(self.id(key));
+        // Not whether it has the keyboard now: a late word is one of the steps.
+        let node = or_panic(&format!("find `{key}`"), self.0.find(&Query::key(key)));
+        assert!(
+            node.accessibility.is_focusable() && !node.disabled && !node.hidden,
+            "no input method is attached to `{key}`: it is disabled, hidden, or never has the \
+             keyboard"
+        );
+        let target = Some(node.id);
         self.0.dispatch(Event::Composition { target, composition: step });
         Ok(())
     }
@@ -527,8 +524,7 @@ impl Driver for HeadlessDriver {
         key: &str,
         action: AccessibleAction,
     ) -> Result<(), Unsupported> {
-        let target = self.id(key);
-        self.0.dispatch(Event::AccessibilityAction { target, element: None, action });
+        or_panic(&format!("act on `{key}`"), self.0.perform(&Query::key(key), action));
         Ok(())
     }
 
