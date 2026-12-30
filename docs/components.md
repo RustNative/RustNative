@@ -40,7 +40,9 @@ text of several lines that has the focus in the dialog keeps Enter for itself; a
 field of one line, a check box, a radio button, a slider and a read-only text do
 not, also on a host whose own answers it (GTK's check box). Each press answers once: the Enter
 that opened a dialog does not confirm it while it is held down. While what it
-confirms is disabled, Enter does nothing, in the dialog or under it.
+confirms is disabled, Enter does nothing, in the dialog or under it. In a
+WebAssembly subtree no command's key works yet, nor do Enter and Escape in a
+`Dialog`: there its buttons answer it.
 
 The buttons of a `Toolbar`, the tabs of a `TabView` and the destinations of an
 `AdaptiveNavigation` are one stop of Tab each, and the arrow keys go along them:
