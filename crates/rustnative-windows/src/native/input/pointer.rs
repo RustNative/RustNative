@@ -347,10 +347,11 @@ pub(crate) fn mouse_message(runtime: &mut Runtime, message: &MSG) {
 
 /// `WM_MOUSELEAVE`: the pointer left the native window it was tracked on.
 /// If it also left this top-level window altogether, hover ends; otherwise
-/// the next `WM_MOUSEMOVE` over the new window settles it. So does the next
-/// one while a window has the mouse captured, which gets them all.
+/// the next `WM_MOUSEMOVE` over the new window settles it. While this window
+/// has the mouse captured it gets every move, and what the mouse is over as
+/// that ends is asked then ([`capture_lost`]).
 pub(crate) fn mouse_left(runtime: &mut Runtime) {
-    if !capturing_window().is_null() {
+    if has_capture(runtime) {
         return;
     }
     if cursor_position().and_then(|cursor| window_at(runtime, cursor)).is_none() {
@@ -737,7 +738,7 @@ fn capture(runtime: &mut Runtime, pointer_id: u32, node: NodeId, implicit: bool)
 }
 
 /// Whether the window has the mouse, as Windows says.
-fn has_capture(runtime: &Runtime) -> bool {
+pub(crate) fn has_capture(runtime: &Runtime) -> bool {
     capturing_window() == runtime.window
 }
 
@@ -787,23 +788,41 @@ pub(crate) fn apply_request(runtime: &mut Runtime, request: InputRequest) {
 /// [`WM_FRAMEWORK_CAPTURE_LOST`]: if this window believes it holds the
 /// mouse but Windows says otherwise, the capture was taken away (another
 /// window called `SetCapture`, a modal loop began, the window was
-/// deactivated) and the capturing node is told with a cancel.
+/// deactivated) and the capturing node is told with a cancel. Also posted
+/// when this window let go of the mouse itself: either way the hover is
+/// settled.
 pub(crate) fn capture_lost(runtime: &mut Runtime) {
-    let Some(capture) = runtime.input.pointer.captures.get(&MOUSE_POINTER_ID).copied() else {
-        return;
-    };
     if has_capture(runtime) {
         return;
     }
-    runtime.input.pointer.captures.remove(&MOUSE_POINTER_ID);
-    let cursor = cursor_position().unwrap_or_default();
-    let sample = PointerEvent::new(
-        MOUSE_POINTER_ID,
-        PointerKind::Mouse,
-        local_point(runtime, capture.node, cursor),
-        now(runtime),
-    );
-    deliver(runtime, capture.node, PointerPhase::Cancel, &sample);
+    if let Some(capture) = runtime.input.pointer.captures.remove(&MOUSE_POINTER_ID) {
+        let cursor = cursor_position().unwrap_or_default();
+        let sample = PointerEvent::new(
+            MOUSE_POINTER_ID,
+            PointerKind::Mouse,
+            local_point(runtime, capture.node, cursor),
+            now(runtime),
+        );
+        deliver(runtime, capture.node, PointerPhase::Cancel, &sample);
+    }
+    settle_hover(runtime);
+}
+
+/// Asks what the mouse is over, where something was hovered during a press
+/// that had it captured: that it left was not told then ([`mouse_left`]), and
+/// no move need follow the press.
+fn settle_hover(runtime: &mut Runtime) {
+    if runtime.input.pointer.hover.is_none() && runtime.hovered.is_none() {
+        return;
+    }
+    let under = cursor_position().and_then(|cursor| window_at(runtime, cursor));
+    let under = under.unwrap_or(std::ptr::null_mut());
+    let hovered = runtime.renderer.registry.id_for_hwnd(under);
+    super::set_hovered(runtime, hovered);
+    if hovered.is_some() {
+        crate::native::message_loop::track_mouse_leave(under);
+    }
+    update_hover(runtime, under);
 }
 
 /// Drops pointer bookkeeping for nodes a render removed, releasing a mouse

@@ -379,6 +379,63 @@ fn native_a_press_leaves_the_hover_with_what_the_mouse_is_over() {
     harness.post(top, WM_LBUTTONUP, 0, client_point(1, 1));
 }
 
+/// Catches: a hover that stays for good, as the mouse left during a press
+/// and no move followed it: another window took the mouse and covers this
+/// one, or the button was let go in the same step as the mouse left.
+#[test]
+fn native_a_press_that_ends_without_a_move_settles_the_hover() {
+    let fixture = Fixture::new();
+    let mut application = fixture.application(false);
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let top = harness.hwnd(WindowId::PRIMARY);
+    let [pad, plain] = ["pad", "plain"].map(|key| harness.expect_control(WindowId::PRIMARY, key));
+    let inside = client_point(10, 20);
+    let nowhere = POINT { x: -30_000, y: -30_000 };
+    let cases = [
+        ("taken away, and covered", nowhere, true, true),
+        ("let go outside", nowhere, false, true),
+        ("let go over another", screen_center(plain), false, true),
+        ("let go over it", screen_center(pad), false, false),
+    ];
+    for (case, mouse, taken, leaves) in cases {
+        let tell = |hwnd: HWND, message, held| {
+            let message = windows_sys::Win32::UI::WindowsAndMessaging::MSG {
+                hwnd,
+                message,
+                wParam: held,
+                lParam: inside,
+                ..Default::default()
+            };
+            super::message_loop::handle_message(&message).unwrap();
+        };
+        super::util::CURSOR.set(Some(screen_center(pad)));
+        tell(pad, WM_MOUSEMOVE, 0);
+        tell(pad, WM_LBUTTONDOWN, 1);
+        tell(pad, super::WM_MOUSELEAVE, 0);
+        assert_eq!(pointer::capturing_window(), top, "{case}: the press has the mouse");
+        fixture.take();
+        super::util::CURSOR.set(Some(mouse));
+        if taken {
+            // SAFETY: a live window of this thread.
+            unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::SetCapture(plain) };
+        } else {
+            tell(top, WM_LBUTTONUP, 0);
+        }
+        harness.pump();
+        let log = fixture.take();
+        assert_eq!(log.contains(&"leave:pad".to_owned()), leaves, "{case}: {log:?}");
+        let hovered = harness.with_runtime(WindowId::PRIMARY, |runtime| runtime.hovered);
+        assert!(!leaves || hovered != Some(NodeId::from_key("pad")), "{case}: its style");
+        // SAFETY: releases this thread's capture; no arguments.
+        let _ = unsafe { ReleaseCapture() };
+        super::util::CURSOR.set(Some(nowhere));
+        tell(pad, super::WM_MOUSELEAVE, 0);
+        harness.pump();
+    }
+    super::util::CURSOR.set(None);
+}
+
 /// The real cursor, saved on creation and restored on drop.
 struct RealCursor(POINT);
 

@@ -146,8 +146,19 @@ pub(crate) fn client_to_screen(hwnd: HWND, mut point: POINT) -> Option<POINT> {
     (unsafe { ClientToScreen(hwnd, &raw mut point) } != 0).then_some(point)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Where the mouse is for this thread, as a test states it instead of
+    /// moving the person's.
+    pub(crate) static CURSOR: std::cell::Cell<Option<POINT>> = const { std::cell::Cell::new(None) };
+}
+
 /// Where the mouse is, unless another desktop has it.
 pub(crate) fn cursor_position() -> Option<POINT> {
+    #[cfg(test)]
+    if let Some(stated) = CURSOR.get() {
+        return Some(stated);
+    }
     let mut point = POINT::default();
     // SAFETY: a writable `POINT`.
     (unsafe { GetCursorPos(&raw mut point) } != 0).then_some(point)

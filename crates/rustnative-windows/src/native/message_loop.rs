@@ -262,8 +262,8 @@ fn pre_dispatch(runtime: &mut Runtime, message: &MSG) -> MessageFlow {
                 track_mouse_leave(message.hwnd);
             }
         }
-        // While a window has the mouse, its next move says what it is over.
-        WM_MOUSELEAVE if input::pointer::capturing_window().is_null() => {
+        // While the root has the mouse, its next move says what it is over.
+        WM_MOUSELEAVE if !input::pointer::has_capture(runtime) => {
             set_hovered(runtime, None);
         }
         WM_LBUTTONDOWN => {
@@ -310,7 +310,7 @@ fn pre_dispatch(runtime: &mut Runtime, message: &MSG) -> MessageFlow {
 /// Asks Win32 to send one `WM_MOUSELEAVE` when the pointer next leaves
 /// `hwnd`, which is the only way to learn that a control stopped being
 /// hovered — there is no "mouse exited" message otherwise.
-fn track_mouse_leave(hwnd: HWND) {
+pub(crate) fn track_mouse_leave(hwnd: HWND) {
     // `TRACKMOUSEEVENT` is a small, fixed-layout Win32 struct; its size
     // can never approach `u32::MAX`, so this cannot actually truncate.
     #[expect(
@@ -321,8 +321,8 @@ fn track_mouse_leave(hwnd: HWND) {
     let mut tracking =
         TRACKMOUSEEVENT { cbSize: cb_size, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
     // SAFETY: `tracking` is a fully initialized, exclusively borrowed
-    // `TRACKMOUSEEVENT`; `hwndTrack` is the live HWND Win32 just delivered
-    // `WM_MOUSEMOVE` for.
+    // `TRACKMOUSEEVENT`; `hwndTrack` is a live window, which Win32 says the
+    // mouse is over.
     let tracked = unsafe { TrackMouseEvent(&raw mut tracking) } != 0;
     // Best effort: without the leave notification the control simply keeps
     // its hover styling until the pointer enters a different tracked
