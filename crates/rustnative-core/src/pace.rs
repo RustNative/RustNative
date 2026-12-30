@@ -146,6 +146,24 @@ impl PacedStream {
         unless_shut(self.stream.set_read_timeout(within.map(|within| within.max(LEAST))))
     }
 
+    /// Waits at most `within` for a read to have something: bytes, or the end
+    /// of what the peer sends. `false` when nothing came. The next read finds
+    /// what came, whenever it did: on Windows a read that runs out of time can
+    /// lose what comes just then, and this takes nothing. It sets the time
+    /// limit of reads to `within`.
+    ///
+    /// # Errors
+    ///
+    /// The connection is gone.
+    pub fn wait_to_read(&self, within: Duration) -> io::Result<bool> {
+        self.set_read_timeout(Some(within))?;
+        match self.stream.peek(&mut [0]) {
+            Ok(_) => Ok(true),
+            Err(error) if ran_out(&error) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The peer's address.
     ///
     /// # Errors
@@ -191,6 +209,17 @@ pub(crate) fn unless_shut(set: io::Result<()>) -> io::Result<()> {
         io::ErrorKind::InvalidInput => Ok(()),
         _ => Err(error),
     })
+}
+
+/// Whether `error` ended a wait before anything came. Windows says "overlapped
+/// I/O is in progress" now and then as a time limit ends; no other system has
+/// an error of that number.
+fn ran_out(error: &io::Error) -> bool {
+    const IN_PROGRESS: i32 = 997;
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+    ) || error.raw_os_error() == Some(IN_PROGRESS)
 }
 
 impl Read for &PacedStream {
@@ -266,6 +295,25 @@ mod tests {
         // With too little, though something was taken just as it ended.
         let error = pace.count(floor - 2, WRITE_WINDOW / 2).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "it opens a TCP socket")]
+    fn a_wait_for_something_to_read_takes_none_of_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut server = PacedStream::new(listener.accept().unwrap().0).unwrap();
+        for round in 0..50 {
+            assert!(!server.wait_to_read(LEAST).unwrap(), "nothing was sent");
+            client.write_all(&[round, 1]).unwrap();
+            while !server.wait_to_read(LEAST).unwrap() {}
+            let mut got = [0; 2];
+            server.read_exact(&mut got).unwrap();
+            assert_eq!(got, [round, 1]);
+        }
+        drop(client);
+        while !server.wait_to_read(LEAST).unwrap() {}
+        assert_eq!(server.read(&mut [0]).unwrap(), 0, "the end is something to read");
     }
 
     type Sent = (io::Result<()>, PacedStream);

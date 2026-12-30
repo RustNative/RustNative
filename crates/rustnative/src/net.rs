@@ -9,6 +9,7 @@
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -166,26 +167,57 @@ pub fn connect(address: SocketAddr) -> std::io::Result<PacedStream> {
     TcpStream::connect(address).and_then(PacedStream::new)
 }
 
-/// Passes bytes both ways between `client` and `server` until either is
-/// done, or stops reading.
+/// Passes bytes both ways between `client` and `server`, however long either
+/// is silent, until the server is done or either stops reading. A client that
+/// has sent all it had is still answered.
 pub fn tunnel(client: &PacedStream, server: &PacedStream) {
-    // The deadlines were for the request; what follows may be a stream with
-    // long silences.
-    if client.set_read_timeout(None).is_err() || server.set_read_timeout(None).is_err() {
-        return;
-    }
+    let over = AtomicBool::new(false);
     std::thread::scope(|scope| {
-        scope.spawn(|| pass(client, server, Shutdown::Write));
-        pass(server, client, Shutdown::Both);
+        scope.spawn(|| {
+            if pass(client, server, &over) == Passed::Unread {
+                over.store(true, Ordering::Relaxed);
+            }
+            // It fails on a connection that is closed already.
+            drop(server.shutdown(Shutdown::Write));
+        });
+        pass(server, client, &over);
+        // Else what the client sent before is still passed on (Linux).
+        over.store(true, Ordering::Relaxed);
+        drop(client.shutdown(Shutdown::Both));
     });
 }
 
-/// Copies `from` to `to` until either closes, then shuts `to` down.
-fn pass(mut from: &PacedStream, mut to: &PacedStream, how: Shutdown) {
-    let copied = std::io::copy(&mut from, &mut to);
-    // Either call fails when a side has already closed, which is the end
-    // this waits for.
-    drop((copied, to.shutdown(how)));
+/// How one direction of a [`tunnel`] ended.
+#[derive(PartialEq, Eq)]
+enum Passed {
+    /// All of it went over, or a side is gone.
+    Done,
+    /// The side it went to was cut off, for it does not read.
+    Unread,
+}
+
+/// Copies `from` to `to` until either closes, `to` is cut off, or the tunnel
+/// is `over`.
+fn pass(mut from: &PacedStream, mut to: &PacedStream, over: &AtomicBool) -> Passed {
+    /// How long the tunnel may be over before this sees it: on Windows, to
+    /// shut a socket does not wake the thread that waits for it.
+    const LOOK: Duration = Duration::from_secs(1);
+    let mut piece = vec![0; 64 * 1024];
+    while !over.load(Ordering::Relaxed) {
+        match from.wait_to_read(LOOK) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(_) => break,
+        }
+        let Ok(length @ 1..) = from.read(&mut piece) else { break };
+        if let Err(error) = to.write_all(piece.get(..length).unwrap_or_default()) {
+            if error.kind() == std::io::ErrorKind::TimedOut {
+                return Passed::Unread;
+            }
+            break;
+        }
+    }
+    Passed::Done
 }
 
 /// Writes `line` and a line break.
@@ -334,6 +366,57 @@ pub mod tests {
                 assert!(stopped, "64 MiB went to a client that read none");
                 drop(server);
                 end.recv_timeout(WRITE_WINDOW).expect("the tunnel ends");
+            },
+        );
+    }
+
+    // The other way about: the end that keeps still is the server's.
+    #[test]
+    fn a_tunnel_ends_when_its_server_reads_nothing() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (window, address) = (Duration::from_millis(500), listener.local_addr().unwrap());
+        let (ended, end) = std::sync::mpsc::channel::<()>();
+        served(
+            MIN_SEND_RATE,
+            |stream| {
+                let server = connect(address).unwrap().at_pace(window, MIN_SEND_RATE).unwrap();
+                tunnel(&stream, &server);
+                ended.send(()).unwrap();
+            },
+            |mut client| {
+                let _server = listener.accept().unwrap().0;
+                client.set_write_timeout(Some(WRITE_WINDOW)).unwrap();
+                let part = vec![7; 64 << 10];
+                let stopped = (0..1024).any(|_| client.write_all(&part).is_err());
+                assert!(stopped, "64 MiB went to a server that read none");
+                end.recv_timeout(WRITE_WINDOW).expect("the tunnel ends");
+            },
+        );
+    }
+
+    // A page's live connection is silent for minutes; and a client that sent
+    // all of its request, and says so, still waits for the answer.
+    #[test]
+    fn a_tunnel_outlasts_silence_and_the_end_of_what_its_client_sends() {
+        let silence = || std::thread::sleep(Duration::from_millis(1500));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        served(
+            MIN_SEND_RATE,
+            |stream| tunnel(&stream, &connect(address).unwrap()),
+            |mut client| {
+                let mut server = listener.accept().unwrap().0;
+                silence();
+                client.write_all(b"asked").unwrap();
+                client.shutdown(Shutdown::Write).unwrap();
+                let mut asked = Vec::new();
+                server.read_to_end(&mut asked).unwrap();
+                silence();
+                server.write_all(b"answered").unwrap();
+                drop(server);
+                let mut answered = Vec::new();
+                client.read_to_end(&mut answered).unwrap();
+                assert_eq!((&*asked, &*answered), (&b"asked"[..], &b"answered"[..]));
             },
         );
     }

@@ -886,9 +886,12 @@ mod tests {
         let mut sockets = server.try_clone().unwrap();
         let piece = vec![b'x'; 64 * 1024];
         listen(PacedStream::new(server).unwrap(), &state);
-        // On Unix it is the socket's, not the handle's.
+        // On Unix it is the socket's, and this handle's too; on Windows each
+        // handle has its own, and what follows shows that there is one.
         let set = sockets.write_timeout().unwrap();
-        assert_eq!(set, Some(NEWS_WITHIN), "the others wait no longer than that");
+        if cfg!(unix) {
+            assert_eq!(set, Some(NEWS_WITHIN), "the others wait no longer than that");
+        }
         for _ in 0..20 {
             // Fill the sockets' buffers, a piece at a time: Windows takes one
             // write of any size whole while there is room for its first byte.
