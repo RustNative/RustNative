@@ -9,8 +9,8 @@
 )]
 
 use rustnative_core::{
-    Alignment, EdgeInsets, GridPlacement, GridStyle, LayoutEngine, LayoutStyle, Node, NodeId,
-    RowStyle, Size, SizeMode, Track, TreeSnapshot,
+    Alignment, GridPlacement, GridStyle, LayoutEngine, LayoutStyle, Margin, Node, NodeId, RowStyle,
+    Size, SizeMode, Track, TreeSnapshot,
 };
 
 #[test]
@@ -57,7 +57,7 @@ fn natural(style: GridStyle, children: &[(GridPlacement, u32, u32, i32)]) -> Vec
         let layout = LayoutStyle::new()
             .width(SizeMode::Fixed(*width))
             .height(SizeMode::Fixed(*height))
-            .margin(EdgeInsets::all(*margin))
+            .margin(Margin::all(*margin))
             .grid(*placement);
         Node::label_with_layout(format!("{index}"), "x", layout)
     });

@@ -16,8 +16,8 @@ use rustnative_core::layout::{Alignment, Constraints, Overflow};
 use rustnative_core::style::decl::{ConditionalDeclaration, Fixed, StyleProperty, ValueKind};
 use rustnative_core::{
     Color, ColorScheme, ColumnStyle, Component, ComponentContext, ComponentTree, ControlState,
-    DeclarationSet, EdgeInsets, Event, LayoutStyle, Node, PointerPrecision, ShadowLayer, SizeMode,
-    StyleOverride, StyleValue, Theme, Typography, VisualStyle, classes, styles,
+    DeclarationSet, EdgeInsets, Event, LayoutStyle, Margin, Node, PointerPrecision, ShadowLayer,
+    SizeMode, StyleOverride, StyleValue, Theme, Typography, VisualStyle, classes, styles,
 };
 use rustnative_style::Vocabulary;
 
@@ -187,7 +187,7 @@ fn cases() -> Vec<(StyleProperty, Node, Node, Node)> {
             Node::label_with_layout(
                 "l",
                 "text",
-                layout().margin(EdgeInsets { top: -4, end: 0, bottom: 0, start: 0 }),
+                layout().margin(Margin { top: -4, end: 0, bottom: 0, start: 0 }),
             ),
         ),
         (
@@ -197,7 +197,7 @@ fn cases() -> Vec<(StyleProperty, Node, Node, Node)> {
             Node::label_with_layout(
                 "l",
                 "text",
-                layout().margin(EdgeInsets { top: 0, end: 12, bottom: 0, start: 0 }),
+                layout().margin(Margin { top: 0, end: 12, bottom: 0, start: 0 }),
             ),
         ),
         (
@@ -207,7 +207,7 @@ fn cases() -> Vec<(StyleProperty, Node, Node, Node)> {
             Node::label_with_layout(
                 "l",
                 "text",
-                layout().margin(EdgeInsets { top: 0, end: 0, bottom: 1, start: 0 }),
+                layout().margin(Margin { top: 0, end: 0, bottom: 1, start: 0 }),
             ),
         ),
         (
@@ -217,7 +217,7 @@ fn cases() -> Vec<(StyleProperty, Node, Node, Node)> {
             Node::label_with_layout(
                 "l",
                 "text",
-                layout().margin(EdgeInsets { top: 0, end: 0, bottom: 0, start: 10 }),
+                layout().margin(Margin { top: 0, end: 0, bottom: 0, start: 10 }),
             ),
         ),
         (
@@ -392,20 +392,16 @@ fn unstyled(property: StyleProperty) -> Node {
 
 /// `property` set to `px` logical pixels through the typed properties.
 fn typed_length(property: StyleProperty, px: i32) -> Node {
-    let edges = |all: i32| {
-        let mut edges = EdgeInsets::all(all);
-        match property {
-            StyleProperty::PaddingTop | StyleProperty::MarginTop => edges.top = px,
-            StyleProperty::PaddingEnd | StyleProperty::MarginEnd => edges.end = px,
-            StyleProperty::PaddingBottom | StyleProperty::MarginBottom => edges.bottom = px,
-            _ => edges.start = px,
-        }
-        edges
+    let long = u32::try_from(px).unwrap_or(0);
+    let padded = |edge: fn(&mut EdgeInsets) -> &mut u32| {
+        let mut padding = EdgeInsets::all(24);
+        *edge(&mut padding) = long;
+        column(ColumnStyle::new().padding(padding))
     };
     let narrow = u16::try_from(px).unwrap_or(u16::MAX);
     let laid_out = |layout: LayoutStyle| Node::label_with_layout("l", "text", layout);
     let layout = LayoutStyle::default();
-    let bounds = Constraints::new();
+    let (bounds, none) = (Constraints::new(), Margin::default());
     match property {
         StyleProperty::BorderRadius => label().with_style(VisualStyle::new().border_radius(narrow)),
         StyleProperty::FontSize => {
@@ -413,16 +409,16 @@ fn typed_length(property: StyleProperty, px: i32) -> Node {
             label()
                 .with_style(VisualStyle::new().typography(typography(narrow, d.weight, &d.family)))
         }
-        StyleProperty::PaddingTop
-        | StyleProperty::PaddingEnd
-        | StyleProperty::PaddingBottom
-        | StyleProperty::PaddingStart => column(ColumnStyle::new().padding(edges(24))),
-        StyleProperty::MarginTop
-        | StyleProperty::MarginEnd
-        | StyleProperty::MarginBottom
-        | StyleProperty::MarginStart => laid_out(layout.margin(edges(0))),
-        StyleProperty::Width => laid_out(layout.width(SizeMode::Fixed(px.unsigned_abs()))),
-        StyleProperty::Height => laid_out(layout.height(SizeMode::Fixed(px.unsigned_abs()))),
+        StyleProperty::PaddingTop => padded(|padding| &mut padding.top),
+        StyleProperty::PaddingEnd => padded(|padding| &mut padding.end),
+        StyleProperty::PaddingBottom => padded(|padding| &mut padding.bottom),
+        StyleProperty::PaddingStart => padded(|padding| &mut padding.start),
+        StyleProperty::MarginTop => laid_out(layout.margin(Margin { top: px, ..none })),
+        StyleProperty::MarginEnd => laid_out(layout.margin(Margin { end: px, ..none })),
+        StyleProperty::MarginBottom => laid_out(layout.margin(Margin { bottom: px, ..none })),
+        StyleProperty::MarginStart => laid_out(layout.margin(Margin { start: px, ..none })),
+        StyleProperty::Width => laid_out(layout.width(SizeMode::Fixed(long))),
+        StyleProperty::Height => laid_out(layout.height(SizeMode::Fixed(long))),
         StyleProperty::MinWidth => laid_out(layout.constraints(bounds.with_min_width(px))),
         StyleProperty::MinHeight => laid_out(layout.constraints(bounds.with_min_height(px))),
         StyleProperty::MaxWidth => laid_out(layout.constraints(bounds.with_max_width(px))),
@@ -731,7 +727,7 @@ fn a_negative_margin_of_a_token_is_negative() {
         let utility = set(vocabulary.resolve_classes(class).unwrap());
         let mut tree = ComponentTree::new(Show(label().with_class(utility)));
         tree.set_theme(theme.clone()).unwrap();
-        let layout = LayoutStyle::new().margin(EdgeInsets::all(px));
+        let layout = LayoutStyle::new().margin(Margin::all(px));
         let typed = Node::label_with_layout("l", "text", layout);
         assert_typed_eq(&tree.view(), &resolved(typed));
     }

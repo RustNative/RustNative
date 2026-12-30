@@ -78,7 +78,7 @@ it holds.
 `&str`, `Vec<T>`, arrays `[T; N]`, `Option<T>`, `Result<T, E>`, tuples, the
 module's own structs and enums, shared references `&T`, `&mut T` where
 [References and copies](#references-and-copies) allows it, and the framework types a view uses (`Node`, `NodeId`,
-`Event` and its payloads, `LayoutStyle`, `SizeMode`, `EdgeInsets`,
+`Event` and its payloads, `LayoutStyle`, `SizeMode`, `EdgeInsets`, `Margin`,
 `Typography`, `AccessibilityInfo` and its roles, `InputInterest` and
 `GesturePolicy` (`Node::with_input`), `KeyCode`, `CalendarDate`,
 and the other types in `rustnative_core`'s view vocabulary).

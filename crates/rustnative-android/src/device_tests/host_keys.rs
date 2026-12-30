@@ -84,7 +84,7 @@ fn told(density: f32, direction: LayoutDirection) -> Told {
         let activity = test_activity();
         java(Class::Probe, "window", "(Landroid/app/Activity;)[I", &[Arg::Obj(&activity)]).ints()
     });
-    let dp = |pixels: i32| i32::try_from(to_dp(pixels, density)).unwrap_or(0);
+    let dp = |pixels: i32| to_dp(pixels, density);
     let (left, right) = (dp(facts[0]), dp(facts[2]));
     let (start, end) =
         if direction == LayoutDirection::Rtl { (right, left) } else { (left, right) };

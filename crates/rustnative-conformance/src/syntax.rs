@@ -5,7 +5,7 @@
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, Alignment, AnimatedProperty, Color, CommandId, Component,
     Constraints, Cursor, DrawList, EdgeInsets, Event, InputInterest, ItemExtent, LayoutDirection,
-    Node, Overflow, Paint, RectF, SizeMode, Transition, VirtualListStyle, VisualStyle,
+    Margin, Node, Overflow, Paint, RectF, SizeMode, Transition, VirtualListStyle, VisualStyle,
 };
 
 /// The command every `command` case binds.
@@ -78,7 +78,7 @@ pub fn emphasized(node: Node) -> Node {
 
 /// Values every layout case uses.
 pub mod values {
-    use super::{Alignment, EdgeInsets, LayoutDirection, Overflow, SizeMode};
+    use super::{Alignment, EdgeInsets, LayoutDirection, Margin, Overflow, SizeMode};
 
     /// A grid's tracks: a fixed label column and a filling field column.
     #[must_use]
@@ -95,7 +95,7 @@ pub mod values {
     /// A fill height.
     pub const HEIGHT: SizeMode = SizeMode::Fill;
     /// A margin.
-    pub const MARGIN: EdgeInsets = EdgeInsets::logical(1, 2, 3, 4);
+    pub const MARGIN: Margin = Margin::logical(1, 2, 3, -4);
     /// A padding.
     pub const PADDING: EdgeInsets = EdgeInsets::all(8);
     /// An alignment.

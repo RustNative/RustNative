@@ -393,10 +393,10 @@ mod layout_laws {
     use proptest::prelude::*;
 
     use rustnative_core::{
-        Alignment, ColumnStyle, Constraints, DefaultIntrinsicMeasurer, EdgeInsets, ExtentCache,
-        GridPlacement, GridStyle, IntrinsicMeasurer, ItemExtent, LayoutDirection, LayoutEngine,
-        LayoutResult, LayoutStyle, Node, NodeId, NodeKind, RowStyle, Size, SizeMode, Track,
-        TreeSnapshot, VirtualListStyle,
+        Alignment, ColumnStyle, Constraints, DefaultIntrinsicMeasurer, ExtentCache, GridPlacement,
+        GridStyle, IntrinsicMeasurer, ItemExtent, LayoutDirection, LayoutEngine, LayoutResult,
+        LayoutStyle, Margin, Node, NodeId, NodeKind, RowStyle, Size, SizeMode, Track, TreeSnapshot,
+        VirtualListStyle,
     };
 
     /// A tree's shape; keys are assigned when it is built, so every
@@ -426,7 +426,7 @@ mod layout_laws {
 
     fn style() -> impl Strategy<Value = LayoutStyle> {
         (mode(), mode(), 0i32..12, 0i32..12).prop_map(|(width, height, horizontal, vertical)| {
-            LayoutStyle::new().width(width).height(height).margin(EdgeInsets {
+            LayoutStyle::new().width(width).height(height).margin(Margin {
                 top: vertical,
                 end: horizontal,
                 bottom: vertical,
@@ -524,10 +524,12 @@ mod layout_laws {
 
     /// For each column or row: its padding, gap, and whether it lays out
     /// along x.
-    fn flow(node: &rustnative_core::TreeNode) -> Option<(EdgeInsets, i32, bool)> {
+    fn flow(node: &rustnative_core::TreeNode) -> Option<(Margin, i32, bool)> {
         match node.kind {
-            NodeKind::Row => node.row_style.map(|style| (style.padding, style.gap, true)),
-            NodeKind::Column => node.column_style.map(|style| (style.padding, style.gap, false)),
+            NodeKind::Row => node.row_style.map(|style| (style.padding.into(), style.gap, true)),
+            NodeKind::Column => {
+                node.column_style.map(|style| (style.padding.into(), style.gap, false))
+            }
             _ => None,
         }
     }
@@ -585,7 +587,7 @@ mod layout_laws {
                 .collect::<Vec<_>>();
             children.push(Shape::Leaf {
                 text: 1,
-                layout: along(SizeMode::Fill).margin(EdgeInsets::all(margin)),
+                layout: along(SizeMode::Fill).margin(Margin::all(margin)),
             });
             let snapshot = tree(&[Shape::Container {
                 row,
@@ -599,7 +601,7 @@ mod layout_laws {
             let filling = snapshot.children_of(container.id).last().expect("pushed");
             let (outer, rect) = (output.rects[&container.id], output.rects[&filling.id]);
             let (padding, _, _) = flow(container).expect("a row or a column");
-            let root = ColumnStyle::new().padding;
+            let root = Margin::from(ColumnStyle::new().padding);
             if row {
                 prop_assert_eq!(outer.width, 5000 - root.start - root.end);
                 prop_assert_eq!(rect.x + rect.width + margin + padding.end, outer.width);
@@ -631,7 +633,7 @@ mod layout_laws {
                     LayoutStyle::new()
                         .width(SizeMode::Fixed(size.0))
                         .height(SizeMode::Fixed(size.1))
-                        .margin(EdgeInsets::all(*margin))
+                        .margin(Margin::all(*margin))
                         .grid(GridPlacement::at(at.0, at.1).span(span.0, span.1)),
                 )
             });
@@ -713,7 +715,7 @@ mod layout_laws {
                         [],
                         LayoutStyle::new()
                             .height(SizeMode::Fixed(*height))
-                            .margin(EdgeInsets { top: *margin, end: 0, bottom: 1, start: 0 }),
+                            .margin(Margin { top: *margin, end: 0, bottom: 1, start: 0 }),
                         ColumnStyle::new(),
                     )
                     .with_item_index(first + offset)
@@ -785,7 +787,7 @@ mod layout_laws {
             let layout_style = LayoutStyle::new()
                 .width(SizeMode::Fixed(value(0).unsigned_abs()))
                 .height(SizeMode::Fixed(value(1).unsigned_abs()))
-                .margin(EdgeInsets::all(value(2)))
+                .margin(Margin::all(value(2)))
                 .constraints(
                     Constraints::new()
                         .with_min_width(value(3))
@@ -919,9 +921,9 @@ mod incremental_reconcile {
 
     use rustnative_core::{
         AccessibilityInfo, AccessibilityRole, AccessibilityTree, Alignment, ColumnStyle,
-        DefaultIntrinsicMeasurer, EdgeInsets, GridPlacement, GridStyle, ItemExtent, LayoutCache,
-        LayoutDirection, LayoutEngine, LayoutStyle, Node, RowStyle, Size, SizeMode, Theme, Track,
-        TreeDiff, TreeSnapshot, VirtualListStyle, VirtualLists,
+        DefaultIntrinsicMeasurer, GridPlacement, GridStyle, ItemExtent, LayoutCache,
+        LayoutDirection, LayoutEngine, LayoutStyle, Margin, Node, RowStyle, Size, SizeMode, Theme,
+        Track, TreeDiff, TreeSnapshot, VirtualListStyle, VirtualLists,
     };
 
     /// What a container lays its children out as.
@@ -947,12 +949,12 @@ mod incremental_reconcile {
         let plain = LayoutStyle::new();
         match style % 11 {
             1 => plain.width(SizeMode::Fixed(50)),
-            2 => plain.width(SizeMode::Auto).margin(EdgeInsets::all(3)),
+            2 => plain.width(SizeMode::Auto).margin(Margin::all(3)),
             3 => plain.height(SizeMode::Fixed(40)),
             4 => plain.width(SizeMode::Auto).align_self(Alignment::End),
             5 => plain.direction(LayoutDirection::Rtl),
             6 => plain.height(SizeMode::Fill),
-            7 => plain.margin(EdgeInsets { top: 1, end: 4, bottom: 2, start: 0 }),
+            7 => plain.margin(Margin { top: 1, end: 4, bottom: 2, start: 0 }),
             8 => plain.width(SizeMode::Auto).align_self(Alignment::Center),
             // In a grid; anywhere else it says nothing.
             9 => plain.grid(GridPlacement::at(0, 0).span(2, 1)),
@@ -2141,8 +2143,8 @@ mod flexbox {
     };
 
     use rustnative_core::{
-        Alignment, ColumnStyle, EdgeInsets, IntrinsicMeasurer, LayoutEngine, LayoutStyle, Node,
-        NodeId, NodeKind, RowStyle, Size, SizeMode, TreeSnapshot,
+        Alignment, ColumnStyle, EdgeInsets, IntrinsicMeasurer, LayoutEngine, LayoutStyle, Margin,
+        Node, NodeId, NodeKind, RowStyle, Size, SizeMode, TreeSnapshot,
     };
 
     /// Every length is a multiple of this, so that space shared by two or
@@ -2190,7 +2192,7 @@ mod flexbox {
     }
 
     fn insets() -> impl Strategy<Value = EdgeInsets> {
-        let side = || units(0..12).prop_map(SizeMode::px);
+        let side = || units(0..12);
         (side(), side(), side(), side()).prop_map(|(top, end, bottom, start)| EdgeInsets {
             top,
             end,
@@ -2254,7 +2256,7 @@ mod flexbox {
     /// it, with the identity of each node made so far.
     struct Pair {
         web: TaffyTree<String>,
-        ids: Vec<(NodeId, taffy::NodeId, EdgeInsets)>,
+        ids: Vec<(NodeId, taffy::NodeId, Margin)>,
     }
 
     impl Pair {
@@ -2262,7 +2264,7 @@ mod flexbox {
             let key = format!("n{}", self.ids.len());
             let id = NodeId::from_key(&key);
             let at = self.ids.len();
-            self.ids.push((id, taffy::NodeId::new(0), EdgeInsets::all(0)));
+            self.ids.push((id, taffy::NodeId::new(0), Margin::all(0)));
             let (layout, mut style) = css(item.layout, row, align);
             let (node, made) = match &item.content {
                 Content::Text(letters) => {
@@ -2273,8 +2275,8 @@ mod flexbox {
                 Content::Flow { row, gap, padding, align, items } => {
                     let (nodes, ids): (Vec<_>, Vec<_>) =
                         items.iter().map(|item| self.add(item, *row, *align)).unzip();
-                    self.ids[at].2 = *padding;
-                    style.padding = sides(*padding);
+                    self.ids[at].2 = Margin::from(*padding);
+                    style.padding = sides(self.ids[at].2);
                     style.gap = taffy::Size { width: px(*gap), height: px(*gap) };
                     let node = if *row {
                         let style = RowStyle::new().gap(*gap).padding(*padding).align_items(*align);
@@ -2298,7 +2300,7 @@ mod flexbox {
         length(value as f32)
     }
 
-    fn sides<T: FromLength>(insets: EdgeInsets) -> taffy::Rect<T> {
+    fn sides<T: FromLength>(insets: Margin) -> taffy::Rect<T> {
         taffy::Rect {
             left: px(insets.start),
             right: px(insets.end),

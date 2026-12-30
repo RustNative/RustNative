@@ -604,8 +604,8 @@ pub mod outside {
 pub mod copied {
     use super::outside::Spot;
     use rustnative_core::{
-        ColumnStyle, Constraints, EdgeInsets, Event, KeyModifiers, LayoutStyle, Node, Point,
-        SizeMode,
+        ColumnStyle, Constraints, EdgeInsets, Event, KeyModifiers, LayoutStyle, Margin, Node,
+        Point, SizeMode,
     };
     use rustnative_web::Effects;
     use rustnative_web::capability::Position;
@@ -678,6 +678,11 @@ pub mod copied {
                     ),
                     Node::label_with_layout("free", "f", base.constraints(limits)),
                     Node::label_with_layout("plain", "p", base),
+                    Node::label_with_layout(
+                        "over",
+                        "o",
+                        base.margin(Margin::logical(-4, 2, 0, -1)),
+                    ),
                     Node::column_with_layout("tight", [], base, style.gap(1)),
                 ],
                 base,
@@ -1280,6 +1285,7 @@ fn every_framework_type_is_copied_as_rust_copies_it() {
         rustnative_core::LayoutStyle,
         rustnative_core::SizeMode,
         rustnative_core::EdgeInsets,
+        rustnative_core::Margin,
         rustnative_core::Constraints,
         rustnative_core::Alignment,
         rustnative_core::Overflow,

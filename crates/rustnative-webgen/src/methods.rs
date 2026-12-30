@@ -53,6 +53,15 @@ pub fn event_fields(variant: &str) -> Option<Vec<(String, Ty)>> {
     })
 }
 
+/// The numbers of `EdgeInsets`, or of a `Margin`, and its type.
+fn edges(name: &str) -> (Ty, Ty) {
+    if name == "Margin" {
+        (Ty::Int(IntK::I32), Ty::Margin)
+    } else {
+        (Ty::Int(IntK::U32), Ty::Insets)
+    }
+}
+
 /// A framework struct's fields, for patterns.
 pub fn framework_struct_fields(name: &str) -> Option<Vec<(String, Ty)>> {
     Some(match name {
@@ -60,9 +69,9 @@ pub fn framework_struct_fields(name: &str) -> Option<Vec<(String, Ty)>> {
             .iter()
             .map(|field| ((*field).to_owned(), Ty::Bool))
             .collect(),
-        "EdgeInsets" => ["top", "end", "bottom", "start"]
+        "EdgeInsets" | "Margin" => ["top", "end", "bottom", "start"]
             .iter()
-            .map(|field| ((*field).to_owned(), Ty::Int(IntK::I32)))
+            .map(|field| ((*field).to_owned(), edges(name).0))
             .collect(),
         "Typography" => vec![
             ("family".into(), Ty::Str),
@@ -149,6 +158,7 @@ pub fn framework_fields(ty: &Ty) -> Option<Vec<(String, Ty)>> {
         Ty::Position => framework_struct_fields("Position")?,
         Ty::FileData => framework_struct_fields("FileData")?,
         Ty::Insets => framework_struct_fields("EdgeInsets")?,
+        Ty::Margin => framework_struct_fields("Margin")?,
         Ty::Typography => framework_struct_fields("Typography")?,
         Ty::Opaque(kind) if kind == "VirtualRange" => {
             vec![("first".into(), USIZE), ("last_exclusive".into(), USIZE)]
@@ -1146,26 +1156,26 @@ impl Cx<'_> {
             ("ColumnStyle" | "RowStyle", "new" | "default") => {
                 Ok(V::new("rn.containerStyle()", Ty::Container))
             }
-            ("EdgeInsets", "all") => simple(
+            ("EdgeInsets" | "Margin", "all") => simple(
                 self,
                 call,
-                &[int(IntK::I32)],
+                &[edges(owner).0],
                 &|a| format!("rn.insets({0}, {0}, {0}, {0})", a[0]),
-                Ty::Insets,
+                edges(owner).1,
             ),
-            ("EdgeInsets", "symmetric") => simple(
+            ("EdgeInsets" | "Margin", "symmetric") => simple(
                 self,
                 call,
-                &[int(IntK::I32), int(IntK::I32)],
+                &[edges(owner).0, edges(owner).0],
                 &|a| format!("rn.insets({0}, {1}, {0}, {1})", a[0], a[1]),
-                Ty::Insets,
+                edges(owner).1,
             ),
-            ("EdgeInsets", "logical") => simple(
+            ("EdgeInsets" | "Margin", "logical") => simple(
                 self,
                 call,
-                &[int(IntK::I32), int(IntK::I32), int(IntK::I32), int(IntK::I32)],
+                &[edges(owner).0, edges(owner).0, edges(owner).0, edges(owner).0],
                 &|a| format!("rn.insets({}, {}, {}, {})", a[0], a[1], a[2], a[3]),
-                Ty::Insets,
+                edges(owner).1,
             ),
             ("Constraints", "new" | "default") => Ok(V::new(
                 "{ min_width: 0, max_width: null, min_height: 0, max_height: null }",
@@ -3567,9 +3577,10 @@ pub(crate) fn framework_struct(
         );
     }
     let (fields, ty, wrap): (Vec<(String, Ty)>, Ty, Option<String>) = match (owner, name) {
-        (_, "EdgeInsets" | "Typography" | "KeyModifiers") => {
+        (_, "EdgeInsets" | "Margin" | "Typography" | "KeyModifiers") => {
             let ty = match name {
                 "EdgeInsets" => Ty::Insets,
+                "Margin" => Ty::Margin,
                 "Typography" => Ty::Typography,
                 _ => Ty::Modifiers,
             };

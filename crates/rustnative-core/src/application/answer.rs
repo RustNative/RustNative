@@ -602,7 +602,7 @@ fn explain_layout(
             constraints.max_height().map_or("∞".into(), |max| max.to_string()),
         ));
     }
-    if node.layout.margin != crate::layout::EdgeInsets::default() {
+    if node.layout.margin != crate::layout::Margin::default() {
         reasons.push(format!("margin {:?}", node.layout.margin));
     }
     if let Some(alignment) = node.layout.align_self {

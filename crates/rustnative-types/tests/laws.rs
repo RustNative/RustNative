@@ -73,7 +73,7 @@ fn packed_colours_keep_every_byte() {
 mod property {
     use proptest::prelude::*;
     use rustnative_types::{
-        Alignment, EdgeInsets, LayoutDirection, Overflow, Point, Rect, Size, SizeMode,
+        Alignment, EdgeInsets, LayoutDirection, Margin, Overflow, Point, Rect, Size, SizeMode,
     };
 
     use super::*;
@@ -180,11 +180,18 @@ mod property {
             eq_laws(&Rect::new(a, b, c, d), &Rect::new(e, f, g, h), &Rect::new(i, j, k, l))?;
             eq_laws(&Point::new(a, b), &Point::new(c, d), &Point::new(e, f))?;
             eq_laws(
-                &EdgeInsets::logical(a, b, c, d),
-                &EdgeInsets::logical(e, f, g, h),
-                &EdgeInsets::logical(i, j, k, l),
+                &Margin::logical(a, b, c, d),
+                &Margin::logical(e, f, g, h),
+                &Margin::logical(i, j, k, l),
             )?;
             let [u, v, w, x, y, z] = uints;
+            let insets = EdgeInsets::logical(u, v, w, x);
+            eq_laws(&insets, &EdgeInsets::logical(w, x, y, z), &EdgeInsets::logical(y, z, u, v))?;
+            // As a margin, insets keep their order and are never negative.
+            let margin = Margin::from(insets);
+            let edges = [margin.top, margin.end, margin.bottom, margin.start];
+            prop_assert_eq!(edges, [u, v, w, x].map(SizeMode::px));
+            prop_assert!(edges.iter().all(|edge| *edge >= 0) && margin.horizontal() >= 0);
             eq_laws(&Size::new(u, v), &Size::new(w, x), &Size::new(y, z))?;
             let [p, q, r] = picks;
             let mode = |pick: usize, value| [SizeMode::Auto, SizeMode::Fixed(value), SizeMode::Fill][pick % 3];

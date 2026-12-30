@@ -19,7 +19,7 @@ use rustnative_conformance::suites::read_only::{Kind, Value::Choice};
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, CalendarDate, Color, ColumnStyle, Constraints,
     ControlState, Cursor, DrawList, EdgeInsets, GridPlacement, GridStyle, HttpRequest, ItemExtent,
-    LayoutDirection, LayoutStyle, Method, Node, Paint, RectF, RowStyle, SizeMode, Track,
+    LayoutDirection, LayoutStyle, Margin, Method, Node, Paint, RectF, RowStyle, SizeMode, Track,
     Typography, VirtualListStyle, VisualStyle, classes,
 };
 use rustnative_web::css::StyleSheet;
@@ -87,6 +87,13 @@ fn kept_lists() -> [Node; 3] {
 fn in_family(key: &str, family: &str) -> Node {
     let typography = Typography { family: family.into(), size: 18, weight: 400 };
     Node::label(key, "a").with_style(VisualStyle::new().typography(typography))
+}
+
+/// Past `i32::MAX` both sides saturate (`SizeMode::px`).
+fn huge() -> Node {
+    let size = SizeMode::Fixed(u32::MAX);
+    Node::label_with_layout("huge", "Huge", LayoutStyle::new().width(size).height(size))
+        .with_style(VisualStyle::new().padding(EdgeInsets::all(u32::MAX)))
 }
 
 fn corpus() -> Vec<Node> {
@@ -162,15 +169,10 @@ fn corpus() -> Vec<Node> {
                     "Fixed",
                     LayoutStyle::new()
                         .width(SizeMode::Fixed(120))
-                        .margin(EdgeInsets::logical(1, 2, 3, 4))
+                        .margin(Margin::logical(1, 2, 3, -4))
                         .constraints(Constraints::new().with_min_width(10).with_max_height(90)),
                 ),
-                // Past i32::MAX both sides saturate (`SizeMode::px`).
-                Node::label_with_layout(
-                    "huge",
-                    "Huge",
-                    LayoutStyle::new().width(SizeMode::Fixed(u32::MAX)).height(SizeMode::Fixed(u32::MAX)),
-                ),
+                huge(),
                 Node::label_with_layout(
                     "centered",
                     "Centered",

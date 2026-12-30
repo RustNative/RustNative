@@ -4,7 +4,8 @@
 #![cfg(feature = "serde")]
 
 use rustnative_types::{
-    Alignment, Color, EdgeInsets, LayoutDirection, Overflow, Point, Rect, Scalar, Size, SizeMode,
+    Alignment, Color, EdgeInsets, LayoutDirection, Margin, Overflow, Point, Rect, Scalar, Size,
+    SizeMode,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -25,7 +26,8 @@ fn every_value_type_has_its_pinned_form() -> Result<(), serde_json::Error> {
     pinned(&Size::new(5, 6), r#"{"width":5,"height":6}"#)?;
     pinned(&Rect::new(-1, 2, 3, 4), r#"{"x":-1,"y":2,"width":3,"height":4}"#)?;
     pinned(&Point::new(-7, 8), r#"{"x":-7,"y":8}"#)?;
-    pinned(&EdgeInsets::logical(1, 2, 3, -4), r#"{"top":1,"end":2,"bottom":3,"start":-4}"#)?;
+    pinned(&EdgeInsets::logical(1, 2, 3, 4), r#"{"top":1,"end":2,"bottom":3,"start":4}"#)?;
+    pinned(&Margin::logical(1, 2, 3, -4), r#"{"top":1,"end":2,"bottom":3,"start":-4}"#)?;
     pinned(&SizeMode::Auto, r#""Auto""#)?;
     pinned(&SizeMode::Fixed(9), r#"{"Fixed":9}"#)?;
     pinned(&SizeMode::Fill, r#""Fill""#)?;
@@ -38,6 +40,27 @@ fn every_value_type_has_its_pinned_form() -> Result<(), serde_json::Error> {
     pinned(&Overflow::Scroll, r#""Scroll""#)?;
     pinned(&LayoutDirection::Ltr, r#""Ltr""#)?;
     pinned(&LayoutDirection::Rtl, r#""Rtl""#)?;
+    Ok(())
+}
+
+// L0-F4 (A50): insets were `i32`, and a negative one could be written. It is
+// read as nothing, by a format that knows its types as by JSON, and what is
+// written is still an `i32`.
+#[test]
+fn a_negative_inset_that_was_stored_is_nothing() -> Result<(), serde_json::Error> {
+    use serde::Deserialize;
+    use serde::de::value::{Error, MapDeserializer};
+    let json = r#"{"top":-1,"end":-2147483648,"bottom":3,"start":-4}"#;
+    let read = EdgeInsets::logical(0, 0, 3, 0);
+    assert_eq!(serde_json::from_str::<EdgeInsets>(json)?, read);
+    let typed = [("top", -1_i32), ("end", i32::MIN), ("bottom", 3), ("start", -4)];
+    let typed = MapDeserializer::<_, Error>::new(typed.into_iter());
+    assert_eq!(EdgeInsets::deserialize(typed), Ok(read));
+    let most = serde_json::to_string(&EdgeInsets::all(u32::MAX))?;
+    assert_eq!(
+        serde_json::from_str::<EdgeInsets>(&most)?,
+        EdgeInsets::all(i32::MAX.unsigned_abs())
+    );
     Ok(())
 }
 

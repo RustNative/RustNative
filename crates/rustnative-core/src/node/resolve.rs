@@ -14,7 +14,7 @@ use rustnative_style::family::{self, FontFamily};
 use rustnative_style::{ConditionEnv, Keyword, State, StyleProperty, StyleValue, ValueKind};
 
 use super::Node;
-use crate::geometry::{Alignment, Constraints, EdgeInsets, Overflow, SizeMode};
+use crate::geometry::{Alignment, Constraints, EdgeInsets, Margin, Overflow, SizeMode};
 use crate::input::Scalar;
 use crate::style::{ControlState, Theme, Typography, VisualStyle};
 
@@ -202,12 +202,22 @@ fn apply_visual(
     };
 }
 
-fn edge(insets: &mut EdgeInsets, property: StyleProperty, value: i32) {
+fn pad(padding: &mut EdgeInsets, property: StyleProperty, value: u32) {
     match property {
-        StyleProperty::PaddingTop | StyleProperty::MarginTop => insets.top = value,
-        StyleProperty::PaddingEnd | StyleProperty::MarginEnd => insets.end = value,
-        StyleProperty::PaddingBottom | StyleProperty::MarginBottom => insets.bottom = value,
-        StyleProperty::PaddingStart | StyleProperty::MarginStart => insets.start = value,
+        StyleProperty::PaddingTop => padding.top = value,
+        StyleProperty::PaddingEnd => padding.end = value,
+        StyleProperty::PaddingBottom => padding.bottom = value,
+        StyleProperty::PaddingStart => padding.start = value,
+        _ => {}
+    }
+}
+
+fn space(margin: &mut Margin, property: StyleProperty, value: i32) {
+    match property {
+        StyleProperty::MarginTop => margin.top = value,
+        StyleProperty::MarginEnd => margin.end = value,
+        StyleProperty::MarginBottom => margin.bottom = value,
+        StyleProperty::MarginStart => margin.start = value,
         _ => {}
     }
 }
@@ -248,15 +258,16 @@ fn apply_normal(
         | StyleProperty::PaddingEnd
         | StyleProperty::PaddingBottom
         | StyleProperty::PaddingStart => {
-            let Some(length) = length else { return };
+            // A negative one is no declaration, as in a browser.
+            let Some(length) = length.and_then(|px| u32::try_from(px).ok()) else { return };
             if matches!(node, Node::Column(_) | Node::Row(_)) {
-                node.with_container_fields(|padding, _, _, _| edge(padding, property, length));
+                node.with_container_fields(|padding, _, _, _| pad(padding, property, length));
             } else {
                 // A leaf's padding is its visual style's (the host's own
                 // content inset, when it has one).
                 let style = node.visual_style_mut();
                 let mut padding = style.padding_override().unwrap_or_default();
-                edge(&mut padding, property, length);
+                pad(&mut padding, property, length);
                 *style = std::mem::take(style).padding(padding);
             }
         }
@@ -265,7 +276,7 @@ fn apply_normal(
         | StyleProperty::MarginBottom
         | StyleProperty::MarginStart => {
             if let Some(length) = length {
-                edge(&mut node.layout_mut().margin, property, length);
+                space(&mut node.layout_mut().margin, property, length);
             }
         }
         StyleProperty::Width | StyleProperty::Height => {

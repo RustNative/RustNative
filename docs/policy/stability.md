@@ -99,6 +99,7 @@ reports every affected position.
 | 0.1.0 | `WorkConstraints::deadline` (`Constraints` in `rustnative-data`) became `max_delay`: a time from when the job is scheduled, on every host. `BackgroundWork` read it as a time on its clock (`rustnative-data`'s notes) | None possible: what was `now + delay` becomes `delay`, and only the application knows which it wrote. The new name makes each use a compile error. |
 | 0.1.0 | `SyntheticTerminal::take_written` keeps at most 1 MiB between takes (U32; `docs/tui.md`) | None possible; `take_written_counted` says what a take left out. |
 | 0.1.0 | `Platform::run` takes the application itself, and its error is a `RunError`, which has the application when the start was refused; `Application::take` is gone (U51, A49; `rustnative_core`'s migration notes) | Not written yet (`OWED.md`): `.run(&mut application)` becomes `.run(application)`. rustc names every such call, the `mut` that is then too much, and each `Platform` of an application's own. |
+| 0.1.0 | `EdgeInsets` holds `u32`s, and a margin, which may be negative, is a `Margin` of `i32`s; `LayoutStyle::margin` is no `const fn` (U51, A50; `rustnative_core`'s migration notes) | None possible: whether a computed `i32` may be below zero, and what it means then, is the author's to say. A literal that is not negative compiles as it is; rustc names every other place. |
 
 ## MSRV
 

@@ -697,6 +697,19 @@
 //!   shown as `pl.ftl:3: …`, as the other problems were, not `pl.ftl line 3: …`,
 //!   and two catalogues for one locale as `pl.ftl: two catalogues …`.
 //!
+//! # Migration notes (2026-12, `U51`): lengths that cannot be negative
+//!
+//! - **[`EdgeInsets`] holds `u32`s**: a negative padding does not compile.
+//!   One that is computed says what it is below zero:
+//!   `EdgeInsets::all(wide.saturating_sub(8))`.
+//! - **A margin is a [`Margin`]** of `i32`s, `LayoutStyle::margin`'s field
+//!   included. The builder takes `EdgeInsets` as before, for a margin that is
+//!   not negative; `EdgeInsets::all(-4)` becomes `Margin::all(-4)`. It takes
+//!   `impl Into<Margin>`, so it is no `const fn` any more: a `const` layout
+//!   sets the field.
+//! - **What was stored or is sent** is read as before, a negative padding as
+//!   0, and written in the same form.
+//!
 //! # Migration notes (2026-12, `U51`): a run owns its application
 //!
 //! [`Platform::run`] takes the application itself and not a borrow of it:
@@ -1024,8 +1037,8 @@ pub use event::{BackEdge, BackPhase, Event, SharedContent, SharedItem};
 pub use extents::{Axis, ExtentCache, ItemExtent, ScrollAnchor, VirtualListStyle, VirtualRange};
 pub use geometry::{
     Alignment, ColumnStyle, Constraints, ContentSize, EdgeInsets, GridPlacement, GridStyle,
-    LayoutDirection, LayoutStyle, Overflow, Point, Rect, RowStyle, ScrollOffset, ScrollPort, Size,
-    SizeMode, Track, content_clip, scroll_into_view,
+    LayoutDirection, LayoutStyle, Margin, Overflow, Point, Rect, RowStyle, ScrollOffset,
+    ScrollPort, Size, SizeMode, Track, content_clip, scroll_into_view,
 };
 pub use grant::{Grant, GrantSet, Granted, ScopedServices};
 pub use graphics::{

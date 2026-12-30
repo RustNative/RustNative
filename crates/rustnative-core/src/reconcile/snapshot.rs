@@ -669,24 +669,28 @@ pub(super) fn map_node(
     horizontal: &dyn Fn(i32) -> i32,
     vertical: &dyn Fn(i32) -> i32,
 ) {
-    use crate::geometry::{Constraints, EdgeInsets, SizeMode, Track};
+    use crate::geometry::{Constraints, EdgeInsets, Margin, SizeMode, Track};
+    // A mapping that sends a length below zero leaves nothing of it, but for
+    // a margin.
+    let length = |value: u32, axis: &dyn Fn(i32) -> i32| {
+        u32::try_from(axis(SizeMode::px(value))).unwrap_or(0)
+    };
     let insets = |insets: EdgeInsets| EdgeInsets {
-        top: vertical(insets.top),
-        end: horizontal(insets.end),
-        bottom: vertical(insets.bottom),
-        start: horizontal(insets.start),
+        top: length(insets.top, vertical),
+        end: length(insets.end, horizontal),
+        bottom: length(insets.bottom, vertical),
+        start: length(insets.start, horizontal),
     };
     let size = |mode: SizeMode, axis: &dyn Fn(i32) -> i32| match mode {
-        // A mapping that sends a fixed size below zero leaves it empty.
-        SizeMode::Fixed(value) => {
-            SizeMode::Fixed(u32::try_from(axis(SizeMode::px(value))).unwrap_or(0))
-        }
+        SizeMode::Fixed(value) => SizeMode::Fixed(length(value, axis)),
         other => other,
     };
     let layout = &mut node.layout;
     layout.width = size(layout.width, horizontal);
     layout.height = size(layout.height, vertical);
-    layout.margin = insets(layout.margin);
+    let Margin { top, end, bottom, start } = layout.margin;
+    layout.margin =
+        Margin::logical(vertical(top), horizontal(end), vertical(bottom), horizontal(start));
     let old = layout.constraints;
     let mut constraints = Constraints::new()
         .with_min_width(horizontal(old.min_width()))
@@ -711,14 +715,12 @@ pub(super) fn map_node(
         grid.gap = vertical(grid.gap);
         for track in &mut grid.columns {
             if let Track::Fixed(value) = track {
-                *value = u32::try_from(horizontal(i32::try_from(*value).unwrap_or(i32::MAX)))
-                    .unwrap_or(0);
+                *value = length(*value, horizontal);
             }
         }
         for track in &mut grid.rows {
             if let Track::Fixed(value) = track {
-                *value =
-                    u32::try_from(vertical(i32::try_from(*value).unwrap_or(i32::MAX))).unwrap_or(0);
+                *value = length(*value, vertical);
             }
         }
     }
@@ -782,6 +784,29 @@ mod tests {
             TreeSnapshot::from_node(&form(true)).unwrap(),
             TreeSnapshot::from_node(&off).unwrap()
         );
+    }
+
+    // A50: a mapping that takes more off a length than there is.
+    #[test]
+    fn a_length_mapped_below_zero_is_nothing_but_for_a_margin() {
+        use crate::geometry::{EdgeInsets, Margin};
+        let padding = EdgeInsets::logical(4, 12, 4, 12);
+        let leaf = crate::style::VisualStyle::new().padding(padding);
+        let view = Node::column_with_layout(
+            "root",
+            [Node::label("leaf", "x").with_style(leaf)],
+            LayoutStyle::new().margin(padding),
+            ColumnStyle::new().padding(padding),
+        );
+        // With a theme, which is what a leaf's padding is resolved with.
+        let mut snapshot = TreeSnapshot::from_node_with_theme(&view, &Theme::default()).unwrap();
+        snapshot.map_lengths(|x| x - 10, |y| y - 10);
+        let mapped = EdgeInsets::logical(0, 2, 0, 2);
+        let root = snapshot.ordered_nodes()[0];
+        assert_eq!(root.column_style.unwrap().padding, mapped);
+        assert_eq!(root.layout.margin, Margin::logical(-6, 2, -6, 2));
+        let leaf = snapshot.get(NodeId::from_key("leaf")).unwrap();
+        assert_eq!(leaf.visual_style.properties().padding_override(), Some(mapped));
     }
 
     #[test]

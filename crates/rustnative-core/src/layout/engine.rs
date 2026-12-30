@@ -44,7 +44,7 @@ use std::collections::{HashMap, HashSet};
 use super::measure::{DefaultIntrinsicMeasurer, IntrinsicMeasurer};
 use crate::extents::{Axis, ExtentCache, ItemExtent, VirtualListStyle};
 use crate::geometry::{
-    Alignment, ContentSize, EdgeInsets, HOST_LENGTH, Overflow, Rect, ResolvedContainerStyle,
+    Alignment, ContentSize, HOST_LENGTH, Margin, Overflow, Rect, ResolvedContainerStyle,
     ScrollOffset, Size, SizeMode, Spanning, follow_content, origin_near, place_from, size_tracks,
 };
 use crate::identity::NodeId;
@@ -250,7 +250,7 @@ impl LayoutResult {
     /// let physical = result.physical_rects(&snapshot, LayoutDirection::Rtl);
     /// // In right-to-left, the first child sits at the right edge.
     /// let first = physical[&NodeId::from_key("first")];
-    /// assert_eq!(first.x + first.width, 200 - RowStyle::new().padding.start);
+    /// assert_eq!(first.x + first.width, 200 - SizeMode::px(RowStyle::new().padding.start));
     ///
     /// // The same row in markup:
     /// let markup = rustnative_core::rsx! {
@@ -992,13 +992,12 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         let Some(grid) = &node.grid else { return (0, 0) };
         let children = self.visible_children(node.id);
         let (placements, rows) = Self::grid_cells(grid, &children);
-        let inner = width.map(|width| width.saturating_sub(grid.padding.horizontal()).max(0));
+        let padding = Margin::from(grid.padding);
+        let inner = width.map(|width| width.saturating_sub(padding.horizontal()).max(0));
         let (widths, heights) = self.grid_tracks(grid, &children, &placements, rows, inner, None);
         (
-            track_span(&widths, grid.gap, 0, widths.len())
-                .saturating_add(grid.padding.horizontal()),
-            track_span(&heights, grid.gap, 0, heights.len())
-                .saturating_add(grid.padding.vertical()),
+            track_span(&widths, grid.gap, 0, widths.len()).saturating_add(padding.horizontal()),
+            track_span(&heights, grid.gap, 0, heights.len()).saturating_add(padding.vertical()),
         )
     }
 
@@ -1010,7 +1009,8 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         grid: &super::GridStyle,
         result: &mut LayoutResult,
     ) -> Size {
-        let content = inner_rect(rect, grid.padding);
+        let padding = Margin::from(grid.padding);
+        let content = inner_rect(rect, padding);
         let (placements, rows) = Self::grid_cells(grid, children);
         let (widths, heights) = self.grid_tracks(
             grid,
@@ -1061,11 +1061,11 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         }
         Size::new(
             u32::try_from(
-                track_span(&widths, gap, 0, widths.len()).saturating_add(grid.padding.horizontal()),
+                track_span(&widths, gap, 0, widths.len()).saturating_add(padding.horizontal()),
             )
             .unwrap_or(0),
             u32::try_from(
-                track_span(&heights, gap, 0, heights.len()).saturating_add(grid.padding.vertical()),
+                track_span(&heights, gap, 0, heights.len()).saturating_add(padding.vertical()),
             )
             .unwrap_or(0),
         )
@@ -1639,7 +1639,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                 self.grid_natural(node, None).0.saturating_add(self.scroll_gutter(node))
             }
             NodeKind::Column => {
-                let style = node.column_style.unwrap_or_default();
+                let style = ResolvedContainerStyle::from(node.column_style.unwrap_or_default());
                 let edges = style.padding.horizontal().saturating_add(self.scroll_gutter(node));
                 edges.saturating_add(
                     self.visible_children(node.id)
@@ -1653,7 +1653,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                 )
             }
             NodeKind::Row => {
-                let style = node.row_style.unwrap_or_default();
+                let style = ResolvedContainerStyle::from(node.row_style.unwrap_or_default());
                 let children = self.visible_children(node.id);
                 children
                     .iter()
@@ -1936,16 +1936,17 @@ fn child_gap_count(sibling_count: usize) -> i32 {
 
 /// A text leaf's own padding (its visual style's): the host insets its text
 /// by it inside the leaf's box, so the box is measured with it.
-fn leaf_padding(node: &TreeNode) -> EdgeInsets {
-    node.visual_style.properties().padding_override().unwrap_or_default()
+fn leaf_padding(node: &TreeNode) -> Margin {
+    node.visual_style.properties().padding_override().unwrap_or_default().into()
 }
 
-fn inner_rect(rect: Rect, padding: EdgeInsets) -> Rect {
+/// What `edges` leave of `rect`: a box's padding, or a cell's margin.
+fn inner_rect(rect: Rect, edges: Margin) -> Rect {
     Rect::new(
-        rect.x.saturating_add(padding.start),
-        rect.y.saturating_add(padding.top),
-        rect.width.saturating_sub(padding.horizontal()).max(0),
-        rect.height.saturating_sub(padding.vertical()).max(0),
+        rect.x.saturating_add(edges.start),
+        rect.y.saturating_add(edges.top),
+        rect.width.saturating_sub(edges.horizontal()).max(0),
+        rect.height.saturating_sub(edges.vertical()).max(0),
     )
 }
 
@@ -1967,6 +1968,7 @@ fn aligned_start(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geometry::EdgeInsets;
     use crate::layout::{ColumnStyle, Constraints, LayoutStyle};
     use crate::node::Node;
 
@@ -2314,7 +2316,7 @@ mod tests {
         let tree = virtual_rows(ItemExtent::Fixed(20), 0..5, 20);
         let rects = LayoutEngine::new().layout(&snapshot_of(&tree), Size::new(300, 400));
         let list = rects[&NodeId::from_key("list")];
-        assert_eq!(list.height, 400 - ColumnStyle::new().padding.vertical());
+        assert_eq!(list.height, 400 - SizeMode::px(ColumnStyle::new().padding.vertical()));
     }
 
     #[test]
@@ -2353,7 +2355,7 @@ mod tests {
     // an ordinary column does — the margin is in the slot, not the box.
     #[test]
     fn a_virtual_items_margin_is_counted_in_its_slot_not_its_box() {
-        let margin = EdgeInsets { top: 5, end: 0, bottom: 7, start: 0 };
+        let margin = Margin { top: 5, end: 0, bottom: 7, start: 0 };
         let rows = |extent: ItemExtent| {
             Node::column(
                 "root",
@@ -2470,7 +2472,7 @@ mod tests {
     #[test]
     fn a_leaf_whose_padding_alone_changes_is_laid_out_again() {
         let theme = crate::style::Theme::default();
-        let view = |padding: i32| {
+        let view = |padding: u32| {
             let style = crate::style::VisualStyle::new().padding(EdgeInsets::all(padding));
             let own_width = LayoutStyle::new().width(SizeMode::Auto);
             Node::row(
@@ -2558,10 +2560,47 @@ mod tests {
         assert!(next.y >= holder.y + holder.height, "the next label sits below the canvas");
     }
 
+    // A50: the most an inset holds is twice what layout counts to.
+    #[test]
+    fn a_padding_past_the_largest_length_is_the_largest() {
+        let laid_out = |most: u32| {
+            let padding = EdgeInsets::all(most);
+            let child = |key: &str| {
+                let style = crate::style::VisualStyle::new().padding(padding);
+                Node::label(format!("{key}-label"), "text").with_style(style)
+            };
+            let fixed = LayoutStyle::new().height(SizeMode::Fixed(40));
+            let grid = crate::GridStyle::new([crate::layout::Track::Auto]).padding(padding);
+            let tree = Node::column(
+                "root",
+                [
+                    Node::column_with_layout(
+                        "column",
+                        [child("column")],
+                        fixed,
+                        ColumnStyle::new().padding(padding),
+                    ),
+                    Node::row_with_layout(
+                        "row",
+                        [child("row")],
+                        fixed,
+                        crate::layout::RowStyle::new().padding(padding),
+                    ),
+                    Node::grid("grid", grid, LayoutStyle::new(), [child("grid")]),
+                ],
+            );
+            LayoutEngine::new().layout(&snapshot_of(&tree), Size::new(400, 300))
+        };
+        let rects = laid_out(u32::MAX);
+        assert_eq!(rects.len(), 7);
+        assert_eq!(rects, laid_out(i32::MAX.unsigned_abs()));
+        assert!(rects.values().all(|rect| rect.width >= 0 && rect.height >= 0 && rect.x >= 0));
+    }
+
     // L3-RP7: a margin is space outside a node's box, counted once.
     #[test]
     fn a_margin_moves_a_child_and_does_not_grow_it() {
-        let margin = EdgeInsets::all(10);
+        let margin = Margin::all(10);
         let tree = Node::row_with_layout(
             "root",
             [

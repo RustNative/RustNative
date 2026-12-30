@@ -2178,10 +2178,12 @@ impl Begun {
 fn apply_host(tree: &mut ComponentTree, keys: &WireKeys, facts: HostFacts, provided: &WireTraits) {
     use rustnative_core::environment::keys;
     WireTraits { area: Some(facts.viewport), ..facts.traits }.tell(tree, provided);
+    // What a client says below 0 is nothing.
+    let inset = |length: i32| u32::try_from(length).unwrap_or(0);
     let (top, end, bottom, start) = facts.safe_area;
     tree.set_environment(
         &keys::SAFE_AREA,
-        rustnative_core::EdgeInsets::logical(top, end, bottom, start),
+        rustnative_core::EdgeInsets::logical(inset(top), inset(end), inset(bottom), inset(start)),
     );
     tree.report_sizes(facts.sizes.into_iter().filter_map(|(key, width, height)| {
         Some((keys.node(&key)?, rustnative_core::Size::new(width, height)))

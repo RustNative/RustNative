@@ -43,7 +43,7 @@ use std::fmt::Write as _;
 use rustnative_core::style::decl::{ConditionalDeclaration, Keyword, StyleValue};
 use rustnative_core::{
     Alignment, ColumnStyle, ComponentStyle, Cursor, DeclarationSet, EdgeInsets, GridStyle,
-    LayoutStyle, Overflow, RowStyle, SizeMode, StateStyles, StyleProperty, Theme, Track,
+    LayoutStyle, Margin, Overflow, RowStyle, SizeMode, StateStyles, StyleProperty, Theme, Track,
     Typography, VisualStyle,
 };
 
@@ -169,8 +169,9 @@ const fn overflow_css(overflow: Overflow) -> &'static str {
     }
 }
 
-fn insets(out: &mut String, property: &str, insets: EdgeInsets) {
-    if insets != EdgeInsets::all(0) {
+fn insets(out: &mut String, property: &str, insets: impl Into<Margin>) {
+    let insets = insets.into();
+    if insets != Margin::all(0) {
         let _ = write!(
             out,
             "{property}-block:{}px {}px;{property}-inline:{}px {}px;",

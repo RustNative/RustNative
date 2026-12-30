@@ -26,7 +26,7 @@ pub(crate) fn safe_area(
 ) -> EdgeInsets {
     let edge = |offset: usize| {
         let pixels = insets[offset].max(insets[4 + offset]).max(insets[8 + offset]);
-        i32::try_from(to_dp(pixels, density)).unwrap_or(i32::MAX)
+        to_dp(pixels, density)
     };
     let (left, top, right, bottom) = (edge(0), edge(1), edge(2), edge(3));
     let (start, end) =

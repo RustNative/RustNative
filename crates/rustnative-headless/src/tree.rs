@@ -12,8 +12,8 @@ use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, AccessibilityTree, AnimatedProperty, AnimatedValue,
     ContentSize, Event, FocusPlace, KeyCode, KeyModifiers, LayoutCache, LayoutDirection,
     LayoutEngine, Node, NodeId, NodeKind, Point, Rect, ResolvedStyle, ScrollOffset, ScrollPort,
-    Size, Tabs, Theme, TreeDiff, TreeNode, TreeOp, TreeSnapshot, VirtualLists, VirtualRange,
-    content_clip, scroll_into_view,
+    Size, SizeMode, Tabs, Theme, TreeDiff, TreeNode, TreeOp, TreeSnapshot, VirtualLists,
+    VirtualRange, content_clip, scroll_into_view,
     virtualization::{index_of, item_at},
 };
 
@@ -247,8 +247,8 @@ impl HeadlessTree {
         // Content stays clear of the safe area (`keys::SAFE_AREA`): the
         // root is laid out in what remains, and placed inside the insets.
         let inner = Size::new(
-            size.width.saturating_sub(u32::try_from(safe_area.horizontal().max(0)).unwrap_or(0)),
-            size.height.saturating_sub(u32::try_from(safe_area.vertical().max(0)).unwrap_or(0)),
+            size.width.saturating_sub(safe_area.horizontal()),
+            size.height.saturating_sub(safe_area.vertical()),
         );
 
         let engine = LayoutEngine::new();
@@ -377,8 +377,8 @@ impl HeadlessTree {
         // physical (mirrored) rectangles — see `LayoutResult::physical_rects`.
         let mut rect = layout.physical_rect(&self.snapshot, direction, id).unwrap_or_default();
         if node.parent.is_none() {
-            rect.x += safe_area.left(direction);
-            rect.y += safe_area.top;
+            rect.x += SizeMode::px(safe_area.left(direction));
+            rect.y += SizeMode::px(safe_area.top);
         }
         let parent = node.parent.and_then(|parent| self.nodes.get(&parent));
         let (parent_origin, around, parent_hidden) = parent.map_or(

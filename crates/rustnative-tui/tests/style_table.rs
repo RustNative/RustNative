@@ -13,8 +13,8 @@
 mod common;
 
 use rustnative_core::{
-    Alignment, Color, ColumnStyle, EdgeInsets, LayoutStyle, Node, Overflow, ShadowLayer, SizeMode,
-    StyleProperty, StyleSupport, Typography, VisualStyle,
+    Alignment, Color, ColumnStyle, EdgeInsets, LayoutStyle, Margin, Node, Overflow, ShadowLayer,
+    SizeMode, StyleProperty, StyleSupport, Typography, VisualStyle,
 };
 use rustnative_tui::TuiHarness;
 use rustnative_tui::grid::Grid;
@@ -75,17 +75,17 @@ fn view(property: Option<StyleProperty>) -> Node {
             parent_style.padding.end = 40;
         }
         Some(P::MarginTop) => {
-            a_layout = a_layout.margin(EdgeInsets { top: 32, ..EdgeInsets::all(0) });
+            a_layout = a_layout.margin(Margin { top: 32, ..Margin::all(0) });
         }
         Some(P::MarginBottom) => {
-            a_layout = a_layout.margin(EdgeInsets { bottom: 32, ..EdgeInsets::all(0) });
+            a_layout = a_layout.margin(Margin { bottom: 32, ..Margin::all(0) });
         }
         Some(P::MarginStart) => {
-            a_layout = a_layout.margin(EdgeInsets { start: 32, ..EdgeInsets::all(0) });
+            a_layout = a_layout.margin(Margin { start: 32, ..Margin::all(0) });
         }
         Some(P::MarginEnd) => {
             parent_style = parent_style.align_items(Alignment::End);
-            a_layout = a_layout.margin(EdgeInsets { end: 32, ..EdgeInsets::all(0) });
+            a_layout = a_layout.margin(Margin { end: 32, ..Margin::all(0) });
         }
         Some(P::Width) => a_layout = a_layout.width(SizeMode::Fixed(160)),
         Some(P::Height) => a_layout = a_layout.height(SizeMode::Fixed(48)),

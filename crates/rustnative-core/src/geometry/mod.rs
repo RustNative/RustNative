@@ -16,7 +16,7 @@ pub use constraints::{ColumnStyle, Constraints, LayoutStyle, RowStyle};
 pub use grid::{GridPlacement, GridStyle, Track};
 pub(crate) use grid::{Spanning, follow_content, place, size_tracks};
 pub use rustnative_types::geometry::{
-    Alignment, EdgeInsets, LayoutDirection, Overflow, Point, Rect, Size, SizeMode,
+    Alignment, EdgeInsets, LayoutDirection, Margin, Overflow, Point, Rect, Size, SizeMode,
 };
 pub use scroll::{ContentSize, ScrollOffset};
 pub(crate) use scroll::{HOST_LENGTH, MAX_LENGTH, beyond_place, origin_near, place_from};

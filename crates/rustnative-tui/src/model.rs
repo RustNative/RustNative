@@ -16,9 +16,9 @@ use rustnative_core::virtualization::{index_of, item_at};
 use rustnative_core::{
     AccessibilityInfo, AccessibilityTree, ContentSize, Control, DrawList, EdgeInsets, Event,
     FocusPlace, InputInterest, KeyCode, KeyModifiers, LayoutCache, LayoutDirection, LayoutEngine,
-    Node, NodeId, NodeKind, Overflow, Point, Rect, ScrollOffset, ScrollPort, Size, StyleOverride,
-    Tabs, Theme, TreeError, TreeNode, TreeOp, TreeSnapshot, VirtualListStyle, VirtualLists,
-    VirtualRange, content_clip, scroll_into_view,
+    Node, NodeId, NodeKind, Overflow, Point, Rect, ScrollOffset, ScrollPort, Size, SizeMode,
+    StyleOverride, Tabs, Theme, TreeError, TreeNode, TreeOp, TreeSnapshot, VirtualListStyle,
+    VirtualLists, VirtualRange, content_clip, scroll_into_view,
 };
 use rustnative_drawlist::{GridMapping, GridRect};
 
@@ -453,8 +453,8 @@ impl TuiModel {
             self.stats.updates += 1;
         }
         let inner = Size::new(
-            size.width.saturating_sub(u32::try_from(safe_area.horizontal().max(0)).unwrap_or(0)),
-            size.height.saturating_sub(u32::try_from(safe_area.vertical().max(0)).unwrap_or(0)),
+            size.width.saturating_sub(safe_area.horizontal()),
+            size.height.saturating_sub(safe_area.vertical()),
         );
         let engine = LayoutEngine::new();
         let cache = &mut self.layout_cache;
@@ -584,8 +584,8 @@ impl TuiModel {
         // rectangles itself.
         let mut rect = layout.physical_rect(snapshot, direction, id).unwrap_or_default();
         if node.parent.is_none() {
-            rect.x += safe_area.left(direction);
-            rect.y += safe_area.top;
+            rect.x += SizeMode::px(safe_area.left(direction));
+            rect.y += SizeMode::px(safe_area.top);
         }
         let parent = node.parent.and_then(|parent| self.nodes.get(&parent));
         let node_direction = node

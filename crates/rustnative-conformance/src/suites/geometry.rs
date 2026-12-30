@@ -3,7 +3,7 @@
 //! can read one back from its objects, only from the pixels it drew.
 
 use rustnative_core::{
-    ColumnStyle, Component, EdgeInsets, Event, LayoutStyle, Node, Rect, SizeMode,
+    ColumnStyle, Component, EdgeInsets, Event, LayoutStyle, Margin, Node, Rect, SizeMode,
 };
 
 use super::{run, window};
@@ -100,6 +100,7 @@ fn check(name: &str, driver: &dyn Driver) -> Result<(), Unsupported> {
     let (across, down) = ((ruler.width, RULER.0), (ruler.height, RULER.1));
     let outer = driver.frame("box")?;
     let Spacing { padding, margin, gap, height } = ASKED;
+    let (padding, margin) = (Margin::from(padding), Margin::from(margin));
     let height = SizeMode::px(height);
     let wide = SizeMode::px(WIDTH) - padding.start - padding.end;
     let second = padding.top + 16 + gap + margin.top;
@@ -155,7 +156,7 @@ mod tests {
     fn one_wrong_edge_gap_or_height_is_noticed() {
         let padding = |padding| Spacing { padding, ..ASKED };
         let margin = |margin| Spacing { margin, ..ASKED };
-        let more = |value: i32| value + 1;
+        let more = |value: u32| value + 1;
         let EdgeInsets { top, end, bottom, start } = ASKED.padding;
         let outer = ASKED.margin;
         for (wrong, spacing) in [
@@ -167,8 +168,8 @@ mod tests {
             ("margin, end", margin(EdgeInsets { end: more(outer.end), ..outer })),
             ("margin, bottom", margin(EdgeInsets { bottom: more(outer.bottom), ..outer })),
             ("margin, start", margin(EdgeInsets { start: more(outer.start), ..outer })),
-            ("gap", Spacing { gap: more(ASKED.gap), ..ASKED }),
-            ("height", Spacing { height: ASKED.height + 1, ..ASKED }),
+            ("gap", Spacing { gap: ASKED.gap + 1, ..ASKED }),
+            ("height", Spacing { height: more(ASKED.height), ..ASKED }),
         ] {
             let shown = std::panic::catch_unwind(|| with_spacing(&mut HeadlessHost, spacing));
             assert!(shown.is_err(), "{wrong}: one pixel off, and the suite passed");

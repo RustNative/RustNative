@@ -9,11 +9,12 @@
 //! band reads as the control's box and its text sits inset inside it. The
 //! layout engine has already measured the box with the padding.
 //!
-//! The insets live in two window properties (`SetPropW`), start and end in
+//! From there on they are device pixels, signed as the system's rectangles
+//! are: a [`Margin`]. The insets live in two window properties (`SetPropW`), start and end in
 //! one and top and bottom in the other, 16 bits each; the subclass removes
 //! them at `WM_NCDESTROY`.
 
-use rustnative_core::EdgeInsets;
+use rustnative_core::{EdgeInsets, Margin};
 use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     ExcludeClipRect, FillRect, GetWindowDC, HBRUSH, HDC, ReleaseDC,
@@ -51,7 +52,7 @@ fn pack(low: i32, high: i32) -> usize {
 /// when it changed. `is_edit` picks the `WM_CTLCOLOR*` the band is filled
 /// from.
 pub(crate) fn set(hwnd: HWND, padding: Option<EdgeInsets>, is_edit: bool) {
-    let padding = device_insets(hwnd, padding).filter(|padding| *padding != EdgeInsets::default());
+    let padding = device_insets(hwnd, padding).filter(|padding| *padding != Margin::default());
     if padding_of(hwnd) == padding {
         return;
     }
@@ -89,7 +90,7 @@ pub(crate) fn set(hwnd: HWND, padding: Option<EdgeInsets>, is_edit: bool) {
 /// Sets a button's text margins to its own plus `padding`, recording
 /// `padding` so the button's own can be recovered when it changes.
 pub(crate) fn set_button(hwnd: HWND, padding: Option<EdgeInsets>) {
-    let padding = device_insets(hwnd, padding).filter(|padding| *padding != EdgeInsets::default());
+    let padding = device_insets(hwnd, padding).filter(|padding| *padding != Margin::default());
     let recorded = padding_of(hwnd);
     if recorded == padding {
         return;
@@ -98,7 +99,7 @@ pub(crate) fn set_button(hwnd: HWND, padding: Option<EdgeInsets>) {
     // SAFETY: `hwnd` is a live button; the message writes one `RECT`.
     unsafe { SendMessageW(hwnd, BCM_GETTEXTMARGIN, 0, &raw mut margin as LPARAM) };
     // A mirrored button draws mirrored: its left margin is its start.
-    let shift = |margin: &mut RECT, padding: EdgeInsets, sign: i32| {
+    let shift = |margin: &mut RECT, padding: Margin, sign: i32| {
         margin.left += sign * padding.start;
         margin.top += sign * padding.top;
         margin.right += sign * padding.end;
@@ -128,10 +129,10 @@ pub(crate) fn button_margin(hwnd: HWND) -> RECT {
 }
 
 /// `hwnd`'s recorded padding, if any.
-pub(crate) fn padding_of(hwnd: HWND) -> Option<EdgeInsets> {
+pub(crate) fn padding_of(hwnd: HWND) -> Option<Margin> {
     let (horizontal, vertical) = (get(hwnd, HORIZONTAL)?, get(hwnd, VERTICAL)?);
     let half = |value: usize, shift: u32| i32::try_from((value >> shift) & 0xffff).unwrap_or(0);
-    Some(EdgeInsets {
+    Some(Margin {
         top: half(vertical, 0),
         end: half(horizontal, 16),
         bottom: half(vertical, 16),
@@ -304,10 +305,10 @@ fn subclass_proc_impl(
 
 /// `padding` (logical, as styles declare it) in `hwnd`'s device pixels,
 /// which is what is recorded and painted (`native::dpi`).
-fn device_insets(hwnd: HWND, padding: Option<EdgeInsets>) -> Option<EdgeInsets> {
+fn device_insets(hwnd: HWND, padding: Option<EdgeInsets>) -> Option<Margin> {
     let dpi = crate::native::dpi::dpi_of(hwnd);
     let device = |value: i32| crate::native::dpi::to_device(value, dpi);
-    padding.map(|padding| EdgeInsets {
+    padding.map(Margin::from).map(|padding| Margin {
         top: device(padding.top),
         end: device(padding.end),
         bottom: device(padding.bottom),

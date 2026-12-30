@@ -18,7 +18,7 @@
 
 use std::collections::HashMap;
 
-use rustnative_core::{Color, ControlState, NodeKind, StyleOverride, Theme, VisualStyle};
+use rustnative_core::{Color, ControlState, NodeKind, SizeMode, StyleOverride, Theme, VisualStyle};
 use rustnative_style::family::{FontFamily, first_family};
 
 use crate::protocol::{
@@ -215,7 +215,7 @@ impl StyleSheet {
             if index == 0 {
                 padding = style.padding_override().map(|insets| {
                     [insets.start, insets.top, insets.end, insets.bottom]
-                        .map(|length| to_px(length, self.density))
+                        .map(|length| to_px(SizeMode::px(length), self.density))
                 });
                 if let Some(typography) =
                     changed(style.typography_override(), host.typography_override())

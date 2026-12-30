@@ -25,8 +25,8 @@ use std::collections::{HashMap, HashSet};
 use rustnative_core::virtualization::{index_of, item_at};
 use rustnative_core::{
     AnimatedOverrides, LayoutCache, LayoutDirection, LayoutEngine, LayoutResult, NodeId, NodeKind,
-    Overflow, Point, Rect, ScrollOffset, ScrollPort, Size, Theme, TreeNode, TreeOp, TreeSnapshot,
-    VirtualLists, VirtualRange, scroll_into_view,
+    Overflow, Point, Rect, ScrollOffset, ScrollPort, Size, SizeMode, Theme, TreeNode, TreeOp,
+    TreeSnapshot, VirtualLists, VirtualRange, scroll_into_view,
 };
 
 use super::{HostObject, NativeRegistry, controls, detach};
@@ -567,8 +567,8 @@ impl Renderer {
         let area = self.safe_area;
         let shift = |id: NodeId, mut rect: Rect| {
             if Some(id) == root {
-                rect.x += area.left(self.direction);
-                rect.y += area.top;
+                rect.x += SizeMode::px(area.left(self.direction));
+                rect.y += SizeMode::px(area.top);
             }
             rect
         };
@@ -679,8 +679,8 @@ impl Renderer {
     fn lay_out(&mut self, size: Size) -> HashSet<NodeId> {
         let area = self.safe_area;
         let inner = Size::new(
-            size.width.saturating_sub(u32::try_from(area.horizontal().max(0)).unwrap_or(0)),
-            size.height.saturating_sub(u32::try_from(area.vertical().max(0)).unwrap_or(0)),
+            size.width.saturating_sub(area.horizontal()),
+            size.height.saturating_sub(area.vertical()),
         );
         let measurer = AndroidMeasurer {
             activity: &self.activity,

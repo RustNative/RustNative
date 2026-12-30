@@ -8,6 +8,7 @@ pub use kani_proof::proof;
 
 pub trait Arbitrary {}
 impl Arbitrary for u8 {}
+impl Arbitrary for u32 {}
 impl Arbitrary for i32 {}
 impl<T: Arbitrary> Arbitrary for Option<T> {}
 

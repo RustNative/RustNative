@@ -10,8 +10,8 @@
 
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, Alignment, CalendarDate, ColumnStyle, EdgeInsets,
-    GridPlacement, GridStyle, LayoutDirection, LayoutEngine, LayoutStyle, Node, NodeId, RowStyle,
-    Size, SizeMode, Theme, Track, TreeSnapshot, classes,
+    GridPlacement, GridStyle, LayoutDirection, LayoutEngine, LayoutStyle, Margin, Node, NodeId,
+    RowStyle, Size, SizeMode, Theme, Track, TreeSnapshot, classes,
 };
 use rustnative_web_testing::{Response, StaticServer, browser_or_skip, browser_with_or_skip};
 
@@ -251,7 +251,7 @@ fn random_grids() -> (Node, Vec<String>) {
                 let layout = LayoutStyle::new()
                     .width(SizeMode::Fixed(below(300)))
                     .height(SizeMode::Fixed(below(120)))
-                    .margin(EdgeInsets::all(margin))
+                    .margin(Margin::all(margin))
                     .grid(GridPlacement::at(row, column).span(row_span, column_span));
                 Node::column_with_layout(key, [], layout, nothing)
             })

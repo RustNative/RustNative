@@ -1066,10 +1066,10 @@ const OVERFLOW = { Visible: "visible", Clip: "hidden", Scroll: "auto" };
 /** @param {string} property @param {any} value */
 function insetCss(property, value) {
   if (!value || (value.top === 0 && value.end === 0 && value.bottom === 0 && value.start === 0)) return "";
-  return `${property}-block:${value.top}px ${value.bottom}px;${property}-inline:${value.start}px ${value.end}px;`;
+  return `${property}-block:${px(value.top)}px ${px(value.bottom)}px;${property}-inline:${px(value.start)}px ${px(value.end)}px;`;
 }
 
-// A fixed size in CSS pixels, saturating at i32::MAX as `SizeMode::px`
+// A length in CSS pixels, saturating at i32::MAX as `SizeMode::px`
 // does, so a size past it reads as css.rs writes it.
 /** @param {any} fixed */
 function px(fixed) {

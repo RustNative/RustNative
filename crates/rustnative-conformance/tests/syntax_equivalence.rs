@@ -18,8 +18,8 @@ use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, Alignment, AnimatedProperty, CalendarDate, Color,
     ColumnStyle, CommandId, Component, ComponentContext, ComponentTree, Constraints, Control,
     Cursor, DrawList, EdgeInsets, Event, GridPlacement, GridStyle, ImageData, InputInterest,
-    ItemExtent, LayoutDirection, LayoutStyle, Node, Overflow, Paint, RectF, RowStyle, SizeMode,
-    Track, Transition, VirtualListStyle, VisualStyle, classes, rsx, styles,
+    ItemExtent, LayoutDirection, LayoutStyle, Margin, Node, Overflow, Paint, RectF, RowStyle,
+    SizeMode, Track, Transition, VirtualListStyle, VisualStyle, classes, rsx, styles,
 };
 
 #[test]
@@ -189,8 +189,11 @@ fn boundaries(same: &mut impl FnMut(&str, &Node, &Node)) {
     let long = "x".repeat(100_000);
     let texts = ["", " ", "\0", long.as_str()];
     let pixels = [0, -1, i32::MIN, i32::MAX];
-    let insets =
-        pixels.map(EdgeInsets::all).into_iter().chain([EdgeInsets::logical(i32::MIN, 0, -1, 1)]);
+    let insets = [0, 1, i32::MAX.unsigned_abs(), u32::MAX]
+        .map(EdgeInsets::all)
+        .into_iter()
+        .chain([EdgeInsets::logical(u32::MAX, 0, 2, 1)]);
+    let margins = pixels.map(Margin::all).into_iter().chain([Margin::logical(i32::MIN, 0, -1, 1)]);
     let alignments = [Alignment::Start, Alignment::Center, Alignment::End, Alignment::Stretch];
     let flags = [false, true];
 
@@ -200,6 +203,7 @@ fn boundaries(same: &mut impl FnMut(&str, &Node, &Node)) {
     let sizes = [SizeMode::Auto, SizeMode::Fixed(0), SizeMode::Fixed(u32::MAX), SizeMode::Fill];
     layout!(width in sizes);
     layout!(height in sizes);
+    layout!(margin in margins);
     layout!(margin in insets.clone());
     layout!(align_self in alignments);
     layout!(constraints in pixels.map(|bound| {
@@ -253,7 +257,7 @@ fn boundaries(same: &mut impl FnMut(&str, &Node, &Node)) {
     for value in [
         VisualStyle::new(),
         VisualStyle::new().border_radius(0).foreground(Color::rgba(0, 0, 0, 0)).shadow(Vec::new()),
-        VisualStyle::new().border_radius(u16::MAX).padding(EdgeInsets::all(i32::MIN)),
+        VisualStyle::new().border_radius(u16::MAX).padding(EdgeInsets::all(u32::MAX)),
     ] {
         same(
             "style",

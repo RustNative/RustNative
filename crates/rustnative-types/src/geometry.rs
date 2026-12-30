@@ -13,9 +13,9 @@
 //! # Values the types allow and what they mean
 //!
 //! Where a size is meant and nothing negative makes sense, the type is
-//! unsigned, so no consumer has a negative one to handle: [`Size`] and
-//! [`SizeMode::Fixed`]. The signed fields that remain, and what a value
-//! outside the obvious range means:
+//! unsigned, so no consumer has a negative one to handle: [`Size`],
+//! [`SizeMode::Fixed`] and [`EdgeInsets`]. The signed fields that remain, and
+//! what a value outside the obvious range means:
 //!
 //! - [`Rect`] and [`Point`] coordinates are signed because a child can sit
 //!   left of or above its parent's origin (scrolled, or pulled out by a
@@ -24,10 +24,9 @@
 //!   (`x + width`) stays in one type. The layout engine never produces a
 //!   negative one; a negative extent means an empty rectangle, and
 //!   [`Rect::size`] is the one place that reads it so.
-//! - [`EdgeInsets`] are signed because a negative margin is meaningful: it
-//!   pulls a node toward its neighbour, as in CSS (`margin-top: -4px`,
-//!   `-mt-1`).
-//! - A [`Size`] wider or taller than `i32::MAX` does not fit a [`Rect`];
+//! - A [`Margin`] is signed because a negative one is meaningful: it pulls a
+//!   node toward its neighbour, as in CSS (`margin-top: -4px`, `-mt-1`).
+//! - A [`Size`] or an [`EdgeInsets`] past `i32::MAX` does not fit a [`Rect`];
 //!   the layout engine saturates it at `i32::MAX`.
 //!
 //! With the `serde` feature, every field and variant has its serialized
@@ -205,84 +204,137 @@ pub enum Overflow {
     Scroll,
 }
 
-/// Independent top/right/bottom/left insets (padding or margin).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Independent insets inside a box: padding, or the part of a window that
+/// content stays clear of. Never negative, as in CSS; the space outside a
+/// box, which can be, is a [`Margin`].
+///
+/// ```compile_fail,E0600
+/// rustnative_types::EdgeInsets::all(-4);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct EdgeInsets {
     /// The top inset.
-    #[cfg_attr(feature = "serde", serde(rename = "top"))]
-    pub top: i32,
+    #[cfg_attr(feature = "serde", serde(rename = "top", with = "crate::as_i32"))]
+    pub top: u32,
     /// The inset at the end of a line of text: the right in a
     /// left-to-right layout, the left in a right-to-left one.
-    #[cfg_attr(feature = "serde", serde(rename = "end"))]
-    pub end: i32,
+    #[cfg_attr(feature = "serde", serde(rename = "end", with = "crate::as_i32"))]
+    pub end: u32,
     /// The bottom inset.
-    #[cfg_attr(feature = "serde", serde(rename = "bottom"))]
-    pub bottom: i32,
+    #[cfg_attr(feature = "serde", serde(rename = "bottom", with = "crate::as_i32"))]
+    pub bottom: u32,
     /// The inset at the start of a line of text: the left in a
     /// left-to-right layout, the right in a right-to-left one.
+    #[cfg_attr(feature = "serde", serde(rename = "start", with = "crate::as_i32"))]
+    pub start: u32,
+}
+
+/// The space outside a box, on each edge; a negative one pulls the box over
+/// what is beside it. An [`EdgeInsets`] is a margin, too, held at `i32::MAX`.
+///
+/// ```
+/// use rustnative_types::{EdgeInsets, Margin};
+/// assert_eq!(Margin::from(EdgeInsets::symmetric(4, 8)), Margin::symmetric(4, 8));
+/// assert_eq!(Margin::from(EdgeInsets::all(u32::MAX)), Margin::all(i32::MAX));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Margin {
+    /// The space above.
+    #[cfg_attr(feature = "serde", serde(rename = "top"))]
+    pub top: i32,
+    /// The space at the end of a line of text (see [`EdgeInsets::end`]).
+    #[cfg_attr(feature = "serde", serde(rename = "end"))]
+    pub end: i32,
+    /// The space below.
+    #[cfg_attr(feature = "serde", serde(rename = "bottom"))]
+    pub bottom: i32,
+    /// The space at the start of a line of text (see [`EdgeInsets::start`]).
     #[cfg_attr(feature = "serde", serde(rename = "start"))]
     pub start: i32,
 }
 
-impl EdgeInsets {
-    /// Creates equal insets on all four edges.
-    #[must_use]
-    pub const fn all(value: i32) -> Self {
-        Self { top: value, end: value, bottom: value, start: value }
-    }
-
-    /// Creates insets that are equal on the top/bottom edges and equal on
-    /// the start/end edges.
-    #[must_use]
-    pub const fn symmetric(vertical: i32, horizontal: i32) -> Self {
-        Self { top: vertical, end: horizontal, bottom: vertical, start: horizontal }
-    }
-
-    /// The sum of the start and end insets. Saturating: an adversarial or
-    /// pathologically large edge-inset pair clamps instead of overflowing
-    /// (every layout computation in `rustnative_core` makes this same
-    /// choice).
-    #[must_use]
-    pub const fn horizontal(self) -> i32 {
-        self.start.saturating_add(self.end)
-    }
-
-    /// The sum of the top and bottom insets. See [`Self::horizontal`].
-    #[must_use]
-    pub const fn vertical(self) -> i32 {
-        self.top.saturating_add(self.bottom)
+impl From<EdgeInsets> for Margin {
+    fn from(insets: EdgeInsets) -> Self {
+        let EdgeInsets { top, end, bottom, start } = insets;
+        Self::logical(
+            SizeMode::px(top),
+            SizeMode::px(end),
+            SizeMode::px(bottom),
+            SizeMode::px(start),
+        )
     }
 }
 
-impl EdgeInsets {
-    /// Insets in logical order — top, end, bottom, start — the order CSS's
-    /// logical shorthands use. Start and end follow the layout direction,
-    /// which is what lets a right-to-left locale mirror a screen without
-    /// the application restating its spacing.
-    #[must_use]
-    pub const fn logical(top: i32, end: i32, bottom: i32, start: i32) -> Self {
-        Self { top, end, bottom, start }
-    }
+/// What both kinds of insets offer, in the numbers of each.
+macro_rules! edges {
+    ($name:ident, $length:ty) => {
+        impl $name {
+            /// The same on all four edges.
+            #[must_use]
+            pub const fn all(value: $length) -> Self {
+                Self { top: value, end: value, bottom: value, start: value }
+            }
 
-    /// The physical left inset under `direction`.
-    #[must_use]
-    pub const fn left(self, direction: LayoutDirection) -> i32 {
-        match direction {
-            LayoutDirection::Ltr => self.start,
-            LayoutDirection::Rtl => self.end,
-        }
-    }
+            /// The same on the top and bottom edges, and the same on the
+            /// start and end edges.
+            #[must_use]
+            pub const fn symmetric(vertical: $length, horizontal: $length) -> Self {
+                Self { top: vertical, end: horizontal, bottom: vertical, start: horizontal }
+            }
 
-    /// The physical right inset under `direction`.
-    #[must_use]
-    pub const fn right(self, direction: LayoutDirection) -> i32 {
-        match direction {
-            LayoutDirection::Ltr => self.end,
-            LayoutDirection::Rtl => self.start,
+            /// In logical order (top, end, bottom, start), the order CSS's
+            /// logical shorthands use. Start and end follow the layout
+            /// direction, which is what lets a right-to-left locale mirror a
+            /// screen without the application restating its spacing.
+            #[must_use]
+            pub const fn logical(
+                top: $length,
+                end: $length,
+                bottom: $length,
+                start: $length,
+            ) -> Self {
+                Self { top, end, bottom, start }
+            }
+
+            /// The sum of the start and end edges. Saturating: a
+            /// pathologically large pair clamps instead of overflowing, as in
+            /// every layout computation of `rustnative_core`.
+            #[must_use]
+            pub const fn horizontal(self) -> $length {
+                self.start.saturating_add(self.end)
+            }
+
+            /// The sum of the top and bottom edges. See [`Self::horizontal`].
+            #[must_use]
+            pub const fn vertical(self) -> $length {
+                self.top.saturating_add(self.bottom)
+            }
+
+            /// The physical left edge under `direction`.
+            #[must_use]
+            pub const fn left(self, direction: LayoutDirection) -> $length {
+                match direction {
+                    LayoutDirection::Ltr => self.start,
+                    LayoutDirection::Rtl => self.end,
+                }
+            }
+
+            /// The physical right edge under `direction`.
+            #[must_use]
+            pub const fn right(self, direction: LayoutDirection) -> $length {
+                match direction {
+                    LayoutDirection::Ltr => self.end,
+                    LayoutDirection::Rtl => self.start,
+                }
+            }
         }
-    }
+    };
 }
+
+edges!(EdgeInsets, u32);
+edges!(Margin, i32);
 
 /// Which way lines of text — and therefore rows, start/end insets, and
 /// start/end alignment — run.
@@ -306,17 +358,11 @@ impl LayoutDirection {
     }
 }
 
-impl Default for EdgeInsets {
-    fn default() -> Self {
-        Self::all(0)
-    }
-}
-
 /// For every value there is, not for a sample (gap E.6): run by
 /// `cargo kani -p rustnative-types`.
 #[cfg(kani)]
 mod proofs {
-    use super::{EdgeInsets, LayoutDirection, Point};
+    use super::{EdgeInsets, LayoutDirection, Margin, Point};
 
     /// `a + b` as whole numbers have it, held at the ends of `i32`.
     fn held(a: i32, b: i32) -> i64 {
@@ -335,11 +381,22 @@ mod proofs {
     #[kani::proof]
     fn insets_add_up_and_swap_sides_with_the_direction() {
         let insets = EdgeInsets::logical(kani::any(), kani::any(), kani::any(), kani::any());
-        assert!(i64::from(insets.horizontal()) == held(insets.start, insets.end));
-        assert!(i64::from(insets.vertical()) == held(insets.top, insets.bottom));
+        let held = |a: u32, b: u32| (u64::from(a) + u64::from(b)).min(u64::from(u32::MAX));
+        assert!(u64::from(insets.horizontal()) == held(insets.start, insets.end));
+        assert!(u64::from(insets.vertical()) == held(insets.top, insets.bottom));
         let sides = |direction| (insets.left(direction), insets.right(direction));
         assert!(sides(LayoutDirection::Ltr) == (insets.start, insets.end));
         assert!(sides(LayoutDirection::Rtl) == (insets.end, insets.start));
+    }
+
+    #[kani::proof]
+    fn a_margin_adds_up_and_swaps_sides_with_the_direction() {
+        let margin = Margin::logical(kani::any(), kani::any(), kani::any(), kani::any());
+        assert!(i64::from(margin.horizontal()) == held(margin.start, margin.end));
+        assert!(i64::from(margin.vertical()) == held(margin.top, margin.bottom));
+        let sides = |direction| (margin.left(direction), margin.right(direction));
+        assert!(sides(LayoutDirection::Ltr) == (margin.start, margin.end));
+        assert!(sides(LayoutDirection::Rtl) == (margin.end, margin.start));
     }
 }
 
@@ -349,9 +406,10 @@ mod tests {
 
     #[test]
     fn edge_insets_sums_saturate_instead_of_overflowing() {
-        let insets = EdgeInsets::all(i32::MAX);
-        assert_eq!(insets.horizontal(), i32::MAX);
-        assert_eq!(insets.vertical(), i32::MAX);
+        let insets = EdgeInsets::all(u32::MAX);
+        assert_eq!([insets.horizontal(), insets.vertical()], [u32::MAX; 2]);
+        let margin = Margin::from(insets);
+        assert_eq!([margin.horizontal(), margin.vertical()], [i32::MAX; 2]);
     }
 
     #[test]

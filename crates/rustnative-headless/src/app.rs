@@ -278,7 +278,7 @@ impl HeadlessApp {
 
     /// Moves the software keyboard's inset to `height` (0: hidden): the
     /// window's safe area grows at its bottom edge by that much.
-    pub fn set_keyboard_inset(&mut self, height: i32) {
+    pub fn set_keyboard_inset(&mut self, height: u32) {
         let safe = self.app.environment_for(self.window, &rustnative_core::keys::SAFE_AREA);
         let insets = rustnative_core::EdgeInsets::logical(safe.top, safe.end, height, safe.start);
         self.app.set_environment(&rustnative_core::keys::SAFE_AREA, insets);

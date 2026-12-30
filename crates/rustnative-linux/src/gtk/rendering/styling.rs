@@ -43,8 +43,8 @@ use std::rc::{Rc, Weak};
 
 use gtk::prelude::*;
 use rustnative_core::{
-    Color, ControlState, EdgeInsets, NodeKind, ShadowLayer, StyleOverride, Theme, Typography,
-    VisualStyle,
+    Color, ControlState, EdgeInsets, Margin, NodeKind, ShadowLayer, StyleOverride, Theme,
+    Typography, VisualStyle,
 };
 use rustnative_style::family::{FontFamily, first_family};
 
@@ -244,7 +244,8 @@ impl StyleSheet {
             .properties()
             .padding_override()
         {
-            let EdgeInsets { top, end, bottom, start } = padding;
+            // As the layout counts it, held at the largest length.
+            let Margin { top, end, bottom, start } = padding.into();
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "formatting into a `String` cannot fail"

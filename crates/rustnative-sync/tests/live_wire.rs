@@ -301,7 +301,7 @@ fn wire_nodes() -> Vec<WireNode> {
         layout: LayoutStyle {
             width: SizeMode::Fixed(120),
             height: SizeMode::Fill,
-            margin: edges,
+            margin: edges.into(),
             align_self: Some(Alignment::End),
             constraints: Constraints::new()
                 .with_min_width(10)

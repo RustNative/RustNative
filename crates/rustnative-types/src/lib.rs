@@ -23,6 +23,10 @@
 //!   representable, in Rust or serialized (`{"Fixed":-4}` fails to
 //!   deserialize). Pass the size as a `u32`; the style resolver now ignores
 //!   a negative `width`/`height` declaration, as a browser does.
+//! - [`EdgeInsets`] holds `u32`s: a negative padding or safe area is not
+//!   representable. A margin, which may be negative, is a [`Margin`] of
+//!   `i32`s; `EdgeInsets` turn into one. A negative inset that was stored or
+//!   is sent reads as 0, and one past `i32::MAX` is written as `i32::MAX`.
 //! - `From<u32> for Color` is gone: it read `0xRRGGBB` and silently dropped
 //!   the top byte of anything wider. Use [`Color::from_rgb_u32`] (which
 //!   returns `None` for a value wider than 24 bits) or
@@ -35,10 +39,15 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+#[cfg(feature = "serde")]
+#[doc(hidden)]
+pub mod as_i32;
 pub mod color;
 pub mod geometry;
 pub mod scalar;
 
 pub use color::Color;
-pub use geometry::{Alignment, EdgeInsets, LayoutDirection, Overflow, Point, Rect, Size, SizeMode};
+pub use geometry::{
+    Alignment, EdgeInsets, LayoutDirection, Margin, Overflow, Point, Rect, Size, SizeMode,
+};
 pub use scalar::Scalar;

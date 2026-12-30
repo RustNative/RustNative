@@ -1,6 +1,6 @@
 //! Per-node layout parameters: size constraints and container styling.
 
-use super::{Alignment, EdgeInsets, Overflow, SizeMode};
+use super::{Alignment, EdgeInsets, Margin, Overflow, SizeMode};
 
 /// Min/max size bounds for a node's layout.
 ///
@@ -155,8 +155,9 @@ pub struct LayoutStyle {
     pub width: SizeMode,
     /// How this node's height is determined.
     pub height: SizeMode,
-    /// Space reserved outside this node's border, on each edge.
-    pub margin: EdgeInsets,
+    /// Space reserved outside this node's border, on each edge; a negative
+    /// one pulls the node over what is beside it.
+    pub margin: Margin,
     /// This node's own cross-axis alignment override, if any, taking
     /// precedence over its parent container's `align_items`.
     pub align_self: Option<Alignment>,
@@ -177,7 +178,7 @@ impl Default for LayoutStyle {
         Self {
             width: SizeMode::Fill,
             height: SizeMode::Auto,
-            margin: EdgeInsets::default(),
+            margin: Margin::default(),
             align_self: None,
             constraints: Constraints::default(),
             direction: None,
@@ -194,7 +195,7 @@ impl LayoutStyle {
         Self {
             width: SizeMode::Fill,
             height: SizeMode::Auto,
-            margin: EdgeInsets { top: 0, end: 0, bottom: 0, start: 0 },
+            margin: Margin::all(0),
             align_self: None,
             constraints: Constraints::new(),
             direction: None,
@@ -216,10 +217,11 @@ impl LayoutStyle {
         self
     }
 
-    /// Sets the margin.
+    /// Sets the margin: a [`Margin`], or [`EdgeInsets`] where none of it is
+    /// negative.
     #[must_use]
-    pub const fn margin(mut self, margin: EdgeInsets) -> Self {
-        self.margin = margin;
+    pub fn margin(mut self, margin: impl Into<Margin>) -> Self {
+        self.margin = margin.into();
         self
     }
 
@@ -340,7 +342,8 @@ container_style!(RowStyle);
 /// footgun between two same-typed `i32`/`Alignment` parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ResolvedContainerStyle {
-    pub(crate) padding: EdgeInsets,
+    /// In the signed lengths layout counts in, held at `i32::MAX`.
+    pub(crate) padding: Margin,
     pub(crate) gap: i32,
     pub(crate) align_items: Alignment,
     /// Whether what does not fit is scrolled to.
@@ -350,14 +353,14 @@ pub(crate) struct ResolvedContainerStyle {
 impl From<ColumnStyle> for ResolvedContainerStyle {
     fn from(style: ColumnStyle) -> Self {
         let ColumnStyle { padding, gap, align_items, overflow } = style;
-        Self { padding, gap, align_items, scrolls: overflow == Overflow::Scroll }
+        Self { padding: padding.into(), gap, align_items, scrolls: overflow == Overflow::Scroll }
     }
 }
 
 impl From<RowStyle> for ResolvedContainerStyle {
     fn from(style: RowStyle) -> Self {
         let RowStyle { padding, gap, align_items, overflow } = style;
-        Self { padding, gap, align_items, scrolls: overflow == Overflow::Scroll }
+        Self { padding: padding.into(), gap, align_items, scrolls: overflow == Overflow::Scroll }
     }
 }
 

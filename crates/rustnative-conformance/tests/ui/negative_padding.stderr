@@ -1,0 +1,15 @@
+error[E0600]: cannot apply unary operator `-` to type `u32`
+ --> tests/ui/negative_padding.rs:6:56
+  |
+6 |     let _ = ColumnStyle::new().padding(EdgeInsets::all(-4));
+  |                                                        ^^ cannot apply unary operator `-`
+  |
+  = note: unsigned values cannot be negated
+
+error[E0600]: cannot apply unary operator `-` to type `u32`
+ --> tests/ui/negative_padding.rs:7:64
+  |
+7 |     let _ = rsx! { <Column key="root" padding={EdgeInsets::all(-4)}></Column> };
+  |                                                                ^^ cannot apply unary operator `-`
+  |
+  = note: unsigned values cannot be negated

@@ -932,6 +932,22 @@ mod tests {
         assert_eq!(through_json(&undeclared).into_node().command(), None);
     }
 
+    // L0-F4 (A50): a negative padding laid content out past the box's edges.
+    #[test]
+    fn a_negative_padding_on_the_wire_is_nothing_and_a_negative_margin_is_itself() {
+        use crate::geometry::{EdgeInsets, Margin};
+        use crate::layout::ColumnStyle;
+        let inset = ColumnStyle::new().padding(EdgeInsets::logical(7, 7, 3, 7));
+        let layout = LayoutStyle::new().margin(Margin::logical(1, 2, 3, -4));
+        let sent = Node::column_with_layout("c", [Node::label("l", "x")], layout, inset);
+        let json = serde_json::to_string(&WireNode::from_node(&sent)).unwrap();
+        assert!(json.contains(":7") && json.contains(":-4"), "{json}");
+        let read: WireNode = serde_json::from_str(&json.replace(":7", ":-7")).unwrap();
+        let bare = ColumnStyle::new().padding(EdgeInsets::logical(0, 0, 3, 0));
+        let expected = Node::column_with_layout("c", [Node::label("l", "x")], layout, bare);
+        assert_eq!(read.into_node(), expected);
+    }
+
     // L3-RP10
     #[test]
     fn input_interest_survives_the_wire() {

@@ -27,7 +27,7 @@ use rustnative_conformance::reference::{ReferenceScreen, Variant};
 use rustnative_core::layout::LayoutDirection;
 use rustnative_core::{
     Alignment, CalendarDate, ColumnStyle, Component, Constraints, Control, EdgeInsets, Event,
-    IntrinsicMeasurer, LayoutStyle, Node, NodeId, NodeKind, Overflow, Rect, RowStyle, Size,
+    IntrinsicMeasurer, LayoutStyle, Margin, Node, NodeId, NodeKind, Overflow, Rect, RowStyle, Size,
     SizeMode, Window,
 };
 use rustnative_headless::{HeadlessApp, HeadlessMeasurer, Query, RealizedNode};
@@ -136,6 +136,7 @@ fn outside_content(
             .or_else(|| tree.row_style.map(|style| (style.padding, style.overflow)))
     });
     let (padding, overflow) = style.unwrap_or((EdgeInsets::all(0), Overflow::Clip));
+    let padding = Margin::from(padding);
     let (left, right) =
         if right_to_left { (padding.end, padding.start) } else { (padding.start, padding.end) };
     let scrolls = overflow == Overflow::Scroll;
