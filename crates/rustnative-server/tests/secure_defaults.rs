@@ -251,11 +251,13 @@ fn no_secret_is_compared_with_the_equality_operator() {
         // The type of an input.
         ("rustnative-web", "dom.rs", &[r#"self.get("type") == Some("password")"#]),
         // The progress of an operation, asked again until it changes, and
-        // whose operation it is.
+        // whose operation it is. Whether an idempotency key came again with
+        // the same message: a digest of the message, which lets nobody in,
+        // and the answer (422) says whether it matched.
         (
             "rustnative-durable",
             "operations.rs",
-            &["last.as_ref() != Some(&state)", "entry.owner == owner"],
+            &["last.as_ref() != Some(&state)", "entry.owner == owner", "self.digest != *digest"],
         ),
     ];
     for (name, holds, allowed) in crates {
