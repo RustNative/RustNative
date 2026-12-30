@@ -735,6 +735,8 @@ impl WindowRegistry {
             }
             // Told now, and not after this key as other moves of the focus
             // are: nothing is chosen behind a dialog that is opened on it.
+            // (GTK takes a radio button there out of use itself. A tab's click
+            // would reach the component.)
             self.focus_changed(window)?;
             if self.with_application(|application| application.has_dialog(window)) {
                 return Ok(true);

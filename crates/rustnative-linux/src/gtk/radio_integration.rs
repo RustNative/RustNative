@@ -1,9 +1,13 @@
 //! Radio buttons on real GTK: the ones a container holds are one group, and
-//! stay it when it changes.
+//! stay it when it changes. And what an arrow chooses among them, or among tabs.
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use gtk::prelude::*;
 use rustnative_core::{
-    Application, Component, Event, KeyCode, KeyModifiers, Node, NodeId, Size, Window, WindowId,
+    AccessibilityInfo, AccessibilityRole, Application, Component, ComponentContext, Event, KeyCode,
+    KeyModifiers, Node, NodeId, Size, Window, WindowId, WindowRequests,
 };
 
 use super::backend::{Work, post};
@@ -183,6 +187,81 @@ fn an_arrow_leaves_the_chosen_radio_button_as_the_next_is_taken_out_of_use() {
             if let Some(bottom) = harness.widget(WindowId::PRIMARY, "bottom") {
                 let bottom = bottom.downcast::<gtk::CheckButton>().expect("a radio button");
                 assert_eq!(bottom.is_active(), !stays, "{how:?}: the next one");
+            }
+        }
+    });
+}
+
+/// Two tabs, of which the second opens a dialog as it gets the focus, if
+/// `opens`.
+struct Tabs {
+    opens: bool,
+    clicks: Rc<Cell<u32>>,
+    windows: Option<WindowRequests>,
+}
+
+impl Component for Tabs {
+    type Props = bool;
+    type Message = ();
+    fn new(opens: bool) -> Self {
+        Self { opens, clicks: Rc::default(), windows: None }
+    }
+    fn props(&self) -> &bool {
+        &self.opens
+    }
+    fn set_props(&mut self, opens: bool) {
+        self.opens = opens;
+    }
+    fn view(&self) -> Node {
+        let tab = |key: &str, on| {
+            let info = AccessibilityInfo::new(AccessibilityRole::Tab).name(key).selected(on);
+            Node::button(key, key).with_accessibility(info.focusable(true))
+        };
+        let list = AccessibilityInfo::new(AccessibilityRole::TabList).name("Tabs");
+        Node::column("tabs", [tab("first", true), tab("second", false)]).with_accessibility(list)
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.windows = Some(context.windows());
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::FocusGained { target } if self.opens && target == NodeId::from_key("second") => {
+                let windows = self.windows.as_ref().expect("it was rendered");
+                let dialog = Window::new("Sure?", Size::new(200, 100));
+                windows.open(Groups::new(()), dialog, Some(WindowId::PRIMARY));
+            }
+            Event::Click { .. } => self.clicks.set(self.clicks.get() + 1),
+            _ => {}
+        }
+    }
+}
+
+// Found on Ubuntu, by an undo that stayed green: a dialog takes the radio
+// buttons of its parent out of use, so only a tab needs GTK to ask for one.
+#[test]
+fn an_arrow_chooses_no_tab_behind_a_dialog_that_its_focus_opens() {
+    on_gtk(|| {
+        for (opens, clicks) in [(false, 1), (true, 0)] {
+            let tabs = Tabs::new(opens);
+            let clicked = Rc::clone(&tabs.clicks);
+            let window = Window::new("Tabs", Size::new(320, 240));
+            let mut application = Application::new(tabs, window);
+            // SAFETY: `application` outlives `harness`.
+            let harness = unsafe { Harness::attach(&mut application) };
+            assert!(harness.expect("first").grab_focus(), "opens {opens}: the focus is on it");
+            harness.pump();
+            let went = super::backend::answer(WindowId::PRIMARY, |registry| {
+                registry.group_key(WindowId::PRIMARY, KeyCode::ArrowDown, KeyModifiers::default())
+            });
+            assert_eq!(went, Some(true), "opens {opens}: the arrow goes on");
+            harness.pump();
+            let dialogs = harness.live_windows().split_off(1);
+            assert_eq!(dialogs.len(), usize::from(opens), "opens {opens}: the dialog");
+            assert_eq!(clicked.get(), clicks, "opens {opens}: the tab is chosen");
+            for dialog in dialogs {
+                post(Work::CloseRequested(dialog));
+                harness.pump();
             }
         }
     });
