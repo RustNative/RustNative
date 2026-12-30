@@ -493,7 +493,8 @@ mod tests {
         assert!(said.contains("Nothing of it was changed, and nothing is signed."), "{said}");
         let command = format!("signtool sign /fd SHA256 /sha1 {thumbprint} <the package>");
         assert!(said.lines().any(|line| line.trim() == command), "{said}");
-        assert!(refusal("unknown AB").unwrap().contains("Nothing is signed."));
+        let said = refusal("unknown AB").unwrap();
+        assert!(said.contains("Nothing is signed and nothing was removed"), "{said}");
         // The thumbprint alone is what a certificate that is used prints.
         assert_eq!((refusal(&thumbprint), refusal("")), (None, None));
         for word in ["there", "unknown"] {
