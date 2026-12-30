@@ -11,8 +11,9 @@ use crate::dev::style_path;
 use crate::project::Project;
 use crate::toolchain::cargo;
 
-/// Files, with when each last changed.
-type Files = BTreeMap<PathBuf, SystemTime>;
+/// Files, with when each last changed and how long it was: two saves in one
+/// tick of the file system's clock, which may be a second, differ in that.
+type Files = BTreeMap<PathBuf, (SystemTime, u64)>;
 
 /// How long after its first file a save is taken to be whole: an editor
 /// writes several files one after the other, or one in pieces.
@@ -97,6 +98,12 @@ impl Watch {
             self.packages.iter().map(|(folder, _)| (folder.clone(), scan(folder))).collect();
         if self.builds == Builds::Tests {
             walk(&self.root().join("tests"), &mut now[0].1);
+        }
+        // The workspace's, which has its members' versions, paths, patches
+        // and profiles, is above them. Each one there, for Cargo does not
+        // name it while it cannot read it.
+        for above in self.root().ancestors().skip(1) {
+            note(above.join("Cargo.toml"), &mut now[0].1);
         }
         now
     }
@@ -201,7 +208,7 @@ fn walk_into(directory: &Path, into: &mut Files, followed: &mut BTreeSet<PathBuf
         let Ok(found) = found else { continue };
         if !found.is_dir() {
             if let Ok(modified) = found.modified() {
-                into.insert(path, modified);
+                into.insert(path, (modified, found.len()));
             }
         } else if !linked || leads_elsewhere(directory, &path, followed) {
             walk_into(&path, into, followed);
@@ -227,17 +234,23 @@ pub(crate) fn scan(root: &Path) -> Files {
     }
     let named = ["Cargo.toml", "build.rs", crate::config::FILE_NAME].map(|file| root.join(file));
     for path in named.into_iter().chain([style_path(root)]) {
-        if let Ok(modified) = std::fs::metadata(&path).and_then(|meta| meta.modified()) {
-            files.insert(path, modified);
-        }
+        note(path, &mut files);
     }
     files
+}
+
+/// Adds the file `path`, if it is there.
+fn note(path: PathBuf, into: &mut Files) {
+    let Ok(found) = std::fs::metadata(&path) else { return };
+    if let Ok(modified) = found.modified() {
+        into.insert(path, (modified, found.len()));
+    }
 }
 
 fn changed(before: &Files, after: &Files) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = after
         .iter()
-        .filter(|(path, modified)| before.get(*path) != Some(*modified))
+        .filter(|(path, as_it_is)| before.get(*path) != Some(*as_it_is))
         .map(|(path, _)| path.clone())
         .collect();
     paths.extend(before.keys().filter(|path| !after.contains_key(*path)).cloned());
@@ -304,7 +317,18 @@ mod tests {
         assert!(watch.saved_after(|| ()).is_none(), "each save is told of once");
         // Written after the last look, it is the next save.
         save(&lib, 20);
-        assert_eq!(watch.saved_after(|| ()).unwrap().paths, [lib]);
+        assert_eq!(watch.saved_after(|| ()).unwrap().paths, std::slice::from_ref(&lib));
+        // So it is in the same tick of the file system's clock.
+        let tick = SystemTime::now() + Duration::from_secs(30);
+        let in_that_tick = |text: &str| {
+            std::fs::write(&lib, text).unwrap();
+            let file = std::fs::File::options().write(true).open(&lib).unwrap();
+            file.set_modified(tick).unwrap();
+        };
+        in_that_tick("mod a;");
+        assert!(watch.saved_after(|| ()).is_some());
+        in_that_tick("mod a; mod b;");
+        assert_eq!(watch.saved_after(|| ()).unwrap().paths, [root.join("src/lib.rs")]);
         // An editor's own file, gone again when the save is whole, is none.
         let own = root.join("src/.lib.rs.swp");
         save(&own, 0);
@@ -371,6 +395,27 @@ mod tests {
         assert_eq!(saved(&mut watch, &toml), Some(true));
         assert_eq!(saved(&mut watch, &root.join("tables/src/lib.rs")), Some(true));
 
+        // The review of the mend: a path that stands in the workspace's own
+        // `Cargo.toml` led to another folder, and neither was seen.
+        let workspace = root.join("Cargo.toml");
+        let members = std::fs::read_to_string(&workspace).unwrap();
+        let shared = |folder: &str| {
+            let to = format!("[workspace.dependencies]\nshared = {{ path = \"{folder}\" }}\n");
+            std::fs::write(&workspace, format!("{members}{to}")).unwrap();
+        };
+        for folder in ["one", "two"] {
+            package(&root.join(folder), "shared", "");
+        }
+        shared("one");
+        manifest(&app, "notes", &(needs + "[dependencies.shared]\nworkspace = true\n"));
+        let mut watch = Watch::new(&project, Builds::Application);
+        assert_eq!(saved(&mut watch, &root.join("one/src/lib.rs")), Some(true));
+        assert_eq!(saved(&mut watch, &root.join("two/src/lib.rs")), None);
+        shared("two");
+        assert_eq!(saved(&mut watch, &workspace), Some(false));
+        assert_eq!(saved(&mut watch, &root.join("one/src/lib.rs")), None, "the one it left");
+        assert_eq!(saved(&mut watch, &root.join("two/src/lib.rs")), Some(true));
+
         std::fs::create_dir_all(app.join("tests")).unwrap();
         let mut watch = Watch::new(&project, Builds::Tests);
         assert_eq!(saved(&mut watch, &app.join("tests/page.rs")), Some(false));
@@ -402,8 +447,8 @@ mod tests {
 
     #[test]
     fn changes_are_what_is_new_modified_or_gone() {
-        let now = SystemTime::now();
-        let later = now + Duration::from_secs(1);
+        let now = (SystemTime::now(), 7);
+        let later = (now.0 + Duration::from_secs(1), 7);
         let before = BTreeMap::from([(PathBuf::from("a"), now), (PathBuf::from("b"), now)]);
         let after = BTreeMap::from([(PathBuf::from("a"), later), (PathBuf::from("c"), now)]);
         let mut found = changed(&before, &after);
