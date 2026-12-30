@@ -15,7 +15,7 @@ use std::time::Duration;
 use rustnative_core::AppError;
 use rustnative_sync::bus::{Broker, BusMessage, Connect, LocalBus, QoS, topic_matches};
 use rustnative_sync::device::{
-    Actuate, DeviceAgent, DeviceError, DeviceModel, DevicePolicy, Twin, decode, encode,
+    Actuate, DeviceAgent, DeviceError, DeviceModel, DevicePolicy, Reported, Twin, decode, encode,
 };
 use rustnative_sync::mqtt::{Anonymous, Login, MqttClient, MqttLimits, MqttServer, Packet};
 use rustnative_sync::{Hlc, HlcClock};
@@ -106,7 +106,7 @@ fn a_device_converges_after_a_period_offline() {
             agent.reconcile(&desired, DevicePolicy::DesiredWins, heater, device.now()).unwrap();
         }
         if let Some(report) = agent.report().cloned() {
-            twin.report(report.clone(), &cloud).unwrap();
+            assert_eq!(twin.report(report.clone(), &cloud), Ok(Reported::Newest));
             agent.sent(&report);
         }
     };

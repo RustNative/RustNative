@@ -13,7 +13,7 @@ use rustnative_core::AppError;
 use rustnative_sync::HlcClock;
 use rustnative_sync::bus::{BusMessage, Connect, QoS};
 use rustnative_sync::device::{
-    Actuate, DeviceAgent, DevicePolicy, Twin, Versioned, decode, encode,
+    Actuate, DeviceAgent, DevicePolicy, Reported, Twin, Versioned, decode, encode,
 };
 use rustnative_sync::mqtt::MqttClient;
 use serde::{Deserialize, Serialize};
@@ -187,8 +187,10 @@ impl Cloud {
             // is not recorded.
             let recorded = decode::<Config>(&message.payload)
                 .and_then(|report| self.twin.report(report, &self.clock));
-            if let Err(error) = recorded {
-                eprintln!("{}: {error}", self.device);
+            match recorded {
+                Ok(Reported::Newest) => {}
+                Ok(Reported::NoNews) => eprintln!("{}: a report that is no news", self.device),
+                Err(error) => eprintln!("{}: {error}", self.device),
             }
         }
     }

@@ -19,12 +19,16 @@
 //!
 //! A stamp far ahead of the clock that reads it is not believed, on either
 //! side: a device whose clock was wrong once would otherwise be deaf, or
-//! unheard, until that time comes.
+//! unheard, until that time comes. Nor does a device go unheard whose clock
+//! fell back, as one without a battery does when it starts: its report on a
+//! newer desire counts whatever its stamp, and it goes on from the last stamp
+//! it made ([`DeviceAgent`]).
 //!
 //! Migrating: [`Twin::report`] takes the cloud's [`HlcClock`], and refuses a
 //! report whose stamp is past its drift bound ([`DeviceError::Drift`]).
 //! `DeviceAgent::take_reports` is [`DeviceAgent::report`], which leaves the
-//! report where it is, and [`DeviceAgent::sent`] afterwards.
+//! report where it is, and [`DeviceAgent::sent`] afterwards. `Twin::report`
+//! says whether the report was newer than the one held ([`Reported`]).
 
 use std::collections::BTreeMap;
 
@@ -96,6 +100,16 @@ pub struct Versioned<T> {
     pub stamp: Hlc,
 }
 
+/// What became of a report ([`Twin::report`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "a report that was no news may be of a device whose clock fell back"]
+pub enum Reported {
+    /// It is what the device last said.
+    Newest,
+    /// The twin has a newer one, or this one already.
+    NoNews,
+}
+
 /// A device's desired and reported state, as the cloud holds it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Twin<T> {
@@ -116,17 +130,22 @@ impl<T: Clone + PartialEq> Twin<T> {
         self.desired = Versioned { value, version: self.desired.version + 1, stamp };
     }
 
-    /// Records a report that arrived now, by the cloud's `clock`, unless it
-    /// is stamped no later than the one held (a late duplicate, which is
-    /// ignored). A held report that is itself stamped too far ahead, taken
-    /// by an earlier version, gives way to the next one.
+    /// Records a report that arrived now, by the cloud's `clock`, unless the
+    /// one held is newer or the same ([`Reported::NoNews`]). The newer one is on
+    /// the newer desire, and of two on the same desire the one stamped later. A
+    /// held report that is itself stamped too far ahead, taken by an earlier
+    /// version, gives way to the next one.
     ///
     /// # Errors
     ///
     /// The report claims a desired version newer than this twin's, or its
     /// stamp is further ahead of `clock` than its drift bound; it is not
     /// recorded. Tell the device's owner to set its clock.
-    pub fn report(&mut self, reported: Versioned<T>, clock: &HlcClock) -> Result<(), DeviceError> {
+    pub fn report(
+        &mut self,
+        reported: Versioned<T>,
+        clock: &HlcClock,
+    ) -> Result<Reported, DeviceError> {
         if reported.version > self.desired.version {
             return Err(DeviceError::AheadOfDesired {
                 reported: reported.version,
@@ -135,12 +154,15 @@ impl<T: Clone + PartialEq> Twin<T> {
         }
         // The next desire is stamped after this report, too.
         clock.observe(reported.stamp).map_err(DeviceError::Drift)?;
-        if self.reported.as_ref().is_none_or(|current| {
-            reported.stamp > current.stamp || clock.check(current.stamp).is_err()
-        }) {
-            self.reported = Some(reported);
+        let news = self.reported.as_ref().is_none_or(|held| {
+            (reported.version, reported.stamp) > (held.version, held.stamp)
+                || clock.check(held.stamp).is_err()
+        });
+        if !news {
+            return Ok(Reported::NoNews);
         }
-        Ok(())
+        self.reported = Some(reported);
+        Ok(Reported::Newest)
     }
 
     /// Whether the device has converged on the newest desire.
@@ -160,7 +182,8 @@ pub enum DevicePolicy {
     DesiredWins,
     /// The later of the two (by clock) wins. A local change stamped more
     /// than [`DEFAULT_MAX_DRIFT`] ahead of the device's present clock, as
-    /// after a time when that clock was wrong, is not the later one.
+    /// after a time when that clock was wrong, is not the later one, unless
+    /// that clock is as far behind the cloud's, and so wrong itself.
     LastWriterWins,
 }
 
@@ -175,7 +198,11 @@ pub trait Actuate<T> {
     fn apply(&mut self, desired: &T) -> Result<T, AppError>;
 }
 
-/// The device side.
+/// The device side. Its stamps go forward though the device's clock falls back,
+/// which it knows from the desires, stamped by the cloud: then its next stamp
+/// follows its last one. After a desire of a cloud whose own clock ran far ahead,
+/// the device's stamps do too: once that clock is set right, its reports are
+/// refused ([`DeviceError::Drift`]) until the next desire.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceAgent<T> {
     current: Versioned<T>,
@@ -183,6 +210,9 @@ pub struct DeviceAgent<T> {
     /// stored may have more, the newest last.
     outbox: Vec<Versioned<T>>,
     applications: u32,
+    /// The stamp of the last desire: what the cloud's clock said.
+    #[serde(default)]
+    cloud: Option<Hlc>,
 }
 
 impl<T: Clone + PartialEq> DeviceAgent<T> {
@@ -192,6 +222,7 @@ impl<T: Clone + PartialEq> DeviceAgent<T> {
             current: Versioned { value: initial, version: 0, stamp },
             outbox: Vec::new(),
             applications: 0,
+            cloud: None,
         }
     }
 
@@ -222,10 +253,9 @@ impl<T: Clone + PartialEq> DeviceAgent<T> {
         if desired.version <= self.current.version {
             return Ok(());
         }
-        let drift = u64::try_from(DEFAULT_MAX_DRIFT.as_millis()).unwrap_or(u64::MAX);
-        let believed = self.current.stamp.wall <= now.wall.saturating_add(drift);
-        if policy == DevicePolicy::LastWriterWins && believed && self.current.stamp > desired.stamp
-        {
+        self.cloud = Some(desired.stamp);
+        let ours = self.last_stamp(now);
+        if policy == DevicePolicy::LastWriterWins && ours.is_some_and(|ours| ours > desired.stamp) {
             // The local change is newer: report it as the answer to this
             // desire, and let the cloud see what the device chose.
             self.current.version = desired.version;
@@ -234,15 +264,33 @@ impl<T: Clone + PartialEq> DeviceAgent<T> {
         }
         let actual = actuator.apply(&desired.value).map_err(DeviceError::Refused)?;
         self.applications += 1;
-        self.current = Versioned { value: actual, version: desired.version, stamp: now };
+        let stamp = self.stamp(now);
+        self.current = Versioned { value: actual, version: desired.version, stamp };
         self.outbox = vec![self.current.clone()];
         Ok(())
     }
 
     /// A change made on the device itself.
     pub fn local_change(&mut self, value: T, now: Hlc) {
-        self.current = Versioned { value, version: self.current.version, stamp: now };
+        let stamp = self.stamp(now);
+        self.current = Versioned { value, version: self.current.version, stamp };
         self.outbox = vec![self.current.clone()];
+    }
+
+    /// The last stamp made here, if it is to be believed at `now`: one further
+    /// ahead was made by a wrong clock, unless it is `now` that is wrong.
+    fn last_stamp(&self, now: Hlc) -> Option<Hlc> {
+        let drift = u64::try_from(DEFAULT_MAX_DRIFT.as_millis()).unwrap_or(u64::MAX);
+        let ahead = |stamp: Hlc| stamp.wall > now.wall.saturating_add(drift);
+        let last = self.current.stamp;
+        (!ahead(last) || self.cloud.is_some_and(ahead)).then_some(last)
+    }
+
+    /// The stamp of what happens `now`: after the last one made here and after
+    /// the last desire.
+    fn stamp(&self, now: Hlc) -> Hlc {
+        let earlier = self.last_stamp(now).max(self.cloud);
+        earlier.map_or(now, |earlier| now.max(earlier.next(now.replica)))
     }
 
     /// The report to send, if there is one: the newest, which says all that an

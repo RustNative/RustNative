@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use rustnative_core::{AppError, ManualClock};
 use rustnative_sync::device::{
-    Actuate, DeviceAgent, DeviceError, DevicePolicy, Twin, Versioned, decode, encode,
+    Actuate, DeviceAgent, DeviceError, DevicePolicy, Reported, Twin, Versioned, decode, encode,
 };
 use rustnative_sync::{ClockDrift, Hlc, HlcClock};
 use serde::{Deserialize, Serialize};
@@ -47,7 +47,7 @@ fn a_report_ahead_of_the_desire_is_refused() {
     );
     assert!(!twin.converged());
     let honest = Versioned { value: Thermostat { target: 21 }, version: 1, stamp: stamp(6) };
-    assert_eq!(twin.report(honest, &cloud()), Ok(()));
+    assert_eq!(twin.report(honest, &cloud()), Ok(Reported::Newest));
     assert!(twin.converged());
 }
 
@@ -61,11 +61,11 @@ fn a_report_from_a_clock_far_ahead_is_refused_and_the_next_one_counts() {
     assert_eq!(twin.report(report(18, far), &cloud), Err(DeviceError::Drift(drift)));
     assert_eq!(twin.reported, None, "nothing is recorded");
     // Its clock is set, and it reports again.
-    assert_eq!(twin.report(report(21, stamp(1_000_001)), &cloud), Ok(()));
+    assert_eq!(twin.report(report(21, stamp(1_000_001)), &cloud), Ok(Reported::Newest));
     assert!(twin.converged());
     // The bound itself is believed, and the next desire comes after it.
     let edge = stamp(1_060_000);
-    assert_eq!(twin.report(report(20, edge), &cloud), Ok(()));
+    assert_eq!(twin.report(report(20, edge), &cloud), Ok(Reported::Newest));
     assert_eq!(twin.reported.as_ref().unwrap().stamp, edge);
     assert!(cloud.now() > edge);
 }
@@ -75,10 +75,10 @@ fn a_report_from_a_clock_far_ahead_is_refused_and_the_next_one_counts() {
 fn a_twin_that_holds_a_report_from_the_future_takes_the_next_one() {
     let mut twin = Twin::new(Thermostat { target: 21 }, stamp(1));
     twin.reported = Some(report(18, stamp(u64::MAX)));
-    assert_eq!(twin.report(report(21, stamp(1_000_001)), &cloud()), Ok(()));
+    assert_eq!(twin.report(report(21, stamp(1_000_001)), &cloud()), Ok(Reported::Newest));
     assert_eq!(twin.reported, Some(report(21, stamp(1_000_001))));
     // An honest one still outranks an earlier one that comes late.
-    assert_eq!(twin.report(report(18, stamp(1_000_000)), &cloud()), Ok(()));
+    assert_eq!(twin.report(report(18, stamp(1_000_000)), &cloud()), Ok(Reported::NoNews));
     assert_eq!(twin.reported, Some(report(21, stamp(1_000_001))));
 }
 
@@ -104,6 +104,57 @@ fn a_local_change_from_the_future_does_not_outrank_a_desire() {
         assert_eq!(agent.current().value.target, target, "a change at {local}");
         assert_eq!(agent.current().version, 1);
     }
+}
+
+// Server and sync review, 17: a device without a battery for its clock starts
+// in 1970. The cloud took none of its reports, and said so to nobody.
+#[test]
+fn a_device_whose_clock_fell_back_is_heard() {
+    let cloud = cloud();
+    let mut twin = Twin::new(Thermostat { target: 21 }, cloud.now());
+    let mut agent = DeviceAgent::new(Thermostat { target: 16 }, stamp(0));
+    let hear = |agent: &mut DeviceAgent<Thermostat>, twin: &mut Twin<Thermostat>| {
+        let report = agent.report().unwrap().clone();
+        agent.sent(&report);
+        assert_eq!(twin.report(report.clone(), &cloud), Ok(Reported::Newest));
+        assert_eq!(twin.report(report, &cloud), Ok(Reported::NoNews), "again");
+        twin.reported.as_ref().unwrap().value.target
+    };
+    let obey = |agent: &mut DeviceAgent<Thermostat>, twin: &Twin<Thermostat>, now| {
+        agent
+            .reconcile(&twin.desired, DevicePolicy::LastWriterWins, &mut Obeys, stamp(now))
+            .unwrap();
+    };
+    // Its clock is right, and somebody turns the knob a while later.
+    obey(&mut agent, &twin, 1_000_100);
+    assert_eq!(hear(&mut agent, &mut twin), 21);
+    agent.local_change(Thermostat { target: 18 }, stamp(1_050_000));
+    assert_eq!(hear(&mut agent, &mut twin), 18);
+    // It starts again, in 1970, from what it stored.
+    let stored = serde_json::to_string(&agent).unwrap();
+    let mut agent: DeviceAgent<Thermostat> = serde_json::from_str(&stored).unwrap();
+    agent.local_change(Thermostat { target: 19 }, stamp(5));
+    assert_eq!(hear(&mut agent, &mut twin), 19);
+    twin.desire(Thermostat { target: 22 }, cloud.now());
+    obey(&mut agent, &twin, 60);
+    assert_eq!(hear(&mut agent, &mut twin), 22);
+    assert!(twin.converged());
+    agent.local_change(Thermostat { target: 17 }, stamp(70));
+    assert_eq!(hear(&mut agent, &mut twin), 17);
+}
+
+#[test]
+fn a_report_on_a_newer_desire_counts_whatever_its_stamp() {
+    let mut twin = Twin::new(Thermostat { target: 21 }, stamp(1));
+    assert_eq!(twin.report(report(18, stamp(1_000_001)), &cloud()), Ok(Reported::Newest));
+    twin.desire(Thermostat { target: 22 }, stamp(1_000_002));
+    // Made by an agent of an earlier version, in 1970.
+    let on_it = Versioned { version: 2, ..report(22, stamp(7)) };
+    assert_eq!(twin.report(on_it, &cloud()), Ok(Reported::Newest));
+    assert!(twin.converged());
+    // One on the desire before comes late.
+    assert_eq!(twin.report(report(18, stamp(1_000_050)), &cloud()), Ok(Reported::NoNews));
+    assert!(twin.converged());
 }
 
 // Server and sync review, 16: a report was gone from the agent before it was

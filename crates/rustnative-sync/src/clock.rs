@@ -40,6 +40,17 @@ pub struct Hlc {
     pub replica: ReplicaId,
 }
 
+impl Hlc {
+    /// The first stamp of `replica` after this one. When the counter is full,
+    /// it moves to the next millisecond rather than repeat one.
+    pub(crate) fn next(self, replica: ReplicaId) -> Self {
+        match self.counter.checked_add(1) {
+            Some(counter) => Self { wall: self.wall, counter, replica },
+            None => Self { wall: self.wall.saturating_add(1), counter: 0, replica },
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for Hlc {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -187,17 +198,14 @@ impl HlcClock {
     }
 
     /// A stamp for a local event: later than every stamp this clock made
-    /// or adopted. When the counter is full, the stamp moves to the next
-    /// millisecond rather than repeat one.
+    /// or adopted.
     pub fn now(&self) -> Hlc {
         let physical = self.physical();
         let mut last = self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         *last = if physical > last.wall {
             Hlc { wall: physical, counter: 0, replica: self.replica }
-        } else if let Some(counter) = last.counter.checked_add(1) {
-            Hlc { wall: last.wall, counter, replica: self.replica }
         } else {
-            Hlc { wall: last.wall.saturating_add(1), counter: 0, replica: self.replica }
+            last.next(self.replica)
         };
         *last
     }

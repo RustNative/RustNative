@@ -569,7 +569,9 @@ slept for example: it has to join again.
   than the clock's drift bound (60 s) ahead with `DeviceError::Drift`: the
   device's clock is wrong, and its later reports would never count. A twin
   that holds such a report takes the next good one. (Migration, 2026-12: the
-  clock is new; pass the one that stamps the desires.)
+  clock is new; pass the one that stamps the desires.) It says whether the
+  report was newer than the one held (`Reported`): one on a newer desire is,
+  whatever its stamp, and of two on the same desire the one stamped later.
 - **Agent.** The device's `DeviceAgent` reconciles through the
   application's `Actuate`. The hardware may clamp a value, and the report
   says what the device actually is.
@@ -583,6 +585,9 @@ slept for example: it has to join again.
     (`DesiredWins` or `LastWriterWins`). A change stamped more than 60 s ahead
     of the device's own clock, from a time when that was wrong, does not
     count as the later one.
+  - A device whose clock fell back, as one without a battery does when it
+    starts, stamps after its last stamp and after the last desire, so it is
+    heard. Store the agent for that: it holds both.
 - **Messaging** (`bus`). Each message has a delivery guarantee
   (`AtMostOnce`, `AtLeastOnce`, or `ExactlyOnce`). The bus also supports
   retained values, a last will, and persistent sessions that queue while
