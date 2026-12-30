@@ -143,14 +143,12 @@ pub fn package_linux(
     Ok(produced)
 }
 
-/// The release build of the project in `root`: without the password of the
-/// certificate, which every dependency's build script could read.
+/// The release build of the project in `root`, without the password of the
+/// certificate.
 fn release_build(root: &Path, signing: Option<&sign::Signing>) -> std::process::Command {
     let mut build = cargo::command();
     build.current_dir(root).args(["build", "--release"]);
-    if let Some(variable) = signing.and_then(|signing| signing.password_env.as_ref()) {
-        build.env_remove(variable);
-    }
+    cargo::without(&mut build, signing.and_then(|signing| signing.password_env.as_ref()));
     build
 }
 

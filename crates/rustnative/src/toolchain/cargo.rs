@@ -26,6 +26,14 @@ pub fn command() -> Command {
     Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
 }
 
+/// Keeps the environment `variables` that hold the secrets of a later step
+/// from `build`: the build script of every dependency could read them.
+pub fn without<'a>(build: &mut Command, variables: impl IntoIterator<Item = &'a String>) {
+    for variable in variables {
+        build.env_remove(variable);
+    }
+}
+
 /// Runs `cargo <arguments>` in `directory`, with its output inherited.
 ///
 /// # Errors

@@ -239,26 +239,8 @@ pub fn prepare(root: &Path, config: &Config, options: &Options) -> Result<PathBu
     }
     for (abi, target) in abis.iter().zip(targets) {
         println!("build: {} for {abi} ({target})", config.app.display_name);
-        let mut build = cargo::command();
-        build
-            .args([
-                "rustc",
-                "--lib",
-                "--crate-type",
-                "cdylib",
-                "--target",
-                target,
-                "--manifest-path",
-            ])
-            .arg(root.join("Cargo.toml"));
-        if options.release {
-            build.arg("--release");
-        }
-        if !options.features.is_empty() {
-            build.args(["--features", &options.features.join(",")]);
-        }
-        build.envs(toolchain.cargo_environment(target)).envs(options.cargo_env.iter().copied());
-        cargo::status(&mut build)?;
+        let mut build = library_build(root, config, options, target);
+        cargo::status(build.envs(toolchain.cargo_environment(target)))?;
         let library = metadata
             .target_directory
             .join(target)
@@ -319,6 +301,26 @@ pub fn prepare(root: &Path, config: &Config, options: &Options) -> Result<PathBu
         crate::files::write(&project_dir.join("local.properties"), format!("sdk.dir={escaped}\n"))?;
     }
     Ok(project_dir)
+}
+
+/// The build of the application's library for the Rust `target`, without the
+/// passwords of the keystore: [`gradle`] signs, and has them.
+fn library_build(root: &Path, config: &Config, options: &Options, target: &str) -> Command {
+    let mut build = cargo::command();
+    build
+        .args(["rustc", "--lib", "--crate-type", "cdylib", "--target", target, "--manifest-path"])
+        .arg(root.join("Cargo.toml"));
+    if options.release {
+        build.arg("--release");
+    }
+    if !options.features.is_empty() {
+        build.args(["--features", &options.features.join(",")]);
+    }
+    build.envs(options.cargo_env.iter().copied());
+    let keystore = config.android.as_ref().and_then(|android| android.keystore.as_ref());
+    let passwords = keystore.map(|it| [&it.store_password_env, &it.key_password_env]);
+    cargo::without(&mut build, passwords.into_iter().flatten());
+    build
 }
 
 /// Runs Gradle `tasks` in `project_dir`.
@@ -522,6 +524,38 @@ mod tests {
             ..crate::config::Android::default()
         });
         assert_eq!(chosen_id(&config, true, None).unwrap(), "com.example.own");
+    }
+
+    // Review of the mend of packaging, 20: the passwords of the key an
+    // application is published with were there for every dependency's build
+    // script.
+    #[test]
+    fn the_library_is_built_without_the_keystores_passwords() {
+        let mut config = Config::template("notes");
+        let options = Options { cargo_env: &[("RUSTNATIVE_TEST", "1")], ..Options::default() };
+        let changed = |config: &Config| -> Vec<_> {
+            let build = library_build(Path::new("notes"), config, &options, "x86_64-linux-android");
+            assert!(build.get_args().any(|argument| argument == "x86_64-linux-android"));
+            build.get_envs().map(|(name, value)| (name.to_owned(), value.is_some())).collect()
+        };
+        assert_eq!(changed(&config), [("RUSTNATIVE_TEST".into(), true)]);
+        config.android = Some(crate::config::Android {
+            keystore: Some(crate::config::AndroidKeystore {
+                store: "release.jks".into(),
+                alias: "release".to_owned(),
+                store_password_env: "NOTES_STORE_PASSWORD".to_owned(),
+                key_password_env: "NOTES_KEY_PASSWORD".to_owned(),
+            }),
+            ..crate::config::Android::default()
+        });
+        assert_eq!(
+            changed(&config),
+            [
+                ("NOTES_KEY_PASSWORD".into(), false),
+                ("NOTES_STORE_PASSWORD".into(), false),
+                ("RUSTNATIVE_TEST".into(), true),
+            ]
+        );
     }
 
     // L10-F16 (4): the first file found could be an earlier build's.
