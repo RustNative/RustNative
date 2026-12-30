@@ -707,6 +707,60 @@ mod tests {
             .unwrap();
     }
 
+    /// Catches: a tree in a host's window that never says it shares the monitor,
+    /// or says so by its own size: it is the host's window that is snapped.
+    #[test]
+    fn a_root_has_the_window_mode_of_its_hosts_window() {
+        use rustnative_core::{WindowMode, keys};
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, SystemParametersInfoW,
+        };
+
+        let host = super::super::test_support::TestWindow::new_top_level();
+        let mut work = RECT::default();
+        // SAFETY: this query writes one `RECT`.
+        let known = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut work).cast(), 0) };
+        assert_ne!(known, 0);
+        let (half, height) = ((work.right - work.left) / 2, work.bottom - work.top);
+        let place = |width, height| {
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+            // SAFETY: a live window of this thread; plain values.
+            unsafe {
+                SetWindowPos(
+                    host.hwnd,
+                    std::ptr::null_mut(),
+                    work.left,
+                    work.top,
+                    width,
+                    height,
+                    flags,
+                )
+            };
+        };
+        let mode = |root: &mut EmbeddedRoot<'_>| {
+            super::super::context::with_runtime(root.hwnd(), |runtime| {
+                runtime.with_application(|application| {
+                    application.environment_for(WindowId::PRIMARY, &keys::WINDOW_MODE)
+                })
+            })
+            .unwrap()
+        };
+        let mut application = Application::new(Empty, Window::new("root", Size::new(200, 100)));
+        crate::WindowsPlatform::new()
+            .embed(host.hwnd, &mut application, |root| {
+                place(half, height);
+                root.set_bounds(0, 0, 300, 150);
+                let snapped = mode(root);
+                assert!(matches!(snapped, WindowMode::Split { .. }), "{snapped:?}");
+                place(half, height / 2);
+                // As high as the monitor itself, in a host that is not.
+                root.set_bounds(0, 0, 300, height);
+                assert_eq!(mode(root), WindowMode::Full);
+            })
+            .unwrap();
+    }
+
     /// Started from inside one of the backend's own callbacks, a guest is
     /// refused rather than run on top of the state that callback holds.
     #[test]

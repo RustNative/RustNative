@@ -14,8 +14,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetCursorPos, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsChild,
-    IsIconic, IsWindow, KillTimer, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW, PostMessageW,
-    PostQuitMessage,
+    IsIconic, IsWindow, KillTimer, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+    PostMessageW, PostQuitMessage,
 };
 
 use super::win32::{ignored_by_contract, informational};

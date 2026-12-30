@@ -34,9 +34,10 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    IsZoomed, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SystemParametersInfoW,
+    GA_ROOT, IsZoomed, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SystemParametersInfoW,
 };
 
+use super::context::ancestor;
 use super::runtime::Runtime;
 use super::util::{wide, window_rect};
 
@@ -170,9 +171,10 @@ pub(crate) fn apply(application: &mut Application, traits: &HostTraits) {
     application.set_host_palette(traits.palette);
 }
 
-/// Reads the window's mode and feeds it into that window's environment.
+/// Reads the window's mode and feeds it into that window's environment. A tree
+/// in a host's window shares the monitor as that window does.
 pub(crate) fn sync_window_mode(runtime: &mut Runtime) {
-    let mode = window_mode(runtime.window);
+    let mode = window_mode(ancestor(runtime.window, GA_ROOT));
     let window = runtime.window_id;
     runtime.with_application(|application| {
         // `false`: the window closed meanwhile, and nobody reads its mode.
