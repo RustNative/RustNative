@@ -30,6 +30,15 @@ describes every command; the other pages here describe what each is for.
 - `package windows --sign` says when the signature has no time stamp: Windows
   does not install the package once the certificate has expired. `--timestamp
   URL` names the RFC 3161 server that stamps it. No server is asked without it.
+- `package windows --sign cert.pfx --password-env NAME` puts the certificate and
+  its key among your own for the time of the signing. A command that is killed
+  there leaves both, in the certificate store `rustnative-signing-<pid>`; the
+  next signing with a password removes the stores of that name whose process is
+  gone, with their keys. If the certificate's key was among your own before, and
+  Windows uses that one instead of making another, the signing is refused: it
+  would have removed your key. A key that cannot be removed was one line of a warning:
+  the command now fails at its end, the package being finished, and prints the
+  store's name and the PowerShell commands that remove it.
 - `package` refuses `--sign`, `--password-env`, `--timestamp`, and `--appinstaller` where no
   MSIX is made: for every platform but `windows`, and with `--format zip`. It
   ignored them.

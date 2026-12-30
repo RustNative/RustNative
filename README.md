@@ -1364,7 +1364,14 @@ command says that the stamp is missing.
 
 The password stays in the variable: a certificate that has one is put in a
 certificate store made for this one signing, `signtool` is given its
-thumbprint, and the store is removed.
+thumbprint, and the store is removed with its key. If the command is killed in
+between, both stay, as `rustnative-signing-<pid>` among your own certificate
+stores, until the next signing with a password removes them. A certificate
+whose key is among your own keys already is refused if Windows would use that
+key, since the signing removes the key it used; the command says how to sign
+with the installed one. If store and key cannot be
+removed, the command fails at its end, though the package is finished, and
+says how to remove them.
 
 The zip is byte-identical between builds of the same files, so its
 checksums mean something. The MSIX takes its identity, publisher, version,

@@ -792,6 +792,7 @@ impl Cli {
                         crate::package::Format::Zip,
                         None,
                     )?
+                    .0
                 } else {
                     return Err(Error::Usage(
                         "on macOS a terminal application is packaged as a Homebrew formula, which arrives with \n                         Milestone 33's toolchain; until then `rustnative build tui --release` builds it"
@@ -819,7 +820,7 @@ impl Cli {
                     password_env,
                     timestamp,
                 });
-                let produced = crate::package::package(
+                let (produced, left) = crate::package::package(
                     &project.root,
                     &project.config,
                     format,
@@ -852,7 +853,9 @@ impl Cli {
                 for path in produced {
                     println!("Packaged {}", path.display());
                 }
-                Ok(())
+                // Said last, and by how the command ends: a signing key left
+                // on a machine is no line among others.
+                left.map_or(Ok(()), Err)
             }
             Command::Doctor { json, install, dry_run } => {
                 if install {

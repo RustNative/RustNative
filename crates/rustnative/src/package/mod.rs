@@ -152,7 +152,9 @@ fn release_build(root: &Path, signing: Option<&sign::Signing>) -> std::process::
     build
 }
 
-/// Builds the application and packages it, returning what was produced.
+/// Builds the application and packages it, returning what was produced, and
+/// what the command has to end with although all of it is: see
+/// [`sign::sign`].
 ///
 /// # Errors
 ///
@@ -163,7 +165,7 @@ pub fn package(
     config: &Config,
     format: Format,
     signing: Option<&sign::Signing>,
-) -> Result<Vec<PathBuf>> {
+) -> Result<(Vec<PathBuf>, Option<Error>)> {
     if let Some(signing) = signing {
         // Checked before the build, so what is missing is not found after a
         // long compile.
@@ -177,14 +179,16 @@ pub fn package(
     std::fs::create_dir_all(&output)
         .map_err(|cause| Error::Io { what: "create target/package".to_owned(), cause })?;
 
-    let mut produced = Vec::new();
+    let (mut produced, mut left) = (Vec::new(), None);
     if format.wants_zip() {
         produced.push(build_zip(&output, &executable, config)?);
     }
     if format.wants_msix() {
-        produced.push(build_msix(&output, &executable, config, signing)?);
+        let (msix, stays) = build_msix(&output, &executable, config, signing)?;
+        produced.push(msix);
+        left = stays;
     }
-    Ok(produced)
+    Ok((produced, left))
 }
 
 /// Where `cargo build --release` puts the executable.
@@ -219,13 +223,14 @@ fn build_zip(output: &Path, executable: &Path, config: &Config) -> Result<PathBu
     Ok(path)
 }
 
-/// Builds (and optionally signs) the MSIX, returning its path.
+/// Builds (and optionally signs) the MSIX, returning its path and what
+/// [`sign::sign`] says.
 fn build_msix(
     output: &Path,
     executable: &Path,
     config: &Config,
     signing: Option<&sign::Signing>,
-) -> Result<PathBuf> {
+) -> Result<(PathBuf, Option<Error>)> {
     let toolchain = WindowsToolchain::detect();
     let makeappx =
         toolchain.tool("makeappx").and_then(|tool| tool.path.clone()).ok_or_else(|| {
@@ -241,6 +246,7 @@ fn build_msix(
     msix::lay_out(&layout, executable, config, config.app.icon.as_deref())?;
 
     let path = output.join(format!("{}-{}.msix", config.app.name, config.app.version));
+    let mut left = None;
     // Signed before it gets its name, so an unsigned package never has it.
     crate::files::produce(&path, |partial| {
         msix::pack(&makeappx, &layout, partial)?;
@@ -253,11 +259,11 @@ fn build_msix(
                     hint: "install the Windows SDK (run `rustnative doctor`)".to_owned(),
                     cause: None,
                 })?;
-            sign::sign(&signtool, signing, partial)?;
+            left = sign::sign(&signtool, signing, partial)?;
         }
         Ok(())
     })?;
-    Ok(path)
+    Ok((path, left))
 }
 
 /// XML-escapes `text` for the manifests this module writes.
