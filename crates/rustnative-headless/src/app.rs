@@ -489,6 +489,17 @@ impl HeadlessApp {
         Ok(())
     }
 
+    /// [`Self::still_there`], before what `node` holds is changed: nor may the
+    /// application have made it read-only meanwhile.
+    fn still_changeable(
+        &self,
+        window: WindowId,
+        node: &crate::tree::RealizedNode,
+    ) -> Result<(), QueryError> {
+        self.still_there(window, node)?;
+        changeable(self.realized().get(node.id).unwrap_or(node))
+    }
+
     /// Clicks the node matching `query`, as a pointer would: the click lands
     /// at the centre of the node's visible area, is hit-tested, moves focus
     /// if the control takes it, and activates it.
@@ -574,7 +585,11 @@ impl HeadlessApp {
             self.move_focus(Some(target), true);
         }
         if let Some(event) = event {
-            self.still_there(window, &node)?;
+            if matches!(event, Event::Toggled { .. }) {
+                self.still_changeable(window, &node)?;
+            } else {
+                self.still_there(window, &node)?;
+            }
             self.dispatch(event);
         }
         Ok(())
@@ -625,12 +640,10 @@ impl HeadlessApp {
         if !node.is_interactable() {
             return Err(not_interactable(&node, "it is disabled"));
         }
-        if node.accessibility.is_read_only() {
-            return Err(not_interactable(&node, READ_ONLY));
-        }
+        changeable(&node)?;
         let window = self.window;
         self.move_focus(Some(node.id), pressed);
-        self.still_there(window, &node)?;
+        self.still_changeable(window, &node)?;
         Ok((control, node.id))
     }
 
@@ -757,9 +770,7 @@ impl HeadlessApp {
         if !is_text_field(&node) || !node.is_interactable() {
             return Err(not_interactable(&node, "it is not an enabled text field"));
         }
-        if node.accessibility.is_read_only() {
-            return Err(not_interactable(&node, READ_ONLY));
-        }
+        changeable(&node)?;
         let window = self.window;
         self.move_focus(Some(node.id), false);
         Ok((window, node))
@@ -771,13 +782,10 @@ impl HeadlessApp {
         window: WindowId,
         node: &crate::tree::RealizedNode,
     ) -> Result<(), QueryError> {
-        self.still_there(window, node)?;
+        self.still_changeable(window, node)?;
         let tree = self.realized();
         if tree.focused() != Some(node.id) || !tree.get(node.id).is_some_and(is_text_field) {
             return Err(not_interactable(node, "the keyboard is not in it any more"));
-        }
-        if tree.get(node.id).is_some_and(|node| node.accessibility.is_read_only()) {
-            return Err(not_interactable(node, READ_ONLY));
         }
         Ok(())
     }
@@ -814,15 +822,15 @@ impl HeadlessApp {
     /// which a component therefore never implements itself:
     ///
     /// - an arrow key goes from one radio button of a container to the next
-    ///   and chooses it, unless that one is read-only;
+    ///   and chooses it, unless it is read-only;
     /// - Enter and Space activate a button, Enter a link, and Space a check
     ///   box, a switch or a radio button;
     /// - a character, Backspace, and Enter in a field of several lines change
     ///   a text field, whose caret is always at the end;
     /// - elsewhere a character arrives as [`Event::TextInput`].
     ///
-    /// No key changes a control that is read-only
-    /// ([`rustnative_core::AccessibilityInfo::read_only`]).
+    /// No key changes a read-only control: the application hears of the key and
+    /// of nothing else.
     ///
     /// # Panics
     ///
@@ -861,10 +869,11 @@ impl HeadlessApp {
             // on, though the keyboard has left it.
             let next = focused.and_then(|radio| tree.next_radio(radio, key, modifiers));
             if let Some(next) = next {
-                // A read-only one is gone to, and not chosen.
-                let chosen = tree.get(next).is_some_and(|node| !node.accessibility.is_read_only());
                 self.move_focus(Some(next), false);
-                if chosen {
+                // A read-only one is gone to, and not chosen; it may have
+                // become so as it took the focus.
+                let there = self.realized().get(next);
+                if there.is_some_and(|node| changeable(node).is_ok()) {
                     self.dispatch(Event::Toggled { target: next, on: true });
                 }
             } else if tree.focused() == focused {
@@ -905,13 +914,13 @@ impl HeadlessApp {
         let Some(node) = node.filter(|node| !node.disabled && !node.hidden) else {
             return Ok(typed(target));
         };
+        // No host lets a key change it, so there is nothing to refuse either.
+        if holds_value(node) && changeable(node).is_err() {
+            return Ok(None);
+        }
         let refuse = |why: &str| Err(not_interactable(node, why));
         let target = node.id;
-        let read_only = node.accessibility.is_read_only();
         if is_text_field(node) {
-            if read_only {
-                return Ok(None);
-            }
             return self.key_in_field(node, key, modifiers, text);
         }
         let operates = !held
@@ -939,7 +948,6 @@ impl HeadlessApp {
                 return refuse("not every host follows a link on Space (press Enter)");
             }
             (_, Some(control)) if toggled(control).is_some() => match key {
-                _ if read_only => None,
                 Space => toggled(control).map(|on| Event::Toggled { target, on }),
                 Enter => return refuse("not every host changes it on Enter (press Space)"),
                 _ => None,
@@ -954,7 +962,7 @@ impl HeadlessApp {
                     | Control::DatePicker { .. },
                 ),
             ) => {
-                if operates && !read_only {
+                if operates {
                     return refuse(
                         "the driver does not operate it by key (use set_value, choose, or \
                          pick_date)",
@@ -1634,6 +1642,30 @@ fn is_text_field(node: &crate::tree::RealizedNode) -> bool {
         || matches!(node.control, Some(rustnative_core::Control::MultilineText { .. }))
 }
 
+/// Whether a person changes a value in `node`, unless it is read-only.
+fn holds_value(node: &crate::tree::RealizedNode) -> bool {
+    use rustnative_core::Control;
+    let shown = |control: &Control| {
+        matches!(
+            control,
+            Control::Link { .. }
+                | Control::Progress { .. }
+                | Control::Separator
+                | Control::Image { .. }
+        )
+    };
+    is_text_field(node) || node.control.as_ref().is_some_and(|control| !shown(control))
+}
+
+/// Why nothing a person does changes a read-only control
+/// ([`rustnative_core::AccessibilityInfo::read_only`]).
+const READ_ONLY: &str = "it is read-only";
+
+/// Refuses a control that nothing a person does changes.
+fn changeable(node: &crate::tree::RealizedNode) -> Result<(), QueryError> {
+    if node.accessibility.is_read_only() { Err(not_interactable(node, READ_ONLY)) } else { Ok(()) }
+}
+
 /// Ends a test whose `key` a person could not have pressed, or that nothing
 /// here would act on.
 #[allow(
@@ -1643,10 +1675,6 @@ fn is_text_field(node: &crate::tree::RealizedNode) -> bool {
 fn not_pressed(key: KeyCode, error: &QueryError) -> ! {
     panic!("{key:?} was not pressed: {error}")
 }
-
-/// Why nothing a person does changes a read-only control
-/// ([`rustnative_core::AccessibilityInfo::read_only`]).
-const READ_ONLY: &str = "it is read-only";
 
 fn not_interactable(node: &crate::tree::RealizedNode, reason: &str) -> QueryError {
     QueryError::NotInteractable { node: describe(node), reason: reason.to_owned() }

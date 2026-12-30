@@ -182,8 +182,8 @@ fn a_button_that_goes_as_it_takes_the_focus_is_not_clicked() {
     }
 }
 
-/// A field that the letter `.` ends: it is disabled, removed, or covered by a
-/// dialog.
+/// A field that the letter `.` ends: it is disabled, removed, made read-only, or
+/// covered by a dialog.
 struct Ends {
     how: &'static str,
     value: String,
@@ -204,6 +204,7 @@ impl Component for Ends {
     fn view(&self) -> Node {
         let ended = self.value.ends_with('.');
         let field = Node::text_input("text", &self.value).disabled(ended && self.how == "disabled");
+        let field = read_only(field, ended && self.how == "read-only");
         let field = (!(ended && self.how == "removed")).then_some(field);
         let holds = Node::label("holds", format!("holds {}", self.value));
         Node::column("root", std::iter::once(holds).chain(field))
@@ -227,7 +228,7 @@ impl Component for Ends {
 /// and the application heard letters no person could have typed.
 #[test]
 fn typing_stops_where_the_field_stops_taking_text() {
-    for how in ["disabled", "removed", "dialog"] {
+    for how in ["disabled", "removed", "read-only", "dialog"] {
         let window = Window::new("Ends", Size::new(300, 200));
         let mut app = HeadlessApp::launch(window, move || Ends::new(how));
         let reason = refusal(app.type_text(&Query::key("text"), "ab.cd"));
@@ -360,5 +361,131 @@ fn a_key_that_is_not_acted_on_is_refused() {
     // What does nothing on a host is no error.
     for (focus, key) in [("check", Character('x')), ("button", ArrowRight), ("line", ArrowRight)] {
         keys(focus).press(key, none);
+    }
+}
+
+/// Controls that are read-only, or that become so as they take the focus, but
+/// for the radio button `open`; and what the application heard.
+struct Held {
+    late: bool,
+    focused: bool,
+    heard: Vec<&'static str>,
+}
+
+fn read_only(node: Node, read_only: bool) -> Node {
+    let info = node.accessibility().clone().read_only(read_only);
+    node.with_accessibility(info)
+}
+
+impl Component for Held {
+    type Props = bool;
+    type Message = ();
+    fn new(late: bool) -> Self {
+        Self { late, focused: false, heard: Vec::new() }
+    }
+    fn props(&self) -> &bool {
+        &self.late
+    }
+    fn set_props(&mut self, late: bool) {
+        self.late = late;
+    }
+    fn view(&self) -> Node {
+        let held = !self.late || self.focused;
+        let options = ["One".to_owned(), "Two".to_owned()].to_vec();
+        let radios = [
+            Node::radio("open", "Open", true),
+            read_only(Node::radio("kept", "Kept", false), held),
+        ];
+        Node::column(
+            "root",
+            [
+                Node::label("heard", self.heard.join(" ")),
+                read_only(Node::checkbox("check", "Check", false), held),
+                read_only(Node::text_input("line", "ab"), held),
+                read_only(Node::multiline_text("lines", "ab"), held),
+                read_only(Node::slider("slider", 5, 0, 10), held),
+                read_only(
+                    Node::control("select", Control::Select { options, selected: None }),
+                    held,
+                ),
+                Node::column("radios", radios),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        let heard = match event {
+            Event::FocusGained { target } => {
+                self.focused = target != NodeId::from_key("open");
+                return;
+            }
+            Event::KeyDown { .. } => "key",
+            Event::Toggled { .. }
+            | Event::TextChanged { .. }
+            | Event::TextInput { .. }
+            | Event::ValueChanged { .. }
+            | Event::SelectionChanged { .. }
+            | Event::Click { .. } => "change",
+            _ => return,
+        };
+        self.heard.push(heard);
+    }
+}
+
+fn held(late: bool) -> HeadlessApp {
+    let window = Window::new("Held", Size::new(400, 600));
+    HeadlessApp::launch(window, move || Held::new(late))
+}
+
+fn heard(app: &HeadlessApp) -> String {
+    app.find(&Query::key("heard")).unwrap().text.clone().unwrap_or_default()
+}
+
+/// A person can press the key all the same: the application hears of it, and
+/// of no change.
+#[test]
+fn no_key_changes_a_read_only_control() {
+    use KeyCode::{ArrowDown, ArrowRight, Backspace, Character, Enter, Space};
+    let cases: [(&str, &[KeyCode]); 5] = [
+        ("check", &[Space, Enter]),
+        ("line", &[Character('c'), Space, Backspace, Enter]),
+        ("lines", &[Character('c'), Enter, Backspace]),
+        ("slider", &[ArrowRight]),
+        ("select", &[ArrowDown, Character('t')]),
+    ];
+    for (key, pressed) in cases {
+        let mut app = held(false);
+        while app.realized().focused() != Some(NodeId::from_key(key)) {
+            app.tab();
+        }
+        for pressed in pressed {
+            app.press(*pressed, KeyModifiers::default());
+        }
+        assert_eq!(heard(&app), vec!["key"; pressed.len()].join(" "), "{key}: {pressed:?}");
+    }
+    for late in [false, true] {
+        let mut app = held(late);
+        while app.realized().focused() != Some(NodeId::from_key("open")) {
+            app.tab();
+        }
+        app.press(ArrowDown, KeyModifiers::default());
+        assert_eq!(app.realized().focused(), Some(NodeId::from_key("kept")), "gone to");
+        assert_eq!(heard(&app), "key", "and not chosen, made read-only late: {late}");
+    }
+}
+
+/// The press gives the focus, and the application answers that first.
+#[test]
+fn a_control_made_read_only_as_it_takes_the_focus_is_not_changed() {
+    let acts: [(&str, Act); 5] = [
+        ("click", |app| app.click(&Query::key("check"))),
+        ("toggle", |app| app.toggle(&Query::key("check"))),
+        ("set_value", |app| app.set_value(&Query::key("slider"), 7)),
+        ("choose", |app| app.choose(&Query::key("select"), 1)),
+        ("set_text", |app| app.set_text(&Query::key("line"), "c")),
+    ];
+    for (name, act) in acts {
+        let mut app = held(true);
+        assert_eq!(refusal(act(&mut app)), "it is read-only", "{name}");
+        assert_eq!(heard(&app), "", "{name}");
     }
 }
