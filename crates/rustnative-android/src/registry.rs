@@ -243,7 +243,7 @@ impl WindowRegistry {
         // main looper. A pump that leaves tasks ready goes on through an
         // idle handler instead: the looper runs those only once no input
         // or frame is waiting, where its own queue would run the pump
-        // ahead of them (L3-F22; `Registry::idle` pumps ready windows).
+        // ahead of them (L3-F22; `Registry::idle` pumps every window).
         let host = rustnative_core::HostWake::new(
             move || {
                 if !wake_pending.swap(true, Ordering::AcqRel) {
@@ -416,12 +416,11 @@ impl WindowRegistry {
         )
     }
 
-    /// One window's share of the idle pass: its ready tasks, then one slice
-    /// of its deferred work.
+    /// One window's share of the idle pass: its ready tasks and the results
+    /// that came while it was pumped, whose wakes were held back for this,
+    /// then one slice of its deferred work.
     fn idle_window(&mut self, window: WindowId) -> Result<(), Error> {
-        if self.with_application(|application| application.has_ready_tasks_for(window)) {
-            self.pump(window)?;
-        }
+        self.pump(window)?;
         if self.with_application(|application| application.pump_deferred_for(window)) {
             self.render(window)?;
         }

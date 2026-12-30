@@ -92,6 +92,10 @@ const TESTS: &[(&str, Test)] = &[
     ),
     ("realization::scrolling_renders_nothing", realization::scrolling_renders_nothing),
     (
+        "realization::a_result_that_comes_during_a_pump_is_handed_over",
+        realization::a_result_that_comes_during_a_pump_is_handed_over,
+    ),
+    (
         "realization::a_task_on_another_thread_wakes_the_main_looper",
         realization::a_task_on_another_thread_wakes_the_main_looper,
     ),

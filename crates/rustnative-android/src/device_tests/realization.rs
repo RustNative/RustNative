@@ -561,6 +561,66 @@ pub(super) fn a_yielding_task_finishes_on_a_still_screen(_: &Instrumentation) {
     }
 }
 
+/// How many results [`Relay`] was given.
+static RESULTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Two tasks on other threads: the second one's result comes while the
+/// component is still at the first one's, so in the middle of a pump.
+struct Relay {
+    begun: bool,
+}
+
+impl Component for Relay {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { begun: false }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("still", "Still")
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if !std::mem::replace(&mut self.begun, true) {
+            // Both long after the harness has let go of the main thread.
+            for wait in [500, 700] {
+                let _ = context.spawn(async move {
+                    std::thread::sleep(Duration::from_millis(wait));
+                });
+            }
+        }
+        self.view()
+    }
+    fn message(&mut self, (): ()) {
+        if RESULTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+    fn update(&mut self, _event: Event) {}
+}
+
+// Such a result was handed over only when something else woke the window: the
+// idle callback that a pump asks for looked for tasks, not for results. This
+// thread sends the main one nothing, as above.
+pub(super) fn a_result_that_comes_during_a_pump_is_handed_over(_: &Instrumentation) {
+    RESULTS.store(0, std::sync::atomic::Ordering::SeqCst);
+    on_main(|| {
+        super::harness::keep(Harness::launch(Application::new(
+            Relay::new(()),
+            Window::new("Relay", Size::new(200, 100)),
+        )));
+    });
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while RESULTS.load(std::sync::atomic::Ordering::SeqCst) < 2 {
+        let results = RESULTS.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(std::time::Instant::now() < until, "{results} of 2 results were handed over");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Labels of growing length, one of them constrained.
 struct Labels;
 
