@@ -477,6 +477,8 @@ struct Stage {
     kind: Kind,
     /// Shows it again as soon as it hears that it lost the focus.
     keeps: bool,
+    /// Removes it as soon as it hears that its word is over.
+    closes: bool,
     heard: Vec<String>,
 }
 
@@ -518,6 +520,13 @@ impl Component for Keeper {
     }
     fn update(&mut self, event: Event) {
         let mut stage = self.0.borrow_mut();
+        let over = Composition::Cancelled;
+        if stage.closes
+            && (matches!(&event, Event::TextInput { .. })
+                || matches!(&event, Event::Composition { composition, .. } if *composition == over))
+        {
+            stage.place = Place::Nowhere;
+        }
         let said = match event {
             Event::Composition { composition, .. } => match composition {
                 Composition::Updated { text, .. } => text,
@@ -654,6 +663,42 @@ fn a_component_hears_what_its_removed_node_lost_and_hears_it_once() {
     // A button: the focus alone.
     let mut open = Open::new(Kind::Button);
     open.change(|stage| stage.place = Place::Nowhere);
+    assert_eq!(open.heard(), ["in", "out"]);
+}
+
+// The read of the mend above: the host takes the focus from an editor with a
+// word in it, and the component closes the editor as it hears that word. The
+// focus went after that, from a node that was gone, and it heard nothing of it.
+#[test]
+fn a_component_that_removes_its_editor_at_the_words_end_hears_that_the_focus_went() {
+    type Say = fn(&mut Open);
+    let says: [(&str, Say); 2] = [
+        ("lost", |open| _ = open.tree.dispatch(Event::FocusLost { target: open.it })),
+        ("adopted", |open| open.tree.adopt_focus(None)),
+    ];
+    for (how, say) in says {
+        for (word, end) in [
+            ("に", &["Committed { text: \"に\" }", "typed に", "out"][..]),
+            ("", &["Cancelled", "out"]),
+        ] {
+            let mut open = Open::new(Kind::Editor);
+            open.update(word);
+            open.stage.borrow_mut().closes = true;
+            open.heard();
+            say(&mut open);
+            assert_eq!(open.heard(), end, "{how}, with {word:?}");
+            // Once, and it is a node without the focus when it is shown again.
+            say(&mut open);
+            open.change(|stage| (stage.closes, stage.place) = (false, Place::Left));
+            open.update("late");
+            assert!(open.heard().is_empty(), "{how}, with {word:?}: told again");
+        }
+    }
+    // One that is removed later had been told, and a host may say it twice.
+    let mut open = Open::new(Kind::Button);
+    open.tree.dispatch(Event::FocusLost { target: open.it });
+    open.change(|stage| stage.place = Place::Nowhere);
+    open.tree.dispatch(Event::FocusLost { target: open.it });
     assert_eq!(open.heard(), ["in", "out"]);
 }
 

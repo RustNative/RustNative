@@ -192,7 +192,9 @@ impl ComponentTree {
                     return None;
                 }
                 self.leave_composition(|composing| composing == at, first);
+                self.left = None;
                 if self.focused == at {
+                    self.left = self.focus_owner.map(|owner| (target, owner));
                     self.set_focused(None);
                 }
                 Some(event)
@@ -300,6 +302,13 @@ impl ComponentTree {
         self.lost = Some((at, local));
         self.update_component(owner, &Event::FocusLost { target: local });
         self.drain_messages();
+    }
+
+    /// Whose node lost the focus, if `event` says that and the node is gone:
+    /// the end of its word came first, and its component removed it at that.
+    pub(super) fn left_as_it_went(&mut self, event: &Event) -> Option<Owner> {
+        let Event::FocusLost { target } = event else { return None };
+        self.left.take().filter(|(left, _)| left == target).map(|(_, owner)| owner)
     }
 
     /// The node a render removed and another showed again, if the host has

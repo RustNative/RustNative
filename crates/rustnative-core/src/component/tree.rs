@@ -335,6 +335,9 @@ pub struct ComponentTree {
     /// that it lost the focus: until the host has said so too, or where the
     /// focus is.
     lost: Option<(NodeId, NodeId)>,
+    /// The node the host last took the focus from, as it named it, and whose
+    /// it was: for a component that removes it as it hears its word's end.
+    left: Option<(NodeId, composition::Owner)>,
     /// The input-method composition in progress, if there is one.
     composing: Option<composition::Composing>,
     /// The nodes a development run has said it refused input at.
@@ -471,6 +474,7 @@ impl ComponentTree {
             focused: None,
             focus_owner: None,
             lost: None,
+            left: None,
             composing: None,
             refused_at: HashSet::new(),
         };
@@ -1859,7 +1863,10 @@ impl ComponentTree {
             Some(Some((owner, _, local))) => (owner, event.with_local_target(Some(local))),
             // Targeted native events for removed objects are stale. They
             // must never be repurposed as root-component events.
-            Some(None) => return false,
+            Some(None) => match self.left_as_it_went(&event) {
+                Some((owner, local)) => (owner, event.with_local_target(Some(local))),
+                None => return false,
+            },
             None => (ComponentId::ROOT, event),
         };
 
