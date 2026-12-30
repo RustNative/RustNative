@@ -438,3 +438,150 @@ async fn the_answer_to_small_writes_of_large_records_is_bounded_too() {
     let largest = Narrow::largest(&link.answers);
     assert!(largest < 600_000, "an answer had {largest} bytes");
 }
+
+fn of(owner: &str) -> Filter {
+    Filter { field: "owner".into(), value: json!(owner) }
+}
+
+/// Two devices of a team: `all` has every note, `ada` those given to Ada.
+fn team() -> (Arc<Mutex<SyncServer>>, SyncedCollection<Note>, SyncedCollection<Note>) {
+    let server = Arc::new(Mutex::new(SyncServer::new().collection::<Note>(
+        ConflictPolicy::ServerAuthority,
+        1,
+        Access::Everyone,
+    )));
+    let all = SyncedCollection::new(Arc::new(HlcClock::new(1)));
+    let ada = SyncedCollection::new(Arc::new(HlcClock::new(2))).filtered(of("ada"));
+    (server, all, ada)
+}
+
+fn ids(notes: &SyncedCollection<Note>) -> Vec<String> {
+    notes.list().into_iter().map(|note| note.id).collect()
+}
+
+// Review of server and sync, 8: the server passed over it without a word, and
+// it stayed in the first person's list as it was.
+#[tokio::test]
+async fn a_record_given_to_someone_else_leaves_a_filtered_replica() {
+    let (server, mut all, mut ada) = team();
+    let link = InMemory::new(Arc::clone(&server), "team");
+    for (id, owner) in [("n1", "ada"), ("n2", "ada"), ("n3", "grace")] {
+        all.put(&note(id, owner, "v1")).unwrap();
+    }
+    all.sync(&link).await.unwrap();
+    assert_eq!(ada.sync(&link).await.unwrap().received, 2);
+    all.put(&note("n1", "grace", "v2")).unwrap();
+    all.put(&note("n3", "grace", "v2")).unwrap();
+    all.sync(&link).await.unwrap();
+    assert_eq!(ada.sync(&link).await.unwrap().received, 1, "only what it held");
+    assert_eq!(ids(&ada), ["n2"]);
+    let held = ada.snapshot().unwrap();
+    assert!(held["records"].get("n3").is_none(), "nothing is kept of what it never had: {held}");
+
+    // Its own write that gives one away, and one that is refused in favour of
+    // a copy that is no longer Ada's.
+    ada.put(&note("n2", "grace", "from ada")).unwrap();
+    ada.sync(&link).await.unwrap();
+    assert_eq!(ids(&ada), [""; 0]);
+    all.put(&note("n4", "ada", "v1")).unwrap();
+    all.sync(&link).await.unwrap();
+    ada.sync(&link).await.unwrap();
+    all.put(&note("n4", "grace", "v2")).unwrap();
+    all.sync(&link).await.unwrap();
+    ada.put(&note("n4", "ada", "mine")).unwrap();
+    assert_eq!(ada.sync(&link).await.unwrap().refused, 1);
+    assert_eq!(ids(&ada), [""; 0]);
+    assert_eq!(ada.conflicts().len(), 1, "what she wrote is not lost");
+
+    // A name that was taken, by one she never had: no page tells of it again.
+    ada.put(&note("n3", "ada", "mine")).unwrap();
+    assert_eq!(ada.sync(&link).await.unwrap().refused, 1);
+    assert_eq!(ids(&ada), [""; 0]);
+    assert_eq!(ada.conflicts().len(), 2);
+
+    // Given back, it returns.
+    all.put(&note("n1", "ada", "v3")).unwrap();
+    all.sync(&link).await.unwrap();
+    ada.sync(&link).await.unwrap();
+    assert_eq!(ids(&ada), ["n1"]);
+}
+
+// Its cursor is still 0 then, as if it held nothing.
+#[tokio::test]
+async fn a_record_leaves_a_filtered_replica_that_has_read_none_yet() {
+    let (server, mut all, mut ada) = team();
+    let link = InMemory::new(Arc::clone(&server), "team");
+    ada.sync(&link).await.unwrap();
+    ada.put(&note("n1", "ada", "v1")).unwrap();
+    let offline = OnePage(link.clone(), std::sync::atomic::AtomicBool::new(true));
+    assert!(ada.sync(&offline).await.is_err());
+    assert_eq!((ada.pending(), ada.cursor()), (0, 0), "accepted, and nothing read");
+
+    all.sync(&link).await.unwrap();
+    all.put(&note("n1", "grace", "v2")).unwrap();
+    assert_eq!(all.sync(&link).await.unwrap().refused, 0);
+    ada.sync(&link).await.unwrap();
+    assert_eq!(ids(&ada), [""; 0]);
+}
+
+#[tokio::test]
+async fn another_filter_after_a_restore_reads_everything_again() {
+    let (server, mut all, mut ada) = team();
+    let link = InMemory::new(Arc::clone(&server), "team");
+    for n in 0..3_000 {
+        let owner = if n % 2 == 0 { "ada" } else { "grace" };
+        all.put(&note(&format!("n{n:04}"), owner, "v1")).unwrap();
+    }
+    all.sync(&link).await.unwrap();
+    ada.sync(&link).await.unwrap();
+    assert_eq!(ada.list().len(), 1_500);
+    ada.put(&note("n0000", "grace", "given away, not sent yet")).unwrap();
+
+    let restored = |filter: Option<Filter>, from: &SyncedCollection<Note>| {
+        let mut notes = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(2)));
+        if let Some(filter) = filter {
+            notes = notes.filtered(filter);
+        }
+        notes.restore(from.snapshot().unwrap()).unwrap();
+        notes
+    };
+    let mut grace = restored(Some(of("grace")), &ada);
+    let report = grace.sync(&link).await.unwrap();
+    assert_eq!((report.sent, report.refused), (1, 0), "its base is still the server's");
+    assert_eq!(grace.list().len(), 1_501);
+    assert!(grace.list().iter().all(|note| note.owner == "grace"));
+    assert_eq!(grace.sync(&link).await.unwrap().received, 0, "once");
+
+    let mut everything = restored(None, &grace);
+    everything.sync(&link).await.unwrap();
+    assert_eq!(everything.list().len(), 3_000);
+
+    // Cut off between two pages, with a write made meanwhile.
+    let mut cut = restored(Some(of("ada")), &everything);
+    let one_page = OnePage(link.clone(), std::sync::atomic::AtomicBool::new(false));
+    assert!(cut.sync(&one_page).await.is_err());
+    assert_eq!(cut.list().len(), 3_000, "until the last page, what it had");
+    cut.put(&note("n0002", "ada", "v2")).unwrap();
+    let mut cut = restored(Some(of("ada")), &cut);
+    let report = cut.sync(&link).await.unwrap();
+    assert_eq!((report.sent, report.refused), (1, 0));
+    assert_eq!(cut.list().len(), 1_499);
+    assert_eq!(cut.get("n0002").unwrap().text, "v2");
+}
+
+/// Answers one pull, and then none.
+struct OnePage(InMemory, std::sync::atomic::AtomicBool);
+
+#[async_trait::async_trait]
+impl SyncTransport for OnePage {
+    async fn push(&self, push: Push) -> Result<PushReply, SyncError> {
+        self.0.push(push).await
+    }
+
+    async fn pull(&self, pull: Pull) -> Result<PullReply, SyncError> {
+        if self.1.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Err(SyncError::Unreachable("offline".into()));
+        }
+        self.0.pull(pull).await
+    }
+}

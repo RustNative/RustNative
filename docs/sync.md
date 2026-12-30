@@ -67,7 +67,10 @@ notes.sync(&transport).await?; // push what changed, pull what others changed
   record from a deletion, and from a value that an updated application can no
   longer read, which it hands over as it was written.
 - **Partial replication.** A `Filter` (a field equal to a value) limits
-  what a replica pulls.
+  what a replica pulls. A record that is changed so that the filter does not
+  select it any more leaves the replica, as a deleted one does: the server
+  names its id, without the value. A replica restored with another filter
+  than its snapshot was read with reads everything again at the next sync.
 - **In parts.** A pull returns at most `PAGE` (1000) changes, and about
   `PAGE_BYTES` (512 KiB) of them; `sync` pulls until nothing more is waiting.
   It pushes in parts of that size too, or in smaller ones to a server that

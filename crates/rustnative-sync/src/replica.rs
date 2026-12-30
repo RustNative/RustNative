@@ -245,7 +245,8 @@ impl Change {
 
 /// Which records a replica wants: those whose `field` equals `value`. A
 /// preference, not access control: [`Access`] decides what a replica may
-/// receive at all.
+/// receive at all. A record that was changed and is not wanted is told of
+/// without its value, as a deletion is: the replica may hold it as it was.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Filter {
     /// The field.
@@ -748,19 +749,25 @@ impl SyncServer {
             // looked at again by the next pull, and never told of.
             let mut cursor = if reset { 0 } else { pull.since };
             let (mut changes, mut size, mut more) = (Vec::new(), 0_usize, false);
-            records.after(&on, cursor, &readable, &mut |stored| {
-                let wanted =
-                    pull.filter.as_ref().is_none_or(|filter| filter.matches(&stored.change));
-                if wanted {
-                    size = size.saturating_add(bytes(&stored.change));
+            // Who begins to read holds nothing that its filter could have let go.
+            // One at 0 in this epoch may: what it wrote, and was accepted.
+            let begins = reset;
+            records.after(&on, cursor, &readable, &mut |Stored { mut change, .. }| {
+                let wanted = pull.filter.as_ref().is_none_or(|filter| filter.matches(&change));
+                if !wanted {
+                    change.value = None;
+                }
+                let sent = wanted || !begins;
+                if sent {
+                    size = size.saturating_add(bytes(&change));
                 }
                 if changes.len() == PAGE || (size > PAGE_BYTES && !changes.is_empty()) {
                     more = true;
                     return false;
                 }
-                cursor = stored.change.sequence;
-                if wanted {
-                    changes.push(stored.change);
+                cursor = change.sequence;
+                if sent {
+                    changes.push(change);
                 }
                 true
             })?;
@@ -1000,6 +1007,9 @@ struct Local {
     /// What the server refused, by record, for the application to settle.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     conflicts: BTreeMap<String, Change>,
+    /// The filter the records were read with, or are being read again with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    filter: Option<Filter>,
 }
 
 /// Everything a server has, as far as it was read.
@@ -1008,6 +1018,10 @@ struct Rebuild {
     records: BTreeMap<String, Change>,
     cursor: u64,
     epoch: u64,
+    /// They are the same records with the same numbers, read for another
+    /// filter: what is based on the old copies is based on these.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    same: bool,
 }
 
 impl Local {
@@ -1038,15 +1052,44 @@ impl Local {
         }
     }
 
+    /// Begins to read everything again if `filter` is not the one the records
+    /// were read with: what it wants may be older than the cursor.
+    fn read_with(&mut self, filter: Option<&Filter>) {
+        if self.filter.as_ref() == filter {
+            return;
+        }
+        self.filter = filter.cloned();
+        if (self.epoch, self.cursor) == (0, 0) {
+            return;
+        }
+        // One that had begun for another server's records is still for those.
+        let same = self.rebuild.as_ref().is_none_or(|rebuild| rebuild.same);
+        let epoch = if same { self.epoch } else { 0 };
+        self.rebuild = Some(Rebuild { epoch, same, ..Rebuild::default() });
+    }
+
+    /// The epoch that the pending writes' bases come from. Those of records
+    /// that are read again as another server's may have the same number (an
+    /// older copy was put back), and no server has epoch 0: so none of them is
+    /// taken for a match.
+    fn bases_from(&self) -> u64 {
+        match &self.rebuild {
+            Some(rebuild) if !rebuild.same => 0,
+            _ => self.epoch,
+        }
+    }
+
     /// Puts the records read again in the place of the old ones. A local
     /// write not yet sent stays: it is settled at its push.
     fn finish(&mut self, rebuild: Rebuild, report: &mut SyncReport) {
-        let Rebuild { mut records, cursor, epoch } = rebuild;
+        let Rebuild { mut records, cursor, epoch, same } = rebuild;
         records.retain(|id, _| !self.pending.contains_key(id));
         report.received += records.len();
         for (id, change) in &mut self.pending {
-            // Its base is a sequence of the old records.
-            change.base = 0;
+            if !same {
+                // Its base is a sequence of the old records.
+                change.base = 0;
+            }
             records.insert(id.clone(), change.clone());
         }
         (self.records, self.cursor, self.epoch) = (records, cursor, epoch);
@@ -1134,7 +1177,10 @@ impl<T: Record> SyncedCollection<T> {
         }
     }
 
-    /// Replicates only what `filter` selects.
+    /// Replicates only what `filter` selects. A record that another device
+    /// changes so that it is not selected any more leaves this replica, as a
+    /// deleted one does. With another filter than a restored
+    /// [`Self::snapshot`] was read with, the next sync reads everything again.
     #[must_use]
     pub fn filtered(mut self, filter: Filter) -> Self {
         self.filter = Some(filter);
@@ -1341,10 +1387,7 @@ impl<T: Record> SyncedCollection<T> {
             }
             let sent = changes.len();
             let versions = BTreeMap::from([(T::COLLECTION.to_owned(), T::VERSION)]);
-            // While the records are read again, the bases are of the old ones,
-            // which may have the same epoch (an older copy was put back): no
-            // server has epoch 0, so none of them is taken for a match.
-            let epoch = if self.local.rebuild.is_some() { 0 } else { self.local.epoch };
+            let epoch = self.local.bases_from();
             match transport.push(Push { changes, versions, epoch }).await {
                 Ok(reply) => self.settle(reply, report),
                 // This server's limit is a lower one.
@@ -1368,11 +1411,20 @@ impl<T: Record> SyncedCollection<T> {
         Ok(())
     }
 
+    /// Keeps the server's copy of a record that was written here. The server
+    /// does not ask for the filter then, and may not tell of the record again.
+    fn keep(&mut self, mut change: Change) {
+        if self.filter.as_ref().is_some_and(|filter| !filter.matches(&change)) {
+            change.value = None;
+        }
+        self.local.records.insert(change.id.clone(), change);
+    }
+
     fn settle(&mut self, reply: PushReply, report: &mut SyncReport) {
         for accepted in reply.accepted {
             self.adopt(accepted.stamp, report);
             self.local.pending.remove(&accepted.id);
-            self.local.records.insert(accepted.id.clone(), accepted);
+            self.keep(accepted);
             report.sent += 1;
         }
         for refused in reply.refused {
@@ -1384,7 +1436,7 @@ impl<T: Record> SyncedCollection<T> {
                     conflicts.insert(refused.id.clone(), wrote);
                 }
             }
-            self.local.records.insert(refused.id.clone(), refused);
+            self.keep(refused);
             report.refused += 1;
         }
     }
@@ -1410,6 +1462,7 @@ impl<T: Record> SyncedCollection<T> {
     pub async fn sync(&mut self, transport: &dyn SyncTransport) -> Result<SyncReport, SyncError> {
         let mut report = SyncReport::default();
         self.send(transport, &mut report).await?;
+        self.local.read_with(self.filter.as_ref());
         loop {
             let (since, epoch) = match &self.local.rebuild {
                 Some(rebuild) => (rebuild.cursor, rebuild.epoch),
@@ -1433,19 +1486,26 @@ impl<T: Record> SyncedCollection<T> {
                     if reset {
                         self.local.start_over();
                     }
-                    let changes = changes.into_iter().map(|change| (change.id.clone(), change));
-                    if let Some(rebuild) = &mut self.local.rebuild {
-                        rebuild.records.extend(changes);
-                        (rebuild.cursor, rebuild.epoch) = (cursor, epoch);
-                    } else {
-                        for (id, change) in changes {
-                            // A local write not yet sent is settled at its push.
-                            if !self.local.pending.contains_key(&id) {
-                                self.local.records.insert(id, change);
-                                report.received += 1;
-                            }
+                    let Local { records, pending, rebuild, .. } = &mut self.local;
+                    let filtered = self.filter.is_some();
+                    let held = rebuild.as_mut().map(|rebuild| &mut rebuild.records);
+                    let rebuilds = held.is_some();
+                    let held = held.unwrap_or(records);
+                    for change in changes {
+                        // Gone, or not wanted, and never here. Without a filter
+                        // the first is kept: a write under that id is based on it.
+                        if filtered && change.value.is_none() && !held.contains_key(&change.id) {
+                            continue;
                         }
-                        (self.local.cursor, self.local.epoch) = (cursor, epoch);
+                        // A local write not yet sent is settled at its push.
+                        if rebuilds || !pending.contains_key(&change.id) {
+                            held.insert(change.id.clone(), change);
+                            report.received += usize::from(!rebuilds);
+                        }
+                    }
+                    match rebuild {
+                        Some(rebuild) => (rebuild.cursor, rebuild.epoch) = (cursor, epoch),
+                        None => (self.local.cursor, self.local.epoch) = (cursor, epoch),
                     }
                     self.local.more = more;
                     if !more {
