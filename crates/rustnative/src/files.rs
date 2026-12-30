@@ -627,11 +627,12 @@ mod tests {
     fn files_are_written_and_cargo_is_run_in_one_place_each() {
         // The soak run's samples are appended as they are taken, so a run
         // that fails keeps what it measured. `pgo.rs` holds the text of
-        // another crate's build script, and `readback.rs` is only tests.
+        // another crate's build script; the last two are only tests.
         let streamed = [
             ("soak.rs", "File::create("),
             ("pgo.rs", "fs::write("),
             ("package/readback.rs", "fs::write("),
+            ("package/sign/windows_tests.rs", "fs::copy("),
         ];
         let rules: [(&str, &[&str]); 2] = [
             ("files.rs", &["fs::write(", "fs::copy(", "File::create(", "canonicalize("]),

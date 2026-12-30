@@ -174,7 +174,8 @@ if (-not $signer) { throw 'the certificate file holds no private key' }
 /// Removes the store and the private keys of what is in it, and those of a
 /// signing that was killed: a store with exactly our name whose process is
 /// gone. Prints a line for each that stays, its name and why, and fails if it
-/// is this signing's own.
+/// is this signing's own. It ends with `exit 0`: without it, PowerShell takes
+/// its exit code from the last statement, which can be one that was caught.
 ///
 /// The name is looked at again right before the removal: with an empty one
 /// the paths would be those of all the person's stores.
@@ -220,6 +221,7 @@ foreach ($name in @($own) + @($killed | Where-Object { $_ -ne $own })) {
     }
 }
 if ($failed) { exit 1 }
+exit 0
 "#;
 
 /// What a person is told when [`IMPORT`] refuses the certificate, if that is
@@ -308,7 +310,10 @@ impl TemporaryStore {
         command
             .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
             .arg(format!("{KEY_FILE}{script}"))
-            .env("RUSTNATIVE_SIGN_STORE", &self.name);
+            .env("RUSTNATIVE_SIGN_STORE", &self.name)
+            // From PowerShell 7 it names modules that this one cannot load; without
+            // it, this one looks where its own are.
+            .env_remove("PSModulePath");
         command
     }
 
@@ -418,10 +423,11 @@ pub fn sign(signtool: &Path, signing: &Signing, package: &Path) -> Result<Option
 }
 
 #[cfg(test)]
-mod tests {
-    #[cfg(windows)]
-    use std::ffi::OsStr;
+#[cfg(windows)]
+mod windows_tests;
 
+#[cfg(test)]
+mod tests {
     use super::*;
 
     fn certificate(test: &str) -> PathBuf {
@@ -477,6 +483,7 @@ mod tests {
         // process is gone.
         assert!(REMOVE.contains(&format!("$ours = '^{STORES}([0-9]{{1,9}})$'\n")));
         assert!(REMOVE.contains("$_ -cmatch $ours -and -not (Get-Process"));
+        assert!(REMOVE.ends_with("\nif ($failed) { exit 1 }\nexit 0\n"));
         // And again as the loop's first line, before a path is made of it.
         let (_, body) = REMOVE.split_once("foreach ($name in ").unwrap();
         let first = body.lines().nth(1).unwrap().trim();
@@ -566,235 +573,6 @@ mod tests {
             timestamp: None,
         };
         assert!(check(&signing).is_err());
-    }
-
-    /// What `reg.exe` does with the person's certificate store `name`.
-    #[cfg(windows)]
-    fn registry(what: &str, name: &str, more: &[&str]) -> bool {
-        let key = format!(r"HKCU\Software\Microsoft\SystemCertificates\{name}");
-        let output = Command::new("reg.exe").args([what, &key]).args(more).output().unwrap();
-        output.status.success()
-    }
-
-    /// The store is named by the process, so one test at a time has it.
-    #[cfg(windows)]
-    static STORE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    /// What Windows PowerShell prints for `script`, about `store`.
-    #[cfg(windows)]
-    fn asked(store: &TemporaryStore, script: &str, more: &[(&str, &OsStr)]) -> String {
-        let output = store.script(script).envs(more.iter().copied()).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
-    }
-
-    /// The file of the one private key in `store`, wherever Windows put it.
-    #[cfg(windows)]
-    fn key_file(store: &TemporaryStore) -> PathBuf {
-        let script = r#"
-Get-ChildItem "Cert:\CurrentUser\$env:RUSTNATIVE_SIGN_STORE" | Where-Object { $_.HasPrivateKey } |
-    ForEach-Object { Get-KeyFile $_ }
-"#;
-        let file = PathBuf::from(asked(store, script, &[]));
-        assert!(file.is_file(), "{}", file.display());
-        file
-    }
-
-    // Found in review (5a6a85b4): a `.pfx` carries the name of its key, and
-    // what Windows does with one that is there already is not documented. The
-    // key, of either kind Windows has, stands for the one of a certificate
-    // the person has installed and exported.
-    #[cfg(windows)]
-    #[test]
-    fn a_signing_never_removes_a_key_that_was_there_before() {
-        const OPEN: &str = r#"
-$ns = 'System.Security.Cryptography'
-function Open-Key {
-    if ($env:RN_TEST_KIND -eq 'cng') {
-        return New-Object "$ns.RSACng" ([Security.Cryptography.CngKey]::Open($env:RN_TEST_KEY))
-    }
-    $where = New-Object "$ns.CspParameters" 24, 'Microsoft Enhanced RSA and AES Cryptographic Provider', $env:RN_TEST_KEY
-    $where.Flags = 'UseExistingKey'
-    New-Object "$ns.RSACryptoServiceProvider" $where
-}
-"#;
-        const MAKE: &str = r#"
-if ($env:RN_TEST_KIND -eq 'cng') {
-    $how = New-Object "$ns.CngKeyCreationParameters"
-    $how.ExportPolicy = 'AllowExport,AllowPlaintextExport'
-    $how.Parameters.Add((New-Object "$ns.CngProperty" 'Length', ([BitConverter]::GetBytes(2048)), 'None'))
-    [void][Security.Cryptography.CngKey]::Create(
-        (New-Object "$ns.CngAlgorithm" 'RSA'), $env:RN_TEST_KEY, $how)
-} else {
-    $where = New-Object "$ns.CspParameters" 24, 'Microsoft Enhanced RSA and AES Cryptographic Provider', $env:RN_TEST_KEY
-    [void](New-Object "$ns.RSACryptoServiceProvider" 2048, $where).ExportParameters($false)
-}
-$request = New-Object "$ns.X509Certificates.CertificateRequest" 'CN=RustNative test', (Open-Key), 'SHA256', `
-    ([Security.Cryptography.RSASignaturePadding]::Pkcs1)
-$now = [DateTimeOffset]::UtcNow
-$made = $request.CreateSelfSigned($now.AddDays(-1), $now.AddDays(1))
-[IO.File]::WriteAllBytes($env:RN_TEST_PFX, $made.Export('Pfx', $env:Path))
-"#;
-        const STILL_SIGNS: &str = r"
-$signed = (Open-Key).SignData([byte[]](1, 2, 3), [Security.Cryptography.HashAlgorithmName]::SHA256, `
-    [Security.Cryptography.RSASignaturePadding]::Pkcs1)
-[Console]::Out.Write($signed.Length)
-";
-        const NAME: &str = r#"
-Get-ChildItem "Cert:\CurrentUser\$env:RUSTNATIVE_SIGN_STORE" | ForEach-Object {
-    $key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($_)
-    if ($key.Key) { $key.Key.KeyName } else { $key.CspKeyContainerInfo.KeyContainerName }
-}
-"#;
-        const DISCARD: &str = r"
-$key = Open-Key
-if ($env:RN_TEST_KIND -eq 'cng') { $key.Key.Delete() } else { $key.PersistKeyInCsp = $false; $key.Clear() }
-";
-        let _one = STORE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let nobody =
-            TemporaryStore { name: "none".to_owned(), thumbprint: String::new(), closed: true };
-        for kind in ["cng", "csp"] {
-            let name = format!("rustnative-test-{kind}-{}", std::process::id());
-            let certificate = std::env::temp_dir().join(format!("{name}.pfx"));
-            let about: [(&str, &OsStr); 3] = [
-                ("RN_TEST_KIND", kind.as_ref()),
-                ("RN_TEST_KEY", name.as_ref()),
-                ("RN_TEST_PFX", certificate.as_ref()),
-            ];
-            asked(&nobody, &format!("{OPEN}{MAKE}"), &about);
-            // Either is right: a key of its own, or a refusal.
-            let left = match TemporaryStore::import(&certificate, "Path") {
-                Ok(store) => {
-                    eprintln!("{kind}: Windows made another key");
-                    store.close()
-                }
-                Err(refused) => {
-                    eprintln!("{kind}: {refused}");
-                    assert!(refused.to_string().contains("among your own keys already"));
-                    None
-                }
-            };
-            let signed = nobody.script(&format!("{OPEN}{STILL_SIGNS}")).envs(about).output();
-            // Fails if the key is gone, which is said below.
-            nobody.script(&format!("{OPEN}{DISCARD}")).envs(about).output().unwrap();
-            // Whether the file carries the key's name at all: if this is
-            // another, the answer above is to no question.
-            let again = TemporaryStore::import(&certificate, "Path").map(|store| {
-                let named = asked(&store, NAME, &[]);
-                eprintln!("{kind}: with no such key there, the key is called {named}");
-                store.close()
-            });
-            std::fs::remove_file(&certificate).unwrap();
-            assert_eq!(String::from_utf8_lossy(&signed.unwrap().stdout), "256", "{kind}: the key");
-            assert!(left.is_none(), "{left:?}");
-            assert!(again.as_ref().is_ok_and(Option::is_none), "{again:?}");
-        }
-    }
-
-    // L10-F5, with a certificate made here, whose password is `Path`'s
-    // value: a variable every process has, so none has to be set.
-    #[cfg(windows)]
-    #[test]
-    fn a_protected_certificate_signs_and_leaves_no_key_behind() {
-        let toolchain = crate::toolchain::windows_sdk::WindowsToolchain::detect();
-        let found = toolchain.tool("signtool").and_then(|tool| tool.path.clone());
-        let Some(signtool) = crate::package::linux::found_or_skip(found, "signtool") else {
-            return;
-        };
-        let _one = STORE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let folder = std::env::temp_dir().join(format!("rustnative-sign-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let (certificate, program) = (folder.join("made here.pfx"), folder.join("program.exe"));
-        std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
-        let made = Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command"])
-            .arg(
-                "$ErrorActionPreference = 'Stop'; \
-                 $ns = 'System.Security.Cryptography'; \
-                 $key = New-Object \"$ns.RSACng\" 2048; \
-                 $request = New-Object \"$ns.X509Certificates.CertificateRequest\" \
-                     'CN=RustNative test', $key, 'SHA256', \
-                     ([Security.Cryptography.RSASignaturePadding]::Pkcs1); \
-                 $oids = New-Object \"$ns.OidCollection\"; \
-                 [void]$oids.Add((New-Object \"$ns.Oid\" '1.3.6.1.5.5.7.3.3')); \
-                 $request.CertificateExtensions.Add((New-Object \
-                     \"$ns.X509Certificates.X509EnhancedKeyUsageExtension\" $oids, $true)); \
-                 $now = [DateTimeOffset]::UtcNow; \
-                 $made = $request.CreateSelfSigned($now.AddDays(-1), $now.AddDays(1)); \
-                 [IO.File]::WriteAllBytes($env:RN_TEST_PFX, $made.Export('Pfx', $env:Path))",
-            )
-            .env("RN_TEST_PFX", &certificate)
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
-
-        // Found by reading (17b55f9f): of a signing that was killed, the store
-        // and the key stayed for good.
-        let mut gone = Command::new("cmd.exe").args(["/c", "exit"]).spawn().unwrap();
-        gone.wait().unwrap();
-        let name = format!("{STORES}{}", gone.id());
-        drop(gone);
-        let killed = TemporaryStore::named(name.clone(), &certificate, "Path").unwrap();
-        let killed_key = key_file(&killed);
-        std::mem::forget(killed);
-        // Another's name, and a process that is always there.
-        let others = [format!("{name}x"), format!("{STORES}4")];
-        for other in &others {
-            assert!(registry("add", other, &["/f"]));
-        }
-        let own = TemporaryStore::import(&certificate, "Path").unwrap();
-        let kept = others.each_ref().map(|other| registry("query", other, &[]));
-        for other in &others {
-            registry("delete", other, &["/f"]);
-        }
-        assert_eq!(kept, [true, true], "no other's store is touched");
-        assert!(!registry("query", &name, &[]) && !killed_key.exists(), "a killed signing's");
-
-        // A certificate that is put back, as when its key could not be
-        // removed, still leads to the key.
-        let (own_name, own_key) = (own.name.clone(), key_file(&own));
-        asked(
-            &own,
-            r#"
-$certificate = Get-ChildItem "Cert:\CurrentUser\$env:RUSTNATIVE_SIGN_STORE"
-Remove-Item $certificate.PSPath
-$store = New-Object 'System.Security.Cryptography.X509Certificates.X509Store' `
-    $env:RUSTNATIVE_SIGN_STORE, 'CurrentUser'
-$store.Open('ReadWrite')
-$store.Add($certificate)
-$store.Close()
-"#,
-            &[],
-        );
-        assert_eq!(key_file(&own), own_key);
-        let left = own.close();
-        assert!(left.is_none(), "{left:?}");
-        assert!(!registry("query", &own_name, &[]) && !own_key.exists(), "its own");
-
-        let before = std::fs::metadata(&program).unwrap().len();
-        let signing = Signing {
-            certificate: certificate.clone(),
-            password_env: Some("Path".to_owned()),
-            timestamp: None,
-        };
-        assert!(sign(&signtool, &signing, &program).unwrap().is_none());
-        assert!(std::fs::metadata(&program).unwrap().len() > before, "a signature was added");
-        // Task 9.2: Windows finds one thing wrong with it, that nobody
-        // trusts a certificate made a moment ago. A digest that did not
-        // match would be reported first.
-        let verified =
-            Command::new(&signtool).args(["verify", "/pa"]).arg(&program).output().unwrap();
-        // It breaks its lines, and indents them, where it likes.
-        let said = String::from_utf8_lossy(&verified.stderr);
-        let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(said.contains("root certificate which is not trusted"), "{said}");
-        assert!(!registry("query", &own_name, &[]), "the store was left behind");
-
-        // The wrong password is reported, and leaves nothing either.
-        let wrong =
-            Signing { certificate, password_env: Some("SystemRoot".to_owned()), timestamp: None };
-        assert!(matches!(sign(&signtool, &wrong, &program), Err(Error::Failed(_))));
-        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
