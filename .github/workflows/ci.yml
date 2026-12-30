@@ -834,15 +834,14 @@ jobs:
     name: feature combinations (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
-            packages: --workspace --exclude rustnative-windows --exclude rustnative-android
+            packages: --except rustnative-windows rustnative-android
           - os: windows-latest
-            packages: -p rustnative-windows
+            packages: rustnative-windows
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -851,14 +850,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: features
-      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
-        with:
-          tool: cargo-hack
       - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
-      - name: cargo hack check --feature-powerset --depth 2
-        run: cargo hack check ${{ matrix.packages }} --feature-powerset --depth 2 --no-dev-deps
+      - name: every combination, two features deep
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I tools/gate/features.py ${{ matrix.packages }}
 
   targets:
     # Gap E11: every target triple `docs/status.toml` claims gets a

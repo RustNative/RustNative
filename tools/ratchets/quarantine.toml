@@ -42,13 +42,6 @@ reason = "new (L11-F5): the terminal tests on macOS have never run; blocking aft
 
 [[gate]]
 workflow = "ci.yml"
-job = "features"
-owner = "omar"
-expires = 2027-01-31
-reason = "new (task 1.1): blocking after the first green run"
-
-[[gate]]
-workflow = "ci.yml"
 job = "targets"
 owner = "omar"
 expires = 2027-01-31

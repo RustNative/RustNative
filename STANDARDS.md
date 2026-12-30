@@ -1916,7 +1916,7 @@ removes API or changes behaviour silently. Each feature combination that CI
 promises builds. `--all-features` builds on every host where it is
 meaningful.
 - *Enforcement:* E3, `--all-features` clippy **[Enforced]**, plus
-  `cargo hack --each-feature` on library crates **[Owed]**.
+  `tools/gate/features.py` (every crate, two features deep) **[Enforced]**.
 
 **DX-6 — The CLI is a stable interface.** Commands, flags, exit codes, and
 machine-readable output (`--json`) are covered by CMP-1. Output intended
@@ -2806,7 +2806,7 @@ ordered by how much protection each buys per unit of work.
 | 18 | Done: typed errors in every public signature (`tools/ratchets/string_errors.py`) | ERR-1 | E3 |
 | 19 | Coverage on changed lines, with floors for compilers | TST-11 | E3 |
 | 20 | Flake detection and quarantine; sleep and silent-skip scans | TST-7…9 | E3 |
-| 21 | `cargo hack --each-feature`; persisted-format fixtures | DX-5, CMP-6, DAT-2 | E3 |
+| 21 | persisted-format fixtures | CMP-6, DAT-2 | E3 |
 | 22 | `shellcheck`, `javac -Xlint:all -Werror`, a broad-catch rule, `taplo`, the JS forbidden-API scan | QLT-10, MEM-7 | E3 |
 | 23 | Markdown spelling and link checks; `doc_parity` for all of `docs/`; rustdoc claim scan | DOC-5, DOC-7, EQV-7 | E3 |
 | 24 | Release workflow with provenance (SLSA Build L2+), SBOM, `publish --dry-run`, and a reproducibility check | SUP-7, SUP-8, RLS-1, RLS-6 | E3 |

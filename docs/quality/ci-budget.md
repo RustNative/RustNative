@@ -39,7 +39,7 @@ figure. A job's `timeout-minutes` caps it whatever the estimate says.
 | budgets (8 legs) | 2.4–7.1 each | measured |
 | every other existing job | ≤ 2.1 each | measured |
 | fuzz smoke (20 legs, U23) | ~4 each (build + 60 s) | estimate |
-| feature combinations (2 legs) | ~25 | estimate: 111 `cargo check`s on Ubuntu |
+| feature combinations (2 legs) | ~10 | estimate: 119 `cargo check`s on Ubuntu took 6 minutes on the development machine (6 jobs, the dependencies partly built) |
 | claimed targets (3 legs) | ~10 | estimate |
 | cargo publish --dry-run (2 legs, master only, U50) | ~25 | estimate: the 29 packages built one after another |
 | Windows cross + Wine | ~20 | estimate |
