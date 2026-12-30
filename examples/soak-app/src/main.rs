@@ -370,6 +370,7 @@ fn live() {
             session: None,
             secret: None,
             sealed: None,
+            env: None,
             dom: None,
         })
         .or_fail("encode the hello");

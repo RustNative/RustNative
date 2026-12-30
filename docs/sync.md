@@ -397,7 +397,9 @@ Application::new(RemoteView::new(client), window)
   The state transfer is tested (`tests/live.rs`).
 - **Protocol.** WebSocket frames of JSON:
   - client to server: `hello`, `event`, and `host` (the window's size and
-    safe area, the sizes of the watched nodes, and the node in focus);
+    safe area, the sizes of the watched nodes, the node in focus, and the
+    person's colour scheme, motion, contrast and pointer). A page's `hello`
+    says its language and direction, in which the session's tree begins;
   - server to client: `welcome`, `tree`, `acknowledged` (events were
     applied and the tree is as it was), `watch` (the nodes to measure),
     `caret` (where an editor that draws its own text draws it), and `drain`.

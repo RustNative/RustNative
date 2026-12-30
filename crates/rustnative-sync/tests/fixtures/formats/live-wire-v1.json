@@ -232,6 +232,52 @@
       },
       "frame": "event",
       "sequence": 16
+    },
+    {
+      "dom": {
+        "flow": {
+          "t": "root"
+        },
+        "scope": "i0-"
+      },
+      "env": {
+        "dir": "rtl",
+        "locale": "ar",
+        "platform": "macOS",
+        "provided": {
+          "dark": true
+        }
+      },
+      "frame": "hello",
+      "protocol": 1,
+      "session": null
+    },
+    {
+      "frame": "host",
+      "safe_area": [
+        20,
+        5,
+        30,
+        7
+      ],
+      "sizes": [
+        [
+          "chart",
+          300,
+          200
+        ]
+      ],
+      "traits": {
+        "coarse": false,
+        "contrast": true,
+        "dark": true,
+        "reduced": false,
+        "width": 1280
+      },
+      "viewport": [
+        1280,
+        720
+      ]
     }
   ],
   "names": {

@@ -625,13 +625,14 @@ impl Session {
                     });
                     spec.insert("m".into(), json!(format!("{}{file}", cx.assets)));
                     spec.insert("component".into(), json!(component));
-                    spec.insert("env".into(), env.clone());
+                    spec.insert("env".into(), json!(env));
                     if *worker {
                         spec.insert("worker".into(), json!(crate::runtime::worker_url(&cx.assets)));
                     }
                 }
-                IslandKind::Live { url, then } => {
+                IslandKind::Live { url, then, env } => {
                     spec.insert("kind".into(), json!("live"));
+                    spec.insert("env".into(), json!(env));
                     spec.insert("url".into(), json!(format!("{}{url}", cx.base)));
                     if let Some(module) = then {
                         spec.insert("m".into(), json!(module.url(&cx.assets)));

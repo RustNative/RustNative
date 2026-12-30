@@ -1324,13 +1324,12 @@ impl Component for Languages {
 }
 
 // Review of `Page::lang`: what is sent first is what the other side renders
-// too. A module is told the page's language; a session is not, yet.
+// too, a module and a session: each is told the page's language.
 #[test]
 fn a_subtree_is_rendered_in_the_language_it_goes_on_in() {
     let html = render(Page::new::<Languages>(head(), ()).lang("ar"), &cx("/")).html;
-    let (module, session) = (html.find("in ar Rtl"), html.find("in en-US Ltr"));
-    assert!(module.is_some() && module < session, "{html}");
-    assert!(html.contains(r#""env":{"dir":"rtl","locale":"ar"}"#), "{html}");
+    assert_eq!(html.matches("in ar Rtl").count(), 2, "{html}");
+    assert_eq!(html.matches(r#""env":{"dir":"rtl","locale":"ar"}"#).count(), 2, "{html}");
 }
 
 /// Says what it can do, below a page that is dark.
@@ -1349,12 +1348,10 @@ impl Component for Asks {
         Node::label("asks", "")
     }
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
-        use rustnative_core::Capability::{Notifications, Storage};
+        use rustnative_core::Capability::{Ime, Notifications, Storage};
         let can = context.capabilities();
-        Node::label(
-            "asks",
-            format!("can {:?}", [Storage, Notifications].map(|it| can.supports(it))),
-        )
+        let can = [Ime, Storage, Notifications].map(|it| can.supports(it));
+        Node::label("asks", format!("can {can:?}"))
     }
     fn update(&mut self, _: Event) {}
 }
@@ -1397,10 +1394,10 @@ fn a_subtree_is_rendered_with_what_its_other_side_can_do() {
     let html = render(Page::new::<Asked>(head(), ()), &cx("/")).html;
     let said: Vec<&str> =
         html.split("can [").skip(1).map(|rest| rest.split(']').next().unwrap()).collect();
-    assert_eq!(said, ["true, true", "true, false", "false, false"], "{html}");
+    assert_eq!(said, ["true, true, true", "true, true, false", "true, false, false"], "{html}");
     let provided =
         r#""env":{"dir":"ltr","locale":"en-US","provided":{"area":[840,600],"dark":true}}"#;
-    assert!(html.contains(provided), "{html}");
+    assert_eq!(html.matches(provided).count(), 2, "a module and a session: {html}");
 }
 
 // Its review: an application that shares the component has no session.

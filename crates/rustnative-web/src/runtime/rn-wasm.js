@@ -13,7 +13,7 @@ const json = JSON.stringify;
 
 /** @param {typeof import("./rn.js")} rn */
 export default (rn) => {
-  const { local, mismatch, applySheet, Island, csrfToken, decoded, errorOf } = rn;
+  const { local, mismatch, applySheet, Island, csrfToken, decoded, errorOf, traits, onTraits, placed } = rn;
 
   /** @type {Record<string, any>} */
   const utf8 = { encoder: new TextEncoder(), decoder: new TextDecoder() };
@@ -173,20 +173,13 @@ export default (rn) => {
     };
   })();
 
-  /// The media queries of what the person's browser is like, by the names the
-  /// module reads (`Traits`, `traits.rs`).
-  const MEDIA = {
-    dark: "(prefers-color-scheme: dark)",
-    reduced: "(prefers-reduced-motion: reduce)",
-    contrast: "(prefers-contrast: more), (forced-colors: active)",
-    coarse: "(pointer: coarse)",
-  };
-  function traits() {
+  /// What the browser is like, and what it offers a module (`Offers`,
+  /// `traits.rs`).
+  function told() {
     let storage = true;
     // Reading it throws where the person allows the page none.
     try { storage = Boolean(localStorage); } catch { storage = false; }
-    const media = Object.entries(MEDIA).map(([name, query]) => [name, matchMedia(query).matches]);
-    return { ...Object.fromEntries(media), width: innerWidth, area: [innerWidth, innerHeight], clipboard: Boolean(navigator.clipboard), storage };
+    return { ...traits(), area: [innerWidth, innerHeight], clipboard: Boolean(navigator.clipboard), storage };
   }
 
   /// A WebAssembly subtree on the page's main thread. Its logic is the
@@ -231,28 +224,24 @@ export default (rn) => {
       this.schedule();
     }
 
-    /// What the module begins with. `env` goes to it unread: what the
-    /// subtree's place on the page knows (its language, and what the page
-    /// provides), and the platform the browser says it runs on.
+    /// What the module begins with.
     start() {
       const { component, s: props, env } = this.spec;
-      const browser = /** @type {any} */ (navigator);
-      const platform = browser.userAgentData?.platform || browser.platform || "";
-      return { component, props, env: { ...env, platform }, scope: this.scope, flow: this.flow };
+      return { component, props, env: placed(env), scope: this.scope, flow: this.flow };
     }
 
     /// The first view is as the server's markup, which knows no browser; from
     /// then on the module hears what this one is like, and each change.
     tellTraits() {
       if (this.ended) return;
-      let told = "";
+      let last = "";
       const tell = () => {
-        const now = traits(), text = json(now);
-        if (text === told) return;
-        told = text;
+        const now = told(), text = json(now);
+        if (text === last) return;
+        last = text;
         this.dispatch({ traits: now });
       };
-      for (const query of Object.values(MEDIA)) this.on("change", tell, {}, matchMedia(query));
+      onTraits(this, tell);
       this.on("resize", tell, {}, globalThis);
       tell();
     }

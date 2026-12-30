@@ -30,6 +30,7 @@
 //!
 //! [`HostExecutor`]: rustnative_core::HostExecutor
 
+use rustnative_core::wire::WirePlace;
 use rustnative_core::{
     Component, ComponentContext, Event, HttpRequest, HttpResponse, Node, Redirects, ServiceError,
     keys,
@@ -139,15 +140,7 @@ where
         context.provide_env(&keys::KEY_NAMES, rustnative_core::KeyNames::Other);
         let node = context.child_with_props::<C, _>("wasm", self.props.props.clone(), C::new);
         if let Some(render) = page {
-            let provided = crate::traits::Traits::provided(context);
-            let rtl = context.env(&keys::LAYOUT_DIRECTION).is_rtl();
-            let mut env = json!({
-                "locale": context.env(&keys::LOCALE).tag(),
-                "dir": if rtl { "rtl" } else { "ltr" },
-            });
-            if provided != crate::traits::Traits::default() {
-                env["provided"] = json!(provided);
-            }
+            let env = WirePlace::of(context);
             if let (Some(owner), Ok(state)) =
                 (node.id().owner(), crate::client::state_json(&self.props.props))
             {
@@ -391,17 +384,16 @@ pub mod host {
     use std::time::Duration;
 
     use rustnative_core::services::ServiceError;
-    use rustnative_core::wire::{ComponentNames, WireKeys};
+    use rustnative_core::wire::{ComponentNames, WireKeys, WirePlace, WireTraits};
     use rustnative_core::{
         ClipboardService, Clock, Component, ComponentId, ComponentTree, HostExecutor, HostWake,
-        HttpRequest, HttpResponse, HttpService, LayoutDirection, Locale, Scheduler, Services,
-        StorageService, Theme, keys,
+        HttpRequest, HttpResponse, HttpService, Scheduler, Services, StorageService, Theme, keys,
     };
     use serde::de::DeserializeOwned;
     use serde_json::{Value, json};
 
     use super::{fetch, fetched};
-    use crate::traits::Traits;
+    use crate::traits::Offers;
 
     #[link(wasm_import_module = "rn")]
     unsafe extern "C" {
@@ -472,7 +464,7 @@ pub mod host {
         options: Value,
         /// What the page provides around the subtree, which its host does not
         /// change.
-        provided: Traits,
+        provided: WireTraits,
         /// Where the component's own editors draw the text being typed: left,
         /// top, width and height, by node key.
         carets: BTreeMap<String, (i32, i32, i32, i32)>,
@@ -551,20 +543,10 @@ pub mod host {
             .with_clipboard(Arc::new(Bridge));
         let props = input.get("props").cloned().unwrap_or(Value::Null);
         let Some(mut tree) = start(props, services, scheduler) else { return 0 };
-        let place = |key: &str| input.get("env")?.get(key)?.as_str();
-        if let Some(locale) = place("locale") {
-            tree.set_environment(&keys::LOCALE, Locale::new(locale));
-        }
-        if let Some(dir) = place("dir") {
-            let direction = if dir == "rtl" { LayoutDirection::Rtl } else { LayoutDirection::Ltr };
-            tree.set_environment(&keys::LAYOUT_DIRECTION, direction);
-        }
+        let env = input.get("env").cloned().unwrap_or_default();
+        let place: WirePlace = serde_json::from_value(env).unwrap_or_default();
+        place.tell(&mut tree);
         tree.set_environment(&keys::CAPABILITIES, crate::traits::capabilities());
-        let provided: Traits = input
-            .get("env")
-            .and_then(|env| serde_json::from_value(env.get("provided")?.clone()).ok())
-            .unwrap_or_default();
-        provided.tell(&mut tree, &Traits::default());
         // A render error is kept in the tree's `last_render_error`; the page
         // reads the view either way.
         drop(tree.render());
@@ -577,7 +559,7 @@ pub mod host {
                 shown: WireKeys::default(),
                 executor,
                 options,
-                provided,
+                provided: place.provided,
                 carets: BTreeMap::new(),
             });
         });
@@ -591,8 +573,11 @@ pub mod host {
         HOST.with(|host| {
             if let Some(host) = host.borrow_mut().as_mut() {
                 if let Some(traits) = input.get("traits") {
-                    if let Ok(traits) = serde_json::from_value::<Traits>(traits.clone()) {
+                    if let Ok(traits) = serde_json::from_value::<WireTraits>(traits.clone()) {
                         traits.tell(&mut host.tree, &host.provided);
+                    }
+                    if let Ok(offers) = serde_json::from_value::<Offers>(traits.clone()) {
+                        offers.tell(&mut host.tree);
                     }
                 } else if let Some(event) = crate::client::event_from_json(&input, &host.shown) {
                     host.tree.dispatch(event);

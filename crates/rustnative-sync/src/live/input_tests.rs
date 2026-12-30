@@ -146,7 +146,15 @@ impl Client {
         let held = Arc::<()>::default();
         let app = BoardApp(Mutex::new(tells), Arc::clone(&held));
         std::thread::spawn(move || {
-            run_session(&app, Services::default(), None, &mut None, &scheduler, inbox);
+            run_session(
+                &app,
+                Services::default(),
+                None,
+                &mut None,
+                &scheduler,
+                inbox,
+                Begun::default(),
+            );
         });
         let (outbound, frames) = async_mpsc::channel(BATCHES);
         commands.send(Command::Attach(1, outbound, None, None)).unwrap();
@@ -165,6 +173,7 @@ impl Client {
             safe_area: (0, 0, 0, 0),
             sizes: Vec::new(),
             focused: Some(key.to_owned()),
+            traits: WireTraits::default(),
         };
         self.commands.send(Command::Host(facts, None)).unwrap();
     }

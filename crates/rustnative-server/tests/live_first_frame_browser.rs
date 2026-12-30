@@ -9,15 +9,16 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use rustnative_core::environment::SizeClass;
+use rustnative_core::environment::{SizeClass, keys};
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, Component, ComponentContext, Event, Node, NodeId,
+    AccessibilityInfo, AccessibilityRole, Capability, Component, ComponentContext, Event,
+    MotionPreference, Node, NodeId,
 };
 use rustnative_server::{MethodRouter, ServerApp, get};
 use rustnative_sync::live::{LiveApp, LiveServer};
 use rustnative_web::live::{Live, LiveProps};
 use rustnative_web::{Head, Page};
-use rustnative_web_testing::browser_or_skip;
+use rustnative_web_testing::{browser_or_skip, browser_with_or_skip};
 use serde_json::{Value, json};
 
 /// A component without props that is all in its `render` and `update`.
@@ -177,6 +178,43 @@ impl LiveApp for Words {
     }
 }
 
+// Says where it is and what the person's browser is like.
+component!(
+    Place {},
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let place = format!(
+            "{} {:?} {:?} {:?} {} {}",
+            context.env(&keys::LOCALE).tag(),
+            context.env(&keys::LAYOUT_DIRECTION),
+            context.env(&keys::COLOR_SCHEME),
+            context.env(&keys::REDUCED_MOTION),
+            context.env(&keys::WINDOW_WIDTH),
+            context.capabilities().supports(Capability::Ime),
+        );
+        Node::label("place", place)
+    },
+    fn update(&mut self, _: Event) {}
+);
+
+component!(
+    InPlace {},
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.provide_env(&keys::REDUCED_MOTION, MotionPreference::Reduced);
+        let props = LiveProps::server("/live-place", ());
+        context.child_with_props::<Live<Place>, _>("live", props, Live::new)
+    },
+    fn update(&mut self, _: Event) {}
+);
+
+struct Places;
+
+impl LiveApp for Places {
+    type Root = Place;
+    fn root(&self, _: Option<Value>) -> Place {
+        Place::new(())
+    }
+}
+
 /// Sessions that start when they are told to.
 struct Parts(Mutex<Receiver<()>>);
 
@@ -202,9 +240,17 @@ fn serve() -> (String, Sender<()>) {
     words.set_browser_encoding(Arc::new(rustnative_web::live::encode));
     let form =
         || async { Page::new::<Form>(Head::new("Form", "Fields, for tests."), ()).lang("en") };
+    let places = LiveServer::new(Places, Duration::from_secs(30));
+    places.set_browser_encoding(Arc::new(rustnative_web::live::encode));
+    let place = || async {
+        Page::new::<InPlace>(Head::new("Place", "A live subtree that says where it is."), ())
+            .lang("ar")
+    };
     let app = ServerApp::new().route("/", get(page).public()).route("/words", get(form).public());
+    let app = app.route("/place", get(place).public());
     let app = live.mount::<()>(app, "/live", MethodRouter::public);
     let app = words.mount::<()>(app, "/live-words", MethodRouter::public);
+    let app = places.mount::<()>(app, "/live-place", MethodRouter::public);
     let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -324,4 +370,32 @@ fn a_number_is_sent_once_it_is_in_its_range() {
     page.wait_until("of('heard').textContent === ', , 15'", WAIT).unwrap();
     page.eval("type('150'); of('number').blur()").unwrap();
     page.wait_until("of('number').value === '15'", WAIT).unwrap();
+}
+
+// OWED (web-hosts) and plan Task 3.6: a session knew neither its page's
+// language nor the person's browser. Its first frame is the server's markup;
+// then it hears the rest, and each change.
+#[test]
+fn a_session_goes_on_in_its_page_and_hears_what_the_browser_is_like() {
+    let name = "a_session_goes_on_in_its_page_and_hears_what_the_browser_is_like";
+    let Some(browser) = browser_with_or_skip(name, &["Emulation.setEmulatedMedia"]) else { return };
+    let (address, _start) = serve();
+    let page = browser.page().unwrap();
+    let scheme = |value: &str| {
+        let feature = json!({ "name": "prefers-color-scheme", "value": value });
+        page.call("Emulation.setEmulatedMedia", json!({ "features": [feature] })).unwrap();
+    };
+    scheme("dark");
+    page.goto(&format!("{address}place")).unwrap();
+    let sent = page.eval("fetch(location.href).then((page) => page.text())").unwrap();
+    assert!(sent.as_str().unwrap().contains("ar Rtl Light Reduced 1024 true"), "{sent}");
+    let is = |scheme: &str| {
+        let shown = "document.querySelector('[data-rn-i]')?.textContent";
+        let expected = format!("`ar Rtl {scheme} Reduced ${{innerWidth}} true`");
+        let waited = page.wait_until(&format!("{shown} === {expected}"), WAIT);
+        assert!(waited.is_ok(), "{scheme}: {:?} {:?}", page.eval(shown), page.console());
+    };
+    is("Dark");
+    scheme("light");
+    is("Light");
 }

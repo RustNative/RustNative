@@ -2400,3 +2400,141 @@ async fn a_session_never_names_the_keys_of_its_server() {
     until("the first tree", || label(&client, "keys").is_some()).await;
     assert_eq!(label(&client, "keys").as_deref(), Some("Meta+K"));
 }
+
+/// Says where it is, and counts its clicks.
+struct Placed(i64);
+
+impl Component for Placed {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(0)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("placed", "")
+    }
+    fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, ()>) -> Node {
+        use rustnative_core::keys;
+        let place = format!(
+            "{} {:?} {:?} {:?} {}",
+            context.env(&keys::LOCALE).tag(),
+            context.env(&keys::LAYOUT_DIRECTION),
+            context.env(&keys::COLOR_SCHEME),
+            context.env(&keys::POINTER),
+            context.env(&keys::WINDOW_WIDTH),
+        );
+        let can = context.capabilities();
+        let can = [rustnative_core::Capability::Ime, rustnative_core::Capability::Storage]
+            .map(|it| can.supports(it));
+        Node::column(
+            "root",
+            [
+                Node::label("place", place),
+                Node::label("can", format!("{can:?}")),
+                Node::label("count", format!("Count {}", self.0)),
+                Node::button("increment", "Add one"),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        self.0 += i64::from(matches!(event, Event::Click { .. }));
+    }
+    fn inspect(&self) -> Option<Value> {
+        Some(json!(self.0))
+    }
+}
+
+struct PlacedApp;
+
+impl LiveApp for PlacedApp {
+    type Root = Placed;
+    fn root(&self, snapshot: Option<Value>) -> Placed {
+        Placed(snapshot.and_then(|count| count.as_i64()).unwrap_or(0))
+    }
+}
+
+// OWED (web-hosts): a session rendered in the default language on every page,
+// also one that began again from its sealed state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_begins_where_its_page_says_it_is() {
+    let (_old, old) = server_for(PlacedApp, Duration::from_secs(30)).await;
+    let (_new, new) = server_for(PlacedApp, Duration::from_secs(30)).await;
+    let place = |frame: &Value| frame_text(frame, "place").unwrap();
+    let ar = json!({ "locale": "ar", "dir": "rtl", "provided": { "dark": true }, "platform": "x" });
+    let mut hello = json!({ "frame": "hello", "protocol": 1, "session": null, "env": ar });
+    let mut page = raw_hello(&old, hello.clone()).await;
+    let welcome = next_frame(&mut page, "welcome").await.unwrap();
+    let first = next_frame(&mut page, "tree").await.unwrap();
+    assert_eq!(place(&first), "ar Rtl Dark Fine 1024", "its first frame");
+    let sealed = click_to(&mut page, 1, &mut 0).await;
+    drop(page);
+
+    // Back at the session that is held, it is the one it was.
+    for part in ["session", "secret"] {
+        hello[part] = welcome[part].clone();
+    }
+    hello["env"] = json!({ "locale": "de", "dir": "ltr" });
+    let mut page = raw_hello(&old, hello.clone()).await;
+    let held = next_frame(&mut page, "tree").await.unwrap();
+    assert_eq!(place(&held), "ar Rtl Dark Fine 1024");
+    // Elsewhere its tree is made anew, from the seal.
+    hello["sealed"] = sealed;
+    let mut page = raw_hello(&new, hello).await;
+    let again = next_frame(&mut page, "tree").await.unwrap();
+    assert_eq!(frame_text(&again, "count").as_deref(), Some("Count 1"));
+    assert_eq!(place(&again), "de Ltr Light Fine 1024");
+
+    // An older page says nothing of it.
+    let mut older = raw_hello(&old, json!({ "frame": "hello", "session": null })).await;
+    let first = next_frame(&mut older, "tree").await.unwrap();
+    assert_eq!(place(&first), "en-US Ltr Light Fine 1024");
+    assert_eq!(frame_text(&first, "can").as_deref(), Some("[false, false]"), "it is no browser");
+}
+
+// Review of the place: a client's text went into the session as it was, as
+// long as a frame may be, and each event was dear from then on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_takes_no_language_that_is_none() {
+    let (_server, url) = server_for(PlacedApp, Duration::from_secs(30)).await;
+    for locale in ["a".repeat(1 << 16).as_str(), "ar\nx", ""] {
+        let env = json!({ "locale": locale, "dir": "rtl", "platform": locale });
+        let hello = json!({ "frame": "hello", "protocol": 1, "session": null, "env": env });
+        let mut page = raw_hello(&url, hello).await;
+        let first = next_frame(&mut page, "tree").await.unwrap();
+        let place = frame_text(&first, "place").unwrap();
+        assert!(place == "en-US Rtl Light Fine 1024", "{place:.60}");
+    }
+}
+
+// Plan Task 3.6, the host traits of a session: it read the defaults in every
+// browser.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_hears_what_the_persons_browser_is_like() {
+    use futures_util::SinkExt;
+    let (server, url) = server_for(PlacedApp, Duration::from_secs(30)).await;
+    server.set_browser_encoding(std::sync::Arc::new(rustnative_web::live::encode));
+    let hello = json!({
+        "frame": "hello", "session": null, "dom": { "scope": "i0-", "flow": { "t": "root" } },
+        "env": { "locale": "de", "dir": "ltr", "provided": { "coarse": false } },
+    });
+    let mut page = raw_hello(&url, hello).await;
+    let shows = |text: &'static str| {
+        move |frame: &Value| frame["frame"] == "dom" && frame["element"].to_string().contains(text)
+    };
+    let first = next_frame(&mut page, "dom").await.unwrap();
+    assert!(shows("de Ltr Light Fine 1024")(&first), "as the server's markup: {first}");
+    assert!(shows("[true, false]")(&first), "what a session can do: {first}");
+    for (dark, shown) in [(true, "de Ltr Dark Fine 390"), (false, "de Ltr Light Fine 390")] {
+        let facts = json!({
+            "frame": "host", "viewport": [390, 844], "safe_area": [0, 0, 0, 0], "sizes": [],
+            "traits": { "dark": dark, "coarse": true, "width": 390 },
+        });
+        page.send(tokio_tungstenite::tungstenite::Message::Text(facts.to_string())).await.unwrap();
+        // The pointer the page provides stays.
+        assert!(frame_where(&mut page, shows(shown)).await.is_some(), "{shown}");
+    }
+}

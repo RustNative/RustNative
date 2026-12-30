@@ -54,6 +54,12 @@
 //!   or `mount::<()>(app, path, |route| route.public())` for everybody), and
 //!   `live::LiveRoute::live` serves a live part by its page's own rule.
 //!   `ServerFrame::Denied` is a new variant.
+//! - A session begins in its page's language and direction, and hears the
+//!   person's colour scheme, motion, contrast and pointer and the window's
+//!   width: `ClientFrame::Hello` has a field `env`
+//!   ([`rustnative_core::wire::WirePlace`]) and `HostFacts` a field `traits`
+//!   ([`rustnative_core::wire::WireTraits`]), which code that builds one sets
+//!   (`None`, `WireTraits::default()`: what it was).
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

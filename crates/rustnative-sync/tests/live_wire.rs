@@ -22,7 +22,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use rustnative_core::wire::{WireGesturePolicy, WireInput, WireKind, WireNode, WireWant};
+use rustnative_core::wire::{
+    WireGesturePolicy, WireInput, WireKind, WireNode, WirePlace, WireTraits, WireWant,
+};
 use rustnative_core::{
     AccessibilityRole, Alignment, Axis, CalendarDate, Component, Constraints, Control, Cursor,
     DrawList, EdgeInsets, Event, GridPlacement, GridStyle, ImageData, ItemExtent, KeyCode,
@@ -180,6 +182,7 @@ fn client() -> Vec<ClientFrame> {
         safe_area: (20, 5, 30, 7),
         sizes: vec![("chart".into(), 300, 200)],
         focused,
+        traits: WireTraits::default(),
     };
     let text = |text: &str| Some(text.to_owned());
     let mut frames = vec![
@@ -189,14 +192,46 @@ fn client() -> Vec<ClientFrame> {
             secret: text("b2"),
             sealed: text("c3"),
             dom: Some(json!({ "scope": "i0-", "flow": { "t": "root" } })),
+            env: None,
         },
-        ClientFrame::Hello { protocol: 1, session: None, secret: None, sealed: None, dom: None },
+        ClientFrame::Hello {
+            protocol: 1,
+            session: None,
+            secret: None,
+            sealed: None,
+            dom: None,
+            env: None,
+        },
         ClientFrame::Host(facts(Some("name".into()))),
         ClientFrame::Host(facts(None)),
     ];
     frames.extend(
         (1..).zip(events()).map(|(sequence, event)| ClientFrame::Event { event, sequence }),
     );
+    // Optional fields that came later, each in a sample of its own: those above
+    // are what an older client sends.
+    let dark = WireTraits { dark: Some(true), ..WireTraits::default() };
+    frames.push(ClientFrame::Hello {
+        protocol: 1,
+        session: None,
+        secret: None,
+        sealed: None,
+        dom: Some(json!({ "scope": "i0-", "flow": { "t": "root" } })),
+        env: Some(WirePlace {
+            locale: text("ar"),
+            dir: text("rtl"),
+            provided: dark.clone(),
+            platform: text("macOS"),
+        }),
+    });
+    let traits = WireTraits {
+        reduced: Some(false),
+        contrast: Some(true),
+        coarse: Some(false),
+        width: Some(1280),
+        ..dark
+    };
+    frames.push(ClientFrame::Host(HostFacts { traits, ..facts(None) }));
     frames
 }
 

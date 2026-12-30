@@ -84,6 +84,10 @@ use crate::layout::{ColumnStyle, GridStyle, LayoutStyle, RowStyle};
 use crate::node::{Field, Node};
 use crate::virtualization::VirtualListStyle;
 
+mod place;
+
+pub use place::{WirePlace, WireTraits, session_capabilities};
+
 /// What kind of node, with its content.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

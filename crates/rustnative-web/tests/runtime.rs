@@ -508,6 +508,10 @@ globalThis.CSSStyleSheet = class { cssRules = []; insertRule() {} replaceSync() 
 globalThis.location = new URL("https://example.test/");
 globalThis.CustomEvent = class { constructor(type, { detail } = {}) { Object.assign(this, { type, detail }); } };
 globalThis.document = { dispatchEvent: ({ type }) => { told.push(type); }, documentElement: { setAttribute: (name) => { told.push(name); } }, adoptedStyleSheets: [], getElementById: () => null, activeElement: null };
+// The runtime adds the platform to a hello by itself: a frozen one that has
+// none is an older page's.
+const platform = "macOS";
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgentData: { platform } } });
 let socket;
 globalThis.WebSocket = class { constructor(url) { socket = this; this.url = String(url); this.readyState = 1; } send(text) { this.sent = JSON.parse(text); } close() {} };
 let left = null;
@@ -526,11 +530,28 @@ const sorted = (value) => value && typeof value === "object" && !Array.isArray(v
 for (const hello of client.filter(({ frame }) => frame === "hello")) {
   const island = make();
   for (const name of ["session", "secret", "sealed"]) island[name] = hello[name] ?? null;
+  const { platform: _, ...said } = hello.env ?? {};
+  island.spec.env = said;
   island.connect();
   socket.onopen();
-  const want = { secret: null, sealed: null, ...hello, dom: hello.dom ?? { scope: "i0-", flow: { t: "root" } } };
+  const want = { secret: null, sealed: null, env: { platform }, ...hello, dom: hello.dom ?? { scope: "i0-", flow: { t: "root" } } };
   same("hello", sorted(socket.sent), sorted(want));
 }
+
+// The host facts: a page tells those it can measure.
+const measured = client.filter(({ frame, traits }) => frame === "host" && traits);
+globalThis.innerWidth = 1280;
+globalThis.innerHeight = 720;
+globalThis.matchMedia = (query) => ({ matches: /dark|contrast/.test(query) });
+globalThis.getComputedStyle = () => ({ paddingTop: "20px", paddingRight: "5px", paddingBottom: "30px", paddingLeft: "7px", direction: "ltr" });
+for (const facts of measured) {
+  const island = make();
+  let sent = null;
+  Object.assign(island, { safeProbe: {}, watched: [], post: (what) => { sent = what; return true; } });
+  island.tellHost();
+  same("host", sorted(sent), sorted({ ...facts, focused: null, sizes: [] }));
+}
+if (measured.length === 0) wrong.push("no host facts with traits");
 
 // The events, each from what the framework calls it.
 const island = make();
@@ -2059,6 +2080,7 @@ fn a_backspace_takes_of_what_is_typed_what_the_browsers_own_field_does() {
 globalThis.addEventListener = () => {};
 globalThis.requestAnimationFrame = () => {};
 globalThis.innerWidth = globalThis.innerHeight = 600;
+globalThis.matchMedia = () => ({ matches: false, addEventListener() {} });
 globalThis.getComputedStyle = () => ({});
 const live = (root, heard) => {
   const host = new rn.LiveIsland({ i: 0, s: null }, root);
@@ -2147,6 +2169,7 @@ fn a_live_editor_sends_what_is_typed_and_gives_it_to_the_client_module_that_take
 globalThis.addEventListener = () => {};
 globalThis.requestAnimationFrame = () => {};
 globalThis.innerWidth = globalThis.innerHeight = 600;
+globalThis.matchMedia = () => ({ matches: false, addEventListener() {} });
 globalThis.getComputedStyle = () => ({});
 const out = [];
 for (const modern of [true, false]) {
@@ -2240,6 +2263,7 @@ let resized = 0;
 globalThis.addEventListener = (type) => { resized += type === "resize"; };
 globalThis.requestAnimationFrame = () => {};
 globalThis.innerWidth = globalThis.innerHeight = 600;
+globalThis.matchMedia = () => ({ matches: false, addEventListener() {} });
 globalThis.getComputedStyle = () => ({});
 globalThis.location = { href: "http://site/" };
 globalThis.WebSocket = class { close() {} };

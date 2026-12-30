@@ -54,7 +54,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use rustnative_core::server_fn::{ServerFn, ServerFnError};
-use rustnative_core::wire::WireKeys;
+use rustnative_core::wire::{WireKeys, WirePlace};
 use rustnative_core::{
     Component, ComponentContext, ComponentId, ComponentTree, Event, HttpRequest, HttpResponse,
     Method, Node, NodeId, Services,
@@ -750,10 +750,10 @@ pub enum IslandKind {
         module: &'static str,
         /// The component's name in it.
         component: &'static str,
-        /// What its place on the page knows and the module does not: the
-        /// `locale` (a BCP 47 tag) and the `dir` (`ltr`, `rtl`). Its tree has
-        /// them before it renders, as the server's had.
-        env: serde_json::Value,
+        /// What its place on the page knows and the module does not, its
+        /// language first. Its tree has it before it renders, as the
+        /// server's had.
+        env: WirePlace,
         /// Whether it runs in a Web Worker.
         worker: bool,
     },
@@ -763,6 +763,9 @@ pub enum IslandKind {
         url: String,
         /// The client module that takes over in `Auto` mode, if any.
         then: Option<&'static ClientModule>,
+        /// What its place on the page knows and the session does not: the
+        /// page says it in its `hello`, for the session's tree to begin with.
+        env: WirePlace,
     },
 }
 

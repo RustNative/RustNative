@@ -59,7 +59,9 @@ use futures_util::{SinkExt, StreamExt};
 use rustnative_core::listen::{MIN_SEND_RATE, WRITE_WINDOW, WriteDeadline};
 use rustnative_core::panic::catch_async;
 use rustnative_core::secret::Secret;
-use rustnative_core::wire::{ComponentNames, WireKeys, WireKind, WireNode};
+use rustnative_core::wire::{
+    ComponentNames, WireKeys, WireKind, WireNode, WirePlace, WireTraits, session_capabilities,
+};
 use rustnative_core::{
     Component, ComponentId, ComponentTree, Composition, Control, Event, HostWake, InputRequest,
     Node, Resumed, Scheduler, Services, Theme,
@@ -467,6 +469,11 @@ pub struct HostFacts {
     /// made anew. Absent from an older page: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focused: Option<String>,
+    /// What the person's system is set to, and the window's `width`: those
+    /// that are known (its `area` is the viewport's). Absent from an older
+    /// page: none, and the session's tree keeps what it has.
+    #[serde(default, skip_serializing_if = "WireTraits::is_empty")]
+    pub traits: WireTraits,
 }
 
 /// What `Debug` prints for a secret or a seal of a frame.
@@ -510,6 +517,14 @@ pub enum ClientFrame {
         /// ([`LiveServer::set_browser_encoding`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dom: Option<Value>,
+        /// Where on its page the session's component goes on: its language,
+        /// what the page provides around it, and the browser's platform. A
+        /// tree that this `hello` begins has them before it renders, also one
+        /// made from the sealed state; a session that is still held keeps its
+        /// own. From the client, so nothing to trust. Absent from an older
+        /// page and a native client: the defaults.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        env: Option<WirePlace>,
     },
     /// An event, numbered so the server can acknowledge it.
     Event {
@@ -524,13 +539,14 @@ impl std::fmt::Debug for ClientFrame {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Host(facts) => f.debug_tuple("Host").field(facts).finish(),
-            Self::Hello { protocol, session, secret, sealed, dom } => f
+            Self::Hello { protocol, session, secret, sealed, dom, env } => f
                 .debug_struct("Hello")
                 .field("protocol", protocol)
                 .field("session", session)
                 .field("secret", &secret.as_ref().map(|_| Hidden))
                 .field("sealed", &sealed.as_ref().map(|_| Hidden))
                 .field("dom", dom)
+                .field("env", env)
                 .finish(),
             Self::Event { event, sequence } => {
                 f.debug_struct("Event").field("event", event).field("sequence", sequence).finish()
@@ -1476,6 +1492,8 @@ struct Arrival {
     outbound: Outbound,
     browser: Option<Box<Browser>>,
     visit: Option<Visit>,
+    /// Where the session's component goes on, for a tree that is made now.
+    place: Box<WirePlace>,
 }
 
 impl Arrival {
@@ -1505,7 +1523,7 @@ impl SessionHandle {
     /// client does not read would keep its slot for as long as its write may
     /// take, and a client could take them all with one session (`L9-F4`).
     fn attach(&mut self, id: &str, arrival: Arrival) -> Joined {
-        let Arrival { attachment, cut, outbound, browser, visit } = arrival;
+        let Arrival { attachment, cut, outbound, browser, visit, place: _ } = arrival;
         std::mem::replace(&mut self.cut, cut).notify_one();
         self.attachment = attachment;
         self.detached_at = None;
@@ -2157,13 +2175,34 @@ fn root_snapshot(tree: &ComponentTree) -> Option<Value> {
         .and_then(|root| root.state)
 }
 
+/// What the client that began a session said of it.
+#[derive(Default)]
+struct Begun {
+    place: WirePlace,
+    /// Whether a browser shows it, which gets elements.
+    in_browser: bool,
+}
+
+impl Begun {
+    /// Gives it to the session's tree. Of what the client said only what the
+    /// page provides is kept beside it.
+    fn tell(self, tree: &mut ComponentTree) -> WireTraits {
+        use rustnative_core::environment::keys;
+        self.place.tell(tree);
+        if self.in_browser {
+            tree.set_environment(&keys::CAPABILITIES, session_capabilities());
+        }
+        self.place.provided
+    }
+}
+
 /// Feeds a client's host facts to the session's tree, as a native backend
 /// feeds its own: the window's size classes, the safe area, the sizes of
-/// the nodes a component reads, and the focus.
-fn apply_host(tree: &mut ComponentTree, keys: &WireKeys, facts: HostFacts) {
-    use rustnative_core::environment::{SizeClasses, keys};
-    let (width, height) = facts.viewport;
-    tree.set_environment(&keys::SIZE_CLASS, SizeClasses::of(width, height));
+/// the nodes a component reads, the focus, and what the person's system is
+/// set to. What the page provides around the component (`provided`) stays.
+fn apply_host(tree: &mut ComponentTree, keys: &WireKeys, facts: HostFacts, provided: &WireTraits) {
+    use rustnative_core::environment::keys;
+    WireTraits { area: Some(facts.viewport), ..facts.traits }.tell(tree, provided);
     let (top, end, bottom, start) = facts.safe_area;
     tree.set_environment(
         &keys::SAFE_AREA,
@@ -2239,9 +2278,12 @@ fn run_session<A: LiveApp>(
     sealing: &mut Option<Sealing>,
     scheduler: &Scheduler,
     inbox: Inbox,
+    begun: Begun,
 ) {
     inbox.wakes_for(scheduler);
     let mut tree = session_tree(app.root(snapshot), services, scheduler);
+    // As the page rendered it.
+    let provided = begun.tell(&mut tree);
     // The keys of the session's current tree (at first, the one about to be
     // sent): what an event from the client may name. Rebuilt whenever the
     // view changes, attached or not, so an event a reconnecting client
@@ -2350,7 +2392,7 @@ fn run_session<A: LiveApp>(
             }
             // Nor what a person did who may not be here any more.
             Command::Host(..) if stopped => {}
-            Command::Host(facts, _weight) => apply_host(&mut tree, &keys, facts),
+            Command::Host(facts, _weight) => apply_host(&mut tree, &keys, facts, &provided),
             Command::Check => continue,
             Command::Attach(attachment, sender, arrived, visitor) => {
                 attached = attachment;
@@ -2777,6 +2819,8 @@ impl<A: LiveApp> LiveServer<A> {
             settled: Arc::clone(&settled),
             frames,
         };
+        let begun =
+            Begun { place: (*arrival.place).clone(), in_browser: arrival.browser.is_some() };
         let joined = handle.attach(&id, arrival);
         let app = Arc::clone(&self.app);
         // Numbers and dates as the page around the session has them.
@@ -2799,7 +2843,15 @@ impl<A: LiveApp> LiveServer<A> {
         // bound their number ([`Self::set_max_sessions`]).
         let spawned =
             std::thread::Builder::new().name("rustnative-live".to_owned()).spawn(move || {
-                run_session(&*app, services, snapshot, &mut sealing, &Scheduler::new(), inbox);
+                run_session(
+                    &*app,
+                    services,
+                    snapshot,
+                    &mut sealing,
+                    &Scheduler::new(),
+                    inbox,
+                    begun,
+                );
                 if let Some(sealing) = &sealing {
                     sealing.ended();
                 }
@@ -3105,6 +3157,12 @@ impl<A: LiveApp> LiveServer<A> {
         }
     }
 
+    /// How a page that asks for elements is drawn, if this server can.
+    fn browser(&self, options: Value, images: Option<LiveImages>) -> Option<Box<Browser>> {
+        let encoding = self.encoding.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
+        Some(Box::new(Browser { encoding, options, images }))
+    }
+
     async fn serve_session<S>(
         &self,
         socket: WebSocketStream<S>,
@@ -3123,9 +3181,9 @@ impl<A: LiveApp> LiveServer<A> {
                     Some(Ok(Message::Text(text))) if outdated(&text) => return Some(None),
                     Some(Ok(Message::Text(text))) => {
                         return match serde_json::from_str::<ClientFrame>(&text) {
-                            Ok(ClientFrame::Hello { session, secret, sealed, dom, .. }) => {
-                                Some(Some((session, secret.map(Secret::new), sealed, dom)))
-                            }
+                            Ok(ClientFrame::Hello {
+                                session, secret, sealed, dom, env, ..
+                            }) => Some(Some((session, secret.map(Secret::new), sealed, dom, env))),
                             _ => None,
                         };
                     }
@@ -3140,7 +3198,7 @@ impl<A: LiveApp> LiveServer<A> {
         };
         let send =
             |frame: &ServerFrame| Message::Text(serde_json::to_string(frame).unwrap_or_default());
-        let Some((session, secret, sealed, dom)) = hello else {
+        let Some((session, secret, sealed, dom, env)) = hello else {
             // It may be gone already: there is no one to tell then.
             drop(sink.send(send(&ServerFrame::Outdated { protocol: LIVE_PROTOCOL })).await);
             return;
@@ -3174,12 +3232,10 @@ impl<A: LiveApp> LiveServer<A> {
             return;
         }
         let attachment = self.next.fetch_add(1, Ordering::SeqCst);
-        let browser = dom.and_then(|options| {
-            let encoding = self.encoding.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
-            Some(Box::new(Browser { encoding, options, images }))
-        });
+        let browser = dom.and_then(|options| self.browser(options, images));
         let (outbound, mut frames) = async_mpsc::channel(BATCHES);
-        let arrival = Arrival { attachment, cut: Arc::clone(cut), outbound, browser, visit };
+        let place = Box::new(env.unwrap_or_default());
+        let arrival = Arrival { attachment, cut: Arc::clone(cut), outbound, browser, visit, place };
         let secret = secret.map(|secret| bound(secret.expose(), arrival.who()));
         // Only state this deployment sealed for this very session and secret
         // becomes a session's state; anything else starts fresh.
@@ -3545,6 +3601,7 @@ impl ClientState {
             safe_area: (0, 0, 0, 0),
             sizes: Vec::new(),
             focused: None,
+            traits: WireTraits::default(),
         });
         change(facts);
         let facts = facts.clone();
@@ -3806,6 +3863,7 @@ impl LiveClient {
                     secret: state.secret.as_ref().map(|secret| secret.expose().clone()),
                     sealed: state.sealed.clone(),
                     dom: None,
+                    env: None,
                 }
             };
             // The bytes sent since something was heard, and the most that one
@@ -4045,7 +4103,9 @@ impl LiveClient {
         sizes: Vec<(String, u32, u32)>,
     ) {
         self.host(|facts| {
-            *facts = HostFacts { viewport, safe_area, sizes, focused: facts.focused.take() };
+            let focused = facts.focused.take();
+            let traits = WireTraits { width: Some(viewport.0), ..WireTraits::default() };
+            *facts = HostFacts { viewport, safe_area, sizes, focused, traits };
         });
     }
 
@@ -4529,17 +4589,17 @@ mod session_tests;
 
 #[cfg(test)]
 mod tests {
-    use rustnative_core::environment::{SizeClass, keys};
+    use rustnative_core::environment::{ColorScheme, SizeClass, keys};
     use rustnative_core::{
-        Component, ComponentContext, ComponentTree, Control, EdgeInsets, Event, Node, Services,
-        Theme,
+        Component, ComponentContext, ComponentTree, Control, EdgeInsets, Event, MotionPreference,
+        Node, Services, Theme,
     };
 
     use super::{
-        Arc, Changed, ClientFrame, ClientInner, ClientModules, ClientState, Command, HostFacts,
-        Inbox, LiveApp, LiveClient, Mutex, Notify, PoisonError, RenderMode, Scheduler, ServerFrame,
-        Subtree, SubtreeProps, Value, WireEvent, WireNode, apply_host, async_mpsc, mpsc, readable,
-        run_session, watch,
+        Arc, Begun, Changed, ClientFrame, ClientInner, ClientModules, ClientState, Command,
+        HostFacts, Inbox, LiveApp, LiveClient, Mutex, Notify, PoisonError, RenderMode, Scheduler,
+        ServerFrame, Subtree, SubtreeProps, Value, WireEvent, WireNode, WireTraits, apply_host,
+        async_mpsc, mpsc, readable, run_session, watch,
     };
 
     #[test]
@@ -4553,6 +4613,7 @@ mod tests {
             secret: sealed(),
             sealed: sealed(),
             dom: None,
+            env: None,
         };
         let tree = Box::new(WireNode::from_node(&Node::label("a", "A")));
         let (acknowledged, snapshot) = (7, None::<Value>);
@@ -4663,7 +4724,15 @@ mod tests {
         commands.send(Command::Drain("ws://new".into(), 5)).unwrap();
         let (ended, end) = mpsc::channel();
         std::thread::spawn(move || {
-            run_session(&Plain, Services::default(), None, &mut None, &Scheduler::new(), inbox);
+            run_session(
+                &Plain,
+                Services::default(),
+                None,
+                &mut None,
+                &Scheduler::new(),
+                inbox,
+                Begun::default(),
+            );
             ended.send(())
         });
         let waited = end.recv_timeout(std::time::Duration::from_secs(10));
@@ -4672,7 +4741,14 @@ mod tests {
     }
 
     fn arrival(attachment: u64, outbound: super::Outbound) -> super::Arrival {
-        super::Arrival { attachment, cut: Arc::default(), outbound, browser: None, visit: None }
+        super::Arrival {
+            attachment,
+            cut: Arc::default(),
+            outbound,
+            browser: None,
+            visit: None,
+            place: Box::default(),
+        }
     }
 
     /// What a session shows, once it has done all it was told before.
@@ -4690,7 +4766,15 @@ mod tests {
         let (commands, inbox) = Inbox::new();
         let (outbound, mut frames) = async_mpsc::channel(super::BATCHES);
         let session = std::thread::spawn(move || {
-            run_session(&Tally(0), Services::default(), None, &mut None, &Scheduler::new(), inbox);
+            run_session(
+                &Tally(0),
+                Services::default(),
+                None,
+                &mut None,
+                &Scheduler::new(),
+                inbox,
+                Begun::default(),
+            );
         });
         commands.send(Command::Attach(1, outbound, None, None)).unwrap();
         settled(&commands);
@@ -4740,7 +4824,15 @@ mod tests {
         let (commands, inbox) = Inbox::new();
         let (outbound, mut frames) = async_mpsc::channel(super::BATCHES);
         let session = std::thread::spawn(move || {
-            run_session(&Tally(0), Services::default(), None, &mut None, &Scheduler::new(), inbox);
+            run_session(
+                &Tally(0),
+                Services::default(),
+                None,
+                &mut None,
+                &Scheduler::new(),
+                inbox,
+                Begun::default(),
+            );
         });
         commands.send(Command::Attach(1, outbound, None, None)).unwrap();
         settled(&commands);
@@ -4836,6 +4928,7 @@ mod tests {
                 &mut None,
                 &Scheduler::new(),
                 inbox,
+                Begun::default(),
             );
         });
         commands.send(Command::Attach(1, outbound, Some(Box::new(browser)), None)).unwrap();
@@ -5189,6 +5282,7 @@ mod tests {
             &mut Some(sealing(0)),
             &Scheduler::new(),
             inbox,
+            Begun::default(),
         );
         let first = frames.try_recv().unwrap().into_iter().next();
         let Some(ServerFrame::Tree { sealed: Some(sealed), .. }) = first else {
@@ -5971,9 +6065,20 @@ mod tests {
                     ("7~never-sent".to_owned(), 5, 5),
                 ],
                 focused: None,
+                traits: WireTraits {
+                    dark: Some(true),
+                    reduced: Some(true),
+                    width: Some(1280),
+                    ..WireTraits::default()
+                },
             },
+            &WireTraits { reduced: Some(false), ..WireTraits::default() },
         );
         assert_eq!(arrangement(&tree), "roomy", "the container decides by its own size");
+        assert_eq!(tree.environment(&keys::COLOR_SCHEME), ColorScheme::Dark);
+        assert_eq!(tree.environment(&keys::WINDOW_WIDTH), 1280);
+        let motion = tree.environment(&keys::REDUCED_MOTION);
+        assert_eq!(motion, MotionPreference::Full, "the page's own stays");
         assert_eq!(tree.environment(&keys::SIZE_CLASS).width, SizeClass::Expanded);
         assert_eq!(tree.environment(&keys::SAFE_AREA), EdgeInsets::logical(24, 0, 0, 16));
     }
@@ -6029,7 +6134,7 @@ mod tests {
             let keys = rustnative_core::wire::WireKeys::of(&tree.view());
             let mut heard = |focused: Option<&str>| {
                 facts.focused = focused.map(str::to_owned);
-                apply_host(&mut tree, &keys, facts.clone());
+                apply_host(&mut tree, &keys, facts.clone(), &WireTraits::default());
                 arrangement(&tree)
             };
             assert_eq!(heard(None), "none after 0");

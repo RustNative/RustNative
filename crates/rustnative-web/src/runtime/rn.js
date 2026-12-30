@@ -38,6 +38,30 @@ const fetchPage = (url) => fetch(url, { headers: { accept: "text/html" }, creden
 /** @param {any} event */
 const modifiersOf = ({ shiftKey: shift, ctrlKey: ctrl, altKey: alt, metaKey: meta }) => ({ shift, ctrl, alt, meta });
 
+// ------------------------------------------------- where a subtree is --
+
+/// The media queries of what the person's system is set to, by the names the
+/// other side of a subtree reads (`WireTraits`, rustnative-core's
+/// `wire/place.rs`).
+const MEDIA = {
+  dark: "(prefers-color-scheme: dark)",
+  reduced: "(prefers-reduced-motion: reduce)",
+  contrast: "(prefers-contrast: more), (forced-colors: active)",
+  coarse: "(pointer: coarse)",
+};
+export const traits = () => ({ ...Object.fromEntries(Object.entries(MEDIA).map(([name, query]) => [name, matchMedia(query).matches])), width: innerWidth });
+/// Calls `tell` when one of them changes, until `island` ends.
+/** @param {Host} island @param {() => void} tell */
+export const onTraits = (island, tell) => { for (const query of Object.values(MEDIA)) island.on("change", tell, {}, matchMedia(query)); };
+/// What the other side of a subtree begins with (`WirePlace`): `env`, what the
+/// server said of its place on the page, goes on unread, with the platform the
+/// browser says it runs on.
+/** @param {any} env */
+export function placed(env) {
+  const browser = /** @type {any} */ (navigator);
+  return { ...env, platform: browser.userAgentData?.platform || browser.platform || "" };
+}
+
 // ---------------------------------------------------------------- hash --
 
 /** @param {string} text */
@@ -3802,6 +3826,7 @@ export class LiveIsland extends Host {
   /// Takes its place on the page.
   begin() {
     this.listen();
+    onTraits(this, () => this.reportHost());
     // A keyboard on a phone makes only the visible part of the page smaller.
     for (const target of [globalThis, globalThis.visualViewport]) if (target) this.on("resize", () => this.reportHost(), {}, target);
     this.connect();
@@ -3816,7 +3841,7 @@ export class LiveIsland extends Host {
     this.socket = socket;
     this.welcomed = false;
     socket.onopen = () => {
-      socket.send(json({ frame: "hello", protocol: PROTOCOL, session: this.session, secret: this.secret, sealed: this.sealed, dom: { scope: this.scope, flow: this.flow } }));
+      socket.send(json({ frame: "hello", protocol: PROTOCOL, session: this.session, secret: this.secret, sealed: this.sealed, dom: { scope: this.scope, flow: this.flow }, env: placed(this.spec.env) }));
     };
     socket.onmessage = (message) => { if (this.socket === socket && !this.ended) this.receive(decoded(message.data)); };
     socket.onclose = () => {
@@ -4034,7 +4059,8 @@ export class LiveIsland extends Host {
   }
 
   /// Sends the page's host facts — the viewport, the safe area, the
-  /// watched nodes' sizes, and which node has the focus — if they changed;
+  /// watched nodes' sizes, which node has the focus, and what the person's
+  /// system is set to — if they changed;
   /// again to each session it is welcomed to, whose tree may be a new one.
   /// With no connection they wait among the events, in their place.
   tellHost() {
@@ -4069,6 +4095,7 @@ export class LiveIsland extends Host {
       safe_area: [px(inset.paddingTop), rtl ? left : right, px(inset.paddingBottom), rtl ? right : left],
       sizes,
       focused: this.keyOf(inFocus(document))?.key ?? null,
+      traits: traits(),
     };
     const text = json(facts);
     if (text === this.lastHost) return;

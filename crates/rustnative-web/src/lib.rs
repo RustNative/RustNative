@@ -77,7 +77,7 @@
 //!   `WINDOW_WIDTH`, `SIZE_CLASS`), where it read the defaults, and
 //!   `keys::CAPABILITIES` is what a module can do: HTTP, storage, the
 //!   clipboard, its input and its drawing, also in the page's markup.
-//! - **[`client::IslandKind::Wasm`] has a field `env`**, the language and
+//! - **[`client::IslandKind::Wasm`] and `Live` have a field `env`**, the language and
 //!   direction its module starts in. A module and the page it runs on are of
 //!   one build, so both sides change together.
 //!

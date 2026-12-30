@@ -36,7 +36,7 @@ Each island:
 | `s` | Its state: the client component's state, or the props of a live subtree in `Auto` mode, for its client module to start from; `null` for one that stays on the server, whose props the browser never gets. |
 | `flow` | How its parent lays it out: `{"t":"column","a":…}`, `{"t":"row","a":…}`, `{"t":"grid"}` or `{"t":"root"}`. |
 | `m` | Its client module's URL (`/_rn/m/{name}.{hash}.js`), or its WebAssembly module's; for `live`, the module that takes over in `Auto` mode. |
-| `env` | For `wasm`: what its place on the page knows and the module does not, `{"locale":"de","dir":"ltr"}`, with `provided` where the page itself provides host traits around it (`{"dark":true}`); the runtime hands it on unread, with the browser's `platform` beside it. |
+| `env` | For `wasm` and `live`: what its place on the page knows and the module or the session does not, `{"locale":"de","dir":"ltr"}`, with `provided` where the page itself provides host traits around it (`{"dark":true}`); the runtime hands it on unread, with the browser's `platform` beside it. |
 | `fns` | The server functions its module calls: type name to path. |
 | `url` | For `live`: the WebSocket path of its sessions. |
 | `fresh` | The server left its markup to the browser (a client-only page). |
@@ -113,7 +113,7 @@ origin is refused). A part of its page's route has the page's own address with
 
 | Frame | From | Fields |
 |---|---|---|
-| `hello` | browser | `protocol` (the version of these frames the browser speaks, 1; absent: 0), `session` (to resume, or `null`), `secret` (the session's, from its `welcome`), `sealed` (the last sealed state, to start from if the server no longer has the session), `dom` (`{scope, flow}`: send elements) |
+| `hello` | browser | `protocol` (the version of these frames the browser speaks, 1; absent: 0), `session` (to resume, or `null`), `secret` (the session's, from its `welcome`), `sealed` (the last sealed state, to start from if the server no longer has the session), `dom` (`{scope, flow}`: send elements), `env` (the island's own, with the browser's `platform`: what a tree that this `hello` begins has before it renders; absent from an older page: the defaults; a `locale` that is no tag, or longer than 255 characters, counts as absent) |
 | `event` | browser | `event` (`click`, `text_changed`, `toggled`, `value_changed`, `selection_changed`, `tab_selected`, `date_changed`, `visible_range_changed`, `key_down` for a declared shortcut, and `Backspace` in a node that draws its own text, `accessibility_action`, `composition` (`"Started"`, `{"Updated": {text, cursor}}`, `{"Committed": {text}}` or `"Cancelled"`: text entered in a node that draws its own), with `target` the element id without the scope), `sequence` |
 | `welcome` | server | `protocol` (the server's), `session`, `secret` (a resume must present it) |
 | `outdated` | server | `protocol`: the server does not speak the browser's version, and closes the connection |
@@ -123,7 +123,11 @@ origin is refused). A part of its page's route has the page's own address with
 | `caret` | server | `target`, `area` (`[left, top, width, height]` in the node): where a node that draws its own text draws the text being typed. Sent when it changes, and again on every connection |
 | `drain` | server | `to`, `after_ms`, `sealed`, `acknowledged`, `refused` (as in `acknowledged`): this instance is going away. A part of a page (`_rn_live` in its address) takes only the server from `to`; an empty `to` is the same address |
 
-A `host` frame is sent in its place among the events: every move of the focus
+A `host` frame has the `viewport`, the `safe_area`, the `sizes` of the watched
+nodes, the node `focused`, and `traits`: what the person's system is set to and
+the window's width (`{"dark":true,"reduced":false,"contrast":false,"coarse":false,"width":1280}`;
+absent from an older page). What the page provides around the subtree (`env`'s
+`provided`) they do not change. It is sent in its place among the events: every move of the focus
 is one, and those of a time without a connection (the last 64) come after the
 events they followed; sizes that changed meanwhile come with the move before
 them. Text committed then for one node, with no move of the

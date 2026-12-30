@@ -80,7 +80,9 @@ painted, it hears the real ones, and each change from then on:
 | `WINDOW_WIDTH`, `SIZE_CLASS` | the window's width and height, in CSS pixels |
 | `CAPABILITIES` | HTTP, input and drawing always; storage and the clipboard where the page may use them |
 
-In a worker it is one message later. `LOCALE` and `LAYOUT_DIRECTION` are the
+A live subtree's session hears the same, but for `CAPABILITIES`: its services are
+the server's, and it has its input method, its drawing, cursors and the
+direction. In a worker it is one message later. `LOCALE` and `LAYOUT_DIRECTION` are the
 page's from the first view on. What a component of the page provides around the
 subtree (`provide_env`) of these keys stays as it is; an application's own keys
 do not cross, so pass those as props. Not fed are the text scale (the browser

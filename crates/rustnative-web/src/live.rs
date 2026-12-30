@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rustnative_core::wire::ComponentNames;
+use rustnative_core::wire::{ComponentNames, WirePlace, session_capabilities};
 use rustnative_core::{Component, ComponentContext, ComponentId, Event, Node, keys};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -129,20 +129,17 @@ where
 
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         let page = context.services().extension::<ServerRender>();
-        // On a page, as its session renders it, which knows neither the page's
-        // language nor what a browser can do: the first frame would change it
-        // before the person's eyes.
-        // Elsewhere no session follows.
+        // On a page, with what its session can do, or the first frame would
+        // change it before the person's eyes. Elsewhere no session follows.
         if page.is_some() {
-            context.provide_env(&keys::LOCALE, keys::LOCALE.default_value());
-            context.provide_env(&keys::LAYOUT_DIRECTION, keys::LAYOUT_DIRECTION.default_value());
-            context.provide_env(&keys::CAPABILITIES, keys::CAPABILITIES.default_value());
+            context.provide_env(&keys::CAPABILITIES, session_capabilities());
         }
         // What takes this markup over does not know the reader's keys, so
         // both name none's.
         context.provide_env(&keys::KEY_NAMES, rustnative_core::KeyNames::Other);
         let node = context.child_with_props::<C, _>("live", self.props.props.clone(), C::new);
         if let Some(render) = page {
+            let env = WirePlace::of(context);
             // Only a client module starts from them.
             let state = self
                 .props
@@ -163,7 +160,7 @@ where
                 render.register(Island {
                     owner,
                     placed_by: Some(context.id()),
-                    kind: IslandKind::Live { url, then: self.props.then },
+                    kind: IslandKind::Live { url, then: self.props.then, env },
                     state,
                     persist: false,
                 });
