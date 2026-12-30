@@ -587,7 +587,9 @@ fn format_rsx(path: &Path, source: &str) -> Result<String> {
 
 fn format_rsx_once(path: &Path, source: &str) -> Result<String> {
     let lowered = compile_rsx(path, source, Some(FORMAT_MARKER))?;
-    let formatted_rust = rustfmt(&lowered).map_err(|error| in_file(path, error))?;
+    let formatted_rust = rustfmt(&lowered)
+        .and_then(|formatted| with_markup_of(&lowered, &formatted))
+        .map_err(|error| in_file(path, error))?;
     let marker_name = FORMAT_MARKER.trim_end_matches('!');
     let mut with_markup = format_macro_calls(&formatted_rust, marker_name, true)
         .map_err(|error| in_file(path, error))?;
@@ -606,6 +608,50 @@ fn format_rsx_once(path: &Path, source: &str) -> Result<String> {
     }
     // `rsx!` calls the developer wrote in the `.rsx` file are formatted too.
     format_macro_calls(&with_markup, "rsx", false).map_err(|error| in_file(path, error))
+}
+
+/// `formatted`, which `rustfmt` made of `source`, with every call that holds
+/// markup as `source` has it. `rustfmt` cannot read such a call and moves its
+/// lines, those inside a string too, which changes what the program shows.
+/// The markup formatter lays the call out afterwards.
+#[expect(clippy::string_slice, reason = "a call starts and ends at token spans")]
+fn with_markup_of(source: &str, formatted: &str) -> Result<String> {
+    let (before, after) = (outermost_calls(source)?, outermost_calls(formatted)?);
+    let code = |text: &str, site: &MacroSite| -> Vec<char> {
+        let body = text.get(site.body_start..site.end.saturating_sub(1)).unwrap_or_default();
+        body.chars().filter(|character| !character.is_whitespace()).collect()
+    };
+    let paired = before.len() == after.len()
+        && before.iter().zip(&after).all(|(old, new)| code(source, old) == code(formatted, new));
+    if !paired {
+        return Err(Error::Usage(
+            "`rustfmt` changed markup, not only its layout; the file is left as it is".to_owned(),
+        ));
+    }
+    let mut out = String::with_capacity(formatted.len());
+    let mut cursor = 0;
+    for (old, new) in before.iter().zip(&after) {
+        out.push_str(&formatted[cursor..new.start]);
+        out.push_str(&source[old.start..old.end]);
+        cursor = new.end;
+    }
+    out.push_str(&formatted[cursor..]);
+    Ok(out)
+}
+
+/// The calls in `source` that hold markup, the formatter's own and those a
+/// developer wrote, without the ones inside another.
+fn outermost_calls(source: &str) -> Result<Vec<MacroSite>> {
+    let mut calls = macro_sites(source, FORMAT_MARKER.trim_end_matches('!'))?;
+    calls.extend(macro_sites(source, "rsx")?);
+    calls.sort_by_key(|call| call.start);
+    let mut end = 0;
+    calls.retain(|call| {
+        let outermost = call.start >= end;
+        end = end.max(call.end);
+        outermost
+    });
+    Ok(calls)
 }
 
 fn rustfmt(source: &str) -> Result<String> {
@@ -1038,6 +1084,30 @@ mod tests {
         let formatted = format_file(&rsx).expect("formats");
         assert_eq!(comment_texts(&formatted), comment_texts(source), "{formatted}");
         assert_eq!(formatted, source);
+    }
+
+    // `rustfmt` indented the second line of the string as it did the call's,
+    // so the label showed other text than before.
+    #[test]
+    fn fmt_keeps_a_text_of_several_lines_in_an_rsx_file() {
+        for (value, text) in [
+            ("\"two\n   lines\"", "\"two\n   lines\""),
+            ("r#\"two\n lines\n\n\t\"#", "r#\"two\n lines\n\n\t\"#"),
+            ("\"a\" /* two\n   lines */", "/* two\n   lines */"),
+            // Its last line went one column further with every pass.
+            ("g(\"two\n   lines\", 1 // one\n)", "\"two\n   lines\", 1 // one\n)"),
+        ] {
+            for (open, close) in [("", ""), ("rsx!(in cx, ", ")")] {
+                let source = format!(
+                    "fn v() -> Node {{\n    let x = 1;\n  {open}<Column key=\"a\">\n        if x {{\n\
+                     <Label key=\"b\"\n   text={{{value}}} />\n        }}\n    </Column>{close}\n}}\n"
+                );
+                let formatted = format_text(Path::new("a.rsx"), &source).expect("formats");
+                assert!(formatted.contains(text), "{text:?} in\n{formatted}");
+                assert!(!formatted.contains("\n   text="), "laid out:\n{formatted}");
+                assert_eq!(format_text(Path::new("a.rsx"), &formatted).expect("again"), formatted);
+            }
+        }
     }
 
     // Found by the formatter laws: the comment came to stand after the markup
