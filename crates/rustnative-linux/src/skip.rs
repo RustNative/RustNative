@@ -27,7 +27,8 @@ fn may_skip(reason: &str, required: bool) {
 /// end (`tools/gate/instruments.sh`).
 pub(crate) fn say(reason: &str) {
     use std::io::Write as _;
-    writeln!(std::io::stderr(), "\nskipped {}: {reason}", test()).expect("stderr takes a line");
+    let said = writeln!(std::io::stderr(), "\nskipped {}: {reason}", test());
+    assert!(said.is_ok(), "stderr takes a line");
 }
 
 thread_local! {
