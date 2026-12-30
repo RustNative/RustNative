@@ -101,6 +101,25 @@ fn a_wait_goes_on_in_the_page_that_comes() {
     page.wait_until(came, Duration::from_secs(10)).unwrap();
 }
 
+// A page just loaded has no root element for a moment. A test that waited for
+// an attribute of it failed then, now and then.
+#[test]
+fn a_wait_goes_on_while_the_page_has_no_root_element() {
+    let name = "a_wait_goes_on_while_the_page_has_no_root_element";
+    let Some(browser) = browser_or_skip(name) else { return };
+    let page = browser.page().unwrap();
+    page.eval(
+        "const root = document.documentElement; root.remove(); \
+         setTimeout(() => { root.lang = 'en'; document.append(root); }, 300)",
+    )
+    .unwrap();
+    assert_eq!(page.eval("document.documentElement").unwrap(), json!(null), "it is gone");
+    page.wait_until("document.documentElement.hasAttribute('lang')", WAIT).unwrap();
+    // What throws in a page that is there still fails the wait at once.
+    let threw = page.wait_until("document.documentElement.missing.attribute", WAIT);
+    assert!(matches!(threw, Err(Error::Script(_))), "{threw:?}");
+}
+
 #[test]
 fn the_browser_reports_what_it_is() {
     let Some(browser) = browser_or_skip("the_browser_reports_what_it_is") else { return };

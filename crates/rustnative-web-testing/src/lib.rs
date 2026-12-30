@@ -1061,15 +1061,18 @@ impl Page {
 
     /// Waits until `expression` is truthy. The page may load another one
     /// meanwhile: what was being evaluated in the page that went is asked
-    /// again in the one that came.
+    /// again in the one that came. While that one has no root element yet,
+    /// `expression` is not evaluated, so it may ask `document.documentElement`.
     ///
     /// # Errors
     ///
     /// It was not within `timeout`, or it threw.
     pub fn wait_until(&self, expression: &str, timeout: Duration) -> Result<()> {
         let deadline = Instant::now() + timeout;
+        // Still one expression, as a WebDriver server wants it.
+        let asked = format!("document.documentElement && ({expression}\n)");
         loop {
-            let value = match self.eval(expression) {
+            let value = match self.eval(&asked) {
                 Err(Error::Protocol(error)) if error.contains(NAVIGATED) => Value::Null,
                 answer => answer?,
             };
