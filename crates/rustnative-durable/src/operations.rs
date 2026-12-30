@@ -67,7 +67,7 @@ impl RemoteState {
     ///
     /// # Errors
     ///
-    /// The progress or the result is not a `P` or an `R`.
+    /// The progress or the result is not a `P` or an `R`; without quoting it.
     #[cfg(not(target_family = "wasm"))]
     pub fn to_operation_state<P, R>(
         &self,
@@ -77,13 +77,19 @@ impl RemoteState {
         R: serde::de::DeserializeOwned,
     {
         use rustnative_data::OperationState;
+        use serde::de::Error;
+        let unquoted = |error| serde_json::Error::custom(rustnative_core::log::json_error(&error));
         Ok(match self {
             Self::Running { goal, progress } => OperationState::Running {
                 goal: goal.clone(),
-                progress: progress.clone().map(serde_json::from_value).transpose()?,
+                progress: progress
+                    .clone()
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(unquoted)?,
             },
             Self::Succeeded { result } => {
-                OperationState::Succeeded(serde_json::from_value(result.clone())?)
+                OperationState::Succeeded(serde_json::from_value(result.clone()).map_err(unquoted)?)
             }
             Self::Failed { error } => OperationState::Failed(error.clone().into()),
             Self::Cancelled => OperationState::Cancelled,
@@ -428,6 +434,11 @@ mod tests {
                 .ok(),
             Some(OperationState::Failed("disk full".into()))
         );
-        assert!(done.to_operation_state::<u8, u32>().is_err(), "a result of the wrong type");
+        let reached = RemoteState::Running { goal: "export".into(), progress: Some(json!("zq-1")) };
+        let result = RemoteState::Succeeded { result: json!("zq-2") };
+        for wrong in [reached, result] {
+            let error = wrong.to_operation_state::<u8, u32>().unwrap_err();
+            assert!(!format!("{error} {error:?}").contains("zq-"), "{error}");
+        }
     }
 }

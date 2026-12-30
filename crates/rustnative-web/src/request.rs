@@ -232,8 +232,9 @@ impl RequestInfo {
 /// be sent as JSON.
 pub const MAX_FIELDS: usize = 1000;
 
-/// Why a query string or a form body was not read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Why a query string or a form body was not read. Its `Debug` does not print
+/// what [`Self::Mismatch`] says.
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FormError {
     /// It has more than [`MAX_FIELDS`] fields.
@@ -242,6 +243,15 @@ pub enum FormError {
     /// why. It may quote the value, which a person may have typed: it is
     /// for whoever sent it, not for a log.
     Mismatch(String),
+}
+
+impl std::fmt::Debug for FormError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooManyFields => f.write_str("TooManyFields"),
+            Self::Mismatch(why) => f.debug_tuple("Mismatch").field(&redacted(why)).finish(),
+        }
+    }
 }
 
 impl std::fmt::Display for FormError {
@@ -522,6 +532,14 @@ mod tests {
         for none in ["query", "csrf", "nonce", "owner"] {
             assert!(printed.contains(&format!("{none}: \"\"")), "{none}: {printed}");
         }
+    }
+
+    #[test]
+    fn a_form_error_does_not_print_what_was_typed() {
+        let typed = vec![("age".to_owned(), "zq-marker".to_owned())];
+        let error = from_pairs::<std::collections::BTreeMap<String, u8>>(typed).unwrap_err();
+        assert!(error.to_string().contains("zq-marker"), "who sent it is told: {error}");
+        assert_eq!(format!("{error:?}"), "Mismatch(\"[redacted]\")");
     }
 
     #[test]

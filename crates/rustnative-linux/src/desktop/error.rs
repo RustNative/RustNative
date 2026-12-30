@@ -42,20 +42,11 @@ pub enum DesktopError {
     TrayNameTaken,
     /// There is no tray host, or it refused the icon.
     NoTrayHost(glib::Error),
-    /// The portal did not say whether it opened the URL.
-    MaybeOpened {
-        /// The URL.
-        url: String,
-        /// What the call ended with.
-        cause: glib::Error,
-    },
-    /// No handler opened the URL.
-    NotOpened {
-        /// The URL.
-        url: String,
-        /// What GIO said.
-        cause: glib::Error,
-    },
+    /// The portal did not say whether it opened the URL; what the call ended
+    /// with. It does not say which URL, as one may carry a token.
+    MaybeOpened(glib::Error),
+    /// No handler opened the URL; what GIO said. It does not say which URL.
+    NotOpened(glib::Error),
 }
 
 impl fmt::Display for DesktopError {
@@ -77,10 +68,10 @@ impl fmt::Display for DesktopError {
             }
             Self::TrayNameTaken => f.write_str("the tray item's bus name is taken"),
             Self::NoTrayHost(cause) => write!(f, "no tray host accepted the icon: {cause}"),
-            Self::MaybeOpened { url, cause } => {
-                write!(f, "the portal did not answer for {url}: {cause}")
+            Self::MaybeOpened(cause) => {
+                write!(f, "the portal did not say whether it opened the URL: {cause}")
             }
-            Self::NotOpened { url, cause } => write!(f, "no handler opened {url}: {cause}"),
+            Self::NotOpened(cause) => write!(f, "no handler opened the URL: {cause}"),
         }
     }
 }
@@ -93,7 +84,7 @@ impl Error for DesktopError {
             Self::NoRequest { cause, .. }
             | Self::NoSession { cause, .. }
             | Self::NotNotified(cause) => Some(&**cause),
-            Self::MaybeOpened { cause, .. } | Self::NotOpened { cause, .. } => Some(cause),
+            Self::MaybeOpened(cause) | Self::NotOpened(cause) => Some(cause),
             Self::NoAnswer(_)
             | Self::UnexpectedAnswer
             | Self::PortalStopped

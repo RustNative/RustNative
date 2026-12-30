@@ -76,13 +76,10 @@ where
             Err(error) if refused(&error) => {}
             // It may open the link yet, and a second handler would open it
             // twice (review A16).
-            Err(cause) => return Err(DesktopError::MaybeOpened { url: url.to_owned(), cause }),
+            Err(cause) => return Err(DesktopError::MaybeOpened(cause)),
         }
     }
-    handler(url.to_owned())
-        .await
-        .map(|()| Opened::DefaultHandler)
-        .map_err(|cause| DesktopError::NotOpened { url: url.to_owned(), cause })
+    handler(url.to_owned()).await.map(|()| Opened::DefaultHandler).map_err(DesktopError::NotOpened)
 }
 
 #[cfg(test)]
@@ -128,14 +125,16 @@ mod tests {
             }
             open("file:///etc/passwd", Ok(())).expect_err("the policy refuses it");
             let none = glib::Error::new(gio::IOErrorEnum::NotSupported, "no browser");
-            let failed = open("https://example.com/", Err(none)).expect_err("its failure is ours");
+            let failed =
+                open("https://example.com/?code=zq-1", Err(none)).expect_err("its failure is ours");
             assert!(failed.to_string().contains("no browser"), "{failed}");
+            assert!(!format!("{failed} {failed:?}").contains("zq-1"), "{failed:?}");
             assert_eq!(
                 opened,
                 [
                     "https://example.com/a?b=c&d",
                     "mailto:someone@example.com",
-                    "https://example.com/"
+                    "https://example.com/?code=zq-1"
                 ]
             );
             assert_eq!(portal.calls_to("OpenURI").len(), 3, "the portal comes first");
@@ -150,14 +149,15 @@ mod tests {
                 hold();
                 "too late".to_owned()
             });
-            let link = "https://example.com/";
+            let link = "https://example.com/?code=zq-1";
             let handler = |_| -> std::future::Ready<Result<(), glib::Error>> {
                 panic!("the portal may open it yet")
             };
             let opened = glib::MainContext::default()
                 .block_on(open_with(link, &UrlPolicy::default(), 200, handler))
                 .expect_err("nobody said that it opened");
-            assert!(matches!(opened, DesktopError::MaybeOpened { .. }), "{opened}");
+            assert!(matches!(opened, DesktopError::MaybeOpened(_)), "{opened}");
+            assert!(!format!("{opened} {opened:?}").contains("zq-1"), "{opened:?}");
             assert_eq!(portal.calls_to("OpenURI").len(), 1);
         });
     }

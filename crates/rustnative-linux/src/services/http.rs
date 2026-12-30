@@ -175,8 +175,9 @@ impl Drop for Running {
 
 /// `url`, and its host.
 fn parse(url: &str) -> Result<(glib::Uri, String), ServiceError> {
-    let uri = glib::Uri::parse(url, glib::UriFlags::ENCODED)
-        .map_err(|error| ServiceError::new(format!("`{url}` is not a URL: {error}")))?;
+    let uri = glib::Uri::parse(url, glib::UriFlags::ENCODED).map_err(|error| {
+        ServiceError::new(format!("the request's address is not a URL: {error}"))
+    })?;
     let host = uri.host().map(|host| host.to_string()).unwrap_or_default();
     Ok((uri, host))
 }
@@ -478,6 +479,12 @@ mod tests {
             .build()
             .expect("a runtime")
             .block_on(future)
+    }
+
+    #[test]
+    fn a_request_whose_url_is_none_does_not_quote_it() {
+        let refused = parse("https://a:port/?token=zq-1").expect_err("no such port");
+        assert!(!format!("{refused} {refused:?}").contains("zq-1"), "{refused}");
     }
 
     #[test]

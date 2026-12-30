@@ -85,11 +85,12 @@ impl UrlPolicy {
     /// # Errors
     ///
     /// The URL has no scheme, a scheme this policy does not allow, nothing
-    /// after the scheme, or such a character.
+    /// after the scheme, or such a character. The error does not quote the URL,
+    /// which may carry a token.
     pub fn check<'a>(&self, url: &'a str) -> Result<&'a str, ServiceError> {
         let Some((scheme, rest)) = url.split_once(':').filter(|(scheme, _)| is_scheme(scheme))
         else {
-            return Err(ServiceError::new(format!("`{url}` does not start with a URL scheme")));
+            return Err(ServiceError::new("the URL does not start with a scheme"));
         };
         let scheme = scheme.to_ascii_lowercase();
         if !self.allows(&scheme) {
@@ -106,7 +107,7 @@ impl UrlPolicy {
             _ => rest.is_empty(),
         };
         if empty {
-            return Err(ServiceError::new(format!("`{url}` names nothing to open")));
+            return Err(ServiceError::new(format!("the `{scheme}:` URL names nothing to open")));
         }
         if let Some(bad) = url.chars().find(|&c| refused(c)) {
             return Err(ServiceError::new(format!(
@@ -222,6 +223,15 @@ mod tests {
             "https://example.com\\@evil.test",
         ] {
             assert!(policy.check(url).is_err(), "{url:?} was opened");
+        }
+    }
+
+    #[test]
+    fn a_refusal_does_not_quote_the_url() {
+        let policy = UrlPolicy::default();
+        for url in ["zq-1", "https:zq-1", "other:zq-1", "https://a/?t=zq-1 x", "mailto:zq-1?x=1"] {
+            let refused = policy.check(url).unwrap_err();
+            assert!(!format!("{refused} {refused:?}").contains("zq-1"), "{refused}");
         }
     }
 

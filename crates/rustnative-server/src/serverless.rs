@@ -846,9 +846,9 @@ pub mod outbound {
     pub enum SendError {
         /// Nothing was sent: the method could break the request head.
         Method(ServiceError),
-        /// Nothing was sent: the URL could break the request head. It is the
-        /// URL as it was given.
-        Url(String),
+        /// Nothing was sent: the URL could break the request head. It does not
+        /// say which, as a URL may carry a token.
+        Url,
         /// Nothing was sent: a header could break the request head.
         Header(ServiceError),
         /// Nothing was sent: a header of this name is written by
@@ -862,7 +862,7 @@ pub mod outbound {
         fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             match self {
                 Self::Method(error) | Self::Header(error) => write!(formatter, "{error}"),
-                Self::Url(url) => write!(formatter, "{url:?} cannot be a request target"),
+                Self::Url => formatter.write_str("the URL cannot be a request target"),
                 Self::Reserved(name) => write!(
                     formatter,
                     "the header {name} is written here, from the URL and the body"
@@ -877,7 +877,7 @@ pub mod outbound {
             match self {
                 Self::Method(error) | Self::Header(error) => Some(error),
                 Self::NoAnswer(error) => Some(error.as_error()),
-                Self::Url(_) | Self::Reserved(_) => None,
+                Self::Url | Self::Reserved(_) => None,
             }
         }
     }
@@ -924,7 +924,7 @@ pub mod outbound {
     ) -> Result<Reply, SendError> {
         rustnative_core::Method::parse(method).map_err(SendError::Method)?;
         if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
-            return Err(SendError::Url(url.to_owned()));
+            return Err(SendError::Url);
         }
         for (name, value) in headers {
             rustnative_core::services::check_header(name, value).map_err(SendError::Header)?;
@@ -1056,6 +1056,20 @@ pub mod outbound {
 
     #[cfg(test)]
     mod tests {
+        #[test]
+        fn a_refused_request_prints_no_part_of_its_url_and_no_headers_value() {
+            let url = "http://127.0.0.1:9/";
+            for (url, headers) in [
+                ("http://127.0.0.1:9/?token=zq-1 x", [("x-a", "1")]),
+                (url, [("authorization", "Bearer zq-2\n")]),
+                (url, [("host", "zq-3")]),
+            ] {
+                let refused = super::send("GET", url, &headers, "zq-4").unwrap_err();
+                let printed = format!("{refused} {refused:?}");
+                assert!(!printed.contains("zq-"), "{printed}");
+            }
+        }
+
         #[test]
         fn a_reply_prints_no_cookie_and_no_body() {
             let reply = super::Reply {

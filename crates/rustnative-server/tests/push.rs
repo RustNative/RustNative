@@ -50,6 +50,12 @@ fn a_subscription_does_not_print_its_endpoint() {
 }
 
 #[test]
+fn a_refused_endpoint_is_not_quoted() {
+    let refused = vapid().authorization("https://push.example.net/send/zq-1").unwrap_err();
+    assert!(!format!("{refused} {refused:?}").contains("zq-1"), "{refused}");
+}
+
+#[test]
 fn a_subscriptions_keys_do_not_print_the_secret() {
     let keys = subscription("").keys;
     let printed = format!("{keys:?}");

@@ -42,7 +42,8 @@ impl HttpRequest {
 
     fn follow(&self, status: u16, location: &str) -> Result<Self, ServiceError> {
         let url = resolve(&self.url, location).ok_or_else(|| {
-            ServiceError::new(format!("a redirect to {location:?} is not followed"))
+            // Not where to: an application's own address may carry a sign-in's code.
+            ServiceError::new("a redirect to what is no http or https URL is not followed")
         })?;
         let (from, to) = (scheme_of(&self.url), scheme_of(&url));
         if from.eq_ignore_ascii_case("https") && !to.eq_ignore_ascii_case("https") {
@@ -199,6 +200,13 @@ fn remove_dot_segments(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_redirect_that_is_not_followed_is_not_quoted() {
+        let request = HttpRequest::get("https://a/");
+        let refused = request.follow(302, "app://signed-in?code=zq-1").unwrap_err();
+        assert!(!format!("{refused} {refused:?}").contains("zq-1"), "{refused}");
+    }
 
     #[test]
     fn references_resolve_as_rfc_3986_says() {

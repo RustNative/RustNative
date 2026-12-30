@@ -60,12 +60,13 @@ pub(crate) fn before_connecting(pins: &CertificatePins, url: &str) -> Result<boo
     let (secure, host) = host_of(url).unwrap_or((false, ""));
     match pins.lookup(host) {
         HostPins::NotPinned => Ok(false),
-        HostPins::NotPlain => Err(ServiceError::new(format!(
-            "{url:?} is not requested: this client has pins, and that is not the URL of a plain \
-             host (an international name is written `xn--…`)"
-        ))),
+        // Neither quotes the URL, which may carry a token.
+        HostPins::NotPlain => Err(ServiceError::new(
+            "a URL is not requested: this client has pins, and it is not the URL of a plain host \
+             (an international name is written `xn--…`)",
+        )),
         HostPins::Pinned(_) if !secure => Err(ServiceError::new(format!(
-            "{url:?} is not requested: its host is pinned, and cannot be reached over plain HTTP"
+            "{host} is pinned, and cannot be reached over plain HTTP"
         ))),
         HostPins::Pinned(_) => Ok(true),
     }
@@ -165,7 +166,8 @@ mod tests {
             "url:https://api.example.com/",
             "http://api.example.com/",
         ] {
-            assert!(before_connecting(&pins, refused).is_err(), "{refused:?}");
+            let error = before_connecting(&pins, refused).expect_err(refused).to_string();
+            assert!(!error.contains(refused), "it quotes the URL: {error}");
         }
         assert!(!before_connecting(&pins, "https://other.example/").expect("another host"));
         assert!(!before_connecting(&pins, "http://127.0.0.1:80/").expect("another host"));

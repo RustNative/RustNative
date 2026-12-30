@@ -122,7 +122,7 @@ const WNS_HOSTS: [&str; 1] = ["*.notify.windows.com"];
 /// whitespace, control character, or backslash anywhere, so no parser
 /// downstream reads another host out of it.
 fn admitted_origin<S: AsRef<str>>(url: &str, hosts: &[S]) -> Result<String, PushError> {
-    let refuse = || error(format!("{url:?} is not an https URL on an allowed push host"));
+    let refuse = || error("the endpoint is not an https URL on an allowed push host");
     if url.chars().any(|character| character.is_whitespace() || character.is_control())
         || url.contains('\\')
     {
