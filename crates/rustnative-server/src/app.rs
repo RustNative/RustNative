@@ -150,7 +150,8 @@ fn vouched(
 ///
 /// A sign-out waits here for its turn to write. If that takes longer than
 /// the deadline once more, the answer is a `503` and the middleware behind
-/// it does not run; the person is still signed in.
+/// it does not run. The person is then still signed in, unless the write had
+/// begun: that is finished, and they are signed out.
 ///
 /// Migration, 2026-12: it ran only after a handler had answered.
 pub type After = Arc<dyn Fn(&RequestContext, &mut Response) + Send + Sync>;
