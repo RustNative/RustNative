@@ -399,11 +399,14 @@ fn a_scroll_before_the_items_come_goes_on_from_where_the_list_was() {
   // script returns; `then` scrolls on before that.
   const scrolled = async (offset, then) => {
     list().scrollTop = offset - origin();
-    list().dispatchEvent(new Event("scroll"));
     const before = origin();
+    list().dispatchEvent(new Event("scroll"));
+    const said = origin();
     then();
     await Promise.resolve();
-    if (origin() === before) throw new Error("the origin did not move");
+    const found = `step ${seen.length + 1}: origin ${before}, ${said} after the event, now ${origin()}; scrollTop ${list().scrollTop}`;
+    if (said !== before) throw new Error(`the items came before the script scrolled on, ${found}`);
+    if (origin() === before) throw new Error(`the origin did not move, ${found}`);
     await settled();
     seen.push(shown());
   };
@@ -1268,7 +1271,7 @@ const BOX_MODULE: &str = r#"export default (rn) => ({
     if (event.type === "Click" && event.target === "Hide") Object.assign(state, { overflow: "Clip", away: true });
     else if (event.type === "Click" && event.target === "Show") state.away = false;
     else if (event.type === "Click") state.overflow = event.target;
-    if (event.type === "FocusGained" && event.target === "far") state.overflow = "Clip";
+    if (event.type === "FocusGained" && event.target === "far" && !state.stays) state.overflow = "Clip";
   },
   view({ overflow, dir, count, range, away }) {
     const sized = (width, height) => ({ ...rn.layout(), width: { Fixed: width }, height: { Fixed: height } });
@@ -1303,14 +1306,18 @@ globalThis.scroll = async (by) => { box().scrollTo(box().dir === "rtl" ? -by : b
 "#;
 
 /// Opens [`BOX_MODULE`]'s pages on `site`: at a path, in a direction, and with
-/// so many items or, of none, the box.
+/// so many items or, of none, the box. A focus in the box stops it scrolling,
+/// but not at a path that ends with `-stays`.
 fn boxes(site: &Site) -> impl Fn(&str, &str, u64) -> Page {
     site.server.set("/box.js", Response::ok("text/javascript", BOX_MODULE));
     |path, dir, count| {
         let range = json!({ "first": 0, "last_exclusive": if count == 0 { 0 } else { 14 } });
         let island = json!({
             "i": 0, "kind": "client", "name": "box", "m": "/box.js", "fresh": true,
-            "s": { "overflow": "Scroll", "dir": dir, "count": count, "range": range },
+            "s": {
+                "overflow": "Scroll", "dir": dir, "count": count, "range": range,
+                "stays": path.ends_with("-stays"),
+            },
         });
         // Where a page is asked for a width, the sheet stops the box by it,
         // and where it is asked for an overflow, in the dark.
@@ -1373,15 +1380,30 @@ fn what_stops_scrolling_goes_back_to_its_start() {
             assert_eq!(seen, json!([[300, 300], "hidden", [0, 0]]), "{dir}, {name}");
         }
         // What a focus scrolled to is no event's news yet: in a box that
-        // nothing has scrolled before.
-        let page = open(&format!("/{dir}-focus"), dir, 0);
-        let seen = page
-            .eval(
-                "(async () => { document.getElementById('i0-far').focus(); const far = box().scrollTop > 0; \
-                 await settled(); return [far, getComputedStyle(box()).overflowY, at()]; })()",
-            )
-            .unwrap();
-        assert_eq!(seen, json!([true, "hidden", [0, 0]]), "{dir}, focused");
+        // nothing has scrolled before. WebKit scrolls once `focus` has
+        // returned, so a box that goes on scrolling shows that it does, in
+        // the same frames.
+        let focused = |path: &str| {
+            open(&format!("/{dir}-{path}"), dir, 0)
+                .eval(
+                    "(async () => { document.getElementById('i0-far').focus(); const at_once = box().scrollTop; \
+                     await settled(); const { overflowY } = getComputedStyle(box()); \
+                     return { overflowY, at: at(), scrolled: box().scrollTop > 0, at_once }; })()",
+                )
+                .unwrap()
+        };
+        let stays = focused("focus-stays");
+        assert_eq!(
+            (&stays["overflowY"], &stays["scrolled"]),
+            (&json!("auto"), &json!(true)),
+            "{dir}, a focus scrolls the box: {stays}"
+        );
+        let stops = focused("focus");
+        assert_eq!(
+            (&stops["overflowY"], &stops["at"]),
+            (&json!("hidden"), &json!([0, 0])),
+            "{dir}, focused: {stops}"
+        );
     }
     // A list shows its first items there, also one placed from an origin.
     for count in [1000, 800_000] {

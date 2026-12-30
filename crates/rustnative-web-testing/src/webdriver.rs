@@ -184,10 +184,16 @@ impl Driver {
                 // does not parse, so nothing of it has run: the page's own
                 // `eval` gives the value of the last one, as `DevTools` does,
                 // where the page's policy lets it.
+                //
+                // After an `await`, so that it runs as a page's own script
+                // does: Safari's driver calls it from outside of any, and
+                // there what the page puts off to the end of the script
+                // (`queueMicrotask`) runs when the first listener returns.
                 let expression = &params["expression"];
                 let ask = |value: &str| {
                     let script = format!(
-                        "const done = arguments[1]; (async () => ({value}\n))().then( \
+                        "const done = arguments[1]; \
+                         (async () => {{ await null; return ({value}\n); }})().then( \
                          (value) => done({{ value: value === undefined ? null : value }}), \
                          (error) => done({{ error: `${{error}}\\n${{(error && error.stack) || ''}}` }}))"
                     );
@@ -433,6 +439,9 @@ mod tests {
         assert_eq!(version["product"], "firefox/9");
         let seven = driver.call(None, "Runtime.evaluate", &json!({ "expression": "3 + 4" }), wait);
         assert_eq!(seven.unwrap(), json!({ "result": { "value": 7 } }));
+        let script = asked.lock().unwrap().last().unwrap().1["script"].clone();
+        let runs = "(async () => { await null; return (3 + 4\n); })()";
+        assert!(script.as_str().unwrap().contains(runs), "as a page's own script runs: {script}");
         asked.lock().unwrap().clear();
 
         let down = json!({ "type": "keyDown", "key": "Tab", "modifiers": 8 });
