@@ -444,6 +444,32 @@ impl Instrumentation {
         self.touch(view, false);
     }
 
+    /// Presses and releases Tab with the modifiers `meta`, as a keyboard does.
+    ///
+    /// # Panics
+    ///
+    /// When the key cannot be sent.
+    pub(crate) fn tab(&self, meta: i32) {
+        for action in [0, 1] {
+            let event = crate::jni_host::construct(
+                "android/view/KeyEvent",
+                "(JJIIII)V",
+                &[
+                    Arg::Long(0),
+                    Arg::Long(0),
+                    Arg::Int(action),
+                    Arg::Int(61),
+                    Arg::Int(0),
+                    Arg::Int(meta),
+                ],
+            )
+            .expect("a key event");
+            call(&self.0, "sendKeySync", "(Landroid/view/KeyEvent;)V", &[Arg::Obj(&event)])
+                .expect("a key");
+        }
+        self.wait_idle();
+    }
+
     /// Drags a finger over `view` and back to where it went down.
     ///
     /// # Panics

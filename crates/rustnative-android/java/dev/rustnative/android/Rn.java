@@ -52,6 +52,7 @@ final class Rn {
     static final int EV_ACCESSIBILITY = 13;
     static final int EV_DRAG = 14;
     static final int EV_KEYBOARD = 15;
+    static final int EV_REVEAL = 16;
 
     // ---- Activity lifecycle: `RnBridge.nativeLifecycle`'s `what`. ----
     static final int LC_START = 1;

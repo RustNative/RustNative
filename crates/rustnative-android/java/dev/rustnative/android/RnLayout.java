@@ -1,10 +1,12 @@
 package dev.rustnative.android;
 
 import android.content.Context;
+import android.graphics.Rect;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.WindowInsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -34,6 +36,8 @@ public class RnLayout extends ViewGroup {
     /** The content size, when this lays out a scroll container's content. */
     int contentWidth = -1;
     int contentHeight = -1;
+    /** What the views under this root are being asked to show. */
+    private RnViews.Tag asked;
 
     public RnLayout(Context context) {
         super(context);
@@ -54,17 +58,25 @@ public class RnLayout extends ViewGroup {
         });
     }
 
-    /** Places {@code child} at {@code (x, y)} with size {@code width} × {@code height}. */
+    /**
+     * Places {@code child} at {@code (x, y)} with size {@code width} × {@code height}.
+     * One that only moves is not measured again: a text field that is
+     * measured scrolls to its caret, so a person who scrolled a list away
+     * from its focused field was taken back to it when the list's rows were
+     * placed anew.
+     */
     static void place(View child, int x, int y, int width, int height) {
         ViewGroup.LayoutParams current = child.getLayoutParams();
         Params params = current instanceof Params ? (Params) current : new Params();
-        if (params != current || params.x != x || params.y != y || params.width != width
-            || params.height != height) {
-            params.x = x;
-            params.y = y;
+        boolean moves = params.x != x || params.y != y;
+        params.x = x;
+        params.y = y;
+        if (params != current || params.width != width || params.height != height) {
             params.width = width;
             params.height = height;
             child.setLayoutParams(params);
+        } else if (moves && child.getParent() != null) {
+            child.getParent().requestLayout();
         }
     }
 
@@ -234,6 +246,37 @@ public class RnLayout extends ViewGroup {
             }
         }
         return super.focusSearch(focused, direction);
+    }
+
+    /**
+     * What is typed in, and what a screen reader asks for, is scrolled to by
+     * every scroll view around it, but by none further than its content is
+     * long, and a row of a virtual list may be held past that. Android asks
+     * from the inside out and goes on from where each view was at the start,
+     * so Rust hears of it when all have been asked, at the root, and scrolls
+     * to what asked ({@code WindowRegistry::reveal}) before a frame is drawn.
+     */
+    @Override
+    public boolean requestChildRectangleOnScreen(View child, Rect rect, boolean immediate) {
+        RnViews.Tag tag = RnViews.tagOf(child);
+        if (tag != null) {
+            for (ViewParent at = getParent(); at != null; at = at.getParent()) {
+                if (at instanceof RnLayout && ((RnLayout) at).root) {
+                    // The first is what asked: the others are around it.
+                    if (((RnLayout) at).asked == null) {
+                        ((RnLayout) at).asked = tag;
+                    }
+                    break;
+                }
+            }
+        }
+        boolean scrolled = super.requestChildRectangleOnScreen(child, rect, immediate);
+        RnViews.Tag shown = asked;
+        asked = null;
+        if (shown != null) {
+            RnViews.report(shown, Rn.EV_REVEAL, 0, 0, null);
+        }
+        return scrolled;
     }
 
     /** Adds what can take focus at or under {@code view}, in tree order. */

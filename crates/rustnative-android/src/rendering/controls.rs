@@ -42,15 +42,19 @@ fn views(name: &str, signature: &str, args: &[Arg<'_>]) -> Result<(), Error> {
     call_static(Class::Views, name, signature, args).map(|_| ())
 }
 
-/// Whether `node` is a container that scrolls, and along which axes (1
-/// horizontal, 2 vertical, 3 both).
-pub(crate) fn scroll_axes(node: &TreeNode) -> Option<i32> {
-    let overflow = match node.kind {
+/// What `node` does with content past its edge, if it is a container.
+pub(crate) fn overflow(node: &TreeNode) -> Option<Overflow> {
+    match node.kind {
         NodeKind::Column => node.column_style.map(|style| style.overflow),
         NodeKind::Row => node.row_style.map(|style| style.overflow),
         _ => None,
-    };
-    (overflow == Some(Overflow::Scroll)).then_some(match node.kind {
+    }
+}
+
+/// Whether `node` is a container that scrolls, and along which axes (1
+/// horizontal, 2 vertical, 3 both).
+pub(crate) fn scroll_axes(node: &TreeNode) -> Option<i32> {
+    (overflow(node) == Some(Overflow::Scroll)).then_some(match node.kind {
         NodeKind::Row => 1,
         _ => 2,
     })

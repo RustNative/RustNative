@@ -537,6 +537,9 @@ impl WindowRegistry {
         if event == protocol::EV_SCROLL {
             return self.list_scrolled(window);
         }
+        if event == protocol::EV_REVEAL {
+            return self.reveal(window, node);
+        }
         if event == protocol::EV_ACCESSIBILITY {
             let Some(action) = crate::accessibility::action_of(a, text.as_deref()) else {
                 return Ok(());
@@ -601,6 +604,33 @@ impl WindowRegistry {
         }
         if let Some(target) = now.filter(|node| shown(self, node)) {
             self.dispatch(window, Event::FocusGained { target })?;
+            self.reveal(window, target)?;
+        }
+        Ok(())
+    }
+
+    /// Scrolls to `node` if it is, or is in, a row that a virtual list keeps
+    /// realized further away than Android scrolls
+    /// ([`Renderer::head_for`]).
+    fn reveal(&mut self, window: WindowId, node: NodeId) -> Result<(), Error> {
+        // The rows around it may turn out longer than was said, more than
+        // once: each pass realizes and measures those the last one led to.
+        const MAX_PASSES: usize = 4;
+        for pass in 0..MAX_PASSES {
+            let headed = |registry: &mut Self, f: &dyn Fn(&mut Renderer) -> bool| {
+                let runtime = registry.windows.get_mut(&window);
+                runtime.and_then(|runtime| runtime.renderer.as_mut()).is_some_and(f)
+            };
+            if !headed(self, &|renderer| renderer.head_for(node, pass > 0)) {
+                break;
+            }
+            // What answers realizes the rows there, which lays the list out;
+            // nothing may.
+            self.report_ranges(window)?;
+            if headed(self, &|renderer| renderer.is_heading()) {
+                self.relayout(window)?;
+                self.report_ranges(window)?;
+            }
         }
         Ok(())
     }

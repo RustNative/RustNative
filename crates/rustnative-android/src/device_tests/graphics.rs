@@ -596,6 +596,420 @@ pub(super) fn a_finger_drags_a_list_on_past_a_step_of_its_origin(_: &Instrumenta
     });
 }
 
+/// The counts a list of 40 dp rows is tried with: more than Android's
+/// content view holds, and more than a coordinate reaches.
+const FAR: [usize; 2] = [1_000_000, 250_000_000];
+
+/// A list that keeps its first and its last row realized wherever it is
+/// scrolled, as it keeps the one that has the focus.
+struct Ends {
+    range: VirtualRange,
+    count: usize,
+    axis: rustnative_core::Axis,
+    direction: rustnative_core::LayoutDirection,
+    /// What a row is said to be long, and is.
+    extent: (ItemExtent, u32),
+    /// What the last row, a field, holds. A button without it.
+    typed: Option<String>,
+    /// In a container that scrolls, with this much above it.
+    under: Option<u32>,
+    /// The last row is this high instead, with a button, `end`, at its end.
+    tall: Option<u32>,
+}
+
+impl Ends {
+    fn of(count: usize) -> Self {
+        Self {
+            range: VirtualRange::EMPTY,
+            count,
+            axis: rustnative_core::Axis::Vertical,
+            direction: rustnative_core::LayoutDirection::Ltr,
+            extent: (ItemExtent::Fixed(40), 40),
+            typed: None,
+            under: None,
+            tall: None,
+        }
+    }
+
+    /// Shows it, and the keys of its first and its last row.
+    fn show(self, instrumentation: &Instrumentation) -> [String; 2] {
+        let ends = [0, self.count - 1].map(|index| format!("row-{index}"));
+        on_main(move || {
+            keep(Harness::launch(Application::new(
+                self,
+                Window::new("both ends of a list", Size::new(360, 600)),
+            )));
+        });
+        instrumentation.wait_idle();
+        ends
+    }
+}
+
+impl Component for Ends {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self::of(FAR[0])
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let end = self.count - 1;
+        let down = self.axis == rustnative_core::Axis::Vertical;
+        let long = SizeMode::Fixed(self.extent.1);
+        let layout = if down {
+            LayoutStyle::new().width(SizeMode::Fill).height(long)
+        } else {
+            LayoutStyle::new().width(long).height(SizeMode::Fill)
+        };
+        let high = |key: &str, dp| {
+            let layout = LayoutStyle::new().height(SizeMode::Fixed(dp));
+            Node::column_with_layout(key, [], layout, ColumnStyle::new())
+        };
+        let between = self.range.indices().filter(|index| (1..end).contains(index));
+        let rows = std::iter::once(0).chain(between).chain([end]).map(|index| {
+            let key = format!("row-{index}");
+            match &self.typed {
+                Some(typed) if index == end => {
+                    Node::text_input_with_layout(key, typed.clone(), layout)
+                }
+                _ if index == end && self.tall.is_some() => {
+                    let tall = self.tall.unwrap_or_default();
+                    let button = Node::button_with_layout("end", "End", layout);
+                    let children = [high("before-the-end", tall - self.extent.1), button];
+                    let layout = LayoutStyle::new().width(SizeMode::Fill);
+                    let layout = layout.height(SizeMode::Fixed(tall));
+                    Node::column_with_layout(key, children, layout, ColumnStyle::new())
+                }
+                _ => Node::button_with_layout(key, "Row", layout),
+            }
+            .with_item_index(index)
+        });
+        let list = Node::virtual_list_with_layout(
+            "list",
+            VirtualListStyle::new(self.count, self.extent.0).axis(self.axis).overscan(1),
+            LayoutStyle::new().width(SizeMode::Fixed(300)).height(SizeMode::Fixed(if down {
+                400
+            } else {
+                60
+            })),
+            rows,
+        );
+        let (children, layout, style) = match self.under {
+            Some(dp) => (
+                vec![high("above", dp), list, high("below", 2_000)],
+                LayoutStyle::new().height(SizeMode::Fixed(500)),
+                ColumnStyle::new().overflow(rustnative_core::Overflow::Scroll),
+            ),
+            None => (vec![list], LayoutStyle::new(), ColumnStyle::new()),
+        };
+        Node::column_with_layout("around", children, layout.direction(self.direction), style)
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::VisibleRangeChanged { range, .. } => self.range = range,
+            Event::TextChanged { value, .. } => self.typed = Some(value),
+            _ => {}
+        }
+    }
+}
+
+/// How far row `key` begins from where the list does as it is read, in
+/// pixels: along its axis, from the right end when that is right to left.
+fn from_the_start(harness: &Harness, key: &str, across: bool, rtl: bool) -> i32 {
+    if !across {
+        return under_the_top(harness, key);
+    }
+    let list = harness.expect("list");
+    let stands =
+        java(Class::Views, "scrollOffset", "(Landroid/view/View;)[I", &[Arg::Obj(&list)]).ints()[0];
+    let [left, _, width, _] = harness.frame(key);
+    let left = left - stands;
+    if rtl { harness.frame("list")[2] - (left + width) } else { left }
+}
+
+/// Sees that row `key` is where `expected` dp from the start of the list
+/// are, after `what`, and stays there: a scroll that still ran would take it
+/// away.
+fn comes_to(
+    instrumentation: &Instrumentation,
+    key: &str,
+    (across, rtl): (bool, bool),
+    expected: i32,
+    what: &str,
+) {
+    // Where it was each time says what took it elsewhere.
+    let mut seen = Vec::new();
+    let mut end = 0;
+    for wait in [0, 50, 50, 100, 200, 400] {
+        std::thread::sleep(Duration::from_millis(wait));
+        instrumentation.wait_idle();
+        let row = key.to_owned();
+        let at = on_main(move || {
+            with_kept(|harness| {
+                harness.settle();
+                let end = crate::units::to_px(expected, harness.density());
+                (from_the_start(harness, &row, across, rtl), end)
+            })
+        });
+        seen.push(at.0);
+        end = at.1;
+    }
+    for at in &seen[1..] {
+        assert_near(*at, end, &format!("{key} after {what}, seen at {seen:?}"));
+    }
+}
+
+/// Whether view `key` has the focus (main thread).
+fn has_focus(key: &str) -> bool {
+    with_kept(|harness| call(&harness.expect(key), "isFocused", "()Z", &[]))
+        .is_ok_and(crate::jni_host::Ret::bool)
+}
+
+/// Gives view `key` the focus, as the application does (main thread).
+fn take_focus(key: &str) {
+    with_kept(|harness| {
+        let taken = call(&harness.expect(key), "requestFocus", "()Z", &[]);
+        assert!(taken.is_ok_and(crate::jni_host::Ret::bool), "{key} takes the focus");
+    });
+}
+
+/// Tab from the first row back to the last one and on to the first again,
+/// twice: `end` is where the last one begins in the list then, in dp.
+fn tab_from_end_to_end(
+    instrumentation: &Instrumentation,
+    [first, last]: &[String; 2],
+    along: (bool, bool),
+    end: i32,
+) {
+    /// `KeyEvent.META_SHIFT_ON` and `META_SHIFT_LEFT_ON`.
+    const SHIFT: i32 = 0x41;
+    // Out of touch mode a button takes the focus, and the keys are not for
+    // what an earlier test typed in.
+    let _keys = (instrumentation.touch_mode(false), instrumentation.past_keyboard());
+    let key = first.clone();
+    on_main(move || take_focus(&key));
+    comes_to(instrumentation, first, along, 0, "it is shown");
+    for (meta, row, at) in [(SHIFT, last, end), (0, first, 0), (SHIFT, last, end)] {
+        instrumentation.tab(meta);
+        let key = row.clone();
+        instrumentation
+            .wait_for("the row with the focus", Duration::from_secs(5), move || has_focus(&key));
+        comes_to(instrumentation, row, along, at, "a Tab");
+    }
+}
+
+/// Whether the row `before` the last one of `count` is realized, and where
+/// it is under the top of the list, in pixels.
+fn row_before_the_last(count: usize, before: usize) -> i32 {
+    let key = format!("row-{}", count - 1 - before);
+    on_main(move || with_kept(|harness| under_the_top(harness, &key)))
+}
+
+// OWED 201 (U20c, U51c's A4): Android scrolls to what has the focus no
+// further than its content view is long, and a row past what a coordinate
+// reaches is held nearer than it lies.
+pub(super) fn the_focus_scrolls_to_a_row_no_coordinate_reaches(instrumentation: &Instrumentation) {
+    for count in FAR {
+        let ends = Ends::of(count).show(instrumentation);
+        tab_from_end_to_end(instrumentation, &ends, (false, false), 360);
+        // The rows it lies among are there too.
+        let px = on_main(|| with_kept(|harness| crate::units::to_px(40, harness.density())));
+        for before in 1..=9 {
+            let at = row_before_the_last(count, before);
+            assert_near(at, px * (9 - i32::try_from(before).unwrap_or(0)), "a row before it");
+        }
+    }
+}
+
+pub(super) fn the_focus_scrolls_to_a_far_row_of_a_list_that_runs_sideways(
+    instrumentation: &Instrumentation,
+) {
+    use rustnative_core::LayoutDirection::{Ltr, Rtl};
+    for (count, direction) in [(FAR[0], Ltr), (FAR[1], Ltr), (FAR[0], Rtl), (FAR[1], Rtl)] {
+        let list = Ends { axis: rustnative_core::Axis::Horizontal, direction, ..Ends::of(count) };
+        let ends = list.show(instrumentation);
+        tab_from_end_to_end(instrumentation, &ends, (true, direction == Rtl), 260);
+    }
+}
+
+// The row is seen through every container around it, and not through its
+// list alone.
+pub(super) fn the_focus_scrolls_to_a_far_row_in_a_list_that_is_itself_scrolled(
+    instrumentation: &Instrumentation,
+) {
+    for count in FAR {
+        let list = Ends { under: Some(900), ..Ends::of(count) };
+        let ends = list.show(instrumentation);
+        tab_from_end_to_end(instrumentation, &ends, (false, false), 360);
+        the_list_ends_in_sight("a Tab");
+    }
+}
+
+/// Sees that the container around the list shows its last row, 40 dp high,
+/// after `what`, and says where it stands, in pixels. Below the list is more
+/// than the container shows: scrolled as far as it goes, it is past the row.
+fn the_list_ends_in_sight(what: &str) -> i32 {
+    let (stands, seen, high, row) = on_main(|| {
+        with_kept(|harness| {
+            let around = harness.expect("around");
+            let args = [Arg::Obj(&around)];
+            let stands =
+                java(Class::Views, "scrollOffset", "(Landroid/view/View;)[I", &args).ints()[1];
+            let bottom = harness.frame("list")[1] + harness.frame("list")[3] - stands;
+            let row = crate::units::to_px(40, harness.density());
+            (stands, bottom, harness.frame("around")[3], row)
+        })
+    });
+    let whole = row - 2..=high + 2;
+    assert!(whole.contains(&seen), "the list ends at {seen} of {high} after {what}");
+    stands
+}
+
+// What a list was told its rows are long is not what they are: those around
+// the far one are measured only once it is there.
+pub(super) fn the_focus_scrolls_to_a_far_row_among_rows_never_measured(
+    instrumentation: &Instrumentation,
+) {
+    for count in FAR {
+        let list = Ends { extent: (ItemExtent::Estimated(40), 60), ..Ends::of(count) };
+        let ends = list.show(instrumentation);
+        tab_from_end_to_end(instrumentation, &ends, (false, false), 340);
+    }
+}
+
+/// Composes `text` in the field `key`, unless it is empty: what it composes
+/// (main thread).
+fn composes(key: &str, text: &str) -> String {
+    with_kept(|harness| {
+        let field = harness.expect(key);
+        let args = [Arg::Obj(&field), Arg::Str(text)];
+        let signature = "(Landroid/view/View;Ljava/lang/String;)Ljava/lang/String;";
+        java(Class::Probe, "composing", signature, &args).string().unwrap_or_default()
+    })
+}
+
+/// Scrolls the list a long way up, as a person does who leaves its field
+/// `key`, and sees that nothing brings it back.
+fn leave(instrumentation: &Instrumentation, key: &str) {
+    for _ in 0..6 {
+        on_main(|| with_kept(|harness| scroll_list(harness, -1_500_000)));
+        instrumentation.wait_idle();
+    }
+    std::thread::sleep(Duration::from_millis(400));
+    instrumentation.wait_idle();
+    let row = key.to_owned();
+    let (at, far) = on_main(move || {
+        with_kept(|harness| {
+            harness.settle();
+            assert!(has_focus(&row), "it keeps the focus");
+            (under_the_top(harness, &row), crate::units::to_px(1_000_000, harness.density()))
+        })
+    });
+    assert!(at > far, "the list stays where the person scrolled it: the field is {at} px down");
+}
+
+/// Asks for row `key` to be shown, as a screen reader does (main thread).
+fn show_on_screen(key: &str) {
+    /// `android.R.id.accessibilityActionShowOnScreen`.
+    const SHOW_ON_SCREEN: i32 = 0x0102_0036;
+    with_kept(|harness| {
+        let args = [Arg::Int(SHOW_ON_SCREEN), Arg::Null];
+        let signature = "(ILandroid/os/Bundle;)Z";
+        call(&harness.expect(key), "performAccessibilityAction", signature, &args)
+            .expect("the action");
+    });
+}
+
+// Android brings what is typed in and what a screen reader asks for into
+// view by itself, and no further than its content view is long either.
+pub(super) fn a_far_field_comes_back_when_it_is_typed_in_or_asked_for(
+    instrumentation: &Instrumentation,
+) {
+    for count in FAR {
+        let [_, last] =
+            Ends { typed: Some(String::new()), ..Ends::of(count) }.show(instrumentation);
+        let key = last.clone();
+        on_main(move || take_focus(&key));
+        comes_to(instrumentation, &last, (false, false), 360, "the application gave it the focus");
+        let key = last.clone();
+        assert_eq!(on_main(move || composes(&key, "ab")), "ab");
+        comes_to(instrumentation, &last, (false, false), 360, "typing in sight");
+
+        leave(instrumentation, &last);
+        let key = last.clone();
+        assert_eq!(on_main(move || composes(&key, "")), "ab", "and what is composed in it");
+        let key = last.clone();
+        assert_eq!(on_main(move || composes(&key, "abc")), "abc");
+        comes_to(instrumentation, &last, (false, false), 360, "typing out of sight");
+        let key = last.clone();
+        let (composed, focused) = on_main(move || (composes(&key, ""), has_focus(&key)));
+        assert_eq!((composed.as_str(), focused), ("abc", true), "typed in where it was");
+
+        leave(instrumentation, &last);
+        let key = last.clone();
+        on_main(move || show_on_screen(&key));
+        comes_to(instrumentation, &last, (false, false), 360, "a screen reader asked for it");
+    }
+}
+
+// What is shown is what was asked for, and not the start of the row it is in: a
+// row longer than its list has it out of sight then.
+pub(super) fn a_screen_reader_comes_to_the_end_of_a_far_row_longer_than_its_list(
+    instrumentation: &Instrumentation,
+) {
+    for count in FAR {
+        let estimated = (ItemExtent::Estimated(40), 40);
+        let shown = Ends { extent: estimated, tall: Some(700), ..Ends::of(count) };
+        let [_, last] = shown.show(instrumentation);
+        on_main(|| show_on_screen("end"));
+        // The row ends where the list, 400 dp high, does.
+        comes_to(instrumentation, &last, (false, false), -300, "its end was asked for");
+    }
+}
+
+// Each scroll view around a field that is typed in is told where the field is
+// before the one within it has scrolled: the container, which showed the end of
+// its list all along, went as far as it goes, and not all the way back.
+pub(super) fn a_far_field_that_is_typed_in_comes_back_in_a_list_that_is_itself_scrolled(
+    instrumentation: &Instrumentation,
+) {
+    for count in FAR {
+        let [_, last] = Ends { typed: Some(String::new()), under: Some(900), ..Ends::of(count) }
+            .show(instrumentation);
+        let key = last.clone();
+        on_main(move || take_focus(&key));
+        comes_to(instrumentation, &last, (false, false), 360, "the application gave it the focus");
+        let stood = the_list_ends_in_sight("the focus");
+        leave(instrumentation, &last);
+        let key = last.clone();
+        assert_eq!(on_main(move || composes(&key, "ab")), "ab");
+        comes_to(instrumentation, &last, (false, false), 360, "typing out of sight");
+        assert_eq!(the_list_ends_in_sight("typing"), stood, "the container need not move");
+        // Android asks once more after typing, when the field is back. For a
+        // screen reader it asks once.
+        for away in [false, true] {
+            leave(instrumentation, &last);
+            let key = last.clone();
+            on_main(move || {
+                if away {
+                    with_kept(|harness| {
+                        let args = [Arg::Obj(&harness.expect("around")), Arg::Int(0), Arg::Int(0)];
+                        java(Class::Views, "scrollTo", "(Landroid/view/View;II)V", &args);
+                    });
+                }
+                show_on_screen(&key);
+            });
+            let what = format!("a screen reader asked for it, the container away: {away}");
+            comes_to(instrumentation, &last, (false, false), 360, &what);
+            // Android has scrolled the container by then, as far as it goes.
+            the_list_ends_in_sight(&what);
+        }
+    }
+}
+
 // What is animated is told in the numbers of its list.
 pub(super) fn rows_move_on_from_where_they_are_when_their_list_counts_from_elsewhere(
     _: &Instrumentation,

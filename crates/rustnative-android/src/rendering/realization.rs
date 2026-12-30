@@ -25,8 +25,8 @@ use std::collections::{HashMap, HashSet};
 use rustnative_core::virtualization::{index_of, item_at};
 use rustnative_core::{
     AnimatedOverrides, LayoutCache, LayoutDirection, LayoutEngine, LayoutResult, NodeId, NodeKind,
-    Point, Rect, ScrollOffset, Size, Theme, TreeNode, TreeOp, TreeSnapshot, VirtualLists,
-    VirtualRange,
+    Overflow, Point, Rect, ScrollOffset, ScrollPort, Size, Theme, TreeNode, TreeOp, TreeSnapshot,
+    VirtualLists, VirtualRange, scroll_into_view,
 };
 
 use super::{HostObject, NativeRegistry, controls, detach};
@@ -57,6 +57,9 @@ pub(crate) struct Renderer {
     content_sizes: HashMap<NodeId, Size>,
     /// How each scroll container's content view lies in its content.
     contents: HashMap<NodeId, ContentPlace>,
+    /// Where the next layout scrolls containers to, which count as scrolled
+    /// there until then ([`Self::head_for`]).
+    heading: HashMap<NodeId, ScrollOffset>,
     engine: LayoutEngine,
     /// What layout keeps between passes (L3-F30).
     layout_cache: LayoutCache,
@@ -126,6 +129,7 @@ impl Renderer {
             placed: HashMap::new(),
             content_sizes: HashMap::new(),
             contents: HashMap::new(),
+            heading: HashMap::new(),
             engine: LayoutEngine,
             layout_cache: LayoutCache::default(),
             measurements: Measurements::default(),
@@ -694,9 +698,98 @@ impl Renderer {
         changed
     }
 
+    /// Scrolls the containers around `id` so that it is seen
+    /// ([`scroll_into_view`]) when Android cannot: a scroll view goes no
+    /// further than its content view is long, and a virtual list has the
+    /// row that `id` is, or is in, past an end of it. The next
+    /// [`Self::relayout`] lays the list out around there and scrolls; the
+    /// visible ranges are those of there already. Whether it heads
+    /// anywhere: the system scrolls to all else by itself.
+    ///
+    /// `again`, once it was there: also by what Android could, after rows
+    /// that were never measured pushed it on.
+    pub(crate) fn head_for(&mut self, id: NodeId, again: bool) -> bool {
+        // From the window's root down to the node: where each is on the
+        // screen, and what the node is seen through.
+        let mut path = vec![id];
+        while let Some(parent) =
+            path.last().and_then(|id| self.snapshot.get(*id)).and_then(|node| node.parent)
+        {
+            path.push(parent);
+        }
+        if !path[1..].iter().any(|id| self.virtual_lists.extents().contains_key(id)) {
+            return false;
+        }
+        path.reverse();
+        let result = self.layout_cache.result();
+        let mut origin = Point::new(0, 0);
+        let mut around = Vec::new();
+        for (depth, &id) in path.iter().enumerate() {
+            let rect = result.physical_rect(&self.snapshot, self.direction, id);
+            let (Some(rect), Some(node)) = (rect, self.snapshot.get(id)) else { return false };
+            let at = origin.moved_by(Point::new(rect.x, rect.y));
+            let direction = LayoutResult::direction_of(&self.snapshot, self.direction, id);
+            let from = self.contents.get(&id).copied().unwrap_or_default().origin;
+            let offset = self.scroll_offset(id);
+            let beyond = path
+                .get(depth + 1)
+                .and_then(|child| index_of(&self.snapshot, *child))
+                .map_or((0, 0), |index| self.virtual_lists.beyond(id, index, from));
+            let viewport = Rect::new(at.x, at.y, rect.width, rect.height);
+            let range = result.scroll_ranges.get(&id).copied().unwrap_or_default();
+            let overflow = controls::overflow(node).unwrap_or_default();
+            around.push((id, ScrollPort { viewport, direction, offset, beyond, range, overflow }));
+            origin = at.moved_by(offset.physical_shift(from, direction));
+        }
+        let Some((_, target)) = around.pop() else { return false };
+        around.reverse();
+        let offsets = scroll_into_view(target.viewport, around.iter().map(|(_, port)| *port));
+        let far = around
+            .iter()
+            .zip(&offsets)
+            .any(|((id, port), to)| !self.reaches(*id, port.viewport.size(), *to));
+        // From far away each goes there, also the one that stands there now:
+        // Android may have it on its way to where the row was held.
+        let heading: Vec<(NodeId, ScrollOffset)> = around
+            .iter()
+            .zip(offsets)
+            .filter(|((_, port), to)| {
+                port.overflow == Overflow::Scroll && (far || *to != port.offset)
+            })
+            .map(|((id, _), to)| (*id, to))
+            .collect();
+        if !far && (!again || heading.is_empty()) {
+            return false;
+        }
+        self.heading.extend(heading);
+        self.update_visible_ranges();
+        true
+    }
+
+    /// Whether the content view of the container `id`, as it is laid out
+    /// now, reaches as far as scrolling a virtual list to `offset` takes.
+    /// The one of any other container never lies elsewhere.
+    fn reaches(&self, id: NodeId, shown: Size, offset: ScrollOffset) -> bool {
+        if !self.virtual_lists.extents().contains_key(&id) {
+            return true;
+        }
+        let at = self.contents.get(&id).copied().unwrap_or_default().position(offset);
+        let size = self.content_sizes.get(&id).copied().unwrap_or_default();
+        let holds = |at: i32, content: u32, shown: u32| {
+            u32::try_from(at).is_ok_and(|at| at <= content.saturating_sub(shown))
+        };
+        holds(at.x, size.width, shown.width) && holds(at.y, size.height, shown.height)
+    }
+
+    /// Whether [`Self::head_for`] still waits for a layout.
+    pub(crate) fn is_heading(&self) -> bool {
+        !self.heading.is_empty()
+    }
+
     /// Where each scroll view is to stand, in pixels, and whether its
     /// content view lies elsewhere now: those of `counted_anew`, which are
-    /// about to, and the virtual lists whose anchored item moved.
+    /// about to, the virtual lists whose anchored item moved, and what
+    /// [`Self::head_for`] scrolls.
     ///
     /// A view goes by what its place in dp moved by: the pixels it stands
     /// away from a whole dp are kept, however often this happens.
@@ -708,19 +801,29 @@ impl Renderer {
         let anchored: HashMap<NodeId, ScrollOffset> =
             virtual_lists.resolve_anchors(|node| index_of(snapshot, node)).into_iter().collect();
         let anew: HashMap<NodeId, ContentPlace> = counted_anew.iter().copied().collect();
-        let ids: HashSet<NodeId> = anew.keys().chain(anchored.keys()).copied().collect();
+        let heading = std::mem::take(&mut self.heading);
+        let ids: HashSet<NodeId> =
+            anew.keys().chain(anchored.keys()).chain(heading.keys()).copied().collect();
         ids.into_iter()
             .filter_map(|id| {
                 let view = &self.registry.get(id)?.view;
                 let before = self.contents.get(&id).copied().unwrap_or_default();
                 let offset = self.scroll_offset(id);
-                let target = anchored.get(&id).copied().unwrap_or(offset);
+                let headed = heading.get(&id).copied();
+                let target = anchored.get(&id).copied().or(headed).unwrap_or(offset);
                 let place = anew.get(&id).copied();
+                let to = place.unwrap_or(before).position(target);
+                if headed.is_some() {
+                    let stand = (to_px(to.x, self.density), to_px(to.y, self.density));
+                    // As one counted anew, also where it stands there now:
+                    // that ends a scroll of Android's own, which is on its
+                    // way to where the row was held.
+                    return Some((id, stand, true));
+                }
                 if place.is_none() && target == offset {
                     return None;
                 }
                 let from = before.position(offset);
-                let to = place.unwrap_or(before).position(target);
                 let (x, y) = controls::scroll_offset(view);
                 let stand = (
                     moved_px(x, from.x, to.x, self.density),
@@ -747,8 +850,12 @@ impl Renderer {
     }
 
     /// Where the container realizing `id` is scrolled to, in dp: where its
-    /// scroll view stands, by how its content view lies in the content.
+    /// scroll view stands, by how its content view lies in the content, or
+    /// is about to.
     fn scroll_offset(&self, id: NodeId) -> ScrollOffset {
+        if let Some(offset) = self.heading.get(&id) {
+            return *offset;
+        }
         let place = self.contents.get(&id).copied().unwrap_or_default();
         let Some(object) =
             self.registry.get(id).filter(|object| object.java_kind == crate::protocol::SCROLL)

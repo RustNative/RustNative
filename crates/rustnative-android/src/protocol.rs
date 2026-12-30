@@ -48,6 +48,8 @@ pub(crate) const EV_ACCESSIBILITY: i32 = 13;
 pub(crate) const EV_DRAG: i32 = 14;
 /// A tap on a custom text target asked for the soft keyboard.
 pub(crate) const EV_KEYBOARD: i32 = 15;
+/// The view asked to be scrolled to.
+pub(crate) const EV_REVEAL: i32 = 16;
 
 // Lifecycle (`RnBridge.nativeLifecycle`).
 pub(crate) const LC_START: i32 = 1;
@@ -147,6 +149,7 @@ mod tests {
             ("EV_ACCESSIBILITY", super::EV_ACCESSIBILITY.into()),
             ("EV_DRAG", super::EV_DRAG.into()),
             ("EV_KEYBOARD", super::EV_KEYBOARD.into()),
+            ("EV_REVEAL", super::EV_REVEAL.into()),
             ("LC_START", super::LC_START.into()),
             ("LC_RESUME", super::LC_RESUME.into()),
             ("LC_PAUSE", super::LC_PAUSE.into()),

@@ -237,6 +237,34 @@ const TESTS: &[(&str, Test)] = &[
         graphics::a_finger_drags_a_list_on_past_a_step_of_its_origin,
     ),
     (
+        "graphics::the_focus_scrolls_to_a_row_no_coordinate_reaches",
+        graphics::the_focus_scrolls_to_a_row_no_coordinate_reaches,
+    ),
+    (
+        "graphics::the_focus_scrolls_to_a_far_row_of_a_list_that_runs_sideways",
+        graphics::the_focus_scrolls_to_a_far_row_of_a_list_that_runs_sideways,
+    ),
+    (
+        "graphics::the_focus_scrolls_to_a_far_row_in_a_list_that_is_itself_scrolled",
+        graphics::the_focus_scrolls_to_a_far_row_in_a_list_that_is_itself_scrolled,
+    ),
+    (
+        "graphics::the_focus_scrolls_to_a_far_row_among_rows_never_measured",
+        graphics::the_focus_scrolls_to_a_far_row_among_rows_never_measured,
+    ),
+    (
+        "graphics::a_far_field_that_is_typed_in_comes_back_in_a_list_that_is_itself_scrolled",
+        graphics::a_far_field_that_is_typed_in_comes_back_in_a_list_that_is_itself_scrolled,
+    ),
+    (
+        "graphics::a_screen_reader_comes_to_the_end_of_a_far_row_longer_than_its_list",
+        graphics::a_screen_reader_comes_to_the_end_of_a_far_row_longer_than_its_list,
+    ),
+    (
+        "graphics::a_far_field_comes_back_when_it_is_typed_in_or_asked_for",
+        graphics::a_far_field_comes_back_when_it_is_typed_in_or_asked_for,
+    ),
+    (
         "graphics::rows_move_on_from_where_they_are_when_their_list_counts_from_elsewhere",
         graphics::rows_move_on_from_where_they_are_when_their_list_counts_from_elsewhere,
     ),
