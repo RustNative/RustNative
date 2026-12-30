@@ -143,6 +143,17 @@ pub fn package_linux(
     Ok(produced)
 }
 
+/// The release build of the project in `root`: without the password of the
+/// certificate, which every dependency's build script could read.
+fn release_build(root: &Path, signing: Option<&sign::Signing>) -> std::process::Command {
+    let mut build = cargo::command();
+    build.current_dir(root).args(["build", "--release"]);
+    if let Some(variable) = signing.and_then(|signing| signing.password_env.as_ref()) {
+        build.env_remove(variable);
+    }
+    build
+}
+
 /// Builds the application and packages it, returning what was produced.
 ///
 /// # Errors
@@ -161,7 +172,7 @@ pub fn package(
         sign::check_publisher(config.app.publisher.as_deref())?;
         sign::check(signing)?;
     }
-    cargo::run(root, ["build", "--release"])?;
+    cargo::status(&mut release_build(root, signing))?;
 
     let executable = executable_path(root, &config.app.name)?;
     let output = root.join("target").join("package");
@@ -280,6 +291,26 @@ mod tests {
             assert!(linux.is_linux() && !linux.is_windows(), "{linux:?}");
         }
         assert!(Format::All.is_linux() && Format::All.is_windows());
+    }
+
+    // Found in the review of packaging, 20: the password of the certificate
+    // was there for the build scripts of every dependency.
+    #[test]
+    fn the_build_is_not_given_the_certificates_password() {
+        let variable = "RUSTNATIVE_TEST_PASSWORD";
+        let mut signing = sign::Signing {
+            certificate: PathBuf::from("certificate.pfx"),
+            password_env: Some(variable.to_owned()),
+            timestamp: None,
+        };
+        let changed = |signing: &sign::Signing| -> Vec<_> {
+            let build = release_build(Path::new("notes"), Some(signing));
+            assert!(build.get_args().eq(["build", "--release"]));
+            build.get_envs().map(|(name, value)| (name.to_owned(), value.is_some())).collect()
+        };
+        assert_eq!(changed(&signing), [(variable.into(), false)]);
+        signing.password_env = None;
+        assert_eq!(changed(&signing), []);
     }
 
     // Found in the review of packaging, 3: what a name can hold means
