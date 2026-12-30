@@ -46,6 +46,23 @@ impl<E: Exporter + ?Sized> Exporter for Arc<E> {
     }
 }
 
+/// `value` as one line of JSON, with its line break. JSON itself leaves some
+/// control characters as they are (one of them begins a terminal's orders),
+/// and two separators that some readers break a line at: they are escaped too,
+/// which a reader of the JSON does not notice.
+fn json_line(value: &Value) -> String {
+    let mut line = String::new();
+    for character in value.to_string().chars() {
+        if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') {
+            line.extend([format!("\\u{:04x}", u32::from(character))]);
+        } else {
+            line.push(character);
+        }
+    }
+    line.push('\n');
+    line
+}
+
 /// The record that says `count` records were lost before it.
 pub(crate) fn lost_record(count: u64) -> LogRecord {
     LogRecord {
@@ -277,7 +294,7 @@ impl Sink for Stdout {
         let report = self.lines.report(service);
         // Not `println!`, which panics when standard output is closed: an
         // exporter must not fail the instrumented code.
-        self.lines.record(&mut io::stdout(), report.as_deref(), &format!("{line}\n"));
+        self.lines.record(&mut io::stdout(), report.as_deref(), &json_line(line));
     }
 }
 
@@ -475,9 +492,8 @@ impl Lines {
 
     /// The line that tells of what is lost, if anything is.
     fn report(&self, service: &str) -> Option<String> {
-        (self.unreported > 0).then(|| {
-            format!("{}\n", json!({ "service": service, "log": lost_record(self.unreported) }))
-        })
+        (self.unreported > 0)
+            .then(|| json_line(&json!({ "service": service, "log": lost_record(self.unreported) })))
     }
 
     /// Writes one line, which ends in a line break.
@@ -571,7 +587,7 @@ impl Sink for LogFile {
     }
 
     fn record(&mut self, service: &str, line: &Value) {
-        let line = format!("{line}\n");
+        let line = json_line(line);
         let report = self.lines.report(service);
         let length = line.len() + report.as_ref().map_or(0, String::len);
         if self.make_room(length).is_ok() {
@@ -674,7 +690,7 @@ mod tests {
             self.go.recv().ok();
             let report = self.lines.report(service);
             let mut text = self.text.lock().unwrap();
-            self.lines.record(&mut *text, report.as_deref(), &format!("{line}\n"));
+            self.lines.record(&mut *text, report.as_deref(), &json_line(line));
         }
     }
 
@@ -837,6 +853,17 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    // Group 5: DEL and the C1 controls reached the terminal that shows a log.
+    #[test]
+    fn a_line_has_no_control_character_and_reads_back_as_it_was() {
+        let value = json!({ "error": "é\n{}\u{1b}[2J\u{9b}2J\u{7f}\u{85}\u{2028}\u{2029}\\" });
+        let line = json_line(&value);
+        let text = line.strip_suffix('\n').unwrap();
+        let bare = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+        assert!(!text.contains(bare), "{text:?}");
+        assert_eq!(serde_json::from_str::<Value>(text).unwrap(), value);
     }
 
     // L9-F33 (U48 review M9): wherever the disk fills up, later lines are

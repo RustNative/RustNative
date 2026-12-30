@@ -31,6 +31,11 @@
 //! ([`conventions::EXPORTED`], [`Tracer::allowing`]). Requests are described
 //! by route, never by path or URL.
 //!
+//! **Values.** An [`Exporter`] is given a value as it was recorded, control
+//! characters and all: one that writes text escapes them. The lines of
+//! [`StdoutExporter`] and [`FileExporter`] are JSON with every control
+//! character escaped, so a value neither ends a line nor reaches a terminal.
+//!
 //! # Migration (layer solidity, U48)
 //!
 //! - **`Tracer::new`** takes the [`Telemetry`] second, and every exporter is

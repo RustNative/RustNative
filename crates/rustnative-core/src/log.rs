@@ -24,6 +24,17 @@
 //! did not load or of a store that did not save. Keep what a person typed out
 //! of those.
 //!
+//! What is written is one line, whatever it quotes: a line break in it is
+//! written as `\n`, and every other control character as Rust writes it in a
+//! literal (`\u{1b}`), so that a text from outside can neither add a line that
+//! looks like the framework's own nor give a terminal orders. That holds
+//! for what is written here, not for the copy of a panic's message that Rust's
+//! own panic hook writes to standard error before. A backslash stays one
+//! backslash. A text of several lines, such as the message of a
+//! failed `assert_eq!`, is one line too; its backtrace is in the crash report
+//! ([`crate::crash`]). The function given to [`set_error_log`] gets that same
+//! finished line, not the text as it was.
+//!
 //! A mistake is written once for each window it is made in, and so is the
 //! panic of a cleanup or of a cancelled task that fails nothing more: once
 //! for each distinct line, so one whose text changes each time is written
@@ -37,19 +48,19 @@ use std::sync::OnceLock;
 
 static WRITE: OnceLock<fn(&str)> = OnceLock::new();
 
-/// Writes the framework's errors with `write`, one line a call, in place of
-/// standard error. For a platform backend, once, before its application
+/// Writes the framework's errors with `write`, one line a call and without
+/// its line break, in place of standard error. For a platform backend, once, before its application
 /// starts; a later call changes nothing.
 pub fn set_error_log(write: fn(&str)) {
     WRITE.get_or_init(|| write);
 }
 
-/// Writes one line to the framework's error log. For the framework's own
+/// Writes `line` to the framework's error log, as one line. For the framework's own
 /// crates: an application has its own log.
 pub fn error(line: &str) {
     // Windows' name for it and Unix's; a shell on Windows may set both.
     let homes = ["USERPROFILE", "HOME"].into_iter().filter_map(crate::env::platform_os);
-    let line = private(line, homes.map(PathBuf::from));
+    let line = one_line(&private(line, homes.map(PathBuf::from)));
     WRITE.get().copied().unwrap_or(standard_error)(&line);
 }
 
@@ -62,6 +73,20 @@ fn private(line: &str, homes: impl IntoIterator<Item = PathBuf>) -> String {
         let named = home.parent().is_some_and(|parent| parent.parent().is_some());
         if let Some(home) = home.to_str().filter(|_| named) {
             line = line.replace(home, "~");
+        }
+    }
+    line
+}
+
+/// `text` with its line breaks and other control characters escaped. (The two
+/// separators are no control characters, but some readers break a line there.)
+fn one_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') {
+            line.extend(character.escape_default());
+        } else {
+            line.push(character);
         }
     }
     line
@@ -127,7 +152,8 @@ pub fn json_error(error: &serde_json::Error) -> String {
     }
 }
 
-/// Writes one line to standard error. A closed one (the reader of a pipe
+/// Writes one line to standard error, as it is: for a backend's own log, which
+/// is given a finished one. A closed one (the reader of a pipe
 /// went away) loses the line and nothing else: `eprintln!` panics there.
 pub fn standard_error(line: &str) {
     #[expect(

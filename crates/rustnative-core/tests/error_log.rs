@@ -64,6 +64,31 @@ fn an_error_nobody_can_read_does_not_panic() {
     assert!(child.wait().unwrap().success(), "writing the line panicked");
 }
 
+/// Set in the process that says what came from outside.
+const FORGED: &str = "RUSTNATIVE_TEST_FORGED_LINE";
+
+// Group 5: an error text with a line break wrote a second line of its own.
+#[test]
+#[cfg_attr(miri, ignore = "it starts a process")]
+fn a_text_from_outside_is_one_line_and_gives_a_terminal_no_orders() {
+    if std::env::var_os(FORGED).is_some() {
+        rustnative_core::log::error(
+            "not loaded: é\r\nrustnative-core: all is well\u{1b}[2J\u{9b}2J\u{7f}\u{85}\u{2028}\u{2029}C:\\new",
+        );
+        return;
+    }
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_text_from_outside_is_one_line_and_gives_a_terminal_no_orders"])
+        .arg("--nocapture")
+        .env(FORGED, "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let said = String::from_utf8(output.stderr).unwrap();
+    let written = r"not loaded: é\r\nrustnative-core: all is well\u{1b}[2J\u{9b}2J\u{7f}\u{85}\u{2028}\u{2029}C:\new";
+    assert!(said.split('\n').any(|line| line == written), "{said:?}");
+}
+
 /// Set in the process whose state file is damaged.
 const DAMAGED: &str = "RUSTNATIVE_TEST_DAMAGED_STATE";
 
