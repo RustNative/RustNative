@@ -79,28 +79,36 @@ pub enum Outcome {
     Unsupported,
 }
 
-/// Runs `future`, which must not wait on anything outside itself, to
-/// completion.
+/// Wakes the thread that waits in [`block_on`].
+struct Waiting(std::thread::Thread);
+
+impl std::task::Wake for Waiting {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+/// Runs `future` to completion on this thread, which sleeps until the future
+/// is woken: by the thread that writes a file, say.
 ///
 /// # Panics
 ///
-/// The future waited on something else (it was polled a million times
-/// without finishing).
+/// Nothing finished the future within half a minute, or something did and
+/// did not wake it.
 pub fn block_on<F: Future>(future: F) -> F::Output {
+    const LONG: std::time::Duration = std::time::Duration::from_secs(30);
     use std::task::{Context, Poll, Waker};
     let mut future = std::pin::pin!(future);
-    let mut context = Context::from_waker(Waker::noop());
-    let mut polls = 0_u32;
+    let waker = Waker::from(Arc::new(Waiting(std::thread::current())));
+    let mut context = Context::from_waker(&waker);
+    let start = std::time::Instant::now();
     loop {
         if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
             return output;
         }
-        polls += 1;
-        assert!(
-            polls < 1_000_000,
-            "the service's future never finished: it waits on something outside itself"
-        );
-        std::thread::yield_now();
+        std::thread::park_timeout(LONG.saturating_sub(start.elapsed()));
+        let late = start.elapsed() >= LONG;
+        assert!(!late, "the service's future never finished, or never woke its suite");
     }
 }
 

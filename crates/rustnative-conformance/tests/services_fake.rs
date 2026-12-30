@@ -28,6 +28,30 @@ fn the_core_fakes_keep_every_contract_they_offer() {
     }
 }
 
+// A million polls were the limit: a third of a second, in which a busy disk
+// had not written the document of the suite.
+#[test]
+fn a_suite_sleeps_until_what_it_waits_for_wakes_it() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::Poll;
+    let written = Arc::new(AtomicBool::new(false));
+    let mut polls = 0;
+    services::block_on(std::future::poll_fn(|context| {
+        polls += 1;
+        if polls == 1 {
+            let (written, waker) = (Arc::clone(&written), context.waker().clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                written.store(true, Ordering::Release);
+                waker.wake();
+            });
+        }
+        if written.load(Ordering::Acquire) { Poll::Ready(()) } else { Poll::Pending }
+    }));
+    // A thread may also wake for no reason, now and then.
+    assert!(polls < 10, "asked {polls} times");
+}
+
 // Task 3.10 step 2: what a backend runs, and what it may leave out.
 #[test]
 fn every_suite_runs_or_is_left_out_by_name() {
