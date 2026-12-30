@@ -102,6 +102,36 @@ async fn server_authority_refuses_an_outdated_write() {
     assert_eq!(second.get("n1").unwrap().text, "first's edit", "the server's copy");
 }
 
+// Review of server and sync, 1: the second one was sent as if it were based on
+// nothing, so it was refused, and the server's copy took the place of both.
+#[tokio::test]
+async fn edits_made_between_two_syncs_are_based_on_the_copy_the_first_was() {
+    let server = server(ConflictPolicy::ServerAuthority);
+    let transport = InMemory::new(Arc::clone(&server), "ada");
+    let mut notes = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(1)));
+    notes.put(&note("n1", "ada", "v1")).unwrap();
+    notes.sync(&transport).await.unwrap();
+
+    notes.put(&note("n1", "ada", "v2")).unwrap();
+    notes.put(&note("n1", "ada", "v3")).unwrap();
+    assert_eq!(notes.sync(&transport).await.unwrap().refused, 0);
+    assert_eq!(notes.get("n1").unwrap().text, "v3");
+
+    notes.put(&note("n1", "ada", "v4")).unwrap();
+    notes.delete("n1");
+    assert_eq!(notes.sync(&transport).await.unwrap().refused, 0);
+    assert!(notes.get("n1").is_none());
+
+    // Over a restart as well.
+    notes.put(&note("n1", "ada", "v5")).unwrap();
+    let mut again = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(1)));
+    again.restore(notes.snapshot().unwrap()).unwrap();
+    again.put(&note("n1", "ada", "v6")).unwrap();
+    assert_eq!(again.sync(&transport).await.unwrap().refused, 0);
+    assert_eq!(again.get("n1").unwrap().text, "v6");
+    assert_eq!(again.conflicts(), []);
+}
+
 #[tokio::test]
 async fn a_merge_policy_combines_both_writes() {
     let merge: ConflictPolicy =

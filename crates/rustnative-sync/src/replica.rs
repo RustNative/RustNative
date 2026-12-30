@@ -966,6 +966,16 @@ struct Rebuild {
 }
 
 impl Local {
+    /// The sequence of the server's copy that a write of `id` made now is
+    /// based on. A write that waits stands in that copy's place, and has its
+    /// number: the next one is based on the same.
+    fn base(&self, id: &str) -> u64 {
+        match self.pending.get(id) {
+            Some(waiting) => waiting.base,
+            None => self.records.get(id).map_or(0, |current| current.sequence),
+        }
+    }
+
     /// Begins to read everything again. A replica that has read nothing from
     /// a server has nothing to show meanwhile and nothing to mix, so it takes
     /// the pages as they come. Its own writes that a server accepted lose
@@ -1147,7 +1157,7 @@ impl<T: Record> SyncedCollection<T> {
             value: Some(value),
             stamp: self.clock.now(),
             version: T::VERSION,
-            base: self.local.records.get(&record.id()).map_or(0, |current| current.sequence),
+            base: self.local.base(&record.id()),
             sequence: 0,
         };
         self.local.records.insert(change.id.clone(), change.clone());
@@ -1163,7 +1173,7 @@ impl<T: Record> SyncedCollection<T> {
             value: None,
             stamp: self.clock.now(),
             version: T::VERSION,
-            base: self.local.records.get(id).map_or(0, |current| current.sequence),
+            base: self.local.base(id),
             sequence: 0,
         };
         self.local.records.insert(id.to_owned(), change.clone());

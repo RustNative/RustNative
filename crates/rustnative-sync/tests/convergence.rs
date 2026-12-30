@@ -10,6 +10,7 @@
     reason = "a failed expectation in an integration test is the test failing"
 )]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -212,14 +213,22 @@ mod property_synced {
                 let mut collections: Vec<SyncedCollection<Note>> = (0..replicas)
                     .map(|index| SyncedCollection::new(Arc::new(HlcClock::new(index as u64 + 1))))
                     .collect();
+                // Who wrote each note, and what the last write was.
+                let mut written = BTreeMap::<String, (BTreeSet<usize>, Option<Note>)>::new();
                 for step in steps {
                     match step {
                         SyncStep::Put(replica, id, value) => {
                             let note = Note { id: format!("n{id}"), text: format!("{value}") };
                             collections[replica % replicas].put(&note).unwrap();
+                            let (who, last) = written.entry(note.id.clone()).or_default();
+                            who.insert(replica % replicas);
+                            *last = Some(note);
                         }
                         SyncStep::Delete(replica, id) => {
                             collections[replica % replicas].delete(&format!("n{id}"));
+                            let (who, last) = written.entry(format!("n{id}")).or_default();
+                            who.insert(replica % replicas);
+                            *last = None;
                         }
                         SyncStep::Sync(replica, twice) => {
                             let replica = replica % replicas;
@@ -242,6 +251,17 @@ mod property_synced {
                 }
                 for collection in &collections[1..] {
                     assert_eq!(collection.list(), collections[0].list());
+                }
+                // What nobody else wrote is as its one writer left it. (All
+                // answers arrive here: a write that was accepted and whose
+                // answer is lost makes the next one of its writer a conflict.)
+                for (id, (who, last)) in written {
+                    if who.len() == 1 {
+                        assert_eq!(collections[0].get(&id), last, "{id}, written by {who:?} alone");
+                        for collection in &collections {
+                            assert!(collection.conflicts().iter().all(|refused| refused.id != id));
+                        }
+                    }
                 }
             });
         }
