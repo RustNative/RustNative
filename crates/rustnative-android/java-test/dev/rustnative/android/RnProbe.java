@@ -476,4 +476,93 @@ final class RnProbe {
             debuggable ? android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE : 0,
             new Intent().putExtra("dev.rustnative.inspect", true));
     }
+
+    private static android.view.TextureView preview;
+    private static android.graphics.SurfaceTexture shown;
+    private static android.hardware.camera2.CameraDevice other;
+    private static final java.util.Set<String> TAKEN = new java.util.HashSet<>();
+
+    /** Follows which cameras somebody has; a preview of the first one, not in a window (main thread). */
+    static void previews(android.app.Activity activity) {
+        activity.getSystemService(android.hardware.camera2.CameraManager.class)
+            .registerAvailabilityCallback(
+                new android.hardware.camera2.CameraManager.AvailabilityCallback() {
+                    @Override
+                    public void onCameraAvailable(String id) {
+                        TAKEN.remove(id);
+                    }
+
+                    @Override
+                    public void onCameraUnavailable(String id) {
+                        TAKEN.add(id);
+                        takings++;
+                    }
+                }, null);
+        preview = (android.view.TextureView) RnHost.camera(activity, 0);
+    }
+
+    /** The preview has a texture to show the camera on, or it is gone (main thread). */
+    static void texture(boolean there) {
+        android.view.TextureView.SurfaceTextureListener listener =
+            preview.getSurfaceTextureListener();
+        if (there) {
+            shown = new android.graphics.SurfaceTexture(false);
+            shown.setDefaultBufferSize(640, 480);
+            listener.onSurfaceTextureAvailable(shown, 640, 480);
+        } else {
+            listener.onSurfaceTextureDestroyed(shown);
+            shown.release();
+        }
+    }
+
+    /** Takes the camera as another application does, or gives it back (main thread). */
+    static void takeCamera(android.app.Activity activity, boolean take) throws Exception {
+        if (!take) {
+            other.close();
+            return;
+        }
+        android.hardware.camera2.CameraManager manager =
+            activity.getSystemService(android.hardware.camera2.CameraManager.class);
+        manager.openCamera(manager.getCameraIdList()[0],
+            new android.hardware.camera2.CameraDevice.StateCallback() {
+                @Override
+                public void onOpened(android.hardware.camera2.CameraDevice camera) {
+                    other = camera;
+                }
+
+                @Override
+                public void onDisconnected(android.hardware.camera2.CameraDevice camera) {
+                    camera.close();
+                }
+
+                @Override
+                public void onError(android.hardware.camera2.CameraDevice camera, int error) {
+                    camera.close();
+                }
+            }, null);
+    }
+
+    /** Whether the taker has the camera (main thread). */
+    static boolean tookCamera() {
+        return other != null;
+    }
+
+    /** The preview's window is in front again (main thread). */
+    static void inFront() {
+        preview.onWindowFocusChanged(true);
+    }
+
+    private static int takings;
+
+    /** How often a camera was taken since this was last asked (main thread). */
+    static int takings() {
+        int since = takings;
+        takings = 0;
+        return since;
+    }
+
+    /** Whether anybody has a camera (main thread). */
+    static boolean cameraOn() {
+        return !TAKEN.isEmpty();
+    }
 }

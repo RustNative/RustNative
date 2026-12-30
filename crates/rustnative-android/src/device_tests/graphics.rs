@@ -823,8 +823,76 @@ pub(super) fn an_allowed_camera_is_previewed(instrumentation: &Instrumentation) 
     });
     assert_eq!(claimed, has, "claimed exactly where the device has one it may use");
     if has {
-        assert_eq!(show(HostContent::Camera { device: 0 }), "android.view.TextureView");
+        let preview = show(HostContent::Camera { device: 0 });
+        assert_eq!(preview, "dev.rustnative.android.RnHost$Preview");
     }
+}
+
+// Android opens a camera in a later turn: a preview that had gone by then left
+// it on, or ended the application over a texture that was released.
+pub(super) fn a_camera_goes_with_its_preview(instrumentation: &Instrumentation) {
+    let package = super::services::package();
+    instrumentation.shell(&format!("pm grant {package} android.permission.CAMERA"));
+    if !instrumentation.shell("pm list features").contains("android.hardware.camera") {
+        return;
+    }
+    let probe = |name: &'static str| on_main(move || java(Class::Probe, name, "()V", &[]));
+    let texture = |there| {
+        java(Class::Probe, "texture", "(Z)V", &[Arg::Bool(there)]);
+    };
+    let take = |take| {
+        on_main(move || {
+            let args = [Arg::Obj(&super::harness::test_activity()), Arg::Bool(take)];
+            java(Class::Probe, "takeCamera", "(Landroid/app/Activity;Z)V", &args);
+        });
+    };
+    let on = || on_main(|| java(Class::Probe, "cameraOn", "()Z", &[]).bool());
+    let comes = |wanted: bool| {
+        instrumentation.wait_for("the camera", Duration::from_secs(10), move || {
+            java(Class::Probe, "cameraOn", "()Z", &[]).bool() == wanted
+        });
+    };
+    on_main(|| {
+        let args = [Arg::Obj(&super::harness::test_activity())];
+        java(Class::Probe, "previews", "(Landroid/app/Activity;)V", &args);
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!on(), "nobody has a camera");
+
+    // Gone before the camera came, and with another in its place.
+    on_main(move || {
+        texture(true);
+        texture(false);
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!on(), "the camera stays on with nothing to show it");
+    let takings = || on_main(|| java(Class::Probe, "takings", "()I", &[]).int());
+    takings();
+    on_main(move || {
+        texture(true);
+        texture(false);
+        texture(true);
+    });
+    comes(true);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(on(), "it shows on the texture that came");
+    assert_eq!(takings(), 1, "the camera on its way is the one that is shown");
+    on_main(move || texture(false));
+    comes(false);
+
+    // Taken by another application, and there again once that is done.
+    on_main(move || texture(true));
+    comes(true);
+    take(true);
+    instrumentation.wait_for("the taker", Duration::from_secs(10), || {
+        java(Class::Probe, "tookCamera", "()Z", &[]).bool()
+    });
+    take(false);
+    comes(false);
+    probe("inFront");
+    comes(true);
+    on_main(move || texture(false));
+    comes(false);
 }
 
 pub(super) fn web_content_loads_in_a_web_view(instrumentation: &Instrumentation) {

@@ -95,86 +95,148 @@ final class RnHost {
     }
 
     /** A live preview of camera {@code device} (by the host's index). */
-    static View camera(final Activity activity, final int device) {
-        final TextureView preview = new TextureView(activity);
-        final CameraDevice[] opened = new CameraDevice[1];
-        preview.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
-            @Override
-            public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
-                open(activity, device, texture, opened);
-            }
-
-            @Override
-            public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {}
-
-            @Override
-            public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
-                if (opened[0] != null) {
-                    opened[0].close();
-                    opened[0] = null;
-                }
-                return true;
-            }
-
-            @Override
-            public void onSurfaceTextureUpdated(SurfaceTexture texture) {}
-        });
-        return preview;
+    static View camera(Activity activity, int device) {
+        return new Preview(activity, device);
     }
 
-    private static void open(Activity activity, int device, final SurfaceTexture texture,
-        final CameraDevice[] opened) {
-        if (!cameraAllowed(activity)) {
-            return;
+    /**
+     * Shows a camera for as long as there is a texture to show it on (main
+     * thread, the camera's callbacks too). Android opens a camera, sets a
+     * session up, and says that another application took it, each in a later
+     * turn: what it hands over then is closed when there is no texture any
+     * more, or the camera would stay on, and no application, this one
+     * neither, would get it.
+     */
+    private static final class Preview extends TextureView
+        implements TextureView.SurfaceTextureListener {
+        private final int device;
+        /** The texture there is, or null. */
+        private SurfaceTexture texture;
+        /** Whether Android was asked for the camera and has not answered. */
+        private boolean opening;
+        private CameraDevice camera;
+        private Surface surface;
+
+        Preview(Activity activity, int device) {
+            super(activity);
+            this.device = device;
+            setSurfaceTextureListener(this);
         }
-        CameraManager manager = (CameraManager) activity.getSystemService(Context.CAMERA_SERVICE);
-        try {
-            String[] ids = manager.getCameraIdList();
-            if (device < 0 || device >= ids.length) {
+
+        @Override
+        public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
+            this.texture = texture;
+            open();
+        }
+
+        @Override
+        public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {}
+
+        @Override
+        public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
+            this.texture = null;
+            close(camera);
+            return true;
+        }
+
+        @Override
+        public void onSurfaceTextureUpdated(SurfaceTexture texture) {}
+
+        /** In front again, perhaps after the application that took the camera. */
+        @Override
+        public void onWindowFocusChanged(boolean focused) {
+            super.onWindowFocusChanged(focused);
+            if (focused) {
+                open();
+            }
+        }
+
+        private void open() {
+            if (texture == null || camera != null || opening || !cameraAllowed(getContext())) {
                 return;
             }
-            manager.openCamera(ids[device], new CameraDevice.StateCallback() {
-                @Override
-                public void onOpened(final CameraDevice camera) {
-                    opened[0] = camera;
-                    try {
-                        final Surface surface = new Surface(texture);
-                        final CaptureRequest.Builder request =
-                            camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-                        request.addTarget(surface);
-                        camera.createCaptureSession(Collections.singletonList(surface),
-                            new CameraCaptureSession.StateCallback() {
-                                @Override
-                                public void onConfigured(CameraCaptureSession session) {
-                                    try {
-                                        session.setRepeatingRequest(request.build(), null, null);
-                                    } catch (CameraAccessException ignored) {
-                                        camera.close();
-                                    }
-                                }
-
-                                @Override
-                                public void onConfigureFailed(CameraCaptureSession session) {
-                                    camera.close();
-                                }
-                            }, null);
-                    } catch (CameraAccessException failed) {
-                        camera.close();
+            CameraManager manager =
+                (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
+            try {
+                String[] ids = manager.getCameraIdList();
+                if (device < 0 || device >= ids.length) {
+                    return;
+                }
+                opening = true;
+                manager.openCamera(ids[device], new CameraDevice.StateCallback() {
+                    @Override
+                    public void onOpened(CameraDevice opened) {
+                        opening = false;
+                        if (texture == null) {
+                            opened.close();
+                            return;
+                        }
+                        // The texture may be another one, that came since.
+                        camera = opened;
+                        show(opened);
                     }
-                }
 
-                @Override
-                public void onDisconnected(CameraDevice camera) {
-                    camera.close();
-                }
+                    @Override
+                    public void onDisconnected(CameraDevice taken) {
+                        opening = false;
+                        close(taken);
+                    }
 
-                @Override
-                public void onError(CameraDevice camera, int error) {
-                    camera.close();
+                    @Override
+                    public void onError(CameraDevice failed, int error) {
+                        opening = false;
+                        close(failed);
+                    }
+                }, null);
+            } catch (CameraAccessException | RuntimeException unavailable) {
+                // No camera now: the preview stays empty.
+                opening = false;
+            }
+        }
+
+        private void show(final CameraDevice opened) {
+            try {
+                surface = new Surface(texture);
+                final CaptureRequest.Builder request =
+                    opened.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                request.addTarget(surface);
+                opened.createCaptureSession(Collections.singletonList(surface),
+                    new CameraCaptureSession.StateCallback() {
+                        @Override
+                        public void onConfigured(CameraCaptureSession session) {
+                            if (camera != opened) {
+                                return;
+                            }
+                            try {
+                                session.setRepeatingRequest(request.build(), null, null);
+                            } catch (CameraAccessException | RuntimeException gone) {
+                                close(opened);
+                            }
+                        }
+
+                        @Override
+                        public void onConfigureFailed(CameraCaptureSession session) {
+                            close(opened);
+                        }
+                    }, null);
+            } catch (CameraAccessException | RuntimeException gone) {
+                close(opened);
+            }
+        }
+
+        /** Closes {@code which}, and forgets it if it is the one shown. */
+        private void close(CameraDevice which) {
+            if (which == null) {
+                return;
+            }
+            which.close();
+            if (which == camera) {
+                camera = null;
+                if (surface != null) {
+                    surface.release();
+                    surface = null;
                 }
-            }, null);
-        } catch (CameraAccessException | SecurityException unavailable) {
-            // No camera now: the preview stays empty.
+            }
         }
     }
 
