@@ -584,13 +584,9 @@ impl ServerApp {
     }
 
     /// Attaches to `context` what every request has before the middleware
-    /// runs: its forgery token, the script nonce, where the application is
-    /// mounted, and its key. The token, whether it is new, and the nonce.
-    pub(crate) fn introduce(
-        &self,
-        context: &mut RequestContext,
-        owner_key: &Secret<[u8; 32]>,
-    ) -> (String, bool, String) {
+    /// runs: its forgery token, the script nonce, and where the application is
+    /// mounted. The token, whether it is new, and the nonce.
+    pub(crate) fn introduce(&self, context: &mut RequestContext) -> (String, bool, String) {
         let existing = context.cookie_unnoted(CSRF_COOKIE).map(str::to_owned);
         let issued = existing.is_none();
         let csrf = existing.unwrap_or_else(|| random_token(24));
@@ -598,7 +594,6 @@ impl ServerApp {
         context.insert(CsrfToken(csrf.clone()));
         context.insert(CspNonce(nonce.clone()));
         context.insert(crate::request::MountPrefix(self.prefix.clone()));
-        context.insert(crate::deferred::AppKey(owner_key.clone()));
         (csrf, issued, nonce)
     }
 
@@ -1019,7 +1014,9 @@ impl AppService {
         context.params = params;
         context.param_order = order;
         context.body = body;
-        let (csrf, issued, nonce) = app.introduce(context, &self.0.owner_key);
+        let (csrf, issued, nonce) = app.introduce(context);
+        #[cfg(feature = "db")]
+        context.insert(crate::deferred::AppKey(self.0.owner_key.clone()));
 
         for middleware in &app.before {
             if let Err(error) = caught(|| middleware(context)) {

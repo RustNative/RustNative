@@ -558,7 +558,9 @@ impl DeferredStore for MemoryStore {
 pub(crate) struct OwnerKey(pub(crate) Secret<[u8; 32]>);
 
 /// The key the application has when neither sessions nor tokens give an
-/// [`OwnerKey`]: `ServerApp::owner_key`, or one made for this process.
+/// [`OwnerKey`]: `ServerApp::owner_key`, or one made for this process. The
+/// admin pages alone read it.
+#[cfg(feature = "db")]
 #[derive(Clone)]
 pub(crate) struct AppKey(pub(crate) Secret<[u8; 32]>);
 

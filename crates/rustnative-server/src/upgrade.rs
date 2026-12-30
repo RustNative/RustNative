@@ -128,7 +128,9 @@ impl Admission {
             personal: Personal::default(),
             outcome: None,
         };
-        app.introduce(&mut context, &self.service.0.owner_key);
+        app.introduce(&mut context);
+        #[cfg(feature = "db")]
+        context.insert(crate::deferred::AppKey(self.service.0.owner_key.clone()));
         for middleware in &app.before {
             caught(|| middleware(&mut context))?;
         }
