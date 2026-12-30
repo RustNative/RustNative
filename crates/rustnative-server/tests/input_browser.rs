@@ -926,7 +926,7 @@ fn input_navigation_and_services_in_a_browser() {
     // An input method: composition events, and the committed text as the
     // control's value.
     page.focus("#i0-ime").unwrap();
-    page.eval("window.composed = 0; addEventListener('compositionend', () => { composed++; })")
+    page.eval("(window.composed = 0, addEventListener('compositionend', () => { composed++; }))")
         .unwrap();
     page.call(
         "Input.imeSetComposition",
@@ -1045,10 +1045,10 @@ fn input_navigation_and_services_in_a_browser() {
 
     // The page's visibility, as lifecycle events.
     nav.eval(
-        "Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); \
+        "(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); \
          document.dispatchEvent(new Event('visibilitychange')); \
          Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' }); \
-         document.dispatchEvent(new Event('visibilitychange'));",
+         document.dispatchEvent(new Event('visibilitychange')); })()",
     )
     .unwrap();
     nav.wait_until("document.getElementById('i0-life').textContent === '1 1'", WAIT).unwrap();

@@ -361,8 +361,8 @@ fn the_web_column_of_the_checklist_in_a_browser() {
     // button is the same element after three renders, and the island's
     // census of elements is what it was.
     page.eval(
-        "window.__more = document.getElementById('i1-more'); \
-         window.__census = document.querySelectorAll('[id^=\"i1-\"]').length; true",
+        "(window.__more = document.getElementById('i1-more'), \
+         window.__census = document.querySelectorAll('[id^=\"i1-\"]').length, true)",
     )
     .unwrap();
     for count in 2..=4 {

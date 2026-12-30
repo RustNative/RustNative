@@ -1038,7 +1038,8 @@ impl Page {
     }
 
     /// Evaluates `expression` (awaiting it if it is a promise) and returns
-    /// its value as JSON.
+    /// its value as JSON. One expression: a list of statements needs the
+    /// page's own `eval` in Firefox and Safari, which a page's policy refuses.
     ///
     /// # Errors
     ///
@@ -1779,6 +1780,38 @@ pub fn browser_with_or_skip(test: &str, needs: &[&str]) -> Option<Browser> {
         return None;
     }
     browser_or_skip(test)
+}
+
+/// In Safari, runs the test `name` of this program again as `rustnative dev`
+/// runs an application, and says that it did: Safari keeps no `__Host-`
+/// cookie over `http://localhost`, so a page had no forgery token and its
+/// calls were refused, and nobody was signed in. In a development run the two
+/// cookies are called something else. The other browsers go on with the names
+/// a visitor's has.
+///
+/// # Panics
+///
+/// The test failed there, or there is none of that name.
+#[must_use]
+pub fn ran_as_a_development_run_in_safari(name: &str) -> bool {
+    const DEV: &str = "RUSTNATIVE_DEV";
+    let driven = find_browser().and_then(|executable| webdriver::browser_of(&executable));
+    if driven != Some("safari") || std::env::var_os(DEV).is_some() {
+        return false;
+    }
+    let again = std::env::current_exe().and_then(|program| {
+        Command::new(program).args([name, "--exact", "--nocapture"]).env(DEV, "1").output()
+    });
+    let (passed, said) = match again {
+        Ok(output) => {
+            let said = [output.stdout, output.stderr].concat();
+            (output.status.success(), String::from_utf8_lossy(&said).into_owned())
+        }
+        Err(error) => (false, error.to_string()),
+    };
+    assert!(passed, "in a development run: {said}");
+    assert!(said.contains("1 passed"), "no such test: {said}");
+    true
 }
 
 /// What of `needs` the WebDriver server of `driven` does not give.

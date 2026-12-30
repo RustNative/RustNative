@@ -30,7 +30,9 @@ use rustnative_server::functions::{server_fn, server_fn_with};
 use rustnative_server::{AppService, Path, RequestContext, ServerApp, ServerError, get};
 use rustnative_web::pwa::Pwa;
 use rustnative_web::{Client, Head, Page};
-use rustnative_web_testing::{browser_or_skip, browser_with_or_skip, find_browser};
+use rustnative_web_testing::{
+    browser_or_skip, browser_with_or_skip, ran_as_a_development_run_in_safari,
+};
 
 #[rustnative_web::client]
 pub mod sender {
@@ -382,9 +384,10 @@ fn an_application_whose_storage_is_refused_works_online_without_a_worker() {
 #[test]
 fn the_start_page_and_the_precached_ones_open_offline_without_a_visit() {
     let _alone = one_at_a_time();
-    let Some(browser) =
-        browser_or_skip("the_start_page_and_the_precached_ones_open_offline_without_a_visit")
-    else {
+    let Some(browser) = browser_with_or_skip(
+        "the_start_page_and_the_precached_ones_open_offline_without_a_visit",
+        &["Target.getTargets", "Network.emulateNetworkConditions"],
+    ) else {
         return;
     };
     let (origin, _service) = serve(Arc::default());
@@ -586,33 +589,13 @@ fn controlled_as(page: &rustnative_web_testing::Page, origin: &str, name: &str) 
     page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
 }
 
-/// In Safari, runs the test `name` again as `rustnative dev` runs an
-/// application, and says that it did: Safari keeps no `__Host-` cookie over
-/// `http://localhost`, so a page had no forgery token and its calls were
-/// refused, and nobody was signed in. In a development run the two cookies are
-/// called something else. The other browsers go on with the names a visitor's
-/// has.
-fn ran_as_a_development_run_in_safari(name: &str) -> bool {
-    const DEV: &str = "RUSTNATIVE_DEV";
-    let safari = find_browser().is_some_and(|browser| browser.ends_with("safaridriver"));
-    if !safari || std::env::var_os(DEV).is_some() {
-        return false;
-    }
-    let mut again = std::process::Command::new(std::env::current_exe().unwrap());
-    let output = again.args([name, "--exact", "--nocapture"]).env(DEV, "1").output().unwrap();
-    let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "in a development run: {said}");
-    assert!(said.contains("1 passed"), "no such test: {said}");
-    true
-}
-
 /// Presses Send and waits until the server `has` the call. If it does not
 /// come, says where it stopped: at the click, on its way through the worker,
 /// or at the server (a refusal, as without the forgery token's cookie).
 fn send_until(page: &rustnative_web_testing::Page, seen: &Seen, has: impl Fn() -> bool) {
     page.eval(
-        "window.clicks = 0; document.getElementById('i0-send') \
-           .addEventListener('click', () => { window.clicks++; }, true); true",
+        "(window.clicks = 0, document.getElementById('i0-send') \
+           .addEventListener('click', () => { window.clicks++; }, true), true)",
     )
     .unwrap();
     page.click("#i0-send").unwrap();
@@ -746,12 +729,12 @@ fn a_call_made_for_an_earlier_build_does_not_hold_up_the_calls_after_it() {
     // The first was made by a page of an earlier build.
     from_an_earlier_build(&page, 0);
     page.eval(
-        "window.staleCalls = [];          document.addEventListener('rn:stale-calls', (event) => window.staleCalls.push(event.detail.body)); true",
+        "(window.staleCalls = [], document.addEventListener('rn:stale-calls', (event) => window.staleCalls.push(event.detail.body)), true)",
     )
     .unwrap();
 
     page.set_offline_everywhere(false).unwrap();
-    page.eval("navigator.serviceWorker.controller.postMessage('rn:replay'); true").unwrap();
+    page.eval("(navigator.serviceWorker.controller.postMessage('rn:replay'), true)").unwrap();
     wait_for("the queue, past the earlier build's call", || queued(&page) == 0);
     page.wait_until("window.staleCalls.length > 0", WAIT).unwrap();
     pause(Duration::from_millis(1000));
@@ -814,7 +797,7 @@ fn a_call_refused_with_no_page_open_is_told_to_the_next_page() {
     from_an_earlier_build(&page, 1);
 
     page.set_offline_everywhere(false).unwrap();
-    page.eval("navigator.serviceWorker.controller.postMessage('rn:replay'); true").unwrap();
+    page.eval("(navigator.serviceWorker.controller.postMessage('rn:replay'), true)").unwrap();
     wait_for("the first call to run", || seen.runs.load(Ordering::SeqCst) == 1);
     // No page open while the worker reaches the earlier build's call.
     page.goto("about:blank").unwrap();
@@ -915,7 +898,7 @@ fn a_call_that_may_not_have_taken_effect_is_told_to_the_page() {
     // The first attempt gets the `500` of the crash; the next, with no page
     // open, is told that nobody knows.
     page.set_offline_everywhere(false).unwrap();
-    page.eval("navigator.serviceWorker.controller.postMessage('rn:replay'); true").unwrap();
+    page.eval("(navigator.serviceWorker.controller.postMessage('rn:replay'), true)").unwrap();
     wait_for("the first attempt", || seen.attempts.load(Ordering::SeqCst) == 1);
     page.goto("about:blank").unwrap();
     wait_within("the second attempt", Duration::from_secs(40), || {

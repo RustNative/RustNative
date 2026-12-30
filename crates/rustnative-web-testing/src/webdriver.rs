@@ -34,6 +34,10 @@ const SERVED: &[&str] = &[
     "Input.dispatchKeyEvent",
 ];
 
+/// What is said of a list of statements that a page's policy refused.
+const STATEMENTS: &str = "the script is no single expression, so it needs the page's `eval`, \
+     which the page's policy refuses: write it as `(() => { … })()`\n";
+
 /// Whether a WebDriver server gives a test `need`: a `DevTools` command, or
 /// a switch (`--…`) of Chromium's, of which it gives none.
 pub(crate) fn serves(need: &str) -> bool {
@@ -178,7 +182,8 @@ impl Driver {
                 // As an expression of the driver's own script, which no
                 // page's policy forbids. What is none (a list of statements)
                 // does not parse, so nothing of it has run: the page's own
-                // `eval` gives the value of the last one, as `DevTools` does.
+                // `eval` gives the value of the last one, as `DevTools` does,
+                // where the page's policy lets it.
                 let expression = &params["expression"];
                 let ask = |value: &str| {
                     let script = format!(
@@ -191,7 +196,13 @@ impl Driver {
                 };
                 let answer = match ask(expression.as_str().unwrap_or_default()) {
                     Err(Error::Protocol(error)) if error.contains("javascript error") => {
-                        ask("(0, eval)(arguments[0])")?
+                        let mut answer = ask("(0, eval)(arguments[0])")?;
+                        if let Some(Value::String(error)) = answer.get_mut("error") {
+                            if error.starts_with("EvalError") {
+                                error.insert_str(0, STATEMENTS);
+                            }
+                        }
+                        answer
                     }
                     answer => answer?,
                 };
@@ -385,6 +396,13 @@ mod tests {
                     (200, json!("first"))
                 } else if path.ends_with("/window/new") {
                     (200, json!({ "handle": "second", "type": "tab" }))
+                } else if path.ends_with("/execute/async") && body["args"][0] == "a = 1; a" {
+                    // No expression, on a page whose policy forbids `eval`.
+                    if body["script"].as_str().unwrap().contains("eval") {
+                        (200, json!({ "error": "EvalError: Refused to evaluate a string" }))
+                    } else {
+                        (500, json!({ "error": "javascript error", "message": "SyntaxError" }))
+                    }
                 } else if path.ends_with("/execute/async") {
                     (200, json!({ "value": 7 }))
                 } else if path.ends_with("/url") && body["url"] == "bad" {
@@ -453,6 +471,20 @@ mod tests {
         assert!(bad.to_string().contains("no such address"), "{bad}");
         let refused = driver.call(None, "Network.emulateNetworkConditions", &json!({}), wait);
         assert!(refused.unwrap_err().to_string().contains("DevTools protocol"));
+    }
+
+    // Two tests in Safari (30 December 2026): the page's policy was named,
+    // and nothing said that it was the test's script.
+    #[test]
+    fn statements_that_a_pages_policy_refuses_are_called_so() {
+        let port = server(Arc::default());
+        let wait = Duration::from_secs(5);
+        let mut driver = Driver::connect(port, "safari", &AtomicBool::new(false)).unwrap();
+        let script = json!({ "expression": "a = 1; a" });
+        let answer = driver.call(None, "Runtime.evaluate", &script, wait).unwrap();
+        let said = answer["exceptionDetails"]["text"].as_str().unwrap();
+        assert!(said.starts_with("the script is no single expression"), "{said}");
+        assert!(said.ends_with("EvalError: Refused to evaluate a string"), "{said}");
     }
 
     // What a test is skipped for is what the driver refuses, and no more.

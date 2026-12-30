@@ -154,8 +154,8 @@ fn an_image_that_stays_away_is_asked_for_less_and_less_and_then_no_more() {
     page.wait_until(&format!("(async () => {island}?.frames > 0)()"), WAIT).unwrap();
     page.call("Network.setBlockedURLs", json!({ "urls": ["*/_rn/img/*"] })).unwrap();
     page.eval(
-        "globalThis.taken = 0; new MutationObserver((list) => { taken += list.length; }) \
-         .observe(document.getElementById('i0-photo'), { attributeFilter: ['src'] })",
+        "(globalThis.taken = 0, new MutationObserver((list) => { taken += list.length; }) \
+         .observe(document.getElementById('i0-photo'), { attributeFilter: ['src'] }))",
     )
     .unwrap();
     page.click("#i0-next").unwrap();

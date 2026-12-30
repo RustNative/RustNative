@@ -325,16 +325,15 @@ fn a_field_closed_under_a_persons_hands_shows_what_the_server_has() {
     page.goto(&format!("{address}words")).unwrap();
     page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
     page.eval(
-        "globalThis.of = (key) => document.querySelector(`[id$=\"${key}\"]`); \
+        "(globalThis.of = (key) => document.querySelector(`[id$=\"${key}\"]`), \
          globalThis.type = (key, value) => { const field = of(key); field.focus(); \
-           field.value = value; field.dispatchEvent(new Event('input', { bubbles: true })); }; \
-         of('done').click()",
+           field.value = value; field.dispatchEvent(new Event('input', { bubbles: true })); }, \
+         of('done').click())",
     )
     .unwrap();
     // The session is there: each value goes to it, and not only the last.
     page.wait_until("of('done').textContent === '1'", WAIT).unwrap();
-    page.eval("for (const key of ['fixed', 'off']) { type(key, 'a'); type(key, 'ab'); } 0")
-        .unwrap();
+    page.eval("['fixed', 'off'].forEach((key) => { type(key, 'a'); type(key, 'ab'); })").unwrap();
     page.wait_until("of('heard').textContent.startsWith('a, a, ')", WAIT).unwrap();
     // Nothing more is on its way once a later click is answered.
     page.eval("of('done').click()").unwrap();
@@ -357,10 +356,10 @@ fn a_number_is_sent_once_it_is_in_its_range() {
     page.goto(&format!("{address}words")).unwrap();
     page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
     page.eval(
-        "globalThis.of = (key) => document.querySelector(`[id$=\"${key}\"]`); \
+        "(globalThis.of = (key) => document.querySelector(`[id$=\"${key}\"]`), \
          globalThis.type = (value) => { const field = of('number'); field.focus(); \
-           field.value = value; field.dispatchEvent(new Event('input', { bubbles: true })); }; \
-         type('1'); of('done').click(); 0",
+           field.value = value; field.dispatchEvent(new Event('input', { bubbles: true })); }, \
+         type('1'), of('done').click(), 0)",
     )
     .unwrap();
     page.wait_until("of('done').textContent === '1'", WAIT).unwrap();
@@ -368,7 +367,7 @@ fn a_number_is_sent_once_it_is_in_its_range() {
     assert_eq!(page.eval(shown).unwrap(), json!([", , 0", "1"]), "{:?}", page.console());
     page.eval("type('15')").unwrap();
     page.wait_until("of('heard').textContent === ', , 15'", WAIT).unwrap();
-    page.eval("type('150'); of('number').blur()").unwrap();
+    page.eval("(type('150'), of('number').blur())").unwrap();
     page.wait_until("of('number').value === '15'", WAIT).unwrap();
 }
 

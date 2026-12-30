@@ -30,7 +30,9 @@ use rustnative_sync::live::{LiveApp, LiveServer};
 use rustnative_web::form::form;
 use rustnative_web::live::{Live, LiveProps};
 use rustnative_web::{Client, Head, Page, Strategy, pending, request};
-use rustnative_web_testing::{browser_or_skip, browser_with_or_skip};
+use rustnative_web_testing::{
+    browser_or_skip, browser_with_or_skip, ran_as_a_development_run_in_safari,
+};
 use serde::Deserialize;
 
 #[rustnative_web::client]
@@ -337,6 +339,9 @@ fn runtime_import() -> String {
 
 #[test]
 fn pages_in_a_browser() {
+    if ran_as_a_development_run_in_safari("pages_in_a_browser") {
+        return;
+    }
     let Some(browser) = browser_or_skip("pages_in_a_browser") else { return };
     let (origin, _live) = serve();
     let rt = runtime_import();
@@ -394,8 +399,20 @@ fn pages_in_a_browser() {
 
     // A server function, with the page's token; without it, refused.
     page.click("#i0-ask").unwrap();
-    page.wait_until("document.getElementById('i0-doubled').textContent === 'Doubled: 10'", WAIT)
-        .unwrap();
+    let doubled = "document.getElementById('i0-doubled').textContent === 'Doubled: 10'";
+    page.wait_until(doubled, WAIT).unwrap_or_else(|error| {
+        // Asked again to see the answer: WebKit's list of what a page loaded
+        // has no status.
+        let why = "(async () => { const real = window.fetch; const answers = []; \
+             window.fetch = async (...what) => { \
+               const answer = await real(...what); answers.push(answer.status); return answer; }; \
+             document.getElementById('i0-ask').click(); \
+             await new Promise((resolve) => setTimeout(resolve, 1000)); \
+             window.fetch = real; \
+             return JSON.stringify({ \
+               token: /(^|; )(__Host|dev)-csrf=/.test(document.cookie), answers }); })()";
+        panic!("{error}: {:?}", page.eval(why))
+    });
     let refused = page
         .eval("fetch('/_fn/double', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '3' }).then((r) => r.status)")
         .unwrap();
