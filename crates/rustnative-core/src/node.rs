@@ -1740,7 +1740,7 @@ impl Node {
     /// and overflow; does nothing for a leaf.
     pub(crate) fn with_container_fields(
         &mut self,
-        apply: impl FnOnce(&mut EdgeInsets, &mut i32, &mut Alignment, &mut Overflow),
+        apply: impl FnOnce(&mut EdgeInsets, &mut u32, &mut Alignment, &mut Overflow),
     ) {
         match self {
             Self::Column(node) => {

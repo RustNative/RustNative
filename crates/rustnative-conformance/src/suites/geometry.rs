@@ -17,7 +17,7 @@ use crate::host::{ConformanceHost, Driver, Unsupported};
 struct Spacing {
     padding: EdgeInsets,
     margin: EdgeInsets,
-    gap: i32,
+    gap: u32,
     height: u32,
 }
 
@@ -101,7 +101,7 @@ fn check(name: &str, driver: &dyn Driver) -> Result<(), Unsupported> {
     let outer = driver.frame("box")?;
     let Spacing { padding, margin, gap, height } = ASKED;
     let (padding, margin) = (Margin::from(padding), Margin::from(margin));
-    let height = SizeMode::px(height);
+    let (gap, height) = (SizeMode::px(gap), SizeMode::px(height));
     let wide = SizeMode::px(WIDTH) - padding.start - padding.end;
     let second = padding.top + 16 + gap + margin.top;
     let third = second + height + margin.bottom + gap;
@@ -168,7 +168,7 @@ mod tests {
             ("margin, end", margin(EdgeInsets { end: more(outer.end), ..outer })),
             ("margin, bottom", margin(EdgeInsets { bottom: more(outer.bottom), ..outer })),
             ("margin, start", margin(EdgeInsets { start: more(outer.start), ..outer })),
-            ("gap", Spacing { gap: ASKED.gap + 1, ..ASKED }),
+            ("gap", Spacing { gap: more(ASKED.gap), ..ASKED }),
             ("height", Spacing { height: more(ASKED.height), ..ASKED }),
         ] {
             let shown = std::panic::catch_unwind(|| with_spacing(&mut HeadlessHost, spacing));

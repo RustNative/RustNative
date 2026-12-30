@@ -966,15 +966,15 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                 across.push(Spanning { start, span, wanted });
             }
         }
-        let widths = size_tracks(&grid.columns, columns, across, grid.gap, width);
+        let gap = SizeMode::px(grid.gap);
+        let widths = size_tracks(&grid.columns, columns, across, gap, width);
         let mut down = Vec::new();
         for (child, placement) in children.iter().zip(placements) {
             let (start, span) = (placement.row, placement.row_span);
             if follow(&grid.rows, start, span, height) {
-                let available =
-                    track_span(&widths, grid.gap, placement.column, placement.column_span)
-                        .saturating_sub(child.layout.margin.horizontal())
-                        .max(0);
+                let available = track_span(&widths, gap, placement.column, placement.column_span)
+                    .saturating_sub(child.layout.margin.horizontal())
+                    .max(0);
                 let width =
                     child.layout.constraints.clamp_width(grid_box(child.layout.width, available));
                 let wanted = self
@@ -983,7 +983,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                 down.push(Spanning { start, span, wanted });
             }
         }
-        let heights = size_tracks(&grid.rows, rows, down, grid.gap, height);
+        let heights = size_tracks(&grid.rows, rows, down, gap, height);
         (widths, heights)
     }
 
@@ -995,9 +995,10 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         let padding = Margin::from(grid.padding);
         let inner = width.map(|width| width.saturating_sub(padding.horizontal()).max(0));
         let (widths, heights) = self.grid_tracks(grid, &children, &placements, rows, inner, None);
+        let gap = SizeMode::px(grid.gap);
         (
-            track_span(&widths, grid.gap, 0, widths.len()).saturating_add(padding.horizontal()),
-            track_span(&heights, grid.gap, 0, heights.len()).saturating_add(padding.vertical()),
+            track_span(&widths, gap, 0, widths.len()).saturating_add(padding.horizontal()),
+            track_span(&heights, gap, 0, heights.len()).saturating_add(padding.vertical()),
         )
     }
 
@@ -1020,7 +1021,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
             Some(content.width),
             Some(content.height),
         );
-        let gap = grid.gap.max(0);
+        let gap = SizeMode::px(grid.gap);
         let starts = |sizes: &[i32], origin: i32| {
             let mut at = origin;
             sizes
@@ -1906,7 +1907,7 @@ fn row_bottom(children: &[&TreeNode], boxes: &[Rect], style: ResolvedContainerSt
 
 /// The total gap between `count` siblings.
 fn gaps(gap: i32, count: usize) -> i32 {
-    gap.max(0).saturating_mul(child_gap_count(count))
+    gap.saturating_mul(child_gap_count(count))
 }
 
 /// The length of `count` tracks from `start`, with the gaps between them.
@@ -1915,7 +1916,7 @@ fn track_span(sizes: &[i32], gap: i32, start: usize, count: usize) -> i32 {
     sizes[start.min(end)..end]
         .iter()
         .copied()
-        .fold(gap.max(0).saturating_mul(child_gap_count(end - start.min(end))), i32::saturating_add)
+        .fold(gaps(gap, end - start.min(end)), i32::saturating_add)
 }
 
 /// A grid child's box size along one axis of a cell `available` long,
@@ -2560,9 +2561,9 @@ mod tests {
         assert!(next.y >= holder.y + holder.height, "the next label sits below the canvas");
     }
 
-    // A50: the most an inset holds is twice what layout counts to.
+    // A50: the most an inset or a gap holds is twice what layout counts to.
     #[test]
-    fn a_padding_past_the_largest_length_is_the_largest() {
+    fn a_padding_or_a_gap_past_the_largest_length_is_the_largest() {
         let laid_out = |most: u32| {
             let padding = EdgeInsets::all(most);
             let child = |key: &str| {
@@ -2570,29 +2571,35 @@ mod tests {
                 Node::label(format!("{key}-label"), "text").with_style(style)
             };
             let fixed = LayoutStyle::new().height(SizeMode::Fixed(40));
-            let grid = crate::GridStyle::new([crate::layout::Track::Auto]).padding(padding);
+            let auto = crate::layout::Track::Auto;
+            let grid = crate::GridStyle::new([auto, auto]).gap(most).padding(padding);
             let tree = Node::column(
                 "root",
                 [
                     Node::column_with_layout(
                         "column",
-                        [child("column")],
+                        [child("column"), Node::label("below", "text")],
                         fixed,
-                        ColumnStyle::new().padding(padding),
+                        ColumnStyle::new().gap(most).padding(padding),
                     ),
                     Node::row_with_layout(
                         "row",
-                        [child("row")],
+                        [child("row"), Node::label("beside", "text")],
                         fixed,
-                        crate::layout::RowStyle::new().padding(padding),
+                        crate::layout::RowStyle::new().gap(most).padding(padding),
                     ),
-                    Node::grid("grid", grid, LayoutStyle::new(), [child("grid")]),
+                    Node::grid(
+                        "grid",
+                        grid,
+                        LayoutStyle::new(),
+                        [child("grid"), Node::label("next", "text")],
+                    ),
                 ],
             );
             LayoutEngine::new().layout(&snapshot_of(&tree), Size::new(400, 300))
         };
         let rects = laid_out(u32::MAX);
-        assert_eq!(rects.len(), 7);
+        assert_eq!(rects.len(), 10);
         assert_eq!(rects, laid_out(i32::MAX.unsigned_abs()));
         assert!(rects.values().all(|rect| rect.width >= 0 && rect.height >= 0 && rect.x >= 0));
     }

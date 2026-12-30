@@ -2831,7 +2831,7 @@ impl Cx<'_> {
                 (vec![Ty::Direction], format!("rn.w({r}, \"direction\", $0)"))
             }
             (Ty::Container, "padding") => (vec![Ty::Insets], format!("rn.w({r}, \"padding\", $0)")),
-            (Ty::Container, "gap") => (vec![int], format!("rn.w({r}, \"gap\", $0)")),
+            (Ty::Container, "gap") => (vec![Ty::Int(IntK::U32)], format!("rn.w({r}, \"gap\", $0)")),
             (Ty::Container, "align_items") => {
                 (vec![Ty::Alignment], format!("rn.w({r}, \"align_items\", $0)"))
             }
@@ -2841,7 +2841,7 @@ impl Cx<'_> {
             (Ty::Grid, "rows") => {
                 (vec![Ty::Vec(Box::new(Ty::Track))], format!("rn.w({r}, \"rows\", [...$0])"))
             }
-            (Ty::Grid, "gap") => (vec![int], format!("rn.w({r}, \"gap\", $0)")),
+            (Ty::Grid, "gap") => (vec![Ty::Int(IntK::U32)], format!("rn.w({r}, \"gap\", $0)")),
             (Ty::Grid, "padding") => (vec![Ty::Insets], format!("rn.w({r}, \"padding\", $0)")),
             (Ty::Placement, "span") => (vec![USIZE, USIZE], format!("rn.span({r}, $0, $1)")),
             (

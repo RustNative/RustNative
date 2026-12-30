@@ -35,8 +35,9 @@ pub struct GridStyle {
     pub columns: Vec<Track>,
     /// The rows, from the top; rows past these are [`Track::Auto`].
     pub rows: Vec<Track>,
-    /// The space between tracks.
-    pub gap: i32,
+    /// The space between tracks; never negative, as in CSS.
+    #[serde(with = "rustnative_types::as_i32")]
+    pub gap: u32,
     /// The space inside the grid's edges.
     pub padding: super::EdgeInsets,
 }
@@ -57,7 +58,7 @@ impl GridStyle {
 
     /// With `gap` between tracks.
     #[must_use]
-    pub const fn gap(mut self, gap: i32) -> Self {
+    pub const fn gap(mut self, gap: u32) -> Self {
         self.gap = gap;
         self
     }
@@ -268,7 +269,7 @@ fn length(sizes: &[i32], gap: i32) -> i64 {
     sizes
         .iter()
         .map(|size| i64::from(*size))
-        .fold(i64::from(gap.max(0)).saturating_mul(gaps), i64::saturating_add)
+        .fold(i64::from(gap).saturating_mul(gaps), i64::saturating_add)
 }
 
 /// Divides a length in whole pixels, nothing left over. Neighbours are

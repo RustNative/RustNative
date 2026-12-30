@@ -704,15 +704,15 @@ pub(super) fn map_node(
     layout.constraints = constraints;
     if let Some(style) = &mut node.column_style {
         style.padding = insets(style.padding);
-        style.gap = vertical(style.gap);
+        style.gap = length(style.gap, vertical);
     }
     if let Some(style) = &mut node.row_style {
         style.padding = insets(style.padding);
-        style.gap = horizontal(style.gap);
+        style.gap = length(style.gap, horizontal);
     }
     if let Some(grid) = &mut node.grid {
         grid.padding = insets(grid.padding);
-        grid.gap = vertical(grid.gap);
+        grid.gap = length(grid.gap, vertical);
         for track in &mut grid.columns {
             if let Track::Fixed(value) = track {
                 *value = length(*value, horizontal);
@@ -796,7 +796,7 @@ mod tests {
             "root",
             [Node::label("leaf", "x").with_style(leaf)],
             LayoutStyle::new().margin(padding),
-            ColumnStyle::new().padding(padding),
+            ColumnStyle::new().gap(4).padding(padding),
         );
         // With a theme, which is what a leaf's padding is resolved with.
         let mut snapshot = TreeSnapshot::from_node_with_theme(&view, &Theme::default()).unwrap();
@@ -804,6 +804,7 @@ mod tests {
         let mapped = EdgeInsets::logical(0, 2, 0, 2);
         let root = snapshot.ordered_nodes()[0];
         assert_eq!(root.column_style.unwrap().padding, mapped);
+        assert_eq!(root.column_style.unwrap().gap, 0);
         assert_eq!(root.layout.margin, Margin::logical(-6, 2, -6, 2));
         let leaf = snapshot.get(NodeId::from_key("leaf")).unwrap();
         assert_eq!(leaf.visual_style.properties().padding_override(), Some(mapped));

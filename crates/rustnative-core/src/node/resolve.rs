@@ -305,7 +305,7 @@ fn apply_normal(
             }
         }
         StyleProperty::Gap => {
-            if let Some(length) = length {
+            if let Some(length) = length.and_then(|px| u32::try_from(px).ok()) {
                 node.with_container_fields(|_, gap, _, _| *gap = length);
             }
         }

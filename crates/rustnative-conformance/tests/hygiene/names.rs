@@ -18,7 +18,7 @@ fn main() {
     let __layout = "layout";
     let __node = "node";
     let __children: ::std::vec::Vec<CoreNode> = ::std::vec::Vec::new();
-    let __container = 3_i32;
+    let __container = 3_u32;
     let tree: CoreNode = rsx! {
         <Column key="root" gap={__container}>
             <Label key="a" text={__layout.to_owned() + __node} />

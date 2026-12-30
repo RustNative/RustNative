@@ -423,7 +423,7 @@ fn typed_length(property: StyleProperty, px: i32) -> Node {
         StyleProperty::MinHeight => laid_out(layout.constraints(bounds.with_min_height(px))),
         StyleProperty::MaxWidth => laid_out(layout.constraints(bounds.with_max_width(px))),
         StyleProperty::MaxHeight => laid_out(layout.constraints(bounds.with_max_height(px))),
-        StyleProperty::Gap => column(ColumnStyle::new().gap(px)),
+        StyleProperty::Gap => column(ColumnStyle::new().gap(long)),
         other => panic!("`{other}` is not a length"),
     }
 }

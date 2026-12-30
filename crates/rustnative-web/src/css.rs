@@ -118,7 +118,7 @@ pub enum Container<'a> {
         /// Padding, gap, alignment, overflow.
         padding: EdgeInsets,
         /// Gap between children.
-        gap: i32,
+        gap: u32,
         /// Cross-axis alignment of children.
         align_items: Alignment,
         /// Overflow.
@@ -296,7 +296,7 @@ pub fn layout_css(layout: &LayoutStyle, flow: Flow, container: &Container<'_>) -
             let _ = write!(
                 out,
                 "gap:{}px;align-items:{};overflow:{};",
-                gap.max(&0),
+                SizeMode::px(*gap),
                 align_css(*align_items),
                 overflow_css(*overflow)
             );
@@ -320,7 +320,7 @@ pub fn layout_css(layout: &LayoutStyle, flow: Flow, container: &Container<'_>) -
                 let _ = write!(out, "grid-template-rows:{};", tracks(&grid.rows));
             }
             insets(&mut out, "padding", grid.padding);
-            let _ = write!(out, "gap:{}px;", grid.gap.max(0));
+            let _ = write!(out, "gap:{}px;", SizeMode::px(grid.gap));
         }
     }
     out

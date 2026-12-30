@@ -1127,7 +1127,7 @@ export function layoutCss(layout, flow, container) {
   if (container.t === "linear") {
     const style = container.style;
     out += insetCss("padding", style.padding);
-    out += `gap:${maxOf(0, style.gap)}px;align-items:${ALIGN[style.align_items]};overflow:${OVERFLOW[style.overflow]};`;
+    out += `gap:${px(style.gap)}px;align-items:${ALIGN[style.align_items]};overflow:${OVERFLOW[style.overflow]};`;
   } else if (container.t === "grid") {
     const grid = container.grid;
     /** @param {any[]} list */
@@ -1135,7 +1135,7 @@ export function layoutCss(layout, flow, container) {
     if (grid.columns.length) out += `grid-template-columns:${tracks(grid.columns)};`;
     if (grid.rows.length) out += `grid-template-rows:${tracks(grid.rows)};`;
     out += insetCss("padding", grid.padding);
-    out += `gap:${maxOf(0, grid.gap)}px;`;
+    out += `gap:${px(grid.gap)}px;`;
   }
   return out;
 }

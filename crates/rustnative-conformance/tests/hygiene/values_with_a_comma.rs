@@ -11,7 +11,7 @@ fn first<A, B>(a: A, _: B) -> A {
 
 fn main() {
     let tree: Node = rsx! {
-        <Column key="root" gap={first::<i32, u8>(4, 1)}>
+        <Column key="root" gap={first::<u32, u8>(4, 1)}>
             <Label key="a" text={first::<&str, u8>("x", 1)} />
             {first::<Vec<Node>, u8>(Vec::new(), 2)}
         </Column>

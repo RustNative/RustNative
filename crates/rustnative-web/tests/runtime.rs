@@ -186,7 +186,7 @@ fn corpus() -> Vec<Node> {
             "row",
             [Node::button("a", "A"), Node::button("c", "C")],
             LayoutStyle::new(),
-            RowStyle::new().gap(0).align_items(rustnative_core::Alignment::End),
+            RowStyle::new().gap(u32::MAX).align_items(rustnative_core::Alignment::End),
         ),
         Node::grid(
             "grid",

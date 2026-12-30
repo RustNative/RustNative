@@ -293,7 +293,7 @@ fn boundaries(same: &mut impl FnMut(&str, &Node, &Node)) {
     }
 
     container!(padding in insets);
-    container!(gap in pixels);
+    container!(gap in [0, 1, 100_000, u32::MAX]);
     container!(align_items in alignments);
     container!(overflow in [Overflow::Visible, Overflow::Clip, Overflow::Scroll]);
 
@@ -429,8 +429,8 @@ fn boundaries(same: &mut impl FnMut(&str, &Node, &Node)) {
     }
     for value in [
         GridStyle::new([]),
-        GridStyle::new([Track::Fixed(0), Track::Fraction(0)]).gap(i32::MIN),
-        GridStyle::new([Track::Fixed(u32::MAX), Track::Fraction(u16::MAX)]).gap(i32::MAX),
+        GridStyle::new([Track::Fixed(0), Track::Fraction(0)]).gap(0),
+        GridStyle::new([Track::Fixed(u32::MAX), Track::Fraction(u16::MAX)]).gap(u32::MAX),
     ] {
         same(
             "Grid.tracks",

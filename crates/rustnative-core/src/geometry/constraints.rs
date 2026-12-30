@@ -270,8 +270,9 @@ macro_rules! container_style {
             /// children, on each edge.
             pub padding: EdgeInsets,
             /// Space reserved between adjacent children along the main
-            /// axis.
-            pub gap: i32,
+            /// axis; never negative, as in CSS.
+            #[serde(with = "rustnative_types::as_i32")]
+            pub gap: u32,
             /// How children are aligned along the cross axis.
             pub align_items: Alignment,
             /// How content that exceeds this container's bounds is
@@ -311,7 +312,7 @@ macro_rules! container_style {
 
             /// Sets the gap between children.
             #[must_use]
-            pub const fn gap(mut self, gap: i32) -> Self {
+            pub const fn gap(mut self, gap: u32) -> Self {
                 self.gap = gap;
                 self
             }
@@ -353,14 +354,16 @@ pub(crate) struct ResolvedContainerStyle {
 impl From<ColumnStyle> for ResolvedContainerStyle {
     fn from(style: ColumnStyle) -> Self {
         let ColumnStyle { padding, gap, align_items, overflow } = style;
-        Self { padding: padding.into(), gap, align_items, scrolls: overflow == Overflow::Scroll }
+        let scrolls = overflow == Overflow::Scroll;
+        Self { padding: padding.into(), gap: SizeMode::px(gap), align_items, scrolls }
     }
 }
 
 impl From<RowStyle> for ResolvedContainerStyle {
     fn from(style: RowStyle) -> Self {
         let RowStyle { padding, gap, align_items, overflow } = style;
-        Self { padding: padding.into(), gap, align_items, scrolls: overflow == Overflow::Scroll }
+        let scrolls = overflow == Overflow::Scroll;
+        Self { padding: padding.into(), gap: SizeMode::px(gap), align_items, scrolls }
     }
 }
 

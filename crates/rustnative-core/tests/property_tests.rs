@@ -184,7 +184,7 @@ fn arbitrary_layout_tree() -> impl Strategy<Value = Node> {
     leaf_with_layout().prop_recursive(3, 20, 5, |inner| {
         (
             proptest::collection::vec(inner, 0..5),
-            0i32..32,
+            0u32..32,
             prop_oneof![
                 Just(Alignment::Start),
                 Just(Alignment::Center),
@@ -409,7 +409,7 @@ mod layout_laws {
         },
         Container {
             row: bool,
-            gap: i32,
+            gap: u32,
             align: Alignment,
             layout: LayoutStyle,
             children: Vec<Shape>,
@@ -440,7 +440,7 @@ mod layout_laws {
         leaf.prop_recursive(4, 40, 5, |inner| {
             (
                 any::<bool>(),
-                0i32..16,
+                0u32..16,
                 prop_oneof![
                     Just(Alignment::Start),
                     Just(Alignment::Center),
@@ -526,10 +526,12 @@ mod layout_laws {
     /// along x.
     fn flow(node: &rustnative_core::TreeNode) -> Option<(Margin, i32, bool)> {
         match node.kind {
-            NodeKind::Row => node.row_style.map(|style| (style.padding.into(), style.gap, true)),
-            NodeKind::Column => {
-                node.column_style.map(|style| (style.padding.into(), style.gap, false))
+            NodeKind::Row => {
+                node.row_style.map(|style| (style.padding.into(), SizeMode::px(style.gap), true))
             }
+            NodeKind::Column => node
+                .column_style
+                .map(|style| (style.padding.into(), SizeMode::px(style.gap), false)),
             _ => None,
         }
     }
@@ -574,7 +576,7 @@ mod layout_laws {
         fn a_filling_child_takes_exactly_what_is_left(
             row in any::<bool>(),
             fixed in proptest::collection::vec(0u32..300, 0..4),
-            gap in 0i32..16,
+            gap in 0u32..16,
             margin in 0i32..12,
         ) {
             let along = |size| {
@@ -619,7 +621,7 @@ mod layout_laws {
         fn a_grid_holds_what_lies_across_its_tracks(
             columns in tracks(),
             rows in tracks(),
-            gap in 0i32..9,
+            gap in 0u32..9,
             children in proptest::collection::vec(
                 ((0usize..6, 0usize..6), (1usize..6, 1usize..6), (0u32..300, 0u32..300), 0i32..9),
                 1..7,
@@ -799,7 +801,7 @@ mod layout_laws {
                 Shape::Leaf { text: 3, layout: layout_style },
                 Shape::Container {
                     row: true,
-                    gap: value(2),
+                    gap: value(2).unsigned_abs(),
                     align: Alignment::Center,
                     layout: layout_style,
                     children: vec![Shape::Leaf { text: 1, layout: LayoutStyle::new() }],
@@ -2184,7 +2186,7 @@ mod flexbox {
     #[derive(Debug, Clone)]
     enum Content {
         Text(usize),
-        Flow { row: bool, gap: i32, padding: EdgeInsets, align: Alignment, items: Vec<Item> },
+        Flow { row: bool, gap: u32, padding: EdgeInsets, align: Alignment, items: Vec<Item> },
     }
 
     fn units(range: std::ops::Range<u32>) -> impl Strategy<Value = u32> {
@@ -2241,7 +2243,6 @@ mod flexbox {
                     if items.iter().filter(|item| fills(item)).count() == 3 {
                         items.retain(|item| !fills(item));
                     }
-                    let gap = SizeMode::px(gap);
                     Item { layout, content: Content::Flow { row, gap, padding, align, items } }
                 },
             )
@@ -2277,7 +2278,8 @@ mod flexbox {
                         items.iter().map(|item| self.add(item, *row, *align)).unzip();
                     self.ids[at].2 = Margin::from(*padding);
                     style.padding = sides(self.ids[at].2);
-                    style.gap = taffy::Size { width: px(*gap), height: px(*gap) };
+                    let between = SizeMode::px(*gap);
+                    style.gap = taffy::Size { width: px(between), height: px(between) };
                     let node = if *row {
                         let style = RowStyle::new().gap(*gap).padding(*padding).align_items(*align);
                         Node::row_with_layout(key, nodes, layout, style)
