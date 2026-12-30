@@ -328,17 +328,16 @@ final class RnServices {
 
     // ---- Updates (sideloaded installations only; `update.rs`). ----
 
-    /** The package that installed this application (null: adb or unknown). */
-    static String installer() {
-        try {
-            if (Build.VERSION.SDK_INT >= 30) {
-                return context.getPackageManager()
-                    .getInstallSourceInfo(context.getPackageName()).getInstallingPackageName();
-            }
-            return context.getPackageManager().getInstallerPackageName(context.getPackageName());
-        } catch (Exception e) {
-            return null;
+    /**
+     * The package that installed this application (null: Android names none).
+     * Throws when that cannot be found out, which is not the same.
+     */
+    static String installer() throws Exception {
+        if (Build.VERSION.SDK_INT >= 30) {
+            return context.getPackageManager()
+                .getInstallSourceInfo(context.getPackageName()).getInstallingPackageName();
         }
+        return context.getPackageManager().getInstallerPackageName(context.getPackageName());
     }
 
     /**

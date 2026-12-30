@@ -815,9 +815,10 @@ decision cannot be read (a failed system call, a JNI exception, a parse
 error), the decision is the restrictive one: refuse the update, deny the
 grant, treat the request as unauthenticated.
 - *Why:* the Android updater forbids self-update on Play installs by
-  checking the installer package name. The Java helper returns `null` on
-  any exception, and a JNI failure gives no name either, so a failed check
-  reads as "not from Play" and self-update proceeds (F-17). The Linux HTTP
+  checking the installer package name. The Java helper returned `null` on
+  any exception, and a JNI failure gave no name either, so a failed check
+  read as "not from Play" and self-update proceeded; it is refused now while
+  nobody can say who installed the application. The Linux HTTP
   client enforced certificate pins by refusing when it *saw* a handshake
   with the wrong certificate. Behind an HTTPS proxy that answered the
   tunnel with `403`, no handshake happened, the check never ran, and the
@@ -826,7 +827,10 @@ grant, treat the request as unauthenticated.
   accept on a positive verdict, never on the absence of a negative one.
 - *Enforcement:* E3, a fault-injection test per decision (make the input
   unreadable and assert refusal) **[Owed]**, but for the pins on Linux:
-  `what_a_proxy_answers_itself_is_not_the_pinned_hosts_answer`. E5 today.
+  `what_a_proxy_answers_itself_is_not_the_pinned_hosts_answer`, and the
+  installer on Android:
+  `an_update_is_refused_while_nobody_knows_who_installed_the_application`.
+  E5 today.
 
 ---
 
@@ -944,8 +948,7 @@ the JavaScript runtime, C and C# adoption hosts, and shell scripts follow
 QLT-10. JNI calls check and clear pending exceptions. Java catches the
 narrowest exception type. `catch (Throwable)` is never used, because it
 swallows `OutOfMemoryError`, `StackOverflowError`, and linkage errors.
-`RnPosture` has three such catches, and `RnServices` catches bare
-`Exception` around the installer decision of REL-9.
+`RnPosture` has three such catches.
 - *Enforcement:* E3, the Android device suite **[Partial]**, plus
   `javac -Xlint:all -Werror` and an Error Prone or PMD rule for broad
   catches **[Owed]**.
@@ -2438,7 +2441,7 @@ one, per `docs/policy/stability.md`.
 update rules are those in `docs/deploy/update-rules.md`. The updater never
 runs where the host forbids self-update, and the decision fails closed
 (REL-9).
-- *Enforcement:* E3, the packaging and update tests **[Partial]** (F-17).
+- *Enforcement:* E3, the packaging and update tests **[Partial]**.
 
 **RLS-5 — Server deployments are revisable and their controls are
 protected.** Revisions are immutable, traffic moves by percentage, rollback
@@ -2738,7 +2741,6 @@ A fixed finding leaves the register and its ID is not reused;
 | ID | Severity | Where | Defect | Evidence | Breaks |
 |---|---|---|---|---|---|
 | F-06 | Medium | `rustnative-server/src/security.rs` `RateLimiter` | IPv6 keyed per address; a full table clears every bucket | Read | NET-6 |
-| F-17 | Medium | `rustnative-android/src/update.rs` `from_play`, `RnServices.installer` | Play-install check fails open | Read | REL-9, RLS-4, LEG-4 |
 | F-19 | Medium | `rustnative-linux/src/desktop/notifications.rs` | `mem::forget` leaks a D-Bus subscription per notification | Read | MEM-10, RES-6 |
 | F-21 | Medium | `rustnative-update/src/lib.rs` `write_atomically` | Rename without `fsync`; a second, weaker atomic write | Read | DAT-3, ARC-12 |
 | F-22 | Low | `rustnative-update/src/lib.rs` `model_directory` | Manifest-supplied name joined into a path unchecked | Read | DAT-6 |
@@ -2784,7 +2786,7 @@ ordered by how much protection each buys per unit of work.
 | # | Mechanism | Raises | Rung |
 |---|---|---|---|
 | 1 | Pin the toolchain exactly, and pin actions, credentials, and images (F-35, F-37) | SUP-11, SUP-6, CI-4 | E3 |
-| 2 | Fail-closed Play check, with a fault-injection test (F-17) | REL-9 | E3 |
+| 2 | A fault-injection test for each fail-closed decision that has none yet | REL-9 | E3 |
 | 3 | Workspace lint promotions: `allow_attributes_without_reason`, `significant_drop_in_scrutinee`, `mem_forget`, `multiple_unsafe_ops_per_block`, `print_stdout`/`print_stderr` (libraries), `exit`, `map_err_ignore`, `let_underscore_must_use`, `unused_result_ok`, `missing_debug_implementations` | API-3, QLT-3, CON-9, MEM-2, MEM-10, OBS-1, STB-6, ERR-3, ERR-5 | E2 |
 | 4 | `#![forbid(unsafe_code)]` in the 18 crates without `unsafe` | MEM-1 | E2 |
 | 5 | Boundary scan for every `extern` function, and the missing boundaries added (F-31) | STB-2 | E3 |

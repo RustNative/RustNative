@@ -161,7 +161,8 @@ impl AndroidUpdater {
     /// # Errors
     ///
     /// The installation came from Google Play ([`UpdateError::Forbidden`]),
-    /// as [`Installation::read_package`], or the update was not installed
+    /// or whether it did could not be found out ([`UpdateError::Io`],
+    /// saying why), as [`Installation::read_package`], or the update was not installed
     /// ([`UpdateError::Io`], saying why: declined, not confirmed in
     /// time, blocked, invalid, called on the main thread, …).
     #[cfg(target_os = "android")]
@@ -173,7 +174,7 @@ impl AndroidUpdater {
         if !matches!(manifest.payload, PayloadKind::Application) {
             return Err(UpdateError::BadManifest("not an application update".to_owned()));
         }
-        if from_play() {
+        if from_play()? {
             return Err(UpdateError::Forbidden);
         }
         let apk = self.installation.read_package(manifest, download)?;
@@ -189,19 +190,25 @@ impl AndroidUpdater {
     }
 }
 
-/// Whether this installation came from Google Play.
+/// Whether this installation came from Google Play. One whose installer
+/// Android names nobody for, as for an APK installed over USB, did not.
+///
+/// # Errors
+///
+/// Android did not say who installed it: that is neither yes nor no
+/// ([`UpdateError::Io`], saying why).
 #[cfg(target_os = "android")]
-#[must_use]
-pub fn from_play() -> bool {
-    crate::jni_host::call_static(
+pub fn from_play() -> Result<bool, UpdateError> {
+    let installer = crate::jni_host::call_static(
         crate::jni_host::Class::Services,
         "installer",
         "()Ljava/lang/String;",
         &[],
     )
-    .ok()
-    .and_then(crate::jni_host::Ret::string)
-    .is_some_and(|installer| installer == "com.android.vending")
+    .map_err(|error| {
+        UpdateError::Io(format!("it is not known who installed the application: {error}"))
+    })?;
+    Ok(installer.string().is_some_and(|installer| installer == "com.android.vending"))
 }
 
 #[cfg(test)]

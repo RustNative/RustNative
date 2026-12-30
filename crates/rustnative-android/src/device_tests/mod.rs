@@ -271,6 +271,10 @@ const TESTS: &[(&str, Test)] = &[
         services::secure_storage_round_trips_in_the_keystore,
     ),
     (
+        "services::an_update_is_refused_while_nobody_knows_who_installed_the_application",
+        services::an_update_is_refused_while_nobody_knows_who_installed_the_application,
+    ),
+    (
         "services::http_honours_the_platform_policy_and_pins",
         services::http_honours_the_platform_policy_and_pins,
     ),

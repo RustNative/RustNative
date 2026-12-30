@@ -23,6 +23,10 @@ use crate::services::{
     AndroidLocale, AndroidPermissions, AndroidPrinting, AndroidPush, AndroidSecureStorage,
     AndroidStore, AndroidSystem, AndroidWork, BitmapDecoder, FileStateStore, cache_dir,
 };
+use crate::update::{
+    AndroidUpdater, Decision, PayloadKind, TrustedKey, UpdateError, UpdateManifest, from_play,
+    public_key,
+};
 
 fn block_on<T>(future: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
@@ -135,6 +139,59 @@ pub(super) fn secure_storage_round_trips_in_the_keystore(instrumentation: &Instr
         !emulator,
         "the answer is the device's (emulator: {emulator})"
     );
+}
+
+/// The services in an application Android does not know, until it goes.
+struct UnknownPackage;
+
+impl UnknownPackage {
+    fn stands() -> Self {
+        java(Class::Probe, "unknownPackage", "(Z)V", &[Arg::Bool(true)]);
+        Self
+    }
+}
+
+impl Drop for UnknownPackage {
+    fn drop(&mut self) {
+        crate::jni_host::best_effort(Class::Probe, "unknownPackage", "(Z)V", &[Arg::Bool(false)]);
+    }
+}
+
+// U51k's review of group 3, U4: "I could not look" was taken for "not from
+// Google Play", which forbids what was then allowed.
+pub(super) fn an_update_is_refused_while_nobody_knows_who_installed_the_application(
+    _: &Instrumentation,
+) {
+    const SECRET: [u8; 32] = [7; 32];
+    const APP: &str = "dev.rustnative.devicetests";
+    let manifest = UpdateManifest {
+        app: APP.into(),
+        version: "1.1.0".parse().expect("a version"),
+        url: "https://example.com/x".into(),
+        sha256: rustnative_update::sha256_hex(b"apk"),
+        size: 3,
+        rollout: 100,
+        payload: PayloadKind::Application,
+        expires: u64::MAX,
+    }
+    .sign(&SECRET);
+    let root = cache_dir().expect("a directory").join("update-test");
+    let keys = [TrustedKey::new(&public_key(&SECRET)).expect("a key")];
+    let updater = AndroidUpdater::new(&root, APP, &keys, "1.0.0").expect("an updater");
+    let Ok(Decision::Update(update)) = updater.check(&manifest) else { panic!("an update") };
+    // Not what the manifest signs, so that nothing is ever installed: what
+    // is refused is who installed the application, or else the package.
+    let install = || updater.install(&update, &b"???"[..]);
+    assert_eq!(from_play(), Ok(false), "the suite is installed over USB");
+    assert_eq!(install(), Err(UpdateError::BadDigest), "it may update itself");
+    let unknown = UnknownPackage::stands();
+    let refused = install();
+    let asked = from_play();
+    drop(unknown);
+    let Err(UpdateError::Io(why)) = &refused else { panic!("not refused for that: {refused:?}") };
+    assert!(why.contains("who installed"), "{why}");
+    assert_eq!(asked, Err(UpdateError::Io(why.clone())), "neither yes nor no");
+    std::fs::remove_dir_all(root).expect("removed");
 }
 
 pub(super) fn http_honours_the_platform_policy_and_pins(_: &Instrumentation) {

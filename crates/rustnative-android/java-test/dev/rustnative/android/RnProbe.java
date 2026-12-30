@@ -428,6 +428,26 @@ final class RnProbe {
         return RnTlsServer.received();
     }
 
+    private static android.content.Context known;
+
+    /**
+     * Whether the services stand in an application that Android has no
+     * package of, so that every question about it fails.
+     */
+    static void unknownPackage(boolean on) throws Exception {
+        java.lang.reflect.Field context = RnServices.class.getDeclaredField("context");
+        context.setAccessible(true);
+        if (known == null) {
+            known = RnServices.context();
+        }
+        context.set(null, !on ? known : new android.content.ContextWrapper(known) {
+            @Override
+            public String getPackageName() {
+                return "dev.rustnative.installed.by.nobody";
+            }
+        });
+    }
+
     /** {@link RnTlsServer#connections}. */
     static int tlsConnections() {
         return RnTlsServer.connections();
