@@ -519,6 +519,8 @@ impl AndroidProject {
             out.push_str("        <activity\n            android:name=\"dev.rustnative.android.RnTestActivity\"\n            android:exported=\"false\"\n");
             let _ = writeln!(out, "            android:configChanges=\"{CONFIG_CHANGES}\"");
             out.push_str("            android:windowSoftInputMode=\"adjustResize\" />\n");
+            // One of the application's own, with no word of what it handles.
+            out.push_str("        <activity\n            android:name=\"dev.rustnative.android.RnTestHost\"\n            android:exported=\"false\" />\n");
             // The writer in a process of its own, which a test ends (L3-F37).
             let _ = writeln!(
                 out,

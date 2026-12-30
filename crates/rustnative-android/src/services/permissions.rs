@@ -13,9 +13,11 @@
 //! Android does not say whether a refused permission may be asked again
 //! before asking: `shouldShowRequestPermissionRationale` is false both for
 //! "never asked" and for "don't ask again". The backend keeps a record of
-//! what this application asked, which settles it: not asked → `NotAsked`;
-//! asked, refused, rationale shown → `Denied`; asked, refused, no
-//! rationale → `PermanentlyDenied`. The permission must be declared in the
+//! what the person decided, which settles it: nothing → `NotAsked`; refused,
+//! rationale shown → `Denied`; refused, no rationale → `PermanentlyDenied`.
+//! A prompt that was interrupted or closed decides nothing, and a request
+//! waits for the prompt of the one before it. The permission must be
+//! declared in the
 //! manifest (`[android] permissions` in `rustnative.toml`); an undeclared
 //! one is refused without a prompt.
 

@@ -267,6 +267,9 @@ const TESTS: &[(&str, Test)] = &[
         "services::permission_states_follow_the_system",
         services::permission_states_follow_the_system,
     ),
+    ("services::only_a_refusal_refuses_a_permission", services::only_a_refusal_refuses_a_permission),
+    ("services::a_request_made_out_of_sight_waits_for_the_person", services::a_request_made_out_of_sight_waits_for_the_person),
+    ("services::a_request_outlives_an_activity_and_no_more", services::a_request_outlives_an_activity_and_no_more),
     (
         "services::secure_storage_round_trips_in_the_keystore",
         services::secure_storage_round_trips_in_the_keystore,

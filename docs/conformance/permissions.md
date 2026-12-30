@@ -47,15 +47,21 @@ is refused without a prompt.
 |---|---|
 | `Granted` | `checkSelfPermission` grants it |
 | `Limited` | only the partial permission above is granted |
-| `NotAsked` | not granted, and this application has never asked |
+| `NotAsked` | not granted, and the person never answered: no prompt was shown yet, or it was interrupted, or closed without a choice |
 | `Denied` | asked and refused, and `shouldShowRequestPermissionRationale` is true: asking again shows the prompt |
 | `PermanentlyDenied` | asked and refused, and no rationale: "don't ask again", refused twice, or blocked by policy — only the settings page (`open_settings`) can change it |
 
 Android cannot tell "never asked" from "don't ask again" by itself:
 `shouldShowRequestPermissionRationale` is false for both. The backend keeps
-its own record of what the application asked (in private preferences),
-which settles it. `request` on a `Granted` or `PermanentlyDenied`
+its own record of what the person decided (in private preferences), which
+settles it. Android calls a prompt that was closed without a choice refused,
+like one it does not show any more; what tells them apart is that the second
+is answered at once (within 0.4 s, or the next time, when Android's own
+application for this had yet to start). Requests made while a prompt is up
+wait for it: an activity has one at a time. `request` on a `Granted` or `PermanentlyDenied`
 permission answers at once without a prompt.
+One made while the person does not use the application waits until they are
+back: Android shows a prompt only to an application in front.
 
 Revoking a granted runtime permission (in Settings, or `pm revoke`) makes
 Android kill the application's process; it restarts with the permission

@@ -229,7 +229,7 @@ public class RnActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
-        RnBridge.nativePermissions(request, permissions, results);
+        RnServices.permissionsAnswered(request, permissions, results);
     }
 
     /** The first Tab lands where the tree begins, wherever that is on screen. */

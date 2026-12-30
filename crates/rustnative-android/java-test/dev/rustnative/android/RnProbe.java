@@ -583,6 +583,43 @@ final class RnProbe {
         return RnDocuments.dropped(RnServices.context(), clip);
     }
 
+    /** Has the application remember no permission it asked for. */
+    static void forgetAsked() {
+        RnServices.context().getSharedPreferences("rustnative.permissions",
+            android.content.Context.MODE_PRIVATE).edit().clear().commit();
+    }
+
+    /** Has an activity that is not Rust Native's in front of {@code activity}. */
+    static void openHost(android.app.Activity activity) {
+        activity.startActivity(new Intent(activity, RnTestHost.class));
+    }
+
+    /** How many of those there were by now, and 0 while the last is not in front. */
+    static int hosts() {
+        return RnTestHost.last != null && RnTestHost.last.resumed ? RnTestHost.made : 0;
+    }
+
+    /** Makes it anew, as Android does when the device is turned. */
+    static void remakeHost() {
+        RnTestHost.last.recreate();
+    }
+
+    /**
+     * It ends, a moment after it asked for a permission: however long the
+     * suite took for that.
+     */
+    static void endHost() throws ReflectiveOperationException {
+        java.lang.reflect.Field open = RnServices.class.getDeclaredField("open");
+        open.setAccessible(true);
+        Object question = open.get(null);
+        if (question != null) {
+            java.lang.reflect.Field since = question.getClass().getDeclaredField("since");
+            since.setAccessible(true);
+            since.setLong(question, android.os.SystemClock.uptimeMillis() + 60_000);
+        }
+        RnTestHost.last.finish();
+    }
+
     /** Whether a launch that asks for inspection gets it. */
     static boolean inspects(boolean debuggable) {
         return RnIntents.inspects(

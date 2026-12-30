@@ -414,8 +414,9 @@ tools/android-device-test.sh services,-clipboard   # those, but for the clipboar
 
 On a person's own phone leave out what touches theirs: the clipboard
 (`-the_clipboard_round_trips`), the camera and permissions
-(`-an_allowed_camera`,`-a_camera_goes`,`-permission_states`), another
-application (`-a_dismissed_document_picker`,`-a_native_surface_is_a_live_window`), and
+(`-an_allowed_camera`,`-a_camera_goes`,`-permission_states`,`-only_a_refusal`),
+another application
+(`-a_dismissed_document_picker`,`-a_native_surface_is_a_live_window`), and
 settings (`-night_mode_reaches`,`-font_scale_reaches`,`-running_talkback`).
 
 It keeps the screen on and CheckJNI on for the run, restores the device's

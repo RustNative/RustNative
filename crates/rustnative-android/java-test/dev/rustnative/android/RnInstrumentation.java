@@ -841,6 +841,32 @@ public class RnInstrumentation extends Instrumentation {
         return null;
     }
 
+    /**
+     * Presses, in Android's own question about a permission, the button whose
+     * id ends in one of {@code ids}, or with no ids says whether one is up.
+     */
+    boolean pressInPrompt(String[] ids) {
+        for (android.view.accessibility.AccessibilityWindowInfo window : automation().getWindows()) {
+            android.view.accessibility.AccessibilityNodeInfo root = window.getRoot();
+            if (root == null || root.getPackageName() == null
+                || !root.getPackageName().toString().endsWith(".permissioncontroller")) {
+                continue;
+            }
+            for (String id : ids) {
+                for (android.view.accessibility.AccessibilityNodeInfo node :
+                    root.findAccessibilityNodeInfosByViewId(
+                        "com.android.permissioncontroller:id/" + id)) {
+                    if (node.isVisibleToUser() && node.isEnabled()) {
+                        return node.performAction(
+                            android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK);
+                    }
+                }
+            }
+            return ids.length == 0;
+        }
+        return false;
+    }
+
     /** Brings the test activity back in front of whatever covers it. */
     void bringToFront() {
         Intent intent = new Intent(getTargetContext(), RnTestActivity.class);

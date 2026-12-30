@@ -76,13 +76,31 @@ final class RnServices {
                     top = activity;
                     resumed(activity, true);
                     RnUpdateReceiver.show(activity);
+                    // After this message: one made anew under a prompt is
+                    // resumed and paused again within it.
+                    final Question asked = open;
+                    RnBridge.main().post(() -> back(activity, asked));
                 }
-                @Override public void onActivityPaused(Activity activity) { resumed(activity, false); }
+                @Override public void onActivityPaused(Activity activity) {
+                    resumed(activity, false);
+                }
                 @Override public void onActivityStopped(Activity activity) {}
                 @Override public void onActivitySaveInstanceState(Activity activity, Bundle out) {}
                 @Override public void onActivityDestroyed(Activity activity) {
                     if (top == activity) {
                         top = null;
+                    }
+                    if (open != null && open.activity == activity) {
+                        if (activity.isFinishing()) {
+                            // Nobody answered while it was there.
+                            settle(false);
+                        } else if (!(activity instanceof RnActivity)) {
+                            open.moved = true;
+                        }
+                    }
+                    if (activity.isFinishing()) {
+                        // What waits for an activity may have none to wait for.
+                        askNext();
                     }
                 }
             });
@@ -560,41 +578,165 @@ final class RnServices {
         if (names.length > 1 && granted(names[1])) {
             return LIMITED;
         }
-        if (!asked().getBoolean(names[0], false)) {
-            return NOT_ASKED;
-        }
+        // Android says so only of what the person refused, once.
         Activity activity = top;
         if (activity != null && activity.shouldShowRequestPermissionRationale(names[0])) {
             return DENIED;
+        }
+        if (!asked().getBoolean(names[0], false)) {
+            return NOT_ASKED;
         }
         // Asked, refused, and Android will not show the prompt again
         // ("don't ask again", twice refused, or policy).
         return PERMANENTLY_DENIED;
     }
 
+    /** One request for a portable permission, until it is told that it is over. */
+    private static final class Question {
+        final int token;
+        final int permission;
+        final String[] names;
+        /** The activity that asks, once Android was asked. */
+        Activity activity;
+        /** Whether the person had refused before, and may be asked again. */
+        boolean explained;
+        /**
+         * Whether that activity went and another is to come in its place, as
+         * when the device is turned: Android answers that one.
+         */
+        boolean moved;
+        long since;
+
+        Question(int token, int permission) {
+            this.token = token;
+            this.permission = permission;
+            this.names = permissionsFor(permission);
+        }
+    }
+
     /**
-     * Asks for a portable permission; the answer arrives as the permissions
-     * result for {@code REQUEST_BASE + token}. False when there is nothing
-     * to ask (no activity, or an install-time permission).
+     * The requests that wait for the one before them: an activity can ask
+     * Android one at a time, and hears at once, with no results, of any
+     * other. And those made while the person does not use the application:
+     * they are asked once an activity is resumed, so that the next time it
+     * is, the prompt has been there and is gone (main thread, with
+     * {@link #open}).
      */
-    static boolean requestPermission(final int token, int permission) {
-        final String[] names = permissionsFor(permission);
-        final Activity activity = top;
-        if (names.length == 0 || activity == null) {
+    private static final java.util.ArrayDeque<Question> QUESTIONS = new java.util.ArrayDeque<>();
+    /** The request Android has now. */
+    private static Question open;
+    /** No person has read a prompt and closed it within this time. */
+    private static final long PROMPT_MILLIS = 400;
+
+    /**
+     * Asks for a portable permission; that it is over arrives as the
+     * permissions result for {@code REQUEST_BASE + token}. False when there
+     * is nothing to ask (no activity, or an install-time permission).
+     */
+    static boolean requestPermission(int token, int permission) {
+        final Question question = new Question(token, permission);
+        if (question.names.length == 0 || top == null) {
             return false;
         }
-        SharedPreferences.Editor editor = asked().edit();
-        for (String name : names) {
-            editor.putBoolean(name, true);
-        }
-        editor.apply();
-        RnBridge.main().post(new Runnable() {
-            @Override
-            public void run() {
-                activity.requestPermissions(names, REQUEST_BASE + token);
-            }
+        RnBridge.main().post(() -> {
+            QUESTIONS.add(question);
+            askNext();
         });
         return true;
+    }
+
+    private static void askNext() {
+        while (open == null && !QUESTIONS.isEmpty()) {
+            Question next = QUESTIONS.element();
+            int state = permissionState(next.permission);
+            // The one before it may have answered this one too.
+            if (top == null || state == GRANTED || state == PERMANENTLY_DENIED) {
+                QUESTIONS.remove();
+                over(next);
+                continue;
+            }
+            if (!RESUMED.contains(top)) {
+                return;
+            }
+            QUESTIONS.remove();
+            next.activity = top;
+            next.explained = next.activity.shouldShowRequestPermissionRationale(next.names[0]);
+            next.since = android.os.SystemClock.uptimeMillis();
+            open = next;
+            next.activity.requestPermissions(next.names, REQUEST_BASE + next.token);
+        }
+    }
+
+    private static void over(Question question) {
+        RnBridge.nativePermissions(REQUEST_BASE + question.token, new String[0], new int[0]);
+    }
+
+    /**
+     * What Android answered to {@code request} (main thread). With no
+     * results the person was not asked, or was interrupted.
+     */
+    static void permissionsAnswered(int request, String[] permissions, int[] results) {
+        if (open != null && request == REQUEST_BASE + open.token) {
+            settle(results.length > 0);
+        } else {
+            RnBridge.nativePermissions(request, permissions, results);
+        }
+    }
+
+    /**
+     * {@code activity} was resumed while Android had {@code asked}, or no
+     * request. Android answers before that: the request is over, though its
+     * activity, one of the application's own around a {@link RustNativeView},
+     * told nobody.
+     */
+    private static void back(Activity activity, Question asked) {
+        if (!RESUMED.contains(activity)) {
+            return;
+        }
+        if (asked != null && open == asked && (asked.moved || asked.activity == activity)) {
+            settle(true);
+        }
+        askNext();
+    }
+
+    private static void settle(boolean answered) {
+        Question was = open;
+        open = null;
+        if (answered && decided(was)) {
+            SharedPreferences.Editor editor = asked().edit();
+            for (String name : was.names) {
+                editor.putBoolean(name, true);
+            }
+            editor.apply();
+        }
+        over(was);
+        askNext();
+    }
+
+    /**
+     * Whether the person allowed or refused what {@code question} asks, or
+     * nobody can. Android calls a prompt that was closed without a choice
+     * refused, as one it did not show. Only a refusal turns the rationale on,
+     * or off when it is the second.
+     */
+    private static boolean decided(Question question) {
+        String name = question.names[0];
+        return granted(name) || question.explained
+            || question.activity.shouldShowRequestPermissionRationale(name)
+            || (question.names.length > 1 && granted(question.names[1]))
+            || android.os.SystemClock.uptimeMillis() - question.since < PROMPT_MILLIS
+            || !declared(name);
+    }
+
+    private static boolean declared(String permission) {
+        try {
+            String[] declared = context.getPackageManager()
+                .getPackageInfo(context.getPackageName(), PackageManager.GET_PERMISSIONS)
+                .requestedPermissions;
+            return declared != null && java.util.Arrays.asList(declared).contains(permission);
+        } catch (PackageManager.NameNotFoundException impossible) {
+            return false;
+        }
     }
 
     /** Opens this application's settings page. */

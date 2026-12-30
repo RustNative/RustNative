@@ -16,7 +16,7 @@ use rustnative_core::{
 };
 use rustnative_data::{Conditions, ImageDecoder};
 
-use super::harness::{Instrumentation, java};
+use super::harness::{Instrumentation, java, on_main};
 use crate::jni_host::{Arg, Class, call};
 use crate::services::{
     AndroidClipboard, AndroidConditions, AndroidDocuments, AndroidFileDialogs, AndroidHttp,
@@ -120,6 +120,210 @@ pub(super) fn permission_states_follow_the_system(instrumentation: &Instrumentat
     // Undeclared in the manifest: never grantable, and not a crash.
     let contacts = AndroidPermissions.state(Permission::Contacts).expect("state");
     assert!(!contacts.allows_use(), "{contacts:?}");
+}
+
+/// Two permissions no other test asks for, as the suite's application has
+/// them from before it was ever asked.
+struct NeverAsked<'a>(&'a Instrumentation);
+
+impl<'a> NeverAsked<'a> {
+    const NAMES: [&'static str; 3] =
+        ["BLUETOOTH_CONNECT", "READ_MEDIA_IMAGES", "READ_MEDIA_VISUAL_USER_SELECTED"];
+
+    fn begin(instrumentation: &'a Instrumentation) -> Self {
+        Self::forget(instrumentation);
+        Self(instrumentation)
+    }
+
+    fn forget(instrumentation: &Instrumentation) {
+        for name in Self::NAMES {
+            instrumentation.shell(&format!(
+                "pm clear-permission-flags {} android.permission.{name} user-set user-fixed",
+                package()
+            ));
+        }
+        java(Class::Probe, "forgetAsked", "()V", &[]);
+    }
+}
+
+impl Drop for NeverAsked<'_> {
+    fn drop(&mut self) {
+        Self::forget(self.0);
+    }
+}
+
+/// What a request for a permission is answered with.
+type Answered = std::sync::mpsc::Receiver<Result<PermissionState, rustnative_core::ServiceError>>;
+
+fn ask(permission: Permission) -> Answered {
+    let (answered, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || answered.send(block_on(AndroidPermissions.request(permission))));
+    answer
+}
+
+fn told(answer: &Answered, what: &str) -> PermissionState {
+    let answer = answer
+        .recv_timeout(Duration::from_secs(15))
+        .unwrap_or_else(|_| panic!("{what}: nobody was told"));
+    answer.expect("a state")
+}
+
+fn state(permission: Permission) -> PermissionState {
+    AndroidPermissions.state(permission).expect("a state")
+}
+
+/// Android's question about a permission, answered as a person does.
+struct Prompt<'a>(&'a Instrumentation);
+
+impl Prompt<'_> {
+    fn begin(instrumentation: &Instrumentation) -> Prompt<'_> {
+        let sdk = instrumentation.shell("getprop ro.build.version.sdk");
+        if sdk.trim().parse().unwrap_or(0) < 34 {
+            super::harness::skip("the suite presses the buttons of Android 14's questions");
+        }
+        Prompt(instrumentation)
+    }
+
+    fn press(&self, ids: &[&str]) -> bool {
+        let ids: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
+        call(&self.0.0, "pressInPrompt", "([Ljava/lang/String;)Z", &[Arg::Strs(&ids)])
+            .is_ok_and(crate::jni_host::Ret::bool)
+    }
+
+    /// Waits until it is there.
+    fn comes(&self, what: &str) {
+        let end = std::time::Instant::now() + Duration::from_secs(15);
+        while !self.press(&[]) {
+            assert!(std::time::Instant::now() < end, "{what}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Closes it without a choice, a second after it came.
+    fn close(&self) {
+        std::thread::sleep(Duration::from_secs(1));
+        call(&self.0.0, "sendKeyDownUpSync", "(I)V", &[Arg::Int(4)]).expect("back");
+    }
+
+    /// Refuses, again until somebody is told: a prompt that is on its way out
+    /// still has its buttons, and one more press does nothing there.
+    fn refuse(&self, answer: &Answered, what: &str) -> PermissionState {
+        const REFUSE: [&str; 2] =
+            ["permission_deny_button", "permission_deny_and_dont_ask_again_button"];
+        let end = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            self.press(&REFUSE);
+            if let Ok(answer) = answer.recv_timeout(Duration::from_millis(300)) {
+                return answer.expect("a state");
+            }
+            assert!(std::time::Instant::now() < end, "{what}: nobody was told");
+        }
+    }
+}
+
+// The first of two requests had the only prompt Android shows an activity,
+// and the other was "permanently denied" with nobody asked; so was one whose
+// prompt the person closed.
+pub(super) fn only_a_refusal_refuses_a_permission(instrumentation: &Instrumentation) {
+    use PermissionState::{Denied, NotAsked, PermanentlyDenied};
+    let prompt = Prompt::begin(instrumentation);
+    let _again = NeverAsked::begin(instrumentation);
+    assert_eq!((state(Permission::Bluetooth), state(Permission::Photos)), (NotAsked, NotAsked));
+
+    // Two at once: each has its own prompt, one after the other.
+    let first = ask(Permission::Bluetooth);
+    prompt.comes("the first prompt");
+    let second = ask(Permission::Photos);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(state(Permission::Photos), NotAsked, "it waits for the first");
+    assert!(second.try_recv().is_err(), "nobody was asked, and nobody is told");
+    assert_eq!(prompt.refuse(&first, "refused"), Denied);
+    assert_eq!(prompt.refuse(&second, "refused after the first"), Denied);
+
+    // Closed without a choice: the state is what it was.
+    java(Class::Probe, "forgetAsked", "()V", &[]);
+    let closed = ask(Permission::Bluetooth);
+    prompt.comes("a prompt again");
+    prompt.close();
+    assert_eq!(told(&closed, "closed after a refusal"), Denied);
+    NeverAsked::forget(instrumentation);
+    let closed = ask(Permission::Bluetooth);
+    prompt.comes("the prompt of one never asked");
+    prompt.close();
+    assert_eq!(told(&closed, "closed"), NotAsked);
+
+    // Refused twice, Android asks no more; nor does it when that is not
+    // remembered here, neither the one nor the other.
+    for wanted in [Denied, PermanentlyDenied] {
+        java(Class::Probe, "forgetAsked", "()V", &[]);
+        let answer = ask(Permission::Bluetooth);
+        prompt.comes("each its prompt");
+        // As long as a person takes: an answer at once is Android's own.
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(prompt.refuse(&answer, "refused"), wanted);
+    }
+    assert_eq!(told(&ask(Permission::Bluetooth), "at once"), PermanentlyDenied);
+    java(Class::Probe, "forgetAsked", "()V", &[]);
+    assert_eq!(told(&ask(Permission::Bluetooth), "with no prompt"), PermanentlyDenied);
+    // One the manifest does not name is nobody's to allow.
+    assert_eq!(told(&ask(Permission::Contacts), "undeclared"), PermanentlyDenied);
+    instrumentation.bring_to_front();
+}
+
+// Android shows no prompt for an application nobody looks at. A request made
+// then waits for the person.
+pub(super) fn a_request_made_out_of_sight_waits_for_the_person(instrumentation: &Instrumentation) {
+    let prompt = Prompt::begin(instrumentation);
+    let _again = NeverAsked::begin(instrumentation);
+    instrumentation.shell("input keyevent KEYCODE_HOME");
+    instrumentation.wait_for("the application to leave", Duration::from_secs(10), || {
+        java(Class::Services, "resumed", "()Landroid/app/Activity;", &[]).obj().is_none()
+    });
+    let answer = ask(Permission::Bluetooth);
+    std::thread::sleep(Duration::from_secs(1));
+    let told_or_asked = (answer.try_recv().is_ok(), prompt.press(&[]));
+    instrumentation.bring_to_front();
+    assert_eq!(told_or_asked, (false, false), "it waits");
+    prompt.comes("the prompt, once the person is back");
+    assert_eq!(prompt.refuse(&answer, "refused"), PermissionState::Denied);
+}
+
+// An application's own activity around a `RustNativeView` tells nobody what
+// Android answered. Made anew while the prompt was up it was another one, the
+// request was never over, and no other was made in this process. One that
+// ended soon after it had asked was a refusal, for good.
+pub(super) fn a_request_outlives_an_activity_and_no_more(instrumentation: &Instrumentation) {
+    use PermissionState::{Denied, NotAsked};
+    let hosts = || on_main(|| java(Class::Probe, "hosts", "()I", &[]).int());
+    let host = |name: &'static str| on_main(move || java(Class::Probe, name, "()V", &[]));
+    let open = || {
+        let before = hosts();
+        on_main(|| {
+            let args = [Arg::Obj(&super::harness::test_activity())];
+            java(Class::Probe, "openHost", "(Landroid/app/Activity;)V", &args);
+        });
+        instrumentation.wait_for("the other activity", Duration::from_secs(10), move || {
+            java(Class::Probe, "hosts", "()I", &[]).int() > before
+        });
+    };
+    let prompt = Prompt::begin(instrumentation);
+    let _again = NeverAsked::begin(instrumentation);
+
+    open();
+    let first = ask(Permission::Bluetooth);
+    prompt.comes("the prompt");
+    host("remakeHost");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(first.try_recv().is_err(), "the prompt is still up");
+    assert_eq!(prompt.refuse(&first, "refused after the activity was made anew"), Denied);
+    let second = ask(Permission::Photos);
+    prompt.comes("the next prompt");
+
+    // Its activity ends, and the prompt is nobody's.
+    host("endHost");
+    assert_eq!(told(&second, "ended with its activity"), NotAsked);
+    prompt.close();
+    instrumentation.bring_to_front();
 }
 
 pub(super) fn secure_storage_round_trips_in_the_keystore(instrumentation: &Instrumentation) {
