@@ -153,13 +153,13 @@
 //! | [`services`] | Platform-independent service contracts (HTTP, storage, clipboard, ...) |
 //! | [`grant`] | Scoped grants: which services a part of the application may reach |
 //! | [`package`] | Third-party capability packages |
+//! | `listen` | Accepting connections on a listener that must keep serving |
 //! | [`inspect`] | The inspection protocol, overlays, traces, and recordings |
 //! | [`component`] | [`Component`], [`ComponentContext`], and the framework-managed [`ComponentTree`] |
 //! | [`application`] | Multi-window orchestration |
 //! | [`preview`] | Previews and the catalogue |
 //! | [`handle`] | The escape-hatch contract |
 //! | `host_content` | Host content controls: embedded web content, media playback, camera preview |
-//! | `listen` | Accepting connections on a listener that must keep serving |
 //! | [`navigation`] | Routes, navigation stacks, and tabs over the managed component tree |
 //! | [`platform`] | The seam a platform backend implements and drives an `Application` through |
 //! | [`server_fn`] | Typed server functions: one definition for client and server |
