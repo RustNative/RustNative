@@ -5,7 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
+use serde_json::Value;
+
 use crate::dev::style_path;
+use crate::project::Project;
+use crate::toolchain::cargo;
 
 /// Files, with when each last changed.
 type Files = BTreeMap<PathBuf, SystemTime>;
@@ -20,32 +24,89 @@ pub(crate) struct Save {
     pub(crate) seen: Instant,
     /// The files that are new, changed, or gone.
     pub(crate) paths: Vec<PathBuf>,
+    /// Whether one of them is of another package than the project's own,
+    /// whose style and translations the running application does not take.
+    pub(crate) elsewhere: bool,
+}
+
+/// What a loop builds, and so what it watches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Builds {
+    /// The application.
+    Application,
+    /// Its tests too: `tests/`, and what only the tests depend on.
+    Tests,
 }
 
 /// A project's files as they were at the last save, so what is told of each
 /// save is all that changed since the one before.
 pub(crate) struct Watch {
-    root: PathBuf,
-    /// Folders of the project watched besides those of the application.
-    also: &'static [&'static str],
-    files: Files,
+    builds: Builds,
+    subtrees: Vec<String>,
+    /// The project's own folder, then those of the packages built with it
+    /// that are on this machine to be edited.
+    packages: Vec<(PathBuf, Files)>,
+    /// Whether Cargo could say which packages those are.
+    known: bool,
 }
 
 impl Watch {
-    /// Watches the project in `root`, and its folders `also`. Made before a
+    /// Watches `project`, and the packages it is built with. Made before a
     /// build, it finds what is saved while that runs.
-    pub(crate) fn new(root: &Path, also: &'static [&'static str]) -> Self {
-        let mut watch = Self { root: root.to_owned(), also, files: Files::new() };
-        watch.files = watch.now();
+    pub(crate) fn new(project: &Project, builds: Builds) -> Self {
+        let subtrees = project.config.web.as_ref().map(|web| web.subtrees.clone());
+        let mut watch = Self {
+            builds,
+            subtrees: subtrees.unwrap_or_default(),
+            packages: vec![(project.root.clone(), Files::new())],
+            known: false,
+        };
+        // Cargo says for itself what it cannot read, and the build after
+        // this ends for the same reason.
+        watch.find_packages(std::process::Stdio::inherit());
+        watch.packages = watch.now();
         watch
     }
 
-    fn now(&self) -> Files {
-        let mut files = scan(&self.root);
-        for folder in self.also {
-            walk(&self.root.join(folder), &mut files);
+    fn root(&self) -> &Path {
+        &self.packages[0].0
+    }
+
+    /// The packages Cargo names now. One that was there before keeps its
+    /// files, so nothing saved in it is missed; a new one starts with those
+    /// it has, which the build after this reads.
+    fn find_packages(&mut self, messages: std::process::Stdio) {
+        let metadata = cargo::metadata_saying(self.root(), &[], messages);
+        self.known = metadata.is_ok();
+        let Ok(metadata) = metadata else { return };
+        let mut found = vec![self.packages.swap_remove(0)];
+        for folder in edited_here(&metadata, &found[0].0, &self.subtrees, self.builds) {
+            let known = self.packages.iter().position(|(known, _)| *known == folder);
+            found.push(if let Some(at) = known {
+                self.packages.swap_remove(at)
+            } else {
+                let files = scan(&folder);
+                (folder, files)
+            });
         }
-        files
+        self.packages = found;
+    }
+
+    fn now(&self) -> Vec<(PathBuf, Files)> {
+        let mut now: Vec<_> =
+            self.packages.iter().map(|(folder, _)| (folder.clone(), scan(folder))).collect();
+        if self.builds == Builds::Tests {
+            walk(&self.root().join("tests"), &mut now[0].1);
+        }
+        now
+    }
+
+    /// The files of `now` that are not as they were: the project's own, and
+    /// the other packages'.
+    fn changed(&self, now: &[(PathBuf, Files)]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let mut each =
+            self.packages.iter().zip(now).map(|((_, before), (_, after))| changed(before, after));
+        (each.next().unwrap_or_default(), each.flatten().collect())
     }
 
     /// What was saved since the last call, if anything was; waits for the
@@ -56,7 +117,7 @@ impl Watch {
 
     /// [`saved`](Self::saved), waiting for the rest as `whole` does.
     fn saved_after(&mut self, whole: impl FnOnce()) -> Option<Save> {
-        if changed(&self.files, &self.now()).is_empty() {
+        if self.changed(&self.now()) == Default::default() {
             return None;
         }
         let seen = Instant::now();
@@ -64,10 +125,62 @@ impl Watch {
         // Told from the files that are kept: a file that is in the one and
         // not in the other would never be told of.
         let now = self.now();
-        let paths = changed(&self.files, &now);
-        self.files = now;
-        (!paths.is_empty()).then_some(Save { seen, paths })
+        let (mut paths, others) = self.changed(&now);
+        self.packages = now;
+        let elsewhere = !others.is_empty();
+        paths.extend(others);
+        if !self.known || paths.iter().any(|path| path.ends_with("Cargo.toml")) {
+            // In the terminal the application has by now, the build says
+            // what is wrong.
+            self.find_packages(std::process::Stdio::null());
+        }
+        (!paths.is_empty()).then_some(Save { seen, paths, elsewhere })
     }
+}
+
+/// The folders of the packages that `metadata` builds into the project in
+/// `root` and its `subtrees`, and that are edited here: those in a folder
+/// of this machine, not in a registry or a repository Cargo fetched. The
+/// project's own is not among them.
+fn edited_here(metadata: &Value, root: &Path, subtrees: &[String], builds: Builds) -> Vec<PathBuf> {
+    let packages: BTreeMap<&str, &Value> = metadata["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|package| package["source"].is_null())
+        .filter_map(|package| Some((package["id"].as_str()?, package)))
+        .collect();
+    let nodes: BTreeMap<&str, &Value> = metadata["resolve"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|node| Some((node["id"].as_str()?, &node["deps"])))
+        .collect();
+    let own = cargo::own_package(metadata, root).and_then(|own| own["id"].as_str());
+    let named = packages.iter().filter(|(_, package)| {
+        package["name"].as_str().is_some_and(|name| subtrees.iter().any(|subtree| subtree == name))
+    });
+    let mut left: Vec<&str> = named.map(|(id, _)| *id).chain(own).collect();
+    let mut seen = BTreeSet::new();
+    while let Some(id) = left.pop() {
+        // A package that was fetched depends on none that is edited here.
+        if !packages.contains_key(id) || !seen.insert(id) {
+            continue;
+        }
+        let deps = nodes.get(id).and_then(|deps| deps.as_array()).into_iter().flatten();
+        left.extend(deps.filter_map(|dep| {
+            let built = dep["dep_kinds"]
+                .as_array()?
+                .iter()
+                .any(|kind| kind["kind"] != "dev" || (builds == Builds::Tests && Some(id) == own));
+            if built { dep["pkg"].as_str() } else { None }
+        }));
+    }
+    seen.into_iter()
+        .filter(|id| Some(*id) != own)
+        .filter_map(|id| packages[id]["manifest_path"].as_str())
+        .filter_map(|manifest| Path::new(manifest).parent().map(Path::to_owned))
+        .collect()
 }
 
 /// The files the loop watches, with when each last changed: linked files
@@ -135,18 +248,42 @@ fn changed(before: &Files, after: &Files) -> Vec<PathBuf> {
 mod tests {
     use super::*;
 
-    fn project(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("rn-watch-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("src")).unwrap();
-        std::fs::write(root.join("src/lib.rs"), "").unwrap();
-        std::fs::write(root.join("app.css"), "").unwrap();
-        root
+    /// A package with nothing to fetch.
+    fn package(folder: &Path, name: &str, more: &str) {
+        std::fs::create_dir_all(folder.join("src")).unwrap();
+        std::fs::write(folder.join("src/lib.rs"), "").unwrap();
+        manifest(folder, name, more);
     }
 
-    fn save(path: &Path, at: Duration) {
-        std::fs::write(path, "saved").unwrap();
+    fn manifest(folder: &Path, name: &str, more: &str) {
+        let toml = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n{more}");
+        std::fs::write(folder.join("Cargo.toml"), toml).unwrap();
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("rn-watch-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        // As Cargo writes it (macOS's temporary folder is behind a link).
+        crate::files::canonical(&root).unwrap()
+    }
+
+    fn project(root: &Path, subtrees: &[&str]) -> Project {
+        let mut config = crate::config::Config::template("notes");
+        config.web = Some(crate::web::WebConfig {
+            subtrees: subtrees.iter().map(|name| (*name).to_owned()).collect(),
+            ..crate::web::WebConfig::default()
+        });
+        Project { root: root.to_owned(), config }
+    }
+
+    /// `path` saved, `at` seconds from now: a file system may keep whole
+    /// seconds only.
+    fn save(path: &Path, at: u64) {
+        let mut text = std::fs::read_to_string(path).unwrap_or_default();
+        text.push('\n');
+        std::fs::write(path, text).unwrap();
         let file = std::fs::File::options().write(true).open(path).unwrap();
-        file.set_modified(SystemTime::now() + at).unwrap();
+        file.set_modified(SystemTime::now() + Duration::from_secs(at)).unwrap();
     }
 
     // Found in the review of the command line, 9: what the second look found
@@ -154,21 +291,90 @@ mod tests {
     // file; the style was applied, and the Rust file never built.
     #[test]
     fn a_save_is_all_that_was_written_until_it_was_whole() {
-        let root = project("whole");
+        let root = scratch("whole");
+        package(&root, "notes", "[workspace]\n");
+        std::fs::write(root.join("app.css"), "").unwrap();
         let (css, lib) = (root.join("app.css"), root.join("src/lib.rs"));
-        let mut watch = Watch::new(&root, &[]);
+        let mut watch = Watch::new(&project(&root, &[]), Builds::Application);
         assert!(watch.saved_after(|| panic!("nothing was saved")).is_none());
-        save(&css, Duration::from_secs(1));
-        let save_one = watch.saved_after(|| save(&lib, Duration::from_secs(1))).unwrap();
+        save(&css, 10);
+        let save_one = watch.saved_after(|| save(&lib, 10)).unwrap();
         assert_eq!(save_one.paths, [css.clone(), lib.clone()]);
+        assert!(!save_one.elsewhere);
         assert!(watch.saved_after(|| ()).is_none(), "each save is told of once");
         // Written after the last look, it is the next save.
-        save(&lib, Duration::from_secs(2));
+        save(&lib, 20);
         assert_eq!(watch.saved_after(|| ()).unwrap().paths, [lib]);
         // An editor's own file, gone again when the save is whole, is none.
         let own = root.join("src/.lib.rs.swp");
-        save(&own, Duration::ZERO);
+        save(&own, 0);
         assert!(watch.saved_after(|| std::fs::remove_file(&own).unwrap()).is_none());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    // Found in the review of the command line, 10: a save in a WebAssembly
+    // subtree, or in any package the application takes by its path, built
+    // nothing.
+    #[test]
+    fn a_save_in_any_package_that_is_built_is_seen() {
+        let root = scratch("packages");
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nresolver = \"3\"\nmembers = [\"app\", \"canvas\", \"unrelated\"]\nexclude = [\"shapes\", \"later\"]\n",
+        )
+        .unwrap();
+        let by_path =
+            |table: &str, name: &str| format!("[{table}]\n{name} = {{ path = \"../{name}\" }}\n");
+        let app = root.join("app");
+        let needs = by_path("dependencies", "model") + &by_path("dev-dependencies", "samples");
+        package(&app, "notes", &needs);
+        package(&root.join("model"), "model", &by_path("build-dependencies", "tables"));
+        package(&root.join("tables"), "tables", "");
+        package(&root.join("samples"), "samples", "");
+        // A subtree the application only names, with one outside the workspace.
+        package(&root.join("canvas"), "canvas", &by_path("dependencies", "shapes"));
+        package(&root.join("shapes"), "shapes", "[workspace]\n");
+        package(&root.join("unrelated"), "unrelated", "");
+        package(&root.join("later"), "later", "[workspace]\n");
+
+        let project = project(&app, &["canvas"]);
+        let mut watch = Watch::new(&project, Builds::Application);
+        let mut at = 0;
+        let mut saved = |watch: &mut Watch, file: &Path| {
+            at += 10;
+            save(file, at);
+            watch.saved_after(|| ()).map(|save| {
+                assert_eq!(save.paths, [file]);
+                save.elsewhere
+            })
+        };
+        assert_eq!(saved(&mut watch, &app.join("src/lib.rs")), Some(false));
+        for built in ["model", "tables", "canvas", "shapes"] {
+            let file = root.join(built).join("src/lib.rs");
+            assert_eq!(saved(&mut watch, &file), Some(true), "{built}");
+        }
+        for not in ["samples", "unrelated", "later"] {
+            assert_eq!(saved(&mut watch, &root.join(not).join("src/lib.rs")), None, "{not}");
+        }
+        // One it takes from now on.
+        manifest(&root.join("model"), "model", &by_path("dependencies", "later"));
+        assert_eq!(saved(&mut watch, &root.join("model/Cargo.toml")), Some(true));
+        assert_eq!(saved(&mut watch, &root.join("later/src/lib.rs")), Some(true));
+        assert_eq!(saved(&mut watch, &root.join("tables/src/lib.rs")), None, "and one it left");
+        // A `Cargo.toml` that cannot be read changes nothing until it can.
+        let toml = root.join("model/Cargo.toml");
+        let good = std::fs::read_to_string(&toml).unwrap();
+        std::fs::write(&toml, "[package").unwrap();
+        assert_eq!(saved(&mut watch, &toml), Some(true));
+        assert_eq!(saved(&mut watch, &root.join("later/src/lib.rs")), Some(true));
+        std::fs::write(&toml, good.replace("later", "tables")).unwrap();
+        assert_eq!(saved(&mut watch, &toml), Some(true));
+        assert_eq!(saved(&mut watch, &root.join("tables/src/lib.rs")), Some(true));
+
+        std::fs::create_dir_all(app.join("tests")).unwrap();
+        let mut watch = Watch::new(&project, Builds::Tests);
+        assert_eq!(saved(&mut watch, &app.join("tests/page.rs")), Some(false));
+        assert_eq!(saved(&mut watch, &root.join("samples/src/lib.rs")), Some(true));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -133,8 +133,8 @@ another.
 
 ### Tests on save
 
-`rustnative test --watch` runs the tests again on every save under `src/` or
-`tests/`.
+`rustnative test --watch` runs the tests again on every save in what is
+watched, in `tests/`, and in the packages only the tests depend on.
 
 ### What is watched
 
@@ -142,6 +142,14 @@ A save under `src/` or `locales/`, or of `Cargo.toml`, `build.rs`,
 `rustnative.toml`, or the style file, is seen, in linked folders too. A
 second link to the same folder, and a link to a folder it is itself in, are
 not followed.
+
+The same files are watched in every package the application is built with that
+is in a folder of this machine: a dependency with a `path`, a dependency of
+such a one, and the `[web] subtrees`. Which they are is asked of Cargo again
+after a save of a `Cargo.toml`. A save in one of them is always a rebuild, a
+style or a translation too.
+
+A save while a build runs is seen when that build is done.
 
 When the application ends by itself, the loop says so and the next save
 starts it again. An application on a phone or behind an agent is looked at

@@ -54,7 +54,7 @@ use crate::error::{Error, Result};
 use crate::net;
 use crate::project::Project;
 use crate::toolchain::cargo;
-use crate::watch::{Save, Watch};
+use crate::watch::{Builds, Save, Watch};
 
 /// How long a started application has to publish its inspection endpoint.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
@@ -672,7 +672,7 @@ pub fn run(
     };
     println!("dev: building {}", project.config.app.display_name);
     // Before the build: a save during it is one the build may not have read.
-    let watch = Watch::new(&project.root, &[]);
+    let watch = Watch::new(&project, Builds::Application);
     let css = std::fs::read_to_string(style_path(&project.root)).ok();
     host.build(&project)?;
     if terminal && !once {
@@ -744,7 +744,7 @@ fn follow(
             }
             say(project, "dev: the application has ended; the next save starts it");
         }
-        let Some(Save { seen, paths }) = watch.saved() else { continue };
+        let Some(Save { seen, paths, elsewhere }) = watch.saved() else { continue };
         if !local && live.has_ended(|endpoint| host.is_running(endpoint)) {
             say(project, "dev: the application has ended");
         }
@@ -752,7 +752,11 @@ fn follow(
         let new_css = std::fs::read_to_string(&css_path).ok();
         let shown =
             |path: &Path| path.strip_prefix(&project.root).unwrap_or(path).display().to_string();
-        let change = classify(&paths, &css_path, css.as_deref(), new_css.as_deref());
+        let change = if elsewhere {
+            Change::Rebuild
+        } else {
+            classify(&paths, &css_path, css.as_deref(), new_css.as_deref())
+        };
         match (change, live.endpoint.as_ref()) {
             (Change::Theme, Some(endpoint)) => {
                 let applied = ask(
@@ -827,14 +831,13 @@ fn follow(
 }
 
 /// `rustnative test --watch`: runs `command` now and again after every save
-/// under `src/` or `tests/`. The project is one crate, so a save affects
-/// the whole of it.
+/// in the project or in a package its tests are built with.
 ///
 /// # Errors
 ///
 /// Cargo cannot be run at all.
 pub fn watch_tests(project: &Project, command: &[String], env: &[(&str, &str)]) -> Result<()> {
-    let mut watch = Watch::new(&project.root, &["tests"]);
+    let mut watch = Watch::new(project, Builds::Tests);
     loop {
         match crate::diagnostics::run_cargo(&project.root, command, env) {
             Ok(()) => println!("test: passed — watching for changes (Ctrl+C to stop)"),

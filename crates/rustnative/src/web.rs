@@ -31,6 +31,7 @@ use crate::error::{Error, Result};
 use crate::net;
 use crate::project::Project;
 use crate::toolchain::cargo;
+use crate::watch::{Builds, Watch};
 
 /// The `[web]` table of `rustnative.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -773,7 +774,7 @@ pub fn dev(project: &Project, once: bool) -> Result<()> {
         });
     }
     let mut server: Option<Child> = None;
-    let mut watch = crate::watch::Watch::new(&project.root, &[]);
+    let mut watch = Watch::new(project, Builds::Application);
     loop {
         let outcome = build_for_dev(project).and_then(|()| {
             if let Some(old) = server.take() {

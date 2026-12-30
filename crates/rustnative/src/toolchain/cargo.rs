@@ -62,12 +62,26 @@ pub fn start_error(command: &Command, cause: std::io::Error) -> Error {
 ///
 /// As [`status`], or [`Error::Failed`] if the answer is not JSON.
 pub fn metadata(directory: &Path, arguments: &[&str]) -> Result<serde_json::Value> {
+    metadata_saying(directory, arguments, std::process::Stdio::inherit())
+}
+
+/// [`metadata`], with what Cargo says of its work and its errors sent to
+/// `messages`.
+///
+/// # Errors
+///
+/// As [`metadata`].
+pub fn metadata_saying(
+    directory: &Path,
+    arguments: &[&str],
+    messages: std::process::Stdio,
+) -> Result<serde_json::Value> {
     let mut command = command();
     command
         .current_dir(directory)
         .args(["metadata", "--format-version", "1"])
         .args(arguments)
-        .stderr(std::process::Stdio::inherit());
+        .stderr(messages);
     let output = command.output().map_err(|cause| start_error(&command, cause))?;
     if !output.status.success() {
         return Err(Error::ToolFailed { tool: "cargo", code: output.status.code() });
