@@ -517,6 +517,10 @@ fn create_control(
         Control::MultilineText { .. } => {
             let view = gtk::TextView::new();
             view.set_wrap_mode(gtk::WrapMode::WordChar);
+            // Tab goes on to the next control, as on Windows, in a browser
+            // and in the terminal: a person who has no mouse would not get
+            // out of the field.
+            view.set_accepts_tab(false);
             let buffer = view.buffer();
             // A replacement (a paste over a selection, `set_text`) is a
             // deletion and an insertion, each emitting `changed`; the person

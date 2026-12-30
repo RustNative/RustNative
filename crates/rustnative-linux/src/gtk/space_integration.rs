@@ -1,6 +1,7 @@
 //! What a key that types something does where no text is: the control that
 //! has the keyboard gets it, and an input method only where the application
-//! draws a text itself. With real keys on the private X server.
+//! draws a text itself; and Tab, where a text is. With real keys on the private
+//! X server.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -18,7 +19,8 @@ use super::testing::{Harness, on_gtk, pump_for};
 type Log = Rc<RefCell<Vec<Event>>>;
 
 /// One of each control that Space does something to, a button and a list the
-/// application draws, and an editor it draws, which F2 makes read-only or not.
+/// application draws, and an editor it draws, which F2 makes read-only or not;
+/// before them a field of several lines between two buttons.
 struct Controls {
     log: Log,
     read_only: bool,
@@ -51,7 +53,8 @@ impl Component for Controls {
         };
         Node::column(
             "root",
-            [
+            vec![
+                Node::button("before", "Before"),
                 Node::multiline_text("lines", "a"),
                 Node::button("button", "Go"),
                 Node::link("link", "Read"),
@@ -179,6 +182,27 @@ fn the_space_bar_does_what_the_control_does_with_it() {
             .find(gtk::prelude::ObjectExt::is::<gtk::Popover>)
             .expect("its list");
         assert!(list.is_visible(), "Space opens the list");
+    });
+}
+
+/// Catches: a person without a mouse who does not get out of a field of several
+/// lines, as Tab is typed into it.
+#[test]
+fn tab_leaves_a_field_of_several_lines() {
+    with_controls(|harness, log| {
+        let gained = |key: &str| Event::FocusGained { target: NodeId::from_key(key) };
+        let goes = |keys: &str, to: &str| {
+            let heard = hears(harness, log, &[keys], &gained(to));
+            assert!(log.borrow().contains(&gained(to)), "{keys} to `{to}`: {heard:?}");
+            let changed = heard.iter().any(|event| matches!(event, Event::TextChanged { .. }));
+            assert!(!changed, "{keys} types nothing: {heard:?}");
+        };
+        // In from either side, and out on either.
+        harness.expect("before").grab_focus();
+        goes("Tab", "lines");
+        goes("Tab", "button");
+        goes("shift+Tab", "lines");
+        goes("shift+Tab", "before");
     });
 }
 
