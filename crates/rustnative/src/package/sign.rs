@@ -386,7 +386,8 @@ mod tests {
                  $ns = 'System.Security.Cryptography'; \
                  $key = New-Object \"$ns.RSACng\" 2048; \
                  $request = New-Object \"$ns.X509Certificates.CertificateRequest\" \
-                     'CN=RustNative test', $key, 'SHA256', 'Pkcs1'; \
+                     'CN=RustNative test', $key, 'SHA256', \
+                     ([Security.Cryptography.RSASignaturePadding]::Pkcs1); \
                  $oids = New-Object \"$ns.OidCollection\"; \
                  [void]$oids.Add((New-Object \"$ns.Oid\" '1.3.6.1.5.5.7.3.3')); \
                  $request.CertificateExtensions.Add((New-Object \
