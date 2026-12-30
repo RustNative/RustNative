@@ -224,15 +224,32 @@ pub fn condition_css(condition: &Condition) -> (Vec<String>, String) {
     (media, selector)
 }
 
+/// What a container's overflow declares: for itself, and for its children.
+///
+/// Beside `overflow`, both say what a row too narrow may take
+/// (`rustnative_web::css::BASE_CSS`): of itself, all of it where it scrolls
+/// along that row (`--rn-min-x`), and of its children nothing while it
+/// scrolls (`--rn-room`). The rest is what the base rules begin with.
+#[must_use]
+pub const fn overflow_css(overflow: Keyword) -> (&'static str, &'static str) {
+    match overflow {
+        Keyword::Scroll => ("overflow:auto;--rn-min-x:var(--rn-scroll-x);", "--rn-room:0;"),
+        Keyword::Clip => ("overflow:hidden;--rn-min-x:min-content;", "--rn-room:1;"),
+        _ => ("overflow:visible;--rn-min-x:min-content;", "--rn-room:1;"),
+    }
+}
+
 /// Whether a property's CSS depends on the node's parent (its main axis,
-/// its alignment) or on the node's kind (its display): those go in the
-/// node's own class (`rustnative_web::css::node_rules`), everything else in the set's.
+/// its alignment, what it offers) or on the node's kind (its display): those
+/// go in the node's own class (`rustnative_web::css::node_rules`), everything else in the set's.
 #[must_use]
 pub const fn is_contextual(property: StyleProperty) -> bool {
     matches!(
         property,
         StyleProperty::Width
             | StyleProperty::Height
+            | StyleProperty::MaxWidth
+            | StyleProperty::MaxHeight
             | StyleProperty::AlignSelf
             | StyleProperty::Display
     )
@@ -378,8 +395,17 @@ pub fn declaration_rules(set: DeclarationSet) -> Option<String> {
     ) {
         let (media, selector) = condition_css(&condition);
         let mut body = String::new();
+        let mut children = "";
         for declaration in group {
             let property = declaration.declaration.property;
+            if let (StyleProperty::Overflow, StyleValue::Keyword(overflow)) =
+                (property, &declaration.declaration.value)
+            {
+                let (own, theirs) = overflow_css(*overflow);
+                body.push_str(own);
+                children = theirs;
+                continue;
+            }
             let value = value_css(property, &declaration.declaration.value);
             #[expect(
                 clippy::let_underscore_must_use,
@@ -388,6 +414,9 @@ pub fn declaration_rules(set: DeclarationSet) -> Option<String> {
             let _ = write!(body, "{}:{value};", property.css_name());
         }
         wrap(&mut rules, &media, &selector, &body);
+        if !children.is_empty() {
+            wrap(&mut rules, &media, &format!("{selector}>*"), children);
+        }
     }
     (!rules.is_empty()).then_some(rules)
 }
@@ -465,7 +494,7 @@ pub fn condition_json(condition: &Condition) -> serde_json::Value {
 /// What the browser's runtime needs to know about a declaration set to
 /// style a node it renders itself: the set's class and rules (which do not
 /// depend on the node), its tokens, and its contextual declarations (width,
-/// height, self-alignment, display), with their conditions, from which the
+/// height, maxima, self-alignment, display), with their conditions, from which the
 /// runtime's `rn.nodeRules` computes the node's own class exactly as
 /// `rustnative_web::css::node_rules` does.
 #[must_use]
@@ -502,7 +531,13 @@ pub fn set_descriptor(set: DeclarationSet) -> serde_json::Value {
                         _ => "none",
                     }
                 }),
-                (StyleProperty::Width | StyleProperty::Height, _) => match size_value(value) {
+                (
+                    StyleProperty::Width
+                    | StyleProperty::Height
+                    | StyleProperty::MaxWidth
+                    | StyleProperty::MaxHeight,
+                    _,
+                ) => match size_value(value) {
                     Some(SizeValue::Auto) => serde_json::json!({ "t": "auto" }),
                     Some(SizeValue::Fill) => serde_json::json!({ "t": "fill" }),
                     Some(SizeValue::Length(css)) => serde_json::json!({ "t": "len", "css": css }),

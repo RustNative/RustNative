@@ -2163,8 +2163,8 @@ mod flexbox {
 
     impl IntrinsicMeasurer for Letters {
         // In a row too narrow for them, texts give way down to their widest
-        // word, which the page does not do ("Flexbox" in the mapping): these
-        // have nothing to give.
+        // word: the longest first here, in proportion on the page ("Flexbox"
+        // in the mapping). These have nothing to give.
         fn breaks_inside_words(&self) -> bool {
             false
         }

@@ -49,7 +49,7 @@ use rustnative_core::{
 
 use crate::hash::class_name;
 use rustnative_style::web::{
-    SizeValue, condition_css, conjunctions, custom_property, size_value, wrap,
+    SizeValue, condition_css, conjunctions, custom_property, overflow_css, size_value, wrap,
 };
 pub use rustnative_style::web::{
     condition_json, declaration_rules, implies, is_contextual, node_declaration_rules,
@@ -161,14 +161,6 @@ const fn align_css(alignment: Alignment) -> &'static str {
     }
 }
 
-const fn overflow_css(overflow: Overflow) -> &'static str {
-    match overflow {
-        Overflow::Visible => "visible",
-        Overflow::Clip => "hidden",
-        Overflow::Scroll => "auto",
-    }
-}
-
 fn insets(out: &mut String, property: &str, insets: impl Into<Margin>) {
     let insets = insets.into();
     if insets != Margin::all(0) {
@@ -180,40 +172,140 @@ fn insets(out: &mut String, property: &str, insets: impl Into<Margin>) {
     }
 }
 
-fn main_axis(out: &mut String, property: &str, mode: SizeMode) {
-    match mode {
-        SizeMode::Fixed(value) => {
-            let _ = write!(out, "flex:0 0 auto;{property}:{}px;", SizeMode::px(value));
+/// A node's sizes and its own maxima, typed or as its declarations leave them
+/// under one condition.
+struct Sizes {
+    width: SizeValue,
+    height: SizeValue,
+    max_width: Option<String>,
+    max_height: Option<String>,
+}
+
+impl Sizes {
+    fn of(layout: &LayoutStyle) -> Self {
+        let max = |max: Option<i32>| max.map(|max| format!("{max}px"));
+        Self {
+            width: size_mode_value(layout.width),
+            height: size_mode_value(layout.height),
+            max_width: max(layout.constraints.max_width()),
+            max_height: max(layout.constraints.max_height()),
         }
-        SizeMode::Auto => out.push_str("flex:0 0 auto;"),
-        // The engine gives a filling child its natural size plus an equal
-        // share of what is left over, and never shrinks it below its
-        // natural size: `flex-grow: 1` from an `auto` basis, no shrink.
-        SizeMode::Fill => out.push_str("flex:1 0 auto;"),
     }
 }
 
-fn cross_axis(out: &mut String, property: &str, mode: SizeMode, alignment: Alignment) {
-    match (alignment, mode) {
-        (Alignment::Stretch, SizeMode::Auto) | (_, SizeMode::Fill) => {
-            out.push_str("align-self:stretch;");
+/// A node's sizes in `flow`: its flex factors, width, height, maxima, and
+/// own alignment. The one place that says them, for a typed layout and for
+/// each condition of its declarations (`conditional`, which also has to take
+/// back a size that another rule gave). `rn.js` has the same as `sizeCss`.
+///
+/// Along its parent's main axis a child of its natural size gives way in a
+/// row too narrow for it as [`BASE_CSS`] says of its kind (`--rn-give`).
+/// Across it, it is cut at what the parent offers it (`--rn-all-width`,
+/// `--rn-all-height`). That takes `max-width`, so the
+/// node's own maximum goes into the size; where there is no size to hold
+/// it, it stands beside the parent's whole width.
+fn size_css(flow: Flow, sizes: &Sizes, own: Option<Alignment>, conditional: bool) -> String {
+    let mut out = String::new();
+    let auto =
+        |property: &str| if conditional { format!("{property}:auto;") } else { String::new() };
+    let main = |out: &mut String, property: &str, size: &SizeValue, max: Option<&String>| {
+        let give = match (property, max) {
+            ("width", None) => "var(--rn-give)",
+            ("width", Some(_)) => "var(--rn-give-most)",
+            _ => "0",
+        };
+        let _ = match size {
+            SizeValue::Length(length) => write!(out, "flex:0 0 auto;{property}:{length};"),
+            SizeValue::Auto if flow != Flow::Root => {
+                write!(out, "flex:0 {give} auto;{}", auto(property))
+            }
+            // The engine gives a filling child its natural size plus an
+            // equal share of what is left over: it grows from `auto`. The
+            // root grows with its content, which the document then scrolls.
+            SizeValue::Auto | SizeValue::Fill => {
+                write!(out, "flex:1 {give} auto;{}", auto(property))
+            }
+        };
+        if let Some(max) = max {
+            let _ = write!(out, "max-{property}:{max};");
         }
-        (alignment, SizeMode::Auto) => {
-            let _ = write!(out, "align-self:{};", align_css(alignment));
+        // Its content's least width would win over a width or a maximum.
+        if property == "width" {
+            out.push_str(match (size, max) {
+                (SizeValue::Length(_), _) | (_, Some(_)) => "--rn-own-x:auto;",
+                _ if conditional => "--rn-own-x:initial;",
+                _ => "",
+            });
         }
-        (alignment, SizeMode::Fixed(value)) => {
-            // A fixed cross size is capped at what the parent offers, and
-            // sits at the start when the parent stretches.
-            let alignment =
-                if alignment == Alignment::Stretch { Alignment::Start } else { alignment };
-            let _ = write!(
-                out,
-                "{property}:{}px;max-{property}:100%;align-self:{};",
-                SizeMode::px(value),
-                align_css(alignment)
-            );
+    };
+    let cross = |out: &mut String,
+                 (property, align): (&str, &str),
+                 size: &SizeValue,
+                 max: Option<&String>,
+                 alignment: Alignment| {
+        let all = match flow {
+            Flow::Root => String::new(),
+            _ => format!("max-{property}:var(--rn-all-{property});"),
+        };
+        let _ = match (size, alignment) {
+            // It sits at the start where the parent stretches.
+            (SizeValue::Length(length), _) => {
+                let start = alignment == Alignment::Stretch;
+                let place = align_css(if start { Alignment::Start } else { alignment });
+                let size = max.map_or(length.clone(), |max| format!("min({length},{max})"));
+                write!(out, "{property}:{size};{all}{align}:{place};")
+            }
+            // Stretched, it would sit at the start with room left over.
+            (SizeValue::Fill, Alignment::Center | Alignment::End) if max.is_some() => {
+                let max = max.map_or("none", String::as_str);
+                let place = align_css(alignment);
+                write!(
+                    out,
+                    "{property}:var(--rn-all-{property});max-{property}:{max};{align}:{place};"
+                )
+            }
+            (SizeValue::Auto, Alignment::Start | Alignment::Center | Alignment::End) => {
+                let max = max.map_or(all, |max| match property {
+                    "width" => format!("max-width:min({max},100%);"),
+                    // In a parent of its content's height the percentage
+                    // would leave no maximum at all.
+                    _ => format!("max-height:{max};"),
+                });
+                write!(out, "{}{align}:{};{max}", auto(property), align_css(alignment))
+            }
+            _ => {
+                let place = match flow {
+                    Flow::Grid(_) if conditional => format!("{align}:normal;"),
+                    Flow::Grid(_) => String::new(),
+                    _ => format!("{align}:stretch;"),
+                };
+                let max = max.map_or(String::new(), |max| format!("max-{property}:{max};"));
+                write!(out, "{}{place}{max}", auto(property))
+            }
+        };
+    };
+    let (width, height) = (&sizes.width, &sizes.height);
+    let (max_width, max_height) = (sizes.max_width.as_ref(), sizes.max_height.as_ref());
+    match flow {
+        Flow::Column(all) => {
+            main(&mut out, "height", height, max_height);
+            cross(&mut out, ("width", "align-self"), width, max_width, own.unwrap_or(all));
+        }
+        Flow::Row(all) => {
+            main(&mut out, "width", width, max_width);
+            cross(&mut out, ("height", "align-self"), height, max_height, own.unwrap_or(all));
+        }
+        Flow::Grid(_) => {
+            cross(&mut out, ("width", "justify-self"), width, max_width, Alignment::Stretch);
+            cross(&mut out, ("height", "align-self"), height, max_height, Alignment::Stretch);
+        }
+        // The root fills the viewport, as a native root fills its window.
+        Flow::Root => {
+            main(&mut out, "height", height, max_height);
+            cross(&mut out, ("width", "align-self"), width, max_width, Alignment::Stretch);
         }
     }
+    out
 }
 
 /// The CSS declarations that lay a node out in `flow` and, if it is one, as
@@ -222,72 +314,26 @@ fn cross_axis(out: &mut String, property: &str, mode: SizeMode, alignment: Align
 /// input (`tests/runtime.rs`).
 #[must_use]
 pub fn layout_css(layout: &LayoutStyle, flow: Flow, container: &Container<'_>) -> String {
-    let mut out = String::new();
-    match flow {
-        Flow::Column(align_items) => {
-            main_axis(&mut out, "height", layout.height);
-            let alignment = layout.align_self.unwrap_or(align_items);
-            cross_axis(&mut out, "width", layout.width, alignment);
-        }
-        Flow::Row(align_items) => {
-            main_axis(&mut out, "width", layout.width);
-            let alignment = layout.align_self.unwrap_or(align_items);
-            cross_axis(&mut out, "height", layout.height, alignment);
-        }
-        Flow::Grid(columns) => {
-            for (property, mode, self_property) in
-                [("width", layout.width, "justify-self"), ("height", layout.height, "align-self")]
-            {
-                if let SizeMode::Fixed(value) = mode {
-                    let _ = write!(
-                        out,
-                        "{property}:{}px;max-{property}:100%;{self_property}:start;",
-                        SizeMode::px(value)
-                    );
-                }
-            }
-            // Within the grid (L3-F26), so the additions hold.
-            if let Some(placement) = layout.grid.map(|placement| placement.within(columns)) {
-                let _ = write!(
-                    out,
-                    "grid-area:{} / {} / span {} / span {};",
-                    placement.row + 1,
-                    placement.column + 1,
-                    placement.row_span,
-                    placement.column_span
-                );
-            }
-        }
-        Flow::Root => {
-            // The root fills the viewport (a native root fills its window)
-            // and grows with its content, which the document then scrolls.
-            match layout.height {
-                SizeMode::Fixed(value) => {
-                    let _ = write!(out, "flex:0 0 auto;height:{}px;", SizeMode::px(value));
-                }
-                SizeMode::Auto | SizeMode::Fill => out.push_str("flex:1 0 auto;"),
-            }
-            match layout.width {
-                SizeMode::Fixed(value) => {
-                    let _ = write!(out, "width:{}px;align-self:flex-start;", SizeMode::px(value));
-                }
-                SizeMode::Auto | SizeMode::Fill => out.push_str("align-self:stretch;"),
-            }
-        }
+    let mut out = size_css(flow, &Sizes::of(layout), layout.align_self, false);
+    if let (Flow::Grid(columns), Some(placement)) = (flow, layout.grid) {
+        // Within the grid (L3-F26), so the additions hold.
+        let placement = placement.within(columns);
+        let _ = write!(
+            out,
+            "grid-area:{} / {} / span {} / span {};",
+            placement.row + 1,
+            placement.column + 1,
+            placement.row_span,
+            placement.column_span
+        );
     }
     insets(&mut out, "margin", layout.margin);
     let constraints = layout.constraints;
     if constraints.min_width() > 0 {
         let _ = write!(out, "min-width:{}px;", constraints.min_width());
     }
-    if let Some(max) = constraints.max_width() {
-        let _ = write!(out, "max-width:{max}px;");
-    }
     if constraints.min_height() > 0 {
         let _ = write!(out, "min-height:{}px;", constraints.min_height());
-    }
-    if let Some(max) = constraints.max_height() {
-        let _ = write!(out, "max-height:{max}px;");
     }
     match container {
         Container::None => {}
@@ -295,11 +341,19 @@ pub fn layout_css(layout: &LayoutStyle, flow: Flow, container: &Container<'_>) -
             insets(&mut out, "padding", *padding);
             let _ = write!(
                 out,
-                "gap:{}px;align-items:{};overflow:{};",
+                "gap:{}px;align-items:{};",
                 SizeMode::px(*gap),
-                align_css(*align_items),
-                overflow_css(*overflow)
+                align_css(*align_items)
             );
+            // Last, as what it says to the children is a rule of their own.
+            match overflow {
+                Overflow::Visible => out.push_str("overflow:visible;"),
+                Overflow::Clip => out.push_str("overflow:hidden;"),
+                Overflow::Scroll => {
+                    let (own, children) = overflow_css(Keyword::Scroll);
+                    let _ = write!(out, "{own}}}&>*{{{children}");
+                }
+            }
         }
         Container::Grid(grid) => {
             let tracks = |tracks: &[Track]| -> String {
@@ -482,13 +536,29 @@ pub const LAYER_ORDER: &str = "@layer rn-base,rn-theme,rn-l,rn-v,rn-d,rn-n;";
 /// Safari on an iPhone or iPad has the property asked for, a text control has
 /// that size until something gives it one, and every size that anything gives
 /// it is at least that (`rustnative_style::web::font_size`).
+///
+/// Two rules of the engine's layout are here, for every layout class to refer
+/// to. **What a parent offers** (`--rn-all-width`, `--rn-all-height`) is its
+/// own size, with the child's margins in it. **What gives way in a row too
+/// narrow** (`--rn-give`, a flex shrink factor) is what holds text that wraps, unless
+/// the row scrolls, down to its content's least width; everything else keeps
+/// its natural size. So does a container with a maximum of its own
+/// (`--rn-give-most`): no CSS says "its content's least width, but no more
+/// than that". A child with a width or a maximum of its own is held to that and
+/// not to its content (`--rn-own-x`, from `size_css`). What is not as the
+/// engine has it is named in `docs/web/layout-mapping.md`.
 pub const BASE_CSS: &str = "*,*::before,*::after{box-sizing:border-box}\
 html,body{margin:0}\
 body{display:flex;flex-direction:column;min-height:100vh}\
 [hidden]{display:none!important}\
-.rn{min-width:0;min-height:0;margin:0}\
-.rn-col{display:flex;flex-direction:column}\
-.rn-row{display:flex;flex-direction:row}\
+:root{--rn-all-width:100%;--rn-all-height:100%}\
+.rn{min-width:0;min-height:0;margin:0;--rn-min-x:auto;--rn-own-x:initial}\
+.rn-col{display:flex;flex-direction:column;--rn-min-x:min-content;--rn-scroll-x:min-content}\
+.rn-row{display:flex;flex-direction:row;--rn-min-x:min-content;--rn-scroll-x:0}\
+.rn-row>*{min-width:var(--rn-own-x,var(--rn-min-x));--rn-room:1;--rn-give:0;--rn-give-most:0}\
+.rn-row>:is(.rn-label,.rn-check,a,.rn-row,.rn-col:not(.rn-vlist)){--rn-give:var(--rn-room)}\
+.rn-row>:is(.rn-label,.rn-check,a){--rn-give-most:var(--rn-room)}\
+.rn-button,.rn-tabs,.rn-grid{--rn-min-x:max-content}\
 .rn-grid{display:grid;grid-auto-rows:auto;grid-auto-flow:row dense;justify-content:start;align-content:start}\
 .rn-vlist{display:flex;overflow:auto}\
 .rn-spacer{flex:0 0 auto}\
@@ -547,75 +617,7 @@ fn size_mode_value(mode: SizeMode) -> SizeValue {
     }
 }
 
-/// One condition's resolved contextual state: the node's width, height,
-/// and self-alignment after the declarations that hold under it.
-fn contextual_body(
-    flow: Flow,
-    width: &SizeValue,
-    height: &SizeValue,
-    align_self: Option<Alignment>,
-    display: Option<Display>,
-) -> String {
-    let mut out = String::new();
-    let main = |out: &mut String, property: &str, value: &SizeValue| match value {
-        SizeValue::Length(length) => {
-            let _ = write!(out, "flex:0 0 auto;{property}:{length};");
-        }
-        SizeValue::Auto => {
-            let _ = write!(out, "flex:0 0 auto;{property}:auto;");
-        }
-        SizeValue::Fill => {
-            let _ = write!(out, "flex:1 0 auto;{property}:auto;");
-        }
-    };
-    let cross = |out: &mut String, property: &str, value: &SizeValue, alignment: Alignment| match (
-        alignment, value,
-    ) {
-        (Alignment::Stretch, SizeValue::Auto) | (_, SizeValue::Fill) => {
-            let _ = write!(out, "{property}:auto;align-self:stretch;");
-        }
-        (alignment, SizeValue::Auto) => {
-            let _ = write!(out, "{property}:auto;align-self:{};", align_css(alignment));
-        }
-        (alignment, SizeValue::Length(length)) => {
-            let alignment =
-                if alignment == Alignment::Stretch { Alignment::Start } else { alignment };
-            let _ = write!(
-                out,
-                "{property}:{length};max-{property}:100%;align-self:{};",
-                align_css(alignment)
-            );
-        }
-    };
-    match flow {
-        Flow::Column(align_items) => {
-            main(&mut out, "height", height);
-            cross(&mut out, "width", width, align_self.unwrap_or(align_items));
-        }
-        Flow::Row(align_items) => {
-            main(&mut out, "width", width);
-            cross(&mut out, "height", height, align_self.unwrap_or(align_items));
-        }
-        Flow::Grid(_) | Flow::Root => {
-            for (property, value) in [("width", width), ("height", height)] {
-                match value {
-                    SizeValue::Length(length) => {
-                        let _ = write!(out, "{property}:{length};");
-                    }
-                    SizeValue::Auto | SizeValue::Fill => {
-                        let _ = write!(out, "{property}:auto;");
-                    }
-                }
-            }
-        }
-    }
-    if let Some(display) = display {
-        let _ = write!(out, "display:{};", display.css());
-    }
-    out
-}
-
-/// A node's contextual declarations — width, height, self-alignment, and
+/// A node's contextual declarations — width, height, maxima, self-alignment, and
 /// display from its sets — as rule text (`&` for its class), given its
 /// typed layout and its parent's flow, or `None` when its sets have none.
 ///
@@ -644,8 +646,7 @@ pub fn node_rules(
     }
     let mut rules = String::new();
     for condition in conjunctions(contextual.iter().map(|declaration| declaration.condition)) {
-        let mut width = size_mode_value(layout.width);
-        let mut height = size_mode_value(layout.height);
+        let mut sizes = Sizes::of(layout);
         let mut align_self = layout.align_self;
         let mut display = None;
         // Every declaration that holds whenever this condition does — the
@@ -657,8 +658,16 @@ pub fn node_rules(
             }
             let value = &declaration.declaration.value;
             match declaration.declaration.property {
-                StyleProperty::Width => width = size_value(value).unwrap_or(width),
-                StyleProperty::Height => height = size_value(value).unwrap_or(height),
+                StyleProperty::Width => sizes.width = size_value(value).unwrap_or(sizes.width),
+                StyleProperty::Height => sizes.height = size_value(value).unwrap_or(sizes.height),
+                StyleProperty::MaxWidth | StyleProperty::MaxHeight => {
+                    if let Some(SizeValue::Length(max)) = size_value(value) {
+                        match declaration.declaration.property {
+                            StyleProperty::MaxWidth => sizes.max_width = Some(max),
+                            _ => sizes.max_height = Some(max),
+                        }
+                    }
+                }
                 StyleProperty::AlignSelf => {
                     align_self = match value {
                         StyleValue::Keyword(Keyword::Start) => Some(Alignment::Start),
@@ -678,7 +687,7 @@ pub fn node_rules(
                 }
             }
         }
-        let body = contextual_body(flow, &width, &height, align_self, None);
+        let body = size_css(flow, &sizes, align_self, true);
         let body = match display {
             Some(None) => format!("{body}display:none;"),
             Some(Some(kind)) => format!("{body}display:{};", kind.css()),
@@ -891,7 +900,11 @@ mod tests {
             Flow::Column(Alignment::Stretch),
             &Container::None,
         );
-        assert_eq!(css, "flex:0 0 auto;width:120px;max-width:100%;align-self:flex-start;");
+        assert_eq!(
+            css,
+            "flex:0 0 auto;width:120px;max-width:var(--rn-all-width);\
+             align-self:flex-start;"
+        );
     }
 
     #[test]
@@ -901,7 +914,10 @@ mod tests {
             Flow::Row(Alignment::Center),
             &Container::None,
         );
-        assert_eq!(css, "flex:0 0 auto;width:40px;align-self:center;");
+        assert_eq!(
+            css,
+            "flex:0 0 auto;width:40px;--rn-own-x:auto;align-self:center;max-height:var(--rn-all-height);"
+        );
     }
 
     #[test]
@@ -915,8 +931,8 @@ mod tests {
         );
         assert_eq!(
             css,
-            "flex:0 0 auto;align-self:stretch;margin-block:1px 3px;margin-inline:4px 2px;\
-             min-width:10px;max-height:90px;padding-block:8px 8px;padding-inline:8px 8px;gap:4px;\
+            "flex:0 0 auto;max-height:90px;align-self:stretch;margin-block:1px 3px;\
+             margin-inline:4px 2px;min-width:10px;padding-block:8px 8px;padding-inline:8px 8px;gap:4px;\
              align-items:stretch;overflow:hidden;"
         );
     }
@@ -982,10 +998,65 @@ mod tests {
             node_rules(&LayoutStyle::new(), Flow::Row(Alignment::Stretch), &[set], Display::Flex)
                 .expect("rules");
         // In a row, width is the main axis: a fixed width stops growing.
-        assert!(rules.starts_with("&{flex:0 0 auto;width:calc(var(--spacing) * 32);"), "{rules}");
+        assert!(
+            rules.starts_with("&{flex:0 0 auto;width:calc(var(--spacing) * 32);--rn-own-x:auto;"),
+            "{rules}"
+        );
         assert!(rules.contains("display:none;"), "{rules}");
-        assert!(rules.contains("@media (min-width: 768px){&{flex:1 0 auto;width:auto;"), "{rules}");
+        assert!(
+            rules.contains(
+                "@media (min-width: 768px){&{flex:1 var(--rn-give) auto;width:auto;\
+                 --rn-own-x:initial;"
+            ),
+            "{rules}"
+        );
         assert!(rules.contains("display:flex;"), "{rules}");
+    }
+
+    // web-cross-size: the node's own maximum took the place of the cap, so a
+    // child reached past what its parent offers.
+    #[test]
+    fn an_own_maximum_leaves_the_parents_in_place_under_every_condition() {
+        let layout = LayoutStyle::new()
+            .width(SizeMode::Fixed(500))
+            .constraints(Constraints::new().with_max_width(400));
+        let column = Flow::Column(Alignment::Start);
+        let all = "max-width:var(--rn-all-width);align-self:flex-start;";
+        let css = layout_css(&layout, column, &Container::None);
+        assert_eq!(css, format!("flex:0 0 auto;width:min(500px,400px);{all}"));
+        let set = classes!("md:w-[450px] motion-reduce:max-w-[300px] dark:w-auto");
+        let rules = node_rules(&layout, column, &[set], Display::Element).expect("rules");
+        let natural = "flex:0 0 auto;height:auto;";
+        for (condition, size) in [
+            ("(min-width: 768px)", format!("width:min(450px,400px);{all}")),
+            ("(prefers-reduced-motion: reduce)", format!("width:min(500px,300px);{all}")),
+            (
+                "(min-width: 768px) and (prefers-reduced-motion: reduce)",
+                format!("width:min(450px,300px);{all}"),
+            ),
+            (
+                "(prefers-color-scheme: dark)",
+                "width:auto;align-self:flex-start;max-width:min(400px,100%);".to_owned(),
+            ),
+        ] {
+            let body = format!("@media {condition}{{&{{{natural}{size}}}}}");
+            assert!(rules.contains(&body), "{body}\nin {rules}");
+        }
+    }
+
+    // A column with a maximum in a centred page was at the start of the page.
+    #[test]
+    fn a_filling_child_with_a_maximum_goes_where_its_parent_aligns_it() {
+        let layout = LayoutStyle::new()
+            .width(SizeMode::Fill)
+            .constraints(Constraints::new().with_max_width(400));
+        let css = |align| layout_css(&layout, Flow::Column(align), &Container::None);
+        let size = "flex:0 0 auto;width:var(--rn-all-width);max-width:400px;";
+        assert_eq!(css(Alignment::Center), format!("{size}align-self:center;"));
+        assert_eq!(css(Alignment::End), format!("{size}align-self:flex-end;"));
+        let stretched = "flex:0 0 auto;align-self:stretch;max-width:400px;";
+        assert_eq!(css(Alignment::Start), stretched);
+        assert_eq!(css(Alignment::Stretch), stretched);
     }
 
     #[test]

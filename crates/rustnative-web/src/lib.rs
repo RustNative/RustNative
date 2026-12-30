@@ -20,7 +20,7 @@
 //! let rendered = rustnative_web::render(&view, &Theme::default());
 //! assert!(rendered.html.starts_with("<div id=\"notes\" class=\"rn rn-col"));
 //! assert!(rendered.html.contains("<button type=\"button\" id=\"add\""));
-//! assert!(rendered.css(&Theme::default()).contains(".rn-col{display:flex;flex-direction:column}"));
+//! assert!(rendered.css(&Theme::default()).contains(".rn-col{display:flex;flex-direction:column"));
 //!
 //! // The same view in markup renders the same document:
 //! let markup = rustnative_core::rsx! {
@@ -58,6 +58,25 @@
 //! ```
 //!
 //! # Migration notes
+//!
+//! From the versions before `web-cross-size`: a page lays out what its
+//! container has too little room for as the engine does.
+//!
+//! - **A child is capped at what its parent offers it**,
+//!   where it has a natural size too and beside a maximum of its own. A row or
+//!   column in a narrower column no longer grows with content that cannot get
+//!   narrower: that content runs past its edge, where a container
+//!   that clips (the default) cuts it. Give it `Overflow::Scroll` where all of
+//!   it is to be reached.
+//! - **A child that fills its parent up to a maximum of its own** sits where
+//!   the parent aligns it, in the middle under `Alignment::Center`; it was at
+//!   the start.
+//! - **In a row too narrow for its children, text wraps**: a label, a link, and
+//!   the text beside a check box, a radio button or a switch give way down to
+//!   their widest word. Where a short text beside a long one is to stay whole,
+//!   give it a minimum or a fixed width.
+//! - `max-w-*` and `max-h-*` are in the node's own class (`n…`), no longer in
+//!   its set's (`d…`): [`css::is_contextual`] says so.
 //!
 //! From the versions before layer-solidity `web-hosts`:
 //!

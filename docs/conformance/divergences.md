@@ -88,6 +88,13 @@ What the suites accept from more than one backend, and why:
   where the control's window, widget, or view is drawn. On GTK and Android
   the suites run on the thread that draws, so the driver runs each frame the
   display would have asked for itself, on the same path and the real clock.
+- **A browser shares a shortage by its own rule.** No suite runs there; its
+  own tests hold it to the engine, but for this: in a row too narrow for
+  several texts a page narrows them all in proportion, where every other
+  backend begins with the longest, so a short one beside a long one can wrap
+  on the page alone (labels of 405 and 79 px in 250: 206 and 44 there, 171 and
+  79 elsewhere). A minimum or fixed width keeps it whole everywhere. The rest
+  is in `docs/web/layout-mapping.md`.
 - **The terminal works in cells.** Its layout is quantized to cells of 8 × 16
   logical pixels (`rustnative_style::TUI_UNITS`), a wheel notch scrolls three
   rows, and a resize or a drag lands on the nearest cell; the resize and drag

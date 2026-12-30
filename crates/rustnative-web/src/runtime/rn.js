@@ -1061,7 +1061,7 @@ export function hex(r, g, b, a = 255) {
 /** @type {Record<string, any>} */
 const ALIGN = { Start: "flex-start", Center: "center", End: "flex-end", Stretch: "stretch" };
 /** @type {Record<string, any>} */
-const OVERFLOW = { Visible: "visible", Clip: "hidden", Scroll: "auto" };
+const OVERFLOW = { Visible: "visible;", Clip: "hidden;", Scroll: "auto;--rn-min-x:var(--rn-scroll-x);}&>*{--rn-room:0;" };
 
 /** @param {string} property @param {any} value */
 function insetCss(property, value) {
@@ -1076,19 +1076,46 @@ function px(fixed) {
   return minOf(fixed, 2147483647);
 }
 
-/** @param {string} property @param {any} size */
-function mainAxis(property, size) {
-  if (size === "Auto") return "flex:0 0 auto;";
-  if (size === "Fill") return "flex:1 0 auto;";
-  return `flex:0 0 auto;${property}:${px(size.Fixed)}px;`;
+/// `css::Sizes::of`: by the names a declaration has for them.
+/** @param {any} layout */
+function sizesOf({ width, height, constraints = {} }) {
+  /** @param {any} size */
+  const value = (size) => (size === "Auto" ? { t: "auto" } : size === "Fill" ? { t: "fill" } : { t: "len", css: `${px(size.Fixed)}px` });
+  /** @param {any} max */
+  const most = (max) => max != null && { css: max + "px" };
+  return { width: value(width), height: value(height), "max-width": most(constraints.max_width), "max-height": most(constraints.max_height) };
 }
 
-/** @param {string} property @param {any} size @param {any} alignment */
-function crossAxis(property, size, alignment) {
-  if ((alignment === "Stretch" && size === "Auto") || size === "Fill") return "align-self:stretch;";
-  if (size === "Auto") return `align-self:${ALIGN[alignment]};`;
-  const effective = alignment === "Stretch" ? "Start" : alignment;
-  return `${property}:${px(size.Fixed)}px;max-${property}:100%;align-self:${ALIGN[effective]};`;
+/// `css::size_css`.
+/** @param {any} flow @param {any} sizes @param {any} own @param {boolean} [conditional] */
+function sizeCss(flow, sizes, own, conditional) {
+  let out = "";
+  const grid = flow.t === "grid", root = !grid && !flow.a;
+  /** @param {string} property */
+  const auto = (property) => (conditional ? property + ":auto;" : "");
+  /** @param {string} property */
+  const main = (property) => {
+    const { t, css } = sizes[property], max = sizes["max-" + property].css;
+    out += t === "len" ? `flex:0 0 auto;${property}:${css};` : `flex:${t === "fill" || root ? 1 : 0} ${property === "width" ? `var(--rn-give${max ? "-most" : ""})` : 0} auto;${auto(property)}`;
+    if (max) out += `max-${property}:${max};`;
+    if (property === "width") out += max || t === "len" ? "--rn-own-x:auto;" : conditional ? "--rn-own-x:initial;" : "";
+  };
+  /** @param {string} property @param {string} alignment @param {string} [align] */
+  const cross = (property, alignment, align = "align-self") => {
+    const { t, css } = sizes[property], max = sizes["max-" + property].css;
+    const all = root ? "" : `max-${property}:var(--rn-all-${property});`;
+    if (t === "len") out += `${property}:${max ? `min(${css},${max})` : css};${all}${align}:${ALIGN[alignment === "Stretch" ? "Start" : alignment]};`;
+    else if (t === "fill" && max && /^[CE]/.test(alignment)) out += `${property}:var(--rn-all-${property});max-${property}:${max};${align}:${ALIGN[alignment]};`;
+    else if (t === "auto" && alignment !== "Stretch") out += `${auto(property)}${align}:${ALIGN[alignment]};${!max ? all : property === "width" ? `max-width:min(${max},100%);` : `max-height:${max};`}`;
+    else out += `${auto(property)}${!grid ? align + ":stretch;" : conditional ? align + ":normal;" : ""}${max ? `max-${property}:${max};` : ""}`;
+  };
+  if (grid) { cross("width", "Stretch", "justify-self"); cross("height", "Stretch"); }
+  else {
+    const [along, across] = flow.t === "row" ? ["width", "height"] : ["height", "width"];
+    main(along);
+    cross(across, root ? "Stretch" : own ?? flow.a);
+  }
+  return out;
 }
 
 /// `css::layout_css`: `flow` is `{t: "column"|"row", a}`,
@@ -1096,38 +1123,23 @@ function crossAxis(property, size, alignment) {
 /// `{t: "grid", grid}`.
 /** @param {any} layout @param {any} flow @param {any} container */
 export function layoutCss(layout, flow, container) {
-  let out = "";
-  const { width, height } = layout;
-  if (flow.t === "column") {
-    out += mainAxis("height", height);
-    out += crossAxis("width", width, layout.align_self ?? flow.a);
-  } else if (flow.t === "row") {
-    out += mainAxis("width", width);
-    out += crossAxis("height", height, layout.align_self ?? flow.a);
-  } else if (flow.t === "grid") {
-    for (const [property, size, self] of [["width", width, "justify-self"], ["height", height, "align-self"]]) {
-      if (size.Fixed !== undefined) out += `${property}:${px(size.Fixed)}px;max-${property}:100%;${self}:start;`;
-    }
-    const placement = layout.grid;
-    if (placement) {
-      // `GridPlacement::within`: any number is brought into the grid (L3-F26).
-      const columns = maxOf(1, flow.columns), row = minOf(placement.row, 9999), column = minOf(placement.column, columns - 1);
-      out += `grid-area:${row + 1} / ${column + 1} / span ${minOf(maxOf(1, placement.row_span), 10000 - row)} / span ${minOf(maxOf(1, placement.column_span), columns - column)};`;
-    }
-  } else {
-    out += height.Fixed !== undefined ? `flex:0 0 auto;height:${px(height.Fixed)}px;` : "flex:1 0 auto;";
-    out += width.Fixed !== undefined ? `width:${px(width.Fixed)}px;align-self:flex-start;` : "align-self:stretch;";
+  let out = sizeCss(flow, sizesOf(layout), layout.align_self);
+  const placement = flow.t === "grid" && layout.grid;
+  if (placement) {
+    // `GridPlacement::within`: any number is brought into the grid (L3-F26).
+    const columns = maxOf(1, flow.columns), row = minOf(placement.row, 9999), column = minOf(placement.column, columns - 1);
+    out += `grid-area:${row + 1} / ${column + 1} / span ${minOf(maxOf(1, placement.row_span), 10000 - row)} / span ${minOf(maxOf(1, placement.column_span), columns - column)};`;
   }
   out += insetCss("margin", layout.margin);
   const constraints = layout.constraints || {};
-  for (const side of ["min_width", "max_width", "min_height", "max_height"]) {
+  for (const side of ["min_width", "min_height"]) {
     const limit = constraints[side];
-    if (side[1] === "i" ? limit > 0 : limit != null) out += `${side.replace("_", "-")}:${limit}px;`;
+    if (limit > 0) out += `${side.replace("_", "-")}:${limit}px;`;
   }
   if (container.t === "linear") {
     const style = container.style;
     out += insetCss("padding", style.padding);
-    out += `gap:${px(style.gap)}px;align-items:${ALIGN[style.align_items]};overflow:${OVERFLOW[style.overflow]};`;
+    out += `gap:${px(style.gap)}px;align-items:${ALIGN[style.align_items]};overflow:${OVERFLOW[style.overflow]}`;
   } else if (container.t === "grid") {
     const grid = container.grid;
     /** @param {any[]} list */
@@ -1286,41 +1298,6 @@ function wrap(media, selector, body) {
   return media.length === 0 ? `&${selector}{${body}}` : `@media ${media.join(" and ")}{&${selector}{${body}}}`;
 }
 
-/** @param {any} size */
-function sizeValueOf(size) {
-  if (size === "Auto") return { t: "auto" };
-  if (size === "Fill") return { t: "fill" };
-  return { t: "len", css: `${px(size.Fixed)}px` };
-}
-
-/** @param {any} flow @param {unknown} width @param {unknown} height @param {unknown} [alignSelf] */
-function contextualBody(flow, width, height, alignSelf) {
-  let out = "";
-  /** @param {string} property @param {any} value */
-  const main = (property, value) => {
-    if (value.t === "len") out += `flex:0 0 auto;${property}:${value.css};`;
-    else if (value.t === "auto") out += `flex:0 0 auto;${property}:auto;`;
-    else out += `flex:1 0 auto;${property}:auto;`;
-  };
-  /** @param {string} property @param {any} value @param {any} alignment */
-  const cross = (property, value, alignment) => {
-    if ((alignment === "Stretch" && value.t === "auto") || value.t === "fill") out += `${property}:auto;align-self:stretch;`;
-    else if (value.t === "auto") out += `${property}:auto;align-self:${ALIGN[alignment]};`;
-    else {
-      const effective = alignment === "Stretch" ? "Start" : alignment;
-      out += `${property}:${value.css};max-${property}:100%;align-self:${ALIGN[effective]};`;
-    }
-  };
-  if (flow.t === "column") { main("height", height); cross("width", width, alignSelf ?? flow.a); }
-  else if (flow.t === "row") { main("width", width); cross("height", height, alignSelf ?? flow.a); }
-  else {
-    for (const [property, value] of /** @type {any} */ ([["width", width], ["height", height]])) {
-      out += value.t === "len" ? `${property}:${value.css};` : `${property}:auto;`;
-    }
-  }
-  return out;
-}
-
 /** @type {Record<string, any>} */
 const SELF_KEYWORDS = { start: "Start", center: "Center", end: "End", stretch: "Stretch" };
 
@@ -1333,16 +1310,15 @@ export function nodeRules(layout, flow, sets, display) {
   if (contextual.length === 0) return null;
   let rules = "";
   for (const condition of conjunctions(contextual.map((entry) => entry.c))) {
-    let width = sizeValueOf(layout.width);
-    let height = sizeValueOf(layout.height);
+    /** @type {any} */
+    const sizes = sizesOf(layout);
     let alignSelf = layout.align_self ?? null;
     /** @type {any} */
     let shown;
     for (const entry of contextual) {
       if (!implies(condition, entry.c)) continue;
       const value = entry.v;
-      if (entry.p === "width" && value.t !== "none") width = value;
-      else if (entry.p === "height" && value.t !== "none") height = value;
+      if (entry.p in sizes) { if (value.t !== "none") sizes[entry.p] = value; }
       else if (entry.p === "align-self") {
         if (value.t === "auto") alignSelf = null;
         else if (SELF_KEYWORDS[value.t]) alignSelf = SELF_KEYWORDS[value.t];
@@ -1351,7 +1327,7 @@ export function nodeRules(layout, flow, sets, display) {
         else if (value.t === "shown") shown = true;
       }
     }
-    let body = contextualBody(flow, width, height, alignSelf);
+    let body = sizeCss(flow, sizes, alignSelf, true);
     if (shown === false) body += "display:none;";
     else if (shown === true) body += `display:${display};`;
     const { media, sel } = conditionCss(condition);

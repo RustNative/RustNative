@@ -102,6 +102,64 @@ fn far_apart() -> Node {
     Node::row_with_layout("far-apart", [Node::label("far", "Far")], LayoutStyle::new(), style)
 }
 
+/// Every kind of size with every alignment, with and without maxima of its
+/// own, typed and declared, in every container.
+fn every_size() -> Vec<Node> {
+    use rustnative_core::{Alignment, Overflow};
+    let alignments = [Alignment::Start, Alignment::Center, Alignment::End, Alignment::Stretch];
+    let declared = [
+        None,
+        Some(classes!("w-[500px] max-w-[400px] md:h-auto md:max-h-[90px] dark:w-full")),
+        Some(classes!("md:w-auto h-[70px] self-end dark:max-w-32 overflow-scroll")),
+        Some(classes!("md:overflow-hidden overflow-visible h-full")),
+    ];
+    let children = |of: &str| {
+        let mut children = Vec::new();
+        for (index, own) in [None].into_iter().chain(alignments.map(Some)).enumerate() {
+            for (size, mode) in
+                [SizeMode::Auto, SizeMode::Fill, SizeMode::Fixed(500)].into_iter().enumerate()
+            {
+                for (max, declared) in declared.into_iter().enumerate() {
+                    let mut layout = LayoutStyle::new().width(mode).height(mode);
+                    if let Some(own) = own {
+                        layout = layout.align_self(own);
+                    }
+                    if max % 2 == 1 {
+                        let most = Constraints::new().with_max_width(200).with_max_height(80);
+                        layout = layout.constraints(most);
+                    }
+                    let key = format!("{of}-{index}-{size}-{max}");
+                    let style = RowStyle::new();
+                    let node = Node::row_with_layout(key, [], layout, style);
+                    children.push(match declared {
+                        Some(set) => node.with_class(set),
+                        None => node,
+                    });
+                }
+            }
+        }
+        children
+    };
+    let mut out = vec![Node::grid(
+        "cells",
+        GridStyle::new([Track::Fixed(80), Track::Auto]),
+        LayoutStyle::new(),
+        children("cell"),
+    )];
+    for (index, align) in alignments.into_iter().enumerate() {
+        for overflow in [Overflow::Visible, Overflow::Clip, Overflow::Scroll] {
+            let (row, column) = (RowStyle::new(), ColumnStyle::new());
+            let (row, column) = (row.align_items(align), column.align_items(align));
+            let key = format!("in-{index}");
+            let (plain, items) = (LayoutStyle::new(), children(&key));
+            let style = row.overflow(overflow);
+            out.push(Node::row_with_layout("row", items.clone(), plain, style));
+            out.push(Node::column_with_layout("column", items, plain, column.overflow(overflow)));
+        }
+    }
+    out
+}
+
 fn corpus() -> Vec<Node> {
     let item = |text: &str| {
         Node::label(text.to_lowercase(), text)
@@ -354,6 +412,7 @@ fn the_javascript_realizer_writes_what_the_rust_one_writes() {
     corpus.extend(kept_lists());
     corpus.extend(Kind::ALL.iter().map(|kind| kind.node("held", &kind.first(), true)));
     corpus.push(Kind::Select.node("held", &Choice(None), true));
+    corpus.extend(every_size());
     let cases: Vec<Value> = corpus
         .iter()
         .flat_map(|node| flows.iter().map(move |flow| (node, flow)))
