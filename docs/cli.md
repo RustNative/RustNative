@@ -27,6 +27,9 @@ describes every command; the other pages here describe what each is for.
   archives over 4 GiB or 65 535 files.
 - `SOURCE_DATE_EPOCH` has to be a number when it is set.
 - `package android` fails when Gradle leaves more than one package.
+- `package` refuses `--sign`, `--password-env`, and `--appinstaller` where no
+  MSIX is made: for every platform but `windows`, and with `--format zip`. It
+  ignored them.
 
 **Checks**
 

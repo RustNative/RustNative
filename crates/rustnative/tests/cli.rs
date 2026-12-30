@@ -141,6 +141,47 @@ fn linux_is_built_on_linux_and_the_error_says_where() {
     assert!(message.contains("build for Linux on Linux") && message.contains("WSL"), "{message}");
 }
 
+// Found in the review of the command line, 15: `package linux --sign key.pfx`
+// made an unsigned package and ended well.
+#[test]
+fn an_msix_s_options_are_refused_for_every_other_package() {
+    // No project, so that nothing could be built if they were not.
+    let folder = scratch("package-options");
+    let package = |arguments: &[&str]| {
+        let output =
+            rustnative().current_dir(&folder).arg("package").args(arguments).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}: {}", stderr(&output));
+        stderr(&output)
+    };
+    for platform in
+        [&["linux"][..], &["android"], &["tui"], &["web"], &["windows", "--format", "zip"]]
+    {
+        for option in [
+            &["--sign", "key.pfx"][..],
+            &["--sign", "key.pfx", "--password-env", "PATH"],
+            &["--appinstaller", "https://example.com"],
+        ] {
+            let error = package(&[platform, option].concat());
+            let expected = format!("{} is for the MSIX of `package windows` only", option[0]);
+            assert!(error.contains(&expected), "{platform:?} {option:?}: {error}");
+        }
+    }
+    assert!(package(&["android", "--sign", "key.pfx"]).contains("[android.keystore]"));
+    // Where they belong, something else is wrong: there is no project.
+    for arguments in [&["windows"][..], &["windows", "--format", "msix"]] {
+        let error = package(&[arguments, &["--sign", "key.pfx"]].concat());
+        assert!(!error.contains("only"), "{arguments:?}: {error}");
+    }
+    // Where there is no package at all, that is what is said.
+    let output = rustnative()
+        .current_dir(&folder)
+        .args(["package", "macos", "--sign", "key.pfx"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+    assert!(stderr(&output).contains("no backend for macos yet"), "{}", stderr(&output));
+}
+
 #[test]
 fn an_unknown_platform_is_a_usage_error() {
     let project = new_project("unknown-platform");

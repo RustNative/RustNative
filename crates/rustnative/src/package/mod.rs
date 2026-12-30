@@ -75,7 +75,8 @@ impl Format {
         matches!(self, Self::Zip | Self::All)
     }
 
-    const fn wants_msix(self) -> bool {
+    /// Whether an MSIX is among what this format makes.
+    pub(crate) const fn wants_msix(self) -> bool {
         matches!(self, Self::Msix | Self::All)
     }
 

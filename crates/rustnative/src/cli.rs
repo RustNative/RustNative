@@ -389,7 +389,7 @@ enum Command {
         /// Which package to produce.
         #[arg(long, value_enum, default_value = "all")]
         format: crate::package::Format,
-        /// A `.pfx` certificate to sign the MSIX with.
+        /// A `.pfx` certificate to sign the MSIX with (`package windows`).
         #[arg(long, value_name = "CERT")]
         sign: Option<PathBuf>,
         /// The environment variable holding the certificate's password.
@@ -426,6 +426,16 @@ impl Cli {
     pub fn run(self) -> Result<()> {
         let here = std::env::current_dir()
             .map_err(|cause| Error::Io { what: "find the current folder".to_owned(), cause })?;
+        if let Command::Package { platform, format, sign, appinstaller, .. } = &self.command {
+            // `--password-env` does not go without `--sign`.
+            for (option, given) in
+                [("--sign", sign.is_some()), ("--appinstaller", appinstaller.is_some())]
+            {
+                if given {
+                    only_for_an_msix(option, *platform, *format)?;
+                }
+            }
+        }
         match self.command {
             Command::New { name, path, framework_path, syntax, web } => {
                 let parent = path.unwrap_or_else(|| here.clone());
@@ -1038,6 +1048,26 @@ pub enum BindgenLanguage {
     Csharp,
     /// The Rust implementation shims.
     Rust,
+}
+
+/// Refuses `option`, which says something of an MSIX, for a package that is
+/// none: an unsigned one would pass for signed.
+fn only_for_an_msix(
+    option: &str,
+    platform: Platform,
+    format: crate::package::Format,
+) -> Result<()> {
+    let instead = match platform {
+        Platform::Windows if format.wants_msix() => return Ok(()),
+        Platform::Windows => "give --format msix or all",
+        Platform::Android if option == "--sign" => {
+            "an Android package is signed with the keystore that `[android.keystore]` names in \
+             rustnative.toml"
+        }
+        _ if platform.backend().is_none() => return Ok(()),
+        _ => "leave it out",
+    };
+    Err(Error::Usage(format!("{option} is for the MSIX of `package windows` only: {instead}")))
 }
 
 #[cfg(test)]
