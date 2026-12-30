@@ -29,27 +29,34 @@ fn the_core_fakes_keep_every_contract_they_offer() {
 }
 
 // A million polls were the limit: a third of a second, in which a busy disk
-// had not written the document of the suite.
+// had not written the document of the suite. The thread that writes here waits
+// for no time: it gives a suite that does not sleep its turns to ask again.
 #[test]
 fn a_suite_sleeps_until_what_it_waits_for_wakes_it() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::task::Poll;
-    let written = Arc::new(AtomicBool::new(false));
-    let mut polls = 0;
+    // A thread may also wake for no reason, now and then.
+    const MANY: usize = 10;
+    let (written, polls) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
     services::block_on(std::future::poll_fn(|context| {
-        polls += 1;
-        if polls == 1 {
-            let (written, waker) = (Arc::clone(&written), context.waker().clone());
+        if polls.fetch_add(1, Ordering::AcqRel) == 0 {
+            let (written, polls) = (Arc::clone(&written), Arc::clone(&polls));
+            let waker = context.waker().clone();
             std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                for _ in 0..100_000 {
+                    if polls.load(Ordering::Acquire) >= MANY {
+                        break;
+                    }
+                    std::thread::yield_now();
+                }
                 written.store(true, Ordering::Release);
                 waker.wake();
             });
         }
         if written.load(Ordering::Acquire) { Poll::Ready(()) } else { Poll::Pending }
     }));
-    // A thread may also wake for no reason, now and then.
-    assert!(polls < 10, "asked {polls} times");
+    let polls = polls.load(Ordering::Acquire);
+    assert!(polls < MANY, "asked {polls} times");
 }
 
 // Task 3.10 step 2: what a backend runs, and what it may leave out.
