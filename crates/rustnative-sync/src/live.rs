@@ -3482,6 +3482,8 @@ struct ClientInner {
 #[derive(Default)]
 struct ClientState {
     tree: Option<WireNode>,
+    /// Where nodes of `tree` draw the text being typed.
+    carets: Arc<Carets>,
     acknowledged: u64,
     session: Option<String>,
     /// The session's secret, which a resume presents.
@@ -3550,7 +3552,38 @@ const OUTDATED_RETRY: Duration = Duration::from_secs(5);
 /// The most bytes of text a client joins into one event.
 const MAX_JOINED: usize = 4096;
 
+/// Where nodes draw the text being typed, by the wire key of each.
+type Carets = BTreeMap<String, rustnative_core::Rect>;
+
+/// Whether `tree` has a node `key`.
+fn has(tree: &WireNode, key: &str) -> bool {
+    tree.key == key
+        || matches!(
+            &tree.content,
+            WireKind::Column { children, .. } | WireKind::Row { children, .. }
+                if children.iter().any(|child| has(child, key))
+        )
+}
+
 impl ClientState {
+    /// Shows `tree`. A caret goes with its node: one that comes back is a new
+    /// one, for the session too.
+    fn show(&mut self, tree: WireNode) {
+        if self.carets.keys().any(|key| !has(&tree, key)) {
+            Arc::make_mut(&mut self.carets).retain(|key, _| has(&tree, key));
+        }
+        self.tree = Some(tree);
+    }
+
+    /// The caret of node `target` is at `area`.
+    fn caret(&mut self, target: String, (left, top, width, height): (i32, i32, i32, i32)) {
+        // A tree may have been cut above it.
+        if self.tree.as_ref().is_some_and(|tree| has(tree, &target)) {
+            let area = rustnative_core::Rect::new(left, top, width, height);
+            Arc::make_mut(&mut self.carets).insert(target, area);
+        }
+    }
+
     /// The server says which session this connection is. Another than the
     /// one before is a fresh start (this one was gone, and no sealed state
     /// of it was accepted): what was done in the old one is not done to it.
@@ -3559,6 +3592,7 @@ impl ClientState {
             self.unacknowledged.clear();
             self.waiting.clear();
             self.moves.clear();
+            self.carets = Arc::default();
         }
         self.session = Some(session);
         self.secret = Some(Secret::new(secret));
@@ -3967,7 +4001,7 @@ impl LiveClient {
                             Ok(ServerFrame::Tree { tree, acknowledged, snapshot, sealed, refused }) => {
                                 {
                                     let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
-                                    state.tree = Some(*tree);
+                                    state.show(*tree);
                                     state.answer(Answer { acknowledged, snapshot, sealed, refused });
                                 }
                                 inner.unsent.notify_one();
@@ -4005,14 +4039,17 @@ impl LiveClient {
                                 inner.state.lock().unwrap_or_else(PoisonError::into_inner).watched = keys;
                                 inner.changed.send_modify(|version| *version += 1);
                             }
-                            // This client never asks for elements, a native
-                            // client's keys reach the server as they are, and
-                            // its host draws no caret of a session's.
-                            Ok(
-                                ServerFrame::Dom { .. }
-                                | ServerFrame::Shortcuts { .. }
-                                | ServerFrame::Caret { .. },
-                            ) => {}
+                            Ok(ServerFrame::Caret { target, area }) => {
+                                inner
+                                    .state
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .caret(target, area);
+                                inner.changed.send_modify(|version| *version += 1);
+                            }
+                            // This client never asks for elements, and a native
+                            // client's keys reach the server as they are.
+                            Ok(ServerFrame::Dom { .. } | ServerFrame::Shortcuts { .. }) => {}
                             // Of a later build: a frame, or a control in the
                             // tree, this one does not know. What was shown
                             // stays; what was done is answered.
@@ -4199,6 +4236,7 @@ impl LiveClient {
             view: state.view(),
             snapshot: state.snapshot.clone(),
             settled: state.is_settled(),
+            carets: Arc::clone(&state.carets),
         };
         drop(state);
         let changed = async move {
@@ -4304,6 +4342,24 @@ pub struct Seen {
     /// Whether the server has done all that was done here: its state then has
     /// everything.
     pub settled: bool,
+    /// Where nodes of the view that draw their own text draw what is being
+    /// typed, in the node's own coordinates, by the key each arrived under. A
+    /// component that shows the view itself gives them to its host with
+    /// [`InputRequests::set_arrived_caret_area`](rustnative_core::InputRequests::set_arrived_caret_area),
+    /// when they change, as [`RemoteView`] does: the input method shows its
+    /// candidates there. The host forgets the caret of a node that was not
+    /// shown for a while. To tell the same one again does no harm, so when in
+    /// doubt tell all.
+    pub carets: Arc<BTreeMap<String, rustnative_core::Rect>>,
+}
+
+/// Tells the host the carets in `now` that it was not told: `told` is what this
+/// view told it.
+fn tell_carets(told: &mut Arc<Carets>, now: Arc<Carets>, input: &rustnative_core::InputRequests) {
+    for (key, area) in now.iter().filter(|(key, area)| told.get(*key) != Some(*area)) {
+        input.set_arrived_caret_area(key, *area);
+    }
+    *told = now;
 }
 
 /// Shows the new value `event` is in its control in `tree`.
@@ -4376,6 +4432,8 @@ fn show(content: &mut WireKind, event: &WireEvent) {
 /// tree, reconciled like any other; its events go to the server.
 pub struct RemoteView {
     client: LiveClient,
+    /// The carets the host was told.
+    carets: Arc<Carets>,
 }
 
 /// A remote tree arrived.
@@ -4386,7 +4444,7 @@ impl Component for RemoteView {
     type Props = LiveClient;
     type Message = Changed;
     fn new(client: LiveClient) -> Self {
-        Self { client }
+        Self { client, carets: Arc::default() }
     }
     fn props(&self) -> &LiveClient {
         &self.client
@@ -4406,6 +4464,7 @@ impl Component for RemoteView {
             changed.await;
             Changed
         });
+        tell_carets(&mut self.carets, seen.carets, &context.input());
         connected(seen.view)
     }
 }
@@ -4514,6 +4573,8 @@ pub struct Subtree {
     frozen: Option<Node>,
     /// Once on the client: the state it started from.
     local: Option<Carried>,
+    /// The carets the host was told.
+    carets: Arc<Carets>,
 }
 
 /// The state a subtree carried from the server (none: a fresh start).
@@ -4524,7 +4585,7 @@ impl Component for Subtree {
     type Props = SubtreeProps;
     type Message = Changed;
     fn new(props: SubtreeProps) -> Self {
-        Self { props, frozen: None, local: None }
+        Self { props, frozen: None, local: None, carets: Arc::default() }
     }
     fn props(&self) -> &SubtreeProps {
         &self.props
@@ -4541,6 +4602,9 @@ impl Component for Subtree {
         }
     }
     fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, Changed>) -> Node {
+        // Where the session is not shown its nodes go, and their carets with
+        // them: they are told again when it is.
+        let mut told = std::mem::take(&mut self.carets);
         let mount = match self.props.mode {
             RenderMode::ClientInteractive => {
                 self.local.get_or_insert(Carried(None));
@@ -4577,7 +4641,12 @@ impl Component for Subtree {
             changed.await;
             Changed
         });
-        if still { Node::label("loading", "Loading…") } else { connected(seen.view) }
+        if still {
+            return Node::label("loading", "Loading…");
+        }
+        tell_carets(&mut told, seen.carets, &context.input());
+        self.carets = told;
+        connected(seen.view)
     }
 }
 

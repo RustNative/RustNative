@@ -521,7 +521,7 @@ fn own_key(key: &str) -> Option<&str> {
 /// any other key (a component's node, a node without a key, a form
 /// [`key_of`] never writes) gets an identity of its own that gives the key
 /// back. Neither is pinned (see `NodeId::from_key`).
-fn wire_id(key: &str) -> NodeId {
+pub(crate) fn wire_id(key: &str) -> NodeId {
     match own_key(key) {
         Some(local) => NodeId::from_wire(local, true),
         None => NodeId::from_wire(key, false),
@@ -1331,6 +1331,69 @@ mod tests {
         let mut tree = crate::ComponentTree::new(Paths(paths));
         assert!(tree.render().is_ok());
         tree
+    }
+
+    /// Shows a tree read off a wire, and says where each node's caret is. With
+    /// a number, a component of its own does so.
+    struct Shows(u8);
+
+    /// Keys of a root's nodes, of components' nodes, and of one without a key.
+    const SENT: [&str; 6] = ["editor", "~a~b", "~#7", "7~editor", "/form~editor", "#7"];
+
+    impl crate::Component for Shows {
+        type Props = u8;
+        type Message = ();
+        fn new(depth: u8) -> Self {
+            Self(depth)
+        }
+        fn props(&self) -> &u8 {
+            &self.0
+        }
+        fn set_props(&mut self, depth: u8) {
+            self.0 = depth;
+        }
+        fn view(&self) -> Node {
+            Node::column("shows", [])
+        }
+        fn update(&mut self, _: crate::Event) {}
+        fn render(&mut self, context: &mut crate::ComponentContext<'_, ()>) -> Node {
+            if let Some(depth) = self.0.checked_sub(1) {
+                let shown = context.child_with_props::<Self, _>("shown", depth, Self::new);
+                return Node::column("shows", [shown]);
+            }
+            let node = |key: &str| {
+                let mut wire = WireNode::from_node(&Node::label("x", ""));
+                wire.key = key.into();
+                wire.into_node()
+            };
+            for (at, key) in (0..).zip(SENT) {
+                context.input().set_arrived_caret_area(key, crate::Rect::new(at, 0, 1, 1));
+            }
+            Node::column("sent", SENT.map(node))
+        }
+    }
+
+    #[test]
+    fn a_caret_is_told_of_the_node_that_arrived_under_its_key() {
+        for depth in 0..3 {
+            let mut tree = crate::ComponentTree::new(Shows(depth));
+            assert!(tree.last_render_error().is_none());
+            let mut shown = Vec::new();
+            tree.view().visit(&mut |node, _, _| {
+                if matches!(node, Node::Label(_)) {
+                    shown.push(node.id());
+                }
+            });
+            assert_eq!(shown.len(), SENT.len());
+            let told: Vec<_> = (0..)
+                .zip(shown)
+                .map(|(at, node)| {
+                    let area = crate::Rect::new(at, 0, 1, 1);
+                    crate::InputRequest::SetCaretArea { node, area }
+                })
+                .collect();
+            assert_eq!(tree.take_input_requests(), told, "{depth} components above it");
+        }
     }
 
     // L7-F17: by its number in the tree, a component was another one to

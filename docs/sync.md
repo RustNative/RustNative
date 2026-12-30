@@ -476,8 +476,10 @@ Application::new(RemoteView::new(client), window)
     keeps the medium size class it started with. `WireEvent::Composition` and
     `ServerFrame::Caret` are new variants, which an exhaustive `match` has to
     name. An older client passes over a `caret` frame, and an older server
-    acknowledges a `composition` event and does nothing. `LiveClient` passes
-    over `caret` too.
+    acknowledges a `composition` event and does nothing. `RemoteView` and
+    `Subtree` tell their host the caret; a component of your own that shows
+    `LiveClient::now` gives it `Seen::carets` with
+    `InputRequests::set_arrived_caret_area`, when they change.
   - **Migration (layer-solidity A51).** A `dom` frame names an image by its
     address in the application's image store instead of carrying it, where the
     server is mounted on one (`LiveServer::mount`, which says who can fetch

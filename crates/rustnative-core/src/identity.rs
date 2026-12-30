@@ -422,6 +422,19 @@ impl NodeId {
             .with(|interner| interner.borrow().entries.get(&local).is_some_and(|entry| entry.wire))
     }
 
+    /// What a component tree calls the node that its component `owner` calls
+    /// this.
+    ///
+    /// A node read off a wire under a component's key is scoped under the
+    /// root component too, so every such node a tree holds has an owner,
+    /// and `wire::key_of` can write it in a form no node of this tree's own
+    /// takes (U37 fix round 2, R1: two mounts, or such a wire key and an own
+    /// key, never share one). A server root key is read as this tree's own
+    /// key, by design, and is scoped as one (U37 fix round 3, N3).
+    pub(crate) fn below(self, owner: ComponentId) -> Self {
+        if owner == ComponentId::ROOT && !self.is_wire() { self } else { Self::scoped(owner, self) }
+    }
+
     /// The wire key this node arrived under, for a node read off a wire
     /// under a key that is not a root key (see [`Self::from_wire`]).
     pub(crate) fn wire_key(self) -> Option<String> {

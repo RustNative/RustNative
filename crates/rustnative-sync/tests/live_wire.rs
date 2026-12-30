@@ -704,6 +704,86 @@ async fn a_native_client_counts_what_a_drain_tells_of() {
     assert_eq!((client.undelivered(), client.refused()), (1, 0));
 }
 
+// A caret is its node's: one that comes back under the same key is new to the
+// host, which has to be told again, and only of what the session says of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_native_client_keeps_a_caret_for_as_long_as_its_node_is_shown() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let (say, mut said) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    tokio::spawn(async move {
+        // Each welcome is on a connection of its own.
+        let mut socket = None;
+        while let Some(frame) = said.recv().await {
+            if frame["frame"] == "welcome" {
+                drop(socket.take());
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut next = tokio_tungstenite::accept_async(stream).await.unwrap();
+                next.next().await.unwrap().unwrap();
+                socket = Some(next);
+            }
+            let socket = socket.as_mut().unwrap();
+            socket.send(Message::Text(frame.to_string())).await.unwrap();
+        }
+    });
+    let client = LiveClient::connect(&url);
+    let welcome = |session: &str| json!({ "frame": "welcome", "protocol": 1, "session": session, "secret": "b" });
+    let caret =
+        |key: &str, left: i32| json!({ "frame": "caret", "target": key, "area": [left, 3, 2, 20] });
+    let shown = std::cell::Cell::new(0);
+    // A tree with these nodes, which says which one it is.
+    let tree = |keys: &[&str]| {
+        shown.set(shown.get() + 1);
+        let nodes = keys.iter().map(|key| Node::column(*key, []));
+        let nodes = nodes.chain([Node::label("shown", shown.get().to_string())]);
+        // The editors are not the root's own children.
+        let page = Node::column("page", [Node::row("line", nodes)]);
+        let frame = ServerFrame::Tree {
+            tree: Box::new(WireNode::from_node(&page)),
+            acknowledged: 0,
+            snapshot: None,
+            sealed: None,
+            refused: Vec::new(),
+        };
+        serde_json::to_value(frame).unwrap()
+    };
+    let last = || {
+        let view = client.view().map(|view| format!("{view:?}")).unwrap_or_default();
+        view.contains(&format!("text: \"{}\"", shown.get()))
+    };
+    let has = |wanted: &[(&str, i32)]| {
+        let carets = client.now().0.carets;
+        let lefts: Vec<_> = carets.iter().map(|(key, area)| (key.as_str(), area.x)).collect();
+        lefts == wanted
+    };
+
+    say.send(welcome("one")).unwrap();
+    say.send(tree(&["left", "right"])).unwrap();
+    say.send(caret("left", 1)).unwrap();
+    say.send(caret("right", 2)).unwrap();
+    // Of a node the client was not shown.
+    say.send(caret("nowhere", 3)).unwrap();
+    say.send(caret("left", 4)).unwrap();
+    until("both carets", || has(&[("left", 4), ("right", 2)])).await;
+
+    say.send(tree(&["right"])).unwrap();
+    until("the tree without one", last).await;
+    assert!(has(&[("right", 2)]), "the other stays");
+    say.send(tree(&["left", "right"])).unwrap();
+    until("the tree with both", last).await;
+    assert!(has(&[("right", 2)]), "{:?}", client.now().0.carets);
+
+    // The same session on another connection, and then another session.
+    say.send(welcome("one")).unwrap();
+    say.send(tree(&["left", "right"])).unwrap();
+    until("the session's tree", last).await;
+    assert!(has(&[("right", 2)]), "{:?}", client.now().0.carets);
+    say.send(welcome("two")).unwrap();
+    say.send(tree(&["left", "right"])).unwrap();
+    until("the other session's tree", last).await;
+    assert!(has(&[]), "{:?}", client.now().0.carets);
+}
+
 /// A server that says to its first connection that it speaks only `protocol`,
 /// and then goes on as a real one would.
 async fn outdated_first(protocol: u32) -> String {

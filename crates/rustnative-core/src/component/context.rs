@@ -294,6 +294,14 @@ impl InputRequests {
         let node = self.global(key.as_ref());
         self.sink.borrow_mut().push_back(InputRequest::SetCaretArea { node, area });
     }
+
+    /// [`Self::set_caret_area`] for a node of a tree that this component read
+    /// off a wire and shows ([`crate::wire::WireNode::into_node`]), by the key
+    /// it arrived under ([`crate::wire::arrived_key`]).
+    pub fn set_arrived_caret_area(&self, key: &str, area: Rect) {
+        let node = crate::wire::wire_id(key).below(self.owner);
+        self.sink.borrow_mut().push_back(InputRequest::SetCaretArea { node, area });
+    }
 }
 
 /// A request from a component to the platform backend about animation,

@@ -307,7 +307,14 @@ impl Component for Screen {
     fn view(&self) -> Node {
         Node::column("screen", [])
     }
-    fn update(&mut self, _: Event) {}
+    fn update(&mut self, event: Event) {
+        // What is typed in no node names the mode.
+        if let Event::TextInput { target: None, text } = event {
+            let here = text == "client";
+            self.props.mode =
+                if here { RenderMode::ClientInteractive } else { RenderMode::ServerInteractive };
+        }
+    }
     fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, ()>) -> Node {
         let subtree =
             context.child_with_props::<Subtree, _>("counter", self.props.clone(), Subtree::new);
@@ -2290,6 +2297,160 @@ async fn a_page_is_told_the_caret_a_session_names_on_every_connection() {
     let mut page = raw_hello(&url, hello).await;
     assert_eq!(next_frame(&mut page, "welcome").await.unwrap()["session"], welcome["session"]);
     assert_eq!(next_frame(&mut page, "caret").await.unwrap()["area"], json!([24, 3, 2, 20]));
+}
+
+/// The editor as another component's.
+struct Desk(());
+
+impl Component for Desk {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(())
+    }
+    fn props(&self) -> &() {
+        &self.0
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("desk", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, ()>) -> Node {
+        let editor = context.child::<Editor>("part");
+        Node::column("desk", [editor])
+    }
+}
+
+struct DeskApp;
+
+impl LiveApp for DeskApp {
+    type Root = Desk;
+    fn root(&self, _: Option<Value>) -> Desk {
+        Desk(())
+    }
+}
+
+/// The carets a host is told, once there is one.
+async fn carets(tree: &mut ComponentTree) -> Vec<(NodeId, rustnative_core::Rect)> {
+    use rustnative_core::InputRequest;
+    within("a caret", async {
+        loop {
+            tree.pump_tasks();
+            let asked = tree.take_input_requests().into_iter();
+            let told: Vec<_> = asked
+                .filter_map(|request| match request {
+                    InputRequest::SetCaretArea { node, area } => Some((node, area)),
+                    _ => None,
+                })
+                .collect();
+            if !told.is_empty() {
+                return told;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+}
+
+fn editor_of(tree: &ComponentTree) -> Option<NodeId> {
+    let mut editor = None;
+    tree.view().visit(&mut |node, _, _| {
+        let key = rustnative_core::wire::arrived_key(node.id()).unwrap_or_default();
+        if key == "editor" || key.ends_with("~editor") {
+            editor = Some(node.id());
+        }
+    });
+    editor
+}
+
+/// Types in the editor of the session that `client` shows in `tree`.
+async fn types_beside_its_caret(client: &LiveClient, mut tree: ComponentTree, what: &str) {
+    use rustnative_core::Rect;
+    until("the first tree", || label(client, "heard").is_some()).await;
+    assert!(tree.render().is_ok());
+    let editor = editor_of(&tree).expect("the view shows the editor");
+    let letter = || Event::TextInput { target: Some(editor), text: "a".into() };
+    tree.dispatch(Event::FocusGained { target: editor });
+    for heard in 1..=2 {
+        tree.dispatch(letter());
+        let told = carets(&mut tree).await;
+        assert_eq!(told, [(editor, Rect::new(12 * heard, 3, 2, 20))], "{what}");
+    }
+
+    // What is shown again and again is told once.
+    tree.dispatch(Event::FocusLost { target: editor });
+    within("the focus leaving", async {
+        while !text_of(&tree, "heard").is_some_and(|heard| heard.ends_with("out editor")) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            tree.pump_tasks();
+        }
+    })
+    .await;
+    assert_eq!(tree.take_input_requests(), [], "{what}");
+}
+
+// A native client passed over where its session's editor draws the text: the
+// host's input method showed its candidates in the editor's corner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_native_host_is_told_the_caret_a_session_names() {
+    use rustnative_sync::live::RemoteView;
+    let (server, alone) = editor_server().await;
+    let nested = LiveServer::new(DeskApp, Duration::from_secs(30));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let part = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(nested.serve(listener));
+    for (url, whose) in [(&alone, "the root's"), (&part, "a component's")] {
+        let client = LiveClient::connect(url);
+        let tree = ComponentTree::new(RemoteView::new(client.clone()));
+        types_beside_its_caret(&client, tree, &format!("{whose} editor, in a window")).await;
+
+        let client = LiveClient::connect(url);
+        let tree = ComponentTree::new(Screen::new(SubtreeProps {
+            name: "editor".into(),
+            mode: RenderMode::ServerInteractive,
+            client: client.clone(),
+            modules: ClientModules::new(),
+        }));
+        types_beside_its_caret(&client, tree, &format!("{whose} editor, in a part")).await;
+
+        // Another view of it is told at once, on another connection too.
+        if url == &alone {
+            server.drop_connections();
+            until("the reconnect", || client.is_connected()).await;
+        }
+        let mut again = ComponentTree::new(RemoteView::new(client.clone()));
+        assert!(again.render().is_ok());
+        assert_eq!(carets(&mut again).await.len(), 1, "{whose} editor");
+    }
+}
+
+// A host forgets the caret of a node that is gone, and the part did not know
+// that its session's nodes had been.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_part_shown_from_its_session_again_tells_its_caret_again() {
+    let (_server, url) = editor_server().await;
+    let client = LiveClient::connect(&url);
+    until("the first tree", || label(&client, "heard").is_some()).await;
+    let modules = ClientModules::new();
+    modules.register::<Counter>("editor", |snapshot| snapshot);
+    let mut tree = ComponentTree::new(Screen::new(SubtreeProps {
+        name: "editor".into(),
+        mode: RenderMode::ServerInteractive,
+        client: client.clone(),
+        modules,
+    }));
+    let editor = editor_of(&tree).expect("the session's view");
+    tree.dispatch(Event::TextInput { target: Some(editor), text: "a".into() });
+    let told = carets(&mut tree).await;
+    assert_eq!(told.len(), 1);
+
+    let mode = |name: &str| Event::TextInput { target: None, text: name.into() };
+    tree.dispatch(mode("client"));
+    assert_eq!((editor_of(&tree), tree.take_input_requests().len()), (None, 0));
+    tree.dispatch(mode("server"));
+    assert_eq!(editor_of(&tree), Some(editor), "the same node to a host");
+    assert_eq!(carets(&mut tree).await, told);
 }
 
 /// A message with a number, in German.
