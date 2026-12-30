@@ -3299,7 +3299,7 @@ class Host {
         setTimeout(() => { for (const [other, was] of others) if (was) other.setAttribute("tabindex", was); else other.removeAttribute("tabindex"); });
       }
       const bar = target.parentElement, ahead = getComputedStyle(bar).direction === "rtl" ? -1 : 1;
-      const step = { ArrowRight: ahead, ArrowLeft: -ahead, ArrowDown: 1, ArrowUp: -1 }[key];
+      const step = (/** @type {any} */ ({ ArrowRight: ahead, ArrowLeft: -ahead, ArrowDown: 1, ArrowUp: -1 }))[key];
       const next = all[(at + step + all.length) % all.length];
       // Not across a row or along a column, nor where the key moved the focus.
       if (!step || bar.matches(/[RL]/.test(key) ? ".rn-col" : ".rn-row") || event.shiftKey || next === target || !target.matches(":focus")) return;
