@@ -461,6 +461,17 @@ pub(crate) fn gamepad(
     .unwrap_or(false)
 }
 
+/// Something of the host's that comes with no configuration change may be
+/// another now: animations, high contrast
+/// text.
+pub(crate) fn host_changed() {
+    post(Work::Call(Box::new(|registry| {
+        if let Err(error) = registry.refresh_host_traits() {
+            rustnative_core::log::error(&format!("the host's traits were not read: {error}"));
+        }
+    })));
+}
+
 pub(crate) fn device_removed(device: i32) {
     post(Work::Call(Box::new(move |registry| {
         if let Err(error) = crate::input::device_removed(registry, device) {

@@ -3,11 +3,14 @@ package dev.rustnative.android;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.UiModeManager;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.content.res.TypedArray;
+import android.database.ContentObserver;
 import android.os.Build;
+import android.os.Handler;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.view.InputDevice;
@@ -33,7 +36,10 @@ final class RnPlatform {
             == Configuration.UI_MODE_NIGHT_YES ? 1 : 0;
         float rtl = configuration.getLayoutDirection() == android.view.View.LAYOUT_DIRECTION_RTL
             ? 1 : 0;
-        float animations = ValueAnimator.areAnimatorsEnabled() ? 1 : 0;
+        boolean animators = ValueAnimator.areAnimatorsEnabled();
+        float animations = (Build.VERSION.SDK_INT >= 33 ? animators : animates(
+            Settings.Global.getFloat(activity.getContentResolver(),
+                Settings.Global.ANIMATOR_DURATION_SCALE, 1) != 0, animators)) ? 1 : 0;
         float contrast = -1;
         if (Build.VERSION.SDK_INT >= 34) {
             UiModeManager modes = (UiModeManager) activity.getSystemService(Context.UI_MODE_SERVICE);
@@ -60,6 +66,65 @@ final class RnPlatform {
             activity.getWindow().getDecorView().getHeight(),
             activity.isInMultiWindowMode() ? 1 : 0,
         };
+    }
+
+    /** The animators have not said since that they run again. */
+    private static boolean late;
+
+    /**
+     * Whether animations run before Android 13, whose animators hear of the
+     * setting after its observer ({@link #follow}) does, and tell nobody: so
+     * the setting decides when it goes off, and when it goes on until they
+     * have followed it. When they are off though the setting is on, and was
+     * on all along, something else stopped them, as a battery saver may, and
+     * animations are off. Nothing tells of that: it is read with the rest.
+     * Only a reading that finds the animators on ends the wait for them: with
+     * none since the setting went on, what stops them is taken for that wait.
+     */
+    static boolean animates(boolean setting, boolean animators) {
+        late = !setting || late && !animators;
+        return setting && (animators || late);
+    }
+
+    /** Held here: the animators keep it weakly. */
+    private static Object scales;
+
+    /**
+     * Tells Rust of the traits Android changes without a configuration
+     * change, for as long as the process lives: animations and high
+     * contrast text. (With the colours' contrast it makes the activity anew.)
+     */
+    static void follow(Context context, final Handler main) {
+        final Runnable changed = new Runnable() {
+            @Override
+            public void run() {
+                RnBridge.nativeHostChanged();
+            }
+        };
+        ContentObserver observer = new ContentObserver(main) {
+            @Override
+            public void onChange(boolean self) {
+                changed.run();
+            }
+        };
+        ContentResolver settings = context.getContentResolver();
+        settings.registerContentObserver(
+            Settings.Secure.getUriFor("high_text_contrast_enabled"), false, observer);
+        if (Build.VERSION.SDK_INT >= 33) {
+            ValueAnimator.DurationScaleChangeListener listener =
+                new ValueAnimator.DurationScaleChangeListener() {
+                    @Override
+                    public void onChanged(float scale) {
+                        // On whatever thread the system told it.
+                        main.post(changed);
+                    }
+                };
+            scales = listener;
+            ValueAnimator.registerDurationScaleChangeListener(listener);
+        } else {
+            settings.registerContentObserver(
+                Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, observer);
+        }
     }
 
     /** The current locale, as a BCP 47 tag. */

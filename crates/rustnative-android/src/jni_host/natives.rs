@@ -97,6 +97,7 @@ fn methods() -> Vec<NativeMethod> {
         method("nativeIdle", "()V", native_idle as *mut c_void),
         method("nativeFrame", "(JJ)V", native_frame as *mut c_void),
         method("nativeDeviceRemoved", "(I)V", native_device_removed as *mut c_void),
+        method("nativeHostChanged", "()V", native_host_changed as *mut c_void),
         method("nativeTimer", "(J)V", native_timer as *mut c_void),
         method("nativeRunJob", "(Ljava/lang/String;)Z", native_run_job as *mut c_void),
         method(
@@ -407,6 +408,10 @@ extern "system" fn native_frame(
 
 extern "system" fn native_device_removed(_env: JNIEnv<'_>, _class: JClass<'_>, device: jint) {
     super::guard("nativeDeviceRemoved", || crate::backend::device_removed(device));
+}
+
+extern "system" fn native_host_changed(_env: JNIEnv<'_>, _class: JClass<'_>) {
+    super::guard("nativeHostChanged", crate::backend::host_changed);
 }
 
 extern "system" fn native_timer(_env: JNIEnv<'_>, _class: JClass<'_>, token: jlong) {

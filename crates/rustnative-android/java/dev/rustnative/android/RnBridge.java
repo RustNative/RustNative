@@ -52,6 +52,7 @@ public final class RnBridge {
         loaded = true;
         RnServices.init(context);
         nativeInit(context.getApplicationContext());
+        RnPlatform.follow(context.getApplicationContext(), main);
         // A controller's slot is free again when it goes (gamepad.rs).
         ((InputManager) context.getSystemService(Context.INPUT_SERVICE))
             .registerInputDeviceListener(new InputManager.InputDeviceListener() {
@@ -320,6 +321,9 @@ public final class RnBridge {
 
     /** Input device {@code device} went away. */
     static native void nativeDeviceRemoved(int device);
+
+    /** A trait may be another, with no configuration change (main thread). */
+    static native void nativeHostChanged();
 
     /** A timer Rust scheduled fired. */
     static native void nativeTimer(long token);
