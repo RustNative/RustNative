@@ -97,11 +97,8 @@ mod plumbing {
 
     use rustnative_core::ServiceError;
 
-    use super::answers::Answers;
+    use super::answers::{Answers, token_of};
     use crate::jni_host::{Arg, Class, JavaRef, Ret, call_static};
-
-    /// `RnServices.REQUEST_BASE`: request codes are this plus a token.
-    const REQUEST_BASE: i32 = 0x5200;
 
     /// What an activity answered.
     #[derive(Debug)]
@@ -131,21 +128,31 @@ mod plumbing {
         f: impl FnOnce(&mut Answers<tokio::sync::oneshot::Sender<Answer>>) -> R,
     ) -> R {
         let mut pending = PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        f(pending.get_or_insert_with(Answers::default))
+        f(pending.get_or_insert_with(|| {
+            // Not known, it counts as the first: only an answer to the last
+            // run could then be taken for one to this.
+            let run = java(Class::Services, "nextRun", "()I", &[]);
+            Answers::of_run(run.map_or(0, Ret::int))
+        }))
     }
 
-    fn resolve(request: i32, answer: Answer) {
-        if let Some(sender) = with_pending(|pending| pending.take(request - REQUEST_BASE)) {
+    /// Hands `answer` to whoever waits for it, or back when nobody does.
+    fn resolve(token: i32, answer: Answer) -> Result<(), Answer> {
+        if let Some(sender) = with_pending(|pending| pending.take(token)) {
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "the receiver may have hung up, and then no one is waiting for the answer"
             )]
             let _ = sender.send(answer);
+            Ok(())
+        } else {
+            Err(answer)
         }
     }
 
     /// An activity result arrived (a document chosen).
     pub(crate) fn activity_result(request: i32, result: i32, data: Option<JavaRef>) {
+        let Some((token, opens)) = token_of(request) else { return };
         // RESULT_OK is -1.
         let uri = if result == -1 {
             data.and_then(|data| {
@@ -161,12 +168,41 @@ mod plumbing {
         } else {
             None
         };
-        resolve(request, Answer::Chosen(uri));
+        let Err(Answer::Chosen(Some(uri))) = resolve(token, Answer::Chosen(uri)) else {
+            return;
+        };
+        // An earlier run of the application asked, which Android ended while
+        // the person chose.
+        if !opens {
+            rustnative_core::log::error(
+                "a folder or a place to save to was chosen for an earlier run of the application, \
+                 and is lost",
+            );
+            return;
+        }
+        let kind = java(
+            Class::Services,
+            "documentType",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            &[Arg::Str(&uri)],
+        );
+        let mime_type = kind.ok().and_then(Ret::string).unwrap_or_default();
+        crate::entry::tell(rustnative_core::Event::ShareReceived {
+            share: rustnative_core::SharedContent {
+                text: None,
+                subject: None,
+                items: vec![rustnative_core::SharedItem { uri, mime_type }],
+            },
+        });
     }
 
     /// A permission request was answered.
     pub(crate) fn permissions_answered(request: i32, _permissions: &[String], _results: &[i32]) {
-        resolve(request, Answer::Answered);
+        // One nobody waits for is told all the same: where the permission
+        // stands is Android's to say.
+        if let Some((token, _)) = token_of(request) {
+            drop(resolve(token, Answer::Answered));
+        }
     }
 
     /// The application's private files directory.

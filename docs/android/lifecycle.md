@@ -67,3 +67,9 @@ What an intent brings is told once. An activity keeps its last intent: one
 that the system makes anew from its saved state, or that the person opens from
 Recents, brings nothing. What another application put into an intent that is of
 the wrong type, or cannot be read, is left out.
+
+Android may end the process while the person is in the file picker. The answer
+then comes to the next run, in which nobody waits for it. A document chosen to
+be opened arrives there as `Event::ShareReceived`, as one shared to the
+application does; a folder, or a place to save to, is lost, and logged. Where a permission
+stands is asked of Android each time, so nothing of its answer is missed.

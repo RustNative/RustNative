@@ -33,7 +33,7 @@ pub(crate) struct Pending {
 thread_local! {
     static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
     static CONTEXT: RefCell<Option<JavaRef>> = const { RefCell::new(None) };
-    static TAPS: RefCell<Vec<(SurfaceKind, String)>> = const { RefCell::new(Vec::new()) };
+    static EARLY: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Records the application's `main` (from `JNI_OnLoad`).
@@ -59,27 +59,26 @@ pub(crate) fn application_context() -> Option<JavaRef> {
     CONTEXT.with(|slot| slot.borrow().clone())
 }
 
-/// A tap on one of the application's surfaces (`RnBridge.nativeSurface`):
-/// delivered to the running application, or kept for the one the launcher
-/// is about to start in this process.
+/// A tap on one of the application's surfaces (`RnBridge.nativeSurface`).
 pub(crate) fn surface_tapped(surface: SurfaceKind, action: String) {
+    tell(Event::SurfaceAction { window: WindowId::PRIMARY, surface, action });
+}
+
+/// Delivers `event` to the running application, or keeps it for the one the
+/// launcher is about to start in this process.
+pub(crate) fn tell(event: Event) {
     if crate::backend::current().is_some_and(|backend| !backend.is_finished()) {
-        post(surface_action(surface, action));
+        post(Work::Event(WindowId::PRIMARY, event));
     } else {
-        TAPS.with(|taps| taps.borrow_mut().push((surface, action)));
+        EARLY.with(|early| early.borrow_mut().push(event));
     }
 }
 
-/// Delivers the taps that came before the application started.
-pub(crate) fn deliver_taps() {
-    for (surface, action) in TAPS.with(|taps| std::mem::take(&mut *taps.borrow_mut())) {
-        post(surface_action(surface, action));
+/// Delivers what came before the application started.
+pub(crate) fn deliver_early() {
+    for event in EARLY.with(|early| std::mem::take(&mut *early.borrow_mut())) {
+        post(Work::Event(WindowId::PRIMARY, event));
     }
-}
-
-const fn surface_action(surface: SurfaceKind, action: String) -> Work {
-    let window = WindowId::PRIMARY;
-    Work::Event(window, Event::SurfaceAction { window, surface, action })
 }
 
 /// The activity `main`'s `run` attaches to, taken by `run`.

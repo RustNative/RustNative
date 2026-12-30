@@ -72,7 +72,7 @@ impl Platform for AndroidPlatform {
             )?;
             Ok((registry.flow(), ()))
         });
-        crate::entry::deliver_taps();
+        crate::entry::deliver_early();
         backend.drain();
         if let Some(error) = backend.take_error() {
             return Err(error);

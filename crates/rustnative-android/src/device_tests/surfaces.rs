@@ -201,6 +201,39 @@ pub(super) fn no_intent_ends_the_application(instrumentation: &Instrumentation) 
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+// Android may end the process while the person is in the picker. The answer
+// came to the next one, where nobody waits for it, and was dropped.
+pub(super) fn a_document_chosen_for_an_ended_run_arrives(_: &Instrumentation) {
+    use super::harness::{Harness, keep, on_main, stop_running, with_kept};
+    // Codes of `RnServices.pickDocument` that nobody in this run asked with.
+    const TO_OPEN: i32 = 0x5200 + 0x1000 + 0xfff;
+    const TO_SAVE: i32 = 0x5200 + 0xfff;
+    let heard = |request: i32, result: i32| {
+        RECEIVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        on_main(move || {
+            let window = Window::new("Receiver", Size::new(300, 200));
+            keep(Harness::launch(Application::new(Receiver, window)));
+            let chosen = java(
+                Class::Probe,
+                "chosen",
+                "(Ljava/lang/String;)Landroid/content/Intent;",
+                &[Arg::Str("content://settings/system/font_scale")],
+            );
+            crate::services::activity_result(request, result, chosen.obj());
+            with_kept(super::harness::Harness::settle);
+            stop_running();
+        });
+        RECEIVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    };
+    assert_eq!(heard(TO_OPEN, -1), [r#"None None ["content://settings/system/font_scale"]"#]);
+    assert_eq!(heard(TO_OPEN, 0), [""; 0], "nothing was chosen");
+    assert_eq!(heard(TO_SAVE, -1), [""; 0], "a place to save to is no document to read");
+    // One that would be ours to open a document, but for its size.
+    assert_eq!(heard(0x8205, -1), [""; 0], "another part of the application asked for it");
+    let run = || java(Class::Services, "nextRun", "()I", &[]).int();
+    assert_ne!(run(), run(), "each run counts from another place");
+}
+
 // An activity keeps its intent, and each one made in its place told it anew.
 pub(super) fn a_share_is_received_once(instrumentation: &Instrumentation) {
     use super::harness::{Harness, keep, on_main, stop_running, test_activity, with_kept};

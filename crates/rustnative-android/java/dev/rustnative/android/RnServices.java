@@ -51,6 +51,25 @@ final class RnServices {
 
     /** Request codes this class starts activities with: the base plus a token. */
     static final int REQUEST_BASE = 0x5200;
+    /** In the code of a request to open a document: past every token (`answers.rs`). */
+    private static final int OPENS = 0x1000;
+
+    /**
+     * Which run of the application this process is, counted on the disk:
+     * the requests of one are told from those of the last by it.
+     */
+    static synchronized int nextRun() {
+        SharedPreferences store =
+            context.getSharedPreferences("rustnative.answers", Context.MODE_PRIVATE);
+        int run = (store.getInt("run", 0) + 1) & Integer.MAX_VALUE;
+        store.edit().putInt("run", run).commit();
+        return run;
+    }
+
+    /** What kind of document {@code uri} is. */
+    static String documentType(String uri) {
+        return RnDocuments.typeOf(context, Uri.parse(uri), null);
+    }
 
     private static Context context;
     /** The activity in front, for what needs one (file dialogs, permissions). */
@@ -450,7 +469,8 @@ final class RnServices {
     /**
      * Starts the system picker: kind 0 opens a file, 1 creates one, 2 picks
      * a folder. The answer arrives as the activity result for
-     * {@code REQUEST_BASE + token}. An error message, or null.
+     * {@code REQUEST_BASE + token}, and {@code OPENS} for a file to open.
+     * An error message, or null.
      */
     static String pickDocument(final int token, final int kind, final String[] extensions, final String title) {
         List<String> types = new ArrayList<>();
@@ -479,13 +499,14 @@ final class RnServices {
                 intent.putExtra(Intent.EXTRA_TITLE, title);
             }
         }
+        final int request = REQUEST_BASE + token + (kind == 0 ? OPENS : 0);
         RnBridge.main().post(new Runnable() {
             @Override
             public void run() {
                 try {
-                    activity.startActivityForResult(intent, REQUEST_BASE + token);
+                    activity.startActivityForResult(intent, request);
                 } catch (android.content.ActivityNotFoundException e) {
-                    RnBridge.nativeActivityResult(REQUEST_BASE + token, Activity.RESULT_CANCELED, null);
+                    RnBridge.nativeActivityResult(request, Activity.RESULT_CANCELED, null);
                 }
             }
         });

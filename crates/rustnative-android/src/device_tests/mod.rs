@@ -382,6 +382,7 @@ const TESTS: &[(&str, Test)] = &[
     ("conformance::a_window_asked_for_out_of_sight_opens_on_return", conformance::a_window_asked_for_out_of_sight_opens_on_return),
     ("conformance::a_window_opens_from_whichever_window_is_there", conformance::a_window_opens_from_whichever_window_is_there),
     ("surfaces::a_share_cannot_name_the_receivers_own_files", surfaces::a_share_cannot_name_the_receivers_own_files),
+    ("surfaces::a_document_chosen_for_an_ended_run_arrives", surfaces::a_document_chosen_for_an_ended_run_arrives),
     ("surfaces::a_share_is_received_once", surfaces::a_share_is_received_once),
     ("surfaces::no_intent_ends_the_application", surfaces::no_intent_ends_the_application),
     ("surfaces::only_a_debuggable_build_is_inspected", surfaces::only_a_debuggable_build_is_inspected),

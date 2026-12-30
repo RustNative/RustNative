@@ -122,6 +122,11 @@ final class RnProbe {
         ((RnTestActivity) activity).onDisplay(times);
     }
 
+    /** What the system's picker answers with once {@code uri} is chosen. */
+    static android.content.Intent chosen(String uri) {
+        return new android.content.Intent().setData(Uri.parse(uri));
+    }
+
     /** Whether two taps, each a surface and an action, share a pending intent. */
     static boolean sharePending(String surface, String action, String other, String otherAction) {
         return RnSurfaceActivity.pending(RnServices.context(), surface, action)
