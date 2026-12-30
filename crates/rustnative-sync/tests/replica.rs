@@ -717,6 +717,171 @@ async fn what_is_written_during_the_first_sync_with_a_new_server_is_based_on_it(
     assert_eq!(notes.lock().unwrap().conflicts(), []);
 }
 
+/// Ada's notes on this device: with `synced`, `n1` has been to a server that is
+/// gone since.
+async fn filtered_to_ada(synced: bool) -> Shared {
+    let notes: Shared =
+        Arc::new(Mutex::new(SyncedCollection::new(Arc::new(HlcClock::new(1))).filtered(of("ada"))));
+    if synced {
+        let old = InMemory::new(server(ConflictPolicy::ServerAuthority), "ada");
+        notes.lock().unwrap().put(&note("n1", "ada", "v0")).unwrap();
+        SyncedCollection::sync_shared(&notes, &old).await.unwrap();
+    }
+    notes
+}
+
+// A server that is read from the start says nothing of a record that the
+// filter does not want, and a deletion is passed over: the next write of it was
+// based on nothing, and refused, though nobody else had written.
+#[tokio::test]
+async fn a_write_after_one_the_filter_does_not_want_is_based_on_it() {
+    let given = || note("n1", "grace", "v1");
+    for synced in [true, false] {
+        for deletes in [true, false] {
+            for when in ["push", "pull", "later"] {
+                let case = format!("synced: {synced}, deletes: {deletes}, during: {when}");
+                let notes = filtered_to_ada(synced).await;
+                let link = InMemory::new(server(ConflictPolicy::ServerAuthority), "ada");
+                if deletes {
+                    notes.lock().unwrap().delete("n1");
+                } else {
+                    notes.lock().unwrap().put(&given()).unwrap();
+                }
+                let owner = if deletes { "ada" } else { "grace" };
+                let again = move |notes: &mut SyncedCollection<Note>| {
+                    notes.put(&note("n1", owner, "v2")).unwrap();
+                };
+                let busy = Busy::new(&link, &notes);
+                let busy = match when {
+                    "push" => busy.during_push(again),
+                    "pull" => busy.during_pull(again),
+                    _ => busy,
+                };
+                let report = SyncedCollection::sync_shared(&notes, &busy).await.unwrap();
+                assert_eq!((report.sent, report.refused), (1, 0), "{case}");
+                if when == "later" {
+                    assert_eq!(notes.lock().unwrap().list(), [], "{case}");
+                    again(&mut notes.lock().unwrap());
+                }
+                let report = SyncedCollection::sync_shared(&notes, &link).await.unwrap();
+                assert_eq!((report.sent, report.refused), (1, 0), "{case}");
+                assert_eq!(notes.lock().unwrap().conflicts(), [], "{case}");
+            }
+        }
+    }
+}
+
+/// Pushes go to one server and pulls to another: the first was replaced.
+struct Replaced {
+    pushes: Busy,
+    pulls: InMemory,
+}
+
+#[async_trait::async_trait]
+impl SyncTransport for Replaced {
+    async fn push(&self, push: Push) -> Result<PushReply, SyncError> {
+        self.pushes.push(push).await
+    }
+
+    async fn pull(&self, pull: Pull) -> Result<PullReply, SyncError> {
+        self.pulls.pull(pull).await
+    }
+}
+
+// The number a server gave is the one of somebody's write on another server.
+#[tokio::test]
+async fn a_write_is_not_based_on_the_number_another_server_gave() {
+    for synced in [true, false] {
+        let notes = filtered_to_ada(synced).await;
+        let first = InMemory::new(server(ConflictPolicy::ServerAuthority), "ada");
+        let second = InMemory::new(server(ConflictPolicy::ServerAuthority), "ada");
+        let mut theirs = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(2)));
+        theirs.put(&note("n1", "grace", "theirs")).unwrap();
+        theirs.sync(&second).await.unwrap();
+
+        notes.lock().unwrap().put(&note("n1", "grace", "v1")).unwrap();
+        let pushes = Busy::new(&first, &notes)
+            .during_push(|notes| notes.put(&note("n1", "grace", "v2")).unwrap());
+        let replaced = Replaced { pushes, pulls: second.clone() };
+        let report = SyncedCollection::sync_shared(&notes, &replaced).await.unwrap();
+        assert_eq!((report.sent, report.refused), (1, 0), "synced: {synced}");
+        let report = SyncedCollection::sync_shared(&notes, &second).await.unwrap();
+        assert_eq!((report.sent, report.refused), (0, 1), "synced: {synced}");
+        assert_eq!(notes.lock().unwrap().conflicts().len(), 1, "synced: {synced}");
+        theirs.sync(&second).await.unwrap();
+        assert_eq!(theirs.get("n1").unwrap().text, "theirs", "synced: {synced}");
+    }
+}
+
+/// A server from before 2026-12: its answer to a push does not say the epoch.
+struct Before(Busy);
+
+#[async_trait::async_trait]
+impl SyncTransport for Before {
+    async fn push(&self, push: Push) -> Result<PushReply, SyncError> {
+        self.0.push(push).await.map(|reply| PushReply { epoch: 0, ..reply })
+    }
+
+    async fn pull(&self, pull: Pull) -> Result<PullReply, SyncError> {
+        self.0.pull(pull).await
+    }
+}
+
+// It is asked as before, and nothing is taken for its number that may be
+// another's: the write is refused there still, and kept as a conflict.
+#[tokio::test]
+async fn a_server_that_does_not_say_its_epoch_is_synced_with_as_before() {
+    for (owner, refused) in [("ada", 0), ("grace", 1)] {
+        for synced in [true, false] {
+            let notes = filtered_to_ada(synced).await;
+            let link = InMemory::new(server(ConflictPolicy::ServerAuthority), "ada");
+            notes.lock().unwrap().put(&note("n1", owner, "v1")).unwrap();
+            let before = Before(
+                Busy::new(&link, &notes)
+                    .during_push(move |notes| notes.put(&note("n1", owner, "v2")).unwrap()),
+            );
+            SyncedCollection::sync_shared(&notes, &before).await.unwrap();
+            let report = SyncedCollection::sync_shared(&notes, &before).await.unwrap();
+            assert_eq!((report.sent, report.refused), (1 - refused, refused), "{owner}, {synced}");
+            assert_eq!(notes.lock().unwrap().conflicts().len(), refused, "{owner}, {synced}");
+        }
+    }
+}
+
+// Given to someone else between the push and the first page, which is silent
+// about it then: what was written here is not shown as if it were still so.
+#[tokio::test]
+async fn a_record_given_away_during_the_first_sync_is_not_shown() {
+    for synced in [true, false] {
+        let notes = filtered_to_ada(synced).await;
+        let kept = server(ConflictPolicy::ServerAuthority);
+        let link = InMemory::new(Arc::clone(&kept), "ada");
+        notes.lock().unwrap().put(&note("n1", "ada", "v1")).unwrap();
+        let busy = Busy::new(&link, &notes).during_pull(move |_| {
+            let mut kept = kept.lock().unwrap();
+            let change = Change {
+                collection: "notes".into(),
+                id: "n1".into(),
+                value: Some(json!(note("n1", "grace", "theirs"))),
+                stamp: Hlc::default(),
+                version: 1,
+                base: 1,
+                sequence: 0,
+            };
+            let epoch = kept.epoch();
+            let push =
+                Push { changes: vec![change], versions: [("notes".to_owned(), 1)].into(), epoch };
+            assert_eq!(kept.push("ada", push).unwrap().accepted.len(), 1);
+        });
+        SyncedCollection::sync_shared(&notes, &busy).await.unwrap();
+        assert_eq!(notes.lock().unwrap().list(), [], "synced: {synced}");
+        // Somebody else did write now.
+        notes.lock().unwrap().put(&note("n1", "ada", "v2")).unwrap();
+        let report = SyncedCollection::sync_shared(&notes, &link).await.unwrap();
+        assert_eq!((report.sent, report.refused), (0, 1), "synced: {synced}");
+    }
+}
+
 #[tokio::test]
 async fn what_is_written_during_a_push_is_based_on_it_also_when_the_pull_fails() {
     let link = InMemory::new(server(ConflictPolicy::ServerAuthority), "ada");

@@ -302,6 +302,15 @@ pub struct PushReply {
     /// when the writer may not see the copy or there is none (an unknown
     /// collection, a write it may not make, a schema with no upgrade).
     pub refused: Vec<Change>,
+    /// The epoch of the server that answered, which the sequence numbers are
+    /// of (0: one from before 2026-12, which does not say it).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub epoch: u64,
+}
+
+/// Whether it is zero, as an epoch that was not told is: no server has that.
+fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 /// The server's answer to a pull.
@@ -829,7 +838,7 @@ impl Settling<'_> {
         push: Push,
     ) -> Result<(PushReply, BTreeMap<Shelf, Settled>), SyncError> {
         let mut settled = BTreeMap::<Shelf, Settled>::new();
-        let mut reply = PushReply { accepted: Vec::new(), refused: Vec::new() };
+        let mut reply = PushReply { accepted: Vec::new(), refused: Vec::new(), epoch: self.epoch };
         let bases_trusted = push.epoch == self.epoch;
         let (mut size, mut counted) = (0_usize, (0, 0));
         for mut change in push.changes {
@@ -1096,9 +1105,22 @@ impl Local {
         (self.records, self.cursor, self.epoch) = (records, cursor, epoch);
     }
 
-    /// Drops what no page of a first reading had: accepted by a server that
-    /// is gone (a record that was read has a number).
-    fn drop_unread(&mut self) {
+    /// Settles what no page of a reading had. A server is silent about what
+    /// the filter does not want, and a deletion is passed over: of a record
+    /// that this same server answered a push with, the number stays, for the
+    /// next write is based on it. Drops what else a first reading did not
+    /// have: accepted by a server that is gone (a record that was read has a
+    /// number).
+    fn settle_unread(&mut self, round: &Round) {
+        for copy in round.copies(self.epoch) {
+            if let Some(waits) = self.pending.get_mut(&copy.id) {
+                if waits.base == 0 {
+                    waits.base = copy.sequence;
+                }
+            } else if self.records.get(&copy.id).is_none_or(|held| held.sequence == 0) {
+                self.records.insert(copy.id.clone(), copy.clone());
+            }
+        }
         let pending = &self.pending;
         self.records.retain(|id, change| change.sequence > 0 || pending.contains_key(id));
     }
@@ -1165,10 +1187,11 @@ struct Round {
     /// What the last push had in it, by record, and about how many bytes.
     sent: BTreeMap<String, Change>,
     size: usize,
-    /// The stamps of the server's copies that the pushes were answered with,
-    /// by record: what is written here meanwhile is based on them, also when
-    /// the pull after them starts over.
-    kept: BTreeMap<String, Hlc>,
+    /// The server's copies that the pushes were answered with, by record,
+    /// without their values, each with the epoch of the server: what is
+    /// written here meanwhile is based on them, also when the pull after them
+    /// starts over.
+    kept: BTreeMap<String, (u64, Change)>,
 }
 
 /// A request to the server.
@@ -1186,7 +1209,20 @@ enum Answer {
 impl Round {
     /// Whether `copy` is the server's copy that a push was answered with.
     fn has(&self, copy: &Change) -> bool {
-        self.kept.get(&copy.id) == Some(&copy.stamp)
+        self.kept.get(&copy.id).is_some_and(|(_, kept)| kept.stamp == copy.stamp)
+    }
+
+    /// Remembers `copy`, which a push was answered with in `epoch`.
+    fn keep(&mut self, copy: &Change, epoch: u64) {
+        let (stamp, sequence) = (copy.stamp, copy.sequence);
+        let kept = Change { stamp, sequence, ..copy.absent() };
+        self.kept.insert(copy.id.clone(), (epoch, kept));
+    }
+
+    /// The copies that the server of `epoch` answered with. The number of
+    /// another server's is the one of another record here.
+    fn copies(&self, epoch: u64) -> impl Iterator<Item = &Change> {
+        self.kept.values().filter(move |(of, _)| *of == epoch).map(|(_, copy)| copy)
     }
 }
 
@@ -1537,7 +1573,7 @@ impl<T: Record> SyncedCollection<T> {
                     if let Some(rebuild) = self.local.rebuild.take() {
                         self.local.finish(rebuild, round);
                     }
-                    self.local.drop_unread();
+                    self.local.settle_unread(round);
                     return Ok(true);
                 }
             }
@@ -1590,10 +1626,11 @@ impl<T: Record> SyncedCollection<T> {
     }
 
     fn settle(&mut self, reply: PushReply, round: &mut Round) {
+        let epoch = reply.epoch;
         for accepted in reply.accepted {
             self.adopt(accepted.stamp, &mut round.report);
             round.report.sent += 1;
-            round.kept.insert(accepted.id.clone(), accepted.stamp);
+            round.keep(&accepted, epoch);
             if self.rewritten(&accepted.id, round) {
                 self.follows(&accepted);
                 continue;
@@ -1607,12 +1644,12 @@ impl<T: Record> SyncedCollection<T> {
                 // The newer write is settled at its own push. The server may
                 // have had this one already, and only its answer was lost.
                 if round.sent.get(&refused.id).is_some_and(|sent| sent.value == refused.value) {
-                    round.kept.insert(refused.id.clone(), refused.stamp);
+                    round.keep(&refused, epoch);
                     self.follows(&refused);
                 }
                 continue;
             }
-            round.kept.insert(refused.id.clone(), refused.stamp);
+            round.keep(&refused, epoch);
             if let Some(wrote) = self.local.pending.remove(&refused.id) {
                 let conflicts = &mut self.local.conflicts;
                 let text_waits = wrote.value.is_none() && conflicts.contains_key(&wrote.id);

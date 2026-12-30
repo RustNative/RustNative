@@ -15,8 +15,8 @@ use rustnative_core::{HttpRequest, HttpResponse, HttpService, ServiceError};
 use rustnative_sync::http::HttpSync;
 use rustnative_sync::replica::SyncTransport as _;
 use rustnative_sync::{
-    Access, ConflictPolicy, Hlc, HlcClock, Pull, PullReply, Push, PushReply, Record, SyncServer,
-    SyncedCollection, Waited,
+    Access, Change, ConflictPolicy, Hlc, HlcClock, Pull, PullReply, Push, PushReply, Record,
+    SyncServer, SyncedCollection, Waited,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -91,6 +91,13 @@ impl HttpService for Wire {
     }
 }
 
+/// The answer to a push as a client from before 2026-12 reads it.
+#[derive(serde::Deserialize)]
+struct PushReplyBefore {
+    accepted: Vec<Change>,
+    refused: Vec<Change>,
+}
+
 #[tokio::test]
 async fn protocol_v1_bodies_are_still_what_a_replica_sends_and_reads() {
     let frozen: Value = serde_json::from_str(include_str!("fixtures/protocol/v1.json")).unwrap();
@@ -105,10 +112,18 @@ async fn protocol_v1_bodies_are_still_what_a_replica_sends_and_reads() {
     assert_eq!(push.epoch, 3);
     assert_eq!(push.changes[0].stamp, Hlc { wall: 1_700_000_000_500, counter: 1, replica: 1 });
     let (sync, sent) = wire("push_reply");
+    let again = push.clone();
     let reply: PushReply = sync.push(push).await.unwrap();
     assert_eq!(asked(&sent), frozen["push"]);
     assert_eq!(reply.accepted[0].sequence, 6);
     assert_eq!(reply.refused[0].value, None, "a refusal it may not see reads as a deletion");
+    assert_eq!(reply.epoch, 0, "a server from before 2026-12 does not say it");
+    let (sync, _) = wire("push_reply_epoch");
+    let with_epoch = sync.push(again).await.unwrap();
+    assert_eq!((with_epoch.epoch, with_epoch.accepted[0].sequence), (3, 6));
+    let body = frozen["push_reply_epoch"]["body"].clone();
+    let before: PushReplyBefore = serde_json::from_value(body).unwrap();
+    assert_eq!((before.accepted, before.refused), (with_epoch.accepted.clone(), vec![]));
 
     let pull: Pull = serde_json::from_value(frozen["pull"]["body"].clone()).unwrap();
     assert_eq!((pull.since, pull.epoch), (5, 3));
@@ -127,6 +142,7 @@ async fn protocol_v1_bodies_are_still_what_a_replica_sends_and_reads() {
     // What a server answers is what it read back above.
     for (key, value) in [
         ("push_reply", serde_json::to_value(&reply).unwrap()),
+        ("push_reply_epoch", serde_json::to_value(&with_epoch).unwrap()),
         ("pull_reply", serde_json::to_value(&changes).unwrap()),
     ] {
         assert_eq!(value, frozen[key]["body"], "{key} writes back what it read");

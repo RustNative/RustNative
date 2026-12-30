@@ -285,7 +285,7 @@ impl Breaking {
 impl SyncTransport for Breaking {
     async fn push(&self, push: Push) -> Result<PushReply, SyncError> {
         if !self.answers {
-            return Ok(PushReply { accepted: Vec::new(), refused: Vec::new() });
+            return Ok(PushReply { accepted: Vec::new(), refused: Vec::new(), epoch: 0 });
         }
         self.link.push(push).await
     }

@@ -142,7 +142,15 @@ notes.sync(&transport).await?; // push what changed, pull what others changed
   restarts into this version read everything again, as after any restart.
 - **Migration, 2026-12.** `SyncError` has `TooLarge`, for a `413`, which was
   `Unreachable`. A `PushReply` may answer for the first of the writes only;
-  push the rest again, as `sync` does.
+  push the rest again, as `sync` does. It has a new field, `epoch`, the one of
+  the server that answered: code that builds a `PushReply` names it
+  (`SyncServer::epoch`).
+- **A filter and a new server.** What a filtered replica wrote and its
+  filter does not want, or what it deleted, is not among what it reads when it
+  begins with a server. The next edit of such a record is based on the number
+  that the push was answered with. A server from before 2026-12 does not say
+  whose number that is: under `ServerAuthority` it still refuses that edit,
+  which stays in `conflicts()`.
 - **Schema versions.**
   - Records carry the version they were written at.
   - `Record::upgrade` brings an older record up to date, on the server and
