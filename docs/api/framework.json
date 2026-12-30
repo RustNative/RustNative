@@ -702,6 +702,13 @@
           "kind": "Argument",
           "name": "draw_list",
           "required": true
+        },
+        {
+          "builder": "Node::masked",
+          "flag": true,
+          "kind": "Modifier",
+          "name": "masked",
+          "required": false
         }
       ],
       "children": false,
@@ -848,6 +855,13 @@
           "flag": true,
           "kind": "Modifier",
           "name": "hidden",
+          "required": false
+        },
+        {
+          "builder": "Node::masked",
+          "flag": true,
+          "kind": "Modifier",
+          "name": "masked",
           "required": false
         }
       ],
@@ -1339,6 +1353,13 @@
           "kind": "Container",
           "name": "overflow",
           "required": false
+        },
+        {
+          "builder": "Node::masked",
+          "flag": true,
+          "kind": "Modifier",
+          "name": "masked",
+          "required": false
         }
       ],
       "children": true,
@@ -1513,6 +1534,13 @@
           "flag": false,
           "kind": "Container",
           "name": "overflow",
+          "required": false
+        },
+        {
+          "builder": "Node::masked",
+          "flag": true,
+          "kind": "Modifier",
+          "name": "masked",
           "required": false
         }
       ],
@@ -1822,6 +1850,13 @@
           "kind": "Argument",
           "name": "tracks",
           "required": true
+        },
+        {
+          "builder": "Node::masked",
+          "flag": true,
+          "kind": "Modifier",
+          "name": "masked",
+          "required": false
         }
       ],
       "children": true,
