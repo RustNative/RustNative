@@ -2495,7 +2495,10 @@ const hiddenField = (shadow) => {
     // iPhone closes the keyboard if the focus comes back that late. Not from
     // where it is about to go, if the word ends as it leaves.
     if (type === "compositionend" && shadow.activeElement === field) field.back();
-    if (field.rests) setTimeout(field.settle, 0);
+    if (!field.rests) return;
+    setTimeout(field.settle, 0);
+    // Who waits for the word (`wait`).
+    field.over?.();
   });
   // Not scrolled by a person: a bar that takes room would leave a browser
   // nothing of it to show.
@@ -2531,8 +2534,9 @@ const refuse = (event) => {
   } else if (given && !target.retired && target !== open && /^(insertFrom|deleteBy)Composition/.test(inputType)) {
     event.preventDefault();
     if (inputType[0] === "d") return;
-    given.rests = true;
+    given.rests = "elsewhere";
     given.settle();
+    given.over?.();
     given = null;
   }
 };
@@ -2554,7 +2558,7 @@ let unsaid = null;
 
 /// Says at `target` what the browser does not.
 /** @param {string} type @param {any} target */
-const sayFor = (type, target) => { target.dispatchEvent(unsaid = new FocusEvent(type, { bubbles: true, composed: true })); };
+const sayFor = (type, target) => target.dispatchEvent(unsaid = new FocusEvent(type, { bubbles: true, composed: true }));
 
 /// Lets nobody hear of the focus that Safari gives a retired field, nor of its
 /// way back. Whose doing it was that the focus went to a node with a retired
@@ -2662,6 +2666,11 @@ class Host {
     this.lifted = undefined;
     /** @type {any[]} */
     this.before = [];
+    // The field whose word is waited for (`leave`), and what is told after it.
+    /** @type {any} */
+    this.word = null;
+    /** @type {(() => void)[]} */
+    this.unsaid = [];
     // Where hidden fields lie (`lay`).
     /** @type {any[]} */
     this.laid = [];
@@ -2692,6 +2701,7 @@ class Host {
   /// captured), and nothing it started reaches the page, or its kept state,
   /// again.
   end() {
+    this.release();
     if (this.ended) return;
     this.ended = true;
     this.listening.abort();
@@ -2889,7 +2899,7 @@ class Host {
   /// stays.
   fill(kept = "") {
     const { buffer } = this;
-    if (!buffer || this.composing) return;
+    if (!buffer || buffer.retired || this.composing) return;
     const text = this.typed = " " + kept;
     if (buffer.updateText) {
       buffer.updateText(0, buffer.text.length, text);
@@ -2966,7 +2976,50 @@ class Host {
   }
 
   /** @this {any} @param {string} type @param {string | null} target @param {object} [more] */
-  say(type, target, more) { this.dispatch({ type, target, ...more }); }
+  say(type, target, more) { this.inTurn(() => this.dispatch({ type, target, ...more })); }
+
+  /// Does `what` after all that waits for a word, or at once.
+  /** @param {() => void} what */
+  inTurn(what) { if (this.word) this.unsaid.push(what); else what(); }
+
+  /// The person leaves the word that is composed in `element`, if one is. The
+  /// letter typed last may still be on its way (an iPhone's keyboard is
+  /// another process), and comes to the field that is given up. So the word is
+  /// told once the browser has ended it, as it is then, and after it what the
+  /// person did meanwhile: that press may move the caret, or send the text.
+  /** @param {any} element */
+  leave(element) {
+    const { buffer } = this;
+    buffer?.retire?.();
+    this.finish(undefined, buffer);
+    this.drop(element);
+  }
+
+  /// Waits until the word in `field` is over, but not for good: for so many
+  /// turns of the page, not for a time, which a busy page would use up: Safari
+  /// ended a word up to 1.6 s after the press. For half as many while a finger
+  /// is down, which may draw or drag.
+  /** @param {any} field */
+  wait(field, turns = 120) {
+    if (field.rests) return;
+    this.word = field;
+    const look = field.over = () => {
+      if (this.word !== field) return;
+      // Of a field that left the page a browser says nothing more.
+      if (field.rests || !field.isConnected || --turns <= (this.down ? 60 : 0)) this.goOn(); else this.later(look, 25);
+    };
+    this.later(look, 25);
+  }
+
+  /// Tells what waited for a word, up to the next that is waited for. What
+  /// throws takes nothing with it that a person did after it.
+  goOn() {
+    this.word = null;
+    for (const what of this.unsaid.splice(0)) try { this.inTurn(what); } catch (error) { reportError(error); }
+  }
+
+  /// Tells all that waits, now.
+  release() { while (this.word) this.goOn(); }
 
   /** @this {any} @param {unknown} composition */
   step(composition) {
@@ -2974,14 +3027,24 @@ class Host {
   }
 
   /// The composition is over, with `text`, or what there was of it: the
-  /// focus left.
-  /** @param {string} [text] */
-  finish(text) {
-    const at = this.composing;
+  /// focus left. Or with what the field `left` has of it in the end.
+  /** @param {string} [text] @param {any} [left] */
+  finish(text, left) {
+    const { composing: at, typed } = this;
     if (!at) return;
     text ??= at.text;
-    this.step(text && typedIn(at.element) ? { Committed: { text } } : "Cancelled");
     this.composing = null;
+    // Given up with a word in it, and with none it rests.
+    const late = left?.retired;
+    if (late) this.inTurn(() => this.wait(left));
+    this.inTurn(() => {
+      if (late && left.value.startsWith(typed)) {
+        const rest = left.value.slice(typed.length);
+        // Safari may have taken the word out there, and not put it in again.
+        if (rest || left.rests === true) text = rest;
+      }
+      if (at.raw) this.say("Composition", at.key, { composition: text && typedIn(at.element) ? { Committed: { text } } : "Cancelled" });
+    });
     this.typed += text;
     this.trim();
   }
@@ -3054,7 +3117,9 @@ class Host {
       // one in another node, or in one that takes no text now.
       if (type === "KeyDown" && key === "Backspace" && typedIn(event.target) && this.buffer?.value?.[1] && !(altKey || ctrlKey || metaKey || event.shiftKey || json([this.shortcuts]).includes(key))) return;
       const found = this.keyOf(event.target);
-      const unheard = this.dispatch({ type, target: found?.key ?? null, key: keyCode(event), modifiers: modifiersOf(event) }, event);
+      const say = () => this.dispatch({ type, target: found?.key ?? null, key: keyCode(event), modifiers: modifiersOf(event) }, event);
+      // Whether a session has it is said at once, and what is sent waits.
+      const unheard = this instanceof LiveIsland ? say() : this.inTurn(say);
       // The keys that edit or move the caret are the component's, not the
       // input method's text's. A Backspace a session has no command for is
       // left to that text, and so told as any other (`look`). Off a Mac back,
@@ -3085,16 +3150,15 @@ class Host {
     /** @type {any} */
     let away;
     on("blur", (event) => {
-      const path = event.composedPath();
-      if (event.target !== globalThis) left = path.includes(this.root) && path[0];
-      else if (left) {
-        away = within(left, root());
-        sayFor("focusout", left);
+      if (event.target !== globalThis) left = event.composedPath();
+      else if (left?.includes(this.root)) {
+        away = within(left[0], root());
+        sayFor("focusout", left[0]);
       }
     });
-    on("focusout", () => { left = null; });
+    on("focusout", () => left = null);
     // It went elsewhere in the meantime, which Safari does say.
-    on("focusin", () => { away = null; });
+    on("focusin", () => away = null);
     on("focus", (event) => {
       if (event.target === globalThis && away && root().activeElement === away) sayFor("focusin", away.shadowRoot?.activeElement ?? away);
     });
@@ -3141,8 +3205,7 @@ class Host {
       if (event.target === this.pressed) this.pressed = null;
       // Left with what no event says, it shows its value again.
       if (said(event.target) === null) this.later(() => this.putBack(), 0);
-      this.finish();
-      this.drop(event.target);
+      this.leave(event.target);
     });
     this.on("focusin", () => this.over());
     this.on("rn:size", () => this.edit());
@@ -3156,7 +3219,7 @@ class Host {
     // gives it the focus.
     this.on("pointerdown", (/** @type {any} */ { target, clientY }) => {
       const at = this.composing;
-      if (at?.raw) { this.finish(); this.drop(at.element); } else this.fill();
+      if (at?.raw) this.leave(at.element); else this.fill();
       this.lifted?.();
       this.down = true;
       this.pressed = target.closest?.("[role=textbox]");
@@ -3321,6 +3384,7 @@ export class Island extends Host {
   /// hears that the focus went, of which a browser may say nothing.
   gone() {
     if (this.root.contains(inFocus(this.root.getRootNode()))) return;
+    this.release();
     const at = this.composing;
     this.finish();
     if (at) this.drop(at.element);
@@ -3368,18 +3432,22 @@ export class Island extends Host {
 
   /** @this {any} */
   schedule() {
-    if (this.scheduled) return;
-    this.scheduled = true;
-    queueMicrotask(() => {
-      this.scheduled = false;
-      if (this.ended) return;
-      try { this.render(); } catch (error) { this.fail(error); return; }
-      const effects = this.effects.splice(0);
-      for (const [kind, args] of effects) {
-        // A custom element's published values are DOM events on it.
-        if (this.element && kind === "publish") this.element.dispatchEvent(new CustomEvent(args[0], { detail: clone(args[1]), bubbles: true, composed: true }));
-        perform(this, kind, args);
-      }
+    // Once the word is told: a view of before it would put a field's old
+    // value back.
+    this.inTurn(() => {
+      if (this.scheduled) return;
+      this.scheduled = true;
+      queueMicrotask(() => {
+        this.scheduled = false;
+        if (this.ended) return;
+        try { this.render(); } catch (error) { this.fail(error); return; }
+        const effects = this.effects.splice(0);
+        for (const [kind, args] of effects) {
+          // A custom element's published values are DOM events on it.
+          if (this.element && kind === "publish") this.element.dispatchEvent(new CustomEvent(args[0], { detail: clone(args[1]), bubbles: true, composed: true }));
+          perform(this, kind, args);
+        }
+      });
     });
   }
 
@@ -3411,6 +3479,9 @@ export class Island extends Host {
 
   /** @this {any} */
   listen() {
+    // What is pressed may copy, or open a window, which a browser allows
+    // during the press alone, and a form is sent as it is: no wait for a word.
+    for (const type of ["click", "submit"]) this.on(type, (/** @type {any} */ { target }) => { if (!target.closest?.("[role=textbox],input,textarea")) this.release(); });
     super.listen();
     const on = this.on.bind(this);
     on("keyup", this.key("KeyUp"));
@@ -3933,13 +4004,20 @@ export class LiveIsland extends Host {
     socket.onopen = () => {
       socket.send(json({ frame: "hello", protocol: PROTOCOL, session: this.session, secret: this.secret, sealed: this.sealed, dom: { scope: this.scope, flow: this.flow }, env: placed(this.spec.env) }));
     };
-    socket.onmessage = (message) => { if (this.socket === socket && !this.ended) this.receive(decoded(message.data)); };
-    socket.onclose = () => {
+    // Once a word that is waited for is told, which the page does not know
+    // of either: it would undo that. The end too, after the last frame: that
+    // may say where to go on, or that nothing of this is to stay.
+    socket.onmessage = (message) => {
+      const frame = decoded(message.data), hear = () => { if (this.socket === socket && !this.ended) this.receive(frame); };
+      // What the person may not see goes at once: nobody takes the word now.
+      if (frame.frame === "denied") hear(); else this.inTurn(hear);
+    };
+    socket.onclose = () => this.inTurn(() => {
       if (this.socket !== socket || this.ended) return;
       this.socket = null;
       tell("rn:live-disconnected", { island: this.index });
       this.retry();
-    };
+    });
   }
 
   /// Connects again, later each time since a server last had this.
@@ -4006,11 +4084,12 @@ export class LiveIsland extends Host {
     this.syncControlled(this.root, element);
   }
 
-  /** @param {string} [text] */
-  finish(text) {
+  /** @param {string} [text] @param {any} [left] */
+  finish(text, left) {
+    const at = this.composing;
+    super.finish(text, left);
     // What a frame said meanwhile, once the text's own event is sent.
-    if (this.composing) this.later(() => { this.putBack(); this.takeOver(); }, 0);
-    super.finish(text);
+    if (at) this.inTurn(() => this.later(() => { this.putBack(); this.takeOver(); }, 0));
   }
 
   /// The control an input method is composing in, if it is still there.
@@ -4155,6 +4234,7 @@ export class LiveIsland extends Host {
   /// With no connection they wait among the events, in their place.
   tellHost() {
     if (this.ended || !has("getComputedStyle")) return;
+    if (this.word) return this.inTurn(() => this.tellHost());
     if (!this.safeProbe) {
       const probe = document.createElement("div");
       probe.setAttribute("aria-hidden", "true");
@@ -4219,7 +4299,7 @@ export class LiveIsland extends Host {
     }
     const sent = { event: type.replace(/\B[A-Z]/g, "_$&").toLowerCase(), ...event, ...range };
     asDone.set(sent, { type, ...event, ...(range && { range }) });
-    this.send(sent);
+    this.inTurn(() => this.send(sent));
   }
 
   /** @param {any} event */
@@ -4340,7 +4420,7 @@ export class LiveIsland extends Host {
   /// connection.
   takeOver() {
     const undone = this.undone();
-    if (this.ended || !this.ready || this.composed() || (this.session !== null && undone.length > 0)) return;
+    if (this.ended || !this.ready || this.word || this.composed() || (this.session !== null && undone.length > 0)) return;
     const ready = this.ready;
     this.ready = null;
     ready(undone);
@@ -4802,7 +4882,11 @@ function navigation() {
   window.addEventListener("pagehide", saveEntry);
   document.addEventListener("visibilitychange", () => {
     const value = document.hidden ? "Suspending" : "Resuming";
-    for (const island of islands) if (island instanceof Island) island.dispatch({ type: "Lifecycle", value });
+    for (const island of islands) {
+      // A page that is hidden may not run again.
+      island?.release();
+      if (island instanceof Island) island.dispatch({ type: "Lifecycle", value });
+    }
   });
 }
 

@@ -509,15 +509,93 @@ import * as rn from "./rn.mjs";
 globalThis.location = new URL("https://example.test/");
 let socket;
 globalThis.WebSocket = class { constructor() { socket = this; } };
-rn.LiveIsland.prototype.connect.call({ spec: { url: "/live" }, ended: false, receive() {} });
-let error = null;
-try { socket.onmessage({ data: 'hunter2' }); } catch (thrown) { error = thrown.message; }
-process.stdout.write(JSON.stringify(error));
+const errors = [];
+// With a word that is waited for too: thrown later, it would take what the
+// person did meanwhile with it.
+for (const word of [null, {}]) {
+  rn.LiveIsland.prototype.connect.call({ spec: { url: "/live" }, ended: false, receive() {}, word, unsaid: [], inTurn: rn.LiveIsland.prototype.inTurn });
+  try { socket.onmessage({ data: 'hunter2' }); } catch (thrown) { errors.push(thrown.message); }
+}
+process.stdout.write(JSON.stringify(errors));
 "#;
-    assert_eq!(run_node(script, &Value::Null), json!("it is not JSON"));
+    assert_eq!(run_node(script, &Value::Null), json!(["it is not JSON", "it is not JSON"]));
     // Everything else is read by the same function.
     assert_eq!(rustnative_web::runtime::RUNTIME_JS.matches("JSON.parse(").count(), 1);
     assert_eq!(rustnative_web::runtime::RUNTIME_WASM_JS.matches("JSON.parse(").count(), 0);
+}
+
+// The review of the letter that comes late, 3: a frame that threw as it was
+// shown lost the presses and keys that waited behind it.
+#[test]
+fn what_waits_for_a_word_is_told_though_one_thing_throws() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+import * as rn from "./rn.mjs";
+const told = [];
+globalThis.reportError = (error) => told.push(error.message);
+const { inTurn, goOn } = rn.LiveIsland.prototype;
+const host = { word: {}, unsaid: [], inTurn, goOn };
+host.inTurn(() => told.push("word"));
+host.inTurn(() => { throw new Error("a frame"); });
+host.inTurn(() => { told.push("click"); host.word = {}; });
+host.inTurn(() => told.push("key"));
+const at = told.length;
+host.goOn();
+const before = told.splice(0);
+host.goOn();
+process.stdout.write(JSON.stringify([at, before, told]));
+"#;
+    assert_eq!(run_node(script, &Value::Null), json!([0, ["word", "a frame", "click"], ["key"]]));
+}
+
+// Found as the late letter was put on the live parts (`denied`): a server says
+// why it closes, and closes, while the page waits for the word. What the person
+// may not see any more does not wait.
+#[test]
+fn a_connection_that_closes_while_a_word_is_waited_for_is_heard_to_its_end() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+import * as rn from "./rn.mjs";
+globalThis.location = new URL("https://example.test/");
+globalThis.document = new EventTarget();
+let socket;
+globalThis.WebSocket = class { constructor() { socket = this; } };
+const { connect, inTurn, goOn } = rn.LiveIsland.prototype;
+const seen = [];
+for (const frame of ["denied", "drain", "dom"]) for (const word of [null, {}]) {
+  const heard = [];
+  const host = {
+    spec: { url: "/live" }, ended: false, word, unsaid: [], connect, inTurn, goOn,
+    retry: () => heard.push("retry"),
+    receive({ frame }) { heard.push(frame); if (frame === "denied") this.ended = true; if (frame === "drain") this.socket = null; },
+  };
+  host.connect();
+  socket.onmessage({ data: JSON.stringify({ frame }) });
+  socket.onclose();
+  const early = word ? heard.length : 0;
+  host.goOn();
+  seen.push([early, ...heard]);
+}
+process.stdout.write(JSON.stringify(seen));
+"#;
+    let seen = run_node(script, &Value::Null);
+    assert_eq!(
+        seen,
+        json!([
+            [0, "denied"],
+            [1, "denied"],
+            [0, "drain"],
+            [0, "drain"],
+            [0, "dom", "retry"],
+            [0, "dom", "retry"],
+        ])
+    );
 }
 
 // The page's side of the Live wire's frozen shapes (`docs/formats.md`), which
@@ -1550,6 +1628,7 @@ const page = (modern) => {
     matches(selector) { return this.takes && !/not\((.*)\)/.exec(selector)[1].split(",").includes(this.localName); },
     getBoundingClientRect: () => ({ x: 100, y: 200, width: 300, height: 150, right: 400, bottom: 350 }),
     scrollLeft: 0, scrollTop: 0, parentElement: null,
+    closest(selector) { return selector.includes("textbox") ? this : null; },
     attachShadow() { return this.shadowRoot = element("shadow"); },
     ...(modern && { editContext: null }),
   };
@@ -1658,7 +1737,8 @@ for (const modern of [true, false]) {
   said.composed = did(() => { ime.start(); ime.update("に"); ime.update("𠮷野", 2); ime.end(); });
   said.typed = did(() => { ime.type("a"); ime.type("b"); });
   said.cancelled = did(() => { ime.start(); ime.update("か"); ime.update(""); ime.end(); });
-  said.left = did(() => { ime.start(); ime.update("か"); on("focusout"); });
+  // A hidden field's word is told once the browser has ended it.
+  said.left = did(() => { ime.start(); ime.update("か"); const at = buffer(); on("focusout"); if (!modern) on("compositionend", {}, at); });
   on("focusin");
   said.refused = did(() => { ime.start(); ime.update("か"); node.takes = false; host.edit(); });
   node.takes = true;
@@ -1783,8 +1863,9 @@ for (const modern of [true, false]) {
     composing: after(() => { ime.start(); ime.update("か"); patched("e か"); patched("another"); }),
   };
   ime.end();
-  // A press commits what is composed where it was, and what the input method
-  // says of it after that goes nowhere.
+  // A press commits what is composed where it was. What the input method says
+  // of it after that goes nowhere from an `EditContext`; in a hidden field it
+  // is the letter that was typed last, which comes late.
   const old = buffer();
   said.press = did(() => {
     ime.start(); ime.update("hello");
@@ -1834,47 +1915,49 @@ process.stdout.write(JSON.stringify(out));
 "#;
     let back = || pressed("Backspace");
     let started = step(&json!("Started"));
-    let expected = json!({
-        "hangul": [typed("ㅎ"), back(), typed("하"), back(), typed("한")],
-        "accent": [typed("e"), back(), typed("é")],
-        "corrected": [typed("teh"), back(), back(), typed("he ")],
-        "surrounding": [typed("abc"), back(), back()],
-        // What was there before it is asked for a character at a time.
-        "past": [typed("a"), back(), back(), back(), back(), typed("b")],
-        "characters": [typed("👩‍👧"), back(), typed("e\u{301}"), back()],
-        "mark": [typed("\u{301}"), back()],
-        "space": [typed(" \u{301}"), back()],
-        "word": [back(), typed("ed")],
-        "spaced": [back(), back(), back(), typed("ed  ")],
-        "marked": [back(), typed("की")],
-        "recomposed": [
-            typed("hello"), started, step(&json!("Cancelled")), back(), started,
-            step(&json!("Cancelled")), back(), started, composing("p"), step(&json!({ "Committed": { "text": "p" } })), typed("p"), typed(" "),
-        ],
-        "text": {
-            "typed": " e", "key": " ", "all": " ", "letter": " e", "pointer": " ", "focus": " ",
-            "echo": " e", "other": " ", "long": format!(" {}", "a".repeat(30)), "composing": " eか",
-        },
-        "press": [
-            "Started", { "Updated": { "text": "hello", "cursor": 5 } },
-            { "Committed": { "text": "hello" } }, "hello", "PointerDown", "b",
-        ],
-        "readOnly": [typed("b")],
-        "windows": [[false, " "], [false, " "], [false, " "], [true, " "], [true, " "]],
-        "mac": [[true, " "], [true, " "], [true, " "], [true, " "], [true, " "]],
-        "windowsLetters": "a",
-        "macLetters": ["bfaepndhktoB", "a"],
-        "left": [null, null],
-        "pressed": [pressed("Backspace"), pressed("Enter"), {
-            "type": "KeyDown", "key": { "Character": "a" },
-            "modifiers": { "shift": false, "ctrl": false, "alt": false, "meta": false },
-        }],
-        "prevented": [true, true, false],
-        "refused": [
-            "historyUndo", "insertFromPaste", "insertParagraph", "formatBold", "deleteByCut", "deleteByDrag",
-        ],
-    });
-    assert_eq!(in_an_editor(script), json!([expected, expected]));
+    let expected = |last: &str| {
+        json!({
+            "hangul": [typed("ㅎ"), back(), typed("하"), back(), typed("한")],
+            "accent": [typed("e"), back(), typed("é")],
+            "corrected": [typed("teh"), back(), back(), typed("he ")],
+            "surrounding": [typed("abc"), back(), back()],
+            // What was there before it is asked for a character at a time.
+            "past": [typed("a"), back(), back(), back(), back(), typed("b")],
+            "characters": [typed("👩‍👧"), back(), typed("e\u{301}"), back()],
+            "mark": [typed("\u{301}"), back()],
+            "space": [typed(" \u{301}"), back()],
+            "word": [back(), typed("ed")],
+            "spaced": [back(), back(), back(), typed("ed  ")],
+            "marked": [back(), typed("की")],
+            "recomposed": [
+                typed("hello"), started, step(&json!("Cancelled")), back(), started,
+                step(&json!("Cancelled")), back(), started, composing("p"), step(&json!({ "Committed": { "text": "p" } })), typed("p"), typed(" "),
+            ],
+            "text": {
+                "typed": " e", "key": " ", "all": " ", "letter": " e", "pointer": " ", "focus": " ",
+                "echo": " e", "other": " ", "long": format!(" {}", "a".repeat(30)), "composing": " eか",
+            },
+            "press": [
+                "Started", { "Updated": { "text": "hello", "cursor": 5 } },
+                { "Committed": { "text": last } }, last, "PointerDown", "b",
+            ],
+            "readOnly": [typed("b")],
+            "windows": [[false, " "], [false, " "], [false, " "], [true, " "], [true, " "]],
+            "mac": [[true, " "], [true, " "], [true, " "], [true, " "], [true, " "]],
+            "windowsLetters": "a",
+            "macLetters": ["bfaepndhktoB", "a"],
+            "left": [null, null],
+            "pressed": [pressed("Backspace"), pressed("Enter"), {
+                "type": "KeyDown", "key": { "Character": "a" },
+                "modifiers": { "shift": false, "ctrl": false, "alt": false, "meta": false },
+            }],
+            "prevented": [true, true, false],
+            "refused": [
+                "historyUndo", "insertFromPaste", "insertParagraph", "formatBold", "deleteByCut", "deleteByDrag",
+            ],
+        })
+    };
+    assert_eq!(in_an_editor(script), json!([expected("hello"), expected("hello x")]));
 }
 
 /// What Safari does to the hidden field, as its events came on an iPhone and
@@ -1966,8 +2049,9 @@ process.stdout.write(JSON.stringify(out));
 
 /// Safari's first run, B: a press while a word is composed commits it and gives
 /// the keyboard another field, and the one it leaves stays as it is until
-/// Safari has ended the composition there, whenever that is: what it says is
-/// told to nobody. (The field was emptied, and no key typed any more.)
+/// Safari has ended the composition there, whenever that is: nothing it says
+/// is told but the word as it is in the end, and then what the person did
+/// since. (The field was emptied, and no key typed any more.)
 #[test]
 fn a_press_while_composing_gives_the_keyboard_a_field_of_its_own() {
     if node_program().is_none() {
@@ -2029,19 +2113,25 @@ process.stdout.write(JSON.stringify(out));
     assert_eq!(
         in_an_editor(&format!("{SAFARI}{script}")),
         json!({
-            "press": [committed("に"), "に", "PointerDown", "Click"],
+            "press": [],
             "fields": [2, true, true, " aに", " ", -1, "true"],
-            "typed": ["PointerDown", "Click", "b", "Started", updated("ほ")],
-            "late": [],
+            "typed": [],
+            "late": [
+                committed("に"), "に", "PointerDown", "Click", "PointerDown", "Click", "b",
+                "Started", updated("ほ"),
+            ],
             "word": [updated("ほん"), committed("ほん"), "ほん", "c"],
             "kept": 2,
             "gone": [1, true],
             "left": [committed("か"), "か", "FocusLost"],
             "ends": 0,
             "emptied": [1, false, ""],
-            "back": ["d", "Started", updated("く"), committed("く"), "く", "PointerDown", "Click", "e"],
+            "back": [],
             "open": [true, true, 3],
-            "both": ["f"],
+            "both": [
+                committed("き"), "き", "FocusLost", "FocusGained", "d", "Started", updated("く"),
+                committed("く"), "く", "PointerDown", "Click", "e", "f",
+            ],
             "last": [1, true],
             "after": [1, false, ""],
         })
@@ -2051,8 +2141,8 @@ process.stdout.write(JSON.stringify(out));
 /// U41b round 6: a field whose word was given up is over for good, whatever
 /// gave it up: a node that takes no text now, a window that was left with the
 /// focus in it, or another host in the place of the one it was typed in. The
-/// keyboard is in another field then, what the old one says is told to nobody,
-/// and it goes when its composition does, however late.
+/// keyboard is in another field then, what the old one says is told to nobody
+/// but as the end of its word, and it goes when its composition does, however late.
 #[test]
 fn a_field_whose_word_was_given_up_is_over_for_good() {
     if node_program().is_none() {
@@ -2085,13 +2175,17 @@ for (const way of ["readOnly", "window", "host"]) {
 }
 process.stdout.write(JSON.stringify(out));
 "#;
-    let expected = |given: Value| json!({ "given": given, "open": [true, true, true], "ended": [], "over": [true, true, false], "next": ["a"] });
+    let expected = |given: Value, ended: Value| json!({ "given": given, "open": [true, true, true], "ended": ended, "over": [true, true, false], "next": ["a"] });
     assert_eq!(
         in_an_editor(&format!("{SAFARI}{script}")),
         json!({
-            "readOnly": expected(json!(["Cancelled"])),
-            "window": expected(json!([{ "Committed": { "text": "か" } }, "か", "FocusLost"])),
-            "host": expected(json!(["FocusGained"])),
+            "readOnly": expected(json!(["Cancelled"]), json!([])),
+            // The word is told as it ends, and what came after it.
+            "window": expected(
+                json!([]),
+                json!([{ "Committed": { "text": "か" } }, "か", "FocusLost", "FocusGained"]),
+            ),
+            "host": expected(json!(["FocusGained"]), json!([])),
         })
     );
 }

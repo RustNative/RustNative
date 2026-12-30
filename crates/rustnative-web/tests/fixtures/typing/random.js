@@ -39,6 +39,10 @@ async (live, seeds, taps = false) => {
   }
 
   let host = rn.islands[0];
+  // What a component is told waits while a word is open in a field the keyboard
+  // has left. Every other time that is not waited for here, as after its limit.
+  let turn = 0;
+  const told = () => { if (turn++ % 2) host.release(); return !host.word; };
   let state = () => host.state;
   if (live) {
     host.end();
@@ -194,12 +198,12 @@ async (live, seeds, taps = false) => {
     // The end of a word is nothing a person does: nobody hears of it, and the
     // focus is where it was. Another turn is for what waits for it.
     const quietly = async (end, time = 0) => {
-      const [heard, at] = [state().heard, inner()];
+      const [heard, at] = [host.word ? null : state().heard, inner()];
       await end();
       await passes(time);
       await later();
       await later();
-      must(state().heard === heard, "the end of a word was told");
+      must(heard === null || state().heard === heard, "the end of a word was told");
       must(inner() === at, "the end of a word moved the focus");
     };
     // A tap in Safari on an editor (0, 1), the ordinary field or the button,
@@ -239,7 +243,7 @@ async (live, seeds, taps = false) => {
       if (what > 1) must(at === (what === 2 ? other : document.body), "the focus is not where the person went");
       else must(at.getRootNode().host === node && at.tabIndex === 0 && at.selectionStart > 0, "the keyboard has no field of its own in the editor");
       const key = ["e0", "e1", "o", null, null][what];
-      must(state().focus === key, `the component has the focus at ${state().focus}`);
+      must(!told() || state().focus === key, `the component has the focus at ${state().focus}`);
       must(other.value === "", "a word came into the ordinary field");
     };
     const back = (field) => {
@@ -265,6 +269,7 @@ async (live, seeds, taps = false) => {
     };
     // The component's own doing: another text, or an editor less or more.
     const change = async (index) => {
+      host.release();
       if (random(2)) {
         steps.push(`other${index}`);
         want[index] = "S";
@@ -307,21 +312,25 @@ async (live, seeds, taps = false) => {
         await tick();
       }
       await later();
+      const all = told();
       for (const index of [0, 1]) {
         if (gone[index]) continue;
-        must(state().text[index] === want[index], "another text");
-        must(state().composed[index] === (composing?.index === index ? composing.text : ""), "another composed text");
+        must(!all || state().text[index] === want[index], "another text");
+        must(!all || state().composed[index] === (composing?.index === index ? composing.text : ""), "another composed text");
         const fields = fieldsOf(index);
         const open = late.filter((old) => old.index === index).map((old) => old.field);
         must(fields.length <= 1 + open.length, "a field too many");
         must(fields.every((field) => field === focused() || open.includes(field) || !field.value), "text stays in a field without the focus");
       }
-      must(live || state().elsewhere === elsewhere, "a Backspace on the button");
+      must(live || !all || state().elsewhere === elsewhere, "a Backspace on the button");
     }
+    host.release();
+    for (const index of [0, 1]) must(gone[index] || state().text[index] === want[index], "another text in the end");
 
     // Nothing of it for the next.
     document.activeElement?.blur();
     for (const field of [0, 1].flatMap(fieldsOf)) fire(field, "compositionend", CompositionEvent);
+    host.release();
     if (live) Object.assign(state(), { text: ["", ""], composed: ["", ""], focus: null });
     else host.deliver((state) => { Object.assign(state, { text: ["", ""], composed: ["", ""], gone: [false, false], elsewhere: 0, heard: 0, focus: null }); });
     await tick();

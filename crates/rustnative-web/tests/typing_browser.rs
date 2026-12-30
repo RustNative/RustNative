@@ -96,7 +96,7 @@ fn a_scrolled_editor_shows_its_text_when_that_gets_shorter() {
                    if ({open}) editor.shadowRoot.firstChild.dispatchEvent( \
                      new CompositionEvent('compositionstart', {{ bubbles: true, composed: true }})); \
                    if (!{stays}) document.activeElement.blur(); \
-                   await shows('new'); \
+                   host.release(); await shows('new'); \
                    return [before > 3000, editor.scrollTop, editor.scrollHeight]; }})()"
             ))
             .unwrap();
@@ -444,7 +444,7 @@ fn a_field_that_was_given_up_is_in_sight_and_keeps_no_room() {
                    field.focus(); \
                    const top = editor.scrollTop; \
                    document.activeElement.blur(); \
-                   await shows('new'); \
+                   host.release(); await shows('new'); \
                    return [...seen, top, editor.scrollHeight]; }})()"
             ))
             .unwrap();
@@ -893,7 +893,7 @@ fn old_fields(browser: &Browser, editors_with_a_word: &str, then: &str) -> (Stat
              return field; }}); \
            ({then}).focus(); \
            await new Promise((done) => set(done, 20)); \
-           globalThis.heard = []; \
+           host.release(); globalThis.heard = []; \
            const {{ dispatch }} = host; \
            host.dispatch = function (event) {{ heard.push(`${{event.type}} ${{event.target}}`); dispatch.call(this, event); }}; }})()"
     ))
@@ -918,7 +918,13 @@ fn a_window_that_is_left_takes_the_focus_though_a_browser_says_only_blur() {
          globalThis.leave = (whole) => { const at = inner(); \
            if (at !== document.body) { send(at, 'blur'); if (whole) send(at, 'focusout', true); } send(window, 'blur'); }; \
          globalThis.back = (whole) => { send(window, 'focus'); const at = inner(); \
-           if (at !== document.body) { send(at, 'focus'); if (whole) send(at, 'focusin', true); } }; 0";
+           if (at !== document.body) { send(at, 'focus'); if (whole) send(at, 'focusin', true); } }; \
+         const composed = (at, type, data) => at.dispatchEvent(new CompositionEvent(type, { bubbles: true, composed: true, data })); \
+         globalThis.word = () => { const at = inner(); composed(at, 'compositionstart', ''); at.value = 'ni'; \
+           at.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true })); return at; }; \
+         globalThis.ended = (at) => composed(at, 'compositionend', 'ni'); \
+         globalThis.hide = () => { Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }); \
+           document.dispatchEvent(new Event('visibilitychange')); }; 0";
     let (lost, gained) = ("FocusLost o", "FocusGained o");
     for (words, then, what, told) in [
         (
@@ -943,14 +949,27 @@ fn a_window_that_is_left_takes_the_focus_though_a_browser_says_only_blur() {
         ("['e0']", "at('o')", "old[0].focus(); leave(); await settled(); back()", {
             json!([lost, gained])
         }),
-        // A word is open: it ends, and the focus comes back to a new field.
+        // A word is open: the browser ends it, and the focus comes back to a new
+        // field. If the browser never does, the word is waited for: then it is
+        // told, and after it the window's leaving and the return. Nor does a
+        // page wait that goes away.
         (
             "[]",
             "at('e0')",
-            "const field = inner(); field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, composed: true })); \
-             field.value = 'ni'; field.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true })); \
-             leave(); await settled(); say(); back(); if (inner() === field) say()",
-            json!(["FocusLost e0", "-", "FocusGained e0"]),
+            "const field = word(); leave(); ended(field); await settled(); say(); back(); if (inner() === field) say()",
+            json!(["TextInput e0", "FocusLost e0", "-", "FocusGained e0"]),
+        ),
+        (
+            "[]",
+            "at('e0')",
+            "word(); leave(); await settled(); back(); say(); while (!heard.includes('FocusGained e0')) await settledSoon()",
+            json!(["-", "TextInput e0", "FocusLost e0", "FocusGained e0"]),
+        ),
+        (
+            "[]",
+            "at('e0')",
+            "word(); leave(); say(); hide(); say()",
+            json!(["-", "TextInput e0", "FocusLost e0", "-"]),
         ),
         // It had left before, or goes elsewhere or nowhere in the meantime.
         ("[]", "at('o')", "at('o').blur(); say(); leave(); back()", json!([lost, "-"])),
@@ -967,7 +986,7 @@ fn a_window_that_is_left_takes_the_focus_though_a_browser_says_only_blur() {
         let got = page
             .eval(&format!(
                 "(async () => {{ const say = () => heard.push('Focus-'); {what}; await settledSoon(); \
-                   return heard.filter((event) => event.startsWith('Focus')).map((event) => event.replace('Focus-', '-')); }})()"
+                   return heard.filter((event) => /^(Focus|TextInput)/.test(event)).map((event) => event.replace('Focus-', '-')); }})()"
             ))
             .unwrap();
         assert_eq!(got, told, "{words}, then {then}: {what}");
@@ -1325,6 +1344,205 @@ fn a_word_that_was_given_up_goes_into_no_field_but_its_own() {
         ))
         .unwrap();
     assert_eq!(refused, json!([true, true, true, true, false]), "taken out");
+}
+
+// U41b, the iPhone rounds of the press: the letter typed last before a press
+// came when the word had been told and its field given up, and was lost. A
+// press, and what comes after it, is told once the word is over: with that
+// letter, in its editor only, and before what the press did.
+#[test]
+fn a_letter_that_comes_after_the_press_is_in_the_word_it_was_typed_in() {
+    const NAME: &str = "a_letter_that_comes_after_the_press_is_in_the_word_it_was_typed_in";
+    let Some(browser) = browser_or_skip(NAME) else { return };
+    let begin = "globalThis.at = (id) => document.getElementById(`i0-${id}`); \
+        globalThis.heard = []; const { dispatch } = host; \
+        host.dispatch = function (event) { \
+          const { type, target, composition } = event; \
+          heard.push(`${type === 'Composition' ? Object.keys(composition)[0] === '0' ? composition : Object.keys(composition)[0] : type} ${target}`); \
+          return dispatch.call(this, event); }; \
+        globalThis.soon = (time = 5) => new Promise((done) => setTimeout(done, time)); \
+        const send = (field, Kind, type) => field.dispatchEvent(new Kind(type, { bubbles: true, composed: true })); \
+        globalThis.word = (field, text) => { field.value = ` ${text}`; send(field, InputEvent, 'input'); }; \
+        globalThis.over = (field) => send(field, CompositionEvent, 'compositionend'); \
+        globalThis.type = (id, text) => { at(id).focus(); const field = at(id).shadowRoot.activeElement; \
+          send(field, CompositionEvent, 'compositionstart'); word(field, text); return field; }; \
+        globalThis.press = (id) => at(id).dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); \
+        globalThis.lift = (id) => { at(id).focus(); at(id).click(); }; \
+        globalThis.field = type('e0', 'k'); await soon(); heard.length = 0;";
+    let run = |body: &str| {
+        let (_server, page) = editors(&browser);
+        page.eval(&format!("(async () => {{ {begin} {body} }})()")).unwrap()
+    };
+    let state = "[host.state.text, host.state.composed]";
+
+    // The letter comes before the focus goes, after it, and after the click:
+    // Safari gives the old field the focus then. The press is on the other
+    // editor, on the same one, and on the ordinary field; and the page was
+    // busy so long that a clock would have run out.
+    let busy =
+        "for (const end = performance.now() + 1500; performance.now() < end;); await soon(0);";
+    for (to, rest) in [("e1", "Click e1"), ("e0", "Click e0"), ("o", "FocusGained o")] {
+        for (when, steps) in [
+            ("before the focus goes", "word(field, 'か'); await soon(); lift(to); await soon();"),
+            (
+                "after it",
+                "at(to).focus(); await soon(); word(field, 'か'); lift(to); await soon();",
+            ),
+            (
+                "after the click",
+                "lift(to); await soon(); field.focus(); word(field, 'か'); await soon();",
+            ),
+            ("to a busy page", &format!("lift(to); {busy} field.focus(); word(field, 'か');")),
+        ] {
+            let got = run(&format!(
+                "const to = '{to}'; press(to); {steps} const early = [...heard]; \
+                 over(field); await soon(60); \
+                 return [early, heard[0], heard[1], heard.includes('{rest}'), \
+                   heard.filter((what) => /^(Committed|Cancelled|TextInput)/.test(what)).length, {state}]; "
+            ));
+            assert_eq!(
+                got,
+                json!([[], "Committed e0", "TextInput e0", true, 2, [["か", ""], ["", ""]]]),
+                "{when}, a press on {to}"
+            );
+        }
+    }
+
+    // What is typed there meanwhile follows the word, and is its own.
+    let got = run(&format!(
+        "press('e1'); lift('e1'); await soon(); const next = type('e1', 'na'); word(next, 'な'); \
+         word(field, 'か'); over(field); over(next); await soon(60); \
+         return [{state}, heard.indexOf('Committed e0'), heard.indexOf('FocusLost e0') < heard.indexOf('Started e1')];"
+    ));
+    assert_eq!(got, json!([[["か", "な"], ["", ""]], 0, true]), "the next word");
+    // So does a second word that is given up while the first is waited for.
+    let got = run(&format!(
+        "press('e1'); lift('e1'); await soon(); const next = type('e1', 'n'); press('o'); at('o').focus(); \
+         word(next, 'な'); over(next); word(field, 'か'); over(field); await soon(90); \
+         return [{state}, heard.filter((what) => /^Committed/.test(what)), heard.at(-1)];"
+    ));
+    let both = json!(["Committed e0", "Committed e1"]);
+    assert_eq!(got, json!([[["か", "な"], ["", ""]], both, "FocusGained o"]), "two words");
+
+    let got = run(&format!(
+        "press('e1'); lift('e1'); await soon(); type('e1', 'n'); press('o'); at('o').focus(); host.release(); \
+         return [{state}, heard.at(-1)];"
+    ));
+    assert_eq!(got, json!([[["k", "n"], ["", ""]], "FocusGained o"]), "two words, let go");
+    // A view that comes meanwhile takes nothing back that was typed since.
+    let got = run("press('o'); at('o').focus(); at('o').value = 'x'; \
+         at('o').dispatchEvent(new InputEvent('input', { bubbles: true })); host.deliver(() => {}); await soon(40); \
+         const value = at('o').value; over(field); await soon(60); return [value, heard.at(-1)];");
+    assert_eq!(got, json!(["x", "TextChanged o"]), "a view meanwhile");
+
+    // A button of the page, outside the island: the focus alone says so.
+    let got = run(&format!(
+        "const out = document.createElement('button'); document.body.append(out); \
+         out.dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true }})); out.focus(); out.click(); await soon(40); \
+         const early = heard.length; word(field, 'か'); over(field); await soon(60); return [early, {state}, heard];"
+    ));
+    let told = json!(["Committed e0", "TextInput e0", "FocusLost e0"]);
+    assert_eq!(got, json!([0, [["か", ""], ["", ""]], told]), "a button outside");
+    // Of a field that is taken out of the page no more is heard.
+    let got = run(&format!(
+        "press('e1'); lift('e1'); await soon(); field.remove(); await soon(60); return [{state}, heard[0], heard.at(-1)];"
+    ));
+    assert_eq!(got, json!([[["k", ""], ["", ""]], "Committed e0", "Click e1"]), "a field removed");
+
+    // A Backspace that comes late takes the letter: no word is left. One that
+    // Safari only took out to put it in elsewhere is what the person saw. It
+    // is told as the word ends, not at the next turn.
+    for (steps, text, told) in [
+        ("field.value = ' '; over(field);", "", "Cancelled e0"),
+        (
+            "field.value = ' '; const put = new InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true }); \
+             Object.defineProperty(put, 'inputType', { value: 'insertFromComposition' }); \
+             at('e1').shadowRoot.activeElement.dispatchEvent(put);",
+            "k",
+            "Committed e0",
+        ),
+    ] {
+        let got = run(&format!(
+            "press('e1'); lift('e1'); {steps} const at_once = heard[0]; await soon(60); return [{state}, at_once];"
+        ));
+        assert_eq!(got, json!([[[text, ""], ["", ""]], told]), "{steps}");
+    }
+
+    // Nobody waits for good for a word that no browser ends: 120 turns of
+    // the page, or 60 while the finger is down.
+    for (lift, turns, last) in [("lift('e1');", 120, "Click e1"), ("", 60, "PointerDown e1")] {
+        let got = run(&format!(
+            "const set = setTimeout; let turns = 0; \
+             globalThis.setTimeout = (run, wait) => set(run, wait === 25 ? (turns++, 0) : wait); \
+             press('e1'); {lift} while (!heard.length) await new Promise((done) => set(done, 0)); \
+             return [turns, {state}, heard[0], heard.at(-1)];"
+        ));
+        let want = json!([turns, [["k", ""], ["", ""]], "Committed e0", last]);
+        assert_eq!(got, want, "no end, {lift}");
+    }
+    // Nor when a page is hidden, a form sent, or a button pressed, which may
+    // need the press.
+    for (what, last) in [
+        ("lift('b')", "Click b"),
+        ("document.dispatchEvent(new Event('visibilitychange'))", "Lifecycle undefined"),
+        (
+            "host.root.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))",
+            "PointerDown b",
+        ),
+        ("host.end()", "PointerDown b"),
+    ] {
+        let got = run(&format!(
+            "press('b'); await soon(); const early = heard.length; {what}; \
+             return [early, heard[0], heard.at(-1), host.state.text[0]];"
+        ));
+        assert_eq!(got, json!([0, "Committed e0", last, "k"]), "{what}");
+    }
+}
+
+// The same of a Live session: what is sent is in that order, also where the
+// focus is, and a button waits, for no press of a session's needs the browser.
+#[test]
+fn a_session_is_sent_a_word_with_its_last_letter_and_then_the_press() {
+    const NAME: &str = "a_session_is_sent_a_word_with_its_last_letter_and_then_the_press";
+    let Some(browser) = browser_or_skip(NAME) else { return };
+    for (to, again, denied) in
+        [("e1", false, false), ("b", false, false), ("e1", true, false), ("e1", false, true)]
+    {
+        let (_server, page) = editors(&browser);
+        let got = page
+            .eval(&format!(
+                "(async () => {{ const rn = await import('/rn.js'); const element = host.realize(); host.end(); \
+                   const live = new rn.LiveIsland({{ i: 0, s: null }}, host.root); const sent = []; let was = null; \
+                   globalThis.WebSocket = class {{ readyState = 1; close() {{}} send(text) {{ \
+                     const {{ frame, event, focused }} = JSON.parse(text); \
+                     if (frame === 'event') sent.push(event.composition?.Committed?.text ?? event.event); \
+                     else if (frame === 'host' && focused !== was) sent.push(`at ${{was = focused}}`); }} }}; \
+                   live.connect(); const {{ socket }} = live, hears = (frame) => socket.onmessage({{ data: JSON.stringify(frame) }}); \
+                   hears({{ frame: 'welcome', session: 's', secret: 't' }}); live.listen(); \
+                   hears({{ frame: 'dom', acknowledged: 0, element }}); \
+                   const at = (id) => document.getElementById(`i0-${{id}}`); \
+                   const say = (field, Kind, type) => field.dispatchEvent(new Kind(type, {{ bubbles: true, composed: true }})); \
+                   const soon = (time) => new Promise((done) => setTimeout(done, time)); \
+                   at('e0').focus(); const field = at('e0').shadowRoot.activeElement; \
+                   say(field, CompositionEvent, 'compositionstart'); field.value = ' k'; say(field, InputEvent, 'input'); \
+                   await soon(40); sent.length = 0; \
+                   at('{to}').dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true }})); \
+                   at('{to}').focus(); at('{to}').click(); live.tellHost(); \
+                   hears({{ frame: 'dom', acknowledged: 0, element: {{ ...element, c: [] }} }}); if ({again}) live.connect(); \
+                   await soon(40); const early = [...sent, at('e0')?.isConnected]; \
+                   if ({denied}) {{ hears({{ frame: 'denied', status: 403 }}); \
+                     return [early, sent.slice(0, 3), !!at('e0') || !document.querySelector('[data-rn-denied]')]; }} \
+                   field.value = ' か'; say(field, InputEvent, 'input'); say(field, CompositionEvent, 'compositionend'); \
+                   await soon(60); return [early, sent.slice(0, 3), at('e0')?.isConnected ?? false]; }})()"
+            ))
+            .unwrap();
+        // With another connection a frame of the one before is of no use, and
+        // what was done waits for its welcome.
+        // What the person may not see is gone at once, with the word as it was.
+        let word = if denied { "k" } else { "か" };
+        let sent = if again { json!([]) } else { json!([word, format!("at {to}"), "click"]) };
+        assert_eq!(got, json!([[true], sent, again]), "{to}, {again}, denied: {denied}");
+    }
 }
 
 // U41b round 7, 1: a custom element that the page takes out or moves while a

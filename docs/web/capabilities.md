@@ -63,7 +63,16 @@ the pointer) and then replaced by another takes with it the character it
 joined, which the keyboard does not type again.
 
 A press of the pointer commits what is being composed, before the
-`PointerDown`. So does a render that takes the node's element from the page
+`PointerDown`. Where the hidden field stands in, an iPhone's keyboard may bring
+the last letter only after the press. So the component hears of the word once
+the browser has ended it, with that letter, and then of the press and what
+followed it, in their order. That is usually at once, and after about three
+seconds in any case. A press on a button of a WebAssembly island does not wait
+past its click, because a browser allows copying and opening a window during
+the press alone: a letter that comes after that is lost. In a Live session the
+button waits too.
+
+A word is also committed by a render that takes the node's element from the page
 while the node is still there under its key (in another parent, or under another
 root): the person has seen that text, and the editor is still in front of them.
 If the node is gone, or takes no text any more, the component hears `Cancelled`.
