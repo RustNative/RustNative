@@ -168,8 +168,8 @@ const fn is_sign(c: char) -> bool {
 
 impl Formats {
     /// How `locale` (a BCP 47 tag) writes them: by its own entry, or by
-    /// that of a less specific tag of the same script, as a catalogue is
-    /// chosen. `None` for a language CLDR has no formats of.
+    /// that of a locale it falls back to, as a catalogue is chosen (the
+    /// crate's "Resolution"). `None` for a language CLDR has no formats of.
     #[must_use]
     pub fn of(locale: &str) -> Option<Self> {
         let table = table();

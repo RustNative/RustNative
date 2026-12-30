@@ -21,23 +21,51 @@ const scripts = new Map(
     .split("\n").filter(Boolean).map((line) => line.trim().split(" ")),
 );
 
+const parents = new Map(
+  readFileSync(new URL("../../crates/rustnative-i18n/src/parent-locales.txt", import.meta.url), "utf8")
+    .split("\n").filter(Boolean).map((line) => line.trim().split(" ")),
+);
+
 /** The tags that answer for `tag`, as `candidates` in the crate has them. */
 function chain(tag) {
+  const out = new Set();
+  for (let next = tag; next;) {
+    const groups = spellings(next);
+    next = undefined;
+    for (const group of groups) {
+      for (const name of group) out.add(name);
+      const parent = group.map((name) => parents.get(name)).find(Boolean);
+      if (parent === "root") return [...out];
+      if (parent && !out.has(parent)) {
+        next = parent;
+        break;
+      }
+    }
+  }
+  return [...out];
+}
+
+/** The names of `tag` itself, then those of its language in the same script,
+ *  as `names` in the crate has them. */
+function spellings(tag) {
   const [language, ...parts] = tag.split("-");
   const script = parts.find((part) => part.length === 4);
   const region = parts.find((part) => part.length < 4);
   const own = scripts.get(language);
   const implied = region && scripts.get(`${language}_${region}`);
   const wanted = script ?? implied;
-  const out = [tag];
-  if (wanted && region) {
-    out.push(`${language}-${wanted}-${region}`);
-    if ((implied ?? own) === wanted) out.push(`${language}-${region}`);
-  }
-  if (wanted) out.push(`${language}-${wanted}`);
-  else if (region) out.push(`${language}-${region}`);
-  if (!wanted || wanted === own) out.push(language);
-  return [...new Set(out)];
+  const itself = [tag];
+  if (wanted && region) itself.push(`${language}-${wanted}-${region}`);
+  if (region && (!wanted || (implied ?? own) === wanted)) itself.push(`${language}-${region}`);
+  const general = wanted ? [`${language}-${wanted}`] : [];
+  if (!wanted || wanted === own) general.push(language);
+  return [itself, general];
+}
+
+/** `tags` with each after those that answer for it. */
+function ordered(tags) {
+  const length = new Map(tags.map((tag) => [tag, [chain(tag).length, tag.split("-").length]]));
+  return [...tags].sort((a, b) => length.get(a)[0] - length.get(b)[0] || length.get(a)[1] - length.get(b)[1]);
 }
 
 /** Every locale the data has: a language, with a script, with a region. */
@@ -253,9 +281,8 @@ function row(cells) {
  *  and `zh-Hant-HK` do, are not both. */
 function lines(all) {
   const there = new Map();
-  const length = (tag) => tag.split("-").length;
   const after = (tag) => there.get(chain(tag).slice(1).find((other) => there.has(other)));
-  for (const tag of [...all.keys()].sort((a, b) => length(a) - length(b))) if (after(tag) !== all.get(tag)) there.set(tag, all.get(tag));
+  for (const tag of ordered([...all.keys()])) if (after(tag) !== all.get(tag)) there.set(tag, all.get(tag));
   for (const [tag, text] of all) if ((there.get(tag) ?? after(tag)) !== text) throw new Error(`${tag} is lost`);
   const out = new Map();
   for (const tag of all.keys()) if (there.has(tag)) out.set(all.get(tag), [...(out.get(all.get(tag)) ?? []), tag]);
@@ -273,8 +300,7 @@ function currencies(tags) {
   }));
   const there = new Map([["root", new Map([...root].filter(([code, symbol]) => code !== symbol))]]);
   const says = (tags, code) => there.get(tags.find((tag) => there.get(tag)?.has(code)))?.get(code) ?? code;
-  const length = (tag) => tag.split("-").length;
-  for (const tag of [...tags].sort((a, b) => length(a) - length(b))) {
+  for (const tag of ordered(tags)) {
     const after = [...chain(tag).slice(1), "root"];
     const own = [...all.get(tag)].filter(([code, symbol]) => says(after, code) !== symbol);
     if (own.length) there.set(tag, new Map(own));

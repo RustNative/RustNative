@@ -2,16 +2,16 @@
 # tools/cldr/formats.mjs, which says what each part is; not by hand.
 [number]
 0|,| |3|3|1|-	af agq bas blo br bua cs cv de-AT dua dyo en-CZ en-EE en-FI en-HU en-LT en-LV en-NO en-PT en-SE en-SK en-UA en-ZA es-CR ewo ff fr-CA kab kea kk ksf ky nmg oc os prg pt-AO ru sah shi shi-Latn sk smn szl tg tk tt tzm uk uz uz-Cyrl yav zgh
-0|.|,|3|3|1|-	ak am asa bem bez bm bo ce ceb cgg chr csw cy dav doi ebu en es-419 es-BR es-BZ es-CU es-DO es-GT es-HN es-MX es-NI es-PA es-PE es-PR es-SV es-US fil ga gaa gd guz gv ha haw ig ii ja ji jmc kam kde ki kk-CN kk-Arab kln km kn ko ks-Deva ksb ku-IQ kw lg luo luy mai mas mer mg mi mn ms mt naq nd nso nus nyn om pcm qu rof rwk saq sbp sd-IN sd-Deva shn si sn so st sw syr ta-MY ta-SG teo th ti tl to ug vai vai-Latn vun xog yi yo yue yue-CN yue-Hans zh zh-HK zh-MO zh-TW zh-Hant zu
+0|.|,|3|3|1|-	ak am asa bem bez bm bo ce ceb cgg chr csw cy dav doi ebu en es-419 fil ga gaa gd guz gv ha haw ig ii ja ji jmc kam kde ki kk-Arab kln km kn ko ks-Deva ksb ku-IQ kw lg luo luy mai mas mer mg mi mn ms mt naq nd nso nus nyn om pcm qu rof rwk saq sbp sd-Deva shn si sn so st sw syr ta-MY ta-SG teo th ti tl to ug vai vai-Latn vun xog yi yo yue yue-Hans zh zh-Hant zu
 0|.|,|3|3|1|‎-	ar he iw ur
 ٠|٫|٬|3|3|1|؜-	ar-BH ar-DJ ar-EG ar-ER ar-IL ar-IQ ar-JO ar-KM ar-KW ar-LB ar-MR ar-OM ar-PS ar-QA ar-SA ar-SD ar-SO ar-SS ar-SY ar-TD ar-YE ars
 0|,|.|3|3|1|‎-	ar-DZ ar-LY ar-MA ar-TN
 ০|.|,|3|2|1|-	as bn
-0|,|.|3|3|1|-	ast az az-Cyrl bs bs-Cyrl ca da de dsb el en-AT en-BE en-DE en-DK en-ES en-ID en-IT en-NL en-PL en-RO en-SI es-AR es-BO es-CL es-CO es-EC es-PY es-UY es-VE fr-LU fr-MA fur fy gl hsb id in is jgo jv jw kgp kkj kl ku lb lij ln lo lu mgh mk mo ms-BN ms-ID mua nds nl nnh pms pt qu-BO rn ro rw sc scn seh sg sr sr-ME sr-Latn su sw-CD tr vi vmw wo yrl
+0|,|.|3|3|1|-	ast az az-Cyrl bs bs-Cyrl ca da de dsb el en-AT en-BE en-DE en-DK en-ES en-ID en-IT en-NL en-PL en-RO en-SI es-AR es-BO es-CL es-CO es-EC es-PY es-UY es-VE fr-LU fr-MA fur fy gl hsb id in is jgo jv jw kgp kkj kl ku lb lij ln lo lu mgh mk mo ms-BN ms-ID mua nds nl nnh pms pt qu-BO rn ro rw sc scn seh sg sr sr-Latn su sw-CD tr vi vmw wo yrl
 0|.| |3|3|1|-	ba dje khq mfe ses twq tyv xh
-0|,| |3|3|2|-	be bg hu hy ie ka lv pl pt-CH pt-CV pt-GQ pt-GW pt-LU pt-MO pt-MZ pt-PT pt-ST pt-TL ru-UA sq
+0|,| |3|3|2|-	be bg hu hy ie ka lv pl pt-PT ru-UA sq
 ०|.|,|3|3|1|-	bgc bho raj
-0|.|,|3|2|1|-	brx en-IN gu hi hi-Latn kok kok-Latn kxv kxv-Deva kxv-Orya kxv-Telu ml or pa ta te xnr
+0|.|,|3|2|1|-	brx en-IN gu hi kok kok-Latn kxv kxv-Deva kxv-Orya kxv-Telu ml or pa ta te xnr
 𑄶|.|,|3|2|1|-	ccp
 ٠|٫|٬|3|3|1|‏-	ckb
 0|.|'|3|3|1|-	de-CH de-LI en-CH tn
@@ -23,11 +23,11 @@
 0|,|.|3|3|1|−	eu fo hr
 ۰|٫|٬|3|3|1|‎−	fa
 𞥐|.|⹁|3|3|1|-	ff-Adlm
-0|,| |3|3|1|−	fi ksh lt nb nn no se sv
+0|,| |3|3|1|−	fi ksh lt no se sv
 0|,|'|3|3|1|-	fr-CH lmo wae
 0|.|'|3|3|1|−	gsw
 0|.|'|3|3|2|-	it-CH
-۰|٫|٬|3|3|1|‎-‎	ks lrc mzn pa-PK pa-Arab ps ur-IN uz-AF uz-Arab
+۰|٫|٬|3|3|1|‎-‎	ks lrc mzn pa-Arab ps ur-IN uz-Arab
 ০|.|,|3|3|1|-	mni
 ०|.|,|3|2|1|-	mr ne sa
 ၀|.|,|3|3|1|-	my
@@ -37,7 +37,7 @@
 0|,|.|3|3|2|−	sl
 0|,| |2|2|1|-	tok
 [percent]
-#%|-#%	af agq ak am as asa ast az az-Cyrl ba bem bez bg bgc bho bm bo brx bs bs-Cyrl ceb cgg chr csw cy dav de-CH de-LI dje doi dyo ebu ee el en eo es-419 es-AR es-BO es-BR es-BZ es-CL es-CO es-CR es-CU es-DO es-EC es-GT es-HN es-MX es-NI es-PA es-PE es-PR es-PY es-SV es-US es-UY es-VE ewo ff ff-Adlm fil fr-CH fur fy ga gaa gd gu guz gv ha haw hi hi-Latn hu hy ia id ie ig ii in is it ja jgo ji jmc jv jw ka kab kam kde kea kgp khq ki kk kk-CN kk-Arab kkj kln km kn ko ks-Deva ksb ksf ku-IQ kw ky lg lij lmo ln lo lu luo luy lv mai mas mer mfe mg mgh mi mn mni ms mt mua my naq nd ne nl nmg nnh nqo nso nus nyn om os pa pcm pl pms prg pt raj rm rof rw rwk sa sah saq sat sbp sc scn sd-IN sd-Deva seh ses sg shi shi-Latn shn si sn so sq sr sr-ME sr-Latn st su sw syr szl ta teo tg th ti tl tn to twq tyv tzm ug uk uz uz-Cyrl vai vai-Latn vec vi vmw vun wae wo xh xnr xog yav yi yo yrl yue yue-CN yue-Hans zh zh-HK zh-MO zh-TW zh-Hant zu
+#%|-#%	af agq ak am as asa ast az az-Cyrl ba bem bez bg bgc bho bm bo brx bs bs-Cyrl ceb cgg chr csw cy dav de-CH de-LI dje doi dyo ebu ee el en eo es-419 ewo ff ff-Adlm fil fr-CH fur fy ga gaa gd gu guz gv ha haw hi hu hy ia id ie ig ii in is it ja jgo ji jmc jv jw ka kab kam kde kea kgp khq ki kk kk-Arab kkj kln km kn ko ks-Deva ksb ksf ku-IQ kw ky lg lij lmo ln lo lu luo luy lv mai mas mer mfe mg mgh mi mn mni ms mt mua my naq nd ne nl nmg nnh nqo nso nus nyn om os pa pcm pl pms prg pt raj rm rof rw rwk sa sah saq sat sbp sc scn sd-Deva seh ses sg shi shi-Latn shn si sn so sq sr sr-Latn st su sw syr szl ta teo tg th ti tl tn to twq tyv tzm ug uk uz uz-Cyrl vai vai-Latn vec vi vmw vun wae wo xh xnr xog yav yi yo yrl yue yue-Hans zh zh-Hant zu
 #‎%‎|‎-#‎%‎	ar
 #٪؜|؜-#٪؜	ar-BH ar-DJ ar-EG ar-ER ar-IL ar-IQ ar-JO ar-KM ar-KW ar-LB ar-MR ar-OM ar-PS ar-QA ar-SA ar-SD ar-SO ar-SS ar-SY ar-TD ar-YE ars sd
 # %|-# %	bas be br bua ca ce cs cv da de dsb dua dz en-AT en-DE en-DK en-FI en-NO en-SE es fr gl hsb kl lb mk mo nds qu rn ro ru sk smn tk tt zgh
@@ -47,30 +47,30 @@
 #%|−#%	et
 % #|−% #	eu
 #٪|‎−#٪	fa
-# %|−# %	fi fo gsw hr ksh lt nb nn no se sl sv
+# %|−# %	fi fo gsw hr ksh lt no se sl sv
 #%|‎-#%	he iw ur
-#٪|‎-‎#٪	ks lrc mzn pa-PK pa-Arab ps uz-AF uz-Arab
+#٪|‎-‎#٪	ks lrc mzn pa-Arab ps uz-Arab
 %#|-%#	ku tr
 # %|-# %	oc
 #%|‎-‎#%	ur-IN
 [currency]
 ¤#|-¤#|,| |3|3|1	af en-ZA es-CR
 #¤|-#¤|,| |3|3|1	agq kab oc shi shi-Latn zgh
-¤#|-¤#|.|,|3|3|1	ak am bem bho bm ceb cgg chr cy dav doi ebu en es-BR es-BZ es-CU es-DO es-MX es-NI es-PR es-SV es-US fil ga gd guz gv haw ig ja jmc kam kde ki kln kn ko kw mas mer ml mr ms mt naq nd nus nyn om or pcm rof saq si sn so st teo th ti tl ug vai vai-Latn vun yo yue yue-CN yue-Hans zh zh-HK zh-MO zh-TW zh-Hant zu
+¤#|-¤#|.|,|3|3|1	ak am bem bho bm ceb cgg chr cy dav doi ebu en en-BE en-DE en-EE en-ES en-FI en-FR en-IT en-LT en-LV en-NL en-PT en-SI en-SK es-BR es-BZ es-CU es-DO es-MX es-NI es-PR es-SV es-US fil ga gd guz gv haw ig ja jmc kam kde ki kln kn ko kw mas mer ml mr ms mt naq nd nus nyn om or pcm rof saq si sn so st teo th ti tl ug vai vai-Latn vun yo yue yue-Hans zh zh-Hant zu
 ‏# ¤|‏‎-# ¤|.|,|3|3|1	ar
 ‏# ¤|؜-‏# ¤|٫|٬|3|3|1	ar-BH ar-DJ ar-EG ar-ER ar-IL ar-IQ ar-JO ar-KM ar-KW ar-LB ar-MR ar-OM ar-PS ar-QA ar-SA ar-SD ar-SO ar-SS ar-SY ar-TD ar-YE ars
 ‏# ¤|‏‎-# ¤|,|.|3|3|1	ar-DZ ar-LY ar-MA ar-TN
 ¤ #|-¤ #|.|,|3|2|1	as brx ne
 # ¤|-# ¤|.|,|3|3|1	asa ce my xog
-# ¤|-# ¤|,|.|3|3|1	ast az az-Cyrl bs bs-Cyrl ca da de dsb el fr-LU fr-MA gl hsb is ku lb lij ln mk mo nds pms ro sc sr sr-ME sr-Latn vi vmw
+# ¤|-# ¤|,|.|3|3|1	ast az az-Cyrl bs bs-Cyrl ca da de dsb el fr-LU fr-MA gl hsb is ku lb lij ln mk mo nds pms ro sc sr sr-Latn vi vmw
 # ¤|-# ¤|.| |3|3|1	ba
 # ¤|-# ¤|,| |3|3|1	bas br bua cs cv dua dyo ewo ff fr-CA kk ksf ky nmg prg pt-AO ru sah sk smn szl tg tk tt tzm uk uz uz-Cyrl yav
-# ¤|-# ¤|,| |3|3|2	be bg hu hy ka lv pl pt-CH pt-GQ pt-GW pt-LU pt-MO pt-MZ pt-PT pt-ST pt-TL ru-UA sq
+# ¤|-# ¤|,| |3|3|2	be bg hu hy ka lv pl pt-PT ru-UA sq
 #¤|-#¤|.|,|3|3|1	bez km ksb lg luo rwk sbp
-¤ #|-¤ #|.|,|3|3|1	bgc bo csw en-MV es-419 es-GT es-HN es-PA es-PE gaa ha ii ji kk-CN kk-Arab ks-Deva ku-IQ mai mg mi mn mni nso qu raj sat sd-IN sd-Deva shn sw syr ta-MY ta-SG to yi
+¤ #|-¤ #|.|,|3|3|1	bgc bo csw en-MV es-419 gaa ha ii ji kk-Arab ks-Deva ku-IQ mai mg mi mn mni nso qu raj sat sd-Deva shn sw syr ta-MY ta-SG to yi
 ¤ #|¤ -#|,| |3|3|1	blo
 #¤|-#¤|.|,|3|2|1	bn ccp
-¤#|-¤#|.|,|3|2|1	bn-IN dz en-IN gu hi hi-Latn kok kok-Latn kxv kxv-Deva kxv-Orya kxv-Telu pa sa ta te xnr
+¤#|-¤#|.|,|3|2|1	bn-IN dz en-IN gu hi kok kok-Latn kxv kxv-Deva kxv-Orya kxv-Telu pa sa ta te xnr
 # ¤|‏-# ¤|٫|٬|3|3|1	ckb
 ¤ #|-¤ #|,|.|3|3|1	de-AT en-AT es-AR es-BO es-CO es-UY fur jgo jv jw kgp kkj mgh ms-BN nnh pt qu-BO rw scn sw-CD wo yrl
 ¤ #|¤-#|.|'|3|3|1	de-CH
@@ -94,7 +94,7 @@
 ‎¤#|‎−‎¤#|٫|٬|3|3|1	fa
 ¤ #|‎−¤ #|٫|٬|3|3|1	fa-AF
 ¤ #|-¤ #|.|⹁|3|3|1	ff-Adlm
-# ¤|−# ¤|,| |3|3|1	fi ksh lt nb nn no se sv
+# ¤|−# ¤|,| |3|3|1	fi ksh lt no se sv
 # ¤|-# ¤|,| |3|3|1	fr
 # ¤|-# ¤|.|'|3|3|1	fr-CH
 ¤ #|¤ #-|,|.|3|3|1	fy
@@ -107,7 +107,7 @@
 # ¤|-# ¤|$| |3|3|1	kea-CV
 ¤#|‎-‎¤#|٫|٬|3|3|1	ks ur-IN
 ¤ #|-¤ #|,|'|3|3|1	lmo wae
-¤ #|‎-‎¤ #|٫|٬|3|3|1	lrc mzn pa-PK pa-Arab ps uz-AF uz-Arab
+¤ #|‎-‎¤ #|٫|٬|3|3|1	lrc mzn pa-Arab ps uz-Arab
 #¤|-#¤|,|.|3|3|1	lu rn seh
 ¤#|¤- #|.|,|3|3|1	luy
 ¤ #|-¤ #|.| |3|3|1	mfe tyv
@@ -122,7 +122,7 @@
 ¤#|‎-¤#|.|,|3|3|1	ur
 ¤#|-¤#|.| |3|3|1	xh
 [time]
-{HH}:{mm}:{ss}|	af agq ar-KM ar-MA asa ast az az-Cyrl ba bas be bez blo bm bo br bs bs-Cyrl bua ce cgg ckb-IR cv cy dav de dje dua dyo ebu ee-TG en-150 en-AI en-AT en-BE en-BI en-BW en-BZ en-CC en-CH en-CK en-CM en-CX en-CZ en-DE en-DG en-EE en-ES en-FK en-FR en-GB en-GE en-GG en-GI en-GS en-HU en-IE en-IM en-IO en-IT en-JE en-KE en-LT en-LV en-MG en-MS en-MT en-MU en-MV en-NF en-NG en-NL en-NO en-NR en-NU en-PL en-PN en-PT en-RO en-RW en-SC en-SE en-SH en-SI en-SK en-SX en-TK en-TV en-TZ en-UA en-UG en-ZA en-ZW eo es-BR es-BZ et eu ewo ff ff-Adlm fo fr fur fy ga gd gl gsw guz gv ha hr hy ia ie ig ii is it jgo ji jmc jv jw ka kam kde kea kgp khq ki kk kk-CN kk-Arab kkj kln ko-CN ksb ksf ksh ku kw ky lb lg lij lmo ln lrc lt lu luo luy lv mas mer mfe mg mgh mk mn mo mt mua mzn nb nd nds ne nl nmg nn nnh no nqo nso nyn oc om-KE os pcm pl pms prg pt rm rn ro rof ru rw rwk sah saq sbp sc scn se seh ses sg shi shi-Latn shn sl sn so-KE sq-MK sq-XK sr sr-ME sr-Latn st sv sw szl ta-LK teo tg th tk tn tok tr twq tyv tzm ug uk uz uz-AF uz-Arab uz-Cyrl vec vi vmw vun wae wo xh xog yav yi yrl yue-CN yue-Hans yue-Hant-CN zgh zh zu
+{HH}:{mm}:{ss}|	af agq ar-KM ar-MA asa ast az az-Cyrl ba bas be bez blo bm bo br bs bs-Cyrl bua ce cgg ckb-IR cv cy dav de dje dua dyo ebu ee-TG en-150 en-AI en-BI en-BW en-BZ en-CC en-CK en-CM en-CX en-DG en-FK en-GB en-GG en-GI en-GS en-IE en-IM en-IO en-JE en-KE en-MG en-MS en-MT en-MU en-MV en-NF en-NG en-NR en-NU en-PN en-RW en-SC en-SH en-SX en-TK en-TV en-TZ en-UG en-ZA en-ZW eo es-BR es-BZ et eu ewo ff ff-Adlm fo fr fur fy ga gd gl gsw guz gv ha hr hy ia ie ig ii is it jgo ji jmc jv jw ka kam kde kea kgp khq ki kk kk-Arab kkj kln ko-CN ksb ksf ksh ku kw ky lb lg lij lmo ln lrc lt lu luo luy lv mas mer mfe mg mgh mk mn mo mt mua mzn nd nds ne nl nmg nnh no nqo nso nyn oc om-KE os pcm pl pms prg pt rm rn ro rof ru rw rwk sah saq sbp sc scn se seh ses sg shi shi-Latn shn sl sn so-KE sq-MK sq-XK sr sr-Latn st sv sw szl ta-LK teo tg th tk tn tok tr twq tyv tzm ug uk uz uz-Arab uz-Cyrl vec vi vmw vun wae wo xh xog yav yi yrl yue-Hans yue-Hant-CN zgh zh zu
 {h}:{mm}:{ss} {a}|0vm.,12nm.	af-NA
 {h}:{mm}:{ss} {a}|0AN,12ANW	ak
 {h}:{mm}:{ss} {a}|0ጥዋት,12ከሰዓት	am
@@ -130,7 +130,7 @@
 {H}:{mm}:{ss}|	ar-IL bg ca cs dsb en-IL en-JP es fa he hsb hu iw ja lo my ps sk tt
 {a} {h}.{mm}.{ss}|0পূৰ্বাহ্ন,12অপৰাহ্ন	as
 {h}:{mm}:{ss} {a}|0uluchelo,12akasuba	bem
-{h}:{mm}:{ss} {a}|0AM,12PM	bgc bho bn ccp ceb en fil fr-DJ fr-DZ fr-MR fr-SY fr-TD fr-TN fr-VU gaa haw hi-Latn km kok kok-Deva-IN ks ku-IQ lrc-IQ mi ml mr or pa pa-PK pa-Arab raj sa sat sd-IN sd-Deva st-LS ta te tl ur vai vai-Latn
+{h}:{mm}:{ss} {a}|0AM,12PM	bgc bho bn ccp ceb en fil fr-DJ fr-DZ fr-MR fr-SY fr-TD fr-TN fr-VU gaa haw hi-Latn km kok kok-Deva-IN ks ku-IQ lrc-IQ mi ml mr or pa pa-Arab raj sa sat sd-Deva st-LS ta te tl ur vai vai-Latn
 {h}:{mm}:{ss} {a}|0སྔ་དྲོ་,12ཕྱི་དྲོ་	bo-IN
 {a} {h}:{mm}:{ss}|0फुं,12बेलासे	brx
 {h}:{mm}:{ss} {a}|0ᏌᎾᎴ,12ᏒᎯᏱᎢ	chr
@@ -141,8 +141,8 @@
 ཆུ་ཚོད་{h}:{mm}:{ss} {a}|0སྔ་ཆ་,12ཕྱི་ཆ་	dz
 {a} ga {h}:{mm}:{ss}|0ŋdi,12ɣetrɔ	ee
 {h}:{mm}:{ss} {a}|0π.μ.,12μ.μ.	el
-{h}:{mm}:{ss} {a}|0am,12pm	en-001 en-AG en-AU en-BB en-BM en-BS en-CY en-DM en-ER en-FJ en-FM en-GD en-GH en-GM en-GY en-HK en-IN en-JM en-KI en-KN en-KY en-LC en-LR en-LS en-MO en-MW en-MY en-NA en-NZ en-PG en-PK en-PW en-SB en-SD en-SG en-SL en-SS en-SZ en-TC en-TO en-TT en-VC en-VG en-VU en-WS en-ZM hi kxv
-{h}:{mm}:{ss} {a}|0a.m.,12p.m.	en-CA es-419 es-CU es-MX es-US pt-MO qu
+{h}:{mm}:{ss} {a}|0am,12pm	en-001 hi kxv
+{h}:{mm}:{ss} {a}|0a.m.,12p.m.	en-CA es-419 pt-MO qu
 {H}.{mm}.{ss}|	en-FI fi smn su sv-FI
 {h}:{mm}:{ss} {a}|0a. m.,12p. m.	es-AR es-BO es-CL es-CO es-CR es-DO es-EC es-GT es-HN es-NI es-PA es-PE es-PH es-PR es-PY es-SV es-UY es-VE yrl-CO yrl-VE
 {h}:{mm}:{ss} {a}|0subaka,12kikiiɗe	ff-GH ff-GM ff-LR ff-MR ff-SL
@@ -175,26 +175,26 @@
 {h}:{mm}:{ss} {a}|0भ्यागा,12दपेहरा/संजा	xnr
 {H}:{m}:{s}|	yo
 {a}{h}:{mm}:{ss}|0上晝,12下晝	yue
-{a}{h}:{mm}:{ss}|0上午,12下午	zh-HK zh-MO zh-MY zh-SG zh-Hans-HK zh-Hans-MO zh-Hant-MY
-{a}{h}:{mm}:{ss}|0凌晨,5清晨,8上午,12中午,13下午,19晚上	zh-TW zh-Hant
+{a}{h}:{mm}:{ss}|0上午,12下午	zh-HK zh-MY zh-SG zh-Hans-HK zh-Hans-MO zh-Hant-MY
+{a}{h}:{mm}:{ss}|0凌晨,5清晨,8上午,12中午,13下午,19晚上	zh-Hant
 [short]
-{y}-{MM}-{dd}	af bgc bho bo bua ce ckb csw dz en-CA en-SE fr-CA gaa gv ii jgo kl ku-IQ kw lij lmo lrc lt mg mzn nds nqo nso oc pms prg raj rw sd se shn si sn st sv szl tn tok tyv ug uz-AF uz-Arab vmw wae
-{d}/{M}/{y}	agq bas bm dje dua dyo en-HK en-ZW es-US ewo ff kab khq ksf ln lo lu mfe mua nmg rn seh ses sg shi shi-Latn twq yav yo zgh zh-HK zh-MO
+{y}-{MM}-{dd}	af bgc bho bo bua ce ckb csw dz en-CA en-SE fr-CA gaa gv ii jgo kl ku-IQ kw lij lmo lrc lt mg mzn nds nqo nso oc pms prg raj rw sd se shn si sn st sv szl tn tok tyv ug uz-Arab vmw wae
+{d}/{M}/{y}	agq bas bm dje dua dyo en-HK en-ZW es-US ewo ff kab khq ksf ln lo lu mfe mua nmg rn seh ses sg shi shi-Latn twq yav yo zgh zh-HK
 {d}/{M}/{yy}	ak ast bn ca ccp doi el en-AU en-SG es ga gu ha hi ig km kn ks-Deva kxv kxv-Deva kxv-Orya kxv-Telu ky mai ml mni mr my pa qu sa sat scn su ta th to ur vi xnr zh-Hans-HK zh-Hans-MO
-{dd}/{MM}/{y}	am asa bem bez br cgg dav ebu en-001 en-150 en-AE en-AG en-AI en-AT en-BB en-BM en-BS en-CC en-CK en-CM en-CX en-CY en-CZ en-DE en-DG en-DK en-DM en-EE en-ER en-ES en-FI en-FJ en-FK en-FM en-FR en-GB en-GD en-GE en-GG en-GH en-GI en-GM en-GS en-GY en-HU en-ID en-IE en-IL en-IM en-IO en-IT en-JE en-JM en-KE en-KI en-KN en-KY en-LC en-LR en-LS en-LT en-LV en-MG en-MO en-MS en-MT en-MU en-MW en-MY en-NA en-NF en-NG en-NL en-NO en-NR en-NU en-NZ en-PG en-PK en-PL en-PN en-PT en-PW en-RO en-RW en-SB en-SC en-SD en-SH en-SI en-SK en-SL en-SS en-SX en-SZ en-TC en-TK en-TO en-TT en-TV en-TZ en-UA en-UG en-VC en-VG en-VU en-WS en-ZM fr gd guz hi-Latn jmc kam kde kea kgp ki kln ksb lg luo luy mas mer mgh mt naq nd nyn pa-PK pa-Arab pcm pt rof rwk saq sbp sc sw teo tzm vai vai-Latn vun xog yrl
+{dd}/{MM}/{y}	am asa bem bez br cgg dav ebu en-001 en-AE fr gd guz hi-Latn jmc kam kde kea kgp ki kln ksb lg luo luy mas mer mgh mt naq nd nyn pa-Arab pcm pt rof rwk saq sbp sc sw teo tzm vai vai-Latn vun xog yrl
 {d}‏/{M}‏/{y}	ar ars
 {d}-{M}-{y}	as ff-Adlm
 {dd}.{MM}.{yy}	az az-Cyrl cs de et fo fr-CH gsw hy it-CH ka kk lb lv os uk
-{dd}.{MM}.{y}	ba da en-CH ku mo nb nn no ro ru se-FI tk tt
+{dd}.{MM}.{y}	ba da en-CH ku mo no ro ru se-FI tk tt
 {d}.{MM}.{yy}	be
 {d}.{MM}.{yy} г.	bg
 {M}/{d}/{y}	blo
-{dd}-{MM}-{y}	brx ia jv jw kk-CN kk-Arab mi nl wo
-{d}. {M}. {y}.	bs sr sr-ME sr-Latn
+{dd}-{MM}-{y}	brx ia jv jw kk-Arab mi nl wo
+{d}. {M}. {y}.	bs sr sr-Latn
 {d}.{M}.{yy}.	bs-Cyrl
-{M}/{d}/{yy}	ceb chr ee en fil ks om or sd-IN sd-Deva ti tl xh zu
+{M}/{d}/{yy}	ceb chr ee en fil ks om or sd-Deva ti tl xh zu
 {y}.{MM}.{dd}	cv mn
-{dd}/{MM}/{yy}	cy en-BE en-BW en-BZ en-IN es-MX fur gl id in it ji ms-ID nnh pt-AO pt-CH pt-CV pt-GQ pt-GW pt-LU pt-MO pt-MZ pt-PT pt-ST pt-TL so tg uz uz-Cyrl vec yi zh-SG
+{dd}/{MM}/{yy}	cy en-BE en-BW en-BZ en-IN es-MX fur gl id in it ji ms-ID nnh pt-PT so tg uz uz-Cyrl vec yi zh-SG
 {d}.{M}.{yy}	dsb hsb ie sq
 {y}/{MM}/{dd}	en-JP en-ZA ja
 {d}-{M}-{yy}	en-MV kok kok-Latn
@@ -203,7 +203,7 @@
 {d}/{MM}/{yy}	es-CO es-GT es-PE fr-BE ms
 {MM}/{dd}/{yy}	es-PA es-PR
 {yy}/{M}/{d}	eu ne sah
-{y}/{M}/{d}	fa ps yue yue-CN yue-Hans zh zh-TW zh-Hant
+{y}/{M}/{d}	fa ps yue yue-Hans zh zh-Hant
 {d}.{M}.{y}	fi he is iw smn sv-AX sv-FI
 	haw
 {dd}. {MM}. {y}.	hr
@@ -222,26 +222,26 @@
 {EEEE}, {d}, {MMMM}, {y}	ak
 {EEEE}، {d} {MMMM} {y}	ar ars
 {EEEE}, {d} {MMMM}, {y}	as bn ccp gu kok-Latn mr qu ta vi wo
-{EEEE}, {d} {MMMM} {y}	asa bem bez cgg cy dav ebu en-001 en-150 en-AE en-AG en-AI en-AT en-AU en-BB en-BE en-BM en-BS en-CC en-CH en-CK en-CM en-CX en-CY en-CZ en-DE en-DG en-DK en-DM en-EE en-ER en-ES en-FI en-FJ en-FK en-FM en-FR en-GB en-GD en-GE en-GG en-GH en-GI en-GM en-GS en-GY en-HK en-HU en-ID en-IL en-IM en-IN en-IO en-IT en-JE en-JM en-KE en-KI en-KN en-KY en-LC en-LR en-LS en-LT en-LV en-MG en-MO en-MS en-MT en-MU en-MW en-MY en-NA en-NF en-NG en-NL en-NO en-NR en-NU en-NZ en-PG en-PK en-PL en-PN en-PT en-PW en-RO en-RW en-SB en-SC en-SD en-SE en-SG en-SH en-SI en-SK en-SL en-SS en-SX en-SZ en-TC en-TK en-TO en-TT en-TV en-TZ en-UA en-UG en-VC en-VG en-VU en-WS en-ZM fr-CH guz haw hi hi-Latn ig it-CH jmc jv jw kam kde ki kln ks-Deva ksb kxv kxv-Deva kxv-Orya kxv-Telu lg lo luo luy mai mas mer mgh mi mo ms naq nd nyn pa pcm pl ro rof rwk sa saq sat sbp sq su sw teo tzm vai vai-Latn vun xnr xog yo yrl
+{EEEE}, {d} {MMMM} {y}	asa bem bez cgg cy dav ebu en-001 en-AE fr-CH guz haw hi ig it-CH jmc jv jw kam kde ki kln ks-Deva ksb kxv kxv-Deva kxv-Orya kxv-Telu lg lo luo luy mai mas mer mgh mi mo ms naq nd nyn pa pcm pl ro rof rwk sa saq sat sbp sq su sw teo tzm vai vai-Latn vun xnr xog yo yrl
 {EEEE}, {d} {MMMM} de {y}	ast
 {d} {MMMM} {y}, {EEEE}	az az-Cyrl brx
 {d} {MMMM}, {EEEE}, {y} й.	ba
 {EEEE}, {d} {MMMM} {y} г.	be bg mk ru
-{y} {MMMM} {d}, {EEEE}	bgc bho bua ce ckb csw gaa gv ii kl ku-IQ kw lij lmo lrc ml mzn nds ne nqo nso oc pms prg raj rw se si sn st szl tn uz-AF uz-Arab vmw
+{y} {MMMM} {d}, {EEEE}	bgc bho bua ce ckb csw gaa gv ii kl ku-IQ kw lij lmo lrc ml mzn nds ne nqo nso oc pms prg raj rw se si sn st szl tn uz-Arab vmw
 {EEEE}, {MMMM} {d}/{y}	blo
 {y} {MMMM}འི་ཚེས་{d}, {EEEE}	bo
-{EEEE}, {d}. {MMMM} {y}.	bs hr sr sr-ME sr-Latn
+{EEEE}, {d}. {MMMM} {y}.	bs hr sr sr-Latn
 {EEEE}, {dd}. {MMMM} {y}.	bs-Cyrl
 {EEEE}, {d} {MMMM} del {y}	ca
-{EEEE}, {MMMM} {d}, {y}	ceb chr en fil kn ks om or sd sd-IN sd-Deva so tl xh zu
-{EEEE} {d}. {MMMM} {y}	cs fi nb nn no sk
+{EEEE}, {MMMM} {d}, {y}	ceb chr en fil kn ks om or sd sd-Deva so tl xh zu
+{EEEE} {d}. {MMMM} {y}	cs fi no sk
 {y}, {MMMM}, {d}, {EEEE}	cv
 {EEEE} den {d}. {MMMM} {y}	da
 {EEEE}, {d}. {MMMM} {y}	de dsb et fo gsw hsb is lb sl wae
 {EEEE}, {d}, {MMMM} {y}	doi
 {EEEE}, སྤྱི་ལོ་{y} {MMMM} ཚེས་{dd}	dz
 {EEEE}, {MMMM} {d} lia {y}	ee
-{EEEE}, {dd} {MMMM} {y}	en-BW en-BZ en-ZA en-ZW id in ms-ID pa-PK pa-Arab tg
+{EEEE}, {dd} {MMMM} {y}	en-BW en-BZ en-ZA en-ZW id in ms-ID pa-Arab tg
 {EEEE}, la {d}-a de {MMMM} {y}	eo
 {EEEE}, {d} de {MMMM} de {y}	es gl pt seh
 {EEEE} {dd} de {MMMM} de {y}	es-HN
@@ -254,14 +254,14 @@
 {y}. {MMMM} {d}., {EEEE}	hu
 {y} թ. {MMMM} {d}, {EEEE}	hy
 {EEEE} le {d} de {MMMM} {y}	ia
-{y}年{M}月{d}日{EEEE}	ja zh zh-HK zh-MO
+{y}年{M}月{d}日{EEEE}	ja zh zh-HK
 {EEEE}, {y} {MMMM} {dd}	jgo
 {EEEE}, {d}טן {MMMM} {y}	ji yi
 {EEEE}, {dd} {MMMM}, {y}	ka uz-Cyrl
 {EEEE}, {d} di {MMMM} di {y}	kea
 {EEEE}, {d} ne {MMMM}, {y}	kgp
 {y} ж. {d} {MMMM}, {EEEE}	kk
-{y}، {d}- {MMMM}، {EEEE}	kk-CN kk-Arab
+{y}، {d}- {MMMM}، {EEEE}	kk-Arab
 {y}년 {MMMM} {d}일 {EEEE}	ko
 {EEEE}, dä {d}. {MMMM} {y}	ksh
 {EEEE}, {d}ê {MMMM}a {y}an	ku
@@ -293,7 +293,7 @@ sike #{y} la {MMMM} la suno #{d}	tok
 {EEEE}, {d} {MMMM} {y} р.	uk
 {EEEE}، {d} {MMMM}، {y}	ur
 {EEEE}, {d}-{MMMM}, {y}	uz
-{y}年{M}月{d}日 {EEEE}	yue yue-CN yue-Hans zh-TW zh-Hant
+{y}年{M}月{d}日 {EEEE}	yue yue-Hans zh-Hant
 [names]
 Januarie;Februarie;Maart;April;Mei;Junie;Julie;Augustus;September;Oktober;November;Desember|Sondag;Maandag;Dinsdag;Woensdag;Donderdag;Vrydag;Saterdag	af
 ndzɔ̀ŋɔ̀nùm;ndzɔ̀ŋɔ̀kƗ̀zùʔ;ndzɔ̀ŋɔ̀tƗ̀dʉ̀ghà;ndzɔ̀ŋɔ̀tǎafʉ̄ghā;ndzɔ̀ŋèsèe;ndzɔ̀ŋɔ̀nzùghò;ndzɔ̀ŋɔ̀dùmlo;ndzɔ̀ŋɔ̀kwîfɔ̀e;ndzɔ̀ŋɔ̀tƗ̀fʉ̀ghàdzughù;ndzɔ̀ŋɔ̀ghǔuwelɔ̀m;ndzɔ̀ŋɔ̀chwaʔàkaa wo;ndzɔ̀ŋèfwòo|tsuʔntsɨ;tsuʔukpà;tsuʔughɔe;tsuʔutɔ̀mlò;tsuʔumè;tsuʔughɨ̂m;tsuʔndzɨkɔʔɔ	agq
@@ -358,7 +358,7 @@ jaanuar;veebruar;märts;aprill;mai;juuni;juuli;august;september;oktoober;novembe
 urtarrila;otsaila;martxoa;apirila;maiatza;ekaina;uztaila;abuztua;iraila;urria;azaroa;abendua|igandea;astelehena;asteartea;asteazkena;osteguna;ostirala;larunbata	eu
 ngɔn osú;ngɔn bɛ̌;ngɔn lála;ngɔn nyina;ngɔn tána;ngɔn saməna;ngɔn zamgbála;ngɔn mwom;ngɔn ebulú;ngɔn awóm;ngɔn awóm ai dziá;ngɔn awóm ai bɛ̌|sɔ́ndɔ;mɔ́ndi;sɔ́ndɔ məlú mə́bɛ̌;sɔ́ndɔ məlú mə́lɛ́;sɔ́ndɔ məlú mə́nyi;fúladé;séradé	ewo
 ژانویهٔ;فوریهٔ;مارس;آوریل;مهٔ;ژوئن;ژوئیهٔ;اوت;سپتامبر;اکتبر;نوامبر;دسامبر|یکشنبه;دوشنبه;سه‌شنبه;چهارشنبه;پنجشنبه;جمعه;شنبه	fa
-جنوری;فبروری;مارچ;اپریل;می;جون;جولای;اگست;سپتمبر;اکتوبر;نومبر;دسمبر|یکشنبه;دوشنبه;سه‌شنبه;چهارشنبه;پنجشنبه;جمعه;شنبه	fa-AF uz-AF uz-Arab
+جنوری;فبروری;مارچ;اپریل;می;جون;جولای;اگست;سپتمبر;اکتوبر;نومبر;دسمبر|یکشنبه;دوشنبه;سه‌شنبه;چهارشنبه;پنجشنبه;جمعه;شنبه	fa-AF uz-Arab
 siilo;colte;mbooy;seeɗto;duujal;korse;morso;juko;siilto;yarkomaa;jolal;bowte|dewo;aaɓnde;mawbaare;njeslaare;naasaande;mawnde;hoore-biir	ff
 𞤅𞤭𞥅𞤤𞤮;𞤕𞤮𞤤𞤼𞤮;𞤐𞤦𞤮𞥅𞤴𞤮;𞤅𞤫𞥅𞤼𞤮;𞤁𞤵𞥅𞤶𞤮;𞤑𞤮𞤪𞤧𞤮;𞤃𞤮𞤪𞤧𞤮;𞤔𞤵𞤳𞤮;𞤅𞤭𞤤𞤼𞤮;𞤒𞤢𞤪𞤳𞤮;𞤔𞤮𞤤𞤮;𞤄𞤮𞤱𞤼𞤮|𞤈𞤫𞤬𞤦𞤭𞤪𞥆𞤫;𞤀𞥄𞤩𞤵𞤲𞥋𞤣𞤫;𞤃𞤢𞤱𞤦𞤢𞥄𞤪𞤫;𞤐𞤶𞤫𞤧𞤤𞤢𞥄𞤪𞤫;𞤐𞤢𞥄𞤧𞤢𞥄𞤲𞤣𞤫;𞤃𞤢𞤱𞤲𞤣𞤫;𞤖𞤮𞤪𞤦𞤭𞤪𞥆𞤫	ff-Adlm
 tammikuuta;helmikuuta;maaliskuuta;huhtikuuta;toukokuuta;kesäkuuta;heinäkuuta;elokuuta;syyskuuta;lokakuuta;marraskuuta;joulukuuta|sunnuntai;maanantai;tiistai;keskiviikko;torstai;perjantai;lauantai	fi
@@ -405,7 +405,7 @@ Janeru;Febreru;Marsu;Abril;Maiu;Junhu;Julhu;Agostu;Setenbru;Otubru;Nuvenbru;Dize
 Žanwiye;Feewiriye;Marsi;Awiril;Me;Žuweŋ;Žuyye;Ut;Sektanbur;Oktoobur;Noowanbur;Deesanbur|Alhadi;Atini;Atalata;Alarba;Alhamiisa;Aljuma;Assabdu	khq
 Njenuarĩ;Mwere wa kerĩ;Mwere wa gatatũ;Mwere wa kana;Mwere wa gatano;Mwere wa gatandatũ;Mwere wa mũgwanja;Mwere wa kanana;Mwere wa kenda;Mwere wa ikũmi;Mwere wa ikũmi na ũmwe;Ndithemba|Kiumia;Njumatatũ;Njumaine;Njumatana;Aramithi;Njumaa;Njumamothi	ki
 қаңтар;ақпан;наурыз;сәуір;мамыр;маусым;шілде;тамыз;қыркүйек;қазан;қараша;желтоқсан|жексенбі;дүйсенбі;сейсенбі;сәрсенбі;бейсенбі;жұма;сенбі	kk
-قاڭتار;اقپان;ناۋرىز;ءساۋىر;مامىر;ماۋسىم;شىلدە;تامىز;قىركۇيەك;قازان;قاراشا;جەلتوقسان|جەكسەنبى;دۇيسەنبى;سەيسەنبى;سارسەنبى;بەيسەنبى;جۇما;سەنبى	kk-CN kk-Arab
+قاڭتار;اقپان;ناۋرىز;ءساۋىر;مامىر;ماۋسىم;شىلدە;تامىز;قىركۇيەك;قازان;قاراشا;جەلتوقسان|جەكسەنبى;دۇيسەنبى;سەيسەنبى;سارسەنبى;بەيسەنبى;جۇما;سەنبى	kk-Arab
 pamba;wanja;mbiyɔ mɛndoŋgɔ;Nyɔlɔmbɔŋgɔ;Mɔnɔ ŋgbanja;Nyaŋgwɛ ŋgbanja;kuŋgwɛ;fɛ;njapi;nyukul;M11;ɓulɓusɛ|sɔndi;lundi;mardi;mɛrkɛrɛdi;yedi;vaŋdɛrɛdi;mɔnɔ sɔndi	kkj
 januaarip;februaarip;marsip;apriilip;maajip;juunip;juulip;aggustip;septembarip;oktobarip;novembarip;decembarip|sapaat;ataasinngorneq;marlunngorneq;pingasunngorneq;sisamanngorneq;tallimanngorneq;arfininngorneq	kl
 Mulgul;Ng’atyaato;Kiptaamo;Iwootkuut;Mamuut;Paagi;Ng’eiyeet;Rooptui;Bureet;Epeeso;Kipsuunde ne taai;Kipsuunde nebo aeng’|Kotisap;Kotaai;Koaeng’;Kosomok;Koang’wan;Komuut;Kolo	kln
@@ -459,7 +459,6 @@ Fĩi Loo;Cokcwaklaŋne;Cokcwaklii;Fĩi Marfoo;Madǝǝuutǝbijaŋ;Mamǝŋgwãafah
 ဇန်နဝါရီ;ဖေဖော်ဝါရီ;မတ်;ဧပြီ;မေ;ဇွန်;ဇူလိုင်;ဩဂုတ်;စက်တင်ဘာ;အောက်တိုဘာ;နိုဝင်ဘာ;ဒီဇင်ဘာ|တနင်္ဂနွေ;တနင်္လာ;အင်္ဂါ;ဗုဒ္ဓဟူး;ကြာသပတေး;သောကြာ;စနေ	my
 ژانویه;فوریه;مارس;آوریل;مه;ژوئن;ژوئیه;اوت;سپتامبر;اکتبر;نوامبر;دسامبر|Sun;Mon;Tue;Wed;Thu;Fri;Sat	mzn
 ǃKhanni;ǃKhanǀgôab;ǀKhuuǁkhâb;ǃHôaǂkhaib;ǃKhaitsâb;Gamaǀaeb;ǂKhoesaob;Aoǁkhuumûǁkhâb;Taraǀkhuumûǁkhâb;ǂNûǁnâiseb;ǀHooǂgaeb;Hôasoreǁkhâb|Sontaxtsees;Mantaxtsees;Denstaxtsees;Wunstaxtsees;Dondertaxtsees;Fraitaxtsees;Satertaxtsees	naq
-januar;februar;mars;april;mai;juni;juli;august;september;oktober;november;desember|søndag;mandag;tirsdag;onsdag;torsdag;fredag;lørdag	nb no
 Zibandlela;Nhlolanja;Mbimbitho;Mabasa;Nkwenkwezi;Nhlangula;Ntulikazi;Ncwabakazi;Mpandula;Mfumfu;Lwezi;Mpalakazi|Sonto;Mvulo;Sibili;Sithathu;Sine;Sihlanu;Mgqibelo	nd
 Januaar;Februaar;März;April;Mai;Juni;Juli;August;September;Oktover;November;Dezember|Sünndag;Maandag;Dingsdag;Middeweken;Dunnersdag;Freedag;Sünnavend	nds
 जनवरी;फेब्रुअरी;मार्च;अप्रिल;मे;जुन;जुलाई;अगस्ट;सेप्टेम्बर;अक्टोबर;नोभेम्बर;डिसेम्बर|आइतबार;सोमबार;मङ्गलबार;बुधबार;बिहिबार;शुक्रबार;शनिबार	ne
@@ -467,6 +466,7 @@ januari;februari;maart;april;mei;juni;juli;augustus;september;oktober;november;d
 ngwɛn matáhra;ngwɛn ńmba;ngwɛn ńlal;ngwɛn ńna;ngwɛn ńtan;ngwɛn ńtuó;ngwɛn hɛmbuɛrí;ngwɛn lɔmbi;ngwɛn rɛbvuâ;ngwɛn wum;ngwɛn wum navǔr;krísimin|sɔ́ndɔ;mɔ́ndɔ;sɔ́ndɔ mafú mába;sɔ́ndɔ mafú málal;sɔ́ndɔ mafú mána;mabágá má sukul;sásadi	nmg
 januar;februar;mars;april;mai;juni;juli;august;september;oktober;november;desember|søndag;måndag;tysdag;onsdag;torsdag;fredag;laurdag	nn
 saŋ tsetsɛ̀ɛ lùm;saŋ kàg ngwóŋ;saŋ lepyè shúm;saŋ cÿó;saŋ tsɛ̀ɛ cÿó;saŋ njÿoláʼ;saŋ tyɛ̀b tyɛ̀b mbʉ̀ŋ;saŋ mbʉ̀ŋ;saŋ ngwɔ̀ʼ mbÿɛ;saŋ tàŋa tsetsáʼ;saŋ mejwoŋó;saŋ lùm|lyɛʼɛ́ sẅíŋtè;mvfò lyɛ̌ʼ;mbɔ́ɔntè mvfò lyɛ̌ʼ;tsètsɛ̀ɛ lyɛ̌ʼ;mbɔ́ɔntè tsetsɛ̀ɛ lyɛ̌ʼ;mvfò màga lyɛ̌ʼ;màga lyɛ̌ʼ	nnh
+januar;februar;mars;april;mai;juni;juli;august;september;oktober;november;desember|søndag;mandag;tirsdag;onsdag;torsdag;fredag;lørdag	no
 ߓߌ߲ߠߊߥߎߟߋ߲;ߞߏ߲ߞߏߜߍ;ߕߙߊߓߊ;ߞߏ߲ߞߏߘߌ߬ߓߌ;ߘߓߊ߬ߕߊ;ߥߊ߬ߛߌ߬ߥߙߊ;ߞߊ߬ߙߌߝߐ߭;ߘߓߊ߬ߓߌߟߊ;ߕߎߟߊߝߌ߲;ߞߏ߲ߓߌߕߌ߮;ߣߍߣߍߓߊ;ߞߏߟߌ߲ߞߏߟߌ߲|ߞߊ߯ߙߌߟߏ߲;ߞߐ߬ߓߊ߬ߟߏ߲;ߞߐ߬ߟߏ߲;ߞߎߣߎ߲ߟߏ߲;ߓߌߟߏ߲;ߛߌ߬ߣߌ߲߬ߟߏ߲;ߞߍ߲ߘߍߟߏ߲	nqo
 Janeware;Febereware;Matšhe;Aporele;Mei;June;Julae;Agosetose;Setemere;Oktobore;Nofemere;Disemere|Lamorena;Mošupologo;Labobedi;Laboraro;Labone;Labohlano;Mokibelo	nso
 Tiop thar pɛt;Pɛt;Duɔ̱ɔ̱ŋ;Guak;Duät;Kornyoot;Pay yie̱tni;Tho̱o̱r;Tɛɛr;Laath;Kur;Tio̱p in di̱i̱t|Cäŋ kuɔth;Jiec la̱t;Rɛw lätni;Diɔ̱k lätni;Ŋuaan lätni;Dhieec lätni;Bäkɛl lätni	nus
@@ -475,7 +475,7 @@ Amajjii;Guraandhala;Bitootessa;Eebila;Caamsaa;Waxabajjii;Adoolessa;Hagayya;Fulba
 ଜାନୁଆରୀ;ଫେବୃଆରୀ;ମାର୍ଚ୍ଚ;ଅପ୍ରେଲ;ମଇ;ଜୁନ;ଜୁଲାଇ;ଅଗଷ୍ଟ;ସେପ୍ଟେମ୍ବର;ଅକ୍ଟୋବର;ନଭେମ୍ବର;ଡିସେମ୍ବର|ରବିବାର;ସୋମବାର;ମଙ୍ଗଳବାର;ବୁଧବାର;ଗୁରୁବାର;ଶୁକ୍ରବାର;ଶନିବାର	or
 январы;февралы;мартъийы;апрелы;майы;июны;июлы;августы;сентябры;октябры;ноябры;декабры|хуыцаубон;къуырисӕр;дыццӕг;ӕртыццӕг;цыппӕрӕм;майрӕмбон;сабат	os
 ਜਨਵਰੀ;ਫ਼ਰਵਰੀ;ਮਾਰਚ;ਅਪ੍ਰੈਲ;ਮਈ;ਜੂਨ;ਜੁਲਾਈ;ਅਗਸਤ;ਸਤੰਬਰ;ਅਕਤੂਬਰ;ਨਵੰਬਰ;ਦਸੰਬਰ|ਐਤਵਾਰ;ਸੋਮਵਾਰ;ਮੰਗਲਵਾਰ;ਬੁੱਧਵਾਰ;ਵੀਰਵਾਰ;ਸ਼ੁੱਕਰਵਾਰ;ਸ਼ਨੀਵਾਰ	pa
-جنوری;فروری;مارچ;اپریل;مئ;جون;جولائی;اگست;ستمبر;اکتوبر;نومبر;دسمبر|اتوار;پیر;منگل;بُدھ;جمعرات;جمعہ;ہفتہ	pa-PK pa-Arab
+جنوری;فروری;مارچ;اپریل;مئ;جون;جولائی;اگست;ستمبر;اکتوبر;نومبر;دسمبر|اتوار;پیر;منگل;بُدھ;جمعرات;جمعہ;ہفتہ	pa-Arab
 Jénúári;Fẹ́búári;Mach;Éprel;Mee;Jun;Julai;Ọgọst;Sẹptẹ́mba;Ọktóba;Nọvẹ́mba;Disẹ́mba|Sọ́ndè;Mọ́ndè;Tiúzdè;Wẹ́nẹ́zdè;Tọ́zdè;Fraídè;Sátọdè	pcm
 stycznia;lutego;marca;kwietnia;maja;czerwca;lipca;sierpnia;września;października;listopada;grudnia|niedziela;poniedziałek;wtorek;środa;czwartek;piątek;sobota	pl
 gené;fërvé;mars;avril;magg;giugn;lugn;agost;stèmber;utuber;novèmber;dzèmber|dumìnica;lun-es;màrtes;merco;giòbia;vënner;saba	pms
@@ -497,7 +497,7 @@ Mupalangulwa;Mwitope;Mushende;Munyi;Mushende Magali;Mujimbi;Mushipepo;Mupuguto;M
 ghennàrgiu;freàrgiu;martzu;abrile;maju;làmpadas;trìulas;austu;cabudanni;santugaine;santandria;nadale|domìniga;lunis;martis;mèrcuris;giòbia;chenàbura;sàbadu	sc
 jinnaru;frivaru;marzu;aprili;maju;giugnu;giugnettu;agustu;sittèmmiru;uttùviru;nuvèmmiru;dicèmmiru|dumìnica;lunnidìa;martidìa;mercuridìa;jovidìa;venniridìa;sàbbatu	scn
 جنوري;فيبروري;مارچ;اپريل;مئي;جون;جولاءِ;آگسٽ;سيپٽمبر;آڪٽوبر;نومبر;ڊسمبر|آچر;سومر;اڱارو;اربع;خميس;جمعو;ڇنڇر	sd
-जनवरी;फेबरवरी;मार्चु;अप्रेल;मई;जून;जुलाई;आगस्ट;सप्टेंबर;आक्टोबर;नवंबर;डिसंबर|आर्तवार;सूमर;मंगलु;ॿुधर;विस्पत;जुमो;छंछर	sd-IN sd-Deva
+जनवरी;फेबरवरी;मार्चु;अप्रेल;मई;जून;जुलाई;आगस्ट;सप्टेंबर;आक्टोबर;नवंबर;डिसंबर|आर्तवार;सूमर;मंगलु;ॿुधर;विस्पत;जुमो;छंछर	sd-Deva
 ođđajagemánnu;guovvamánnu;njukčamánnu;cuoŋománnu;miessemánnu;geassemánnu;suoidnemánnu;borgemánnu;čakčamánnu;golggotmánnu;skábmamánnu;juovlamánnu|sotnabeaivi;vuossárga;maŋŋebárga;gaskavahkku;duorasdat;bearjadat;lávvardat	se
 ođđajagemánnu;guovvamánnu;njukčamánnu;cuoŋománnu;miessemánnu;geassemánnu;suoidnemánnu;borgemánnu;čakčamánnu;golggotmánnu;skábmamánnu;juovlamánnu|sotnabeaivi;mánnodat;disdat;gaskavahkku;duorastat;bearjadat;lávvordat	se-FI
 Janeiro;Fevreiro;Marco;Abril;Maio;Junho;Julho;Augusto;Setembro;Otubro;Novembro;Decembro|Dimingu;Chiposi;Chipiri;Chitatu;Chinai;Chishanu;Sabudu	seh
@@ -557,33 +557,33 @@ pikítíkítie, oólí ú kutúan;siɛyɛ́, oóli ú kándíɛ;ɔnsúmbɔl, oó
 Oṣù Ṣẹ́rẹ́;Oṣù Èrèlè;Oṣù Ẹrẹ̀nà;Oṣù Ìgbé;Oṣù Ẹ̀bibi;Oṣù Òkúdu;Oṣù Agẹmọ;Oṣù Ògún;Oṣù Owewe;Oṣù Ọ̀wàrà;Oṣù Bélú;Oṣù Ọ̀pẹ̀|Ọjọ́ Àìkú;Ọjọ́ Ajé;Ọjọ́ Ìsẹ́gun;Ọjọ́rú;Ọjọ́bọ;Ọjọ́ Ẹtì;Ọjọ́ Àbámẹ́ta	yo
 Oshù Shɛ́rɛ́;Oshù Èrèlè;Oshù Ɛrɛ̀nà;Oshù Ìgbé;Oshù Ɛ̀bibi;Oshù Òkúdu;Oshù Agɛmɔ;Oshù Ògún;Oshù Owewe;Oshù Ɔ̀wàrà;Oshù Bélú;Oshù Ɔ̀pɛ̀|Ɔjɔ́ Àìkú;Ɔjɔ́ Ajé;Ɔjɔ́ Ìsɛ́gun;Ɔjɔ́rú;Ɔjɔ́bɔ;Ɔjɔ́ Ɛtì;Ɔjɔ́ Àbámɛ́ta	yo-BJ
 yepé;mukũi;musapíri;irũdí;pú;pú-yepé;pú-mukũi;pú-musapíri;pú-irũdí;yepé-putimaã;yepé-yepé;yepé-mukũi|mituú;murakipí;murakí-mukũi;murakí-musapíri;supapá;yukuakú;saurú	yrl
-|星期日;星期一;星期二;星期三;星期四;星期五;星期六	yue yue-CN yue-Hans zh zh-HK zh-MO zh-TW zh-Hant
+|星期日;星期一;星期二;星期三;星期四;星期五;星期六	yue yue-Hans zh zh-Hant
 ⵉⵏⵏⴰⵢⵔ;ⴱⵕⴰⵢⵕ;ⵎⴰⵕⵚ;ⵉⴱⵔⵉⵔ;ⵎⴰⵢⵢⵓ;ⵢⵓⵏⵢⵓ;ⵢⵓⵍⵢⵓⵣ;ⵖⵓⵛⵜ;ⵛⵓⵜⴰⵏⴱⵉⵔ;ⴽⵜⵓⴱⵔ;ⵏⵓⵡⴰⵏⴱⵉⵔ;ⴷⵓⵊⴰⵏⴱⵉⵔ|ⴰⵙⴰⵎⴰⵙ;ⴰⵢⵏⴰⵙ;ⴰⵙⵉⵏⴰⵙ;ⴰⴽⵕⴰⵙ;ⴰⴽⵡⴰⵙ;ⴰⵙⵉⵎⵡⴰⵙ;ⴰⵙⵉⴹⵢⴰⵙ	zgh
 Januwari;Februwari;Mashi;Ephreli;Meyi;Juni;Julayi;Agasti;Septhemba;Okthoba;Novemba;Disemba|ISonto;UMsombuluko;ULwesibili;ULwesithathu;ULwesine;ULwesihlanu;UMgqibelo	zu
 [symbols]
 AUDA$,BRLR$,CADCA$,CNYCN¥,EUR€,GBP£,HKDHK$,ILS₪,INR₹,JPYJP¥,KRW₩,MXNMX$,NZDNZ$,PHP₱,TWDNT$,USDUS$,VND₫,XAFFCFA,XCDEC$,XCGCg.,XOFF CFA,XPFCFPF	root
 CADCAD,MXNMXN,PHPPHP,THB฿,USDUSD,ZARR	af
-NAD$	af-NA naq
+NAD$	af-NA en-NA naq
 GHSGH₵,IQDIrak dinaa,XOFAAS	ak
 AUDAU$,ETBብር,PHPPHP,THB฿	am
 AEDد.إ.‏,AUDAU$,BHDد.ب.‏,DZDد.ج.‏,EGPج.م.‏,GBPUK£,IQDد.ع.‏,IRRر.إ.,JODد.أ.‏,KWDد.ك.‏,LBPل.ل.‏,LYDد.ل.‏,MADد.م.‏,MRUأ.م.,OMRر.ع.‏,PHPPHP,QARر.ق.‏,SARر.س.‏,SDGج.س.,SYPل.س.‏,THB฿,TNDد.ت.‏,YERر.ي.‏	ar ars
 DJFFdj	ar-DJ fr-DJ so-DJ
-ERNNfk	ar-ER ti-ER
+ERNNfk	ar-ER en-ER ti-ER
 KMFCF	ar-KM fr-KM
 SDGSDG	ar-LB
 SOSS	ar-SO
-GBPGB£,SSP£	ar-SS nus
+GBPGB£,SSP£	ar-SS en-SS nus
 PHPPHP	as mt
-TZSTSh	asa bez jmc kde ksb mas-TZ rof rwk sbp vun
+TZSTSh	asa bez en-TZ jmc kde ksb mas-TZ rof rwk sbp vun
 JPY¥,PHPPHP,THB฿,USD$	ast ml ta
 AZN₼,PHPPHP,THB฿	az
 AZN₼	az-Cyrl
 USD$,XOFF CFA	ba
 BRLBRL,BYNBr,CADCAD,JPY¥,NZDNZD,PHPPHP,RUB₽,USD$	be
-ZMWK	bem
+ZMWK	bem en-ZM
 AUDAUD,BGNлв.,BRLBRL,CADCAD,CNYCNY,GBPGBP,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,MXNMXN,NZDNZD,PHPPHP,TWDTWD,USDщ.д.,VNDVND,XCDXCD	bg
 BDT৳,PHPPHP,THB฿	bn ccp
-USD$	bn-IN haw hi-Latn ks-Deva mai mni nl-BQ rm sw-KE
+USD$	bn-IN en-IN es-EC es-PR es-SV haw ks-Deva mai mni nl-BQ rm sw-KE
 CNY¥	bo ii
 CNYCN¥	bo-IN zh-Hans-HK
 AUD$A,BRLBRL,CAD$CA,CNYCNY,GBP£ RU,HKD$ HK,ILSILS,JPYJPY,KRWKRW,NZD$ ZN,PHPPHP,TWDTWD,USD$ SU,VNDVND,XCDXCD	br
@@ -593,103 +593,92 @@ BAMКМ,CZKКч,JPY¥,PLNзл,RSDдин.,TRYТл	bs-Cyrl
 AUDAU$,BRLBRL,CADCAD,CNYCNY,JPY¥,MXNMXN,PHPPHP,THB฿,USDUSD,XCDXCD,XCGXCG	ca
 PHPPHP,RUB₽	ce
 USDUS $	ceb
-UGXUSh	cgg lg nyn sw-UG teo xog
+UGXUSh	cgg en-UG lg nyn sw-UG teo xog
 PHPPHP,USD$	chr mzn
 IQDد.ع.‏	ckb lrc
 AUDAU$,CZKKč,ILSILS,INRINR,PHPPHP,VNDVND	cs
 RUB₽,USD$	cv tt
 KRWKRW,PHPPHP,THB฿	cy
 AUDAU$,DKKkr.,PHPPHP,THB฿	da
-KESKsh	dav ebu guz kam ki kln luo luy mas mer om-KE saq so-KE teo-KE
+KESKsh	dav ebu en-KE guz kam ki kln luo luy mas mer om-KE saq so-KE teo-KE
 AUDAU$,JPY¥,PHPPHP,THB฿,USD$	de et lb lv
 EUREUR	de-CH de-LI
-JPY¥,USD$	doi en gsw ks sd-IN sd-Deva wae
+JPY¥,USD$	doi en es-US gsw ks sd-Deva wae
 AUDAUD,JPY¥,PLNzł,THB฿,USD$	dsb hsb
 AUDAU$,BTNNu.,ILSILS,KRWKR₩,THBTH฿,XAFXAF	dz
 AUDAU$,GHSGH₵,THB฿	ee
 PHPPHP,THB฿,USD$	el gd hi kn mr te
-JPYJP¥,USDUS$	en-001 en-150 en-AT en-BE en-CH en-CM en-CY en-CZ en-DE en-DG en-EE en-ES en-FI en-FM en-FR en-GB en-GG en-GS en-HK en-HU en-IE en-IL en-IM en-IO en-IT en-JE en-LT en-LV en-NL en-PL en-PT en-PW en-RO en-SD en-SI en-SK en-TC en-UA en-VG en-ZW
-JPYJP¥,USDUS$,XCD$	en-AG en-AI en-DM en-GD en-KN en-LC en-MS en-VC
+JPYJP¥,USDUS$	en-001
+XCD$	en-AG en-AI en-DM en-GD en-KN en-LC en-MS en-VC
 AUD$,BRLBRL,CADCAD,CNYCNY,EUREUR,GBPGBP,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,MXNMXN,NZDNZD,PHPPHP,SCRRs,TWDTWD,USDUSD,VNDVND,XAFXAF,XCDXCD,XOFXOF,XPFCFP	en-AU
-BBD$,JPYJP¥,USDUS$	en-BB
+BBD$	en-BB
 BIFFBu	en-BI fr-BI rn
-BMD$,JPYJP¥,USDUS$	en-BM
-BSD$,JPYJP¥,USDUS$	en-BS
-BWPP,JPYJP¥,USDUS$	en-BW
-BZD$,JPYJP¥,USDUS$	en-BZ
+BMD$	en-BM
+BSD$	en-BS
+BWPP	en-BW tn-BW
+BZD$	en-BZ es-BZ
 CAD$,JPYJP¥,USDUS$,XCGCg	en-CA
-AUD$,JPYJP¥,USDUS$	en-CC en-CX en-KI en-NF en-NR en-TV
-JPYJP¥,NZD$,USDUS$	en-CK en-NU en-NZ en-PN en-TK
-DKKkr.,JPYJP¥,USDUS$	en-DK
-ERNNfk,JPYJP¥,USDUS$	en-ER
-FJD$,JPYJP¥,USDUS$	en-FJ
-FKP£,GBPGB£,JPYJP¥,USDUS$	en-FK
-GEL₾,JPYJP¥,USDUS$	en-GE
-GHSGH₵,JPYJP¥,USDUS$	en-GH
-GBPGB£,GIP£,JPYJP¥,USDUS$	en-GI
-GMDD,JPYJP¥,USDUS$	en-GM
-GYD$,JPYJP¥,USDUS$	en-GY
-IDRRp,JPYJP¥,USDUS$	en-ID
-JPYJP¥	en-IN
-JMD$,JPYJP¥,USDUS$	en-JM
-JPYJP¥,KESKsh,USDUS$	en-KE
-JPYJP¥,KYD$,USDUS$	en-KY
-JPYJP¥,LRD$,USDUS$	en-LR
-JPYJP¥,USDUS$,ZARR	en-LS en-ZA
-JPYJP¥,MGAAr,USDUS$	en-MG
-JPYJP¥,MOPMOP$,USDUS$	en-MO
-GBPGB£,JPYJP¥,USDUS$	en-MT
-JPYJP¥,MURRs,USDUS$	en-MU
-JPYJP¥,MVRRf,USDUS$	en-MV
-JPYJP¥,MWKMK,USDUS$	en-MW
-JPYJP¥,MYRRM,USDUS$	en-MY
-JPYJP¥,NAD$,USDUS$	en-NA
-JPYJP¥,NGN₦,USDUS$	en-NG
-JPYJP¥,NOKkr,USDUS$	en-NO
-JPYJP¥,PGKK,USDUS$	en-PG
-JPYJP¥,PKRRs,USDUS$	en-PK
-JPYJP¥,RWFRF,USDUS$	en-RW
-JPYJP¥,SBD$,USDUS$	en-SB
-JPYJP¥,SCRSR,USDUS$	en-SC
-JPYJP¥,SEKkr,USDUS$	en-SE
-JPYJP¥,SGD$,USDUS$	en-SG
-GBPGB£,JPYJP¥,SHP£,USDUS$	en-SH
-JPYJP¥,SLELe,USDUS$	en-SL
-GBPGB£,JPYJP¥,SSP£,USDUS$	en-SS
-ANGNAf.,JPYJP¥,USDUS$	en-SX
-JPYJP¥,SZLE,USDUS$	en-SZ
-JPYJP¥,TOPT$,USDUS$	en-TO
-JPYJP¥,TTD$,USDUS$	en-TT
-JPYJP¥,TZSTSh,USDUS$	en-TZ
-JPYJP¥,UGXUSh,USDUS$	en-UG
-JPYJP¥,USDUS$,VUVVT	en-VU
-JPYJP¥,USDUS$,WSTWS$	en-WS
-JPYJP¥,USDUS$,ZMWK	en-ZM
+AUD$	en-CC en-CX en-KI en-NF en-NR en-TV
+NZD$	en-CK en-NU en-NZ en-PN en-TK
+DKKkr.	en-DK fo-DK kl
+FJD$	en-FJ
+FKP£,GBPGB£	en-FK
+GEL₾	en-GE
+GHSGH₵	en-GH ff-Latn-GH ha-GH
+GBPGB£,GIP£	en-GI
+GMDD	en-GM ff-Latn-GM
+GYD$	en-GY
+IDRRp	en-ID jv jw ms-ID
+JMD$	en-JM
+KYD$	en-KY
+LRD$	en-LR ff-Latn-LR vai vai-Latn
+ZARR	en-LS en-ZA nso st tn
+MGAAr	en-MG fr-MG mg
+MOPMOP$	en-MO pt-MO zh-MO
+GBPGB£	en-MT
+MURRs	en-MU fr-MU mfe
+MVRRf	en-MV
+MWKMK	en-MW
+MYRRM	en-MY
+NGN₦	en-NG ff-Latn-NG
+NOKkr	en-NO
+PGKK	en-PG
+PKRRs	en-PK ps-PK
+RWFRF	en-RW fr-RW rw
+SBD$	en-SB
+SCRSR	en-SC fr-SC
+SEKkr	en-SE
+SGD$	en-SG ms-SG
+GBPGB£,SHP£	en-SH
+SLELe	en-SL ff-Latn-SL
+ANGNAf.	en-SX nl-CW nl-SX
+SZLE	en-SZ
+TOPT$	en-TO
+TTD$	en-TT
+VUVVT	en-VU fr-VU
+WSTWS$	en-WS
 AUDAUD,BRLBRL,CADCAD,CNYCNY,GBPGBP,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,MXNMXN,NZDNZD,PHPPHP,TWDTWD,USDUSD,VNDVND,XAFXAF,XCDXCD,XCGXCG,XOFXOF,XPFXPF	eo
 AUDAUD,BRLBRL,CADCAD,CNYCNY,GBPGBP,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,MXNMXN,NZDNZD,PHPPHP,THB฿,TWDTWD,XAFXAF,XCDXCD,XOFXOF	es
 EUREUR,THBTHB,USDUSD,VNDVND	es-419
-ARS$,EUREUR,THBTHB,VNDVND	es-AR
-BOBBs,EUREUR,THBTHB,USDUSD,VNDVND	es-BO
-BRLR$,EUREUR,THBTHB,USDUSD,VNDVND	es-BR
-BZD$,EUREUR,THBTHB,USDUSD,VNDVND	es-BZ
-CLP$,EUREUR,THBTHB,VNDVND	es-CL
-COP$,EUREUR,THBTHB,VNDVND	es-CO
-CRC₡,EUREUR,THBTHB,USDUSD,VNDVND	es-CR
-CUP$,EUREUR,THBTHB,VNDVND	es-CU
-DOPRD$,EUREUR,THBTHB,VNDVND	es-DO
-EUREUR,THBTHB,USD$,VNDVND	es-EC es-PR es-SV
+ARS$,USDUS$	es-AR
+BOBBs	es-BO
+BRLR$	es-BR
+CLP$,USDUS$	es-CL
+COP$,USDUS$	es-CO
+CRC₡	es-CR
+CUP$,USDUS$	es-CU
+DOPRD$,USDUS$	es-DO
 XAFFCFA	es-GQ
-EUREUR,GTQQ,THBTHB,USDUSD,VNDVND	es-GT
-EUREUR,HNLL,THBTHB,USDUSD,VNDVND	es-HN
-EUREUR,MRUUM,MXN$,THBTHB,USDUSD,VNDVND	es-MX
-EUREUR,NIOC$,THBTHB,USDUSD,VNDVND	es-NI
-EUREUR,PABB/.,THBTHB,USDUSD,VNDVND	es-PA
-EUREUR,PENS/,THBTHB,USDUSD,VNDVND	es-PE
+GTQQ	es-GT
+HNLL	es-HN
+MRUUM,MXN$	es-MX
+NIOC$	es-NI
+PABB/.	es-PA
+PENS/	es-PE
 PHP₱	es-PH
-EUREUR,PYGGs.,THBTHB,USDUSD,VNDVND	es-PY
-EUREUR,JPY¥,THBTHB,USD$,VNDVND	es-US
-EUREUR,THBTHB,UYU$,VNDVND	es-UY
-EUREUR,THBTHB,USDUSD,VESBs.S,VNDVND	es-VE
+PYGGs.	es-PY
+USDUS$,UYU$	es-UY
+VESBs.S	es-VE
 PHPPHP,THB฿	eu gu pa
 AFN؋,CAD$CA,CNY¥CN,HKD$HK,IRRریال,JPY¥,MXN$MX,NZD$NZ,PHPPHP,THB฿,USD$,XCD$EC,XOFفرانک CFA	fa
 GNFFG	ff-GN fr-GN
@@ -702,27 +691,16 @@ GNFGNF,LRD$	ff-Adlm-LR
 GNFGNF,MRUUM	ff-Adlm-MR
 GNFGNF,NGN₦	ff-Adlm-NG
 GNFGNF,SLELe	ff-Adlm-SL
-GHSGH₵	ff-Latn-GH ha-GH
-GMDD	ff-Latn-GM
-LRD$	ff-Latn-LR vai vai-Latn
-NGN₦	ff-Latn-NG
-SLELe	ff-Latn-SL
 AUDAUD,BRLBRL,CADCAD,CNYCNY,HKDHKD,ILSILS,INRINR,JPY¥,KRWKRW,MXNMXN,NZDNZD,PHPPHP,TWDTWD,USD$,VNDVND,XCDXCD,XPFXPF	fi
 JPY¥,THB฿,USD$	fil ga tl
 DKKkr,PHPPHP	fo
-DKKkr.	fo-DK kl
 ARS$AR,AUD$AU,BMD$BM,BND$BN,BZD$BZ,CAD$CA,CLP$CL,CNYCNY,COP$CO,FJD$FJ,FKP£FK,GBP£GB,GIP£GI,HKDHKD,JPYJPY,LBP£LB,MXN$MX,NAD$NA,NZD$NZ,PHPPHP,SBD$SB,SGD$SG,SRD$SR,TTD$TT,TWDTWD,USD$US,UYU$UY,WST$WS,XCDXCD,XPFFCFP	fr
 ARSARS,AUD$ AU,BMDBMD,BNDBND,BZDBZD,CAD$,CLPCLP,CNYCN¥,COPCOP,FJDFJD,FKPFKP,GBP£,GIPGIP,HKD$ HK,ILSILS,INRINR,JPY¥,KRWKRW,LBPLBP,MXNMXN,NADNAD,NZD$ NZ,SBDSBD,SGD$ SG,SRDSRD,TTDTTD,USD$ US,UYUUYU,VNDVND,WSTWST,XAFXAF,XOFXOF,XPFXPF	fr-CA
 CDFFC	fr-CD ln lu sw-CD
 DZDDA	fr-DZ kab
 HTGG	fr-HT
-MGAAr	fr-MG mg
-MURRs	fr-MU mfe
-RWFRF	fr-RW rw
-SCRSR	fr-SC
 SYPLS	fr-SY
 TNDDT	fr-TN
-VUVVT	fr-VU
 AUDAU$,CADC$,FJDFJ$,SBDSI$,THB฿,XPFXPF	fy
 MXN$MX,PHPPHP,THB฿,USD$,XCDXCD,XCGƒ	gl
 JPY¥,NGN₦,USD$	ha ig
@@ -736,12 +714,11 @@ AUDAU$,IDRRp,INRRs,PHPPHP,THB฿	id in
 AUDAUD,BRLBRL,CADCAD,EUREUR,GBPGBP,INRINR,ISKkr.,KRWKRW,MXNMXN,NZDNZD,PHPPHP,TWDTWD,USDUSD,VNDVND,XCGXCG	is
 BRLBRL,HKDHKD,INRINR,JPYJPY,KRWKRW,MXNMXN,THB฿,TWDTWD,USDUSD,VNDVND,XCGCf	it
 CNY元,JPY￥,PHPPHP,USD$,XCGCg	ja
-IDRRp	jv jw ms-ID
 AUDAUD,CNYCNY,GEL₾,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,NZDNZD,PHPPHP,VNDVND	ka
 AUDAU$,CVE​,THB฿	kea
 AUDAU$,FJDFJC,PHPPHP,THB฿,XOFCFA	kgp
 KZT₸,LSLЛСЛ,PHPPHP,RUB₽,THB฿,USD$	kk
-KZT₸	kk-CN kk-Arab ru-KZ
+KZT₸	kk-Arab ru-KZ
 KHR៛,LSLឡូទី,PHPPHP,THB฿,USD$	km
 AUDAU$,PHPPHP	ko
 PHPPHP,RONरॉन	kok
@@ -757,29 +734,24 @@ MNT₮,PHPPHP,THB฿,USD$	mn
 AUDAUD,BRLBRL,CADCAD,CNYCNY,EUREUR,GBPGBP,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,MXNMXN,NZDNZD,PHPPHP,TWDTWD,USDUSD,VNDVND,XCDXCD	mo ro
 CADCAD,MXNMXN,MYRRM,PHPPHP,USDUSD	ms
 BND$	ms-BN
-SGD$	ms-SG
 ANGNAf,AWGAfl,HTGG,MMKK,PABB/.,THB฿,TTDTT$	my
-AUDAUD,BRLBRL,CADCAD,CNYCNY,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,MXNMXN,NOKkr,NZDNZD,PHPPHP,TWDTWD,USDUSD,VNDVND,XAFXAF,XCDXCD,XPFXPF	nb no
 NPRनेरू,PHPPHP,THB฿	ne
 AUDAU$,CADC$,FJDFJ$,PHPPHP,SBDSI$,THB฿,XPFXPF,ZWGZiG	nl
 AWGAfl.	nl-AW
-ANGNAf.	nl-CW nl-SX
 SRD$	nl-SR
-AUDAUD,BRLBRL,CADCAD,CNYCNY,GBPGBP,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,MXNMXN,NOKkr,NZDNZD,PHPPHP,TWDTWD,USDUSD,VNDVND,XAFXAF,XCDXCD,XPFXPF	nn
+GBPGBP	nn
+AUDAUD,BRLBRL,CADCAD,CNYCNY,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,MXNMXN,NOKkr,NZDNZD,PHPPHP,TWDTWD,USDUSD,VNDVND,XAFXAF,XCDXCD,XPFXPF	no
 AEDߊߐߘ,AFNߊߝߊ,ALLߊߟߟ,AMDߊߡߘ,ANGߊ߲ߕߝ,AOAߊ߲ߜ߭ߎ,ARSߊߖ߭ߔ,AUD$ߐ,AWGߊߥߖ߭,AZNߊߖߣ,BAMߓߍߡ,BBDߓߓߘ,BDTߓߘߕ,BGNߓߜ߭ߟ,BHDߓߤߘ,BIFߓߙߝ,BMDߓߡߘ,BNDߓߣߘ,BOBߓߏߓ,BSDߓߛߘ,BTNߓߕߒ,BWPߓߥߔ,BYNߓߌߙ,CDFߞߝ,CHFߛߥߝ,CLPߛߟߔ,CNYߛߣߦ,COPߞߐߔ,CRCߞߙߞ,CUCߞߎ߳ߞ,CUPߞߎ߳ߔ,CVEߍߛߞ,CZKߗߞߞ,DJFߖߓߝ,DKKߘߞߞ,DOPߘߏߔ,DZDߊߟߘ,EGPߡߛߔ,ERNߋߙߝ,ETBߋߗߓ,FJD$ ߝߖ,FKPߝߞߔ,GELߖ߭ߐߟ,GHSߜ߭ߛߘ,GIPߖ߭ߓߔ£,GMDߜ߭ߓߘ,GNF߿,GTQߜ߭ߕߞ,GYDߜ߭ߎ߳ߘ,HKDߤߞߘ,HNLߤߘߟ,HRKߞߛߞ,HTGߤߕߜ߭,HUFߤߜ߭ߝ,IDRߍ߲ߘߙ,IQDߌߞߘ,IRRߌߙߙ,ISKߌߛߞ,JMDߖߡߘ,JODߖߐߘ,JPYߗ߭ߔߦ,KESߞߋߛ,KGSߞߜ߭ߛ,KHRߞߓߙ,KMFߞߡߝ,KPWߞߞߥ,KWDߞߥߘ,KYDߞߌߘ,KZTߞߗ߭ߕ,LAKߟߊߞ,LBPߟߓ£,LKRߟߞߙ,LRDߟ߾,LSLߟߛߟ,LYDߟߓߘ,MADߡߘߤ,MDLߡߘߟ,MGAߡߘߙ,MKDߡߞߘ,MMKߡߡߞ,MNTߡߣߕ,MOPߡߏߔ,MRUߡߎߜ߭,MURߡߙߔ,MVRߡߝ߭ߙ,MWKߡߟߞ,MXNߡߞ$,MYRߡߦߙ,MZNߡߖ߭ߡ,NADߣߡߘ,NGNߖߣ,NIOߣߌߏ,NOKߣߐߞ,NPRߣߔߙ,NZD$ߣߖ߭,OMRߏߡߙ,PABߔߊߓ,PENߔߋߛ,PGKߔߖߞ,PKRߔߞߙ,PLNߔߟߗ߭,PYGߔߙߜ߭,QARߞߊߙ,RONߙߎߟ,RSDߙߛߘ,RUBߌߎߙ,RWFߙߥߝ,SARߛߊߙ,SBDߛߓߘ,SCRߛߛߥ,SDGߛߘߜ߭,SEKߛߥߞ,SGDߛߜ߭ߘ,SHPߛߤߔ,SLEߛߙߔ,SLLߛߟߟ,SOSߛߡߛ,SRDߛߎߘ,SSPߛߛߔ,STNߛߔߘ,SYPߛߌߔ,SZLߛߖ߭ߟ,THBߕߘߓ,TJSߕߖߛ,TMTߕߡߕ,TNDߕߣߘ,TOPߕߏߔ,TRYߕߎߟ,TTDߕߕߘ,TWDߕߥߘ,TZSߕߖ߭ߛ,UAHߌߞߤ,UGXߎߜ߭ߛ,USDߊߞߘ$,UYUߎ߳ߔ,UZSߎߗ߭ߛ,VESߝ߭ߋߓ,VUVߝ߭ߕߝ߭,WST$ߥߛ,XAFߝߛߝ,XCDߛߟߘ,XOF߾,XPF߾ ߝߛߝ,YERߦߡߙ,ZARߥߝߙ,ZMWߖ߭ߓߥ,ZWLߖ߭ߥߟ	nqo
-ZARR	nso st tn
 ETBBr	om so-ET
 JPY¥,PHPPHP,USD$	or
 GEL₾,USD$	os
 GELGEL,RUB₽	os-RU
-PKRر	pa-PK pa-Arab
+PKRر	pa-Arab
 CADKA$,NGN₦,PHPPHP	pcm
 AUDAUD,CADCAD,CNYCNY,GBPGBP,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,MXNMXN,NZDNZD,PHPPHP,PLNzł,TWDTWD,USDUSD,VNDVND,XCGXCG	pl
 AFN؋,USD$	ps
-PKRRs	ps-PK
 AUDAU$,PHPPHP,THB฿	pt
 CVE​	pt-CV
-MOPMOP$	pt-MO
 STNDb	pt-ST
 BBDBBG,BMDDBM,BZDDBZ,CAD$CA,PENS/,PHPPHP,USD$US	qu
 BOBBs,PENPEN	qu-BO
@@ -799,7 +771,7 @@ BBDDBB,SOSS	so
 ALLLekë,BRLBRL,PHPPHP,THB฿,XCGANG	sq
 MKDden	sq-MK
 AUDAUD,BAMКМ,JPY¥,KRWKRW,NZDNZD,PHPPHP,VNDVND	sr
-AUDAUD,BAMKM,JPY¥,KRWKRW,NZDNZD,PHPPHP,VNDVND	sr-ME sr-Latn
+AUDAUD,BAMKM,JPY¥,KRWKRW,NZDNZD,PHPPHP,VNDVND	sr-Latn
 LSLM	st-LS
 IDRRp,JPY¥,USD$	su
 AUDAUD,BBDBds$,BMDBM$,BRLBR$,BSDBS$,BZDBZ$,CNYCNY,DKKDkr,DOPRD$,EGPEG£,GBPGBP,HKDHKD,INRINR,ISKIkr,JMDJM$,JPYJPY,KRWKRW,NOKNkr,NZDNZD,PHPPHP,SEKkr,TWDTWD,VNDVND,XCGXCG	sv
@@ -813,7 +785,6 @@ TJSсом.,USD$	tg
 AUDAU$,JPY¥,PHPPHP,THB฿	th vi
 CNYCNY,ETBBr,JPYJPY	ti
 EUREUR,GBPGBP,PHPPHP,XCGKg.	tk
-BWPP	tn-BW
 AUDAUD$,NZDNZD$,TOPT$	to
 AUDAU$,JPY¥,PHPPHP,THB฿,TRY₺,USD$	tr
 CNY￥,USD$	ug
@@ -821,19 +792,17 @@ AUDAUD,BRLBRL,CADCAD,CNYCNY,EUREUR,GBPGBP,HKDHKD,ILSILS,INRINR,JPY¥,KRWKRW,MXNM
 PHPPHP,PKRRs,THB฿,USD$	ur
 PKRPKR	ur-IN
 PHPPHP,UZSsoʻm	uz
-AFN؋	uz-AF uz-Arab
+AFN؋	uz-Arab
 THB฿,UZSсўм	uz-Cyrl
 AUDAUD,BRLBRL,CADCAD,CNYCNY,EUREUR,GBPGBP,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,MXNMXN,NZDNZD,PHPPHP,TWDTWD,USDUSD,VNDVND,XAFXAF,XCDXCD,XCGCf,XOFXOF,XPFXPF	vec
 EGPEGPP,GHSGHS.,GIPGIIP,GTQGT Q,HRKHRKS,MDLVote MDL,NGNNGN.,USD$	wo
 JPY¥,USD$,XCGICg.,ZARR,ZWGIZWG	xh
 NGN₦,RUB₽,USD$	yo
 AUDAU$,BOBBUB,COP$,PHPPHP,SCRSCRu,THB฿,VESBs.S,XAFFCF,XOFCFA,XPFCFP	yrl
-AUDAU$,JPY¥,KRW￦,PHPPHP	yue yue-CN yue-Hans
+AUDAU$,JPY¥,KRW￦,PHPPHP	yue yue-Hans
 AUDAU$,CNY¥,PHPPHP	zh
-AUDAU$,JPY¥,PHPPHP	zh-HK
-AUDAU$,JPY¥,MOPMOP$,PHPPHP	zh-MO
+KRW₩,TWDNT$	zh-HK
 CNYCN¥,SGD$	zh-SG
-AUDAU$,JPY¥,KRW￦,PHPPHP,TWD$	zh-TW zh-Hant
 CNYCN¥,MOPMOP$	zh-Hans-MO
-KRW₩,TWDNT$	zh-Hant-HK zh-Hant-MO
+AUDAU$,JPY¥,KRW￦,PHPPHP,TWD$	zh-Hant
 PHPPHP,THB฿,USD$,ZARR	zu

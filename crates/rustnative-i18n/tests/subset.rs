@@ -209,6 +209,33 @@ fn locale_fallback_ignores_case_and_keeps_the_script() {
 }
 
 #[test]
+fn a_locale_reads_its_parents_texts_before_its_languages() {
+    // CLDR names these parents (`src/parent-locales.txt`).
+    let catalogues = Catalogues::parse(
+        "en",
+        &[
+            ("en", "bus = bus\ncar = car\n"),
+            ("es", "bus = autobús\ncar = coche\n"),
+            ("es-419", "car = carro\n"),
+            ("pt", "bus = ônibus\ncar = carro\n"),
+            ("pt-PT", "bus = autocarro\n"),
+            ("no", "bus = buss\ncar = bil\n"),
+        ],
+    )
+    .unwrap();
+    for (locale, bus, car) in [
+        ("es-MX", "autobús", "carro"),
+        ("es-ES", "autobús", "coche"),
+        ("pt-AO", "autocarro", "carro"),
+        ("pt-BR", "ônibus", "carro"),
+        ("nb-NO", "buss", "bil"),
+    ] {
+        let texts = ["bus", "car"].map(|id| catalogues.format(locale, id, &[]));
+        assert_eq!(texts, [bus, car], "{locale}");
+    }
+}
+
+#[test]
 fn a_term_defined_twice_is_an_error() {
     // L2-F16.
     assert!(parse("-brand = A\n-brand = B\n").is_err());

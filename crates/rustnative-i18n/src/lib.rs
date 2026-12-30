@@ -83,7 +83,9 @@
 //! `zh` (written in Simplified). Which script a language, or a language in
 //! a region, is written in by default comes from CLDR's likely subtags
 //! (`zh-TW` is Traditional, `sr` Cyrillic, `ha-Latn-NG` is plain `ha`); see
-//! `VENDORED.md`. Only an alphabetic four-letter subtag is a script
+//! `VENDORED.md`. Where CLDR names another parent for a locale, that comes
+//! before the less specific tag: `es-MX` → `es-419` → `es`, `pt-AO` →
+//! `pt-PT` → `pt`, `nb` → `no`. Only an alphabetic four-letter subtag is a script
 //! (`de-1996` is German with a variant).
 //!
 //! A variable's value, and a selector's chosen variant, is isolated from the
@@ -139,6 +141,10 @@ const MAX_TOTAL_EXPANSION: usize = 8 * 1024 * 1024;
 /// language in a region whose likely script differs (`zh_TW Hant`),
 /// derived from the vendored `data/likelySubtags.xml` (the tests check it).
 const DEFAULT_SCRIPTS: &str = include_str!("default-scripts.txt");
+
+/// The locales whose parent CLDR names, each with it (`child parent`):
+/// `tests/vendored.rs` derives them from `data/supplementalData.xml`.
+const PARENT_LOCALES: &str = include_str!("parent-locales.txt");
 
 /// U+2068 FIRST STRONG ISOLATE and U+2069 POP DIRECTIONAL ISOLATE.
 const ISOLATE: (char, char) = ('\u{2068}', '\u{2069}');
@@ -900,10 +906,54 @@ fn likely_script(tag: &str) -> Option<&'static str> {
         .copied()
 }
 
-/// The tags that answer for `locale`, most specific first, without
-/// crossing a script.
+/// CLDR's parent for `tag`, where it is not the less specific tag: another
+/// locale, or `root` for none.
+fn parent_locale(tag: &str) -> Option<&'static str> {
+    static TABLE: std::sync::OnceLock<BTreeMap<&'static str, &'static str>> =
+        std::sync::OnceLock::new();
+    TABLE
+        .get_or_init(|| PARENT_LOCALES.lines().filter_map(|line| line.split_once(' ')).collect())
+        .get(tag)
+        .copied()
+}
+
+/// The tags that answer for `locale`, most specific first: its own names,
+/// then those of its parent, and so on. A less specific tag is of the same
+/// script; a parent that CLDR names may be of another language (`nb` has
+/// `no`).
 fn candidates(locale: &str) -> Vec<String> {
-    let tag = normalize_locale(locale);
+    chain(locale, parent_locale)
+}
+
+/// [`candidates`], with the parents that `parent` names.
+fn chain<'a>(locale: &str, parent: impl Fn(&str) -> Option<&'a str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut next = Some(normalize_locale(locale));
+    while let Some(tag) = next.take() {
+        for names in names(&tag) {
+            let above = names.iter().find_map(|name| parent(name));
+            for name in names {
+                if !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+            match above {
+                Some("root") => return out,
+                // One that was there already would lead round in a circle.
+                Some(above) if !out.iter().any(|name| name == above) => {
+                    next = Some(above.to_owned());
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// The names of the normalized `tag` itself (`zh-Hant-TW` and `zh-TW` are
+/// one locale), then those of its language in the same script.
+fn names(tag: &str) -> [Vec<String>; 2] {
     let mut parts = tag.split('-');
     let language = parts.next().unwrap_or_default().to_owned();
     let (mut script, mut region) = (None, None);
@@ -923,25 +973,21 @@ fn candidates(locale: &str) -> Vec<String> {
     // The script the region implies, where it differs from the language's.
     let implied = region.and_then(|region| likely_script(&format!("{language}_{region}")));
     let wanted = script.or(implied);
-    let mut out = vec![tag.clone()];
-    match (wanted, region) {
-        (Some(script), Some(region)) => {
-            out.push(format!("{language}-{script}-{region}"));
-            if implied.or(default) == Some(script) {
-                out.push(format!("{language}-{region}"));
-            }
-            out.push(format!("{language}-{script}"));
+    let mut own = vec![tag.to_owned()];
+    if let Some(region) = region {
+        if let Some(script) = wanted {
+            own.push(format!("{language}-{script}-{region}"));
         }
-        (Some(script), None) => out.push(format!("{language}-{script}")),
-        (None, Some(region)) => out.push(format!("{language}-{region}")),
-        (None, None) => {}
+        if wanted.is_none() || implied.or(default) == wanted {
+            own.push(format!("{language}-{region}"));
+        }
     }
+    let mut general: Vec<String> =
+        wanted.iter().map(|script| format!("{language}-{script}")).collect();
     if wanted.is_none() || wanted == default {
-        out.push(language);
+        general.push(language);
     }
-    let mut seen = std::collections::BTreeSet::new();
-    out.retain(|candidate| seen.insert(candidate.clone()));
-    out
+    [own, general]
 }
 
 /// Every locale's bundle, and which locale is the source.
@@ -1062,8 +1108,8 @@ impl Catalogues {
         self.bundles.get(&normalize_locale(locale))
     }
 
-    /// The bundles that answer for `locale`, in order: its own, less
-    /// specific tags of the same script, then the source's.
+    /// The bundles that answer for `locale`, in order: its own,
+    /// those it falls back to ([`candidates`]), then the source's.
     fn chain(&self, locale: &str) -> Vec<(&str, &Bundle)> {
         let mut tags = candidates(locale);
         if !tags.contains(&self.source) {
@@ -1551,5 +1597,44 @@ mod tests {
         assert_eq!(candidates("ha-Latn-NG"), ["ha-Latn-NG", "ha-NG", "ha-Latn", "ha"]);
         assert_eq!(candidates("sr-Latn"), ["sr-Latn"]);
         assert_eq!(candidates("de-u-co-phonebk"), ["de-u-co-phonebk", "de"]);
+    }
+
+    /// The walk alone, over parents made up for it: `qaa` to `qac` and the
+    /// regions `XA` to `XE` are for private use, and CLDR names none.
+    #[test]
+    fn a_named_parent_comes_before_the_less_specific_tag() {
+        let made_up = BTreeMap::from([
+            ("qaa-XA", "qaa-XB"),
+            ("qaa-XB", "qaa-XC"),
+            ("qab", "qaa"),
+            ("qac-XA", "root"),
+            ("qac-XD", "qac-XE"),
+            ("qac-XE", "qac-XD"),
+            ("zh-Hant-XA", "zh-Hant-XB"),
+        ]);
+        let of = |tag: &str| chain(tag, |tag| made_up.get(tag).copied());
+        assert_eq!(of("qaa-XA"), ["qaa-XA", "qaa-XB", "qaa-XC", "qaa"]);
+        assert_eq!(of("qaa_xb-u-nu-latn"), ["qaa-XB-u-nu-latn", "qaa-XB", "qaa-XC", "qaa"]);
+        assert_eq!(of("qab-XA"), ["qab-XA", "qab", "qaa"], "a language has a parent too");
+        assert_eq!(of("qac-XA"), ["qac-XA"], "root ends it");
+        assert_eq!(of("qac-XD"), ["qac-XD", "qac-XE", "qac"], "a circle ends");
+        assert_eq!(of("zh-Hant-XA"), ["zh-Hant-XA", "zh-Hant-XB", "zh-Hant"], "never `zh`");
+    }
+
+    #[test]
+    fn every_locale_reaches_the_parent_cldr_names() {
+        assert!(!PARENT_LOCALES.is_empty(), "no parents");
+        for (child, parent) in PARENT_LOCALES.lines().filter_map(|line| line.split_once(' ')) {
+            let tags = candidates(child);
+            if parent == "root" {
+                let language = child.split('-').next().unwrap();
+                assert!(
+                    tags.iter().all(|tag| tag != language || tag == child),
+                    "{child}: {tags:?}"
+                );
+            } else {
+                assert!(tags.iter().any(|tag| tag == parent), "{child}: {tags:?}");
+            }
+        }
     }
 }
