@@ -394,6 +394,35 @@ pub mod tests {
         );
     }
 
+    // Linux alone gives what came before a connection was shut to who reads it
+    // after. The server has sent all it had, and still reads.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_tunnel_passes_on_no_more_once_its_server_is_done() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let left = served(
+            MIN_SEND_RATE,
+            |mut stream| {
+                tunnel(&stream, &connect(address).unwrap());
+                stream.read(&mut [0])
+            },
+            |mut client| {
+                let mut server = listener.accept().unwrap().0;
+                // Until every buffer on the way is full.
+                client.set_write_timeout(Some(Duration::from_millis(500))).unwrap();
+                let part = vec![7; 64 << 10];
+                let full = (0..1024).any(|_| client.write_all(&part).is_err());
+                assert!(full, "64 MiB went to a server that read none");
+                server.shutdown(Shutdown::Write).unwrap();
+                // The tunnel is over once its client hears so.
+                assert_eq!(client.read(&mut [0]).unwrap(), 0);
+                std::io::copy(&mut server, &mut std::io::sink()).unwrap();
+            },
+        );
+        assert_eq!(left.unwrap(), 1, "all that the client had sent was passed on");
+    }
+
     // A page's live connection is silent for minutes; and a client that sent
     // all of its request, and says so, still waits for the answer.
     #[test]
