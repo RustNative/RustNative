@@ -515,7 +515,7 @@ mod tests {
             let cache = std::rc::Rc::new(std::cell::RefCell::new(cache));
             let value = Persisted::new("key".to_owned(), 0_u32, std::rc::Rc::clone(&cache)).get();
             let reported = cache.borrow_mut().flush();
-            (value, reported.err().map(|error| error.to_string()))
+            (value, reported.err())
         };
         store.save("key", b"1111").unwrap();
         store.save("key", b"2222").unwrap();
@@ -526,6 +526,10 @@ mod tests {
         let (value, reported) = run();
         assert_eq!(value, 1111, "the value before it");
         let reported = reported.expect("a save was lost");
+        let cause = std::error::Error::source(&reported).expect("what the store said");
+        assert!(cause.is::<ServiceError>(), "{cause:?}");
+        let (reported, cause) = (reported.to_string(), cause.to_string());
+        assert!(reported.ends_with(&format!("lost its last change: {cause}")), "{reported}");
         let kept = fs::read_dir(directory.join(QUARANTINE)).unwrap().next().unwrap().unwrap();
         assert!(reported.contains(&kept.path().display().to_string()), "{reported}");
         assert!(!reported.contains("1111"), "{reported}");

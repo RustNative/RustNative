@@ -503,6 +503,9 @@ fn a_key_whose_store_panics_holds_back_no_other_and_loses_nothing() {
     click(&mut application, second);
     let error = application.flush_state().unwrap_err();
     assert!(error.to_string().contains("the store panicked"), "{error}");
+    let cause = std::error::Error::source(&error).and_then(|cause| cause.downcast_ref());
+    let cause = cause.map(|panicked: &crate::panic::Panicked| panicked.message.as_str());
+    assert_eq!(cause, Some("the store panicked"));
     assert_eq!(stored(), [None, value("1"), value("1")], "all but the one it panics over");
 
     // On a thread, with all that waits.
