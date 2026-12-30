@@ -106,8 +106,10 @@ impl Component for Probe {
                 );
             }
             Event::TextInput { text, .. } if text == "P" => self.fault = Fault::Panic,
-            Event::TextInput { text, .. } if CAUGHT.contains(&text.as_str()) => {
-                give_back(&text);
+            Event::TextInput { text, .. }
+                if GIVEN_BACK.contains(&text.as_str()) || REPORTED.contains(&text.as_str()) =>
+            {
+                caught(&text);
                 self.text.push_str(&text);
             }
             #[cfg(unix)]
@@ -139,11 +141,16 @@ impl Component for Probe {
 }
 
 /// Typed, each has the terminal given back under a run that goes on: a panic
-/// caught with `catch_unwind`, one caught by the guard of generated bindings,
-/// and the application's own [`rustnative_tui::guard::restore`].
-const CAUGHT: [&str; 3] = ["C", "G", "R"];
+/// caught with `catch_unwind`, and the application's own
+/// [`rustnative_tui::guard::restore`].
+const GIVEN_BACK: [&str; 2] = ["C", "R"];
 
-fn give_back(how: &str) {
+/// Typed, each has a panic reported on the application's screen, which stays
+/// its own: one caught by the guard of generated bindings, and another
+/// thread's.
+const REPORTED: [&str; 2] = ["G", "T"];
+
+fn caught(how: &str) {
     match how {
         "C" => {
             let caught = std::panic::catch_unwind(|| panic!("caught by the application"));
@@ -152,6 +159,10 @@ fn give_back(how: &str) {
         "G" => {
             let status = rustnative_interop::runtime::guard(|| panic!("caught by the guard"));
             assert_eq!(status, rustnative_interop::runtime::status::PANICKED);
+        }
+        "T" => {
+            let thread = std::thread::spawn(|| panic!("caught by the join"));
+            assert!(thread.join().is_err());
         }
         _ => {
             rustnative_tui::guard::restore();
@@ -780,12 +791,12 @@ fn what_was_typed_while_the_terminal_was_given_back_is_read() {
 // Enter and the frames were drawn on the shell's screen.
 #[test]
 fn a_terminal_given_back_under_a_run_that_goes_on_is_taken_again() {
-    let left = ["caught by the application", "caught by the guard", "shown by another program"];
+    let left = ["caught by the application", "shown by another program"];
     let mut terminal = start(60, 16);
     terminal.pump(Duration::from_millis(300));
     let before = shown_mode(&terminal).expect("the mode is shown");
     let mut typed = String::new();
-    for (how, left) in CAUGHT.iter().zip(left) {
+    for (how, left) in GIVEN_BACK.iter().zip(left) {
         terminal.send(how.as_bytes());
         typed.push_str(how);
         let shown = format!("text [{typed}]");
@@ -814,11 +825,51 @@ fn a_terminal_given_back_under_a_run_that_goes_on_is_taken_again() {
     terminal.send(&[0x03]);
     assert!(terminal.wait_exit(WAIT).is_some());
     assert!(terminal.wait_for("RESULT ok", WAIT), "{}", terminal.screen.text());
-    assert!(terminal.screen.text().contains("caught by the guard"), "the report can be read");
+    assert!(terminal.screen.text().contains("caught by the application"), "it can be read");
     assert_restored(&terminal);
     assert_same_mode(&terminal);
     #[cfg(unix)]
     assert_cooked(&terminal);
+}
+
+// Found by the test above: once the guard said that it contains a panic, the
+// terminal was not given back, and the report stayed on the application's
+// screen, over what it had drawn.
+#[test]
+fn a_report_printed_on_the_applications_screen_is_drawn_over() {
+    let mut terminal = start(60, 16);
+    terminal.pump(Duration::from_millis(300));
+    let mut typed = String::new();
+    for how in REPORTED {
+        let before = terminal.screen.text();
+        terminal.send(how.as_bytes());
+        let was = format!("text [{typed}]");
+        typed.push_str(how);
+        let shown = format!("text [{typed}]");
+        assert!(terminal.wait_for(&shown, WAIT), "{how}:\n{}", terminal.screen.text());
+        let rest = |screen: &str| -> Vec<String> {
+            let lines = screen.lines().map(str::trim).filter(|line| !line.starts_with("key ["));
+            lines.map(str::to_owned).collect()
+        };
+        let expected = rest(&before.replace(&was, &shown));
+        // Each waits for output, and 50 ms at most.
+        for _ in 0..200 {
+            if rest(&terminal.screen.text()) == expected {
+                break;
+            }
+            terminal.pump(Duration::from_millis(50));
+        }
+        let screen = terminal.screen.text();
+        assert_eq!(rest(&screen), expected, "{how}:\n{screen}");
+        if cfg!(unix) {
+            assert!(terminal.screen.emulator.on_alternate_screen(), "{how}: its own screen");
+        }
+    }
+    terminal.send(&[0x03]);
+    assert!(terminal.wait_exit(WAIT).is_some());
+    assert!(terminal.wait_for("RESULT ok", WAIT), "{}", terminal.screen.text());
+    assert_restored(&terminal);
+    assert_same_mode(&terminal);
 }
 
 #[test]

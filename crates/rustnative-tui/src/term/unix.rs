@@ -642,6 +642,10 @@ impl Terminal for ProcessTerminal {
         super::is_taken()
     }
 
+    fn was_reported_on(&mut self) -> bool {
+        crate::guard::take_reported()
+    }
+
     /// Raw mode and non-blocking input, with restoration armed first, so a
     /// failure from here on is restored. What was typed since the terminal
     /// was given back is kept: cut out of a paste, its start would leave the

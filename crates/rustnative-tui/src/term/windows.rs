@@ -447,6 +447,10 @@ impl Terminal for ProcessTerminal {
         super::is_taken()
     }
 
+    fn was_reported_on(&mut self) -> bool {
+        crate::guard::take_reported()
+    }
+
     /// Raw mode, with restoration armed first, so a failure from here on is
     /// restored.
     fn retake(&mut self) -> io::Result<()> {

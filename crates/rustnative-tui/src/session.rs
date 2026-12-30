@@ -812,14 +812,18 @@ impl<T: Terminal> Session<T> {
 
     /// Takes the terminal again if it was given back while the run goes on:
     /// by the panic hook, which cannot know that the application catches a
-    /// panic itself (`catch_unwind`, a foreign-function guard), or by the
-    /// application ([`crate::guard::restore`]). Every write, every push and
-    /// every wait asks this first, so no caller has to say what it caught;
-    /// everything is drawn again, over what was written meanwhile. Returns
-    /// whether the session holds the terminal: not once the run has ended,
-    /// or if it could not be taken.
+    /// panic itself (`catch_unwind`), or by the application
+    /// ([`crate::guard::restore`]). Every write, every push and every wait
+    /// asks this first, so no caller has to say what it caught; everything
+    /// is drawn again, over what was written meanwhile, and over the report
+    /// of a panic that left the terminal held. Returns whether the session
+    /// holds the terminal: not once the run has ended, or if it could not
+    /// be taken.
     fn held(&mut self) -> bool {
         if self.terminal.is_held() {
+            if self.terminal.was_reported_on() {
+                self.redraw();
+            }
             return true;
         }
         if self.quit || !self.entered {
@@ -918,8 +922,10 @@ impl<T: Terminal> Session<T> {
         }
     }
 
-    /// Has the next frame drawn whole, whatever the screen shows now.
+    /// Has the next frame drawn whole, whatever the screen shows now: over
+    /// every report there is, too, so none of them asks for another frame.
     fn redraw(&mut self) {
+        self.terminal.was_reported_on();
         self.encoder.invalidate();
         self.full_redraw = true;
         self.dirty = true;
@@ -1277,6 +1283,12 @@ impl<T: Terminal> Session<T> {
             if let Some(overlay) = overlay {
                 paint::paint_overlay(&mut next, &overlay, &context);
             }
+        }
+        // This frame covers what was reported while it was made. A frame of
+        // its own for that would be reported on as well, and so on for ever.
+        if self.terminal.was_reported_on() {
+            self.encoder.invalidate();
+            self.full_redraw = true;
         }
         let depth = self.profile.color_depth;
         let sync = self.profile.synchronized_output();
@@ -2667,6 +2679,10 @@ mod tests {
         panics: Rc<Cell<usize>>,
         /// Whether it cannot be taken again.
         refuses: bool,
+        /// Whether a panic was reported on it, as the hook notes.
+        reported: Rc<Cell<bool>>,
+        /// Whether each frame has one reported that something in it catches.
+        catches: bool,
     }
 
     impl Breaking {
@@ -2678,13 +2694,20 @@ mod tests {
                 lasting: false,
                 panics: Rc::default(),
                 refuses: false,
+                reported: Rc::default(),
+                catches: false,
             }
         }
     }
 
     impl Terminal for Breaking {
         fn size(&self) -> (u16, u16) {
+            // Asked as a frame begins.
+            self.reported.set(self.reported.get() || self.catches);
             self.inner.size()
+        }
+        fn was_reported_on(&mut self) -> bool {
+            self.reported.take()
         }
         fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
             let blown = self
@@ -2696,6 +2719,7 @@ mod tests {
                     self.fuse.take();
                 }
                 self.panics.set(self.panics.get() + 1);
+                self.reported.set(true);
                 panic!("the frame panicked");
             }
             self.inner.write(bytes)
@@ -3097,6 +3121,35 @@ mod tests {
         let shown = inner.with_emulator(|emulator| emulator.screen().text());
         assert!(shown.contains("typed <R>"), "{shown}");
         assert!(session.wants_frame(), "and the progress bar moves again");
+    }
+
+    // The review of tui-reported: a frame in which a panic is caught each time
+    // (a painter that calls a binding) is drawn whole once, not at every tick.
+    #[test]
+    fn a_frame_covers_what_was_reported_while_it_was_made() {
+        let inner = SyntheticTerminal::new(40, 10, Answers::modern());
+        let store = Store::new(Write::Take);
+        let terminal = Breaking { catches: true, ..Breaking::new(&inner, "never") };
+        let reported = Rc::clone(&terminal.reported);
+        let mut session = session(terminal, Saving::default(), &store, false);
+        session.start();
+        turn(&mut session);
+        let (frames, whole) = (session.stats().frames, session.stats().full_redraws);
+        for _ in 0..50 {
+            turn(&mut session);
+        }
+        assert_eq!(session.stats().frames, frames, "nothing changed");
+        inner.send(b"x");
+        turn(&mut session);
+        let shown = inner.with_emulator(|emulator| emulator.screen().text());
+        assert!(shown.contains("typed <x>"), "{shown}");
+        let stats = session.stats();
+        assert_eq!((stats.frames, stats.full_redraws), (frames + 1, whole + 1));
+        assert!(!reported.get(), "and nothing is left to cover");
+        // One made between two frames has a frame of its own.
+        reported.set(true);
+        turn(&mut session);
+        assert_eq!(session.stats().full_redraws, whole + 2);
     }
 
     // U45 review, R3: whatever window panicked in a frame, the one on top

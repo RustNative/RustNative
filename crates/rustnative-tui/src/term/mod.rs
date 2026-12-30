@@ -284,6 +284,13 @@ pub trait Terminal {
     /// The terminal is gone.
     fn retake(&mut self) -> io::Result<()>;
 
+    /// Whether a panic was reported on the screen while the session drew on
+    /// it, since this was last asked: the frame after that is drawn whole.
+    /// Never, by default: only the process's own terminal has a panic hook.
+    fn was_reported_on(&mut self) -> bool {
+        false
+    }
+
     /// Gives the terminal back to the shell ([`Self::restore`]) and stops
     /// the process until it is continued; returns once it is, with the
     /// terminal taken again. A no-op where the host has no job control.

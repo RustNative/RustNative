@@ -105,6 +105,8 @@
 //! Since `tui-hosts`, a host's own [`term::Terminal`] says whether it is
 //! taken, [`term::Terminal::is_held`], which has no default: a session that
 //! goes on after its terminal was given back takes it again by the answer.
+//! One that passes the calls on to another terminal passes
+//! [`term::Terminal::was_reported_on`] on too, which has a default.
 //!
 //! Since U20c, [`model::RealizedNode`]'s `scroll` and `scroll_range`, and
 //! what [`model::TuiModel::scroll_to`] takes, are

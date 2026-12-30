@@ -28,14 +28,16 @@
 //! ([`rustnative_core::panic::is_contained`]), and one on a thread other
 //! than the one holding the terminal, which ends that thread, not the run.
 //! The session draws its next frame whole, over whatever the report
-//! printed. Under `panic = "abort"` every panic ends the process, so every
-//! panic restores.
+//! printed, also when none of its own catches saw the panic; that of a
+//! thread nothing waits for stays until the next key or wake. Under
+//! `panic = "abort"` every panic ends the process, so every panic restores.
 //!
-//! A panic the application catches itself, with `catch_unwind` or a
-//! foreign-function guard, looks to the hook like one that ends the run, so
-//! the terminal is given back. The run goes on, and takes it again before
-//! it writes or waits (`Session::held`).
+//! A panic the application catches itself with `catch_unwind` looks to the
+//! hook like one that ends the run, so the terminal is given back. The run
+//! goes on, and takes it again before it writes or waits (`Session::held`).
+//! The guard of generated bindings says that it contains a panic.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Once, PoisonError};
 use std::thread::ThreadId;
 
@@ -45,6 +47,9 @@ static HOOK: Once = Once::new();
 
 /// The thread that took the terminal last.
 static HOLDER: Mutex<Option<ThreadId>> = Mutex::new(None);
+
+/// Whether the hook reported a panic while a session drew on the screen.
+static REPORTED: AtomicBool = AtomicBool::new(false);
 
 /// Installs the panic hook that restores the terminal, chained to the hook
 /// already installed (the core's crash capture, the test harness's, or the
@@ -59,8 +64,18 @@ pub(crate) fn install_panic_hook() {
                 restore();
             }
             previous(info);
+            if crate::term::is_taken() {
+                REPORTED.store(true, Ordering::Release);
+            }
         }));
     });
+}
+
+/// Whether a panic was reported since this was last asked, on the screen the
+/// session draws on: contained by a boundary in the tree or the guard of
+/// generated bindings, or another thread's.
+pub(crate) fn take_reported() -> bool {
+    REPORTED.swap(false, Ordering::AcqRel)
 }
 
 /// Whether the panic being raised on this thread ends the run that holds
