@@ -199,7 +199,7 @@ impl Sizes {
 /// back a size that another rule gave). `rn.js` has the same as `sizeCss`.
 ///
 /// Along its parent's main axis a child of its natural size gives way in a
-/// row too narrow for it as [`BASE_CSS`] says of its kind (`--rn-give`).
+/// row too narrow for it, or a column too low, as [`BASE_CSS`] says of its kind (`--rn-give`).
 /// Across it, it is cut at what the parent offers it (`--rn-all-width`,
 /// `--rn-all-height`), margins and all. That takes `max-width`, so the
 /// node's own maximum goes into the size; where there is no size to hold
@@ -210,9 +210,9 @@ fn size_css(flow: Flow, sizes: &Sizes, own: Option<Alignment>, conditional: bool
         |property: &str| if conditional { format!("{property}:auto;") } else { String::new() };
     let main = |out: &mut String, property: &str, size: &SizeValue, max: Option<&String>| {
         let give = match (property, max) {
-            ("width", None) => "var(--rn-give)",
+            _ if flow == Flow::Root => "0",
             ("width", Some(_)) => "var(--rn-give-most)",
-            _ => "0",
+            _ => "var(--rn-give)",
         };
         let _ = match size {
             SizeValue::Length(length) => write!(out, "flex:0 0 auto;{property}:{length};"),
@@ -548,8 +548,9 @@ pub const LAYER_ORDER: &str = "@layer rn-base,rn-theme,rn-l,rn-v,rn-d,rn-n;";
 /// its natural size. So does a container with a maximum of its own
 /// (`--rn-give-most`): no CSS says "its content's least width, but no more
 /// than that". A child with a width or a maximum of its own is held to that and
-/// not to its content (`--rn-own-x`, from `size_css`). What is not as the
-/// engine has it is named in `docs/web/layout-mapping.md`.
+/// not to its content (`--rn-own-x`, from `size_css`). **In a column too low** a
+/// column that scrolls gives way, unless the column around it scrolls too. What
+/// is not as the engine has it is named in `docs/web/layout-mapping.md`.
 pub const BASE_CSS: &str = "*,*::before,*::after{box-sizing:border-box}\
 html,body{margin:0}\
 body{display:flex;flex-direction:column;min-height:100vh}\
@@ -558,13 +559,15 @@ body{display:flex;flex-direction:column;min-height:100vh}\
 @supports(max-width:-moz-available){:root{--rn-all-width:-moz-available}}\
 @supports(max-width:-webkit-fill-available){:root{--rn-all-width:-webkit-fill-available}}\
 @supports(max-width:stretch){:root{--rn-all-width:stretch;--rn-all-height:stretch}}\
-.rn{min-width:0;min-height:0;margin:0;--rn-min-x:auto;--rn-own-x:initial}\
+.rn{min-width:0;min-height:0;margin:0;--rn-min-x:auto;--rn-own-x:initial;--rn-scrolls:0}\
 .rn-col{display:flex;flex-direction:column;--rn-min-x:min-content;--rn-scroll-x:min-content}\
 .rn-row{display:flex;flex-direction:row;--rn-min-x:min-content;--rn-scroll-x:0}\
 .rn-row>*{min-width:var(--rn-own-x,var(--rn-min-x));--rn-room:1;--rn-give:0;--rn-give-most:0}\
 .rn-row>:is(.rn-label,.rn-check,a,.rn-row,.rn-col:not(.rn-vlist)){--rn-give:var(--rn-room)}\
 .rn-row>:is(.rn-label,.rn-check,a){--rn-give-most:var(--rn-room)}\
 .rn-button,.rn-tabs,.rn-grid{--rn-min-x:max-content}\
+.rn-col>*{--rn-room:1;--rn-give:0}\
+.rn-col>.rn-col:not(.rn-vlist){--rn-give:calc(var(--rn-scrolls)*var(--rn-room))}\
 .rn-grid{display:grid;grid-auto-rows:auto;grid-auto-flow:row dense;justify-content:start;align-content:start}\
 .rn-vlist{display:flex;overflow:auto}\
 .rn-spacer{flex:0 0 auto}\
@@ -896,7 +899,7 @@ mod tests {
             Flow::Column(Alignment::Stretch),
             &Container::None,
         );
-        assert_eq!(css, "flex:1 0 auto;align-self:stretch;");
+        assert_eq!(css, "flex:1 var(--rn-give) auto;align-self:stretch;");
     }
 
     #[test]
@@ -908,7 +911,7 @@ mod tests {
         );
         assert_eq!(
             css,
-            "flex:0 0 auto;width:120px;max-width:var(--rn-all-width);\
+            "flex:0 var(--rn-give) auto;width:120px;max-width:var(--rn-all-width);\
              align-self:flex-start;"
         );
     }
@@ -937,7 +940,7 @@ mod tests {
         );
         assert_eq!(
             css,
-            "flex:0 0 auto;max-height:90px;align-self:stretch;margin-block:1px 3px;\
+            "flex:0 var(--rn-give) auto;max-height:90px;align-self:stretch;margin-block:1px 3px;\
              margin-inline:4px 2px;min-width:10px;padding-block:8px 8px;padding-inline:8px 8px;gap:4px;\
              align-items:stretch;overflow:hidden;"
         );
@@ -1029,10 +1032,10 @@ mod tests {
         let column = Flow::Column(Alignment::Start);
         let all = "max-width:var(--rn-all-width);align-self:flex-start;";
         let css = layout_css(&layout, column, &Container::None);
-        assert_eq!(css, format!("flex:0 0 auto;width:min(500px,400px);{all}"));
+        assert_eq!(css, format!("flex:0 var(--rn-give) auto;width:min(500px,400px);{all}"));
         let set = classes!("md:w-[450px] motion-reduce:max-w-[300px] dark:w-auto");
         let rules = node_rules(&layout, column, &[set], Display::Element).expect("rules");
-        let natural = "flex:0 0 auto;height:auto;";
+        let natural = "flex:0 var(--rn-give) auto;height:auto;";
         for (condition, size) in [
             ("(min-width: 768px)", format!("width:min(450px,400px);{all}")),
             ("(prefers-reduced-motion: reduce)", format!("width:min(500px,300px);{all}")),
@@ -1057,10 +1060,10 @@ mod tests {
             .width(SizeMode::Fill)
             .constraints(Constraints::new().with_max_width(400));
         let css = |align| layout_css(&layout, Flow::Column(align), &Container::None);
-        let size = "flex:0 0 auto;width:var(--rn-all-width);max-width:400px;";
+        let size = "flex:0 var(--rn-give) auto;width:var(--rn-all-width);max-width:400px;";
         assert_eq!(css(Alignment::Center), format!("{size}align-self:center;"));
         assert_eq!(css(Alignment::End), format!("{size}align-self:flex-end;"));
-        let stretched = "flex:0 0 auto;align-self:stretch;max-width:400px;";
+        let stretched = "flex:0 var(--rn-give) auto;align-self:stretch;max-width:400px;";
         assert_eq!(css(Alignment::Start), stretched);
         assert_eq!(css(Alignment::Stretch), stretched);
     }

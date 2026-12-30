@@ -229,13 +229,16 @@ pub fn condition_css(condition: &Condition) -> (Vec<String>, String) {
 /// Beside `overflow`, both say what a row too narrow may take
 /// (`rustnative_web::css::BASE_CSS`): of itself, all of it where it scrolls
 /// along that row (`--rn-min-x`), and of its children nothing while it
-/// scrolls (`--rn-room`). The rest is what the base rules begin with.
+/// scrolls (`--rn-room`). A column too low takes from what scrolls
+/// (`--rn-scrolls`). The rest is what the base rules begin with.
 #[must_use]
 pub const fn overflow_css(overflow: Keyword) -> (&'static str, &'static str) {
     match overflow {
-        Keyword::Scroll => ("overflow:auto;--rn-min-x:var(--rn-scroll-x);", "--rn-room:0;"),
-        Keyword::Clip => ("overflow:hidden;--rn-min-x:min-content;", "--rn-room:1;"),
-        _ => ("overflow:visible;--rn-min-x:min-content;", "--rn-room:1;"),
+        Keyword::Scroll => {
+            ("overflow:auto;--rn-min-x:var(--rn-scroll-x);--rn-scrolls:1;", "--rn-room:0;")
+        }
+        Keyword::Clip => ("overflow:hidden;--rn-min-x:min-content;--rn-scrolls:0;", "--rn-room:1;"),
+        _ => ("overflow:visible;--rn-min-x:min-content;--rn-scrolls:0;", "--rn-room:1;"),
     }
 }
 

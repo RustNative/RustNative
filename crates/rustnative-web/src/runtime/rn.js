@@ -1061,7 +1061,7 @@ export function hex(r, g, b, a = 255) {
 /** @type {Record<string, any>} */
 const ALIGN = { Start: "flex-start", Center: "center", End: "flex-end", Stretch: "stretch" };
 /** @type {Record<string, any>} */
-const OVERFLOW = { Visible: "visible;", Clip: "hidden;", Scroll: "auto;--rn-min-x:var(--rn-scroll-x);}&>*{--rn-room:0;" };
+const OVERFLOW = { Visible: "visible;", Clip: "hidden;", Scroll: "auto;--rn-min-x:var(--rn-scroll-x);--rn-scrolls:1;}&>*{--rn-room:0;" };
 
 /** @param {string} property @param {any} value */
 function insetCss(property, value) {
@@ -1096,7 +1096,7 @@ function sizeCss(flow, sizes, own, conditional) {
   /** @param {string} property */
   const main = (property) => {
     const { t, css } = sizes[property], max = sizes["max-" + property].css;
-    out += t === "len" ? `flex:0 0 auto;${property}:${css};` : `flex:${t === "fill" || root ? 1 : 0} ${property === "width" ? `var(--rn-give${max ? "-most" : ""})` : 0} auto;${auto(property)}`;
+    out += t === "len" ? `flex:0 0 auto;${property}:${css};` : `flex:${t === "fill" || root ? 1 : 0} ${root ? 0 : `var(--rn-give${max && property === "width" ? "-most" : ""})`} auto;${auto(property)}`;
     if (max) out += `max-${property}:${max};`;
     if (property === "width") out += max || t === "len" ? "--rn-own-x:auto;" : conditional ? "--rn-own-x:initial;" : "";
   };

@@ -27,8 +27,8 @@ The main axis is height in a column and width in a row.
 | Layout | CSS | Why |
 |---|---|---|
 | main axis `Fixed(n)` | `flex:0 0 auto; height:n px` | exactly `n`, never shrunk |
-| main axis `Auto` | `flex:0 var(--rn-give) auto` in a row, `flex:0 0 auto` in a column | its natural size, unless the container has too little room and the child [can give way](#what-gives-way) |
-| main axis `Fill` | `flex:1 var(--rn-give) auto` in a row, `flex:1 0 auto` in a column | the engine gives a filling child its natural size plus an equal share of what is left; where nothing is left it gives way as `Auto` does |
+| main axis `Auto` | `flex:0 var(--rn-give) auto` | its natural size, unless the container has too little room and the child [can give way](#what-gives-way) |
+| main axis `Fill` | `flex:1 var(--rn-give) auto` | the engine gives a filling child its natural size plus an equal share of what is left; where nothing is left it gives way as `Auto` does |
 | cross axis `Auto` or `Fill` under `Stretch` | `align-self:stretch` | the full cross size |
 | cross axis `Fill` under any alignment | `align-self:stretch`; with a maximum of its own under `Center` or `End`, `width:var(--rn-all-width)` and that alignment | the engine gives it the full cross size too, and places what its maximum leaves of it |
 | cross axis `Auto` under `Start`/`Center`/`End` | `align-self:flex-start`/`center`/`flex-end; max-width:var(--rn-all-width)` | its natural size, capped by [what the parent offers](#what-a-parent-offers); content that cannot get narrower runs past it |
@@ -61,6 +61,7 @@ link, a check box, a radio button, a switch, a row, or a column that is no
 virtual list. It goes down to its content's least width: the widest word of a
 text, nothing for a row that scrolls. Everything else keeps its natural size,
 and a fixed width or a maximum holds whatever is inside.
+In a column too low, a column that scrolls gives way.
 
 ## Containers
 
@@ -137,7 +138,9 @@ Named here rather than discovered:
   their widths, but from none below its widest word. In a row of 250 px, labels of 405 and 282 px are 147 and 103 px wide on the page and 125 each by the engine, and
   labels of 405 and 79 px are 206 and 44 (the short one wraps too) where the
   engine keeps the short one whole (171 and 79). A short text that is to stay
-  whole gets a minimum or a fixed width: then every backend keeps it.
+  whole gets a minimum or a fixed width that it fits in, in the widest font it
+  may be shown in: then every backend keeps it. With a smaller minimum the page
+  breaks it there (a text of 87 px at 80).
 - **Flexbox: least sizes that CSS cannot say.** In a row too narrow, a text
   whose own minimum is smaller than its widest word goes down to that minimum
   (100 px where the engine stops at the word's 185), and one with a maximum of
@@ -145,8 +148,9 @@ Named here rather than discovered:
   maximum of its own does not give way at all, and neither does a row for the
   sake of one inside it that scrolls. A button in a column that gives way
   wraps (53 px where the engine keeps its 176), and so does a grid's text; in
-  a row they stay whole. In a column too low nothing gives way,
-  where the engine makes a column in it that scrolls lower.
+  a row they stay whole, unless the button hides its overflow (then the row is
+  106 px wide, not 229). In a column too low, only the column that scrolls
+  gives way, not a column or a row around it.
 - **Flexbox: an own maximum without a size.** A child with a natural size, a
   maximum of its own and margins is capped across its container at the whole
   space instead of what its margins leave; its height is capped at its own
@@ -210,4 +214,4 @@ padding, a fixed width is honored exactly, a declared colour applies, and a
 box against the engine: 300 random grids; children cut at what their parent
 offers, on both axes, with and without margins (negative ones too) and maxima,
 in columns, rows and cells, from left to right and from right to left; rows too
-narrow; and the same sizes typed and declared.
+narrow and columns too low; and the same sizes typed and declared.

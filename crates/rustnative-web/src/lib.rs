@@ -74,7 +74,9 @@
 //! - **In a row too narrow for its children, text wraps**: a label, a link, and
 //!   the text beside a check box, a radio button or a switch give way down to
 //!   their widest word. Where a short text beside a long one is to stay whole,
-//!   give it a minimum or a fixed width.
+//!   give it a minimum or a fixed width that it fits in.
+//! - **A column that scrolls gives way in one too low for it** and scrolls; it
+//!   was as high as its content.
 //! - `max-w-*` and `max-h-*` are in the node's own class (`n…`), no longer in
 //!   its set's (`d…`): [`css::is_contextual`] says so.
 //!

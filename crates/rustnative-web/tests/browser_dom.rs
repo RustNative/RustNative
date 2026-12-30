@@ -847,3 +847,57 @@ fn declared_sizes_are_laid_out_as_typed_ones_are() {
     let typed = places.into_iter().filter(|(key, ..)| key.starts_with("typed"));
     assert_like_the_engine(&typed.collect::<Vec<_>>(), 2);
 }
+
+// web-cross-size: a column that scrolls stayed as high as its content in one
+// too low for it, and there was nothing to scroll.
+#[test]
+fn a_column_too_low_takes_from_what_scrolls_as_the_engine_does() {
+    let Some(browser) =
+        browser_or_skip("a_column_too_low_takes_from_what_scrolls_as_the_engine_does")
+    else {
+        return;
+    };
+    let plain = LayoutStyle::new();
+    let fill = LayoutStyle::new().height(SizeMode::Fill);
+    let scrolls = BARE_COLUMN.overflow(Overflow::Scroll);
+    let column = |key: String, layout, style, inside: u32| {
+        let block = block(format!("{key}-in"), 20, inside);
+        Node::column_with_layout(key, [block], layout, style)
+    };
+    let mut cases = Vec::new();
+    let mut add = |name: &str, children: &Parts<'_>| {
+        let of = |part: &str| format!("{name}-{part}");
+        let mut all = vec![block(of("a"), 20, 60)];
+        all.extend(children(&of));
+        let layout = LayoutStyle::new().width(SizeMode::Fixed(300)).height(SizeMode::Fixed(100));
+        cases.push(Node::column_with_layout(name, all, layout, BARE_COLUMN));
+    };
+    add("scrolls", &|of| vec![column(of("b"), plain, scrolls, 200)]);
+    add("fills", &|of| vec![column(of("b"), fill, scrolls, 200)]);
+    add("fits", &|of| vec![column(of("b"), fill, scrolls, 10)]);
+    add("clips", &|of| vec![column(of("b"), plain, BARE_COLUMN, 200)]);
+    add("two", &|of| {
+        vec![column(of("b"), plain, scrolls, 200), column(of("c"), plain, scrolls, 200)]
+    });
+    add("least", &|of| {
+        let least = plain.constraints(Constraints::new().with_min_height(70));
+        vec![column(of("b"), least, scrolls, 200)]
+    });
+    add("fixed", &|of| {
+        let layout = LayoutStyle::new().height(SizeMode::Fixed(80));
+        vec![column(of("b"), layout, scrolls, 200)]
+    });
+    add("row", &|of| {
+        let inside = [block(of("in"), 20, 80)];
+        let style = BARE_ROW.overflow(Overflow::Scroll);
+        vec![Node::row_with_layout(of("b"), inside, plain, style)]
+    });
+    // In one that scrolls itself, nothing gives way.
+    let inside = vec![
+        block("outer-a".to_owned(), 20, 60),
+        column("outer-b".to_owned(), plain, scrolls, 200),
+    ];
+    let layout = LayoutStyle::new().width(SizeMode::Fixed(300)).height(SizeMode::Fixed(100));
+    cases.push(Node::column_with_layout("outer", inside, layout, scrolls));
+    assert_like_the_engine(&placed(&browser, cases), 1);
+}
