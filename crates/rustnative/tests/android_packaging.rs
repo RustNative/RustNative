@@ -29,6 +29,9 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+/// What the applications here are called.
+const NAME: &str = r#"?Ada's "Best": 50% of 100% \ <Notes> & More"#;
+
 /// A generated project depending on this workspace, built for one ABI.
 fn project(name: &str) -> PathBuf {
     let parent =
@@ -50,6 +53,11 @@ fn project(name: &str) -> PathBuf {
     let root = parent.join(name);
     let toml = root.join("rustnative.toml");
     let mut text = std::fs::read_to_string(&toml).unwrap();
+    // A name with all that Android's resources, Gradle, or XML could take
+    // for something of their own.
+    let named = format!("display-name = \"{name}\"");
+    assert!(text.contains(&named), "{text}");
+    text = text.replace(&named, &format!("display-name = '''{NAME}'''"));
     text.push_str("\n[android]\nabis = [\"arm64-v8a\"]\n");
     std::fs::write(&toml, text).unwrap();
     root
@@ -198,6 +206,8 @@ fn a_release_with_a_keystore_is_signed_with_its_key() {
         "versionName='0.1.0'",
         "launchable-activity:",
         "native-code: 'arm64-v8a'",
+        // `aapt2` prints a backslash before a quote and a backslash.
+        &format!("application-label:'{}'", NAME.replace('\\', r"\\").replace('"', "\\\"")),
     ] {
         assert!(printed.contains(expected), "{expected} in {printed}");
     }

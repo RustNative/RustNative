@@ -40,6 +40,9 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// What the packaged application is called.
+const NAME: &str = r#"Ada's "Best" \ <Café> & More"#;
+
 /// A project whose packages these tests build, shared by them all: one
 /// release build is enough, and it is the slowest thing here.
 fn packaged_project() -> &'static PathBuf {
@@ -65,6 +68,14 @@ fn packaged_project() -> &'static PathBuf {
         assert!(created.status.success(), "{}", stderr(&created));
 
         let project = parent.join("packaged");
+        // A name with all that a resource script, a manifest, or a code page
+        // could take for something of its own.
+        let toml = project.join("rustnative.toml");
+        let text = std::fs::read_to_string(&toml).expect("rustnative.toml");
+        let named = "display-name = \"packaged\"";
+        assert!(text.contains(named), "{text}");
+        let text = text.replace(named, &format!("display-name = '''{NAME}'''"));
+        std::fs::write(&toml, text).expect("rustnative.toml");
         let output = rustnative()
             .current_dir(&project)
             .args(["package", "windows", "--format", "all"])
@@ -104,24 +115,27 @@ fn the_executable_carries_the_version_information_rf_toml_declares() {
         unsafe { GetFileVersionInfoW(path.as_ptr(), 0, size, buffer.as_mut_ptr().cast()) } != 0;
     assert!(read, "the version resource is readable");
 
-    let mut value: *mut std::ffi::c_void = std::ptr::null_mut();
-    let mut length = 0u32;
     // The language/code page the resource script declares: US English,
     // Unicode.
-    let query = wide(r"\StringFileInfo\040904B0\ProductVersion");
-    // SAFETY: the buffer holds a version resource; `query` is a
-    // NUL-terminated wide string; both out-parameters are exclusively
-    // borrowed.
-    let found = unsafe {
-        VerQueryValueW(buffer.as_ptr().cast(), query.as_ptr(), &raw mut value, &raw mut length)
-    } != 0;
-    assert!(found, "ProductVersion is in the resource");
-    // SAFETY: `value`/`length` describe a wide string inside `buffer`.
-    let text = unsafe { std::slice::from_raw_parts(value.cast::<u16>(), length as usize) };
-    let product_version = String::from_utf16_lossy(text).trim_end_matches('\0').to_owned();
+    let text = |name: &str| {
+        let mut value: *mut std::ffi::c_void = std::ptr::null_mut();
+        let mut length = 0u32;
+        let query = wide(&format!(r"\StringFileInfo\040904B0\{name}"));
+        // SAFETY: the buffer holds a version resource; `query` is a
+        // NUL-terminated wide string; both out-parameters are exclusively
+        // borrowed.
+        let found = unsafe {
+            VerQueryValueW(buffer.as_ptr().cast(), query.as_ptr(), &raw mut value, &raw mut length)
+        } != 0;
+        assert!(found, "{name} is in the resource");
+        // SAFETY: `value`/`length` describe a wide string inside `buffer`.
+        let text = unsafe { std::slice::from_raw_parts(value.cast::<u16>(), length as usize) };
+        String::from_utf16_lossy(text).trim_end_matches('\0').to_owned()
+    };
     // ProductVersion is the version as `rustnative.toml` writes it (since
     // 3eeb7e2; FILEVERSION keeps the four-part number).
-    assert_eq!(product_version, "0.1.0", "the version rustnative.toml declares");
+    assert_eq!(text("ProductVersion"), "0.1.0", "the version rustnative.toml declares");
+    assert_eq!(text("ProductName"), NAME);
 }
 
 #[test]

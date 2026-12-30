@@ -280,6 +280,36 @@ mod tests {
         assert!(Format::All.is_linux() && Format::All.is_windows());
     }
 
+    // Found in the review of packaging, 3: what a name can hold means
+    // something else in each of these formats.
+    #[test]
+    fn a_name_is_the_same_in_every_package() {
+        let mut config = Config::template("notes");
+        config.app.display_name = r#"Ada's "Best" \ <Café> & 50% of 100%"#.to_owned();
+        let unescaped = |text: &str| {
+            text.replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&amp;", "&")
+        };
+        let between = |text: &str, before: &str, after: &str| {
+            let (_, rest) = text.split_once(before).unwrap_or_else(|| panic!("{before} in {text}"));
+            rest.split_once(after).unwrap().0.to_owned()
+        };
+        let msix = msix::manifest(&config).unwrap();
+        for (before, after) in [("<DisplayName>", "<"), (" DisplayName=\"", "\"")] {
+            assert_eq!(unescaped(&between(&msix, before, after)), config.app.display_name);
+        }
+        for kind in [AppKind::Desktop, AppKind::Terminal] {
+            let metainfo = linux::metainfo(&config, kind, 0);
+            assert_eq!(unescaped(&between(&metainfo, "<name>", "<")), config.app.display_name);
+            let entry = linux::desktop_entry(&config, kind);
+            let name = between(&entry, "\nName=", "\n");
+            assert_eq!(name, config.app.display_name.replace('\\', r"\\"));
+        }
+    }
+
     #[test]
     fn xml_escaping_covers_everything_an_attribute_cannot_hold() {
         assert_eq!(escape_xml(r#"a&b<c>d"e'f"#), "a&amp;b&lt;c&gt;d&quot;e&apos;f");

@@ -350,7 +350,9 @@ impl AndroidProject {
         let mut out = String::from(
             "pluginManagement {\n    repositories {\n        google()\n        mavenCentral()\n        gradlePluginPortal()\n    }\n}\ndependencyResolutionManagement {\n    repositories {\n        google()\n        mavenCentral()\n    }\n}\n",
         );
-        let _ = writeln!(out, "rootProject.name = {}", groovy(&self.label));
+        // Not the label: Gradle refuses a project's name with a quote, a
+        // colon, a slash, or a backslash in it.
+        let _ = writeln!(out, "rootProject.name = {}", groovy(&self.library));
         out.push_str("include ':app'\n");
         for pack in &self.asset_packs {
             let _ = writeln!(out, "include {}", groovy(&format!(":{}", pack.name)));
@@ -410,13 +412,17 @@ impl AndroidProject {
 
     fn strings(&self) -> String {
         let mut out = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n");
-        let _ = writeln!(out, "    <string name=\"app_name\">{}</string>", xml(&self.label));
+        let _ = writeln!(
+            out,
+            "    <string name=\"app_name\" formatted=\"false\">{}</string>",
+            resource_text(&self.label)
+        );
         for widget in &self.widgets {
             let _ = writeln!(
                 out,
-                "    <string name=\"rn_widget_{}\">{}</string>",
+                "    <string name=\"rn_widget_{}\" formatted=\"false\">{}</string>",
                 resource_name(&widget.id),
-                xml(&widget.label)
+                resource_text(&widget.label)
             );
         }
         out.push_str("</resources>\n");
@@ -561,7 +567,7 @@ impl AndroidProject {
             let _ = writeln!(
                 out,
                 "        <service\n            android:name=\"dev.rustnative.android.RnTileService$Slot{index}\"\n            android:label=\"{}\"\n            android:permission=\"android.permission.BIND_QUICK_SETTINGS_TILE\"\n            android:exported=\"true\">",
-                xml(&tile.label)
+                resource_text(&tile.label)
             );
             out.push_str("            <intent-filter>\n                <action android:name=\"android.service.quicksettings.action.QS_TILE\" />\n            </intent-filter>\n");
             let _ = writeln!(
@@ -711,6 +717,30 @@ fn groovy(text: &str) -> String {
     out
 }
 
+/// `text` where Android reads a string resource: an element of
+/// `strings.xml`, or an attribute of the manifest that may name one.
+///
+/// `aapt2` reads such a text again after XML has: a quote and a backslash
+/// are its own there (an apostrophe alone ends the build), a leading `@` or
+/// `?` names a resource, and spaces are joined and trimmed. An element also
+/// needs `formatted="false"`, or a second `%` in it is an error.
+fn resource_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut after_space = true;
+    let mut rest = text.chars().peekable();
+    while let Some(c) = rest.next() {
+        match c {
+            '\\' | '\'' | '"' => out.extend(['\\', c]),
+            '@' | '?' if out.is_empty() => out.extend(['\\', c]),
+            ' ' if after_space || rest.peek().is_none() => out.push_str("\\u0020"),
+            c if c.is_control() => out.extend(format!("\\u{:04x}", u32::from(c)).chars()),
+            other => out.push(other),
+        }
+        after_space = c == ' ';
+    }
+    xml(&out)
+}
+
 fn resource_name(id: &str) -> String {
     id.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
@@ -854,8 +884,45 @@ mod tests {
         let build = file(&files, "app/build.gradle");
         assert!(build.contains("keyAlias 'o\\'brien'"), "{build}");
         assert!(build.contains("storeFile file('C:/keys/it\\'s.jks')"), "{build}");
+        // Gradle takes no quote, colon, or slash in a project's name.
         let settings = file(&files, "settings.gradle");
-        assert!(settings.contains("rootProject.name = 'Notes \\'n\\' \"More\" $x'"), "{settings}");
+        assert!(settings.contains("rootProject.name = 'notes'"), "{settings}");
+    }
+
+    // Found in the review of the command line and packaging, 3: "Ada's
+    // Notes" ended the build with "unescaped apostrophe in string". Each
+    // expected text is one `aapt2` 36.0.0 reads back as the label.
+    #[test]
+    fn every_label_is_shown_as_it_was_written() {
+        for (label, written) in [
+            ("Ada's Notes", "Ada\\&apos;s Notes"),
+            ("The \"Best\" Notes", "The \\&quot;Best\\&quot; Notes"),
+            ("C:\\Users", "C:\\\\Users"),
+            ("?ask", "\\?ask"),
+            ("@home", "\\@home"),
+            ("ask@home?", "ask@home?"),
+            (" two  spaces ", "\\u0020two \\u0020spaces\\u0020"),
+            ("two\nlines", "two\\u000alines"),
+            ("50% of 100%", "50% of 100%"),
+            ("<Notes> & More", "&lt;Notes&gt; &amp; More"),
+            ("Café", "Café"),
+        ] {
+            let mut project = AndroidProject::new("dev.rustnative.notes", label, "1.0.0", "notes");
+            project.widgets = vec![AndroidWidget { id: "summary".into(), label: label.into() }];
+            project.tiles = vec![AndroidTile { id: "quick".into(), label: label.into() }];
+            let files = project.files().expect("files");
+            let strings = file(&files, "app/src/main/res/values/strings.xml");
+            for name in ["app_name", "rn_widget_summary"] {
+                let line =
+                    format!("<string name=\"{name}\" formatted=\"false\">{written}</string>");
+                assert!(strings.contains(&line), "{label}: {strings}");
+            }
+            let manifest = file(&files, "app/src/main/AndroidManifest.xml");
+            assert!(
+                manifest.contains(&format!("android:label=\"{written}\"")),
+                "{label}: {manifest}"
+            );
+        }
     }
 
     fn file<'a>(files: &'a [(String, String)], path: &str) -> &'a str {

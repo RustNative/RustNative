@@ -37,7 +37,9 @@ pub struct Resources {
 pub fn script(resources: &Resources) -> String {
     let version = resources.version.joined(",");
     let dotted = resources.version.joined(".");
-    let mut script = String::new();
+    // The script is UTF-8, which `rc.exe` takes for the system's code page
+    // unless it is told.
+    let mut script = String::from("#pragma code_page(65001)\n\n");
     if let Some(icon) = &resources.icon_file {
         // Id 1: the first icon in an executable is the one Explorer, the
         // taskbar, and Alt+Tab use.
@@ -118,7 +120,7 @@ mod tests {
     #[test]
     fn the_script_carries_the_icon_the_manifest_and_the_version() {
         let script = script(&resources());
-        assert!(script.starts_with("1 ICON \"demo.ico\""), "{script}");
+        assert!(script.contains("\n1 ICON \"demo.ico\"\n"), "{script}");
         assert!(script.contains("1 24 \"demo.manifest\""), "the manifest is RT_MANIFEST id 1");
         assert!(script.contains("FILEVERSION 1,2,3,0"), "{script}");
         assert!(script.contains("VALUE \"FileVersion\", \"1.2.3.0\""), "{script}");
@@ -130,6 +132,18 @@ mod tests {
         let script = script(&resources());
         assert!(script.contains(r#"VALUE "ProductName", "Demo ""App""""#), "{script}");
         assert!(script.contains(r#"VALUE "CompanyName", "Example \\ Co""#), "{script}");
+    }
+
+    // Found with the names in the review of packaging: "Café" was
+    // "CafÃ©" in the executable's properties.
+    #[test]
+    fn a_name_is_read_as_the_utf_8_it_is_written_in() {
+        let mut resources = resources();
+        resources.display_name = "Café \u{65e5}\u{8a18}".to_owned();
+        let script = script(&resources);
+        let (first, rest) = script.split_once('\n').expect("lines");
+        assert_eq!(first, "#pragma code_page(65001)", "before any string");
+        assert!(rest.contains("VALUE \"ProductName\", \"Café \u{65e5}\u{8a18}\""), "{script}");
     }
 
     #[test]
