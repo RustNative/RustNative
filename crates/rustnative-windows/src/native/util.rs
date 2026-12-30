@@ -15,7 +15,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsWindow, PostMessageW,
 };
 
-use super::win32::informational;
+use super::EnableWindow;
+use super::win32::{ignored_by_contract, informational};
 
 pub(crate) fn module_instance() -> HINSTANCE {
     // SAFETY: a null `lpModuleName` is `GetModuleHandleW`'s documented
@@ -94,6 +95,12 @@ pub(crate) fn active_window() -> HWND {
 pub(crate) fn focus_window(hwnd: HWND) {
     // SAFETY: any handle value; it answers the window that had the keyboard.
     informational(unsafe { SetFocus(hwnd) });
+}
+
+/// Whether the person can use `hwnd`.
+pub(crate) fn enable_window(hwnd: HWND, enabled: bool) {
+    // SAFETY: any handle value; it answers whether the window was disabled.
+    ignored_by_contract(unsafe { EnableWindow(hwnd, i32::from(enabled)) });
 }
 
 /// Puts `message`, which carries nothing, in the queue of `hwnd`'s thread,

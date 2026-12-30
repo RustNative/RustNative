@@ -40,9 +40,7 @@ use super::registry::NativeObject;
 use super::runtime::Runtime;
 use super::user_data::RuntimeSlot;
 use super::win32::{best_effort, ignored_by_contract, informational};
-use super::{
-    CONTAINER_CLASS_NAME, EnableWindow, WINDOW_CLASS_NAME, WM_FRAMEWORK_SCHEDULE, WM_MOUSELEAVE,
-};
+use super::{CONTAINER_CLASS_NAME, WINDOW_CLASS_NAME, WM_FRAMEWORK_SCHEDULE, WM_MOUSELEAVE};
 use crate::Error;
 use crate::error::{NativeContext, Win32Category};
 use crate::native::util::window_text;
@@ -1182,9 +1180,7 @@ fn close(hwnd: HWND) {
         // over, unless that is disabled, and otherwise another program's.
         let owner = with_runtime(hwnd, |runtime| runtime.modal_parent);
         if let Some(owner) = owner.filter(|owner| !owner.is_null()) {
-            // SAFETY: any handle value; it answers whether the window was
-            // disabled.
-            ignored_by_contract(unsafe { EnableWindow(owner, 1) });
+            super::util::enable_window(owner, true);
         }
         // SAFETY: `hwnd` is the window that asked to close; a stale handle
         // makes the call fail, which is reported below.
@@ -1229,14 +1225,7 @@ fn destroyed(hwnd: HWND, runtime: super::context::RuntimeRef) {
         // module doc comment.
         super::window_handles::clear(runtime.window_id);
         if !runtime.modal_parent.is_null() {
-            // SAFETY: `modal_parent` was just checked non-null and, per
-            // `create_window_once`, is a live HWND from
-            // `WindowRegistry::runtimes` that owns this window as a modal
-            // child.
-            //
-            // `EnableWindow` reports the window's *previous* disabled state,
-            // not whether the call worked.
-            ignored_by_contract(unsafe { EnableWindow(runtime.modal_parent, 1) });
+            super::util::enable_window(runtime.modal_parent, true);
         }
         // An embedded root going away ends nothing but itself.
         // Nor does one its owner destroys as it tears the run down.

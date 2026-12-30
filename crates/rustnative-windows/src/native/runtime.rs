@@ -16,10 +16,10 @@ use super::context::HostRef;
 use super::input::{self, InputState};
 use super::menu::build_native_menu;
 use super::rendering::Renderer;
-use super::util::{module_instance, wide};
+use super::util::{enable_window, module_instance, wide};
 use super::virtual_list;
 use super::win32::{best_effort, ignored_by_contract, must_succeed};
-use super::{EnableWindow, WINDOW_CLASS_NAME, WM_FRAMEWORK_SCHEDULE};
+use super::{WINDOW_CLASS_NAME, WM_FRAMEWORK_SCHEDULE};
 use crate::Error;
 use crate::error::NativeContext;
 
@@ -707,12 +707,7 @@ impl WindowRegistry {
             ignored_by_contract(unsafe { ShowWindow(hwnd, SW_SHOW) });
         }
         if !owner.is_null() {
-            // SAFETY: `owner` was just checked non-null and is a live
-            // HWND from this registry's own `runtimes`.
-            //
-            // Like `ShowWindow`, `EnableWindow` reports the window's
-            // previous state rather than success.
-            ignored_by_contract(unsafe { EnableWindow(owner, 0) });
+            enable_window(owner, false);
         }
 
         Ok(())
