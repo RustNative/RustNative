@@ -470,7 +470,7 @@ pub(crate) fn discard_postponed() {
 
 /// The id of the thread that created `hwnd`, or `0` for a null or
 /// destroyed handle.
-fn window_thread(hwnd: HWND) -> u32 {
+pub(crate) fn window_thread(hwnd: HWND) -> u32 {
     // SAFETY: `GetWindowThreadProcessId` accepts any handle value,
     // returning 0 for an invalid one, and a null process-id pointer is
     // documented as "not requested".
@@ -482,7 +482,7 @@ fn window_thread(hwnd: HWND) -> u32 {
     }
 }
 
-fn current_thread() -> u32 {
+pub(crate) fn current_thread() -> u32 {
     // SAFETY: takes no arguments.
     unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }
 }

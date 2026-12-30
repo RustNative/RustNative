@@ -73,6 +73,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, ShowWindow, WM_APP, WM_CLOSE, WM_COPYDATA, WNDCLASSW, WSF_VISIBLE,
 };
 
+use super::context::{current_thread, window_thread};
 use super::delivered::Delivered;
 use super::util::{error_box, module_instance, post, wide};
 use super::win32::{best_effort, ignored_by_contract, must_succeed};
@@ -226,6 +227,9 @@ pub(crate) fn tell_the_person(name: &str, error: &crate::Error, limit: Duration)
         return;
     }
     let title = wide(name);
+    // Its box is this thread's; one of the same title on another thread, or in
+    // another process, is not this function's to close.
+    let asking = current_thread();
     let (gone, open) = mpsc::channel::<()>();
     let closer =
         std::thread::Builder::new().name("rustnative-unattended".into()).spawn(move || {
@@ -234,7 +238,7 @@ pub(crate) fn tell_the_person(name: &str, error: &crate::Error, limit: Duration)
             while open.recv_timeout(patience) == Err(mpsc::RecvTimeoutError::Timeout) {
                 patience = Duration::from_millis(100);
                 for window in message_boxes(&title) {
-                    if process_of(window) == std::process::id() {
+                    if window_thread(window) == asking {
                         ignored_by_contract(post(window, WM_CLOSE));
                     }
                 }
@@ -934,6 +938,33 @@ mod tests {
         let app_id = format!("dev.rustnative.Elevated{}", std::process::id());
         let error = crate::Error::InstanceElevated { app_id: app_id.clone() };
         assert_eq!(told_unattended(&app_id, &error, "running as administrator"), (true, true));
+    }
+
+    // The box was looked for by its title and the process alone.
+    #[test]
+    fn a_box_of_the_same_title_on_another_thread_stays_open() {
+        let _exclusive = crate::native::harness::exclusive();
+        let app_id = format!("dev.rustnative.Another{}", std::process::id());
+        let title = wide(&app_id);
+        let name = app_id.clone();
+        let other =
+            std::thread::spawn(move || error_box(std::ptr::null_mut(), "of another thread", &name));
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        let theirs = loop {
+            if let Some((shown, _)) = box_says(&title) {
+                break shown;
+            }
+            assert!(std::time::Instant::now() < until, "the other thread shows no box");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let error = crate::Error::InstanceNotAnswering { app_id: app_id.clone() };
+        tell_the_person(&app_id, &error, Duration::from_millis(500));
+        // As long as a box that was told to close may take.
+        std::thread::sleep(Duration::from_secs(1));
+        let left: Vec<HWND> = message_boxes(&title).collect();
+        post(theirs, WM_CLOSE);
+        assert!(other.join().unwrap(), "the other thread's box could not be shown");
+        assert_eq!(left, [theirs], "this thread's box is closed, and no other");
     }
 
     /// How the child below ends when it was refused as expected.
