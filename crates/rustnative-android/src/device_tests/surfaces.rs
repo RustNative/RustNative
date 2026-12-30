@@ -537,6 +537,28 @@ pub(super) fn a_job_that_panics_is_tried_again(instrumentation: &Instrumentation
     wait("the job to finish", || !AndroidWork::is_pending("suite.panics"));
 }
 
+// What Android keeps of the job, and not what it was asked.
+pub(super) fn a_job_waits_no_longer_than_it_was_told(_: &Instrumentation) {
+    let kept = |max_delay| {
+        let constraints = Constraints { network: false, charging: true, max_delay };
+        let scheduled = AndroidWork::schedule("late", constraints);
+        let delay = java(Class::Probe, "jobDelay", "(I)J", &[Arg::Int(job_id("late"))]).long();
+        AndroidWork::cancel("late").expect("cancelled");
+        scheduled.map(|()| delay)
+    };
+    assert_eq!(kept(Some(Duration::from_secs(3_600))), Ok(3_600_000), "an hour");
+    assert_eq!(kept(None), Ok(0), "no limit, and none left of the last");
+    // From Android 15 on less than a quarter of an hour may be refused: the
+    // application is told so, and nothing is scheduled in its place.
+    match kept(Some(Duration::from_secs(60))) {
+        Ok(delay) => assert_eq!(delay, 60_000, "a minute"),
+        Err(refused) => {
+            assert!(refused.to_string().contains("deadline"), "{refused}");
+            assert!(!AndroidWork::is_pending("late"), "it was refused");
+        }
+    }
+}
+
 fn package() -> String {
     java(Class::Services, "packageName", "()Ljava/lang/String;", &[]).string().unwrap_or_default()
 }

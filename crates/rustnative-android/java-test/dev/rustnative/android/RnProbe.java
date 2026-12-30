@@ -128,6 +128,13 @@ final class RnProbe {
         return new android.content.Intent().setData(Uri.parse(uri));
     }
 
+    /** How long pending job {@code id} may wait for its constraints (0: for ever), or -1 when it is not pending. */
+    static long jobDelay(int id) {
+        android.app.job.JobInfo job = RnServices.context()
+            .getSystemService(android.app.job.JobScheduler.class).getPendingJob(id);
+        return job == null ? -1 : job.getMaxExecutionDelayMillis();
+    }
+
     /** Whether two taps, each a surface and an action, share a pending intent. */
     static boolean sharePending(String surface, String action, String other, String otherAction) {
         return RnSurfaceActivity.pending(RnServices.context(), surface, action)
