@@ -262,7 +262,7 @@ enum Command {
     /// in `.rs` files — every such file in the project if none is named.
     ///
     /// Every comment and the file's line endings are kept; a comment inside
-    /// a closing tag (`</Name /* here */>`) moves behind it. A file that
+    /// a closing tag (`</Name /* here */>`) moves before it. A file that
     /// cannot be formatted is named and left as it is; the others are
     /// formatted all the same, each replaced whole, and the command fails at
     /// the end.

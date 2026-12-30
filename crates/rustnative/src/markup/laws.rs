@@ -695,8 +695,22 @@ fn a_path_keeps_its_leading_colons() {
 fn a_comment_alone_stays_between_the_tags() {
     formats("<Row key=1>\n// nothing yet\n</Row>", "<Row key=1>\n    // nothing yet\n</Row>");
     formats("<Row key=1>\n</Row>", "<Row key=1 />");
-    // In the last tag, it is not between them.
-    formats("<Row key=1></ // c\nRow>", "<Row key=1 /> // c");
+}
+
+// It went behind the element. There, at the end of a function in an `.rsx`
+// file, it is Rust, and `rustfmt` refuses a block comment after a line comment.
+#[test]
+fn a_comment_in_the_last_tag_stays_in_the_element() {
+    formats("<Row key=1></ // c\nRow>", "<Row key=1>\n    // c\n</Row>");
+    formats("<Row key=1>{a}\n</Row /* c */>", "<Row key=1>\n    {a}\n    /* c */\n</Row>");
+    for end in ["></ // a\n/* b */Row>", "/ // a\n/* b */>"] {
+        obeys_the_laws(
+            "named.rsx",
+            &format!(
+                "fn v(cx: &mut ComponentContext<'_, ()>) -> Node {{\n    <Row key=1{end}\n}}\n"
+            ),
+        );
+    }
 }
 
 // The second was laid out by the line it stood on, not by the one it stands

@@ -9,7 +9,8 @@
 //! The parse tree holds no comments (the lexer drops them), so the
 //! formatter carries them from the source: each comment between markup
 //! tokens is written at the next place the formatter starts a line —
-//! before the next child, attribute, or closing tag — and a comment that
+//! before the next child, attribute, or closing tag (one inside that tag
+//! too, so that none leaves its element) — and a comment that
 //! trailed code stays on that code's line. A blank line between children
 //! is kept (one, however many the source had). Comments inside copied
 //! Rust travel with it, and one between a keyword and its block's `{` stays
@@ -320,17 +321,18 @@ impl<'a> Formatter<'a> {
         let close = start_of(element.close_span);
         let end = self.last_token(close, '<').unwrap_or(close);
         self.children(&element.children, indent + 4, end);
-        self.close_tag(element, end, indent);
+        self.close_tag(element, end..close, indent);
     }
 
     /// Whether `element` is written `<… />`: nothing is between its tags. A
-    /// comment alone keeps them, or it would leave the element it is in.
+    /// comment alone, there or in the last tag, keeps them, or it would leave
+    /// the element it is in.
     #[inline(never)]
     fn closes_itself(&self, element: &Element) -> bool {
         let close = start_of(element.close_span);
         let inside = || {
             let end = self.last_token(close, '<')?;
-            Some(self.last_token(end, '>')?..end)
+            Some(self.last_token(end, '>')?..close)
         };
         element.children.is_empty()
             && (element.self_closing
@@ -340,8 +342,13 @@ impl<'a> Formatter<'a> {
     }
 
     #[inline(never)]
-    fn close_tag(&mut self, element: &Element, end: usize, indent: usize) {
-        self.close(end, indent, &format!("</{}>", element.name_string()));
+    fn close_tag(&mut self, element: &Element, tag: Range<usize>, indent: usize) {
+        // Behind the tag may be Rust, which `rustfmt` refuses for some
+        // comments; before it, they trail nothing.
+        for comment in self.comments.iter_mut().filter(|comment| tag.contains(&comment.start)) {
+            comment.trailing = false;
+        }
+        self.close(tag.end, indent, &format!("</{}>", element.name_string()));
     }
 
     /// The opening tag, attributes and all.

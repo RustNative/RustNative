@@ -519,15 +519,6 @@ fn format_macro_calls(source: &str, name: &str, unwrap: bool) -> Result<String> 
             let markup = Markup { context: None, root: markup.root };
             let text = format_markup_within(&markup, source, body, column.max(indent));
             out.push_str(&text);
-            // A `//` comment at its end would swallow what follows the markup.
-            let ends_in_line_comment = comments(&text).is_some_and(|all| {
-                all.last().is_some_and(|last| {
-                    last.text.starts_with("//") && last.end >= text.trim_end().len()
-                })
-            });
-            if ends_in_line_comment && !source[site.end..].starts_with('\n') {
-                let _ = write!(out, "\n{}", " ".repeat(indent));
-            }
         } else {
             let pad = " ".repeat(indent);
             // Between the `!` and the delimiter only comments may stand.
