@@ -960,6 +960,56 @@ pub(super) fn the_client_keeps_the_conformance_suites_http_promises(_: &Instrume
     );
 }
 
+// The platform's own timeouts begin again with every byte, so a server that
+// is slow and never silent is ended by the request's deadline or by nothing.
+pub(super) fn a_slow_server_does_not_outlast_the_time_limit(_: &Instrumentation) {
+    use std::io::{Read, Write};
+    const LIMIT: Duration = Duration::from_millis(800);
+    // Ten seconds of a byte at a time, or of a body nobody takes.
+    const STEPS: u32 = 100;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut request = [0_u8; 1024];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let begin: &[u8] = match String::from_utf8_lossy(&request[..read]).split(' ').nth(1)
+                {
+                    Some("/head") => b"HTTP/1.1 200 OK\r\nX-Slow: ",
+                    Some("/body") => b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n",
+                    _ => b"",
+                };
+                let mut open = stream.write_all(begin).is_ok();
+                for _ in 0..STEPS {
+                    std::thread::sleep(Duration::from_millis(100));
+                    open = open && (begin.is_empty() || stream.write_all(b"a").is_ok());
+                    if !open {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let url = |path: &str| format!("http://127.0.0.1:{port}/{path}");
+    for (what, request) in [
+        ("a head", HttpRequest::get(url("head"))),
+        ("a body", HttpRequest::get(url("body"))),
+        // More than the two sockets hold.
+        (
+            "a request's body",
+            HttpRequest::new(rustnative_core::Method::Post, url("take")).body(vec![0; 16 << 20]),
+        ),
+    ] {
+        let started = std::time::Instant::now();
+        let error = block_on(AndroidHttp::new().execute(request.timeout(LIMIT)))
+            .expect_err("no answer came whole");
+        let took = started.elapsed();
+        assert!(error.to_string().contains("timed out"), "{what}: {error}");
+        assert!(took < Duration::from_secs(4), "{what} held the request for {took:?}");
+    }
+}
+
 /// The requests a server read whole: on which connection, which on it, and
 /// its line.
 type Requests = std::sync::Arc<std::sync::Mutex<Vec<(usize, usize, String)>>>;
