@@ -84,6 +84,9 @@ fn scratch(name: &str) -> PathBuf {
 /// Runs the child test `name` with `LOCALAPPDATA` at a fresh directory and
 /// returns the reports it left.
 fn reports_of(name: &str) -> Vec<crate::crash::CrashReport> {
+    // The child shows a window, which takes the activation, and with it the
+    // keyboard, from the window another test has on this desktop.
+    let _exclusive = super::harness::exclusive();
     let appdata = scratch(name);
     let output = Command::new(std::env::current_exe().unwrap())
         .args([&format!("native::callback_integration::{name}"), "--exact", "--test-threads=1"])
