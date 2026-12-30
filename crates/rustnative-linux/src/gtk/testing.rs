@@ -222,7 +222,9 @@ pub(crate) fn wait_frames(widget: &impl IsA<gtk::Widget>, frames: u32) {
 
 impl Harness {
     /// Attaches to `application`, creates every window it wants open, and
-    /// waits until the primary window has been allocated.
+    /// waits until the primary window has been allocated. The application
+    /// does not hear when the machine it runs on is short of memory: that
+    /// comes from whatever else runs there, and has it save at once.
     ///
     /// # Safety
     ///
@@ -233,6 +235,7 @@ impl Harness {
         let backend = unsafe { Backend::attach(application, false) };
         backend
             .enter(|registry| {
+                registry.ignore_memory();
                 registry.refresh_host_traits()?;
                 registry.sync()
             })

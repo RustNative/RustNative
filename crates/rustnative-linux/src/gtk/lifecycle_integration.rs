@@ -370,6 +370,35 @@ fn a_portal_that_comes_to_the_bus_later_is_asked_to_watch_the_session() {
     });
 }
 
+// A slow disk held up a key press for 548 ms in a whole run: on a warning
+// that memory is low the state is saved at once, on the GTK thread.
+#[test]
+fn an_application_hears_that_memory_is_low_and_one_under_test_does_not() {
+    fn low_memory() {
+        gtk::gio::MemoryMonitor::dup_default()
+            .emit_by_name::<()>("low-memory-warning", &[&gtk::gio::MemoryMonitorWarningLevel::Low]);
+    }
+    on_gtk(|| {
+        let warned = |seen: &Seen| seen.borrow().contains(&Lifecycle::LowMemory);
+        let seen = Seen::default();
+        let mut application = draft(&seen, &MemoryStateStore::new());
+        // SAFETY: `application` outlives `running`, declared after it.
+        let running = unsafe { super::backend::Backend::attach(&mut application, false) };
+        running.enter(super::registry::WindowRegistry::sync).expect("a window");
+        low_memory();
+        pump_until("the warning", SOON, || warned(&seen));
+        drop(running);
+
+        let seen = Seen::default();
+        let mut application = draft(&seen, &MemoryStateStore::new());
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        low_memory();
+        harness.pump_pending();
+        assert!(!warned(&seen), "the machine's memory reached a test");
+    });
+}
+
 /// A store on a slow disk: each save takes [`Self::SAVE`], and says when it
 /// came and what it wrote.
 #[derive(Clone, Default)]

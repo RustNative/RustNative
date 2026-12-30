@@ -199,6 +199,12 @@ impl WindowRegistry {
         &self.lifecycle
     }
 
+    /// Stops hearing of the machine's memory, which tests do not decide.
+    #[cfg(test)]
+    pub(crate) fn ignore_memory(&mut self) {
+        self.lifecycle.ignore_memory();
+    }
+
     /// `window`'s menu bar, for tests.
     #[cfg(test)]
     pub(crate) fn window_menu(&self, window: WindowId) -> Option<&super::menu::WindowMenu> {

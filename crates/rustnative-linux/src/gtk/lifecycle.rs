@@ -288,10 +288,15 @@ impl Watchers {
     pub(crate) fn release(&mut self) {
         self.subscriptions.clear();
         self.session = None;
+        self.ignore_memory();
+        self.save_timer.stop();
+    }
+
+    /// Stops watching the machine's memory.
+    pub(crate) fn ignore_memory(&mut self) {
         if let Some((monitor, handler)) = self.memory.take() {
             monitor.disconnect(handler);
         }
-        self.save_timer.stop();
     }
 }
 
