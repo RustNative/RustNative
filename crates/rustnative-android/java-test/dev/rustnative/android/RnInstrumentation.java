@@ -814,10 +814,14 @@ public class RnInstrumentation extends Instrumentation {
      */
     boolean performAccessibilityAction(String key, int action, float value) {
         android.view.accessibility.AccessibilityNodeInfo node = null;
-        // What was just launched reaches the service a moment later.
+        // What was just launched reaches the service a moment later: until
+        // then it has the nodes of what was there before, which are gone.
         for (int waited = 0; node == null && waited < 5000; waited += 50) {
             android.view.accessibility.AccessibilityNodeInfo root = ourRoot();
             node = root == null ? null : find(root, key);
+            if (node != null && !node.refresh()) {
+                node = null;
+            }
             if (node == null) {
                 android.os.SystemClock.sleep(50);
             }

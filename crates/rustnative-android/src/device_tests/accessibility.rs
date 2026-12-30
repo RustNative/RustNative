@@ -2,6 +2,7 @@
 //! it: through `UiAutomation`'s `AccessibilityNodeInfo` tree, with the
 //! actions a screen reader performs.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use rustnative_core::{
@@ -286,13 +287,17 @@ pub(super) fn the_tree_is_served_to_a_running_talkback(instrumentation: &Instrum
 /// Things to choose from, and what was chosen of them.
 struct Choices {
     chosen: Vec<String>,
+    /// Which launch this is, shown: a tree with another is of the form before.
+    launch: String,
 }
 
 impl Component for Choices {
     type Props = ();
     type Message = ();
     fn new((): ()) -> Self {
-        Self { chosen: Vec::new() }
+        static LAUNCHES: AtomicU32 = AtomicU32::new(1);
+        let launch = LAUNCHES.fetch_add(1, Ordering::Relaxed);
+        Self { chosen: Vec::new(), launch: format!("launch {launch}") }
     }
     fn props(&self) -> &() {
         &()
@@ -341,6 +346,7 @@ impl Component for Choices {
                     AccessibilityInfo::new(AccessibilityRole::TextInput).required(true),
                 ),
                 Node::label("chosen", self.chosen.join(" ")),
+                Node::label("launch", self.launch.clone()),
             ],
         )
     }
@@ -363,19 +369,21 @@ impl Component for Choices {
 fn launch_choices() {
     on_main(|| {
         keep(Harness::launch(Application::new(
-            Choices { chosen: Vec::new() },
+            Choices::new(()),
             Window::new("Choices", Size::new(360, 640)),
         )));
     });
 }
 
 /// The choices, as a screen reader sees them: for a moment it still sees what
-/// was on the screen before.
+/// was on the screen before, which may be the choices of another test.
 fn the_choices(instrumentation: &Instrumentation) -> Vec<A11y> {
     let until = std::time::Instant::now() + Duration::from_secs(10);
+    let launch = label("launch");
     loop {
         let tree = the_tree(instrumentation);
-        if tree.iter().any(|node| node.id == "chosen") || std::time::Instant::now() > until {
+        let shown = tree.iter().any(|node| node.text == launch);
+        if shown || std::time::Instant::now() > until {
             return tree;
         }
         std::thread::sleep(Duration::from_millis(100));
