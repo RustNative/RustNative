@@ -2374,7 +2374,8 @@ and Apple targets with `cargo check` until hardware exists.
 - *Enforcement:* E3 **[Enforced]**.
 
 **CI-3 — Warnings are errors.** `RUSTFLAGS=-D warnings` and
-`RUSTDOCFLAGS=-D warnings`.
+`RUSTDOCFLAGS=-D warnings`, in CI and in every step of the gate
+(`tools/gate/steps.sh`).
 - *Enforcement:* E3 **[Enforced]**.
 
 **CI-4 — The toolchain is the pinned one, plus the MSRV.** CI uses the
@@ -2383,7 +2384,7 @@ version in `rust-toolchain.toml` (SUP-11) and checks the MSRV.
   floating stable today.
 
 **CI-5 — Every job has a timeout, and superseded runs are cancelled.**
-`timeout-minutes` is set on every job (only the Android job has one). A
+`timeout-minutes` is set on every job (`msrv` has none yet). A
 `concurrency` group cancels superseded runs of a branch.
 - *Enforcement:* E3, `actionlint` plus a check for `timeout-minutes`
   **[Owed]**.

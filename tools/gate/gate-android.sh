@@ -46,7 +46,7 @@ step check-abis check_abis
 step test-host host_tests
 step msrv cargo "+$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" check -p rustnative-android --target aarch64-linux-android
 step device-verdict bash tools/android-device-test.sh --self-test
-step doc env RUSTDOCFLAGS="-D warnings" cargo doc -p rustnative-android --target aarch64-linux-android --no-deps
+step doc cargo doc -p rustnative-android --target aarch64-linux-android --no-deps
 if [ "${1:-}" != quick ]; then
     step device bash tools/android-device-test.sh
 fi

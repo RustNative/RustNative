@@ -338,7 +338,7 @@ if [ "$mode" = notest ] || [ "$mode" = full ]; then
             step test cargo test --workspace --no-fail-fast
         fi
     fi
-    step doc env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+    step doc cargo doc --workspace --no-deps
     step msrv cargo "+$(msrv_of_the_workspace)" check --workspace --all-targets
     step deny cargo deny check
 fi

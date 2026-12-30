@@ -1,6 +1,9 @@
 # What `gate.sh` and `gate-android.sh` share: running their named steps, all
 # of them or only those asked for. Sourced with OUT set, the folder of the
 # steps' logs.
+# Warnings are errors in every step that compiles, as in every job of `ci.yml`:
+# clippy alone does not build all that CI does.
+export RUSTFLAGS="${RUSTFLAGS--D warnings}" RUSTDOCFLAGS="${RUSTDOCFLAGS--D warnings}"
 failed=()
 only=""
 ran=" "
