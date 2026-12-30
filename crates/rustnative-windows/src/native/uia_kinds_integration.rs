@@ -319,12 +319,13 @@ unsafe fn value(element: &IUIAutomationElement, row: &Row) -> Result<bool, Strin
     }
 }
 
-/// Opens a combo box, for its two items: its list is there a moment after
+/// Opens a combo box, for its `count` items: its list is there a moment after
 /// the box says it is open, and closes when another window is given the
 /// keyboard, which may be what a person at this desktop does.
 fn opened_items(
     automation: &IUIAutomation,
     combo: &IUIAutomationElement,
+    count: i32,
 ) -> windows::core::Result<IUIAutomationElementArray> {
     let started = Instant::now();
     // SAFETY: (whole block) navigation and pattern calls on a live element.
@@ -337,7 +338,7 @@ fn opened_items(
         open.Expand()?;
         loop {
             let items = combo.FindAll(TreeScope_Subtree, &item)?;
-            if items.Length()? == 2 || started.elapsed() > Duration::from_secs(10) {
+            if items.Length()? == count || started.elapsed() > Duration::from_secs(10) {
                 return Ok(items);
             }
             if open.CurrentExpandCollapseState()? != ExpandCollapseState_Expanded {
@@ -359,11 +360,43 @@ pub(super) fn second_item(
     // SAFETY: (whole block) navigation on live elements.
     unsafe {
         let items = if key == "select" {
-            opened_items(automation, &container)?
+            opened_items(automation, &container, 2)?
         } else {
             container.FindAll(TreeScope_Children, &automation.CreateTrueCondition()?)?
         };
         items.GetElement(1)
+    }
+}
+
+/// Selects item `index` of the `count` that a list has, or a `combo` box,
+/// which it opens and closes again.
+pub(super) fn item(
+    automation: &IUIAutomation,
+    combo: bool,
+    hwnd: usize,
+    count: i32,
+    index: i32,
+) -> windows::core::Result<()> {
+    let container = element(automation, hwnd);
+    // SAFETY: (whole block) navigation and pattern calls on live elements.
+    unsafe {
+        let items = if combo {
+            opened_items(automation, &container, count)?
+        } else {
+            container.FindAll(TreeScope_Children, &automation.CreateTrueCondition()?)?
+        };
+        let chosen = items
+            .GetElement(index)?
+            .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+            .and_then(|item| item.Select());
+        if combo {
+            container
+                .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                    UIA_ExpandCollapsePatternId,
+                )?
+                .Collapse()?;
+        }
+        chosen
     }
 }
 
@@ -572,7 +605,7 @@ fn ask_everything(automation: &IUIAutomation, hwnd: usize, keyboard: bool) {
         let open = own
             .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId);
         // Refused at once behind a dialog.
-        let opened = open.is_ok() && opened_items(automation, &own).is_ok();
+        let opened = open.is_ok() && opened_items(automation, &own, 2).is_ok();
         let all = automation.CreateTrueCondition().expect("a condition");
         // With the element itself.
         let within = own.FindAll(TreeScope_Subtree, &all).expect("elements");

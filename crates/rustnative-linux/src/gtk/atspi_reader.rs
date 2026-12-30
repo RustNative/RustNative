@@ -40,6 +40,8 @@ pub(crate) const STATE_CHECKED: u32 = 4;
 pub(crate) const STATE_REQUIRED: u32 = 33;
 /// `ATSPI_STATE_INDETERMINATE` (a mixed check state).
 pub(crate) const STATE_INDETERMINATE: u32 = 32;
+/// `ATSPI_STATE_READ_ONLY`.
+pub(crate) const STATE_READ_ONLY: u32 = 43;
 /// `ATSPI_RELATION_LABELLED_BY`.
 pub(crate) const RELATION_LABELLED_BY: u32 = 2;
 
@@ -260,6 +262,18 @@ impl Client {
             .unwrap_or(false)
     }
 
+    /// What `method` answers, a yes or a no, if the accessible has it.
+    fn done(
+        &self,
+        bus: &str,
+        path: &str,
+        interface: &str,
+        method: &str,
+        args: &glib::Variant,
+    ) -> Option<bool> {
+        self.call(bus, path, interface, method, Some(args))?.child_value(0).get()
+    }
+
     /// An accessible's text, all of it, and how many characters it says it
     /// has: what the Text interface answers any client.
     fn text(&self, bus: &str, path: &str) -> Option<(String, i32)> {
@@ -284,6 +298,10 @@ pub(crate) enum Request {
     DoAction { bus: String, path: String, index: i32 },
     /// Read an accessible's text.
     Text { bus: String, path: String },
+    /// Write another text into an editable one.
+    SetText { bus: String, path: String, text: String },
+    /// Choose the child at `index`.
+    SelectChild { bus: String, path: String, index: i32 },
 }
 
 /// What a request answered.
@@ -294,6 +312,8 @@ pub(crate) enum Answer {
     Done(bool),
     Actions(Vec<String>),
     Text(Option<(String, i32)>),
+    /// Whether it was done, by one that offers it.
+    Offered(Option<bool>),
 }
 
 /// Carries out `request` on a reader thread while the calling (GTK)
@@ -309,6 +329,20 @@ pub(crate) fn ask(request: Request) -> Answer {
                 Answer::Done(client.set_value(&bus, &path, value))
             }
             Request::Text { bus, path } => Answer::Text(client.text(&bus, &path)),
+            Request::SetText { bus, path, text } => Answer::Offered(client.done(
+                &bus,
+                &path,
+                "org.a11y.atspi.EditableText",
+                "SetTextContents",
+                &(text,).to_variant(),
+            )),
+            Request::SelectChild { bus, path, index } => Answer::Offered(client.done(
+                &bus,
+                &path,
+                "org.a11y.atspi.Selection",
+                "SelectChild",
+                &(index,).to_variant(),
+            )),
             Request::Actions { bus, path } => Answer::Actions(client.actions(&bus, &path)),
             Request::DoAction { bus, path, index } => {
                 Answer::Done(client.do_action(&bus, &path, index))

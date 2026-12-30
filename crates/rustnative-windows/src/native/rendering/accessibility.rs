@@ -31,8 +31,8 @@
 //!    *removed*, which the audit specifically calls out as previously
 //!    missing ("does not symmetrically remove native focus styles when
 //!    focusability changes").
-//! 2. **Name, description, and role**, through Microsoft's Dynamic
-//!    Annotation API (`IAccPropServices`). This is the supported way to
+//! 2. **Name, description, role, and that a control is read only**, through
+//!    Microsoft's Dynamic Annotation API (`IAccPropServices`). This is the supported way to
 //!    override the accessible properties of a *standard* control without
 //!    writing a full provider: the control keeps its own native
 //!    implementation and behavior, and the annotation supersedes individual
@@ -55,7 +55,7 @@
 //! and no control ever fails to appear, because an annotation could not be
 //! applied.
 
-use rustnative_core::{AccessibilityRole, AccessibilityTree, TreeNode, TreeSnapshot};
+use rustnative_core::{AccessibilityRole, AccessibilityTree, NodeKind, TreeNode, TreeSnapshot};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_TABSTOP,
@@ -82,6 +82,9 @@ pub(crate) struct AccessibleProjection {
     pub(crate) description: Option<String>,
     /// The MSAA role constant, if the portable role maps to one.
     pub(crate) role: Option<u32>,
+    /// Whether to say that it is read only: the system's own provider has a
+    /// place for that on a value alone, not on a tick or a choice.
+    pub(crate) read_only: bool,
 }
 
 impl AccessibleProjection {
@@ -106,13 +109,17 @@ impl AccessibleProjection {
                 .map(ToOwned::to_owned),
             description: node.accessibility.description_hint().map(ToOwned::to_owned),
             role: msaa_role(node.accessibility.role()),
+            // This crate's own provider says it (`IsReadOnly`).
+            read_only: node.accessibility.is_read_only()
+                && node.kind == NodeKind::Control
+                && !crate::native::uia::subclass::answers_for(node.kind, node.control.as_ref()),
         }
     }
 
     /// Whether any property here needs a dynamic annotation, as opposed to
     /// being fully served by the native control's own defaults.
     fn needs_annotation(&self) -> bool {
-        self.name.is_some() || self.description.is_some() || self.role.is_some()
+        self.name.is_some() || self.description.is_some() || self.role.is_some() || self.read_only
     }
 }
 
@@ -309,7 +316,8 @@ mod annotation {
     use std::collections::{HashMap, HashSet};
 
     use windows::Win32::UI::Accessibility::{
-        IAccPropServices, PROPID_ACC_DESCRIPTION, PROPID_ACC_NAME, PROPID_ACC_ROLE,
+        AriaProperties_Property_GUID, IAccPropServices, PROPID_ACC_DESCRIPTION, PROPID_ACC_NAME,
+        PROPID_ACC_ROLE,
     };
     use windows::core::{GUID, PCWSTR};
     use windows_sys::Win32::Foundation::HWND;
@@ -326,8 +334,8 @@ mod annotation {
 
     /// Every property this crate ever annotates, and therefore every one it
     /// must clear.
-    const ANNOTATED_PROPERTIES: [GUID; 3] =
-        [PROPID_ACC_NAME, PROPID_ACC_DESCRIPTION, PROPID_ACC_ROLE];
+    const ANNOTATED_PROPERTIES: [GUID; 4] =
+        [PROPID_ACC_NAME, PROPID_ACC_DESCRIPTION, PROPID_ACC_ROLE, AriaProperties_Property_GUID];
 
     /// Applies accessible-property overrides to standard controls, and
     /// remembers which windows currently carry one so they can be cleared.
@@ -463,6 +471,11 @@ mod annotation {
         }
         if let Some(role) = projection.role {
             applied |= set_role(services, hwnd, role);
+        }
+        if projection.read_only {
+            // By the state's name, for a client to read, as `uia::properties`
+            // does for one that is busy.
+            applied |= set_string(services, hwnd, AriaProperties_Property_GUID, "readonly=true");
         }
 
         applied

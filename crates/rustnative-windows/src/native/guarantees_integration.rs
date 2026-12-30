@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use rustnative_conformance::host::{ConformanceHost, Driver, Offer, Unsupported};
+use rustnative_conformance::host::{ConformanceHost, Driver, Means, Offer, Unsupported};
 use rustnative_core::{
     AccessibleAction, Application, Component, Composition, KeyCode, KeyModifiers, Lifecycle,
     ManualFrameClock, MotionPreference, Rect, Size, Window, WindowId,
@@ -28,7 +28,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowRect, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_CHAR, WM_KEYDOWN, WM_KEYUP,
+    SWP_NOMOVE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_CHAR, WM_COPY, WM_KEYDOWN, WM_KEYUP,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_PASTE,
     WM_POWERBROADCAST,
 };
@@ -39,6 +39,7 @@ use super::input_integration::client_point;
 use super::registry::NativeObject;
 use super::uia_integration::{element, with_client};
 use super::util::focus_window;
+use super::value_driver;
 
 /// The native harness as a conformance host.
 struct WindowsHost;
@@ -142,6 +143,39 @@ impl WindowsDriver<'_> {
         // Past the end is the end.
         self.harness.send(field, EM_SETSEL, 0x7FFF, 0x7FFF);
         field
+    }
+
+    /// Has Windows' own input-method manager compose `preedit`, then `commit`,
+    /// in `field`, and commit it. Whether there is one for that field: Windows
+    /// takes it from one that is read only, and from a masked one.
+    fn compose_in(&mut self, field: HWND, preedit: &str, commit: &str) -> bool {
+        for text in [preedit, commit] {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            let bytes = u32::try_from(std::mem::size_of_val(units.as_slice())).expect("short");
+            // SAFETY: the context is the live field's and is released; `units`
+            // is `bytes` long, and there is no reading string.
+            let set = unsafe {
+                let context = ImmGetContext(field);
+                let text = units.as_ptr().cast();
+                let set =
+                    ImmSetCompositionStringW(context, SCS_SETSTR, text, bytes, std::ptr::null(), 0);
+                ImmReleaseContext(field, context);
+                set
+            };
+            self.harness.pump();
+            if set == 0 {
+                return false;
+            }
+        }
+        // SAFETY: as above.
+        let committed = unsafe {
+            let context = ImmGetContext(field);
+            let committed = ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_COMPLETE, 0);
+            ImmReleaseContext(field, context);
+            committed
+        };
+        self.harness.pump();
+        committed != 0
     }
 }
 
@@ -269,7 +303,7 @@ impl Driver for WindowsDriver<'_> {
         unsafe { SetKeyboardState(held.as_ptr()) };
         let window = self.harness.hwnd(WindowId::PRIMARY);
         self.harness.post(window, WM_KEYDOWN, usize::from(virtual_key), 0);
-        self.harness.post(window, WM_KEYUP, usize::from(virtual_key), 0);
+        self.harness.post(window, WM_KEYUP, usize::from(virtual_key), 0xC000_0001);
         self.harness.pump();
         // SAFETY: restores the state saved above.
         unsafe { SetKeyboardState(saved.as_ptr()) };
@@ -386,31 +420,10 @@ impl Driver for WindowsDriver<'_> {
     // are not covered (`OWED.md`).
     fn compose(&mut self, key: &str, preedit: &str, commit: &str) -> Result<(), Unsupported> {
         let field = self.caret_at_the_end(key);
-        for text in [preedit, commit] {
-            let units: Vec<u16> = text.encode_utf16().collect();
-            let bytes = u32::try_from(std::mem::size_of_val(units.as_slice())).expect("short");
-            // SAFETY: the context is the live field's and is released; `units`
-            // is `bytes` long, and there is no reading string.
-            let set = unsafe {
-                let context = ImmGetContext(field);
-                let text = units.as_ptr().cast();
-                let set =
-                    ImmSetCompositionStringW(context, SCS_SETSTR, text, bytes, std::ptr::null(), 0);
-                ImmReleaseContext(field, context);
-                set
-            };
-            assert_ne!(set, 0, "Windows' input-method manager took no composition");
-            self.harness.pump();
-        }
-        // SAFETY: as above.
-        let committed = unsafe {
-            let context = ImmGetContext(field);
-            let committed = ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_COMPLETE, 0);
-            ImmReleaseContext(field, context);
-            committed
-        };
-        assert_ne!(committed, 0, "Windows' input-method manager committed nothing");
-        self.harness.pump();
+        assert!(
+            self.compose_in(field, preedit, commit),
+            "Windows' input-method manager took no composition"
+        );
         Ok(())
     }
 
@@ -516,6 +529,48 @@ impl Driver for WindowsDriver<'_> {
         }
         self.harness.pump();
         Ok(())
+    }
+
+    fn change(&mut self, key: &str, means: Means) -> Result<(), Unsupported> {
+        let node = value_driver::node(self.harness, key);
+        match means {
+            Means::Keyboard => value_driver::by_keys(self.harness, key),
+            Means::Pointer => value_driver::by_mouse(self.harness, key),
+            Means::Assistive => value_driver::by_a_client(self.harness, key),
+            Means::Paste if value_driver::is_text(&node) => self.paste(key, "c"),
+            Means::InputMethod if value_driver::is_text(&node) => {
+                let field = self.caret_at_the_end(key);
+                let composed = self.compose_in(field, "k", "c");
+                if node.masked && !composed {
+                    return Err(Unsupported);
+                }
+                assert!(composed || node.accessibility.is_read_only(), "`{key}` took none");
+                Ok(())
+            }
+            Means::Paste | Means::InputMethod => Err(Unsupported),
+        }
+    }
+
+    fn shown(&self, key: &str) -> Result<String, Unsupported> {
+        Ok(value_driver::shown(self.harness, key))
+    }
+
+    // `WM_COPY`, which an `EDIT` sends itself for Ctrl+C, on the same station
+    // as a paste.
+    fn copied(&mut self, key: &str) -> Result<String, Unsupported> {
+        let field = self.caret_at_the_end(key);
+        self.harness.send(field, EM_SETSEL, 0, -1);
+        let _own = OwnClipboard::new();
+        // SAFETY: a live window of this thread; `WM_COPY` has no arguments.
+        unsafe { SendMessageW(field, WM_COPY, 0, 0) };
+        let copied = crate::ffi::Clipboard::open()
+            .and_then(|clipboard| crate::ffi::Clipboard::text(&clipboard))
+            .unwrap_or_else(|error| panic!("what was copied from `{key}`: {error}"));
+        Ok(copied.unwrap_or_default())
+    }
+
+    fn told_read_only(&self, key: &str) -> Result<bool, Unsupported> {
+        Ok(value_driver::told_read_only(self.harness, key))
     }
 }
 

@@ -99,6 +99,8 @@ mod uia_kinds_integration;
 mod uia_text_integration;
 mod user_data;
 pub(crate) mod util;
+#[cfg(test)]
+mod value_driver;
 mod virtual_list;
 #[cfg(test)]
 mod virtual_list_integration;

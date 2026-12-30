@@ -24,7 +24,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gtk::prelude::*;
-use rustnative_conformance::host::{ConformanceHost, Driver, Offer, Unsupported};
+use rustnative_conformance::host::{ConformanceHost, Driver, Means, Offer, Unsupported};
 use rustnative_core::{
     AccessibleAction, Application, Command, CommandId, Component, ComponentContext, Composition,
     Control, Event, ImageData, KeyCode, KeyModifiers, LayoutStyle, Lifecycle, MenuBar, MenuItem,
@@ -40,8 +40,8 @@ use crate::desktop::fake_bus::FakeService;
 /// The GTK harness as a conformance host.
 struct LinuxHost;
 
-struct LinuxDriver<'a> {
-    harness: &'a Harness,
+pub(super) struct LinuxDriver<'a> {
+    pub(super) harness: &'a Harness,
     logind: Option<&'a FakeService>,
 }
 
@@ -226,24 +226,10 @@ impl Driver for LinuxDriver<'_> {
         Ok(())
     }
 
-    // Copied by another X client, a second connection to the server, so the
-    // text crosses it as between two programs; and the keys a person presses.
+    // Copied by another client, and the keys a person presses.
     fn paste(&mut self, key: &str, text: &str) -> Result<(), Unsupported> {
-        thread_local! {
-            static OTHER: Option<gtk::gdk::Display> = gtk::gdk::Display::open(None);
-        }
-        let other = OTHER.with(Clone::clone).ok_or(Unsupported)?;
-        other.clipboard().set_text(text);
-        let clipboard = self.window().clipboard();
-        pump_until("the other client's copy", Duration::from_secs(5), || {
-            !clipboard.is_local()
-                && clipboard.formats().contain_mime_type("text/plain;charset=utf-8")
-        });
-        self.settle();
-        let entry = self.harness.expect_as::<gtk::Entry>(key);
-        self.keyboard_to_window();
-        entry.grab_focus_without_selecting();
-        entry.set_position(-1);
+        self.copied_elsewhere(text)?;
+        self.caret_in(key);
         xdotool(&["key", "ctrl+v"]);
         self.settle();
         Ok(())
@@ -275,13 +261,9 @@ impl Driver for LinuxDriver<'_> {
         Ok(())
     }
 
-    // GTK's own input method composes what is typed, by a compose file: its
-    // first key is one no text has and that needs no other held (xdotool
-    // holds Alt for F9), and Return commits, as with a real one.
     fn compose(&mut self, key: &str, preedit: &str, commit: &str) -> Result<(), Unsupported> {
-        self.start_composing(key, preedit, commit);
-        xdotool(&["key", "Return"]);
-        self.settle();
+        let composed = self.composed(key, preedit, commit);
+        assert!(composed.iter().any(|shown| shown == preedit), "the field composed: {composed:?}");
         Ok(())
     }
 
@@ -375,10 +357,60 @@ impl Driver for LinuxDriver<'_> {
         }
         Ok(())
     }
+
+    fn change(&mut self, key: &str, means: Means) -> Result<(), Unsupported> {
+        let node = self.node(key);
+        let editable = matches!(node.control, None | Some(Control::MultilineText { .. }));
+        match means {
+            Means::Keyboard => self.by_keys(key),
+            Means::Pointer => self.by_pointer(key),
+            Means::Assistive => self.by_a_client(key),
+            Means::Paste if editable => self.paste(key, "c"),
+            Means::InputMethod if editable => {
+                let composed = self.composed(key, "k", "c");
+                // Otherwise it was typed, by keys like any other.
+                assert!(
+                    composed.iter().any(|shown| shown == "k") || node.accessibility.is_read_only(),
+                    "`{key}` composed: {composed:?}"
+                );
+                Ok(())
+            }
+            Means::Paste | Means::InputMethod => Err(Unsupported),
+        }
+    }
+
+    fn shown(&self, key: &str) -> Result<String, Unsupported> {
+        Ok(self.shows(key))
+    }
+
+    fn copied(&mut self, key: &str) -> Result<String, Unsupported> {
+        self.copies(key)
+    }
+
+    fn told_read_only(&self, key: &str) -> Result<bool, Unsupported> {
+        Ok(self.is_told_read_only(key))
+    }
 }
 
 impl LinuxDriver<'_> {
-    fn window(&self) -> gtk::Window {
+    /// Has another X client, a second connection to the server, copy `text`,
+    /// so that what is on the clipboard crosses it as between two programs.
+    pub(super) fn copied_elsewhere(&self, text: &str) -> Result<gtk::gdk::Display, Unsupported> {
+        thread_local! {
+            static OTHER: Option<gtk::gdk::Display> = gtk::gdk::Display::open(None);
+        }
+        let other = OTHER.with(Clone::clone).ok_or(Unsupported)?;
+        other.clipboard().set_text(text);
+        let clipboard = self.window().clipboard();
+        pump_until("the other client's copy", Duration::from_secs(5), || {
+            !clipboard.is_local()
+                && clipboard.formats().contain_mime_type("text/plain;charset=utf-8")
+        });
+        self.settle();
+        Ok(other)
+    }
+
+    pub(super) fn window(&self) -> gtk::Window {
         self.harness.gtk_window(WindowId::PRIMARY).expect("the primary window")
     }
 
@@ -411,51 +443,15 @@ impl LinuxDriver<'_> {
 
     /// With no window manager, X keyboard focus follows the pointer: put it
     /// over the window (on its edge, clear of the controls).
-    fn keyboard_to_window(&self) {
+    pub(super) fn keyboard_to_window(&self) {
         self.window().present();
         self.pointer_to(1.0, 1.0);
     }
 
     /// Lets the X server deliver what was sent and the backend handle it.
-    fn settle(&self) {
+    pub(super) fn settle(&self) {
         pump_for(Duration::from_millis(100));
         self.harness.pump();
-    }
-
-    /// Composes `preedit` in the field `key`, by real keys: Return commits
-    /// `commit` for it. The same two in every test of a process: GTK reads a
-    /// compose file of one name once, so a second word would not be known.
-    fn start_composing(&self, key: &str, preedit: &str, commit: &str) {
-        let letters = preedit.chars().map(|letter| letter.to_string()).collect::<Vec<_>>();
-        let keys = [&["Pause".to_owned()], &letters[..], &["Return".to_owned()]].concat();
-        let sequence = keys.iter().map(|key| format!("<{key}>")).collect::<Vec<_>>().join(" ");
-        // By one name, as GTK keeps what it read of each in the user's cache.
-        let file = gtk::glib::user_runtime_dir().join("rustnative-test-compose");
-        std::fs::write(&file, format!("{sequence} : \"{commit}\"\n")).expect("a compose file");
-        gtk::IMContextSimple::new().add_compose_file(file.to_str().expect("a path in UTF-8"));
-
-        let entry = self.harness.expect_as::<gtk::Entry>(key);
-        entry.set_im_module(Some("gtk-im-context-simple"));
-        let text = entry.delegate().and_downcast::<gtk::Text>().expect("an entry's text");
-        let composed = Rc::new(RefCell::new(Vec::new()));
-        let seen = Rc::clone(&composed);
-        let handler = text.connect_preedit_changed(crate::gtk::callbacks::callback!(
-            "test preedit",
-            None,
-            || (),
-            move |_, preedit| seen.borrow_mut().push(preedit.to_owned())
-        ));
-        self.keyboard_to_window();
-        entry.grab_focus_without_selecting();
-        entry.set_position(-1);
-        self.settle();
-        let mut typed = vec!["key"];
-        typed.extend(keys[..keys.len() - 1].iter().map(String::as_str));
-        xdotool(&typed);
-        self.settle();
-        text.disconnect(handler);
-        let composed = composed.take();
-        assert!(composed.iter().any(|shown| shown == preedit), "the field composed: {composed:?}");
     }
 }
 
@@ -546,8 +542,8 @@ fn escape_ends_what_is_composed_before_it_runs_a_command() {
         // SAFETY: `application` outlives `harness`, declared after it.
         let harness = unsafe { Harness::attach(&mut application) };
         let mut driver = LinuxDriver { harness: &harness, logind: None };
-        // The word of the shared suite, as both are in one compose file.
-        driver.start_composing("field", "nihon", "日本");
+        let composed = driver.composes("field", "nihon", "日本");
+        assert!(composed.iter().any(|shown| shown == "nihon"), "it composes: {composed:?}");
         heard.borrow_mut().clear();
         let mut escape = || {
             driver.press(KeyCode::Escape, KeyModifiers::default()).expect("Escape");

@@ -73,24 +73,6 @@ pub const GAPS: &[Gap] = &[
         reason: "Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`)",
     },
     Gap {
-        backend: "linux",
-        suite: "a_read_only_control_takes_no_change",
-        kind: Kind::Unwritten,
-        reason: "the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend",
-    },
-    Gap {
-        backend: "linux",
-        suite: "a_read_only_field_can_be_copied_from",
-        kind: Kind::Unwritten,
-        reason: "the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend",
-    },
-    Gap {
-        backend: "linux",
-        suite: "assistive_technology_is_told_what_is_read_only",
-        kind: Kind::Unwritten,
-        reason: "the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend",
-    },
-    Gap {
         backend: "terminal",
         suite: "a_composition_commits_into_the_field",
         kind: Kind::Platform,
@@ -144,24 +126,6 @@ pub const GAPS: &[Gap] = &[
         kind: Kind::Platform,
         reason: "the terminal draws in cells and applies a position change in one step, with or without motion (`transitions_declared_on_position_change_in_one_step`); only opacity and colours animate there",
     },
-    Gap {
-        backend: "windows",
-        suite: "a_read_only_control_takes_no_change",
-        kind: Kind::Unwritten,
-        reason: "the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend",
-    },
-    Gap {
-        backend: "windows",
-        suite: "a_read_only_field_can_be_copied_from",
-        kind: Kind::Unwritten,
-        reason: "the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend",
-    },
-    Gap {
-        backend: "windows",
-        suite: "assistive_technology_is_told_what_is_read_only",
-        kind: Kind::Unwritten,
-        reason: "the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend",
-    },
 ];
 
 /// A means a backend's driver does not have, of those the read-only suites try
@@ -185,6 +149,20 @@ pub struct MissingMeans {
 /// host whose driver has none is seen by nobody.
 pub const MEANS: &[MissingMeans] = &[
     MissingMeans {
+        backend: "linux",
+        means: Means::Assistive,
+        controls: &[Control::Checkbox, Control::Radio],
+        kind: Kind::Platform,
+        reason: "GTK offers a client no action of a `GtkCheckButton`, which both are (asked of GTK 4.22 alone; a `GtkSwitch` and a button have one)",
+    },
+    MissingMeans {
+        backend: "linux",
+        means: Means::Assistive,
+        controls: &[Control::Select, Control::Date],
+        kind: Kind::Platform,
+        reason: "GTK gives a client no way to choose in a `GtkDropDown` or a `GtkCalendar`: in the open list it can move only the mark, not the choice, and in the calendar it can turn the pages, but choose no day",
+    },
+    MissingMeans {
         backend: "terminal",
         means: Means::InputMethod,
         controls: &[Control::Text, Control::Masked, Control::Multiline],
@@ -197,6 +175,13 @@ pub const MEANS: &[MissingMeans] = &[
         controls: &[Control::Date],
         kind: Kind::Platform,
         reason: "the date is drawn as text: a press chooses its year, month or day, and only a key changes that",
+    },
+    MissingMeans {
+        backend: "windows",
+        means: Means::InputMethod,
+        controls: &[Control::Masked],
+        kind: Kind::Platform,
+        reason: "Windows gives a password field no input method (`ImmGetContext` has none for it), so that nothing composed is shown or kept; its keyboard on the screen sends keys",
     },
 ];
 

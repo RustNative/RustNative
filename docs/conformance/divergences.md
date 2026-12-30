@@ -43,9 +43,6 @@ methods").
 | android | `arrows_choose_among_radio_buttons` | platform | Android moves the focus itself, by place and without choosing, among radio buttons as among any views (its own `RadioGroup` does too), and chooses with Enter or a tap |
 | android | `arrows_go_along_tabs_and_tools` | platform | Android moves the focus itself, by place and without choosing, among the buttons of a bar as among any views, each a stop of Tab (`arrows_choose_among_radio_buttons`) |
 | android | `arrows_stay_among_the_rows_in_view` | platform | Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`) |
-| linux | `a_read_only_control_takes_no_change` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
-| linux | `a_read_only_field_can_be_copied_from` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
-| linux | `assistive_technology_is_told_what_is_read_only` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
 | terminal | `a_composition_commits_into_the_field` | platform | a terminal's input method composes outside the application and sends only committed text |
 | terminal | `a_disabled_or_hidden_node_takes_no_accessibility_action` | platform | a terminal exposes no accessibility tree to assistive technology |
 | terminal | `a_focus_move_commits_what_was_composed` | platform | a terminal's input method composes outside the application and sends only committed text |
@@ -55,9 +52,6 @@ methods").
 | terminal | `composed_text_arrives_once` | platform | a terminal's input method composes outside the application and sends only committed text |
 | terminal | `reduced_motion_arrives_at_once` | platform | the terminal draws in cells and applies a position change in one step, with or without motion (`transitions_declared_on_position_change_in_one_step`); only opacity and colours animate there |
 | terminal | `reduced_motion_ends_what_is_moving` | platform | the terminal draws in cells and applies a position change in one step, with or without motion (`transitions_declared_on_position_change_in_one_step`); only opacity and colours animate there |
-| windows | `a_read_only_control_takes_no_change` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
-| windows | `a_read_only_field_can_be_copied_from` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
-| windows | `assistive_technology_is_told_what_is_read_only` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
 
 ## Means a read-only suite lacks
 
@@ -71,8 +65,11 @@ is here.
 
 | Backend | Means | Controls | Kind | Why, and what closes it |
 | --- | --- | --- | --- | --- |
+| linux | Assistive | Checkbox, Radio | platform | GTK offers a client no action of a `GtkCheckButton`, which both are (asked of GTK 4.22 alone; a `GtkSwitch` and a button have one) |
+| linux | Assistive | Select, Date | platform | GTK gives a client no way to choose in a `GtkDropDown` or a `GtkCalendar`: in the open list it can move only the mark, not the choice, and in the calendar it can turn the pages, but choose no day |
 | terminal | InputMethod | Text, Masked, Multiline | platform | a terminal's input method composes outside the application and sends only committed text |
 | terminal | Pointer | Date | platform | the date is drawn as text: a press chooses its year, month or day, and only a key changes that |
+| windows | InputMethod | Masked | platform | Windows gives a password field no input method (`ImmGetContext` has none for it), so that nothing composed is shown or kept; its keyboard on the screen sends keys |
 
 ## Behavioural differences
 

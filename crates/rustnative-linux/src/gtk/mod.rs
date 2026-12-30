@@ -61,6 +61,8 @@ mod surface_integration;
 #[cfg(test)]
 pub(crate) mod testing;
 pub(crate) mod timer;
+#[cfg(test)]
+mod value_driver;
 pub(crate) mod virtual_accessible;
 #[cfg(test)]
 mod virtual_list_integration;
