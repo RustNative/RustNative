@@ -87,8 +87,9 @@ use rustnative_core::panic::{catch, catch_async, is_cancellation};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::RequestScope;
-use crate::db::{Db, DbError, OwnTables};
+use crate::db::{
+    Db, DbError, OwnTables, again_while, again_while_locked, is_locked, transaction_while_locked,
+};
 
 /// What a job's run can see.
 #[derive(Debug, Clone)]
@@ -506,22 +507,20 @@ pub async fn heartbeat_until<T>(
                 let (renew, results) = (Arc::clone(&renew), results.clone());
                 let (started, deadline) = (tokio::time::Instant::now(), held_until - margin);
                 let renewal = move || {
+                    // A write transaction elsewhere, also in a file, for
+                    // this connection waits a short time only: tried again
+                    // until the lease is about to run out. Logged once per
+                    // renewal, not once per try.
+                    let in_time = || tokio::time::Instant::now() < deadline;
                     let mut logged = false;
-                    let answer = loop {
-                        match renew() {
-                            // Busy (a write transaction elsewhere): retry
-                            // until the lease is about to run out. Logged
-                            // once per renewal, not once per retry.
-                            Err(error) if is_busy(&error) && tokio::time::Instant::now() < deadline => {
-                                if !logged {
-                                    rustnative_core::log::error(&format!("rustnative-server: renewing a lease: {error}; retrying"));
-                                    logged = true;
-                                }
-                                std::thread::sleep(Duration::from_millis(20));
+                    let answer = again_while(in_time, || {
+                        renew().inspect_err(|error| {
+                            if !logged && is_locked(error) && in_time() {
+                                rustnative_core::log::error(&format!("rustnative-server: renewing a lease: {error}; retrying"));
+                                logged = true;
                             }
-                            other => break other,
-                        }
-                    };
+                        })
+                    });
                     if let Err(error) = &answer {
                         rustnative_core::log::error(&format!("rustnative-server: renewing a lease: {error}"));
                     }
@@ -532,16 +531,6 @@ pub async fn heartbeat_until<T>(
             }
         }
     }
-}
-
-/// Whether `error` is the database being busy or locked (worth retrying),
-/// rather than a failure that a retry would only repeat.
-fn is_busy(error: &DbError) -> bool {
-    matches!(
-        error,
-        DbError::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
-            if matches!(failure.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
-    )
 }
 
 /// The claim query: the first due job. A running job's `run_at` is its
@@ -815,23 +804,23 @@ impl Jobs {
     /// once and a busy worker skips none.
     async fn enqueue_due(&self, scheduled: &Scheduled) -> Result<(), DbError> {
         let (name, kind, schedule, payload) = scheduled.clone();
-        let next = self.db.get()?.query_row(
-            "SELECT next FROM _job_schedules WHERE name = ?1",
-            [&name],
-            |row| row.get::<_, i64>(0),
-        );
-        match next {
-            // Not due: it does not wait among the writers.
-            Ok(next) if next > as_i64(self.now()) => return Ok(()),
-            Ok(_) | Err(rusqlite::Error::QueryReturnedNoRows) => {}
-            Err(error) => return Err(error.into()),
+        let known = name.clone();
+        let next = self.db.run(move |connection| {
+            let next = "SELECT next FROM _job_schedules WHERE name = ?1";
+            again_while_locked(|| {
+                Ok(connection.query_row(next, [&known], |row| row.get::<_, i64>(0)).optional()?)
+            })
+        });
+        // Not due: it does not wait among the writers.
+        if next.await?.is_some_and(|next| next > as_i64(self.now())) {
+            return Ok(());
         }
         // Due, or new: the advance and the firing's job commit together,
         // so a crash between them loses no firing, and two workers
         // enqueue it once.
         let (max_attempts, clock) = (self.max_attempts(kind)?, self.clock.clone());
-        self.db
-            .transaction(&RequestScope::default(), move |transaction| {
+        let enqueue = move |connection: &mut rusqlite::Connection| {
+            transaction_while_locked(connection, |transaction| {
                 // Read once it may write: it may have waited for that.
                 let now = clock_now(clock.as_ref());
                 transaction.execute(
@@ -851,11 +840,13 @@ impl Jobs {
                     )?;
                     let key = Some(format!("schedule:{name}:{due}"));
                     let at = u64::try_from(due).unwrap_or(0);
+                    let payload = payload.clone();
                     Entry { kind, payload, key, max_attempts, at }.insert(transaction)?;
                 }
                 Ok(())
             })
-            .await
+        };
+        self.db.write(enqueue).await
     }
 
     /// The kinds that are scheduled here, or wait in the queue, and that this
@@ -863,10 +854,12 @@ impl Jobs {
     async fn unregistered(&self) -> Result<BTreeSet<String>, DbError> {
         // It reads the whole queue: not on the thread of other tasks.
         let waiting = self.db.run(|connection| {
-            let mut statement = connection
-                .prepare("SELECT DISTINCT kind FROM _jobs WHERE status IN ('queued', 'running')")?;
-            let kinds = statement.query_map([], |row| row.get::<_, String>(0))?;
-            Ok(kinds.collect::<rusqlite::Result<Vec<_>>>()?)
+            let kinds = "SELECT DISTINCT kind FROM _jobs WHERE status IN ('queued', 'running')";
+            again_while_locked(|| {
+                let mut statement = connection.prepare(kinds)?;
+                let kinds = statement.query_map([], |row| row.get::<_, String>(0))?;
+                Ok(kinds.collect::<rusqlite::Result<Vec<_>>>()?)
+            })
         });
         let waiting = waiting.await?;
         let scheduled = self.schedules.iter().map(|(_, kind, ..)| (*kind).to_owned());
@@ -893,32 +886,35 @@ impl Jobs {
         // It passes over what is due and not registered here, which may be
         // much: not on the thread of other tasks.
         let due = self.db.run(move |connection| {
-            let due = connection.query_row(CLAIM, rusqlite::params![now, kinds], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, u32>(3)?,
-                ))
-            });
-            Ok(due.optional()?)
+            again_while_locked(|| {
+                let due = connection.query_row(CLAIM, rusqlite::params![now, kinds], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, u32>(3)?,
+                    ))
+                });
+                Ok(due.optional()?)
+            })
         });
         let Some((id, kind, payload, max)) = due.await? else { return Ok(false) };
         let (token, clock) = (lease.clone(), self.clock.clone());
-        let claim = move |transaction: &rusqlite::Transaction<'_>| -> Result<Option<u32>, DbError> {
-            // Read once it may write (U51 D2): the wait for that, behind this
-            // process's writers and other ones', would come off the lease.
-            let now = clock_now(clock.as_ref());
-            Ok(transaction
-                .query_row(
+        let claim = move |connection: &mut rusqlite::Connection| {
+            transaction_while_locked(connection, |transaction| {
+                // Read once it may write (U51 D2): the wait for that, behind this
+                // process's writers and other ones', would come off the lease.
+                let now = clock_now(clock.as_ref());
+                let claimed = transaction.query_row(
                     "UPDATE _jobs SET status = 'running', attempts = attempts + 1, run_at = ?3, lease = ?4
                      WHERE id = ?1 AND status IN ('queued', 'running') AND run_at <= ?2 RETURNING attempts",
                     rusqlite::params![id, as_i64(now), as_i64(now + lease_secs), token],
-                    |row| row.get(0),
-                )
-                .optional()?)
+                    |row| row.get::<_, u32>(0),
+                );
+                Ok(claimed.optional()?)
+            })
         };
-        let Some(attempt) = self.db.transaction(&RequestScope::default(), claim).await? else {
+        let Some(attempt) = self.db.write(claim).await? else {
             // Another worker took it first: something is still due.
             return Ok(true);
         };
@@ -964,9 +960,10 @@ impl Jobs {
             }
         };
         let clock = self.clock.clone();
-        let settle = move |connection: &mut rusqlite::Connection| -> Result<usize, DbError> {
+        // What is not stored here is run again, though it was done.
+        let settle = move |connection: &rusqlite::Connection| -> Result<usize, DbError> {
             let now = as_i64(clock_now(clock.as_ref()));
-            Ok(match result {
+            Ok(match &result {
                 Ok(()) => connection.execute(
                     "UPDATE _jobs SET status = 'done', last_error = NULL, lease = NULL, finished_at = ?3
                      WHERE id = ?1 AND lease = ?2",
@@ -987,7 +984,7 @@ impl Jobs {
                 }
             }?)
         };
-        self.db.write(settle).await?;
+        self.db.write(move |connection| again_while_locked(|| settle(connection))).await?;
         Ok(true)
     }
 
@@ -1013,7 +1010,10 @@ impl Jobs {
     async fn forget_done(&self) -> Result<(), DbError> {
         let before = as_i64(self.now().saturating_sub(self.retain.as_secs()));
         let expired = "DELETE FROM _jobs WHERE status = 'done' AND finished_at <= ?1";
-        self.db.write(move |connection| Ok(connection.execute(expired, [before])?)).await?;
+        let forget = move |connection: &mut rusqlite::Connection| {
+            again_while_locked(|| Ok(connection.execute(expired, [before])?))
+        };
+        self.db.write(forget).await?;
         Ok(())
     }
 

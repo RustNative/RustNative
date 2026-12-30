@@ -48,7 +48,7 @@ use rustnative_core::AppError;
 #[cfg(feature = "local")]
 use rustnative_core::panic::{catch_async, is_cancellation};
 #[cfg(feature = "local")]
-use rustnative_server::db::{Db, DbError, OwnTables};
+use rustnative_server::db::{Db, DbError, OwnTables, again_while_locked, transaction_while_locked};
 #[cfg(feature = "local")]
 use rustnative_server::jobs::Jobs;
 use serde::de::DeserializeOwned;
@@ -276,12 +276,15 @@ impl SqliteBackend {
     }
 
     /// Whether the alarm set for `at` is still to be handled.
-    fn has_alarm(&self, actor: &str, at: i64) -> Result<bool, DbError> {
-        Ok(self.db.get()?.query_row(
-            "SELECT EXISTS (SELECT 1 FROM _actor_alarms WHERE actor = ?1 AND at = ?2)",
-            rusqlite::params![actor, at],
-            |row| row.get(0),
-        )?)
+    async fn has_alarm(&self, actor: &str, at: i64) -> Result<bool, DbError> {
+        let actor = actor.to_owned();
+        let has = "SELECT EXISTS (SELECT 1 FROM _actor_alarms WHERE actor = ?1 AND at = ?2)";
+        let look = move |connection: &mut rusqlite::Connection| {
+            again_while_locked(|| {
+                Ok(connection.query_row(has, rusqlite::params![actor, at], |row| row.get(0))?)
+            })
+        };
+        self.db.run(look).await
     }
 
     /// The alarm set for `at` was handled: clears it and stores what its
@@ -290,23 +293,22 @@ impl SqliteBackend {
     async fn finish_alarm(&self, actor: &str, at: i64, done: Unsaved) -> Result<bool, DbError> {
         let id = actor.to_owned();
         let finish = move |connection: &mut rusqlite::Connection| {
-            let transaction =
-                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let cleared = transaction.execute(
-                "DELETE FROM _actor_alarms WHERE actor = ?1 AND at = ?2",
-                rusqlite::params![id, at],
-            )?;
-            if cleared == 0 {
-                return Ok(false);
-            }
-            for (key, value) in &done.values {
-                transaction.execute(PUT, [&id, key, value])?;
-            }
-            if let Some(next) = done.alarm {
-                transaction.execute(SET_ALARM, rusqlite::params![id, next])?;
-            }
-            transaction.commit()?;
-            Ok(true)
+            transaction_while_locked(connection, |transaction| {
+                let cleared = transaction.execute(
+                    "DELETE FROM _actor_alarms WHERE actor = ?1 AND at = ?2",
+                    rusqlite::params![id, at],
+                )?;
+                if cleared == 0 {
+                    return Ok(false);
+                }
+                for (key, value) in &done.values {
+                    transaction.execute(PUT, [&id, key, value])?;
+                }
+                if let Some(next) = done.alarm {
+                    transaction.execute(SET_ALARM, rusqlite::params![id, next])?;
+                }
+                Ok(true)
+            })
         };
         self.write(actor, finish).await
     }
@@ -319,13 +321,15 @@ impl SqliteBackend {
         let (id, at, lease, clock) =
             (actor.to_owned(), firing.at, firing.lease.clone(), clock.clone());
         let release = move |connection: &mut rusqlite::Connection| {
-            let until = clock.now_i64().saturating_add(wait);
-            Ok(connection.execute(
-                "UPDATE _actor_alarms
-                 SET lease = NULL, lease_until = ?4, failures = failures + ?5
-                 WHERE actor = ?1 AND at = ?2 AND lease = ?3",
-                rusqlite::params![id, at, lease, until, reached],
-            )?)
+            again_while_locked(|| {
+                let until = clock.now_i64().saturating_add(wait);
+                Ok(connection.execute(
+                    "UPDATE _actor_alarms
+                     SET lease = NULL, lease_until = ?4, failures = failures + ?5
+                     WHERE actor = ?1 AND at = ?2 AND lease = ?3",
+                    rusqlite::params![id, at, lease, until, reached],
+                )?)
+            })
         };
         let released = self.write(actor, release).await;
         // A lease that cannot be released runs out on its own, and the
@@ -775,14 +779,15 @@ impl<A: Actor> LocalActorSystem<A> {
     /// SQLite refused.
     pub async fn fire_alarms(&self) -> Result<usize, DbError> {
         let now = self.clock.now_i64();
-        let due: Vec<(String, i64)> = {
-            let connection = self.db.get()?;
-            let mut statement = connection.prepare(
-                "SELECT actor, at FROM _actor_alarms WHERE at <= ?1 AND lease_until <= ?1",
-            )?;
-            let rows = statement.query_map([now], |row| Ok((row.get(0)?, row.get(1)?)))?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
+        let due = self.db.run(move |connection| {
+            let due = "SELECT actor, at FROM _actor_alarms WHERE at <= ?1 AND lease_until <= ?1";
+            again_while_locked(|| {
+                let mut statement = connection.prepare(due)?;
+                let rows = statement.query_map([now], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                Ok(rows.collect::<rusqlite::Result<Vec<(String, i64)>>>()?)
+            })
+        });
+        let due = due.await?;
         let mut delivered = 0;
         for (actor, at) in due {
             let Some(firing) = self.claim_alarm(&actor, at).await? else { continue };
@@ -813,21 +818,20 @@ impl<A: Actor> LocalActorSystem<A> {
     async fn claim_alarm(&self, actor: &str, at: i64) -> Result<Option<Firing>, DbError> {
         let (id, clock) = (actor.to_owned(), self.clock.clone());
         let claim = move |connection: &mut rusqlite::Connection| {
-            let transaction =
-                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let now = clock.now_i64();
-            let until = now.saturating_add(ALARM_LEASE_MS);
-            let lease = rustnative_server::random_token(16);
-            let failures = transaction
-                .query_row(
-                    "UPDATE _actor_alarms SET lease = ?3, lease_until = ?5
+            transaction_while_locked(connection, |transaction| {
+                let now = clock.now_i64();
+                let until = now.saturating_add(ALARM_LEASE_MS);
+                let lease = rustnative_server::random_token(16);
+                let failures = transaction
+                    .query_row(
+                        "UPDATE _actor_alarms SET lease = ?3, lease_until = ?5
              WHERE actor = ?1 AND at = ?2 AND lease_until <= ?4 RETURNING failures",
-                    rusqlite::params![id, at, lease, now, until],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            transaction.commit()?;
-            Ok(failures.map(|failures| Firing { at, lease, failures }))
+                        rusqlite::params![id, at, lease, now, until],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                Ok(failures.map(|failures| Firing { at, lease, failures }))
+            })
         };
         self.backend.write(actor, claim).await
     }
@@ -886,7 +890,7 @@ impl<A: Actor> ActorTask<A> {
     /// sent again when its lease ran out, and be done by now.
     async fn is_due(&self, firing: &Firing) -> bool {
         let (id, at) = (&self.context.id, firing.at);
-        let error = match self.store.store.has_alarm(id, at) {
+        let error = match self.store.store.has_alarm(id, at).await {
             Ok(due) => return due,
             Err(error) => error,
         };

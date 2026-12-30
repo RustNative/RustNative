@@ -1134,3 +1134,64 @@ async fn what_reads_the_whole_queue_holds_up_no_other_task() {
         taken.await.unwrap().unwrap();
     }
 }
+
+static HALTS_BEGAN: Semaphore = Semaphore::const_new(0);
+static HALTS_END: Semaphore = Semaphore::const_new(0);
+
+/// Says that it runs, and ends when the test lets it.
+#[derive(Serialize, Deserialize)]
+struct Halts;
+
+#[async_trait::async_trait]
+impl Job for Halts {
+    const KIND: &'static str = "halts";
+    async fn run(&self, _: &JobContext) -> Result<(), rustnative_core::AppError> {
+        HALTS_BEGAN.add_permits(1);
+        HALTS_END.acquire().await?.forget();
+        Ok(())
+    }
+}
+
+// SQLite refuses at once what is locked in a database in memory. A worker
+// reports it and goes on after a while; a job whose end was not stored ran
+// again, though it was done.
+#[tokio::test]
+async fn a_worker_goes_on_once_a_lock_in_memory_is_gone() {
+    for locked in ["looked for", "claimed", "ended"] {
+        let db = Db::memory(&format!("jobs-locked-{}", locked.len()), 4).unwrap();
+        let jobs = Jobs::new(db.clone()).unwrap().register::<Halts>();
+        jobs.enqueue(&Halts, None).await.unwrap();
+        let worker = jobs.clone();
+        let mut works = tokio::spawn(async move { worker.work_one().await });
+        if locked == "ended" {
+            HALTS_BEGAN.acquire().await.unwrap().forget();
+        }
+        // The worker has not begun yet otherwise: it is of this thread.
+        let reader = db.get().unwrap();
+        let mut statement = reader.prepare("SELECT id FROM _jobs").unwrap();
+        let (mut rows, mut writer) = (None, None);
+        if locked == "looked for" {
+            let written = "BEGIN; UPDATE _jobs SET attempts = attempts";
+            writer.insert(db.blocking_writer().unwrap()).execute_batch(written).unwrap();
+        } else {
+            assert!(rows.insert(statement.query([]).unwrap()).next().unwrap().is_some());
+        }
+        HALTS_END.add_permits(1);
+        tokio::select! {
+            biased;
+            done = &mut works => panic!("{locked}: it did not wait: {done:?}"),
+            () = tokio::time::sleep(Duration::from_millis(30)) => {}
+        }
+        drop(rows);
+        if let Some(writer) = writer {
+            writer.execute_batch("COMMIT").unwrap();
+        }
+        assert!(works.await.unwrap().unwrap(), "{locked}");
+        if locked != "ended" {
+            HALTS_BEGAN.acquire().await.unwrap().forget();
+        }
+        let row = "SELECT status, attempts FROM _jobs";
+        let row = db.get().unwrap().query_row(row, [], |row| Ok((row.get(0)?, row.get(1)?)));
+        assert_eq!(row.unwrap(), ("done".to_owned(), 1), "{locked}");
+    }
+}

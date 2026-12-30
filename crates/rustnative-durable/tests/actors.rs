@@ -9,6 +9,8 @@
     reason = "a failed expectation in an integration test is the test failing"
 )]
 
+#[path = "common/beside.rs"]
+mod beside;
 mod common;
 #[path = "common/writer.rs"]
 mod writer;
@@ -17,6 +19,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use beside::{beside_a_reader, beside_a_write};
 use common::steady;
 use rustnative_durable::{Actor, ActorContext, AskError, LocalActorSystem, Storage, StorageError};
 use rustnative_server::db::Db;
@@ -182,8 +185,11 @@ async fn an_interrupted_alarm_fires_again_and_a_reset_one_is_kept() {
 static HANDLED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Sets its alarm so many seconds from now, and answers how many it counted.
-/// Its storage is the one it was started with.
+/// Its storage is the one it was started with. `busy` does not answer how many
+/// before [`BUSY`] lets it.
 struct Reminder(Storage);
+
+static BUSY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(0);
 
 #[async_trait::async_trait]
 impl Actor for Reminder {
@@ -197,6 +203,8 @@ impl Actor for Reminder {
     async fn handle(&mut self, after: Option<u64>, context: &ActorContext) -> u32 {
         if let Some(seconds) = after {
             context.set_alarm(Duration::from_secs(seconds)).await.unwrap();
+        } else if context.id() == "busy" {
+            BUSY.acquire().await.unwrap().forget();
         }
         self.0.get("count").await.unwrap().unwrap_or_default()
     }
@@ -270,12 +278,18 @@ async fn an_alarm_whose_end_is_not_stored_changed_nothing() {
 #[tokio::test(start_paused = true)]
 async fn an_alarm_sent_twice_is_handled_once() {
     let (system, _db, clock) = reminders("actors-alarm-twice");
-    system.ask("twice", Some(0)).await.unwrap();
-    assert_eq!(system.fire_alarms().await.unwrap(), 1);
-    clock.fetch_add(60_000, Ordering::SeqCst);
-    assert_eq!(system.fire_alarms().await.unwrap(), 1, "the lease ran out");
-    assert_eq!(system.ask("twice", None).await.unwrap(), 1);
-    assert_eq!(handled("twice"), 1);
+    system.ask("busy", Some(0)).await.unwrap();
+    let sent_twice = async {
+        assert_eq!(system.fire_alarms().await.unwrap(), 1);
+        clock.fetch_add(60_000, Ordering::SeqCst);
+        assert_eq!(system.fire_alarms().await.unwrap(), 1, "the lease ran out");
+        BUSY.add_permits(2);
+    };
+    // The first is before the alarms in the mailbox, and holds them up.
+    let (before, ()) = tokio::join!(system.ask("busy", None), sent_twice);
+    assert_eq!(before.unwrap(), 0);
+    assert_eq!(system.ask("busy", None).await.unwrap(), 1);
+    assert_eq!(handled("busy"), 1);
 }
 
 // As of a full disk, at each place on an alarm's way: it is delivered again.
@@ -327,6 +341,56 @@ async fn an_alarm_is_not_lost_to_an_error_of_the_database() {
         assert_eq!(handled(id), times + 1, "{id}");
         run(&db, "DELETE FROM _actor_alarms");
     }
+}
+
+/// A write to the table of the alarms that changes nothing.
+const ALARMS_WRITTEN: &str = "UPDATE _actor_alarms SET failures = failures";
+
+// Nobody but standard error hears of an error on an alarm's way, and in a
+// database in memory each of these was one: the alarm came late, or twice.
+#[tokio::test]
+async fn an_alarm_is_looked_for_once_a_write_is_over() {
+    let (system, db, _clock) = reminders("actors-locked-due");
+    system.ask("due", Some(0)).await.unwrap();
+    assert_eq!(beside_a_write(&db, ALARMS_WRITTEN, system.fire_alarms()).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn an_alarm_is_taken_once_nobody_reads_it() {
+    let (system, db, _clock) = reminders("actors-locked-claim");
+    system.ask("taken", Some(0)).await.unwrap();
+    assert_eq!(beside_a_reader(&db, "_actor_alarms", system.fire_alarms()).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn an_actor_looks_at_its_alarm_once_a_write_is_over() {
+    let (system, db, _clock) = reminders("actors-locked-look");
+    system.ask("look", Some(0)).await.unwrap();
+    assert_eq!(system.fire_alarms().await.unwrap(), 1);
+    // Answered behind the alarm.
+    let counted = beside_a_write(&db, ALARMS_WRITTEN, system.ask("look", None)).await;
+    assert_eq!((counted.unwrap(), handled("look")), (1, 1));
+}
+
+#[tokio::test]
+async fn an_alarms_end_is_stored_once_nobody_reads_it() {
+    let (system, db, _clock) = reminders("actors-locked-end");
+    system.ask("end", Some(0)).await.unwrap();
+    assert_eq!(system.fire_alarms().await.unwrap(), 1);
+    let counted = beside_a_reader(&db, "_actor_alarms", system.ask("end", None)).await;
+    assert_eq!((counted.unwrap(), handled("end")), (1, 1));
+}
+
+#[tokio::test]
+async fn an_alarm_is_given_back_once_nobody_reads_it() {
+    let db = Db::memory("actors-locked-back", 2).unwrap();
+    let system = stubborn(&db, &Arc::new(AtomicU64::new(1_000_000)));
+    system.ask("back", true).await.unwrap();
+    assert_eq!(system.fire_alarms().await.unwrap(), 1);
+    beside_a_reader(&db, "_actor_alarms", system.ask("back", false)).await.unwrap();
+    let failures = "SELECT failures FROM _actor_alarms";
+    let failures: u32 = db.get().unwrap().query_row(failures, [], |row| row.get(0)).unwrap();
+    assert_eq!(failures, 1);
 }
 
 /// Sets its alarm when asked to; the alarm always panics, that of `held`

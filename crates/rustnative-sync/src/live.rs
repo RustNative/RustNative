@@ -1657,8 +1657,7 @@ const LEAP: u64 = 1 << 32;
 /// SQLite stores ([`LEAP`] times it is 2^63).
 const EVENTS: u64 = 1 << 31;
 
-/// How long a seal's record is asked for, or tried again while the database
-/// is locked.
+/// How long a seal's record is asked for.
 #[cfg(feature = "server")]
 const RECORD_WAIT: Duration = Duration::from_secs(5);
 
@@ -1667,16 +1666,6 @@ const RECORD_WAIT: Duration = Duration::from_secs(5);
 /// still open there.
 #[cfg(feature = "server")]
 const CLOCKS_APART: i64 = 300;
-
-/// Whether the database was only busy, so that another try may do.
-#[cfg(feature = "server")]
-fn is_locked(error: &rustnative_server::db::DbError) -> bool {
-    use rustnative_server::db::{DbError, rusqlite::ErrorCode};
-    matches!(error, DbError::Sqlite(error) if matches!(
-        error.sqlite_error_code(),
-        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
-    ))
-}
 
 /// The seals that were used up, until some minutes after they expire.
 #[cfg(feature = "server")]
@@ -1707,23 +1696,15 @@ impl Used {
     /// nothing.
     async fn opens(&self, session: &str, version: u64) -> Result<bool, String> {
         let Ok(version) = i64::try_from(version) else { return Ok(false) };
-        let asked = async {
-            loop {
-                let session = session.to_owned();
-                let used = self.0.run(move |connection| {
-                    let used = "SELECT 1 FROM _live_seals WHERE session = ?1 AND floor > ?2";
-                    Ok(connection.prepare(used)?.exists((session, version))?)
-                });
-                match used.await {
-                    Err(error) if is_locked(&error) => {
-                        tokio::time::sleep(Duration::from_millis(20)).await;
-                    }
-                    used => return used.map(|used| !used),
-                }
-            }
-        };
-        match tokio::time::timeout(RECORD_WAIT, asked).await {
-            Ok(opens) => opens.map_err(|error| error.to_string()),
+        let session = session.to_owned();
+        let used = self.0.run(move |connection| {
+            let used = "SELECT 1 FROM _live_seals WHERE session = ?1 AND floor > ?2";
+            rustnative_server::db::again_while_locked(|| {
+                Ok(connection.prepare(used)?.exists((&session, version))?)
+            })
+        });
+        match tokio::time::timeout(RECORD_WAIT, used).await {
+            Ok(used) => used.map(|used| !used).map_err(|error| error.to_string()),
             Err(_) => Err("the database did not answer in time".to_owned()),
         }
     }
@@ -1738,26 +1719,13 @@ impl Used {
             i64,
         ) -> rustnative_server::db::rusqlite::Result<T>,
     ) -> Result<T, rustnative_server::db::DbError> {
-        use rustnative_server::db::rusqlite::TransactionBehavior::Immediate;
-        let once = || -> Result<T, rustnative_server::db::DbError> {
-            let mut connection = self.0.blocking_writer()?;
-            let transaction = connection.transaction_with_behavior(Immediate)?;
+        let mut connection = self.0.blocking_writer()?;
+        rustnative_server::db::transaction_while_locked(&mut connection, |transaction| {
             let now = seconds(unix_now());
             let expired = "DELETE FROM _live_seals WHERE expires <= ?1";
             transaction.execute(expired, [now.saturating_sub(CLOCKS_APART)])?;
-            let done = write(&transaction, now)?;
-            transaction.commit()?;
-            Ok(done)
-        };
-        let began = Instant::now();
-        loop {
-            match once() {
-                Err(error) if is_locked(&error) && began.elapsed() < RECORD_WAIT => {
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                done => return done,
-            }
-        }
+            Ok(write(transaction, now)?)
+        })
     }
 
     /// Uses up the seal `version` of `session`, and each before it: no

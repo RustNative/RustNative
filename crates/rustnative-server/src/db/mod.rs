@@ -15,6 +15,7 @@
 //! goes past the queue. Other processes on the file are not in it: a write
 //! waits up to 5 seconds for theirs, and then fails.
 
+mod again;
 pub(crate) mod ident;
 pub mod migrate;
 mod own_tables;
@@ -28,6 +29,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
+pub(crate) use again::{again_while, is_locked};
+pub use again::{again_while_locked, transaction_while_locked};
 pub use own_tables::OwnTables;
 pub use rusqlite;
 use rusqlite::types::{ToSqlOutput, Value};
@@ -372,8 +375,13 @@ impl Db {
     ///
     /// SQLite locks such a database by table, and waits for none of those
     /// locks: a statement that meets another connection's open write fails
-    /// at once with `SQLITE_LOCKED` where one on a file reads what was
-    /// there before, or waits its turn to write.
+    /// at once with `SQLITE_LOCKED` ("database table is locked") where one on a
+    /// file reads what was there before, or waits its turn to write. A write
+    /// fails so too while rows of its table are being read. The framework's
+    /// own work in the background tries again ([`again_while_locked`]); a
+    /// statement of the application's can meet the error. A test that is to
+    /// behave as the application does on a file opens one, in a temporary
+    /// directory, with [`Self::open`].
     ///
     /// # Errors
     ///

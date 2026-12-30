@@ -9,12 +9,15 @@
     reason = "a failed expectation in an integration test is the test failing"
 )]
 
+#[path = "common/beside.rs"]
+mod beside;
 mod common;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use beside::{beside_a_reader, beside_a_write};
 use common::steady;
 use rustnative_core::AppError;
 use rustnative_durable::{
@@ -1858,5 +1861,58 @@ async fn an_end_before_the_last_recorded_step_is_a_divergence() {
         let status = old.status("p").unwrap();
         assert_eq!(status, Some(Status::Completed("null".into())), "fails: {fails}");
         assert_eq!(released.load(Ordering::SeqCst), 0, "fails: {fails}: undone");
+    }
+}
+
+/// Says that it runs, and ends when the test lets it.
+#[derive(Clone, Default)]
+struct Halts {
+    began: Arc<tokio::sync::Notify>,
+    end: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait::async_trait]
+impl Workflow for Halts {
+    const KIND: &'static str = "halts";
+    type Input = ();
+    type Output = ();
+
+    async fn run(&self, _: &mut WorkflowContext, (): ()) -> Result<(), WorkflowError> {
+        self.began.notify_one();
+        self.end.notified().await;
+        Ok(())
+    }
+}
+
+// Nobody but standard error hears of an error of the engine's own statements,
+// and in a database in memory each of these was one: the execution ran late,
+// or once more though it was done.
+#[tokio::test]
+async fn an_execution_goes_on_once_a_lock_in_memory_is_gone() {
+    for locked in ["looked for", "claimed", "ended"] {
+        let db = Db::memory(&format!("workflow-locked-{}", locked.len()), 4).unwrap();
+        let halts = Halts::default();
+        let engine = LocalEngine::new(db.clone()).unwrap().register(halts.clone());
+        engine.start::<Halts>("one", &()).await.unwrap();
+        match locked {
+            "looked for" => {
+                halts.end.notify_one();
+                let written = "UPDATE _workflows SET crashes = crashes";
+                beside_a_write(&db, written, engine.run_until_idle()).await;
+            }
+            "claimed" => {
+                halts.end.notify_one();
+                beside_a_reader(&db, "_workflows", engine.run_until_idle()).await;
+            }
+            _ => {
+                let runner = engine.clone();
+                let runs = tokio::spawn(async move { runner.run_until_idle().await });
+                halts.began.notified().await;
+                halts.end.notify_one();
+                beside_a_reader(&db, "_workflows", runs).await.unwrap();
+            }
+        }
+        let status = engine.status("one").unwrap();
+        assert_eq!(status, Some(Status::Completed("null".into())), "{locked}");
     }
 }

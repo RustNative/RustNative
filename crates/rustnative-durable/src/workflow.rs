@@ -70,7 +70,7 @@ use rusqlite::types::Value;
 use rustnative_core::AppError;
 use rustnative_core::panic::catch_async;
 use rustnative_server::RequestScope;
-use rustnative_server::db::{Db, DbError, OwnTables};
+use rustnative_server::db::{Db, DbError, OwnTables, again_while_locked, transaction_while_locked};
 use rustnative_server::jobs::{Jobs, heartbeat};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -1045,7 +1045,10 @@ impl LocalEngine {
             )?;
             Ok(Some((lease, crashes, undoing)))
         };
-        self.db.transaction(&RequestScope::default(), claim).await
+        let claim = move |connection: &mut rusqlite::Connection| {
+            transaction_while_locked(connection, &claim)
+        };
+        self.db.write(claim).await
     }
 
     /// A status change, if the runner still holds the lease: one of the
@@ -1060,9 +1063,24 @@ impl LocalEngine {
         all.extend(values);
         self.db
             .write(move |connection| {
-                Ok(connection.execute(sql, rusqlite::params_from_iter(all))? == 1)
+                again_while_locked(|| {
+                    Ok(connection.execute(sql, rusqlite::params_from_iter(&all))? == 1)
+                })
             })
             .await
+    }
+
+    /// The one value that `sql` reads of execution `id`.
+    async fn of_execution<T: rusqlite::types::FromSql + Send + 'static>(
+        &self,
+        id: &str,
+        sql: &'static str,
+    ) -> Result<T, DbError> {
+        let id = id.to_owned();
+        let read = move |connection: &mut rusqlite::Connection| {
+            again_while_locked(|| Ok(connection.query_row(sql, [&id], |row| row.get(0))?))
+        };
+        self.db.run(read).await
     }
 
     async fn run_one(&self, id: String, kind: String, input: String) -> Result<(), DbError> {
@@ -1070,11 +1088,8 @@ impl LocalEngine {
         let Some((lease, attempt, undoing)) = self.claim(&id).await? else { return Ok(()) };
         let held = (id.as_str(), lease.as_str());
         if attempt > self.crash_limit {
-            let noted: Option<String> = self.db.get()?.query_row(
-                "SELECT last_error FROM _workflows WHERE id = ?1",
-                [&id],
-                |row| row.get(0),
-            )?;
+            let last = "SELECT last_error FROM _workflows WHERE id = ?1";
+            let noted: Option<String> = self.of_execution(&id, last).await?;
             let noted =
                 noted.map_or_else(String::new, |why| format!("; the last reason noted: {why}"));
             let why = format!("it stopped without an outcome in {} runs{noted}", attempt - 1);
@@ -1190,11 +1205,8 @@ impl LocalEngine {
             match context.compensation(&name, undo).await {
                 Ok(()) => {}
                 Err(WorkflowError::Failed(why)) => {
-                    let retries: u32 = self.db.get()?.query_row(
-                        "SELECT retries FROM _workflows WHERE id = ?1",
-                        [&id],
-                        |row| row.get(0),
-                    )?;
+                    let retries = "SELECT retries FROM _workflows WHERE id = ?1";
+                    let retries: u32 = self.of_execution(&id, retries).await?;
                     // Bounded: after the limit a person decides (`resume`
                     // runs the compensations again).
                     if retries + 1 >= self.crash_limit {
@@ -1242,13 +1254,14 @@ impl LocalEngine {
 
     async fn prune(&self) -> Result<(), DbError> {
         let before = as_i64(self.now().saturating_sub(ms(self.retain)));
-        let expired = self.db.get()?.query_row(
-            "SELECT EXISTS (SELECT 1 FROM _workflows
-             WHERE status IN ('completed', 'failed') AND finished_at < ?1)",
-            [before],
-            |row| row.get::<_, bool>(0),
-        )?;
-        if !expired {
+        let expired = "SELECT EXISTS (SELECT 1 FROM _workflows
+             WHERE status IN ('completed', 'failed') AND finished_at < ?1)";
+        let look = move |connection: &mut rusqlite::Connection| {
+            again_while_locked(|| {
+                Ok(connection.query_row(expired, [before], |row| row.get::<_, bool>(0))?)
+            })
+        };
+        if !self.db.run(look).await? {
             return Ok(());
         }
         let delete = move |transaction: &rusqlite::Transaction<'_>| {
@@ -1267,7 +1280,10 @@ impl LocalEngine {
             )?;
             Ok(())
         };
-        self.db.transaction(&RequestScope::default(), delete).await
+        let delete = move |connection: &mut rusqlite::Connection| {
+            transaction_while_locked(connection, delete)
+        };
+        self.db.write(delete).await
     }
 }
 
@@ -1354,17 +1370,17 @@ impl WorkflowEngine for LocalEngine {
 
     async fn run_until_idle(&self) {
         let now = as_i64(self.now());
-        let runnable: Result<Vec<(String, String, String)>, DbError> = (|| {
-            let connection = self.db.get()?;
-            let mut statement = connection.prepare(
-                "SELECT id, kind, input FROM _workflows
-                 WHERE status IN ('running', 'compensating') AND wake_at <= ?1 AND lease_until <= ?1",
-            )?;
-            let rows =
-                statement.query_map([now], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
-        })();
-        let runnable = match runnable {
+        let runnable = self.db.run(move |connection| {
+            let runnable = "SELECT id, kind, input FROM _workflows
+                 WHERE status IN ('running', 'compensating') AND wake_at <= ?1 AND lease_until <= ?1";
+            again_while_locked(|| {
+                let mut statement = connection.prepare(runnable)?;
+                let rows =
+                    statement.query_map([now], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+                Ok(rows.collect::<rusqlite::Result<Vec<(String, String, String)>>>()?)
+            })
+        });
+        let runnable = match runnable.await {
             Ok(runnable) => runnable,
             Err(error) => {
                 rustnative_core::log::error(&format!("rustnative-durable: workflows: {error}"));
