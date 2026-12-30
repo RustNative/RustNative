@@ -90,6 +90,28 @@ fn is_regional_indicator(scalar: char) -> bool {
     ('\u{1F1E6}'..='\u{1F1FF}').contains(&scalar)
 }
 
+/// Whether terminals are known to draw this cluster in other numbers of cells
+/// than [`Width::of_grapheme`] says: an emoji, a flag, one that a selector or
+/// a joiner makes, a symbol of ambiguous width, one of several characters
+/// that take space. Not a letter, nor what lines and boxes are drawn with:
+/// a terminal that draws those wide is one set to, and
+/// [`Width::ambiguous_wide`] is for it.
+pub(crate) fn is_disputed(grapheme: &str) -> bool {
+    if grapheme.is_ascii() {
+        return false;
+    }
+    let selected = |scalar| matches!(scalar, '\u{200D}' | '\u{FE0E}' | '\u{FE0F}');
+    let disputed = |scalar: char| match class(scalar) {
+        Class::Emoji | Class::TextEmoji | Class::AmbiguousEmoji => true,
+        Class::Ambiguous => !scalar.is_alphabetic() && !('\u{2500}'..='\u{259F}').contains(&scalar),
+        Class::Zero | Class::Narrow | Class::Wide => {
+            is_regional_indicator(scalar) || selected(scalar)
+        }
+    };
+    let spacing = grapheme.chars().filter(|scalar| class(*scalar) != Class::Zero).count();
+    spacing > 1 || grapheme.chars().any(disputed)
+}
+
 /// The width rules in force: whether East Asian Ambiguous characters take
 /// two cells, as terminals in CJK locales draw them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

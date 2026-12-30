@@ -224,12 +224,14 @@ impl Encoder {
         self.style = Some(wanted);
     }
 
-    /// Writes `text` (one cluster of `width` cells) at the cursor.
+    /// Writes `text` (one cluster of `width` cells) at the cursor. After one
+    /// that a terminal may draw in more or fewer cells, where the cursor is
+    /// then is not known: the next cell is placed by its address, so the rest
+    /// of the row stands where it should whatever the terminal drew.
     pub fn text(&mut self, text: &str, width: i32) {
         self.out.extend_from_slice(text.as_bytes());
-        if let Some((x, y)) = self.cursor {
-            self.cursor = Some((x + width, y));
-        }
+        self.cursor =
+            self.cursor.filter(|_| !crate::width::is_disputed(text)).map(|(x, y)| (x + width, y));
     }
 }
 
@@ -325,6 +327,38 @@ mod tests {
         assert_eq!(encoder.take(), b"\x1b[1G");
         encoder.move_to(0, 2);
         assert_eq!(encoder.take(), b"");
+    }
+
+    // Finding 23 of the terminal's review: where the terminal draws a cluster
+    // in another number of cells, the rest of the row stood beside its place.
+    #[test]
+    fn what_follows_a_cluster_of_disputed_width_is_placed_by_its_address() {
+        let row = |text: &str| {
+            let mut grid = Grid::new(20, 1);
+            grid.print(0, 0, text, CellStyle::DEFAULT, grid.bounds(), Width::default());
+            let mut encoder = Encoder::new();
+            write_diff(&mut encoder, &Grid::new(20, 1), &grid, ColorDepth::TrueColor);
+            String::from_utf8(encoder.take()).unwrap()
+        };
+        for cluster in ["\u{2764}\u{FE0F}", "\u{1FAE8}", "\u{1F1EA}\u{1F1EC}", "1\u{FE0F}\u{20E3}"]
+        {
+            let written = row(&format!("a{cluster}b"));
+            assert!(written.contains(&format!("a{cluster}\x1b[1;4Hb")), "{written:?}");
+        }
+        for cluster in ["\u{2605}", "\u{2026}"] {
+            let written = row(&format!("a{cluster}b"));
+            assert!(written.contains(&format!("a{cluster}\x1b[1;3Hb")), "{written:?}");
+        }
+        // Words and lines cost no more than they did.
+        for text in [
+            "h\u{E9}llo",
+            "\u{43F}\u{440}\u{438}",
+            "\u{645}\u{631}\u{62D}",
+            "\u{2500}\u{2500}\u{2510}",
+            "\u{65E5}\u{672C}",
+        ] {
+            assert!(row(text).contains(text), "{:?}", row(text));
+        }
     }
 
     #[test]
