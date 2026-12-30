@@ -65,13 +65,14 @@ fn fed(columns: u32, rows: u32) -> Vec<(&'static str, String)> {
 
 /// The keys the terminal does not feed, and why: a terminal says nothing of
 /// them, so each reads as its default.
-const NOT_FED: [(&str, &str); 6] = [
+const NOT_FED: [(&str, &str); 7] = [
     (keys::TEXT_SCALE.name(), "the text's size is the terminal's own setting"),
     (keys::CONTRAST.name(), "no sequence asks for a contrast setting"),
     (keys::POSTURE.name(), "a terminal does not fold"),
     (keys::SAFE_AREA.name(), "every cell can be seen"),
     (keys::WINDOW_MODE.name(), "a terminal does not say what it shares its display with"),
     (keys::POINTER.name(), "mouse reports do not say what points"),
+    (keys::KEY_NAMES.name(), "a terminal does not say what its keyboard calls them"),
 ];
 
 // ----------------------------------------------------------------------
@@ -116,6 +117,7 @@ impl Component for Reader {
             read(context, &keys::WINDOW_WIDTH),
             read(context, &keys::POINTER),
             read(context, &keys::CAPABILITIES),
+            read(context, &keys::KEY_NAMES),
         ];
         // In one step, so the parent never reads half of it.
         let unfinished = self.file.with_extension("unfinished");
