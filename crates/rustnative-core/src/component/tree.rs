@@ -832,8 +832,12 @@ impl ComponentTree {
                 // longer dirty, so it is this component that has to take
                 // them, by rendering again (L3-F2). So it is with this
                 // child, if it panicked once it had its new output.
+                // Its resolved output has some of them already, and no
+                // component above it does: whoever splices it next would
+                // take what those set on its root for its own parent's doing.
                 if at > 0 || self.root_of(child) != previous {
                     self.mark_dirty(id, RenderCause::Failure);
+                    self.drop_resolved(id);
                 }
                 std::panic::resume_unwind(payload)
             });

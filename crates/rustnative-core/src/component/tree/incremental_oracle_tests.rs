@@ -515,3 +515,37 @@ fn a_click_under_a_container_whose_command_a_sibling_disabled_is_refused() {
         assert_eq!(tree.dispatch(Event::Click { target: button }), enabled);
     }
 }
+
+/// The smallest case of seed `e7c1221a`: a component shows its first child's
+/// output as its own, and its second child panics in the render that shows
+/// the first, which is styled. The next render left it hidden on the screen.
+#[test]
+fn what_a_panicking_render_showed_is_seen_after_the_next_one() {
+    let child = |key: &str| Slot { key: key.to_owned(), ..Slot::default() };
+    let mut specs = HashMap::new();
+    specs.insert("r".to_owned(), Spec { children: vec![child("p")], ..Spec::default() });
+    specs.insert(
+        "r/p".to_owned(),
+        Spec { bare: true, children: vec![child("a"), child("b")], ..Spec::default() },
+    );
+    let shown = Spec { styled: true, buttons: 1, ..Spec::default() };
+    specs.insert("r/p/a".to_owned(), Spec { hidden: true, ..shown.clone() });
+    install(specs.clone());
+    let mut tree = ComponentTree::new(Part::new(("r".to_owned(), Vec::new())));
+    let [a, b] = ["r/p/a", "r/p/b"].map(|path| component_of(&tree, path).expect("it is mounted"));
+
+    specs.insert("r/p/a".to_owned(), shown);
+    install(specs);
+    tree.mark_dirty(a, RenderCause::Event);
+    tree.mark_dirty(b, RenderCause::Event);
+    FAILS.with(|cell| *cell.borrow_mut() = Some("r/p/b".to_owned()));
+    let rendered =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tree.render_pass(false)));
+    assert!(rendered.is_err(), "b panics, after a has rendered");
+    tree.render_pass(false).expect("renders");
+
+    let mut hidden = Vec::new();
+    tree.view().visit(&mut |node, _, _| hidden.push(node.is_hidden()));
+    assert_eq!(hidden, [false; 4], "the root, a's place, a's column and its button");
+    check(&tree, false).expect("as a fresh tree has it");
+}
