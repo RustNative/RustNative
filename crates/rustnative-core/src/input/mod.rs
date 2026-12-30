@@ -42,7 +42,9 @@ pub use gamepad::{
 pub use gesture::{Gesture, GestureConfig, GesturePhase, GestureRecognizer, PointerPhase};
 pub use ime::{ClipboardAction, Composition};
 pub use keyboard::{KeyCode, KeyModifiers};
-pub use pointer::{PointerButton, PointerButtons, PointerEvent, PointerKind, WheelDelta};
+pub use pointer::{
+    PointerButton, PointerButtons, PointerEvent, PointerKind, WheelDelta, WheelRemainder,
+};
 
 pub use rustnative_types::Scalar;
 

@@ -352,6 +352,49 @@ impl WheelDelta {
     pub const DETENT: i32 = 120;
 }
 
+/// The part of a scroll that made no whole unit yet, which a backend keeps
+/// for each window and adds to what comes next: a touchpad scrolls slowly by
+/// many movements of less than one unit, and none of them may be lost.
+///
+/// # Example
+///
+/// ```
+/// use rustnative_core::WheelRemainder;
+///
+/// let mut remainder = WheelRemainder::default();
+/// assert_eq!(remainder.add(0.0, 0.6), None);
+/// assert_eq!(remainder.add(0.0, 0.6), Some((0, 1)));
+/// assert_eq!(remainder.add(0.0, 0.8), Some((0, 1)));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct WheelRemainder {
+    x: f64,
+    y: f64,
+}
+
+impl WheelRemainder {
+    /// Adds a movement, and takes out the whole units there are now: `None`
+    /// while there are none, when nothing scrolls and no component hears of
+    /// it.
+    #[must_use = "the units are taken out"]
+    pub fn add(&mut self, x: f64, y: f64) -> Option<(i32, i32)> {
+        let units = (whole(&mut self.x, x), whole(&mut self.y, y));
+        (units != (0, 0)).then_some(units)
+    }
+}
+
+/// Adds `more` to `rest` and takes out the whole part.
+fn whole(rest: &mut f64, more: f64) -> i32 {
+    /// Three thirds are a whole, also as `f64` adds them.
+    const ROUNDING: f64 = 1e-6;
+    let sum = if more.is_finite() { *rest + more } else { *rest };
+    let units = (sum + ROUNDING.copysign(sum)).trunc();
+    *rest = sum - units;
+    #[allow(clippy::cast_possible_truncation, reason = "whole; a cast of more than fits saturates")]
+    let units = units as i32;
+    units
+}
+
 /// Tilt-X/tilt-Y in degrees to altitude and azimuth in radians (Pointer
 /// Events level 3, "converting between tiltX/tiltY and altitudeAngle/
 /// azimuthAngle").
@@ -395,6 +438,21 @@ mod tests {
         assert!(close(altitude, FRAC_PI_4) && close(azimuth, 3.0 * FRAC_PI_2), "toward -y");
         let (altitude, azimuth) = pen(-90.0, 0.0);
         assert!(close(altitude, 0.0) && close(azimuth, PI), "flat along -x");
+    }
+
+    #[test]
+    fn small_scrolls_add_up_to_what_a_large_one_makes() {
+        for (part, times, whole) in [(1.0 / 3.0, 300, 100), (-0.1, 1_000, -100), (0.4, 5, 2)] {
+            let mut remainder = WheelRemainder::default();
+            let moved = (0..times).filter_map(|_| remainder.add(part, -part));
+            let sum = moved.fold((0, 0), |sum, by| (sum.0 + by.0, sum.1 + by.1));
+            assert_eq!(sum, (whole, -whole), "{times} times {part}");
+        }
+        let mut remainder = WheelRemainder::default();
+        assert_eq!(remainder.add(0.9, 0.0), None);
+        assert_eq!(remainder.add(-0.5, 0.0), None, "back again");
+        assert_eq!(remainder.add(f64::NAN, 7.5), Some((0, 7)));
+        assert_eq!(remainder.add(0.6, 0.0), Some((1, 0)), "what is no number is not kept");
     }
 
     #[test]

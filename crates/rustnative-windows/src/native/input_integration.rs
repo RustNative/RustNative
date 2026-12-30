@@ -470,6 +470,29 @@ fn native_wheel_goes_to_interested_nodes_and_scrolls_containers_without_renderin
     assert!(screen_rect(first_row).top < before, "the container's content moved up natively");
 }
 
+/// Catches: the thirds of a small wheel movement dropped. A touchpad that
+/// moves by 1 or 2 at a time scrolled nothing.
+#[test]
+fn native_small_wheel_movements_scroll_as_far_as_a_large_one() {
+    let moved = |delta: i16, times: usize| {
+        let fixture = Fixture::new();
+        let mut application = fixture.application(false);
+        // SAFETY: `application` outlives `harness`.
+        let mut harness = unsafe { NativeHarness::attach(&mut application) };
+        let top = harness.hwnd(WindowId::PRIMARY);
+        let row = harness.expect_control(WindowId::PRIMARY, "row0");
+        let at = screen_center(harness.expect_control(WindowId::PRIMARY, "scroller"));
+        let before = screen_rect(row).top;
+        for _ in 0..times {
+            harness.post(top, WM_MOUSEWHEEL, wheel_wparam(delta), client_point(at.x, at.y));
+        }
+        before - screen_rect(row).top
+    };
+    let notch = moved(-60, 1);
+    assert!(notch > 0, "{notch}");
+    assert_eq!((moved(-1, 60), moved(-2, 30)), (notch, notch));
+}
+
 /// Holds Ctrl in this thread's keyboard state for its lifetime, as a real
 /// Ctrl press would have — which is what `GetKeyState` reads.
 struct CtrlHeld([u8; 256]);

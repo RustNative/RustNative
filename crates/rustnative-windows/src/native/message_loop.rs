@@ -354,7 +354,10 @@ fn wheel(runtime: &mut Runtime, message: &MSG) -> MessageFlow {
         reason = "the high word is the signed wheel delta, reinterpreted as `GET_WHEEL_DELTA_WPARAM` does"
     )]
     let delta = super::util::hiword(message.wParam) as i16;
-    runtime.renderer.scroll_container(id, 0, -(i32::from(delta) / 3).clamp(-120, 120));
+    let by = -f64::from(delta) / 3.0;
+    if let Some((_, by)) = runtime.input.pointer.wheel.add(0.0, by) {
+        runtime.renderer.scroll_container(id, 0, by.clamp(-120, 120));
+    }
     // Scrolling past the edge of a virtual list's realized items is the
     // one thing a scroll *does* reach a component for.
     super::virtual_list::after_render(runtime);

@@ -974,7 +974,7 @@ pub use input::{
     GamepadInput, GamepadPoller, GamepadSource, GamepadState, Gesture, GestureConfig,
     GestureConflict, GesturePhase, GesturePolicy, GestureRecognizer, InputInterest, KeyCode,
     KeyModifiers, PointerButton, PointerButtons, PointerEvent, PointerKind, PointerPhase, Scalar,
-    WheelDelta, Winner, arbitrate,
+    WheelDelta, WheelRemainder, Winner, arbitrate,
 };
 pub use kind::NodeKind;
 pub use layout::{

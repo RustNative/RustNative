@@ -47,7 +47,7 @@ use std::time::Instant;
 
 use rustnative_core::{
     Event, GestureRecognizer, InputInterest, InputRequest, NodeId, Point, PointerButton,
-    PointerButtons, PointerEvent, PointerKind, PointerPhase, WheelDelta,
+    PointerButtons, PointerEvent, PointerKind, PointerPhase, WheelDelta, WheelRemainder,
 };
 use windows_sys::Win32::Foundation::{HWND, POINT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
@@ -123,6 +123,8 @@ pub(crate) struct PointerState {
     hover: Option<NodeId>,
     captures: HashMap<u32, Capture>,
     recognizers: HashMap<NodeId, GestureRecognizer>,
+    /// What containers were not scrolled by yet.
+    pub(crate) wheel: WheelRemainder,
 }
 
 impl Default for PointerState {
@@ -132,6 +134,7 @@ impl Default for PointerState {
             hover: None,
             captures: HashMap::new(),
             recognizers: HashMap::new(),
+            wheel: WheelRemainder::default(),
         }
     }
 }

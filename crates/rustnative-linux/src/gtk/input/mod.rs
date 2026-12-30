@@ -30,7 +30,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use rustnative_core::{
     ClipboardAction, Composition, Event, GestureRecognizer, InputRequest, KeyCode, KeyModifiers,
-    NodeId, PointerButtons, Rect, TreeSnapshot, WindowId,
+    NodeId, PointerButtons, Rect, TreeSnapshot, WheelRemainder, WindowId,
 };
 
 pub(crate) use drop::sync_drop_target;
@@ -57,6 +57,8 @@ pub(crate) struct InputState {
     kept: Option<Focus>,
     /// Back and Forward, while held.
     pub(crate) side_buttons: PointerButtons,
+    /// What no component was told of a scroll yet.
+    pub(crate) wheel: WheelRemainder,
     /// Where each node said its caret is, in its own coordinates.
     pub(crate) carets: HashMap<NodeId, Rect>,
     /// What the input method was last told of it, in its client's.
@@ -90,6 +92,7 @@ impl Default for InputState {
             focus_place: rustnative_core::FocusPlace::default(),
             kept: None,
             side_buttons: PointerButtons::none(),
+            wheel: WheelRemainder::default(),
             carets: HashMap::new(),
             caret_told: None,
             drop_effect: rustnative_core::DropEffect::None,

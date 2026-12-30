@@ -22,8 +22,8 @@ use gtk::glib;
 use gtk::prelude::*;
 use rustnative_core::{
     Event, Gesture, GestureConflict, InputInterest, InputRequest, KeyModifiers, NodeId, Point,
-    PointerButton, PointerButtons, PointerEvent, PointerKind, PointerPhase, WheelDelta, WindowId,
-    Winner,
+    PointerButton, PointerButtons, PointerEvent, PointerKind, PointerPhase, WheelDelta,
+    WheelRemainder, WindowId, Winner,
 };
 
 use super::super::backend::{Work, answer, post};
@@ -71,7 +71,28 @@ pub(crate) enum Raw {
     /// The pointer left the window.
     Left,
     /// A scroll at a point.
-    Scroll { x: f64, y: f64, delta: WheelDelta },
+    Scroll { x: f64, y: f64, by: Scrolled },
+}
+
+/// A scroll in reading direction (positive y scrolls down), as fine as the
+/// device tells it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Scrolled {
+    /// In the units of [`WheelDelta::Lines`].
+    Lines(f64, f64),
+    /// In the units of [`WheelDelta::Pixels`].
+    Pixels(f64, f64),
+}
+
+impl Scrolled {
+    /// What a component is told, with what `remainder` had; nothing while it
+    /// is less than one unit.
+    pub(crate) fn delta(self, remainder: &mut WheelRemainder) -> Option<WheelDelta> {
+        match self {
+            Self::Lines(x, y) => remainder.add(x, y).map(|(x, y)| WheelDelta::Lines { x, y }),
+            Self::Pixels(x, y) => remainder.add(x, y).map(|(x, y)| WheelDelta::Pixels { x, y }),
+        }
+    }
 }
 
 /// The legacy controller's handler.
@@ -124,34 +145,20 @@ pub(crate) fn buttons_of(state: gdk::ModifierType) -> PointerButtons {
     buttons
 }
 
-/// A scroll event's delta, in reading direction (positive y scrolls down).
-pub(crate) fn wheel_delta(
+/// What a scroll event says.
+fn scrolled(
     direction: gdk::ScrollDirection,
-    deltas: (f64, f64),
+    (dx, dy): (f64, f64),
     wheel_units: bool,
-) -> Option<WheelDelta> {
-    let notch = WheelDelta::DETENT;
+) -> Option<Scrolled> {
+    let notch = f64::from(WheelDelta::DETENT);
     Some(match direction {
-        gdk::ScrollDirection::Up => WheelDelta::Lines { x: 0, y: -notch },
-        gdk::ScrollDirection::Down => WheelDelta::Lines { x: 0, y: notch },
-        gdk::ScrollDirection::Left => WheelDelta::Lines { x: -notch, y: 0 },
-        gdk::ScrollDirection::Right => WheelDelta::Lines { x: notch, y: 0 },
-        gdk::ScrollDirection::Smooth => {
-            let (dx, dy) = deltas;
-            #[allow(
-                clippy::cast_possible_truncation,
-                reason = "a scroll delta, rounded; far inside i32's range"
-            )]
-            let scaled = |value: f64, by: f64| (value * by).round() as i32;
-            if wheel_units {
-                WheelDelta::Lines {
-                    x: scaled(dx, f64::from(notch)),
-                    y: scaled(dy, f64::from(notch)),
-                }
-            } else {
-                WheelDelta::Pixels { x: scaled(dx, 1.0), y: scaled(dy, 1.0) }
-            }
-        }
+        gdk::ScrollDirection::Up => Scrolled::Lines(0.0, -notch),
+        gdk::ScrollDirection::Down => Scrolled::Lines(0.0, notch),
+        gdk::ScrollDirection::Left => Scrolled::Lines(-notch, 0.0),
+        gdk::ScrollDirection::Right => Scrolled::Lines(notch, 0.0),
+        gdk::ScrollDirection::Smooth if wheel_units => Scrolled::Lines(dx * notch, dy * notch),
+        gdk::ScrollDirection::Smooth => Scrolled::Pixels(dx, dy),
         _ => return None,
     })
 }
@@ -228,8 +235,8 @@ fn translate(native: &gtk::Native, root: &RnLayout, event: &gdk::Event) -> Optio
             let scroll = event.downcast_ref::<gdk::ScrollEvent>()?;
             let (x, y) = at()?;
             let wheel_units = scroll.unit() == gdk::ScrollUnit::Wheel;
-            let delta = wheel_delta(scroll.direction(), scroll.deltas(), wheel_units)?;
-            Some(Raw::Scroll { x, y, delta })
+            let by = scrolled(scroll.direction(), scroll.deltas(), wheel_units)?;
+            Some(Raw::Scroll { x, y, by })
         }
         _ => None,
     }
@@ -340,7 +347,7 @@ impl WindowRegistry {
                 self.set_hover(window, None)?;
                 Ok(glib::Propagation::Proceed)
             }
-            Raw::Scroll { x, y, delta } => {
+            Raw::Scroll { x, y, by } => {
                 let under = node_at(runtime, x, y);
                 let Some(target) = interested(runtime, under, InputInterest::wants_wheel) else {
                     return Ok(glib::Propagation::Proceed);
@@ -350,7 +357,9 @@ impl WindowRegistry {
                 if scroll_container_below(runtime, under, target) {
                     return Ok(glib::Propagation::Proceed);
                 }
-                self.dispatch(window, Event::Wheel { target, delta })?;
+                if let Some(delta) = by.delta(&mut runtime.input.wheel) {
+                    self.dispatch(window, Event::Wheel { target, delta })?;
+                }
                 Ok(glib::Propagation::Stop)
             }
             Raw::Sample {
@@ -653,20 +662,24 @@ mod tests {
     #[test]
     fn scroll_directions_are_in_reading_direction() {
         let notch = WheelDelta::DETENT;
+        let mut remainder = WheelRemainder::default();
+        let mut told = |direction, deltas, wheel_units| {
+            scrolled(direction, deltas, wheel_units)?.delta(&mut remainder)
+        };
         assert_eq!(
-            wheel_delta(gdk::ScrollDirection::Down, (0.0, 0.0), true),
+            told(gdk::ScrollDirection::Down, (0.0, 0.0), true),
             Some(WheelDelta::Lines { x: 0, y: notch })
         );
         assert_eq!(
-            wheel_delta(gdk::ScrollDirection::Up, (0.0, 0.0), true),
+            told(gdk::ScrollDirection::Up, (0.0, 0.0), true),
             Some(WheelDelta::Lines { x: 0, y: -notch })
         );
         assert_eq!(
-            wheel_delta(gdk::ScrollDirection::Smooth, (0.0, 0.5), true),
+            told(gdk::ScrollDirection::Smooth, (0.0, 0.5), true),
             Some(WheelDelta::Lines { x: 0, y: notch / 2 })
         );
         assert_eq!(
-            wheel_delta(gdk::ScrollDirection::Smooth, (3.0, -12.4), false),
+            told(gdk::ScrollDirection::Smooth, (3.0, -12.4), false),
             Some(WheelDelta::Pixels { x: 3, y: -12 })
         );
     }

@@ -24,7 +24,7 @@ use rustnative_core::{
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::backend::{Work, post};
-use super::input::pointer::Raw;
+use super::input::pointer::{Raw, Scrolled};
 use super::testing::{Harness, on_gtk, pump_until};
 
 const SAVE: CommandId = CommandId::new("test.save");
@@ -297,15 +297,18 @@ fn pointer_samples_reach_the_interested_node_in_its_coordinates() {
         );
 
         // A wheel over the pad is the pad's, and GTK does not also scroll.
-        let propagation = route(Raw::Scroll {
-            x: x + 5.0,
-            y: y + 5.0,
-            delta: WheelDelta::Lines { x: 0, y: 120 },
-        });
-        assert_eq!(propagation, Some(gtk::glib::Propagation::Stop));
-        assert!(
-            log.borrow()
-                .contains(&Event::Wheel { target: pad, delta: WheelDelta::Lines { x: 0, y: 120 } })
+        let scroll = |by| route(Raw::Scroll { x: x + 5.0, y: y + 5.0, by });
+        assert_eq!(scroll(Scrolled::Lines(0.0, 120.0)), Some(gtk::glib::Propagation::Stop));
+        // A touchpad's small movements add up: none is lost, and none is told
+        // as nothing.
+        for _ in 0..5 {
+            assert_eq!(scroll(Scrolled::Pixels(0.0, 0.4)), Some(gtk::glib::Propagation::Stop));
+        }
+        let wheel = |delta| Event::Wheel { target: pad, delta };
+        let pixel = wheel(WheelDelta::Pixels { x: 0, y: 1 });
+        assert_eq!(
+            events(&log, |event| matches!(event, Event::Wheel { .. })),
+            [wheel(WheelDelta::Lines { x: 0, y: 120 }), pixel.clone(), pixel]
         );
 
         route(Raw::Left);
