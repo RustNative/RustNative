@@ -15,9 +15,10 @@
 //! measure's mean per hour. A slope over `--max-slope-pct-per-hour`
 //! (for threads, only when their floor rose too — see [`floor_rise`]: the
 //! system's pool workers come and go, a leaked thread stays), a scenario
-//! that exits, never finishes a first round, or stops finishing
-//! rounds, or a process that cannot be read [`MISSES`] times in a row,
-//! fails the run (exit 1). A sample that cannot be read is skipped.
+//! that exits, never finishes a first round, or finishes none for a while
+//! anywhere in the run (see [`stall`]), or a process that cannot be read
+//! [`MISSES`] times in a row, fails the run (exit 1). A sample that cannot
+//! be read is skipped.
 
 use std::io::{BufRead, BufReader, Write as _};
 use std::path::{Path, PathBuf};
@@ -342,6 +343,29 @@ pub fn run(here: &Path, options: &Options, edits: Edits) -> Result<()> {
     verdict(scenario, &samples, max)
 }
 
+/// How long a scenario may go without finishing a round, in seconds. Its
+/// rounds take milliseconds, or a second where one hashes a password.
+const STANDSTILL: f64 = 60.0;
+
+/// The same in a run too short for [`STANDSTILL`]: a fifth of it, but not
+/// less than this.
+const SHORT_STANDSTILL: f64 = 10.0;
+
+/// Where a scenario stood still for longer than it may, warm-up included:
+/// the seconds into the run at which its rounds stopped, and for how long.
+/// Counted between samples that show the same number of rounds, so a sample
+/// that is missing never makes a standstill longer than it was. What begins
+/// less than that long before the end is not seen.
+fn stall(samples: &[Sample]) -> Option<(f64, f64)> {
+    let whole = samples.last()?.seconds - samples.first()?.seconds;
+    let allowed = (whole / 5.0).clamp(SHORT_STANDSTILL, STANDSTILL);
+    samples
+        .chunk_by(|one, next| one.ops == next.ops)
+        .filter_map(|same| Some((same.first()?.seconds, same.last()?.seconds)))
+        .map(|(from, to)| (from, to - from))
+        .find(|(_, stood)| *stood > allowed)
+}
+
 /// Prints each measure's slope; fails on a slope over `max`, too few
 /// samples, or a scenario that stopped finishing rounds.
 fn verdict(scenario: Scenario, samples: &[Sample], max: f64) -> Result<()> {
@@ -357,6 +381,12 @@ fn verdict(scenario: Scenario, samples: &[Sample], max: f64) -> Result<()> {
     if last <= warm {
         return Err(Error::Failed(format!(
             "soak: {name} finished no round after warm-up ({last} in all): it stalled"
+        )));
+    }
+    if let Some((from, stood)) = stall(samples) {
+        return Err(Error::Failed(format!(
+            "soak: {name} finished no round for {stood:.0} s, from {from:.0} s into the run on: \
+             it stalled"
         )));
     }
     println!("soak: {name}: {} samples, {last} rounds", samples.len());
@@ -517,6 +547,46 @@ mod tests {
                 sample
             })
             .collect()
+    }
+
+    // Found in the review of the command line, 7: only a run that finished
+    // no round at all after its warm-up failed. A deadlock two hours into
+    // eight passed, with every measure flat.
+    #[test]
+    fn a_stall_fails_whenever_in_the_run_it_begins() {
+        // `ops` counted once a second, but for the seconds of the stall.
+        let stalling = |samples: u32, every: f64, from: f64, until: f64| -> Vec<Sample> {
+            (0..samples)
+                .map(|step| {
+                    let seconds = f64::from(step) * every;
+                    let stood = (seconds.min(until) - from).max(0.0);
+                    let ops = sample(1.0 + seconds - stood, 100.0).ops;
+                    Sample { ops, ..sample(seconds, 100.0) }
+                })
+                .collect()
+        };
+        let hour = |from: f64, until: f64| {
+            verdict(Scenario::Durable, &stalling(361, 10.0, from, until), 5.0)
+        };
+        for minute in [0.0, 1.0, 12.0, 15.0, 30.0, 45.0, 58.0] {
+            let error = hour(minute * 60.0, f64::INFINITY).expect_err(&format!("at {minute} min"));
+            assert!(error.to_string().ends_with("it stalled"), "{error}");
+        }
+        // It went on by itself after two minutes, as a wait with a limit does.
+        let error = hour(1800.0, 1920.0).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "soak: durable finished no round for 120 s, from 1800 s into the run on: it stalled"
+        );
+        // A round of half a minute is slow, and one that is still running at
+        // the end was not waited for.
+        hour(1800.0, 1830.0).unwrap();
+        hour(3570.0, f64::INFINITY).unwrap();
+        // Three minutes, sampled every six seconds.
+        let short =
+            |from: f64| verdict(Scenario::Durable, &stalling(31, 6.0, from, f64::INFINITY), 5.0);
+        short(100.0).unwrap_err();
+        short(160.0).unwrap();
     }
 
     // U32 fix round 1, F-7: passing a thread count whose fit rose by at

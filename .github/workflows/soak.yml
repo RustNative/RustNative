@@ -4,7 +4,8 @@ name: Soak
 # (`rustnative soak`, `examples/soak-app`) runs for hours each Sunday and
 # fails when its resident memory, live heap, handles, or threads grow
 # faster than the limit — the least-squares slope over the last 80 % of
-# the samples, in percent of the mean per hour. The samples are kept as an
+# the samples, in percent of the mean per hour — or when it finishes no
+# round for more than a minute anywhere in the run. The samples are kept as an
 # artifact. It blocks nothing but release tags: `release.yml` refuses to
 # publish unless this workflow's latest finished run on master passed.
 #
