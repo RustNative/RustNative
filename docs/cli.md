@@ -27,7 +27,10 @@ describes every command; the other pages here describe what each is for.
   archives over 4 GiB or 65 535 files.
 - `SOURCE_DATE_EPOCH` has to be a number when it is set.
 - `package android` fails when Gradle leaves more than one package.
-- `package` refuses `--sign`, `--password-env`, and `--appinstaller` where no
+- `package windows --sign` says when the signature has no time stamp: Windows
+  does not install the package once the certificate has expired. `--timestamp
+  URL` names the RFC 3161 server that stamps it. No server is asked without it.
+- `package` refuses `--sign`, `--password-env`, `--timestamp`, and `--appinstaller` where no
   MSIX is made: for every platform but `windows`, and with `--format zip`. It
   ignored them.
 
@@ -45,6 +48,9 @@ describes every command; the other pages here describe what each is for.
 - A budget file starts with `schema = 2`, and `optional` is the reason a key
   may go unmeasured (`optional = "only with --build-times"`), not `true`.
   `rustnative bench --check` fails when nothing was measured.
+- `rustnative soak` fails when a scenario finishes no round for more than a
+  minute anywhere in the run (a fifth of a run under five minutes). It failed
+  only one that finished none at all after its warm-up.
 - `artifact_size_kb` is the size of an application as it ships
   (`examples/reference-app`, or `examples/tui-demo` in the terminal), not of
   the bench harness. Do not compare it with earlier reports.

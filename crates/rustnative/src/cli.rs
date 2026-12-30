@@ -395,6 +395,11 @@ enum Command {
         /// The environment variable holding the certificate's password.
         #[arg(long, value_name = "VAR", requires = "sign")]
         password_env: Option<String>,
+        /// The time stamp server (RFC 3161) `signtool` asks to stamp the
+        /// signature, which then outlasts the certificate. Without one no
+        /// server is asked.
+        #[arg(long, value_name = "URL", requires = "sign")]
+        timestamp: Option<String>,
         /// Also write an `.appinstaller` file for an MSIX published under
         /// this URL (a folder URL: the package and the file go there), so
         /// App Installer updates the installed copies.
@@ -427,7 +432,7 @@ impl Cli {
         let here = std::env::current_dir()
             .map_err(|cause| Error::Io { what: "find the current folder".to_owned(), cause })?;
         if let Command::Package { platform, format, sign, appinstaller, .. } = &self.command {
-            // `--password-env` does not go without `--sign`.
+            // `--password-env` and `--timestamp` do not go without `--sign`.
             for (option, given) in
                 [("--sign", sign.is_some()), ("--appinstaller", appinstaller.is_some())]
             {
@@ -798,7 +803,7 @@ impl Cli {
                 }
                 Ok(())
             }
-            Command::Package { platform, format, sign, password_env, appinstaller } => {
+            Command::Package { platform, format, sign, password_env, timestamp, appinstaller } => {
                 if platform.backend().is_none() {
                     return Err(Error::NoBackend {
                         platform,
@@ -809,8 +814,11 @@ impl Cli {
                     return Err(Error::Usage("Windows packages are zip, msix, or all".to_owned()));
                 }
                 let project = Project::find(&here)?;
-                let signing = sign
-                    .map(|certificate| crate::package::sign::Signing { certificate, password_env });
+                let signing = sign.map(|certificate| crate::package::sign::Signing {
+                    certificate,
+                    password_env,
+                    timestamp,
+                });
                 let produced = crate::package::package(
                     &project.root,
                     &project.config,

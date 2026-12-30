@@ -1356,6 +1356,12 @@ rustnative package windows --format msix    # installable package, identity from
 rustnative package windows --format all --sign cert.pfx --password-env CERT_PASSWORD
 ```
 
+A signature ends with its certificate: after that day Windows does not install
+the package. Add `--timestamp URL`, the address of your certificate issuer's
+RFC 3161 time stamp server, and it stays good. `signtool` then sends the
+signature's hash to that server; without the option nothing is sent, and the
+command says that the stamp is missing.
+
 The password stays in the variable: a certificate that has one is put in a
 certificate store made for this one signing, `signtool` is given its
 thumbprint, and the store is removed.

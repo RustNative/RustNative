@@ -182,6 +182,22 @@ fn an_msix_s_options_are_refused_for_every_other_package() {
     assert!(stderr(&output).contains("no backend for macos yet"), "{}", stderr(&output));
 }
 
+// `packaging.rs` said the same of a project that was built already.
+#[test]
+fn a_certificate_that_is_not_there_is_named_before_the_build() {
+    let project = new_project("sign-first");
+    // A build would say this.
+    std::fs::write(project.join("src/lib.rs"), "compile_error!(\"built\");").unwrap();
+    let output = rustnative()
+        .current_dir(&project)
+        .args(["package", "windows", "--format", "msix", "--sign", "no-such.pfx"])
+        .output()
+        .unwrap();
+    let error = stderr(&output);
+    assert_eq!(output.status.code(), Some(2), "{error}");
+    assert!(error.contains("no-such.pfx") && !error.contains("built"), "{error}");
+}
+
 #[test]
 fn an_unknown_platform_is_a_usage_error() {
     let project = new_project("unknown-platform");

@@ -155,10 +155,11 @@ pub fn package(
     format: Format,
     signing: Option<&sign::Signing>,
 ) -> Result<Vec<PathBuf>> {
-    if signing.is_some() {
-        // Checked before the build, so a missing publisher is not found
-        // after a long compile.
+    if let Some(signing) = signing {
+        // Checked before the build, so what is missing is not found after a
+        // long compile.
         sign::check_publisher(config.app.publisher.as_deref())?;
+        sign::check(signing)?;
     }
     cargo::run(root, ["build", "--release"])?;
 

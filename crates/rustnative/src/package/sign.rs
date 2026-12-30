@@ -30,6 +30,21 @@ pub struct Signing {
     pub certificate: PathBuf,
     /// The environment variable holding its password, if it has one.
     pub password_env: Option<String>,
+    /// The time stamp server (RFC 3161) that `signtool` asks to stamp the
+    /// signature, if one is named. There is no default: the request goes to
+    /// whoever runs that server.
+    pub timestamp: Option<String>,
+}
+
+impl Signing {
+    /// What the person has to know of a signature with no time stamp.
+    fn ends_with_the_certificate(&self) -> Option<&'static str> {
+        self.timestamp.is_none().then_some(
+            "package: the signature has no time stamp, so it ends with the certificate: Windows \
+             does not install the package after that day. `--timestamp URL` names a server that \
+             stamps it.",
+        )
+    }
 }
 
 /// The certificate `signtool` is to sign with.
@@ -41,8 +56,13 @@ enum Certificate<'a> {
     Store { store: &'a str, thumbprint: &'a str },
 }
 
-/// The `signtool sign` arguments for `package`.
-fn arguments(certificate: &Certificate<'_>, package: &Path) -> Vec<OsString> {
+/// The `signtool sign` arguments for `package`, stamped by the server
+/// `timestamp` if there is one.
+fn arguments(
+    certificate: &Certificate<'_>,
+    timestamp: Option<&str>,
+    package: &Path,
+) -> Vec<OsString> {
     // SHA-256: SHA-1 signatures are not accepted by Windows for MSIX.
     let mut arguments = ["sign", "/fd", "SHA256"].map(OsString::from).to_vec();
     match certificate {
@@ -53,13 +73,26 @@ fn arguments(certificate: &Certificate<'_>, package: &Path) -> Vec<OsString> {
             arguments.extend(["/s", *store, "/sha1", *thumbprint].map(OsString::from));
         }
     }
+    if let Some(server) = timestamp {
+        // `/td` is the stamp's own digest, SHA-1 if it is not given.
+        arguments.extend(["/tr", server, "/td", "SHA256"].map(OsString::from));
+    }
     arguments.push(package.as_os_str().to_owned());
     arguments
 }
 
-/// Checks that the certificate and its password are there, before anything
-/// is run with them.
-fn check(signing: &Signing) -> Result<()> {
+/// Checks that the certificate and its password are there, and that the
+/// time stamp server is an address, before anything is run with them.
+pub(super) fn check(signing: &Signing) -> Result<()> {
+    if let Some(server) = &signing.timestamp {
+        let address = server.strip_prefix("http://").or_else(|| server.strip_prefix("https://"));
+        if address.is_none_or(|host| host.is_empty() || host.starts_with('/')) {
+            return Err(Error::Usage(format!(
+                "--timestamp takes the address of a server, `http://…` or `https://…`, not \
+                 `{server}`"
+            )));
+        }
+    }
     if !signing.certificate.is_file() {
         return Err(Error::Usage(format!(
             "{} is not a certificate file",
@@ -210,7 +243,7 @@ pub fn sign(signtool: &Path, signing: &Signing, package: &Path) -> Result<()> {
         Certificate::Store { store: &store.name, thumbprint: &store.thumbprint }
     });
     let mut command = Command::new(signtool);
-    command.args(arguments(&certificate, package));
+    command.args(arguments(&certificate, signing.timestamp.as_deref(), package));
     if let Some(variable) = &signing.password_env {
         command.env_remove(variable);
     }
@@ -218,6 +251,9 @@ pub fn sign(signtool: &Path, signing: &Signing, package: &Path) -> Result<()> {
         crate::toolchain::start_error("signtool", "install the Windows SDK", &command, cause)
     })?;
     if output.status.success() {
+        if let Some(line) = signing.ends_with_the_certificate() {
+            eprintln!("{line}");
+        }
         return Ok(());
     }
     // `signtool`'s own message says exactly what went wrong (a wrong
@@ -244,7 +280,7 @@ mod tests {
     fn the_arguments_ask_for_a_sha256_signature_and_never_hold_a_password() {
         let package = Path::new("demo.msix");
         let text = |certificate: &Certificate<'_>| -> Vec<String> {
-            let arguments = arguments(certificate, package);
+            let arguments = arguments(certificate, None, package);
             arguments.into_iter().map(|argument| argument.into_string().unwrap()).collect()
         };
         assert_eq!(
@@ -269,16 +305,63 @@ mod tests {
         let signing = Signing {
             certificate: certificate.clone(),
             password_env: Some("RUSTNATIVE_TEST_NO_SUCH_VARIABLE".to_owned()),
+            timestamp: None,
         };
         let error = check(&signing).expect_err("refused");
         assert!(error.to_string().contains("RUSTNATIVE_TEST_NO_SUCH_VARIABLE"), "{error}");
         std::fs::remove_file(certificate).ok();
     }
 
+    // Found in the review of packaging, 12: a package signed in time could
+    // not be installed any more once its certificate had expired.
+    #[test]
+    fn a_server_stamps_the_signature_only_when_it_is_named() {
+        let certificate = Certificate::File(Path::new("demo.pfx"));
+        let with = |server| arguments(&certificate, server, Path::new("demo.msix"));
+        assert_eq!(
+            with(Some("http://stamps.invalid/rfc3161")),
+            [
+                "sign",
+                "/fd",
+                "SHA256",
+                "/f",
+                "demo.pfx",
+                "/tr",
+                "http://stamps.invalid/rfc3161",
+                "/td",
+                "SHA256",
+                "demo.msix"
+            ]
+        );
+        assert!(!with(None).iter().any(|argument| argument == "/tr"), "nobody is asked");
+
+        let file = self::certificate("stamp");
+        let signing = |server: Option<&str>| Signing {
+            certificate: file.clone(),
+            password_env: None,
+            timestamp: server.map(str::to_owned),
+        };
+        let line = signing(None).ends_with_the_certificate().expect("it is said");
+        assert!(line.contains("ends with the certificate") && line.contains("--timestamp"));
+        assert_eq!(signing(Some("http://stamps.invalid")).ends_with_the_certificate(), None);
+        // What is no server's address is refused before anything runs.
+        for server in ["http://stamps.invalid", "https://stamps.invalid/a"] {
+            check(&signing(Some(server))).unwrap();
+        }
+        for server in ["", "stamps.invalid", "/t", "http://", "http:///path", "file:///c"] {
+            let error = check(&signing(Some(server))).expect_err(server);
+            assert!(error.to_string().contains("--timestamp"), "{error}");
+        }
+        std::fs::remove_file(&file).unwrap();
+    }
+
     #[test]
     fn a_missing_certificate_is_refused() {
-        let signing =
-            Signing { certificate: PathBuf::from("no-such-file.pfx"), password_env: None };
+        let signing = Signing {
+            certificate: PathBuf::from("no-such-file.pfx"),
+            password_env: None,
+            timestamp: None,
+        };
         assert!(check(&signing).is_err());
     }
 
@@ -318,8 +401,11 @@ mod tests {
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
 
         let before = std::fs::metadata(&program).unwrap().len();
-        let signing =
-            Signing { certificate: certificate.clone(), password_env: Some("Path".to_owned()) };
+        let signing = Signing {
+            certificate: certificate.clone(),
+            password_env: Some("Path".to_owned()),
+            timestamp: None,
+        };
         sign(&signtool, &signing, &program).unwrap();
         assert!(std::fs::metadata(&program).unwrap().len() > before, "a signature was added");
         // Task 9.2: Windows finds one thing wrong with it, that nobody
@@ -340,7 +426,8 @@ mod tests {
         assert!(!left.status.success(), "the store was left behind");
 
         // The wrong password is reported, and leaves nothing either.
-        let wrong = Signing { certificate, password_env: Some("SystemRoot".to_owned()) };
+        let wrong =
+            Signing { certificate, password_env: Some("SystemRoot".to_owned()), timestamp: None };
         assert!(matches!(sign(&signtool, &wrong, &program), Err(Error::Failed(_))));
         std::fs::remove_dir_all(&folder).unwrap();
     }
