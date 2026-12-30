@@ -221,7 +221,7 @@ mod tests {
     /// One write of `bytes`, as they are or in several buffers, with empty
     /// ones between them; how often it had to wait is added to `waits`.
     async fn write(
-        to: &mut WriteDeadline<TcpStream>,
+        to: &mut WriteDeadline<impl AsyncWrite + Unpin>,
         bytes: &[u8],
         buffers: bool,
         waits: &mut usize,
@@ -253,13 +253,19 @@ mod tests {
             let (begun, mut taken) = (Instant::now(), 0);
             // How many windows that takes is the system's affair here: it says
             // when there is room, and a clock that stands still does not wait.
-            let error = loop {
-                match write(&mut server, &all[taken..], buffers, &mut 0).await {
-                    Ok(more) => taken += more,
-                    Err(error) => break error,
+            let ends = async {
+                loop {
+                    match write(&mut server, &all[taken..], buffers, &mut 0).await {
+                        Ok(more) => taken += more,
+                        Err(error) => break error,
+                    }
+                    assert!(taken < HELD, "the system holds {taken} bytes nobody reads");
                 }
-                assert!(taken < HELD, "the system holds {taken} bytes nobody reads");
             };
+            // An hour of that clock, which passes at once: a write that no
+            // limit ends would wait for ever.
+            let error = tokio::time::timeout(Duration::from_secs(3600), ends).await;
+            let error = error.expect("a write to a peer that reads nothing ends");
             let after = begun.elapsed();
             tokio::time::resume();
             println!("in buffers {buffers}: {taken} bytes taken, cut off after {after:?}");
@@ -305,8 +311,9 @@ mod tests {
         assert_eq!((got.len(), first), (all.len(), None), "every byte once, in its place");
     }
 
-    /// A socket as Windows has it: it takes a write whole while less than 64 KiB
-    /// wait in it, and its peer reads `rate` bytes a second. Its flush waits
+    /// A socket as Windows has it: it takes a write whole, of several buffers
+    /// too, while less than 64 KiB wait in it, and its peer reads `rate` bytes a
+    /// second. Its flush waits
     /// while `flushing`.
     struct Socket {
         rate: u64,
@@ -350,6 +357,19 @@ mod tests {
             }
         }
 
+        fn poll_write_vectored(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            bufs: &[IoSlice<'_>],
+        ) -> Poll<io::Result<usize>> {
+            let whole: Vec<u8> = bufs.iter().flat_map(|buf| buf.iter().copied()).collect();
+            self.poll_write(cx, &whole)
+        }
+
+        fn is_write_vectored(&self) -> bool {
+            true
+        }
+
         fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
             if self.flushing { Poll::Pending } else { Poll::Ready(Ok(())) }
         }
@@ -359,15 +379,16 @@ mod tests {
         }
     }
 
-    /// 1 MiB to a peer that reads `rate` bytes a second, in windows of `window`
-    /// seconds: how much of it was taken, and the error that ended it before.
-    async fn send(window: u64, rate: u64) -> (usize, Option<io::ErrorKind>) {
+    /// 1 MiB, in one buffer or in several, to a peer that reads `rate` bytes a
+    /// second, in windows of `window` seconds: how much of it was taken, and the
+    /// error that ended it before.
+    async fn send(window: u64, rate: u64, buffers: bool) -> (usize, Option<io::ErrorKind>) {
         let all = vec![7; 1 << 20];
         let socket = Socket::new(rate);
         let mut to = WriteDeadline::new(socket, Duration::from_secs(window), MIN_SEND_RATE);
         let mut taken = 0;
         while taken < all.len() {
-            match poll_fn(|cx| Pin::new(&mut to).poll_write(cx, &all[taken..])).await {
+            match write(&mut to, &all[taken..], buffers, &mut 0).await {
                 Ok(more) => taken += more,
                 Err(error) => return (taken, Some(error.kind())),
             }
@@ -375,13 +396,17 @@ mod tests {
         (taken, None)
     }
 
+    /// Windows of some lengths, each with writes of one buffer and of several.
+    const WINDOWS: [(u64, bool); 6] =
+        [(5, false), (5, true), (10, false), (10, true), (30, false), (30, true)];
+
     // In pieces as large as a window's floor, such a reader is not seen to read
     // in every window.
     #[tokio::test(start_paused = true)]
     async fn a_reader_just_fast_enough_is_not_cut_off_in_a_window_of_any_length() {
-        for window in [5, 10, 30] {
+        for (window, buffers) in WINDOWS {
             for rate in [4200, 6000, 8192, 20_000] {
-                let sent = send(window, rate).await;
+                let sent = send(window, rate, buffers).await;
                 assert_eq!(sent, (1 << 20, None), "{rate} bytes/s, windows of {window} s");
             }
         }
@@ -389,11 +414,11 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_reader_just_too_slow_is_cut_off_in_a_window_of_any_length() {
-        for window in [5, 10, 30] {
+        for (window, buffers) in WINDOWS {
             let begun = Instant::now();
-            let (taken, error) = send(window, 3900).await;
+            let (taken, error) = send(window, 3900, buffers).await;
             println!(
-                "windows of {window} s: {taken} bytes taken, cut off after {:?}",
+                "windows of {window} s, in buffers {buffers}: {taken} bytes taken, cut off after {:?}",
                 begun.elapsed()
             );
             assert_eq!(error, Some(io::ErrorKind::TimedOut), "windows of {window} s, at {taken}");

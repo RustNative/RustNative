@@ -10,12 +10,16 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rustnative_server::app::{After, Outcome};
 use rustnative_server::{Security, ServerApp, get};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+
+/// What `/huge` answers with, in bytes.
+const HUGE: usize = 64 << 20;
 
 fn app(security: Security) -> ServerApp {
     ServerApp::new()
@@ -31,7 +35,7 @@ fn app(security: Security) -> ServerApp {
             .public(),
         )
         .route("/big", get(|| async { "x".repeat(16 << 20) }).public())
-        .route("/huge", get(|| async { "x".repeat(64 << 20) }).public())
+        .route("/huge", get(|| async { "x".repeat(HUGE) }).public())
         .route(
             "/panics",
             get(|| async {
@@ -320,10 +324,9 @@ async fn a_client_that_never_reads_its_response_gives_its_slot_back() {
 }
 
 // L9-F43: a client that keeps reading its response, but below
-// `min_send_rate`, is cut off too, and its slot serves another client. On
-// Windows this passes without the small pieces of `WriteDeadline` as well, so
-// it does not hold them: the tests in rustnative-core `listen/deadline.rs` and
-// `both_listeners_cut_a_client_off_that_does_not_read` (rustnative-sync) do.
+// `min_send_rate`, is cut off too, and its slot serves another client. Windows
+// takes a write whole for a client that has not read it, and the slot comes
+// free then too: what the client gets in the end tells the two apart.
 #[tokio::test]
 async fn a_client_that_reads_too_slowly_gives_its_slot_back() {
     let timeout = Duration::from_millis(500);
@@ -342,26 +345,37 @@ async fn a_client_that_reads_too_slowly_gives_its_slot_back() {
     // A few MB a second: well under the floor, but fast enough that no
     // single wait of the server's lasts the window, so a deadline on each
     // wait alone would never cut it off; the 64 MiB take many seconds.
-    let trickle = tokio::spawn(async move {
-        let mut buffer = [0u8; 8192];
-        loop {
-            match slow.read(&mut buffer).await {
-                Ok(0) | Err(_) => return,
-                Ok(_) => tokio::time::sleep(Duration::from_millis(1)).await,
+    let served = Arc::new(AtomicBool::new(false));
+    let trickle = tokio::spawn({
+        let served = Arc::clone(&served);
+        async move {
+            let (mut buffer, mut got) = ([0u8; 8192], 0);
+            loop {
+                match slow.read(&mut buffer).await {
+                    Ok(0) | Err(_) => return got,
+                    Ok(more) => got += more,
+                }
+                // Once the slot is free, only what is left of it counts.
+                if !served.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
             }
         }
     });
     let deadline = Instant::now() + timeout * 6;
     loop {
-        let served =
+        let answer =
             tokio::time::timeout(Duration::from_millis(500), fetch(address, "/ping")).await;
-        if served.is_ok_and(|response| response.contains("\r\npong\r\n")) {
+        if answer.is_ok_and(|response| response.contains("\r\npong\r\n")) {
             break;
         }
         assert!(Instant::now() < deadline, "the slow reader is cut off and its slot freed");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    trickle.abort();
+    served.store(true, Ordering::SeqCst);
+    let got = tokio::time::timeout(Duration::from_secs(30), trickle).await;
+    let got = got.expect("the connection ends").unwrap();
+    assert!(got < HUGE, "it got all {got} bytes and was not cut off");
 }
 
 // L9-F8: a handler that panics is a 500, not a reset connection, and one
