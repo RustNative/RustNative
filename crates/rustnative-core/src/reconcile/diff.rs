@@ -94,27 +94,31 @@ impl TreeDiff {
         let mut replaced = std::collections::HashMap::new();
         // In the order of the tree, and so the same in every run: a host that
         // puts each new object behind the others makes siblings in order.
-        let (old, new) = (previous.ordered_nodes(), next.ordered_nodes());
+        let new = families(next);
 
         // Remove deepest descendants first so platform backends can safely
         // dispose child objects before their logical parents.
-        let mut removals: Vec<_> =
-            old.into_iter().filter(|node| !next.contains(node.id)).cloned().collect();
+        let gone = |node: &&TreeNode| !next.contains(node.id);
+        let mut removals: Vec<_> = previous.nodes().filter(gone).cloned().collect();
+        if removals.len() > 1 {
+            // Only now is there an order, and a walk of the old tree to pay for it.
+            removals = previous.ordered_nodes().into_iter().filter(gone).cloned().collect();
+        }
         removals.sort_by_key(|node| std::cmp::Reverse(previous.depth(node.id)));
         layout_dirty |= !removals.is_empty();
         operations.extend(removals.into_iter().map(TreeOp::Remove));
 
         // Insert shallow nodes before descendants so native parents can exist
         // before their children.
-        let mut inserts: Vec<_> =
-            new.iter().filter(|node| !previous.contains(node.id)).copied().cloned().collect();
+        let made = new.iter().map(|(node, _)| *node).filter(|node| !previous.contains(node.id));
+        let mut inserts: Vec<_> = made.cloned().collect();
         inserts.sort_by_key(|node| next.depth(node.id));
         layout_dirty |= !inserts.is_empty();
         operations.extend(inserts.into_iter().map(TreeOp::Insert));
 
         // Existing nodes are updated only when their semantic data changed;
         // order/parent changes are represented separately as Move operations.
-        for &node in &new {
+        for &(node, _) in &new {
             tally(1);
             let Some(previous_node) = previous.get(node.id) else {
                 continue;
@@ -130,7 +134,7 @@ impl TreeDiff {
             }
         }
 
-        let moves = moves(previous, next, &new);
+        let moves = moves(previous, &new);
         for op in &moves {
             if let TreeOp::Move { id, .. } = op {
                 if let Some(old) = previous.get(*id) {
@@ -172,20 +176,33 @@ impl TreeDiff {
     }
 }
 
+/// The nodes of `tree` in its order, each with its children: one walk for both,
+/// as looking a node or its children up is most of what a diff costs.
+fn families(tree: &TreeSnapshot) -> Vec<(&TreeNode, Vec<&TreeNode>)> {
+    let mut ordered = Vec::with_capacity(tree.len());
+    let mut pending: Vec<&TreeNode> = tree.root().into_iter().collect();
+    while let Some(node) = pending.pop() {
+        let children: Vec<_> = tree.children_of(node.id).collect();
+        pending.extend(children.iter().rev());
+        ordered.push((node, children));
+    }
+    ordered
+}
+
 /// The moves from `previous` to `next`: each surviving node whose parent
 /// changed, and, among the siblings that kept their parent, those outside
 /// the longest run that is already in order — the fewest a reorder needs.
-/// `ordered` is `next`'s nodes in the order of the tree.
-fn moves(previous: &TreeSnapshot, next: &TreeSnapshot, ordered: &[&TreeNode]) -> Vec<TreeOp> {
+/// `next` is given as its [`families`].
+fn moves(previous: &TreeSnapshot, next: &[(&TreeNode, Vec<&TreeNode>)]) -> Vec<TreeOp> {
     let mut moves = Vec::new();
     let mut push = |node: &TreeNode| {
         moves.push(TreeOp::Move { id: node.id, parent: node.parent, index: node.index });
     };
-    for parent in ordered {
+    for (_, children) in next {
         tally(1);
-        let kept: Vec<(&TreeNode, usize)> = next
-            .children_of(parent.id)
-            .filter_map(|child| {
+        let kept: Vec<(&TreeNode, usize)> = children
+            .iter()
+            .filter_map(|&child| {
                 tally(1);
                 let old = previous.get(child.id).filter(|old| old.parent == child.parent)?;
                 Some((child, old.index))
@@ -198,7 +215,7 @@ fn moves(previous: &TreeSnapshot, next: &TreeSnapshot, ordered: &[&TreeNode]) ->
             }
         }
     }
-    for node in ordered {
+    for (node, _) in next {
         if previous.get(node.id).is_some_and(|old| old.parent != node.parent) {
             push(node);
         }
@@ -340,6 +357,10 @@ pub(super) fn classify(previous: &TreeNode, next: &TreeNode) -> Change {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
+
     use super::*;
     use crate::geometry::LayoutStyle;
     use crate::node::Node;
@@ -427,6 +448,164 @@ mod tests {
             (0..12).flat_map(|at| [Node::column(&keys[at], []), label(&format!("a-{at}"), "one")]);
         let flat = TreeSnapshot::from_node(&Node::column("root", flat)).unwrap();
         assert_eq!(of(&a, &flat)[3], named("a"));
+    }
+
+    /// The operations as they were worked out before `families`, by a walk of
+    /// both trees for every diff: slow, and plainly in the order of the tree.
+    fn by_two_walks(previous: &TreeSnapshot, next: &TreeSnapshot) -> [Vec<TreeOp>; 4] {
+        let (old, new) = (previous.ordered_nodes(), next.ordered_nodes());
+        let mut removals: Vec<_> =
+            old.into_iter().filter(|node| !next.contains(node.id)).cloned().collect();
+        removals.sort_by_key(|node| std::cmp::Reverse(previous.depth(node.id)));
+        let mut inserts: Vec<_> =
+            new.iter().filter(|node| !previous.contains(node.id)).copied().cloned().collect();
+        inserts.sort_by_key(|node| next.depth(node.id));
+        let changed = |node: &&&TreeNode| {
+            previous.get(node.id).is_some_and(|old| classify(old, node) != Change::None)
+        };
+        let updates = new.iter().filter(changed).map(|&node| TreeOp::Update(node.clone()));
+        let move_of =
+            |node: &TreeNode| TreeOp::Move { id: node.id, parent: node.parent, index: node.index };
+        let mut moves = Vec::new();
+        for parent in &new {
+            let kept: Vec<(&TreeNode, usize)> = next
+                .children_of(parent.id)
+                .filter_map(|child| {
+                    let old = previous.get(child.id).filter(|old| old.parent == child.parent)?;
+                    Some((child, old.index))
+                })
+                .collect();
+            let old_order: Vec<usize> = kept.iter().map(|(_, index)| *index).collect();
+            let stays = longest_in_order(&old_order);
+            moves.extend(
+                kept.iter().zip(stays).filter(|(_, stays)| !stays).map(|(it, _)| move_of(it.0)),
+            );
+        }
+        let elsewhere =
+            |node: &&&TreeNode| previous.get(node.id).is_some_and(|old| old.parent != node.parent);
+        moves.extend(new.iter().filter(elsewhere).map(|node| move_of(node)));
+        [
+            removals.into_iter().map(TreeOp::Remove).collect(),
+            inserts.into_iter().map(TreeOp::Insert).collect(),
+            updates.collect(),
+            moves,
+        ]
+    }
+
+    /// A tree of the keys drawn, each under one drawn before it. Every third
+    /// key is a label or a button, and has no children.
+    fn drawn(keys: &[usize], picks: &[usize]) -> TreeSnapshot {
+        fn node(at: usize, of: &[(usize, usize, usize)]) -> Node {
+            let (key, _, pick) = of[at];
+            let made = if key % 3 == 0 {
+                let text = ["one", "two"][pick % 2];
+                let made = if pick / 8 % 4 == 0 { Node::button } else { label };
+                made(&format!("k{key}"), text)
+            } else {
+                let under = (0..of.len()).filter(|&child| child != at && of[child].1 == at);
+                Node::column(format!("k{key}"), under.map(|child| node(child, of)))
+            };
+            made.with_opacity([1.0, 0.5][pick / 2 % 2])
+        }
+        // The root, then each with the place of its parent.
+        let mut of = vec![(1, 0, 0)];
+        for (&key, &pick) in keys.iter().zip(picks) {
+            let columns: Vec<usize> = (0..of.len()).filter(|&at| of[at].0 % 3 != 0).collect();
+            of.push((key + 2, columns[pick / 4 % columns.len()], pick));
+        }
+        TreeSnapshot::from_node(&node(0, &of)).unwrap()
+    }
+
+    /// Two trees: the second keeps some of the first one's places, or none, and
+    /// either may be empty.
+    fn two_trees() -> impl Strategy<Value = (TreeSnapshot, TreeSnapshot)> {
+        let keys = || Just((0..20).collect::<Vec<usize>>()).prop_shuffle();
+        let picks = || proptest::collection::vec(0_usize..4096, 0..20);
+        (keys(), picks(), keys(), picks(), any::<bool>(), 0_usize..20, 0..40).prop_map(
+            |(keys, picks, other_keys, other_picks, near, cut, empty)| {
+                let mut previous = drawn(&keys, &picks);
+                let mut next = if near {
+                    let mut near = (keys, picks);
+                    let cut = cut.min(near.1.len());
+                    near.0.drain(..cut);
+                    near.1.drain(..cut);
+                    for (pick, other) in near.1.iter_mut().zip(&other_picks).skip(cut) {
+                        *pick = *other;
+                    }
+                    drawn(&near.0, &near.1)
+                } else {
+                    drawn(&other_keys, &other_picks)
+                };
+                if empty < 2 {
+                    previous = TreeSnapshot::default();
+                }
+                if empty == 1 || empty == 2 {
+                    next = TreeSnapshot::default();
+                }
+                (previous, next)
+            },
+        )
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2_000))]
+
+        #[test]
+        fn a_diff_is_what_two_walks_of_the_trees_make_it((previous, next) in two_trees()) {
+            let diff = TreeDiff::between(&previous, &next);
+            prop_assert_eq!(diff.operations(), by_two_walks(&previous, &next).concat());
+            for op in diff.operations() {
+                if let TreeOp::Update(TreeNode { id, .. }) | TreeOp::Move { id, .. } = op {
+                    prop_assert_eq!(diff.previous(*id), previous.get(*id));
+                }
+            }
+        }
+    }
+
+    // What the test above compares. The draw is fixed here, so the count is the
+    // same on every machine, whatever number of cases that one is given.
+    #[test]
+    fn the_two_trees_drawn_differ_in_every_way() {
+        let mut runner = TestRunner::deterministic();
+        // Removals: one, several, one inside another, before one that stays.
+        // Moves: among siblings, and away. An insert before one that was there,
+        // another kind under the same key, and both trees empty.
+        let mut seen = [0_usize; 9];
+        for _ in 0..2_000 {
+            let (previous, next) = two_trees().new_tree(&mut runner).unwrap().current();
+            let expected = by_two_walks(&previous, &next);
+            let gone: Vec<&TreeNode> =
+                previous.nodes().filter(|it| !next.contains(it.id)).collect();
+            let from = |op: &TreeOp| match op {
+                TreeOp::Move { id, parent, .. } => {
+                    previous.get(*id).is_some_and(|it| it.parent == *parent)
+                }
+                _ => false,
+            };
+            // Whether a node of `tree` that `other` has not comes before one it has.
+            let before = |tree: &TreeSnapshot, other: &TreeSnapshot| {
+                tree.nodes().any(|it| {
+                    let mut children = tree.children_of(it.id).map(|it| other.contains(it.id));
+                    children.any(|had| !had) && children.any(|had| had)
+                })
+            };
+            let kind = |it: &TreeNode| previous.get(it.id).is_some_and(|old| old.kind != it.kind);
+            let so = [
+                gone.len() == 1,
+                gone.len() > 1,
+                gone.iter().any(|it| gone.iter().any(|over| it.parent == Some(over.id))),
+                before(&previous, &next),
+                expected[3].iter().any(from),
+                !expected[3].iter().all(from),
+                before(&next, &previous),
+                next.nodes().any(kind),
+                previous.is_empty() && next.is_empty(),
+            ];
+            for (times, so) in seen.iter_mut().zip(so) {
+                *times += usize::from(so);
+            }
+        }
+        assert!(seen.iter().all(|&times| times >= 20), "a kind was hardly drawn: {seen:?}");
     }
 
     #[test]
