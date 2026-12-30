@@ -14,6 +14,8 @@
 # client_subset_generated.rs (U40): its reads are a two-minute watchdog on
 # a generated program run in Node or natively; no result depends on them, a
 # program that hangs fails instead of hanging the suite.
+# live_limits.rs (L9-F4): its one read is `now`, tokio's clock before a test has
+# it stand still: what went by until then, which the server counts too.
 2 crates/rustnative-core/tests/component_lifecycle.rs
 2 crates/rustnative-core/tests/core_costs.rs
 8 crates/rustnative-core/tests/inspection.rs
@@ -32,6 +34,7 @@
 1 crates/rustnative-sync/tests/crdt.rs
 2 crates/rustnative-sync/tests/device.rs
 6 crates/rustnative-sync/tests/live.rs
+1 crates/rustnative-sync/tests/live_limits.rs
 1 crates/rustnative-sync/tests/mqtt_access.rs
 2 crates/rustnative-sync/tests/mqtt_limits.rs
 1 crates/rustnative-sync/tests/replica.rs

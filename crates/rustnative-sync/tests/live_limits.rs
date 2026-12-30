@@ -8,6 +8,7 @@
 //! frames in a second of the server's than a client may send.)
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
 
+use std::ops::Range;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -19,6 +20,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -128,11 +130,20 @@ async fn a_client_that_does_not_read_gives_its_place_back() {
     drop(client);
 }
 
-/// Holds its place for `seconds` more, give or take one.
-async fn ends_after(serving: &mut JoinHandle<()>, seconds: u64) {
-    let early = tokio::time::timeout(Duration::from_secs(seconds - 1), &mut *serving).await;
+/// What the clock of these tests shows: the machine's until it stands still.
+fn now() -> Instant {
+    Instant::now()
+}
+
+/// Holds its place for `seconds`, give or take one, after its client's last
+/// word, which came at some time in `heard`: on a busy machine seconds go by
+/// until the test's clock stands still.
+async fn ends_after(serving: &mut JoinHandle<()>, heard: Range<Instant>, seconds: u64) {
+    let early = heard.start + Duration::from_secs(seconds - 1);
+    let early = tokio::time::timeout_at(early, &mut *serving).await;
     assert!(early.is_err(), "it ended before {seconds} s");
-    let ended = tokio::time::timeout(Duration::from_secs(2), serving).await;
+    let late = heard.end + Duration::from_secs(seconds + 1);
+    let ended = tokio::time::timeout_at(late, serving).await;
     ended.unwrap_or_else(|_| panic!("it holds its place after {seconds} s")).unwrap();
 }
 
@@ -142,12 +153,13 @@ async fn ends_after(serving: &mut JoinHandle<()>, seconds: u64) {
 async fn a_client_that_says_nothing_gives_its_place_back() {
     for (text, seconds) in [(0, 60), (LONG, 316), (2 * LONG, 316)] {
         let server = server(ScreenApp(text, None));
+        let hello = now();
         let (mut client, mut serving) = connect(&server, &Value::Null).await;
         // It has read everything, so no write waits, and then its network is
         // gone.
         next(&mut client, "shortcuts").await;
         tokio::time::pause();
-        ends_after(&mut serving, seconds).await;
+        ends_after(&mut serving, hello..now(), seconds).await;
         tokio::time::resume();
         assert_eq!(server.sessions(), 1, "the session waits for it to come back");
         drop(client);
@@ -165,8 +177,10 @@ async fn what_is_sent_after_a_ping_gives_no_time_to_answer_it() {
     let (mut client, mut serving) = connect(&server, &Value::Null).await;
     next(&mut client, "shortcuts").await;
     // Its last word, which its session deals with once the ping is out.
+    let last = now();
     client.send(click(1, 0)).await.unwrap();
     tokio::time::pause();
+    let heard = last..now();
     tokio::time::sleep(Duration::from_secs(30)).await;
     tokio::time::resume();
     drop(open);
@@ -174,7 +188,7 @@ async fn what_is_sent_after_a_ping_gives_no_time_to_answer_it() {
     client.get_mut().read_exact(&mut vec![0; text]).await.unwrap();
     assert!(!serving.is_finished());
     tokio::time::pause();
-    ends_after(&mut serving, 76 - 30).await;
+    ends_after(&mut serving, heard, 76).await;
     drop(client);
 }
 
