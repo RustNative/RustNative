@@ -201,7 +201,7 @@ impl Sizes {
 /// Along its parent's main axis a child of its natural size gives way in a
 /// row too narrow for it as [`BASE_CSS`] says of its kind (`--rn-give`).
 /// Across it, it is cut at what the parent offers it (`--rn-all-width`,
-/// `--rn-all-height`). That takes `max-width`, so the
+/// `--rn-all-height`), margins and all. That takes `max-width`, so the
 /// node's own maximum goes into the size; where there is no size to hold
 /// it, it stands beside the parent's whole width.
 fn size_css(flow: Flow, sizes: &Sizes, own: Option<Alignment>, conditional: bool) -> String {
@@ -538,9 +538,12 @@ pub const LAYER_ORDER: &str = "@layer rn-base,rn-theme,rn-l,rn-v,rn-d,rn-n;";
 /// it is at least that (`rustnative_style::web::font_size`).
 ///
 /// Two rules of the engine's layout are here, for every layout class to refer
-/// to. **What a parent offers** (`--rn-all-width`, `--rn-all-height`) is its
-/// own size, with the child's margins in it. **What gives way in a row too
-/// narrow** (`--rn-give`, a flex shrink factor) is what holds text that wraps, unless
+/// to. **What a parent offers** (`--rn-all-width`, `--rn-all-height`) is what
+/// its own size and the child's margins leave: `stretch`, which was written
+/// `-moz-available` and `-webkit-fill-available` before, and `100%` in a
+/// browser that has none of them. For heights the older words mean nothing in
+/// the browsers that have only them. **What gives way in a row too narrow**
+/// (`--rn-give`, a flex shrink factor) is what holds text that wraps, unless
 /// the row scrolls, down to its content's least width; everything else keeps
 /// its natural size. So does a container with a maximum of its own
 /// (`--rn-give-most`): no CSS says "its content's least width, but no more
@@ -552,6 +555,9 @@ html,body{margin:0}\
 body{display:flex;flex-direction:column;min-height:100vh}\
 [hidden]{display:none!important}\
 :root{--rn-all-width:100%;--rn-all-height:100%}\
+@supports(max-width:-moz-available){:root{--rn-all-width:-moz-available}}\
+@supports(max-width:-webkit-fill-available){:root{--rn-all-width:-webkit-fill-available}}\
+@supports(max-width:stretch){:root{--rn-all-width:stretch;--rn-all-height:stretch}}\
 .rn{min-width:0;min-height:0;margin:0;--rn-min-x:auto;--rn-own-x:initial}\
 .rn-col{display:flex;flex-direction:column;--rn-min-x:min-content;--rn-scroll-x:min-content}\
 .rn-row{display:flex;flex-direction:row;--rn-min-x:min-content;--rn-scroll-x:0}\

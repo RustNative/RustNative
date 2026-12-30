@@ -2312,10 +2312,12 @@ mod flexbox {
     }
 
     /// The table "A child in a column" of the mapping, as
-    /// `rustnative_web::css::layout_css` writes it, with two differences the
-    /// mapping names under "Flexbox" taken out: a child that does not stretch
-    /// has no margins across its container, and one with a natural width there
-    /// is capped as one with a fixed width is (a height: `too_little_room`).
+    /// `rustnative_web::css::layout_css` writes it, but for what a parent
+    /// offers across it: that is `stretch` on the page, which taffy does not
+    /// know. `100%` is the same where there are no margins, so a child that
+    /// does not stretch has none there, and where the parent's own size is
+    /// not natural (for a height: `too_little_room`). The web's
+    /// `tests/browser_dom.rs` holds the rest to the engine in a browser.
     fn css(mut layout: LayoutStyle, row: bool, align: Alignment) -> (LayoutStyle, taffy::Style) {
         let (main, cross) =
             if row { (layout.width, layout.height) } else { (layout.height, layout.width) };

@@ -62,7 +62,7 @@
 //! From the versions before `web-cross-size`: a page lays out what its
 //! container has too little room for as the engine does.
 //!
-//! - **A child is capped at what its parent offers it**,
+//! - **A child is capped at what its parent offers it**, margins taken off,
 //!   where it has a natural size too and beside a maximum of its own. A row or
 //!   column in a narrower column no longer grows with content that cannot get
 //!   narrower: that content runs past its edge, where a container

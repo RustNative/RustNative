@@ -246,13 +246,7 @@ fn random_grids() -> (Node, Vec<String>) {
                     (place(columns.len()), place(rows.len()));
                 let key = format!("g{index}-{child}");
                 keys.push(key.clone());
-                // Where fixed tracks cut a child, the page cuts it without
-                // its margin and the engine with it (OWED.md): there it has
-                // none.
-                let cut = |tracks: &[Track]| tracks.iter().all(|at| matches!(at, Track::Fixed(_)));
-                let cut =
-                    cut(&columns[column..column + column_span]) || cut(&rows[row..row + row_span]);
-                let margin = if cut { 0 } else { i32::try_from(below(2) * 3).unwrap() };
+                let margin = i32::try_from(below(2) * 3).unwrap();
                 let layout = LayoutStyle::new()
                     .width(SizeMode::Fixed(below(300)))
                     .height(SizeMode::Fixed(below(120)))
@@ -462,8 +456,8 @@ fn wide_inside(key: &str, row: bool, layout: LayoutStyle) -> Node {
 
 const DIRECTIONS: [LayoutDirection; 2] = [LayoutDirection::Ltr, LayoutDirection::Rtl];
 
-// web-cross-size: `max-width:100%` stood only on fixed sizes, and gave way to
-// the child's own maximum.
+// web-cross-size: `max-width:100%` left the child's margins out, stood only
+// on fixed sizes, and gave way to the child's own maximum.
 #[test]
 fn a_child_is_cut_at_what_its_parent_offers_as_the_engine_cuts_it() {
     let Some(browser) =
@@ -474,8 +468,7 @@ fn a_child_is_cut_at_what_its_parent_offers_as_the_engine_cuts_it() {
     let alignments = [Alignment::Start, Alignment::Center, Alignment::End, Alignment::Stretch];
     let mut cases = Vec::new();
     for (rtl, direction) in DIRECTIONS.into_iter().enumerate() {
-        // The page leaves margins out of what a parent offers (the mapping).
-        for margin in [0, 3, 10, -10].into_iter().filter(|margin| *margin == 0) {
+        for margin in [0, 3, 10, -10] {
             for most in [None, Some(60), Some(400)] {
                 let of = |layout: LayoutStyle| {
                     let layout = layout.margin(Margin::all(margin));
@@ -531,9 +524,8 @@ fn a_child_is_cut_at_what_its_parent_offers_as_the_engine_cuts_it() {
                 }
             }
         }
-        // The parent is as large as what is in it, and is cut itself. In one
-        // of its content's height the page does not cut (the mapping).
-        for row in [false, true].into_iter().filter(|row| !row) {
+        // The parent is as large as what is in it, and is cut itself.
+        for row in [false, true] {
             let key = format!("nested{rtl}{row}");
             let child = wide_inside(&key, row, NATURAL);
             let (around, plain) = (format!("{key}-around"), NATURAL);
@@ -548,7 +540,7 @@ fn a_child_is_cut_at_what_its_parent_offers_as_the_engine_cuts_it() {
         }
     }
     let places = placed(&browser, cases);
-    assert!(places.len() > 300, "{}", places.len());
+    assert!(places.len() > 1000, "{}", places.len());
     assert_like_the_engine(&places, 1);
 }
 
@@ -780,11 +772,12 @@ fn declared_sizes_are_laid_out_as_typed_ones_are() {
     let Some(browser) = browser_or_skip("declared_sizes_are_laid_out_as_typed_ones_are") else {
         return;
     };
+    let ten = |layout: LayoutStyle| layout.margin(EdgeInsets::all(10));
     let (fixed, plain) = (|of| SizeMode::Fixed(of), NATURAL);
     let (wide, high) = (Constraints::new(), Constraints::new());
     let pairs = [
         (false, plain.width(fixed(500)), plain, classes!("w-[500px]")),
-        (false, plain.width(fixed(500)), plain, classes!("md:w-[500px]")),
+        (false, ten(plain.width(fixed(500))), ten(plain), classes!("md:w-[500px]")),
         (
             false,
             plain.width(fixed(500)).constraints(wide.with_max_width(400)),
@@ -793,8 +786,8 @@ fn declared_sizes_are_laid_out_as_typed_ones_are() {
         ),
         (
             false,
-            plain.width(fixed(500)).constraints(wide.with_max_width(400)),
-            plain.width(fixed(500)),
+            ten(plain.width(fixed(500)).constraints(wide.with_max_width(400))),
+            ten(plain.width(fixed(500))),
             classes!("max-w-[200px] md:max-w-[400px]"),
         ),
         (false, plain, plain.width(fixed(50)), classes!("md:w-auto")),
@@ -806,8 +799,8 @@ fn declared_sizes_are_laid_out_as_typed_ones_are() {
         ),
         (
             true,
-            plain.height(fixed(500)).constraints(high.with_max_height(400)),
-            plain.height(fixed(50)),
+            ten(plain.height(fixed(500)).constraints(high.with_max_height(400))),
+            ten(plain.height(fixed(50))),
             classes!("md:h-[500px] max-h-[400px]"),
         ),
         (true, plain, plain.height(fixed(50)), classes!("md:h-auto")),

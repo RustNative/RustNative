@@ -48,8 +48,10 @@ for both; what the names in it stand for is said once, in the base rules
 
 ### What a parent offers
 
-`--rn-all-width` and `--rn-all-height` are the parent's own size, `100%`, which
-leaves the child's margins out (named below).
+`--rn-all-width` and `--rn-all-height` are what the parent's own size and the
+child's margins leave: the keyword `stretch`, or for widths its older names
+`-webkit-fill-available` and `-moz-available`, whichever the browser knows.
+In one that knows none it is `100%`, which leaves the margins out.
 
 ### What gives way
 
@@ -70,7 +72,7 @@ and a fixed width or a maximum holds whatever is inside.
 | `overflow: Visible` / `Clip` / `Scroll` | `overflow: visible` / `hidden` / `auto` |
 | grid tracks `Fixed(n)` / `Auto` / `Fraction(n)` | `n px` / `auto` / `n fr` in `grid-template-columns` and `-rows`; further rows `auto` |
 | grid placement | `grid-area: row+1 / column+1 / span rows / span columns`, brought into the grid as a native layout does it (`GridPlacement::within`): on its last column and its 10,000th row at most |
-| a grid child's size | it fills its cell; a fixed size is capped at the cell and sits at its start |
+| a grid child's size | it fills its cell; a fixed size is capped at what its margins leave of the cell and sits at its start |
 
 ## The root
 
@@ -126,17 +128,10 @@ Named here rather than discovered:
   gives a size they are as long as `fr` makes them. In one with less room
   than its content asks for, a browser keeps an `fr` track as long as a child
   of a fixed size in it, and the engine cuts the child at the track's share.
-- **Margins in a cell that cuts.** Where fixed tracks are smaller than a child
-  of a fixed size, a browser cuts the child at its cell and its margin lies
-  past that; the engine cuts it at what the margin leaves of the cell.
 - **Auto tracks of a grid** grow for a child across several of them by CSS's
   own rule, in whole pixels. In a grid with less room than their content asks
   for, a browser narrows `auto` columns of text, and the engine keeps each as
   wide as its text is on one line.
-- **Flexbox: a margin beside a capped size.** The engine caps a fixed cross
-  size at the space its margins leave; `max-width:100%` caps it at the whole
-  space, so where it is capped a child with margins is wider by them, and
-  reaches past its container's content box.
 - **Flexbox: several texts in a row too narrow.** The engine takes what is
   missing from the longest first; CSS takes it from all, in proportion to
   their widths, but from none below its widest word. In a row of 250 px, labels of 405 and 282 px are 147 and 103 px wide on the page and 125 each by the engine, and
@@ -156,8 +151,11 @@ Named here rather than discovered:
   maximum of its own and margins is capped across its container at the whole
   space instead of what its margins leave; its height is capped at its own
   maximum only.
-- **Flexbox: a height in a container as high as its content.** A percentage is
-  no maximum there, so the page does not cap the child's height.
+- **What a parent offers, by browser.** Chromium has it right for both axes.
+  Firefox (162) knows no such height: there a height with margins is up to
+  the margins too long, and the height of a child of a container as high as
+  its content is not capped. Safari (27.3, and WebKit 2413) has only the
+  second of these.
 - **Flexbox: less space than the padding.** A CSS box is never smaller than
   its own padding; the engine gives a container the size it was told, or the
   space there is, and its padding reaches past it. By the table above the
@@ -201,14 +199,15 @@ browser lays out in fractional CSS pixels.
 trees of columns, rows and text, with every size mode, alignment, margin,
 padding and gap, by the engine and by a flexbox implementation (`taffy`) under
 the CSS of the table above: each box is at the same place to the pixel, the
-differences named under "Flexbox" and "Pixel distribution" left out. Its text
-does not give way: that is held against a browser instead.
+differences named under "Flexbox" and "Pixel distribution" left out. `taffy`
+has no `stretch` maximum and its text there does not give way: both are held
+against a browser instead.
 
 `crates/rustnative-web/tests/browser_dom.rs`, in headless Microsoft Edge: a
 right-to-left row puts its first child at the right edge inside its start
 padding, a fixed width is honored exactly, a declared colour applies, and a
 `md:` padding changes when the viewport crosses 768 pixels. There too, box for
 box against the engine: 300 random grids; children cut at what their parent
-offers, on both axes, with and without maxima,
+offers, on both axes, with and without margins (negative ones too) and maxima,
 in columns, rows and cells, from left to right and from right to left; rows too
 narrow; and the same sizes typed and declared.
