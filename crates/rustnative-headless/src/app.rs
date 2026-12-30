@@ -903,7 +903,8 @@ impl HeadlessApp {
     /// which a component therefore never implements itself:
     ///
     /// - an arrow key goes from one radio button of a container to the next
-    ///   and chooses it, unless it is read-only;
+    ///   and chooses it, unless it is read-only, or the application takes it out
+    ///   of use, or opens a dialog, as it gets the focus;
     /// - Enter and Space activate a button, Enter a link, and Space a check
     ///   box, a switch or a radio button;
     /// - a character, Backspace, and Enter in a field of several lines change
@@ -976,11 +977,11 @@ impl HeadlessApp {
             // on, though the keyboard has left it.
             let next = focused.and_then(|radio| tree.next_radio(radio, key, modifiers));
             if let Some(next) = next {
+                let radio = tree.get(next).cloned();
                 self.move_focus(Some(next), false);
-                // A read-only one is gone to, and not chosen; it may have
-                // become so as it took the focus.
-                let there = self.realized().get(next);
-                if there.is_some_and(|node| changeable(node).is_ok()) {
+                // Not behind a dialog that the application opened as it got the
+                // focus. One that is read-only or out of use the core refuses.
+                if radio.is_some_and(|radio| self.still_there(window, &radio).is_ok()) {
                     self.dispatch(Event::Toggled { target: next, on: true });
                 }
             } else if tree.focused() == focused {

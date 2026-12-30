@@ -518,6 +518,68 @@ fn a_read_only_control_is_refused_before_it_takes_the_focus() {
     }
 }
 
+/// Two radio buttons, of which the application takes the second out of use as
+/// it gets the focus.
+struct Taken {
+    how: &'static str,
+    gone: bool,
+    chosen: bool,
+}
+
+impl Component for Taken {
+    type Props = &'static str;
+    type Message = ();
+    fn new(how: &'static str) -> Self {
+        Self { how, gone: false, chosen: false }
+    }
+    fn props(&self) -> &&'static str {
+        &self.how
+    }
+    fn set_props(&mut self, how: &'static str) {
+        self.how = how;
+    }
+    fn view(&self) -> Node {
+        let is = |how| self.gone && self.how == how;
+        let second = Node::radio("second", "Second", false).disabled(is("disabled"));
+        let second = (!is("removed")).then_some(second);
+        let first = Node::radio("first", "First", true);
+        let chosen = Node::label("chosen", self.chosen.to_string());
+        let radios = Node::column("radios", std::iter::once(first).chain(second));
+        Node::column("root", [chosen, radios])
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::FocusGained { target } => self.gone = target == NodeId::from_key("second"),
+            Event::Toggled { .. } => self.chosen = true,
+            _ => {}
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if self.gone && self.how == "dialog" {
+            self.how = "";
+            let dialog = Window::new("Sure?", Size::new(200, 100));
+            context.windows().open(Shy::new(false), dialog, Some(WindowId::PRIMARY));
+        }
+        self.view()
+    }
+}
+
+/// Behind a dialog the driver chose it all the same, which no person could
+/// have. The other cases the core refuses.
+#[test]
+fn an_arrow_does_not_choose_a_radio_button_taken_out_of_use_as_it_gets_the_focus() {
+    for (how, chosen) in
+        [("", "true"), ("disabled", "false"), ("removed", "false"), ("dialog", "false")]
+    {
+        let window = Window::new("Taken", Size::new(300, 200));
+        let mut app = HeadlessApp::launch(window, move || Taken::new(how));
+        app.tab();
+        app.press(KeyCode::ArrowDown, KeyModifiers::default());
+        let label = app.find(&Query::key("chosen")).unwrap().text.clone();
+        assert_eq!(label.as_deref(), Some(chosen), "{how:?}");
+    }
+}
+
 /// The press gives the focus, and the application answers that first.
 #[test]
 fn a_control_made_read_only_as_it_takes_the_focus_is_not_changed() {
