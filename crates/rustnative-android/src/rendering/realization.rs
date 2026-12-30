@@ -69,6 +69,10 @@ pub(crate) struct Renderer {
     /// The safe area the views were last placed for: a change places every
     /// view again (L3-F30).
     placed_for: Option<rustnative_core::EdgeInsets>,
+    /// The views were laid out at the size Android gave their activity. An
+    /// activity is attached before it has one: what is laid out until then,
+    /// at no size or at the last activity's, nobody sees.
+    pub(crate) sized: bool,
     /// Set when every node must be restyled (a text-scale or density change).
     restyle_all: bool,
     /// What content stays clear of (`keys::SAFE_AREA`, dp): the system
@@ -130,6 +134,7 @@ impl Renderer {
             direction: LayoutDirection::Ltr,
             directions: rustnative_core::layout::Directions::default(),
             placed_for: None,
+            sized: false,
             restyle_all: false,
             safe_area: rustnative_core::EdgeInsets::default(),
             density,
@@ -515,6 +520,11 @@ impl Renderer {
     /// when the safe area changed, and those whose direction did (L3-F30).
     pub(crate) fn relayout(&mut self, _window_root: &JavaRef, size: Size) -> Result<(), Error> {
         let _muted = Muted::new();
+        if !self.sized {
+            // Nothing moves from where nobody saw it.
+            self.placed.clear();
+            self.matched.clear();
+        }
         let changed = self.lay_out(size);
         let lists = !self.virtual_lists.is_empty();
         let turned = self.directions.settle(&self.snapshot, self.direction);

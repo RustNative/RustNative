@@ -122,7 +122,9 @@ shadows (approximated by elevation).
 
 Animation runs on `Choreographer` frames; transitions apply to the views'
 own properties (alpha, translation, scale, rotation) and stop asking for
-frames when nothing moves.
+frames when nothing moves. Nothing moves as a window opens: Android attaches
+an activity before it gives it a size, and what is laid out until then is
+seen by nobody.
 
 ## Input
 

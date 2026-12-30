@@ -104,6 +104,16 @@ impl WindowRuntime {
             overlay: None,
         }
     }
+
+    /// The views are laid out at the size the activity has: from here on
+    /// what moves, moves in sight.
+    fn sized(&mut self) {
+        if let (Some(renderer), true) =
+            (self.renderer.as_mut(), self.size.width > 0 && self.size.height > 0)
+        {
+            renderer.sized = true;
+        }
+    }
 }
 
 /// Tells `window`'s components of `event` in the middle of a change to its
@@ -450,6 +460,7 @@ impl WindowRegistry {
         let dp = |pixels: i32| (pixels.max(0) as f32 / runtime.density).floor() as u32;
         let size = Size::new(dp(width), dp(height));
         if runtime.size == size || runtime.destroyed {
+            runtime.sized();
             return Ok(());
         }
         runtime.size = size;
@@ -459,6 +470,9 @@ impl WindowRegistry {
         });
         self.render(window)?;
         self.relayout(window)?;
+        if let Some(runtime) = self.windows.get_mut(&window) {
+            runtime.sized();
+        }
         self.after_change(window)
     }
 

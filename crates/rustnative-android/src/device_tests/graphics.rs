@@ -51,6 +51,92 @@ impl Component for Fader {
     }
 }
 
+/// A panel under a button, which a press takes down, and which moves there.
+struct Lowered(bool);
+
+impl Component for Lowered {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(false)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let fixed =
+            |height| LayoutStyle::new().width(SizeMode::Fixed(80)).height(SizeMode::Fixed(height));
+        let above = if self.0 { 96 } else { 0 };
+        Node::column(
+            "root",
+            [
+                Node::button("move", "Move"),
+                Node::column_with_layout("space", [], fixed(above), ColumnStyle::new()),
+                Node::column_with_layout("panel", [], fixed(32), ColumnStyle::new())
+                    .with_transition(
+                        AnimatedProperty::Position,
+                        Transition::new(Duration::from_secs(5)),
+                    ),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        self.0 |= matches!(event, Event::Click { .. });
+    }
+}
+
+// Android attaches an activity before it gives it a size. The layout made
+// then, at none or at the last activity's, is seen by nobody, and what
+// declares a motion moved from there when the window opened.
+pub(super) fn nothing_moves_as_a_window_opens(_: &Instrumentation) {
+    on_main(|| {
+        keep(Harness::launch(Application::new(
+            Lowered::new(()),
+            Window::new("Lowered", Size::new(300, 300)),
+        )));
+        with_kept(|harness| {
+            let moves = || {
+                harness.with_registry(|registry| {
+                    registry.windows[&WindowId::PRIMARY].animation.timeline.is_active()
+                })
+            };
+            assert!(!moves(), "the first activity opens with the panel at its place");
+            let place = harness.frame("panel");
+            let before = harness.placed("panel").expect("placed").y;
+
+            // The next activity, in place of one that Android took back: it
+            // has no size yet, and the window still has the last one's.
+            let root = harness.root().expect("the window has a root");
+            let [left, top, width, height] = crate::rendering::controls::frame(&root);
+            let lay_out = |edges: [i32; 4]| {
+                call(&root, "layout", "(IIII)V", &edges.map(Arg::Int)).expect("laid out");
+            };
+            harness
+                .with_registry(|registry| {
+                    registry.activity_gone(WindowId::PRIMARY);
+                    lay_out([0; 4]);
+                    let window = registry.windows.get_mut(&WindowId::PRIMARY).expect("the window");
+                    window.size = Size::new(40, 900);
+                    let activity = super::harness::test_activity();
+                    registry.attach_activity(WindowId::PRIMARY, activity, root.clone(), None)
+                })
+                .expect("attached again");
+            harness.pump();
+            let y = |harness: &Harness| harness.placed("panel").expect("placed").y;
+            assert_ne!(y(harness), before, "it is laid out for the last one");
+            lay_out([left, top, left + width, top + height]);
+            harness.pump();
+            assert!(!moves(), "the next activity opens with the panel at its place");
+            assert_eq!(y(harness), before);
+            assert_eq!(harness.frame("panel"), place, "where it is drawn");
+
+            harness.click("move");
+            assert!(moves(), "what a person sees move still does");
+        });
+    });
+}
+
 fn alpha(key: &'static str) -> f32 {
     on_main(move || {
         with_kept(|harness| {

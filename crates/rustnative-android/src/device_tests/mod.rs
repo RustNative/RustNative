@@ -348,6 +348,7 @@ const TESTS: &[(&str, Test)] = &[
     ("input::tab_follows_the_tree_and_not_the_screen", input::tab_follows_the_tree_and_not_the_screen),
     ("graphics::a_media_file_is_ready_to_play_in_a_video_view", graphics::a_media_file_is_ready_to_play_in_a_video_view),
     ("graphics::a_camera_goes_with_its_preview", graphics::a_camera_goes_with_its_preview),
+    ("graphics::nothing_moves_as_a_window_opens", graphics::nothing_moves_as_a_window_opens),
     ("graphics::an_allowed_camera_is_previewed", graphics::an_allowed_camera_is_previewed),
     ("services::a_share_opens_the_share_sheet", services::a_share_opens_the_share_sheet),
     ("conformance::a_hundred_mounts_leave_no_reference_and_no_view", conformance::a_hundred_mounts_leave_no_reference_and_no_view),
