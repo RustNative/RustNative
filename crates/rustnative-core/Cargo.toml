@@ -72,8 +72,9 @@ listen = ["dep:tokio", "tokio/net", "tokio/time"]
 # The operating system's random source, for the inspection server's token.
 # Off where there is none (`wasm32-unknown-unknown`).
 os-random = ["dep:getrandom"]
-# Lets a release build start the inspector from `RUSTNATIVE_INSPECT`. Off by default: a release build ignores the variable
-# (`L3-F20`, `L3-F44`; `docs/env-vars.md`).
+# Lets a release build start the inspector from `RUSTNATIVE_INSPECT`. Off by
+# default: a release build ignores the variable (`L3-F20`, `L3-F44`;
+# `docs/env-vars.md`).
 inspect-in-release = []
 
 [dev-dependencies]
