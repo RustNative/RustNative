@@ -186,21 +186,31 @@ impl Channel {
         read
     }
 
+    /// Whether an answer of `text` is a refusal: an empty one, while there is
+    /// a copy of our own. A terminal that lets nobody read its clipboard may
+    /// answer so.
+    pub(crate) fn is_refusal(&self, text: &str) -> bool {
+        text.is_empty() && self.local.lock().text.as_deref().is_some_and(|own| !own.is_empty())
+    }
+
     /// A clipboard reply arrived. It answers the oldest read, and those that
     /// asked with no copy in between; one that comes when nothing waits is
     /// dropped. What was copied since it was asked for is newer, and stays
-    /// the process's own copy.
+    /// the process's own copy; so does all of it where the terminal refused
+    /// ([`Self::is_refusal`]), and the reads end without an answer.
     pub(crate) fn clipboard_reply(&self, text: &str) {
+        let ended =
+            if self.is_refusal(text) { Ended::GaveUp } else { Ended::Answered(text.to_owned()) };
         let mut local = self.local.lock();
         let mut reads = self.reads.lock();
         let Some(copies) = reads.first().map(|read| read.copies) else { return };
-        if local.copies == copies {
+        if local.copies == copies && ended != Ended::GaveUp {
             local.text = Some(text.to_owned());
         }
         reads.retain(|read| {
             let answered = read.copies == copies;
             if answered {
-                read.end(Ended::Answered(text.to_owned()));
+                read.end(ended.clone());
             }
             !answered
         });
@@ -709,6 +719,27 @@ mod tests {
         terminal.send(b"\x03\x16");
         assert_eq!(typed(&terminal), "here");
         assert_eq!(terminal.session().channel().local_clipboard().as_deref(), Some("here"));
+    }
+
+    // Finding 21 of the terminal's review: a terminal that refuses to be read
+    // may answer with nothing, which replaced what the application had copied.
+    #[test]
+    fn an_empty_answer_leaves_our_own_copy_to_be_pasted() {
+        let mut terminal = field(false);
+        terminal.send(b"\x03\x1b[F\x16");
+        assert_eq!(typed(&terminal), "here", "it is asked first");
+        terminal.send(b"\x1b]52;c;\x07");
+        assert_eq!(typed(&terminal), "herehere");
+        assert_eq!(terminal.session().channel().local_clipboard().as_deref(), Some("here"));
+
+        // A component's read, on a terminal not known to answer any.
+        let refusing = channel(ClipboardSupport::Write, None);
+        refusing.copy("ours");
+        let clipboard = Osc52Clipboard::new(Arc::clone(&refusing));
+        let mut read = Box::pin(clipboard.read_text());
+        assert!(poll_once(read.as_mut()).is_none());
+        refusing.clipboard_reply("");
+        assert_eq!(poll_once(read.as_mut()), Some(Ok(Some("ours".to_owned()))));
     }
 
     // The same review: a field waited for ever, and the answer to a question

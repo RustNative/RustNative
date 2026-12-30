@@ -1394,13 +1394,19 @@ impl<T: Terminal> Session<T> {
 
     fn reply(&mut self, reply: &Reply) {
         if let Reply::Clipboard(text) = &reply {
+            let refused = self.channel.is_refusal(text);
+            let own = refused.then(|| self.channel.local_clipboard()).flatten();
             self.channel.clipboard_reply(text);
             let (answered, waiting) = std::mem::take(&mut self.pastes)
                 .into_iter()
                 .partition(|(_, _, read)| read.ended().is_some());
             self.pastes = waiting;
             for (window, target, _) in answered {
-                self.insert_into(window, target, text);
+                self.insert_into(window, target, own.as_deref().unwrap_or(text));
+            }
+            // It says nothing of whether the terminal can be read.
+            if refused {
+                return;
             }
         }
         self.profile.accept(reply);
