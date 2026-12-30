@@ -51,6 +51,10 @@ then not kept in a cache.
 | Trees | Right expands, then moves to the first child; Left collapses, then moves to the parent (`TreeNav`) |
 | Sorting a table | clicking a header sorts ascending, and clicking again sorts descending (`DataTable`) |
 
+Use a virtual list (`ListView`, `Node::virtual_list`) for a list that can grow
+long: a plain column keeps native windows for every row, and Windows alone
+takes seconds to place two thousand of them.
+
 ## Transient messages
 
 | Behaviour | Windows |
