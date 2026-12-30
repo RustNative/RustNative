@@ -42,7 +42,9 @@
 //!   core service promises, run against the core's fakes in
 //!   `tests/services_fake.rs`;
 //! - **certificate pins** ([`certificates`]) — what a backend that enforces
-//!   them makes of a server's certificate: a pin names its public key.
+//!   them makes of a server's certificate: a pin names its public key;
+//! - **large pictures** ([`pictures`]) — what a backend that decodes with its
+//!   system's decoder makes of a small file that declares a huge picture.
 //!
 //! # Migration (layer-solidity U38)
 //!
@@ -140,6 +142,7 @@ pub mod host_keys;
 pub mod macro_cases;
 pub mod mutants;
 pub mod nests;
+pub mod pictures;
 pub mod reference;
 pub mod refusal;
 pub mod services;

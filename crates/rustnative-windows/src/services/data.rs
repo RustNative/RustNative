@@ -5,6 +5,7 @@
 use std::marker::PhantomData;
 
 use rustnative_core::{AppError, ImageData, ServiceError};
+use rustnative_data::image::check_whole;
 use rustnative_data::{Conditions, ImageDecoder, ImageLoader, fitted};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICBitmapFrameDecode, IWICBitmapSource,
@@ -40,7 +41,9 @@ impl Conditions for WindowsConditions {
 
 /// Decodes PNG, JPEG, GIF, BMP, TIFF, and whatever else the Windows
 /// Imaging Component has codecs for, scaling down while decoding. An image
-/// that would decode to more than [`ImageLoader::MAX_PIXELS`] is refused.
+/// that would decode to more than [`ImageLoader::MAX_PIXELS`] is refused, and
+/// so is one that declares more than [`ImageLoader::MAX_WHOLE_PIXELS`] if its
+/// codec may have to keep all of it.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WicDecoder;
 
@@ -106,6 +109,8 @@ impl ImageDecoder for WicDecoder {
             )
             .into());
         }
+        // Nor may the codec keep more for itself (L8-F2).
+        check_whole(bytes, width, height)?;
         // SAFETY: each call is on a live WIC object, which `first` keeps
         // alive while it borrows `bytes`.
         unsafe {
@@ -205,6 +210,36 @@ pub(crate) mod tests {
         assert_eq!(WicDecoder.dimensions(&huge), Some((65_535, 65_535)), "WIC reads the header");
         let refused = WicDecoder.decode(&huge, None).unwrap_err().to_string();
         assert!(refused.contains("pixels"), "{refused}");
+    }
+
+    /// The most memory this process has had to itself.
+    fn peak_memory() -> u64 {
+        use windows_sys::Win32::System::ProcessStatus::{
+            K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        };
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+        let mut counters = PROCESS_MEMORY_COUNTERS {
+            cb: u32::try_from(size_of::<PROCESS_MEMORY_COUNTERS>()).unwrap(),
+            ..PROCESS_MEMORY_COUNTERS::default()
+        };
+        // SAFETY: Windows fills the structure given, whose size is in `cb`.
+        let read =
+            unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &raw mut counters, counters.cb) };
+        assert_ne!(read, 0, "K32GetProcessMemoryInfo failed");
+        u64::try_from(counters.PeakPagefileUsage).unwrap()
+    }
+
+    // L8-F2: half a gigabyte for a file of half a megabyte.
+    #[test]
+    fn a_large_picture_is_refused_before_wic_keeps_it() {
+        rustnative_conformance::pictures::a_large_picture_is_refused_before_it_is_kept(
+            |bytes| {
+                let image = WicDecoder.decode(bytes, Some((256, 256)))?;
+                Ok((image.width(), image.height()))
+            },
+            peak_memory,
+        );
     }
 
     #[test]

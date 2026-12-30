@@ -1347,6 +1347,17 @@ pub(super) fn images_decode_and_downscale(_: &Instrumentation) {
     let _ = AndroidConditions.charging();
 }
 
+// L8-F2: the codec keeps all of such a picture, whatever the subsampling.
+pub(super) fn a_large_picture_is_refused_before_its_codec_keeps_it(_: &Instrumentation) {
+    rustnative_conformance::pictures::a_large_picture_is_refused_before_it_is_kept(
+        |bytes| {
+            let image = BitmapDecoder.decode(bytes, Some((256, 256)))?;
+            Ok((image.width(), image.height()))
+        },
+        || rustnative_conformance::pictures::peak_memory().expect("Android tells it"),
+    );
+}
+
 pub(super) fn a_share_opens_the_share_sheet(instrumentation: &Instrumentation) {
     call(&instrumentation.0, "watchChoosers", "()V", &[]).expect("watching");
     AndroidSystem::default().share("hello", Some("Suite")).expect("offered");

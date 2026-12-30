@@ -591,15 +591,37 @@ any query.
   - Android's `BitmapDecoder` subsamples while decoding, so the bitmap is
     within `MAX_PIXELS` before it is allocated.
   - Linux's `PixbufDecoder` decodes only formats whose gdk-pixbuf loader
-    is known to report its size before it allocates (gdk-pixbuf's own PNG,
+    is known to report its size before it decodes (gdk-pixbuf's own PNG,
     JPEG, GIF, BMP, TIFF, ICO, TGA, PNM, XPM and XBM loaders, and
     librsvg's SVG); any other format is refused outright. Of those, it
     refuses an image declaring more than `MAX_PIXELS` unless its loader
     scales while decoding (SVG and JPEG). JPEG scales by at most 1/8 while
     decoding, so it can briefly hold up to 8192 × 8192 (four times
-    `MAX_PIXELS`) whatever size was asked for.
-  - Windows's `WicDecoder` scales while it copies pixels; what a WIC codec
-    buffers inside is WIC's own.
+    `MAX_PIXELS`) whatever size was asked for. It reads the size of a PNG and
+    a JPEG itself, before any loader has the image: a newer gdk-pixbuf (seen
+    with 2.44.5 on Ubuntu) leaves the decoding to glycin, in a process of its
+    own, which says the size only with the whole image decoded. So there an
+    image of another format is refused only after that.
+  - Windows's `WicDecoder` scales while it copies pixels.
+- A decoder has to keep all of some images before it has the first row,
+  whatever size is asked for: a progressive JPEG, one with each color in a
+  scan of its own, and an interlaced PNG. Such an image may declare at most
+  `ImageLoader::MAX_WHOLE_PIXELS` (67,108,864, as many as 8192 × 8192 has);
+  the decoders of Windows, Linux and Android refuse a larger one by its header.
+  Without that, Windows' decoder took 514 MB for a gray progressive JPEG of
+  16384 × 16384, in a file of 0.5 MB, and 386 MB for an interlaced PNG of that
+  size, to show either at 256 × 256. An image of another format counts as one
+  that is kept whole, so a TIFF, WebP or HEIC image of more pixels is refused,
+  and so does one whose header cannot be read for sure; on Windows and Android
+  a plain PNG or JPEG may be larger. On Linux no JPEG may, since glycin keeps
+  each whole, and a PNG or JPEG whose header cannot be read for sure is refused
+  at any size: one with stray bytes between its segments too, for example.
+- At that limit a progressive JPEG takes 387 MiB on Windows with three colors,
+  and 517 MiB with four; with glycin one with three took 583 MiB in glycin's
+  process and 231 MiB in the application's. Images are decoded on the
+  application's executor, and the shared one has two threads: by calculation
+  from that, two such images at once take 1 GiB on Windows. An executor of your
+  own with more threads raises that. What a TIFF takes was not measured.
 
 ## Owed
 

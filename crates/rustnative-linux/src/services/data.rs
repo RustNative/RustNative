@@ -9,6 +9,7 @@ use gtk::gdk_pixbuf;
 use gtk::gio;
 use gtk::prelude::*;
 use rustnative_core::{AppError, ImageData};
+use rustnative_data::image::declared as header_size;
 use rustnative_data::{Conditions, ImageDecoder, ImageLoader, fitted};
 
 /// The device's conditions: the network from GIO's network monitor
@@ -72,14 +73,24 @@ fn discharging(directory: &std::path::Path) -> bool {
 /// SVG at that size exactly, JPEG at the smallest of 1, 1/2, 1/4 and 1/8 of
 /// its own that is not below it. Where the size `fit` leaves (for the others:
 /// the declared one) is more than [`ImageLoader::MAX_PIXELS`], the image is
-/// refused before it allocates (L8-F2, L6-F19). So a JPEG can briefly hold up
-/// to 8192 × 8192 (four times `MAX_PIXELS`) whatever size was asked for.
+/// refused (L8-F2, L6-F19).
+///
+/// That is before it allocates where gdk-pixbuf decodes with its own loaders.
+/// A newer one leaves the decoding to glycin, in a process of its own (seen
+/// with 2.44.5 on Ubuntu), and there every loader decodes the whole image
+/// before it says its size, and nothing stops it. So the size of a PNG and a
+/// JPEG is read here, and one that is refused reaches no loader. A JPEG may be
+/// kept whole before it is scaled, by either, so it may declare no more than
+/// [`ImageLoader::MAX_WHOLE_PIXELS`]. An image of the other formats is
+/// refused there only once it was decoded, and an SVG for its own size and not
+/// for that of a picture in it.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PixbufDecoder;
 
 /// The gdk-pixbuf loaders known to report the image's size (size-prepared)
 /// before they allocate it: gdk-pixbuf's own incremental loaders, and
-/// librsvg's. A format not listed is not decoded at all.
+/// librsvg's (not glycin's, see [`PixbufDecoder`]). A format not listed is not
+/// decoded at all.
 const SIZE_FIRST: [&str; 11] =
     ["png", "jpeg", "gif", "bmp", "tiff", "ico", "tga", "pnm", "xpm", "xbm", "svg"];
 
@@ -96,12 +107,22 @@ struct Declared {
     refused: Option<(u32, u32)>,
 }
 
+/// The size that the loader `name` decodes an image of `size` at for `fit`, if
+/// that is more than [`ImageLoader::MAX_PIXELS`].
+fn too_large(name: &str, size: (u32, u32), fit: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    let scales = SCALES_WHILE_DECODING.contains(&name);
+    let decoded = if scales { fitted(size.0, size.1, fit) } else { size };
+    let huge = u64::from(decoded.0) * u64::from(decoded.1) > ImageLoader::MAX_PIXELS;
+    huge.then_some(decoded)
+}
+
 /// Feeds `bytes` to a loader that decodes straight to `fit`. With `probe`,
 /// it stops at the declared size; otherwise it refuses to decode at more than
 /// [`ImageLoader::MAX_PIXELS`]: the size the loader decodes at, which is
 /// `fit`'s only where it scales while decoding.
 /// Either way it stops by setting a zero size, before the loader allocates,
-/// as `gdk_pixbuf_get_file_info` does.
+/// as `gdk_pixbuf_get_file_info` does; glycin does not stop for that, and a PNG
+/// or a JPEG is judged before a loader has it.
 fn load(
     bytes: &[u8],
     fit: Option<(u32, u32)>,
@@ -119,21 +140,40 @@ fn load(
         );
     };
     let name = loader.format().and_then(|format| format.name()).unwrap_or_default();
-    if !SIZE_FIRST.contains(&name.as_str()) {
+    let unread = |why: String, declared: Declared| {
         // Closed with nothing written: nothing is decoded.
         #[expect(
             clippy::let_underscore_must_use,
             reason = "closing a loader that was given no bytes; its error only says so"
         )]
         let _ = loader.close();
-        return (
-            Err(format!(
-                "{name} images are not decoded: the loader is not known to report its size \
-                 before it allocates"
-            )
-            .into()),
-            Declared::default(),
+        (Err(why.into()), declared)
+    };
+    if !SIZE_FIRST.contains(&name.as_str()) {
+        let why = format!(
+            "{name} images are not decoded: the loader is not known to report its size before it \
+             allocates"
         );
+        return unread(why, Declared::default());
+    }
+    if name == "png" || name == "jpeg" {
+        let Some(size) = header_size(bytes) else {
+            let why = format!("the header of the {name} image cannot be read");
+            return unread(why, Declared::default());
+        };
+        let refused = too_large(&name, size, fit).filter(|_| !probe);
+        if probe || refused.is_some() {
+            return unread("not decoded".to_owned(), Declared { size: Some(size), refused });
+        }
+        let limit = ImageLoader::MAX_WHOLE_PIXELS;
+        if name == "jpeg" && u64::from(size.0) * u64::from(size.1) > limit {
+            let why = format!(
+                "the image declares {}x{}, more than the {limit} pixels of a JPEG image that may \
+                 be kept whole while it is decoded",
+                size.0, size.1
+            );
+            return unread(why, Declared { size: Some(size), refused: None });
+        }
     }
     // The loader decodes straight to the fitted size.
     loader.connect_size_prepared(crate::gtk::callbacks::callback!(
@@ -144,14 +184,9 @@ fn load(
             let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
                 return;
             };
-            let scales = loader
-                .format()
-                .and_then(|format| format.name())
-                .is_some_and(|name| SCALES_WHILE_DECODING.contains(&name.as_str()));
+            let name = loader.format().and_then(|format| format.name()).unwrap_or_default();
             let (out_width, out_height) = fitted(width, height, fit);
-            let decoded = if scales { (out_width, out_height) } else { (width, height) };
-            let huge = u64::from(decoded.0) * u64::from(decoded.1) > ImageLoader::MAX_PIXELS;
-            let refused = (huge && !probe).then_some(decoded);
+            let refused = too_large(&name, (width, height), fit).filter(|_| !probe);
             seen.set(Declared { size: Some((width, height)), refused });
             if probe || refused.is_some() {
                 loader.set_size(0, 0);
@@ -337,6 +372,27 @@ mod tests {
         let error = PixbufDecoder.decode(&jpeg_header(5_000, 4_000), Some((50, 50)));
         let error = error.err().map(|error| error.to_string()).unwrap_or_default();
         assert!(!error.contains("would be decoded at"), "{error}");
+    }
+
+    #[test]
+    fn a_large_picture_is_refused_before_pixbuf_keeps_it() {
+        // L8-F2: libjpeg keeps all of a progressive JPEG, and glycin of each.
+        rustnative_conformance::pictures::a_large_picture_is_refused_before_it_is_kept(
+            |bytes| {
+                // As the loader does, which glycin would answer with it all.
+                PixbufDecoder.dimensions(bytes).ok_or("no size")?;
+                let image = PixbufDecoder.decode(bytes, Some((256, 256)))?;
+                Ok((image.width(), image.height()))
+            },
+            || rustnative_conformance::pictures::peak_memory().expect("Linux tells it"),
+        );
+        // In one scan too, and one whose header does not tell its size.
+        let refused = |image: &[u8]| PixbufDecoder.decode(image, Some((50, 50))).unwrap_err();
+        let error = refused(&jpeg_header(16_384, 4_097)).to_string();
+        assert!(error.contains("16384x4097"), "{error}");
+        let error = refused(&jpeg_header(16_384, 0)).to_string();
+        assert!(error.contains("the header of the jpeg image cannot be read"), "{error}");
+        assert_eq!(PixbufDecoder.dimensions(&jpeg_header(16_384, 0)), None);
     }
 
     #[test]

@@ -14,7 +14,9 @@
 //! [`ImageLoader::MAX_SIDE`] on either side or past [`ImageLoader::MAX_PIXELS`]
 //! in all. The limit is in the size each decoder is asked for, and the
 //! decoders keep to it before they allocate: they scale or subsample while
-//! decoding, or refuse an image that declares more (see [`ImageDecoder`]).
+//! decoding, or refuse an image that declares more (see [`ImageDecoder`]). One
+//! that a decoder keeps whole while it decodes, whatever size is asked for,
+//! may declare at most [`ImageLoader::MAX_WHOLE_PIXELS`].
 //! A disk entry records the URL it was fetched from and the owner it was
 //! fetched for ([`QueryClient::set_owner`]), and is only ever served for both;
 //! one that cannot be read or decoded is fetched again. (Entries written
@@ -70,8 +72,12 @@ use crate::query::{Query, QueryClient, QueryError, QueryKey, QueryState};
 /// huge size: the declared one, or for SVG and JPEG the fitted one (JPEG
 /// scales by at most 1/8 while decoding, so it can briefly hold up to
 /// 8192 × 8192 (four times `MAX_PIXELS`) whatever size was asked for);
-/// `rustnative_windows::WicDecoder` scales while it copies pixels (what a
-/// WIC codec buffers inside is WIC's own).
+/// `rustnative_windows::WicDecoder` scales while it copies pixels.
+///
+/// None of that bounds an image whose decoder has to keep all of it before it
+/// has the first row, such as a progressive JPEG or an interlaced PNG. The
+/// three of them refuse one that declares more than
+/// [`ImageLoader::MAX_WHOLE_PIXELS`] ([`kept_whole`]).
 pub trait ImageDecoder: Send + Sync {
     /// Decodes `bytes`, scaled down (never up, keeping the aspect ratio) to
     /// fit `fit` when given.
@@ -134,6 +140,113 @@ pub fn subsample(width: u32, height: u32, target: (u32, u32), max_pixels: u64) -
         sample *= 2;
     }
     sample
+}
+
+/// Whether a decoder may have to keep all of the image in `bytes` before it
+/// has its first row, by its header alone. Only two kinds are known to come
+/// row by row: a PNG that is not interlaced, and a JPEG with all of its colors
+/// in one scan. Every other image is taken for one that is kept, and so is one
+/// whose header cannot be read for sure.
+#[must_use]
+pub fn kept_whole(bytes: &[u8]) -> bool {
+    if let Some(png) = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n") {
+        // The first chunk is 13 bytes long, and ends with the interlacing.
+        return !(png.starts_with(b"\0\0\0\x0dIHDR") && png.get(20) == Some(&0));
+    }
+    bytes.strip_prefix(b"\xff\xd8").is_none_or(|jpeg| in_one_scan(jpeg) != Some(true))
+}
+
+/// The size that a PNG or a JPEG declares, read from its header here, for a
+/// host whose decoder answers that only once it has decoded the image. `None`
+/// for another format, and for a header that cannot be read for sure.
+#[must_use]
+pub fn declared(bytes: &[u8]) -> Option<(u32, u32)> {
+    if let Some(png) = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n") {
+        let size = png.strip_prefix(b"\0\0\0\x0dIHDR")?;
+        let read = |at: usize| Some(u32::from_be_bytes(*size.get(at..)?.first_chunk()?));
+        return Some((read(0)?, read(4)?)).filter(|(width, height)| *width > 0 && *height > 0);
+    }
+    let mut size = None;
+    for (marker, segment) in Segments(bytes.strip_prefix(b"\xff\xd8")?) {
+        match marker {
+            // The first scan. A height of 0 is told only after it.
+            0xda => return size.filter(|(width, height)| *width > 0 && *height > 0),
+            // Tables, a restart interval, an application's data, a comment.
+            0xc4 | 0xcc | 0xdb | 0xdd | 0xe0..=0xef | 0xfe => {}
+            // A frame.
+            0xc0..=0xcf if marker != 0xc8 && size.is_none() => {
+                let read = |at: usize| Some(u16::from_be_bytes(*segment.get(at..)?.first_chunk()?));
+                size = Some((read(3)?.into(), read(1)?.into()));
+            }
+            // A second frame, or a marker that may have no length: a decoder
+            // goes on right after it, and would find another frame than this.
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// The segments of a JPEG after its first two bytes, each a marker and what
+/// follows its length, up to where they cannot be read. After a scan's (0xda)
+/// comes the picture, and no segment.
+struct Segments<'a>(&'a [u8]);
+
+impl<'a> Iterator for Segments<'a> {
+    type Item = (u8, &'a [u8]);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let (marker, rest) = self.0.strip_prefix(b"\xff")?.split_first()?;
+            if *marker == 0xff {
+                self.0 = &self.0[1..]; // a filler
+                continue;
+            }
+            // A segment begins with its length, those two bytes with it.
+            let length = usize::from(u16::from_be_bytes(*rest.first_chunk()?));
+            let (segment, after) = rest.split_at_checked(length)?;
+            self.0 = after;
+            return Some((*marker, segment.get(2..)?));
+        }
+    }
+}
+
+/// Whether the JPEG whose segments these are, after its first two bytes, has
+/// all of its picture in its first scan; `None` where they cannot be read.
+fn in_one_scan(jpeg: &[u8]) -> Option<bool> {
+    // The colors of a frame that a scan can have whole.
+    let mut colors = None;
+    for (marker, segment) in Segments(jpeg) {
+        match marker {
+            // The frame of a sequential JPEG: precision, height, width, colors.
+            0xc0 | 0xc1 if colors.is_none() => colors = Some(*segment.get(5)?),
+            // Tables, a restart interval, an application's data, a comment.
+            0xc4 | 0xdb | 0xdd | 0xe0..=0xef | 0xfe => {}
+            // The first scan begins with how many colors it has.
+            0xda => return Some(segment.first() == Some(&colors?)),
+            // A progressive frame, or one of another kind.
+            _ => return Some(false),
+        }
+    }
+    None
+}
+
+/// Refuses the image in `bytes`, of `width`×`height`, if its decoder may have
+/// to keep all of it ([`kept_whole`]) and that is more than
+/// [`ImageLoader::MAX_WHOLE_PIXELS`].
+///
+/// # Errors
+///
+/// It is, with its size and the limit in words.
+pub fn check_whole(bytes: &[u8], width: u32, height: u32) -> Result<(), AppError> {
+    let limit = ImageLoader::MAX_WHOLE_PIXELS;
+    if u64::from(width) * u64::from(height) <= limit || !kept_whole(bytes) {
+        return Ok(());
+    }
+    Err(format!(
+        "the image declares {width}x{height}, more than the {limit} pixels of one that has to be \
+         kept whole while it is decoded (a progressive JPEG, an interlaced PNG)"
+    )
+    .into())
 }
 
 /// Decodes binary PPM (`P6`, 8-bit), downscaling by nearest neighbour.
@@ -440,8 +553,10 @@ impl PartialEq for ImageLoader {
 
 impl ImageLoader {
     /// The largest width or height an image is decoded at: a larger one is
-    /// scaled down to fit, with or without a `fit` of its own, so a small
-    /// file claiming huge dimensions cannot exhaust memory (L8-F2).
+    /// scaled down to fit, with or without a `fit` of its own. That bounds the
+    /// decoded image, and [`Self::MAX_WHOLE_PIXELS`] what decoding it takes,
+    /// so a small file claiming huge dimensions cannot exhaust memory (L8-F2;
+    /// `rustnative_linux::PixbufDecoder` says for which formats it still can).
     pub const MAX_SIDE: u32 = 8192;
 
     /// The most pixels an image is decoded at (16 Mi, 64 MiB of RGBA): a
@@ -449,6 +564,32 @@ impl ImageLoader {
     /// decoder is given, and each decoder keeps to it before it allocates
     /// (see [`ImageDecoder`], L8-F2).
     pub const MAX_PIXELS: u64 = 4096 * 4096;
+
+    /// The most pixels an image may declare whose decoder has to keep all of
+    /// it, whatever size it is decoded at ([`kept_whole`]); a larger one is
+    /// refused by its header. It is a number of pixels and not a side, so a
+    /// long panorama passes.
+    ///
+    /// Windows' decoder took 514 MB for a gray progressive JPEG of
+    /// 16384 × 16384, two bytes for each pixel, from a file of 0.5 MB, and
+    /// 386 MB for an interlaced PNG of that size. By calculation, within this
+    /// limit such a JPEG takes 128 MiB; one with three full colors was measured
+    /// to take 387 MiB, and one with four 517 MiB.
+    ///
+    /// Only a plain PNG and a JPEG in one scan are known not to be kept, by
+    /// Windows' and Android's decoders, so a larger image of any other format
+    /// (TIFF, WebP, HEIC) is refused too.
+    ///
+    /// A loader decodes on its application's executor, and the shared one has
+    /// two threads: by calculation from that, two such images at once take
+    /// 1 GiB on Windows. What a TIFF of this size takes was not measured. An
+    /// executor of the application's own with more threads
+    /// ([`rustnative_core::TokioExecutor::dedicated`]) decodes as many at once.
+    ///
+    /// On Linux no JPEG may declare more, in one scan or not: where gdk-pixbuf
+    /// leaves the decoding to glycin, each is kept whole. One with three colors
+    /// at this limit took 583 MiB there in glycin's process, and 231 MiB here.
+    pub const MAX_WHOLE_PIXELS: u64 = 8192 * 8192;
 
     /// A loader caching in `client`, fetching with `http`, and decoding with
     /// `decoder`. Decoded images stay in memory for a minute after the last
@@ -631,6 +772,103 @@ impl ImageLoader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn png(interlaced: u8) -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend_from_slice(&[0, 0, 1, 0, 0, 0, 1, 0, 8, 2, 0, 0, interlaced]);
+        png
+    }
+
+    /// A JPEG up to its first scan: `frame` is its kind, with three colors, of
+    /// which the scan has `scanned`.
+    fn jpeg(frame: u8, scanned: u8) -> Vec<u8> {
+        let mut jpeg = b"\xff\xd8\xff\xe0\0\x04ab\xff\xff\xdb\0\x03\0\xff".to_vec();
+        jpeg.extend_from_slice(&[frame, 0, 17, 8, 1, 0, 1, 0, 3]);
+        jpeg.extend_from_slice(&[1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]);
+        jpeg.extend_from_slice(b"\xff\xc4\0\x03\0\xff\xda\0");
+        jpeg.extend_from_slice(&[6 + 2 * scanned, scanned]);
+        jpeg.extend(std::iter::repeat_n(0, usize::from(3 + 2 * scanned)));
+        jpeg
+    }
+
+    // L8-F2: a small file took half a gigabyte, whatever size was asked for.
+    #[test]
+    fn an_image_is_kept_whole_unless_its_header_says_that_it_comes_row_by_row() {
+        assert!(!kept_whole(&png(0)));
+        assert!(!kept_whole(&jpeg(0xc0, 3)), "baseline");
+        assert!(!kept_whole(&jpeg(0xc1, 3)), "sequential");
+        assert!(kept_whole(&png(1)), "interlaced");
+        assert!(kept_whole(&jpeg(0xc2, 3)), "progressive");
+        assert!(kept_whole(&jpeg(0xc0, 1)), "each color in a scan of its own");
+        assert!(kept_whole(b"RIFF\x10\0\0\0WEBPVP8L"), "of a kind not looked at");
+        assert!(kept_whole(b""));
+        // The header is not all there, or is not one.
+        for whole in [png(0), jpeg(0xc0, 3)] {
+            for end in 0..whole.len() {
+                assert!(kept_whole(&whole[..end]), "{end} of {} bytes", whole.len());
+            }
+        }
+        let mut twice = jpeg(0xc0, 3);
+        twice.splice(2..2, *b"\xff\xc0\0\x09\x08\0\x01\0\x01\x03\0");
+        assert!(kept_whole(&twice), "two frames");
+        for length in [0, 1] {
+            let endless = [b"\xff\xd8\xff\xe0\0".as_slice(), &[length], &jpeg(0xc0, 3)[2..]];
+            assert!(kept_whole(&endless.concat()), "a segment of {length} bytes");
+        }
+    }
+
+    // L8-F2: on Linux a decoder may answer that only with the whole image.
+    #[test]
+    fn the_size_of_a_png_and_a_jpeg_is_read_from_the_header() {
+        assert_eq!(declared(&png(0)), Some((256, 256)));
+        assert_eq!(declared(&png(1)), Some((256, 256)));
+        for frame in [0xc0, 0xc1, 0xc2, 0xc9] {
+            let mut wide = jpeg(frame, 3);
+            let at = wide.windows(2).position(|two| two == [0xff, frame]).unwrap();
+            wide[at + 5..at + 9].copy_from_slice(&[0x12, 0x34, 0x56, 0x78]);
+            assert_eq!(declared(&wide), Some((0x5678, 0x1234)), "{frame:x}");
+            wide[at + 5..at + 7].copy_from_slice(&[0, 0]);
+            assert_eq!(declared(&wide), None, "{frame:x}, its height comes later");
+        }
+        let scan = jpeg(0xc0, 3).windows(2).position(|two| two == b"\xff\xda").unwrap();
+        for end in 0..scan {
+            assert_eq!(declared(&jpeg(0xc0, 3)[..end]), None, "{end} bytes");
+        }
+        let mut twice = jpeg(0xc0, 3);
+        twice.splice(2..2, *b"\xff\xc2\0\x0b\x08\0\x01\0\x01\x01\x01\x11\0");
+        assert_eq!(declared(&twice), None, "two frames");
+        assert_eq!(declared(b"GIF89a\x01\0\x01\0"), None, "of another format");
+        assert_eq!(declared(b""), None);
+    }
+
+    // Of a large JPEG the size of a small one was read, which lay where the two
+    // bytes after such a marker lead to if they are taken for a length.
+    #[test]
+    fn the_size_of_a_jpeg_is_not_read_past_a_marker_without_a_length() {
+        for marker in [0x01, 0xd0, 0xd7] {
+            let mut image = vec![0xff, 0xd8, 0xff, marker];
+            image.extend_from_slice(&jpeg(0xc2, 3)[2..]);
+            image.resize(4 + 0xffe0, 0);
+            image.extend_from_slice(&jpeg(0xc0, 3)[2..]);
+            assert_eq!(declared(&image), None, "{marker:x}");
+        }
+    }
+
+    #[test]
+    fn only_an_image_that_is_kept_whole_is_refused_for_the_size_it_declares() {
+        let side = 8_192;
+        for kept in [png(1), jpeg(0xc2, 3)] {
+            assert_eq!(check_whole(&kept, side, side), Ok(()));
+            assert_eq!(check_whole(&kept, side * 8, side / 8), Ok(()), "a panorama");
+            let refused = check_whole(&kept, side, side + 1).unwrap_err().to_string();
+            assert!(refused.contains("8192x8193"), "{refused}");
+            assert!(refused.contains("progressive JPEG"), "{refused}");
+            assert!(check_whole(&kept, u32::MAX, u32::MAX).is_err());
+        }
+        for rows in [png(0), jpeg(0xc0, 3)] {
+            assert_eq!(check_whole(&rows, u32::MAX, u32::MAX), Ok(()));
+        }
+    }
 
     // The fetch runs on another thread: it can end after the person has gone.
     #[test]

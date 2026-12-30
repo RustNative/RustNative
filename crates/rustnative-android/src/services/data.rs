@@ -2,7 +2,7 @@
 //! work, and image decoding for the image loader.
 
 use rustnative_core::{AppError, ImageData};
-use rustnative_data::image::subsample;
+use rustnative_data::image::{check_whole, subsample};
 use rustnative_data::{Conditions, ImageDecoder, ImageLoader, fitted};
 
 use super::java;
@@ -25,7 +25,9 @@ impl Conditions for AndroidConditions {
 
 /// `BitmapFactory`: subsampled while decoding, then scaled to fit. The
 /// subsampling is chosen from the declared size so the bitmap is within
-/// [`ImageLoader::MAX_PIXELS`] before it is allocated (L8-F2).
+/// [`ImageLoader::MAX_PIXELS`] before it is allocated (L8-F2). An image that
+/// declares more than [`ImageLoader::MAX_WHOLE_PIXELS`] is refused if its codec
+/// may have to keep all of it first.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BitmapDecoder;
 
@@ -40,6 +42,7 @@ impl ImageDecoder for BitmapDecoder {
     fn decode(&self, bytes: &[u8], fit: Option<(u32, u32)>) -> Result<ImageData, AppError> {
         let (source_width, source_height) =
             self.dimensions(bytes).ok_or("BitmapFactory read no image")?;
+        check_whole(bytes, source_width, source_height)?;
         let (width, height) = fitted(source_width, source_height, fit);
         let sample =
             subsample(source_width, source_height, (width, height), ImageLoader::MAX_PIXELS);
