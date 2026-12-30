@@ -889,6 +889,90 @@ fn old_fields(browser: &Browser, editors_with_a_word: &str, then: &str) -> (Stat
     (server, page)
 }
 
+// Real Safari on group 4's tip: it sends what has the focus `blur` and `focus`
+// alone as its window is left and come back to, and the page heard of neither.
+#[test]
+fn a_window_that_is_left_takes_the_focus_though_a_browser_says_only_blur() {
+    let Some(browser) =
+        browser_or_skip("a_window_that_is_left_takes_the_focus_though_a_browser_says_only_blur")
+    else {
+        return;
+    };
+    // Safari's events, sent by the page: no driver leaves a window everywhere.
+    // `whole` is what other browsers send.
+    let events = "globalThis.inner = () => { let at = document.activeElement; \
+           while (at.shadowRoot?.activeElement) at = at.shadowRoot.activeElement; return at; }; \
+         globalThis.send = (at, type, bubbles) => at.dispatchEvent(new FocusEvent(type, { bubbles, composed: true })); \
+         globalThis.leave = (whole) => { const at = inner(); \
+           if (at !== document.body) { send(at, 'blur'); if (whole) send(at, 'focusout', true); } send(window, 'blur'); }; \
+         globalThis.back = (whole) => { send(window, 'focus'); const at = inner(); \
+           if (at !== document.body) { send(at, 'focus'); if (whole) send(at, 'focusin', true); } }; 0";
+    let (lost, gained) = ("FocusLost o", "FocusGained o");
+    for (words, then, what, told) in [
+        (
+            "[]",
+            "at('o')",
+            "leave(); await settledSoon(); say(); back()",
+            json!([lost, "-", gained]),
+        ),
+        ("[]", "at('b')", "leave(); say(); back(); leave(); back()", {
+            let (lost, gained) = ("FocusLost b", "FocusGained b");
+            json!([lost, "-", gained, lost, gained])
+        }),
+        ("[]", "at('o')", "leave(true); back(true)", json!([lost, gained])),
+        // An editor, whose field is in a shadow, and an old field that has the
+        // focus for a moment: the person is in the ordinary one.
+        (
+            "[]",
+            "at('e0')",
+            "leave(); say(); back()",
+            json!(["FocusLost e0", "-", "FocusGained e0"]),
+        ),
+        ("['e0']", "at('o')", "old[0].focus(); leave(); await settled(); back()", {
+            json!([lost, gained])
+        }),
+        // A word is open: it ends, and the focus comes back to a new field.
+        (
+            "[]",
+            "at('e0')",
+            "const field = inner(); field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, composed: true })); \
+             field.value = 'ni'; field.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true })); \
+             leave(); await settled(); say(); back(); if (inner() === field) say()",
+            json!(["FocusLost e0", "-", "FocusGained e0"]),
+        ),
+        // It had left before, or goes elsewhere or nowhere in the meantime.
+        ("[]", "at('o')", "at('o').blur(); say(); leave(); back()", json!([lost, "-"])),
+        ("[]", "at('o')", "leave(); at('b').focus(); say(); back()", {
+            json!([lost, "FocusGained b", "-"])
+        }),
+        ("[]", "at('o')", "leave(); at('b').focus(); at('o').focus(); say(); back()", {
+            json!([lost, "FocusGained b", "FocusLost b", gained, "-"])
+        }),
+        ("[]", "at('o')", "leave(); at('o').blur(); say(); back()", json!([lost, "-"])),
+    ] {
+        let (_server, page) = old_fields(&browser, words, then);
+        page.eval(events).unwrap();
+        let got = page
+            .eval(&format!(
+                "(async () => {{ const say = () => heard.push('Focus-'); {what}; await settledSoon(); \
+                   return heard.filter((event) => event.startsWith('Focus')).map((event) => event.replace('Focus-', '-')); }})()"
+            ))
+            .unwrap();
+        assert_eq!(got, told, "{words}, then {then}: {what}");
+    }
+    // What is the page's own hears nothing that its browser did not say.
+    let (_server, page) = old_fields(&browser, "[]", "at('o')");
+    page.eval(events).unwrap();
+    let got = page
+        .eval(
+            "(() => { const own = document.body.appendChild(document.createElement('input')); own.focus(); \
+               const told = []; for (const type of ['focusin', 'focusout']) addEventListener(type, () => told.push(type)); \
+               leave(); back(); return told; })()",
+        )
+        .unwrap();
+    assert_eq!(got, json!([]), "a field of the page's own");
+}
+
 // U41b round 6, review: what is left of a word that was given up, and the
 // moment in which Safari gives its field the focus back, take nothing from the
 // person: not where they are, a press, a key, nor what the page hears.
@@ -932,20 +1016,33 @@ fn the_focus_a_browser_gives_an_old_field_is_nobodys() {
         assert_eq!(got, json!([true, []]), "{words}, then nowhere");
     }
     // The window is left in that moment, and come back to: the person was told
-    // that the focus went, and is told that it is where it was. (A Chromium
-    // without a screen never leaves one.)
+    // that the focus went, and is told that it is where it was, once it is. (A
+    // Chromium without a screen never leaves one.) What the browser said of it
+    // stands with a failure.
     let (_server, page_) = page("['e0']", "at('o')");
     page_
-        .eval("(addEventListener('blur', (event) => { globalThis.gone ||= event.target === window; }), old[0].focus(), 0)")
+        .eval(
+            "(() => { globalThis.raw = [['at first', document.hasFocus()]]; \
+               const name = (at) => at === window ? 'window' : at && (at.id || at.localName); \
+               for (const type of ['focus', 'blur', 'focusin', 'focusout']) addEventListener(type, (event) => { \
+                 raw.push([type, name(event.composedPath()[0]), name(event.relatedTarget), event.isTrusted]); }, true); \
+               old[0].focus(); })()",
+        )
         .unwrap();
     browser.page().unwrap().eval("new Promise((done) => setTimeout(done, 50))").unwrap();
     let got = page_
         .eval(
             "(async () => { await settledSoon(); await settled(); \
                const told = heard.filter((event) => event.startsWith('Focus')); \
-               return [document.activeElement === at('o'), told.join() === (globalThis.gone ? 'FocusLost o,FocusGained o' : ''), told]; })()",
+               const gone = raw.findIndex(([type, at]) => type === 'blur' && at === 'window'); \
+               const back = raw.slice(gone).some(([type, at]) => type === 'focus' && at === 'window' || type === 'focusin' && at === 'i0-o'); \
+               raw.push(['at last', document.hasFocus()]); \
+               const right = gone < 0 ? '' : back ? 'FocusLost o,FocusGained o' : 'FocusLost o'; \
+               return [document.activeElement === at('o'), told.join() === right, told, raw]; })()",
         )
         .unwrap();
+    // Also of a run that is green: where no window was left, nothing is shown.
+    println!("the window is left: {got}");
     assert_eq!([&got[0], &got[1]], [true, true], "the window is left: {got}");
     // An old field that a render takes away with the focus, of which Safari
     // says nothing.

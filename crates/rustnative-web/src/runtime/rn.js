@@ -2518,13 +2518,21 @@ let hushed = false;
 /** @param {any} field @returns {boolean} */
 const lent = (field) => field.retired && !field.getRootNode().contains(person);
 
+/// The event sent last in place of one that the browser did not (`window`).
+/** @type {any} */
+let unsaid = null;
+
+/// Says at `target` what the browser does not.
+/** @param {string} type @param {any} target */
+const sayFor = (type, target) => { target.dispatchEvent(unsaid = new FocusEvent(type, { bubbles: true, composed: true })); };
+
 /// Lets nobody hear of the focus that Safari gives a retired field, nor of its
 /// way back. Whose doing it was that the focus went to a node with a retired
 /// field that is composed in is seen where it arrives, and told then. What a
 /// page's own script sends is not the browser's.
 /** @param {any} event */
 const gate = (event) => {
-  if (!event.isTrusted) return;
+  if (!event.isTrusted && event !== unsaid) return;
   const [target] = event.composedPath();
   const { type, relatedTarget } = event;
   const out = type === "focusout";
@@ -2555,12 +2563,18 @@ const shadowOf = (element) => {
   return element.shadowRoot;
 };
 
+/// `at`, or the element of `root` it is in the shadow of.
+/** @param {any} at @param {any} root */
+const within = (at, root) => {
+  while (at && at.getRootNode() !== root) at = at.getRootNode().host;
+  return at;
+};
+
 /// The element of `root`, a document or a shadow, that a person is in.
 /** @param {any} root */
 const inFocus = (root) => {
-  let at = root.activeElement;
-  if (at?.shadowRoot?.activeElement?.retired) for (at = person; at && at.getRootNode() !== root;) at = at.getRootNode().host;
-  return at;
+  const at = root.activeElement;
+  return at?.shadowRoot?.activeElement?.retired ? within(person, root) : at;
 };
 
 /// An island on the page, wherever its logic runs: its element, which of
@@ -3025,8 +3039,40 @@ class Host {
     };
   }
 
+  /// A window that is left takes the focus from what has it, and gives it
+  /// back as a person returns. Safari 27 sends that element `blur` and `focus`
+  /// alone, no `focusout` and `focusin`: they are said for it, once the
+  /// window's own event has come without them.
+  window() {
+    /** @param {string} type @param {(event: any) => void} handler */
+    const on = (type, handler) => this.on(type, handler, { capture: true }, globalThis);
+    /** @returns {any} */
+    const root = () => this.root.getRootNode();
+    /** @type {any} */
+    let left;
+    // The node, not the field in its shadow: a word that was open there ends
+    // as it is left, and the focus comes back to another field.
+    /** @type {any} */
+    let away;
+    on("blur", (event) => {
+      const path = event.composedPath();
+      if (event.target !== globalThis) left = path.includes(this.root) && path[0];
+      else if (left) {
+        away = within(left, root());
+        sayFor("focusout", left);
+      }
+    });
+    on("focusout", () => { left = null; });
+    // It went elsewhere in the meantime, which Safari does say.
+    on("focusin", () => { away = null; });
+    on("focus", (event) => {
+      if (event.target === globalThis && away && root().activeElement === away) sayFor("focusin", away.shadowRoot?.activeElement ?? away);
+    });
+  }
+
   /** @this {any} */
   listen() {
+    this.window();
     // A virtual element (a chart's bar) that declares actions: assistive
     // technology, or the keyboard, activating it sends the action it asks
     // for.
