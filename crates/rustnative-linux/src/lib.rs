@@ -117,6 +117,33 @@
 //! The functions of [`desktop`] return a `desktop::DesktopError` that says
 //! which step ended them and with which `glib::Error`. An error of a service
 //! keeps the one it came from (`std::error::Error::source`).
+//!
+//! # Migration (2026-12, the size of an image)
+//!
+//! `PixbufDecoder` reads how large an image is before a loader has it, and
+//! refuses what it does not read. These were decoded and no longer are:
+//!
+//! - TGA, PNM, XPM and XBM images: use PNG or JPEG instead.
+//! - TIFF images of more than 64 bits for a pixel, `BigTIFF`, TIFF images with a
+//!   JPEG of the old kind (compression 6), those packed in another way than for
+//!   fax, by LZW, Deflate, `PackBits` or JPEG, those of more than 4,096 JPEGs, and
+//!   those with a tag twice.
+//! - GIF images with a frame, TIFF images with a tile, and ICO images with a
+//!   picture in them of more than `ImageLoader::MAX_PIXELS`.
+//! - SVG images with a picture inside that is not PNG, JPEG, GIF, BMP, TIFF, ICO
+//!   or SVG, or whose pictures declare more than `ImageLoader::MAX_WHOLE_PIXELS`
+//!   together; those with a `data:` address anywhere else (a `use`, a fill, a
+//!   style, the DOCTYPE), unless it is a font's in base64; those with an
+//!   `include`; and those that use an entity of their DOCTYPE in the text, in a
+//!   picture's address or as a part of an attribute.
+//! - Images whose header cannot be read for sure.
+//!
+//! The memory is bounded by this, and not small: an image at the limit
+//! (`ImageLoader::MAX_WHOLE_PIXELS`) took up to 942 MiB while it was decoded, in
+//! two processes.
+//!
+//! WebP and AVIF images were not decoded on Linux before, and still are not.
+//! `docs/data.md` has a table of what each platform decodes.
 #![deny(missing_docs)]
 
 pub mod desktop;

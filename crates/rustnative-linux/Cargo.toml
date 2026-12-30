@@ -19,6 +19,10 @@ workspace = true
 rustnative-core.workspace = true
 # The style capability table and unit mapping this backend answers with.
 rustnative-style.workspace = true
+# What an image's header says of its size, and the pictures in an SVG
+# (`desktop::picture`): read before gdk-pixbuf has the image.
+rustnative-data.workspace = true
+quick-xml = "0.41"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The service contracts are async (`async-trait`), and a service awaits its
@@ -45,8 +49,6 @@ raw-window-handle = "0.6"
 # ones `gtk4` 0.10 itself uses.
 gio = { version = "0.21", features = ["v2_80"] }
 glib = { version = "0.21", features = ["v2_80"] }
-# The data layer's host contracts (`services::data`).
-rustnative-data.workspace = true
 # glibc's locale functions (`services::locale`) and termios
 # (`services::industrial`).
 libc = "0.2"

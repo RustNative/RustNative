@@ -576,8 +576,26 @@ any query.
   is nobody's, and is removed from the disk once an owner is named.
 - An answer marked `no-store` is not written to the disk. `ImageLoader::clear`
   forgets every image.
-- On Windows, `WicDecoder` decodes and downscales with the Windows Imaging
-  Component. `PortableDecoder` reads PPM for tests.
+- The formats are those of the platform's decoder. PNG and JPEG are the two to
+  use for a picture that is shown everywhere:
+
+  | format | Windows (`WicDecoder`) | Android (`BitmapDecoder`) | Linux (`PixbufDecoder`) |
+  |---|---|---|---|
+  | PNG, JPEG | yes | yes | yes |
+  | GIF (its first picture), BMP | yes | yes | yes |
+  | ICO | yes | yes | yes |
+  | TIFF (its first page) | yes | no | yes, but not with more than 64 bits for a pixel |
+  | SVG | no | no | yes, where librsvg's loader is installed |
+  | WebP | with the WebP Image Extension | yes | **no** |
+  | HEIC | with the HEIF Image Extensions | from Android 9, on devices that have it | **no** |
+  | AVIF | with the HEIF and AV1 extensions | from Android 12 | **no** |
+  | TGA, PNM, XPM, XBM | no | no | no |
+
+  What Windows and Android read is from Microsoft's and Google's documentation,
+  and was not tried for each format. A format that is not read is refused with
+  an error that names it. Neither a terminal nor a server has a decoder of its
+  own: give the loader one (`ImageDecoder`). `PortableDecoder` reads PPM, for
+  tests.
 - Both caches are bounded in bytes: the disk cache by
   `ImageLoader::disk_budget` (default 256 MiB, least recently used first),
   decoded images by `memory_budget` (default 128 MiB). Past the memory
@@ -590,18 +608,28 @@ any query.
   - `PortableDecoder` allocates the fitted size only.
   - Android's `BitmapDecoder` subsamples while decoding, so the bitmap is
     within `MAX_PIXELS` before it is allocated.
-  - Linux's `PixbufDecoder` decodes only formats whose gdk-pixbuf loader
-    is known to report its size before it decodes (gdk-pixbuf's own PNG,
-    JPEG, GIF, BMP, TIFF, ICO, TGA, PNM, XPM and XBM loaders, and
-    librsvg's SVG); any other format is refused outright. Of those, it
-    refuses an image declaring more than `MAX_PIXELS` unless its loader
-    scales while decoding (SVG and JPEG). JPEG scales by at most 1/8 while
-    decoding, so it can briefly hold up to 8192 × 8192 (four times
-    `MAX_PIXELS`) whatever size was asked for. It reads the size of a PNG and
-    a JPEG itself, before any loader has the image: a newer gdk-pixbuf (seen
+  - Linux's `PixbufDecoder` decodes PNG, JPEG, GIF, BMP, TIFF, ICO and SVG
+    images; any other format is refused outright. It reads the size from the
+    header itself, before any loader has the image: a newer gdk-pixbuf (seen
     with 2.44.5 on Ubuntu) leaves the decoding to glycin, in a process of its
-    own, which says the size only with the whole image decoded. So there an
-    image of another format is refused only after that.
+    own, which says the size only with the whole image decoded. It refuses an
+    image declaring more than `MAX_PIXELS` unless its loader scales while
+    decoding (SVG and JPEG). JPEG scales by at most 1/8 while decoding, so it
+    can briefly hold up to 8192 × 8192 (four times `MAX_PIXELS`) whatever size
+    was asked for. Of a GIF each frame counts at its own size, of an ICO each
+    picture in it, and of a TIFF the first page, with its tiles; a TIFF of
+    more than 64 bits for a pixel is refused, and so are a BigTIFF and one
+    packed in a way not named in TIFF 6.0 or its supplements (WebP, JPEG
+    2000).
+  - An SVG on Linux may hold pictures (`data:` addresses in `image` and
+    `feImage`) of the same formats. Each is decoded at its own size, however
+    small it is shown, so all together may declare no more than
+    `MAX_WHOLE_PIXELS` (below). Nothing outside the SVG is loaded. An SVG that
+    cannot be read for sure is refused: one with a picture of another format
+    (WebP, AVIF); one with a `data:` address anywhere else, as in a `use`, a
+    fill or a style, unless it is a font's in base64; one with an `include`;
+    and one that uses an entity of its DOCTYPE in the text, in a picture's
+    address or as a part of an attribute.
   - Windows's `WicDecoder` scales while it copies pixels.
 - A decoder has to keep all of some images before it has the first row,
   whatever size is asked for: a progressive JPEG, one with each color in a
@@ -616,12 +644,25 @@ any query.
   a plain PNG or JPEG may be larger. On Linux no JPEG may, since glycin keeps
   each whole, and a PNG or JPEG whose header cannot be read for sure is refused
   at any size: one with stray bytes between its segments too, for example.
-- At that limit a progressive JPEG takes 387 MiB on Windows with three colors,
-  and 517 MiB with four; with glycin one with three took 583 MiB in glycin's
-  process and 231 MiB in the application's. Images are decoded on the
-  application's executor, and the shared one has two threads: by calculation
-  from that, two such images at once take 1 GiB on Windows. An executor of your
-  own with more threads raises that. What a TIFF takes was not measured.
+- **That limit bounds the memory; it does not make it small.** A file of half a
+  megabyte that declares 67 million pixels still costs several hundred MiB for
+  as long as it is decoded, whatever size it is shown at. The most that was
+  measured for one image, a progressive JPEG with four colors: 942 MiB on Linux
+  (the peaks of glycin's process, 711 MiB, and of the application's, 231 MiB,
+  added up), and 517 MiB on Windows. With three colors it was 814 MiB (583 and
+  231) and 387 MiB. Images are decoded on the application's executor, and the
+  shared one has two threads: by calculation from that, two such images at once
+  take 1 GiB on Windows and near 2 GiB on Linux. An executor of your own with
+  more threads raises that. What a TIFF takes on Windows was not measured.
+  On Ubuntu an SVG with one progressive JPEG of 8192 × 8192 in it, as many
+  pixels as it may have, took 724 MiB in glycin's process, and one with four
+  different ones of 4096 × 4096 387 MiB.
+- An application that shows strangers' pictures cannot set that limit lower. It
+  can give the loader a decoder of its own (`ImageDecoder`) that asks the
+  platform's for the `dimensions`, refuses what is too large for it, and leaves
+  the rest to the platform's. That does not reach the pictures in an SVG: refuse
+  SVGs from strangers there, or have your server make small PNG or JPEG files
+  of what they send.
 
 ## Owed
 

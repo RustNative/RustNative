@@ -38,9 +38,10 @@
 //! in memory while it is shown, and for the retention time after that. One
 //! marked `private` is kept: the cache is one person's.
 //!
-//! Decoding is the host's: `rustnative_windows::WicDecoder` decodes PNG,
-//! JPEG, GIF, BMP, and TIFF with the Windows Imaging Component and
-//! downscales while decoding. [`PortableDecoder`] decodes binary PPM, for
+//! Decoding is the host's, and so are the formats: PNG and JPEG are decoded by
+//! each, WebP and AVIF not on Linux (`docs/data.md` has the table).
+//! `rustnative_windows::WicDecoder` decodes with the Windows Imaging Component
+//! and downscales while decoding. [`PortableDecoder`] decodes binary PPM, for
 //! tests and headless runs.
 
 use std::cell::RefCell;
@@ -580,6 +581,11 @@ impl ImageLoader {
     /// Windows' and Android's decoders, so a larger image of any other format
     /// (TIFF, WebP, HEIC) is refused too.
     ///
+    /// So this bounds the memory, and does not make it small: a file of half a
+    /// megabyte may still cost several hundred MiB while it is decoded. It cannot
+    /// be set lower; `docs/data.md` says what an application can do that shows
+    /// strangers' pictures.
+    ///
     /// A loader decodes on its application's executor, and the shared one has
     /// two threads: by calculation from that, two such images at once take
     /// 1 GiB on Windows. What a TIFF of this size takes was not measured. An
@@ -588,7 +594,8 @@ impl ImageLoader {
     ///
     /// On Linux no JPEG may declare more, in one scan or not: where gdk-pixbuf
     /// leaves the decoding to glycin, each is kept whole. One with three colors
-    /// at this limit took 583 MiB there in glycin's process, and 231 MiB here.
+    /// at this limit took 583 MiB there in glycin's process and 231 MiB here, and
+    /// one with four 711 MiB and 231 MiB.
     pub const MAX_WHOLE_PIXELS: u64 = 8192 * 8192;
 
     /// A loader caching in `client`, fetching with `http`, and decoding with

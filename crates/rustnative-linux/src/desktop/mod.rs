@@ -17,6 +17,9 @@ pub mod locale;
 pub mod notifications;
 #[cfg(target_os = "linux")]
 pub mod open_uri;
+// The decoder of `services::data` asks it; its tests run on any system.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) mod picture;
 #[cfg(target_os = "linux")]
 pub mod portal;
 mod session;

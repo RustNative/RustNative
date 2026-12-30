@@ -2736,6 +2736,7 @@ dependencies = [
  "libc",
  "p256",
  "pangocairo",
+ "quick-xml",
  "raw-window-handle",
  "rustnative-conformance",
  "rustnative-core",

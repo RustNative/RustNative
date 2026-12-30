@@ -9,8 +9,9 @@ use gtk::gdk_pixbuf;
 use gtk::gio;
 use gtk::prelude::*;
 use rustnative_core::{AppError, ImageData};
-use rustnative_data::image::declared as header_size;
 use rustnative_data::{Conditions, ImageDecoder, ImageLoader, fitted};
+
+use crate::desktop::picture::{Header, embedded, header, pixels};
 
 /// The device's conditions: the network from GIO's network monitor
 /// (NetworkManager's view where it runs), and external power from UPower.
@@ -62,39 +63,36 @@ fn discharging(directory: &std::path::Path) -> bool {
     })
 }
 
-/// Decodes the formats of gdk-pixbuf's loaders that report their size
-/// before they allocate (`SIZE_FIRST`: PNG, JPEG, GIF, BMP, TIFF, ICO,
-/// TGA, PNM, XPM, XBM, and SVG), scaling down while decoding where the
-/// loader can. Every other loader is refused outright, before it sees the
-/// bytes: it might allocate before it says how large the image is. Of the
-/// listed loaders, those that cannot scale while decoding (all but JPEG and
-/// SVG) decode at the declared size first, whatever `fit` is; the other two
-/// decode for the size `fit` leaves, which without one is the declared size:
-/// SVG at that size exactly, JPEG at the smallest of 1, 1/2, 1/4 and 1/8 of
-/// its own that is not below it. Where the size `fit` leaves (for the others:
-/// the declared one) is more than [`ImageLoader::MAX_PIXELS`], the image is
-/// refused (L8-F2, L6-F19).
+/// Decodes PNG, JPEG, GIF, BMP, TIFF, ICO and SVG images with gdk-pixbuf's
+/// loaders, scaling down while decoding where the loader can. An image of any
+/// other format is refused, and so is one whose header cannot be read for sure
+/// (a TIFF of more than 64 bits for a pixel counts as one, and an SVG in which
+/// a picture is of none of these formats).
 ///
-/// That is before it allocates where gdk-pixbuf decodes with its own loaders.
-/// A newer one leaves the decoding to glycin, in a process of its own (seen
-/// with 2.44.5 on Ubuntu), and there every loader decodes the whole image
-/// before it says its size, and nothing stops it. So the size of a PNG and a
-/// JPEG is read here, and one that is refused reaches no loader. A JPEG may be
-/// kept whole before it is scaled, by either, so it may declare no more than
-/// [`ImageLoader::MAX_WHOLE_PIXELS`]. An image of the other formats is
-/// refused there only once it was decoded, and an SVG for its own size and not
-/// for that of a picture in it.
+/// How large an image is, is read here, before any loader has it (L8-F2). A
+/// newer gdk-pixbuf leaves the decoding to glycin, in a process of its own
+/// (seen with 2.44.5 on Ubuntu), and there every loader decodes the whole image
+/// before it says its size, and nothing stops it.
+///
+/// - A loader that cannot scale while decoding (all but JPEG's and SVG's)
+///   decodes at the declared size, whatever `fit` is; of a GIF each frame at
+///   its own. The other two decode for the size `fit` leaves, which without one
+///   is the declared size: SVG at that size exactly, JPEG at the smallest of 1,
+///   1/2, 1/4 and 1/8 of its own that is not below it. Where that is more than
+///   [`ImageLoader::MAX_PIXELS`], the image is refused (L6-F19).
+/// - A JPEG may be kept whole before it is scaled, so it may declare no more
+///   than [`ImageLoader::MAX_WHOLE_PIXELS`].
+/// - A picture in an SVG (a `data:` address in `image` or `feImage`) is decoded
+///   at its own size, so all of them together may declare no more than that
+///   either. Nothing outside an SVG is loaded.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PixbufDecoder;
 
-/// The gdk-pixbuf loaders known to report the image's size (size-prepared)
-/// before they allocate it: gdk-pixbuf's own incremental loaders, and
-/// librsvg's (not glycin's, see [`PixbufDecoder`]). A format not listed is not
-/// decoded at all.
-const SIZE_FIRST: [&str; 11] =
-    ["png", "jpeg", "gif", "bmp", "tiff", "ico", "tga", "pnm", "xpm", "xbm", "svg"];
+/// The formats that are decoded, by gdk-pixbuf's names: those whose size is read
+/// before a loader has the image.
+const DECODED: [&str; 7] = ["png", "jpeg", "gif", "bmp", "tiff", "ico", "svg"];
 
-/// The listed formats whose loader scales while decoding: SVG, and JPEG.
+/// The formats whose loader scales while decoding: SVG, and JPEG.
 /// JPEG scales by at most 1/8 while decoding, so it can briefly hold up to
 /// 8192 × 8192 (four times `MAX_PIXELS`) whatever size was asked for.
 const SCALES_WHILE_DECODING: [&str; 2] = ["jpeg", "svg"];
@@ -112,17 +110,15 @@ struct Declared {
 fn too_large(name: &str, size: (u32, u32), fit: Option<(u32, u32)>) -> Option<(u32, u32)> {
     let scales = SCALES_WHILE_DECODING.contains(&name);
     let decoded = if scales { fitted(size.0, size.1, fit) } else { size };
-    let huge = u64::from(decoded.0) * u64::from(decoded.1) > ImageLoader::MAX_PIXELS;
-    huge.then_some(decoded)
+    (pixels(decoded) > ImageLoader::MAX_PIXELS).then_some(decoded)
 }
 
 /// Feeds `bytes` to a loader that decodes straight to `fit`. With `probe`,
 /// it stops at the declared size; otherwise it refuses to decode at more than
 /// [`ImageLoader::MAX_PIXELS`]: the size the loader decodes at, which is
 /// `fit`'s only where it scales while decoding.
-/// Either way it stops by setting a zero size, before the loader allocates,
-/// as `gdk_pixbuf_get_file_info` does; glycin does not stop for that, and a PNG
-/// or a JPEG is judged before a loader has it.
+/// All but an SVG are judged by their header, before a loader has them. An SVG
+/// is by the size its loader tells before it draws.
 fn load(
     bytes: &[u8],
     fit: Option<(u32, u32)>,
@@ -130,12 +126,12 @@ fn load(
 ) -> (Result<gdk_pixbuf::Pixbuf, AppError>, Declared) {
     let declared = Rc::new(Cell::new(Declared::default()));
     let seen = Rc::clone(&declared);
-    // The loader is chosen from the bytes before it is given any, so one
-    // not known to report its size first never sees them.
+    // The loader is chosen from the bytes before it is given any.
     let (mime, _) = gio::content_type_guess(None::<&std::path::Path>, bytes);
     let Ok(loader) = gdk_pixbuf::PixbufLoader::with_mime_type(&mime) else {
         return (
-            Err(format!("not an image gdk-pixbuf reads ({mime})").into()),
+            Err(format!("not an image gdk-pixbuf reads ({mime}): use a PNG or a JPEG instead")
+                .into()),
             Declared::default(),
         );
     };
@@ -149,24 +145,34 @@ fn load(
         let _ = loader.close();
         (Err(why.into()), declared)
     };
-    if !SIZE_FIRST.contains(&name.as_str()) {
-        let why = format!(
-            "{name} images are not decoded: the loader is not known to report its size before it \
-             allocates"
-        );
+    if !DECODED.contains(&name.as_str()) {
+        let why = format!("{name} images are not decoded on Linux: use a PNG or a JPEG instead");
         return unread(why, Declared::default());
     }
-    if name == "png" || name == "jpeg" {
-        let Some(size) = header_size(bytes) else {
+    let limit = ImageLoader::MAX_WHOLE_PIXELS;
+    if name == "svg" {
+        let why = match embedded(bytes) {
+            None => "the svg image cannot be read, or a picture in it".to_owned(),
+            // librsvg decodes each at its own size, whatever is shown of it.
+            Some(sum) if sum > limit => format!(
+                "the pictures in the svg image have {sum} pixels together, more than the {limit} \
+                 that may be kept while it is decoded"
+            ),
+            Some(_) => String::new(),
+        };
+        if !why.is_empty() {
+            return unread(why, Declared::default());
+        }
+    } else {
+        let Some(Header { size, held }) = header(&name, bytes) else {
             let why = format!("the header of the {name} image cannot be read");
             return unread(why, Declared::default());
         };
-        let refused = too_large(&name, size, fit).filter(|_| !probe);
+        let refused = too_large(&name, held, fit).filter(|_| !probe);
         if probe || refused.is_some() {
             return unread("not decoded".to_owned(), Declared { size: Some(size), refused });
         }
-        let limit = ImageLoader::MAX_WHOLE_PIXELS;
-        if name == "jpeg" && u64::from(size.0) * u64::from(size.1) > limit {
+        if name == "jpeg" && pixels(size) > limit {
             let why = format!(
                 "the image declares {}x{}, more than the {limit} pixels of a JPEG image that may \
                  be kept whole while it is decoded",
@@ -189,7 +195,9 @@ fn load(
             let refused = too_large(&name, (width, height), fit).filter(|_| !probe);
             seen.set(Declared { size: Some((width, height)), refused });
             if probe || refused.is_some() {
-                loader.set_size(0, 0);
+                // Not 0, by which gdk-pixbuf's own loaders stop: glycin draws
+                // it whole for that, and took 2.7 GiB for 20000 x 20000.
+                loader.set_size(1, 1);
                 return;
             }
             if (out_width, out_height) != (width, height) {
@@ -252,6 +260,8 @@ impl ImageDecoder for PixbufDecoder {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use super::*;
 
     /// A 4x2 BMP (24-bit, bottom-up), all red.
@@ -397,8 +407,8 @@ mod tests {
 
     #[test]
     fn pixbuf_refuses_a_format_not_known_to_report_its_size_first() {
-        // L8-F2: a loader not on the list may allocate before it reports
-        // the size, so its images are refused before any loader sees them.
+        // L8-F2: glycin has all of an image before it reports a size, so one
+        // whose size is not read here is refused before any loader sees it.
         // A Windows animated cursor (gdk-pixbuf's `ani` loader).
         let mut ani = b"RIFF".to_vec();
         ani.extend_from_slice(&4_u32.to_le_bytes());
@@ -408,10 +418,64 @@ mod tests {
         // A gdk-pixbuf built without that loader has none to refuse.
         let none =
             gdk_pixbuf::PixbufLoader::with_mime_type("application/x-navi-animation").is_err();
-        let refusal =
-            if none { "not an image gdk-pixbuf reads" } else { "not known to report its size" };
+        let refusal = if none {
+            "not an image gdk-pixbuf reads"
+        } else {
+            "images are not decoded on Linux: use a PNG"
+        };
         assert!(error.contains(refusal), "{error}");
         assert_eq!(PixbufDecoder.dimensions(&ani), None);
+    }
+
+    // L8-F2: glycin took 326 MiB for such a GIF, and 724 for such an SVG.
+    #[test]
+    fn a_large_picture_in_a_small_one_is_refused_before_a_loader_has_it() {
+        let refused = |image: &[u8]| {
+            let error = PixbufDecoder.decode(image, Some((50, 50))).err();
+            error.map(|error| error.to_string()).unwrap_or_default()
+        };
+        let refused_whole = |image: &[u8]| {
+            PixbufDecoder
+                .decode(image, None)
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default()
+        };
+        // One frame of 8192 x 8192, which holds one pixel, on a screen of 16.
+        let gif = b"GIF89a\x10\0\x10\0\x80\0\0\0\0\0\xff\xff\xff\
+            \x2c\0\0\0\0\0\x20\0\x20\0\x02\x02\x44\x01\0\x3b";
+        let error = refused(gif);
+        assert!(error.contains("16x16 and would be decoded at 8192x8192"), "{error}");
+        assert_eq!(PixbufDecoder.dimensions(gif), Some((16, 16)));
+
+        let image = |width, height| {
+            let mut image = r#"<image width="9" height="9" href="data:image/jpeg,"#.to_owned();
+            for byte in jpeg_header(width, height) {
+                write!(image, "%{byte:02x}").expect("written");
+            }
+            image + r#""/>"#
+        };
+        let svg = |images: &str| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9">{images}</svg>"#
+            )
+        };
+        // librsvg's loader is a package of its own.
+        let reads_svg = gdk_pixbuf::Pixbuf::formats()
+            .iter()
+            .any(|format| format.name().is_some_and(|name| name == "svg"));
+        if reads_svg {
+            let error = refused(svg(&image(8_192, 4_097).repeat(2)).as_bytes());
+            assert!(error.contains("67125248 pixels together"), "{error}");
+            let error = refused(svg(r#"<image href="data:image/png,%89PNG"/>"#).as_bytes());
+            assert!(error.contains("cannot be read, or a picture in it"), "{error}");
+            let small = PixbufDecoder.decode(svg("<rect/>").as_bytes(), None).expect("decoded");
+            assert_eq!((small.width(), small.height()), (9, 9));
+            // Only asked for its size, it is not drawn: that took 2.7 GiB.
+            let huge = svg("<rect/>").replace("\"9\"", "\"20000\"");
+            assert_eq!(PixbufDecoder.dimensions(huge.as_bytes()), Some((20_000, 20_000)));
+            assert!(refused_whole(huge.as_bytes()).contains("20000x20000"));
+        }
     }
 
     // L6-F32
