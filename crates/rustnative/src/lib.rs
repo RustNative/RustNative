@@ -66,6 +66,7 @@ mod soak;
 mod tokens;
 mod toolchain;
 mod upgrade;
+mod watch;
 mod web;
 
 use std::process::ExitCode;

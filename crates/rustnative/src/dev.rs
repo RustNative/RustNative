@@ -34,7 +34,7 @@
 //! `target/rustnative-dev/resources` when absent, and passed to the
 //! application.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -54,6 +54,7 @@ use crate::error::{Error, Result};
 use crate::net;
 use crate::project::Project;
 use crate::toolchain::cargo;
+use crate::watch::{Save, Watch};
 
 /// How long a started application has to publish its inspection endpoint.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
@@ -169,76 +170,8 @@ pub fn classify(
 /// The project's style file, where its build reads it (`[style] file`). A
 /// `rustnative.toml` that does not parse is a save away from being mended,
 /// and the build says what is wrong with it.
-fn style_path(root: &Path) -> PathBuf {
+pub(crate) fn style_path(root: &Path) -> PathBuf {
     rustnative_build::styles::style_path(root).unwrap_or_else(|_| root.join("app.css"))
-}
-
-/// The files the loop watches, with when each last changed: linked files
-/// and folders too.
-fn walk(directory: &Path, into: &mut BTreeMap<PathBuf, SystemTime>) {
-    walk_into(directory, into, &mut BTreeSet::new());
-}
-
-/// [`walk`], where `followed` is each folder a link has led to: a second
-/// link to it is not followed, nor is one to a folder it is itself in, so a
-/// circle of links ends.
-fn walk_into(
-    directory: &Path,
-    into: &mut BTreeMap<PathBuf, SystemTime>,
-    followed: &mut BTreeSet<PathBuf>,
-) {
-    let Ok(entries) = std::fs::read_dir(directory) else { return };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let linked = entry.file_type().is_ok_and(|kind| kind.is_symlink());
-        let found = if linked { std::fs::metadata(&path) } else { entry.metadata() };
-        let Ok(found) = found else { continue };
-        if !found.is_dir() {
-            if let Ok(modified) = found.modified() {
-                into.insert(path, modified);
-            }
-        } else if !linked || leads_elsewhere(directory, &path, followed) {
-            walk_into(&path, into, followed);
-        }
-    }
-}
-
-/// Whether the link `link` in `directory` leads to a folder that is not
-/// above it, and that no link has led to before.
-fn leads_elsewhere(directory: &Path, link: &Path, followed: &mut BTreeSet<PathBuf>) -> bool {
-    let (Ok(here), Ok(target)) =
-        (crate::files::canonical(directory), crate::files::canonical(link))
-    else {
-        return false;
-    };
-    !here.starts_with(&target) && followed.insert(target)
-}
-
-pub(crate) fn scan(root: &Path) -> BTreeMap<PathBuf, SystemTime> {
-    let mut files = BTreeMap::new();
-    for folder in ["src", "locales"] {
-        walk(&root.join(folder), &mut files);
-    }
-    let named = ["Cargo.toml", "build.rs", crate::config::FILE_NAME].map(|file| root.join(file));
-    for path in named.into_iter().chain([style_path(root)]) {
-        if let Ok(modified) = std::fs::metadata(&path).and_then(|meta| meta.modified()) {
-            files.insert(path, modified);
-        }
-    }
-    files
-}
-
-pub(crate) fn changed(
-    before: &BTreeMap<PathBuf, SystemTime>,
-    after: &BTreeMap<PathBuf, SystemTime>,
-) -> Vec<PathBuf> {
-    let mut paths: Vec<PathBuf> = after
-        .iter()
-        .filter(|(path, modified)| before.get(*path) != Some(*modified))
-        .map(|(path, _)| path.clone())
-        .collect();
-    paths.extend(before.keys().filter(|path| !after.contains_key(*path)).cloned());
-    paths
 }
 
 fn executable(project: &Project) -> Result<PathBuf> {
@@ -738,6 +671,9 @@ pub fn run(
         None => Host::Local { child: None, resources: resource_env(&provision(&project)?) },
     };
     println!("dev: building {}", project.config.app.display_name);
+    // Before the build: a save during it is one the build may not have read.
+    let watch = Watch::new(&project.root, &[]);
+    let css = std::fs::read_to_string(style_path(&project.root)).ok();
     host.build(&project)?;
     if terminal && !once {
         println!(
@@ -749,7 +685,11 @@ pub fn run(
     let mut live = Live::new(host.start(&executable(&project)?)?);
     say(&project, "dev: running; watching for changes (Ctrl+C to stop)");
 
-    let outcome = watch(&project, &mut host, &mut live, once);
+    let outcome = if once {
+        restart_once(&project, &mut host, &mut live)
+    } else {
+        follow(&project, &mut host, &mut live, watch, css)
+    };
     if let (true, Some(endpoint)) = (outcome.is_err() || once, &live.endpoint) {
         host.stop(endpoint);
     }
@@ -763,26 +703,34 @@ pub fn run(
     outcome
 }
 
-fn watch(project: &Project, host: &mut Host, live: &mut Live, once: bool) -> Result<()> {
-    if once {
-        let main = ["src/lib.rs", "src/main.rs"]
-            .iter()
-            .map(|file| project.root.join(file))
-            .find(|path| path.is_file())
-            .ok_or_else(|| Error::Usage("the project has no src/lib.rs or src/main.rs".into()))?;
-        // As newly saved as Cargo can tell, and the file itself untouched.
-        std::fs::File::options()
-            .write(true)
-            .open(&main)
-            .and_then(|file| file.set_modified(SystemTime::now()))
-            .map_err(|cause| Error::Io { what: format!("touch {}", main.display()), cause })?;
-        let outcome = restart(project, host, live, Instant::now())?;
-        println!("{}", serde_json::to_string(&outcome).unwrap_or_default());
-        return Ok(());
-    }
+/// One restart, the application's main file saved again: how it went, as
+/// JSON.
+fn restart_once(project: &Project, host: &mut Host, live: &mut Live) -> Result<()> {
+    let main = ["src/lib.rs", "src/main.rs"]
+        .iter()
+        .map(|file| project.root.join(file))
+        .find(|path| path.is_file())
+        .ok_or_else(|| Error::Usage("the project has no src/lib.rs or src/main.rs".into()))?;
+    // As newly saved as Cargo can tell, and the file itself untouched.
+    std::fs::File::options()
+        .write(true)
+        .open(&main)
+        .and_then(|file| file.set_modified(SystemTime::now()))
+        .map_err(|cause| Error::Io { what: format!("touch {}", main.display()), cause })?;
+    let outcome = restart(project, host, live, Instant::now())?;
+    println!("{}", serde_json::to_string(&outcome).unwrap_or_default());
+    Ok(())
+}
 
-    let mut css = std::fs::read_to_string(style_path(&project.root)).ok();
-    let mut files = scan(&project.root);
+/// Handles each save that `watch` finds; `css` is the style the application
+/// was started with.
+fn follow(
+    project: &Project,
+    host: &mut Host,
+    live: &mut Live,
+    mut watch: Watch,
+    mut css: Option<String>,
+) -> Result<()> {
     loop {
         std::thread::sleep(POLL);
         // A process here can be looked at each time; one elsewhere is asked
@@ -796,18 +744,10 @@ fn watch(project: &Project, host: &mut Host, live: &mut Live, once: bool) -> Res
             }
             say(project, "dev: the application has ended; the next save starts it");
         }
-        let now = scan(&project.root);
-        let paths = changed(&files, &now);
-        if paths.is_empty() {
-            continue;
-        }
-        let seen = Instant::now();
+        let Some(Save { seen, paths }) = watch.saved() else { continue };
         if !local && live.has_ended(|endpoint| host.is_running(endpoint)) {
             say(project, "dev: the application has ended");
         }
-        // An editor's save can arrive in pieces.
-        std::thread::sleep(Duration::from_millis(100));
-        files = scan(&project.root);
         let css_path = style_path(&project.root);
         let new_css = std::fs::read_to_string(&css_path).ok();
         let shown =
@@ -894,24 +834,14 @@ fn watch(project: &Project, host: &mut Host, live: &mut Live, once: bool) -> Res
 ///
 /// Cargo cannot be run at all.
 pub fn watch_tests(project: &Project, command: &[String], env: &[(&str, &str)]) -> Result<()> {
-    let files = |root: &Path| {
-        let mut files = scan(root);
-        walk(&root.join("tests"), &mut files);
-        files
-    };
-    let mut seen = files(&project.root);
+    let mut watch = Watch::new(&project.root, &["tests"]);
     loop {
         match crate::diagnostics::run_cargo(&project.root, command, env) {
             Ok(()) => println!("test: passed — watching for changes (Ctrl+C to stop)"),
             Err(error) => println!("test: {error} — watching for changes (Ctrl+C to stop)"),
         }
-        loop {
+        while watch.saved().is_none() {
             std::thread::sleep(POLL);
-            let now = files(&project.root);
-            if !changed(&seen, &now).is_empty() {
-                seen = now;
-                break;
-            }
         }
     }
 }
@@ -1296,6 +1226,7 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::watch::scan;
 
     // U46's rule: what did not decode is not quoted.
     #[test]
@@ -1472,38 +1403,5 @@ mod tests {
         child.wait().unwrap();
         let mut local = Host::Local { child: Some(child), resources: Vec::new() };
         assert!(!local.is_running(&gone));
-    }
-
-    // L10-F14: a linked folder is part of the source, and a circle of links
-    // ends.
-    #[cfg(unix)]
-    #[test]
-    fn a_linked_source_folder_is_watched_and_a_circle_ends() {
-        let root = std::env::temp_dir().join(format!("rn-dev-links-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("src")).unwrap();
-        std::fs::create_dir_all(root.join("shared")).unwrap();
-        std::fs::write(root.join("src/lib.rs"), "").unwrap();
-        std::fs::write(root.join("shared/a.rs"), "").unwrap();
-        let link = |to: &str, at: &str| {
-            std::os::unix::fs::symlink(root.join(to), root.join(at)).unwrap();
-        };
-        link("shared", "src/shared");
-        link("", "src/up");
-        link("src", "shared/back");
-        let files = scan(&root);
-        assert!(files.contains_key(&root.join("src/shared/a.rs")), "{files:?}");
-        assert!(files.len() < 8, "{files:?}");
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn changes_are_what_is_new_modified_or_gone() {
-        let now = SystemTime::now();
-        let later = now + Duration::from_secs(1);
-        let before = BTreeMap::from([(PathBuf::from("a"), now), (PathBuf::from("b"), now)]);
-        let after = BTreeMap::from([(PathBuf::from("a"), later), (PathBuf::from("c"), now)]);
-        let mut found = changed(&before, &after);
-        found.sort();
-        assert_eq!(found, [PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("c")]);
     }
 }

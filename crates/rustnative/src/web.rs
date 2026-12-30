@@ -773,7 +773,7 @@ pub fn dev(project: &Project, once: bool) -> Result<()> {
         });
     }
     let mut server: Option<Child> = None;
-    let mut files = crate::dev::scan(&project.root);
+    let mut watch = crate::watch::Watch::new(&project.root, &[]);
     loop {
         let outcome = build_for_dev(project).and_then(|()| {
             if let Some(old) = server.take() {
@@ -805,9 +805,7 @@ pub fn dev(project: &Project, once: bool) -> Result<()> {
                 server = None;
                 now_broken(&state, &format!("the server exited ({status})"), true);
             }
-            let now = crate::dev::scan(&project.root);
-            if !crate::dev::changed(&files, &now).is_empty() {
-                files = now;
+            if watch.saved().is_some() {
                 break;
             }
         }
