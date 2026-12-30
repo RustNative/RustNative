@@ -1824,6 +1824,9 @@ impl ConformanceHost for AndroidHost {
 pub(super) fn the_shared_guarantee_suites_hold_on_android(instrumentation: &Instrumentation) {
     // Tab moves the focus out of touch mode, which an earlier test's tap leaves on.
     let _keys = instrumentation.touch_mode(false);
+    // Android gives the rows of a list what a service is told of them only
+    // while one listens, which none does before the first test that asks one.
+    assert!(instrumentation.listened_to(), "a service listens");
     let instrumentation = instrumentation.0.clone();
     on_main(|| rustnative_conformance::suites::all(&mut AndroidHost(instrumentation)));
 }

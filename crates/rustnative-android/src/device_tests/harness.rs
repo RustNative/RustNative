@@ -625,6 +625,11 @@ impl Instrumentation {
             .unwrap_or_default()
     }
 
+    /// Connects a service, and says whether the application knows of it.
+    pub(crate) fn listened_to(&self) -> bool {
+        call(&self.0, "listenedTo", "()Z", &[]).is_ok_and(Ret::bool)
+    }
+
     /// Has the announcements a service is sent kept, for [`Self::announced`].
     pub(crate) fn hear_announcements(&self) {
         call(&self.0, "hearAnnouncements", "()V", &[]).expect("listening for announcements");

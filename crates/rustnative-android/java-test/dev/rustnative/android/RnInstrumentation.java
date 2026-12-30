@@ -265,6 +265,17 @@ public class RnInstrumentation extends Instrumentation {
         return automation;
     }
 
+    /** Connects a service, and says whether the application's process knows that one listens. */
+    boolean listenedTo() {
+        automation();
+        android.view.accessibility.AccessibilityManager manager =
+            getTargetContext().getSystemService(android.view.accessibility.AccessibilityManager.class);
+        for (int waited = 0; !manager.isEnabled() && waited < 5000; waited += 50) {
+            android.os.SystemClock.sleep(50);
+        }
+        return manager.isEnabled();
+    }
+
     /** Has the main thread run the suite's next task, in a message of its own. */
     static void postSuiteTask() {
         RnBridge.main().post(() -> RnBridge.nativeSuiteTask());
