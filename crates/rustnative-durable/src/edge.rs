@@ -106,8 +106,9 @@ pub use replay::{KEYS, REPLY_BYTES};
 /// request's `Authorization` header, whether the request may go through.
 pub type Authorize = dyn Fn(&str, Option<&str>) -> bool;
 
-/// One request for an actor.
-#[derive(Debug, Clone, Copy)]
+/// One request for an actor. `Debug` prints that there is an `authorization`,
+/// and not which.
+#[derive(Clone, Copy)]
 pub struct EdgeRequest<'a> {
     /// The method.
     pub method: &'a str,
@@ -120,6 +121,19 @@ pub struct EdgeRequest<'a> {
     pub key: Option<&'a str>,
     /// The body.
     pub body: &'a [u8],
+}
+
+impl std::fmt::Debug for EdgeRequest<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { method, path, authorization, key, body } = self;
+        f.debug_struct("EdgeRequest")
+            .field("method", method)
+            .field("path", path)
+            .field("authorization", &authorization.map(|_| "[redacted]"))
+            .field("key", key)
+            .field("body", body)
+            .finish()
+    }
 }
 
 /// The answer to an [`EdgeRequest`].
@@ -580,6 +594,13 @@ mod tests {
 
     fn post<'a>(path: &'a str, body: &'a [u8]) -> EdgeRequest<'a> {
         EdgeRequest { method: "POST", path, authorization: Some("Bearer ada"), key: None, body }
+    }
+
+    #[test]
+    fn a_request_prints_no_authorization() {
+        let printed = format!("{:?}", post("/actors/a", b"5"));
+        assert!(printed.contains("/actors/a") && printed.contains("[redacted]"), "{printed}");
+        assert!(!printed.contains("ada"), "{printed}");
     }
 
     /// The status and the body of an answer.
