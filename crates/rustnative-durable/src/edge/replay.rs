@@ -14,7 +14,8 @@ pub const KEYS: usize = 256;
 /// The largest reply that is kept to be given again, in bytes.
 pub const REPLY_BYTES: usize = 64 * 1024;
 
-/// The name of an actor's record among its notes; a kept answer has its key.
+/// The name of an actor's record among its notes; a kept answer has the
+/// [`name`] of its key.
 const RECORD: &str = "";
 
 /// The format of what is stored here (`docs/formats.md`); any other is refused,
@@ -91,6 +92,14 @@ impl Kept {
 /// Whether `key` can be one, as the server has it.
 pub(super) fn is_key(key: &str) -> bool {
     (1..=128).contains(&key.len()) && key.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+}
+
+/// What stands for `key` in the store. The client chooses the key: as a name
+/// it could be longer than the store takes, or hold `/`.
+pub(super) fn name(key: &str) -> String {
+    let digest = rustnative_server::deferred::fingerprint("KEY", key, "", &[]);
+    let digits = digest.iter().flat_map(|byte| [byte >> 4, byte & 15]);
+    digits.filter_map(|digit| char::from_digit(digit.into(), 16)).collect()
 }
 
 fn encoded(note: &impl Serialize) -> Result<String, StorageError> {
@@ -447,7 +456,8 @@ mod tests {
         let store = Store::new(usize::MAX);
         assert_eq!(message(&store, "tea", Some("k")).body, "1");
         let stored = store.values.lock().unwrap().clone();
-        for unread in ["replay/a/", "replay/a/k"] {
+        let kept: &'static str = format!("replay/a/{}", name("k")).leak();
+        for unread in ["replay/a/", kept] {
             *store.unread.lock().unwrap() = unread;
             let again = message(&store, "tea", Some("k"));
             assert_eq!(again.status, 503, "{unread}: {}", again.body);
@@ -518,6 +528,24 @@ mod tests {
         let sent = answer::<Leaves>(&backend, "/actors/", &request, &|_, _| true);
         assert_eq!((sent.status, store.count("in time")), (200, 1));
         assert_eq!(store.read("actor/a/late"), None);
+    }
+
+    // As it was sent, it was a part of a name in the store: `/` and all.
+    #[test]
+    fn a_key_is_in_the_store_as_a_name_of_one_form() {
+        let store = Store::new(usize::MAX);
+        let long = "k".repeat(128);
+        for key in ["../b/k", &long] {
+            assert_eq!(message(&store, "tea", Some(key)).status, 200);
+            assert_eq!(header(&message(&store, "tea", Some(key)), REPLAYED), Some("1"));
+        }
+        let names = store.values.lock().unwrap().clone().into_iter();
+        let names: Vec<_> =
+            names.filter_map(|(key, _)| Some(key.strip_prefix("replay/a/")?.to_owned())).collect();
+        assert_eq!(names.len(), 3, "the record and two answers: {names:?}");
+        for name in names.iter().filter(|name| !name.is_empty()) {
+            assert!(name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()), "{name}");
+        }
     }
 
     #[test]
@@ -653,9 +681,15 @@ mod tests {
         }
         let one_more = message(&store, "tea", Some(&key(KEYS)));
         assert_eq!(header(&one_more, FORGOT), Some("1"));
-        let kept = store.values.lock().unwrap().keys().filter(|key| key.contains("k-")).count();
+        let kept = store
+            .values
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|key| key.starts_with("replay/a/") && *key != "replay/a/")
+            .count();
         assert_eq!(kept, KEYS);
-        assert!(store.read("replay/a/k-0").is_none());
+        assert!(store.read(&format!("replay/a/{}", name("k-0"))).is_none());
         assert_eq!(header(&message(&store, "tea", Some("k-1")), REPLAYED), Some("1"));
     }
 

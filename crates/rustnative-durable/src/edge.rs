@@ -26,7 +26,7 @@
 //!   `503`, never an empty state.
 //! - **Storage**: the host's key-value store ([`KvBackend`], on `wasm32-wasip1`, through the
 //!   `rn_kv` import): `actor/{id}/{key}` for values, `alarm/{id}` for the
-//!   alarm, `replay/{id}` and `replay/{id}/{key}` for the messages that had
+//!   alarm, `replay/{id}` and `replay/{id}/{digest of the key}` for the messages that had
 //!   a key. On a provider, its per-object storage takes the same operations;
 //!   what it must give is said at [`AlarmClock`].
 //! - **Alarms**: the host's scheduler calls `POST {prefix}{id}/alarm`; the
@@ -70,7 +70,7 @@
 //!   again; that is logged, and the answer that made room says
 //!   `x-rn-dedupe-forgot`.
 //! - **All that one message writes has to fit in one value of the host's
-//!   store**, beside its reply and the list of the actor's keys (about 40 KB
+//!   store**, beside its reply and the list of the actor's keys (about 22 KB
 //!   when full). A store that refuses it answers `503`, with the reason in the
 //!   log, and nothing has happened, however often it is sent again. Without a
 //!   key each write is a value of its own.
@@ -106,8 +106,8 @@ pub use replay::{KEYS, REPLY_BYTES};
 /// request's `Authorization` header, whether the request may go through.
 pub type Authorize = dyn Fn(&str, Option<&str>) -> bool;
 
-/// One request for an actor. `Debug` prints that there is an `authorization`,
-/// and not which.
+/// One request for an actor. `Debug` prints that there is an `authorization`
+/// and a `key`, and not which, and of the body only its length.
 #[derive(Clone, Copy)]
 pub struct EdgeRequest<'a> {
     /// The method.
@@ -130,8 +130,8 @@ impl std::fmt::Debug for EdgeRequest<'_> {
             .field("method", method)
             .field("path", path)
             .field("authorization", &authorization.map(|_| "[redacted]"))
-            .field("key", key)
-            .field("body", body)
+            .field("key", &key.map(|_| "[redacted]"))
+            .field("body", &format_args!("{} bytes", body.len()))
             .finish()
     }
 }
@@ -288,6 +288,7 @@ where
     A: Actor,
     A::Reply: Serialize,
 {
+    let key = &replay::name(key);
     let record = replay::recover(backend.as_ref(), id).await?;
     let digest = rustnative_server::deferred::fingerprint("POST", id, "", body);
     if let Some(kept) = replay::kept(backend.as_ref(), id, key).await? {
@@ -352,7 +353,7 @@ async fn alarm<A: Actor>(
 /// - What it takes inside a note it must also take by itself, under its own
 ///   name: a copy that is refused for good stops the actor, which then answers
 ///   `503` to every request, its alarm's too. A limit on the length of a name
-///   is such a limit: keep ids and keys below it.
+///   is such a limit: keep ids, and the keys an actor stores under, below it.
 #[async_trait::async_trait]
 pub trait AlarmClock: Backend {
     /// The time `actor`'s alarm is set for, if it is due at `now`.
@@ -378,7 +379,7 @@ pub trait AlarmClock: Backend {
     async fn noted(&self, actor: &str, name: &str) -> Result<Option<String>, StorageError>;
 
     /// Stores the note `name` of `actor`; `None` deletes it, if it is there.
-    /// `name` is empty, or visible ASCII and spaces.
+    /// `name` is empty, or 64 hexadecimal digits.
     ///
     /// # Errors
     ///
@@ -482,7 +483,9 @@ where
     let method = std::env::var("REQUEST_METHOD").unwrap_or_default();
     let path = path::requested();
     let authorization = std::env::var("HTTP_AUTHORIZATION").ok();
-    let key = std::env::var("HTTP_IDEMPOTENCY_KEY").ok();
+    // One that is not text is a key all the same, and none that is taken.
+    let key =
+        std::env::var_os("HTTP_IDEMPOTENCY_KEY").map(|key| key.to_string_lossy().into_owned());
     let mut body = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut body);
     let backend: Arc<dyn AlarmClock> = Arc::new(KvBackend);
@@ -597,10 +600,14 @@ mod tests {
     }
 
     #[test]
-    fn a_request_prints_no_authorization() {
-        let printed = format!("{:?}", post("/actors/a", b"5"));
+    fn a_request_prints_no_authorization_key_or_body() {
+        let request = EdgeRequest { key: Some("k-1"), ..post("/actors/a", b"\"Eve\"") };
+        let printed = format!("{request:?}");
         assert!(printed.contains("/actors/a") && printed.contains("[redacted]"), "{printed}");
-        assert!(!printed.contains("ada"), "{printed}");
+        assert!(printed.contains("5 bytes"), "{printed}");
+        for hidden in ["ada", "k-1", "Eve", "69"] {
+            assert!(!printed.contains(hidden), "{hidden}: {printed}");
+        }
     }
 
     /// The status and the body of an answer.
