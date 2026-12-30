@@ -2,7 +2,8 @@
 //! [`crate::bus::Broker`], and a client. Enough of the protocol for
 //! devices: connect with credentials, a will and a persistent session,
 //! publish and subscribe at all three `QoS` levels (with acknowledgement
-//! and redelivery), retained messages, keep-alive, and disconnect.
+//! and redelivery), unsubscribe, retained messages, keep-alive, and
+//! disconnect.
 //!
 //! # Exactly once, and where it ends
 //!
@@ -295,6 +296,15 @@ pub enum Packet {
         /// The granted `QoS` per filter (`0x80`: refused).
         granted: Vec<u8>,
     },
+    /// UNSUBSCRIBE.
+    Unsubscribe {
+        /// The packet id.
+        id: u16,
+        /// The filters, as they were subscribed to.
+        filters: Vec<String>,
+    },
+    /// UNSUBACK.
+    UnsubAck(u16),
     /// PINGREQ.
     PingReq,
     /// PINGRESP.
@@ -428,6 +438,14 @@ impl Packet {
                 body.extend_from_slice(granted);
                 (0x90, body)
             }
+            Self::Unsubscribe { id, filters } => {
+                let mut body = id.to_be_bytes().to_vec();
+                for filter in filters {
+                    field(&mut body, filter.as_bytes(), "topic filter")?;
+                }
+                (0xA2, body)
+            }
+            Self::UnsubAck(id) => (0xB0, id.to_be_bytes().to_vec()),
             Self::PingReq => (0xC0, Vec::new()),
             Self::PingResp => (0xD0, Vec::new()),
             Self::Disconnect => (0xE0, Vec::new()),
@@ -496,6 +514,15 @@ impl Packet {
                 }
                 Ok(text.to_owned())
             }
+            fn filter(&mut self) -> Result<String, MqttError> {
+                let (offset, what) = (self.at, "topic filter");
+                let filter = self.text(what)?;
+                if valid_filter(&filter) {
+                    Ok(filter)
+                } else {
+                    Err(MqttError::Malformed { offset, what })
+                }
+            }
             fn rest(&self) -> &'a [u8] {
                 &self.body[self.at.min(self.body.len())..]
             }
@@ -505,7 +532,7 @@ impl Packet {
         // The fixed header's low bits: fixed per type, except PUBLISH's.
         let reserved = match header >> 4 {
             3 => None,
-            6 | 8 => Some(0x02),
+            6 | 8 | 10 => Some(0x02),
             _ => Some(0x00),
         };
         if reserved.is_some_and(|bits| header & 0x0F != bits) {
@@ -599,11 +626,7 @@ impl Packet {
                 let id = cursor.u16()?;
                 let mut filters = Vec::new();
                 while cursor.at < body.len() {
-                    let filter_at = cursor.at;
-                    let filter = cursor.text("topic filter")?;
-                    if !valid_filter(&filter) {
-                        return Err(malformed(filter_at, "topic filter"));
-                    }
+                    let filter = cursor.filter()?;
                     let qos_at = cursor.at;
                     let qos = QoS::from_level(cursor.byte()?).ok_or(malformed(qos_at, "QoS"))?;
                     filters.push((filter, qos));
@@ -617,6 +640,18 @@ impl Packet {
                 let id = cursor.u16()?;
                 Self::SubAck { id, granted: cursor.rest().to_vec() }
             }
+            10 => {
+                let id = cursor.u16()?;
+                let mut filters = Vec::new();
+                while cursor.at < body.len() {
+                    filters.push(cursor.filter()?);
+                }
+                if filters.is_empty() {
+                    return Err(malformed(cursor.at, "UNSUBSCRIBE without a filter"));
+                }
+                Self::Unsubscribe { id, filters }
+            }
+            11 => Self::UnsubAck(cursor.u16()?),
             12 => Self::PingReq,
             13 => Self::PingResp,
             14 => Self::Disconnect,
@@ -1031,6 +1066,12 @@ impl MqttServer {
                                 .collect();
                             Some(Packet::SubAck { id, granted })
                         }
+                        Packet::Unsubscribe { id, filters } => {
+                            for filter in &filters {
+                                bus.unsubscribe(filter);
+                            }
+                            Some(Packet::UnsubAck(id))
+                        }
                         Packet::PingReq => Some(Packet::PingResp),
                         Packet::Disconnect => { graceful = true; break }
                         // A second CONNECT, or a packet only a server sends.
@@ -1155,7 +1196,8 @@ impl PacketIds {
 /// it, as for any subscriber that falls behind).
 const CLIENT_INCOMING: usize = 1024;
 
-/// How long [`MqttClient::subscribe`] waits for its SUBACK.
+/// How long [`MqttClient::subscribe`] waits for its SUBACK, and
+/// [`MqttClient::unsubscribe`] for its UNSUBACK.
 const SUBACK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What an [`MqttClient`] is made with, beside its [`Connect`]
@@ -1330,7 +1372,7 @@ impl MqttClient {
                         acknowledged.release(id);
                         None
                     }
-                    Packet::PubAck(id) | Packet::PubComp(id) => {
+                    Packet::PubAck(id) | Packet::PubComp(id) | Packet::UnsubAck(id) => {
                         acknowledged.release(id);
                         None
                     }
@@ -1411,6 +1453,25 @@ impl MqttClient {
             Ok(true) => Ok(()),
             Ok(false) => Err(MqttError::SubscriptionRefused),
             Err(_) => Err(MqttError::Io(io::Error::new(io::ErrorKind::TimedOut, "no SUBACK"))),
+        }
+    }
+
+    /// Ends the subscription to `filter`, as it was subscribed to, and waits
+    /// for the broker's UNSUBACK: nothing published after it returns comes for
+    /// that filter. What was on its way still arrives. A persistent session
+    /// keeps its filters across connections, so this is how it gets rid of one.
+    ///
+    /// # Errors
+    ///
+    /// The connection failed, no UNSUBACK came within 10 s, or the filter is
+    /// longer than MQTT can carry.
+    pub async fn unsubscribe(&mut self, filter: &str) -> Result<(), MqttError> {
+        let id = self.ids.take().await;
+        let filters = vec![filter.to_owned()];
+        self.write_with(id, &Packet::Unsubscribe { id, filters }).await?;
+        match tokio::time::timeout(SUBACK_TIMEOUT, self.ids.acknowledged(id)).await {
+            Ok(_) => Ok(()),
+            Err(_) => Err(MqttError::Io(io::Error::new(io::ErrorKind::TimedOut, "no UNSUBACK"))),
         }
     }
 

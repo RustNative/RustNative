@@ -150,7 +150,7 @@ fn a_field_longer_than_mqtt_can_carry_is_refused_not_truncated() {
 // Task 2.4: typed errors with the offset.
 #[test]
 fn malformed_packets_are_refused_with_the_offset_at_fault() {
-    let cases: [(u8, &[u8], &str); 7] = [
+    let cases: [(u8, &[u8], &str); 9] = [
         // PUBLISH with a wildcard topic.
         (0x30, b"\x00\x03a/#", "malformed topic at byte 0"),
         // PUBLISH whose topic is not UTF-8.
@@ -161,6 +161,9 @@ fn malformed_packets_are_refused_with_the_offset_at_fault() {
         (0x82, b"\x00\x01\x00\x03#/a\x00", "malformed topic filter at byte 2"),
         // SUBSCRIBE with no filter.
         (0x82, b"\x00\x01", "malformed SUBSCRIBE without a filter at byte 2"),
+        // UNSUBSCRIBE with `+` within a level, and with no filter.
+        (0xA2, b"\x00\x01\x00\x02a+", "malformed topic filter at byte 2"),
+        (0xA2, b"\x00\x01", "malformed UNSUBSCRIBE without a filter at byte 2"),
         // CONNECT of another protocol level.
         (
             0x10,
@@ -170,9 +173,11 @@ fn malformed_packets_are_refused_with_the_offset_at_fault() {
         // CONNECT whose client id length runs past the body.
         (0x10, b"\x00\x04MQTT\x04\x02\x00\x1e\x00\x09c", "truncated packet at byte 12"),
     ];
-    let header_cases: [(u8, &[u8], &str); 4] = [
+    let header_cases: [(u8, &[u8], &str); 5] = [
         // SUBSCRIBE without its fixed 0b0010 flags.
         (0x80, b"\x00\x01\x00\x01t\x00", "malformed fixed header flags at byte 0"),
+        // UNSUBSCRIBE without them.
+        (0xA0, b"\x00\x01\x00\x01t", "malformed fixed header flags at byte 0"),
         // PUBREL without its fixed flags.
         (0x60, b"\x00\x01", "malformed fixed header flags at byte 0"),
         // PINGREQ with a flag set.
@@ -212,4 +217,40 @@ async fn a_packet_split_around_a_delivery_is_read_whole() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     client.write_all(&publish[3..]).await.unwrap();
     assert_eq!(received(&mut other).await, [b"whole".to_vec()]);
+}
+
+// Server and sync review, 22: the packet ended the connection, and a persistent
+// session kept a filter for ever.
+#[tokio::test]
+async fn a_persistent_session_gets_rid_of_a_filter() {
+    let shared = Broker::new();
+    let address = broker(shared.clone()).await;
+    let persistent = || Connect { clean_session: false, ..connect("device") };
+    let mut device = MqttClient::connect(&address, persistent(), None).await.unwrap();
+    device.subscribe("a/+", QoS::AtLeastOnce).await.unwrap();
+    device.subscribe("b", QoS::AtLeastOnce).await.unwrap();
+    device.unsubscribe("a/+").await.unwrap();
+    device.unsubscribe("never/#").await.unwrap();
+    shared.publish(&message("a/1", b"a", QoS::AtLeastOnce));
+    shared.publish(&message("b", b"b", QoS::AtLeastOnce));
+    assert_eq!(received(&mut device).await, [b"b"]);
+    device.disconnect().await;
+    shared.publish(&message("a/1", b"while away", QoS::AtLeastOnce));
+    shared.publish(&message("b", b"b again", QoS::AtLeastOnce));
+    let mut back = MqttClient::connect(&address, persistent(), None).await.unwrap();
+    assert_eq!(received(&mut back).await, [b"b again"]);
+}
+
+#[tokio::test]
+async fn an_unsubscribe_is_answered_under_its_id() {
+    let mut client = raw(&broker(Broker::new()).await, "raw").await;
+    let packet = Packet::Unsubscribe { id: 0x0102, filters: vec!["a".into(), "b/#".into()] };
+    let bytes = packet.encode().unwrap();
+    assert_eq!(bytes, b"\xA2\x0A\x01\x02\x00\x01a\x00\x03b/#");
+    assert_eq!(Packet::decode(bytes[0], &bytes[2..]).unwrap(), packet);
+    client.write_all(&bytes).await.unwrap();
+    let mut answer = [0u8; 4];
+    client.read_exact(&mut answer).await.unwrap();
+    assert_eq!(answer, [0xB0, 2, 1, 2]);
+    assert_eq!(Packet::decode(answer[0], &answer[2..]).unwrap(), Packet::UnsubAck(0x0102));
 }

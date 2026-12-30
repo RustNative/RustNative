@@ -137,3 +137,17 @@ fn each_filter_finds_the_values_it_matches() {
         assert_eq!(topics, expected, "{filter}");
     }
 }
+
+#[test]
+fn a_filter_given_up_brings_no_more_of_its_values() {
+    let broker = Broker::new();
+    for topic in ["a/1", "a/2", "b"] {
+        broker.publish(&retained(topic, "on", QoS::AtLeastOnce));
+    }
+    let mut bus = LocalBus::connect(&broker, connect("reader", true)).unwrap();
+    assert!(bus.subscribe("a/+", QoS::AtLeastOnce) && bus.subscribe("b", QoS::AtLeastOnce));
+    assert_eq!(bus.incoming.try_recv().unwrap().topic, "a/1");
+    bus.unsubscribe("a/+");
+    bus.unsubscribe("never/+");
+    assert_eq!(read(&mut bus), [("b".to_owned(), b"on".to_vec())]);
+}

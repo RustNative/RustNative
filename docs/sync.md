@@ -598,7 +598,8 @@ slept for example: it has to join again.
     out of it.)
   - `mqtt` carries the same broker over MQTT 3.1.1: a packet codec, a
     broker (`MqttServer`), and a client with acknowledgement and
-    redelivery.
+    redelivery. A persistent session keeps its filters across connections;
+    `unsubscribe` takes one from it.
   - **Access.** An `MqttServer` is made with an `mqtt::Authority`: it
     turns the user name and password in `CONNECT` into a `Principal` and
     decides what that principal may publish and subscribe to. `mqtt::Acl` is

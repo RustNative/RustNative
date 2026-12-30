@@ -789,6 +789,15 @@ impl LocalBus {
         true
     }
 
+    /// Ends the subscription to `filter`, as it was subscribed to: nothing
+    /// published from now on comes for it. What is in the buffer still does.
+    pub fn unsubscribe(&self, filter: &str) {
+        if let Some(session) = self.broker.state().owned(&self.client_id, self.generation) {
+            session.catching_up.remove(filter);
+            session.subscriptions.remove(filter);
+        }
+    }
+
     /// Publishes without waiting (see [`Broker::publish`]).
     pub fn publish(&self, message: &BusMessage) {
         self.broker.publish(message);
