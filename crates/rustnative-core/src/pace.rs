@@ -9,9 +9,11 @@
 //! received. Linux takes it in lumps, once about a third of the connection's
 //! send buffer is free, so a window can pass between two of them: a client
 //! that reads at a few times the floor can be cut off there. In runs on Ubuntu
-//! three times as fast as the default limit (10 s for 30 s), some of the lines
-//! of 5, 8 and 16 KiB a second were, and through [`PacedStream`] a program on
-//! the same machine that read 4 to 28 KiB a second; one that read 64 was not.
+//! three times as fast as the default limit (10 s for 30 s), with three
+//! connections at each speed, `WriteDeadline` cut off all three lines of 8 KiB a
+//! second, one of 16 and none of 5; [`PacedStream`] one of 5, one of 8 and none
+//! of 16, and a program on the same machine that read 4 to 28 KiB a second, but
+//! not one that read 64.
 //!
 //! [`PacedStream`] keeps it for a blocking socket, and `listen::WriteDeadline`
 //! (feature `listen`) for an asynchronous one.

@@ -71,10 +71,12 @@ Linux a person whose line has a few times that speed can be disconnected too,
 because the system takes a response in lumps and a whole window can pass
 between two. Measured on Ubuntu with the window and the lines three times as
 fast (10 s for 30 s), three connections at each speed: all three at 8 KiB a
-second, one at 16, none at 5. Behind a proxy that takes the whole response in
-first, it is the proxy's reading that counts; one that passes it on as it goes
-is as slow as the person. The deploy proxy (`TrafficSplitter`) takes it in
-first, and keeps the same limit towards the person.
+second, one at 16, none at 5 (the servers of the command line write another
+way, with other figures: `rustnative_core::pace`). Behind a proxy that takes
+the whole response in first, it is the proxy's reading that counts; one that
+passes it on as it goes is as slow as the person. The deploy proxy
+(`TrafficSplitter`) takes it in first, and keeps the same limit towards the
+person.
 
 ### Writes that were queued
 
