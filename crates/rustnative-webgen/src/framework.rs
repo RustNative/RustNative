@@ -27,7 +27,9 @@ pub fn path(name: &str) -> String {
         "ServerFnError" => "rustnative_core::server_fn",
         "ParseIntError" | "ParseFloatError" => "std::num",
         "ParseBoolError" => "std::str",
-        "Position" | "PermissionState" | "FileData" | "SocketEvent" => "rustnative_web::capability",
+        "CapabilityError" | "Position" | "PermissionState" | "FileData" | "SocketEvent" => {
+            "rustnative_web::capability"
+        }
         _ => "rustnative_core",
     };
     format!("{module}::{name}")
