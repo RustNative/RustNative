@@ -1042,8 +1042,8 @@ const CLIENT_ACTS: [&str; 18] = [
     "Toggle",
 ];
 
-/// A function in a test file: what it names, and whether it is a test, and
-/// one that a plain `cargo test` leaves out. A method goes by its type's
+/// A function of the Windows backend: what it names, and whether it is a test,
+/// and one that a plain `cargo test` leaves out. A method goes by its type's
 /// name, as whoever names the type may call it, or drop it. (A function
 /// that is handed on by its name, not called, goes unseen; so does what a
 /// `macro_rules!` of the file does.)
@@ -1052,8 +1052,25 @@ struct TestFn {
     at: String,
     names: Vec<String>,
     sends: bool,
+    /// Takes the lock of the tests that open the clipboard, or is a test that
+    /// opens it ([`CLIPBOARD_OPENERS`]).
+    opens_clipboard: bool,
     is_test: bool,
-    ignored: bool,
+    /// Why it is ignored, if it is; empty where it does not say.
+    ignored: Option<String>,
+}
+
+/// Every function in the files of the Windows backend that `wanted` names.
+fn windows_functions(root: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<TestFn> {
+    let mut functions = Vec::new();
+    for path in rust_files(&root.join("crates/rustnative-windows/src")) {
+        if wanted(&path) {
+            let file = syn::parse_file(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let mut found = TestFns { root, path: &path, of: None, functions: &mut functions };
+            syn::visit::visit_file(&mut found, &file);
+        }
+    }
+    functions
 }
 
 /// Every test in the `*integration.rs` files of the Windows backend that may
@@ -1061,16 +1078,8 @@ struct TestFn {
 /// ignored: a person who runs the tests has it on the desktop in front of
 /// them.
 fn input_violations(root: &Path) -> (usize, Vec<String>) {
-    let src = root.join("crates/rustnative-windows/src");
-    let mut functions = Vec::new();
-    for path in rust_files(&src) {
-        if !path.to_string_lossy().ends_with("integration.rs") {
-            continue;
-        }
-        let file = syn::parse_file(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let mut found = TestFns { root, path: &path, of: None, functions: &mut functions };
-        syn::visit::visit_file(&mut found, &file);
-    }
+    let functions =
+        windows_functions(root, |path| path.to_string_lossy().ends_with("integration.rs"));
     let mut senders: Vec<&TestFn> = functions.iter().filter(|function| function.sends).collect();
     let mut at = 0;
     while let Some(sender) = senders.get(at).copied() {
@@ -1085,7 +1094,7 @@ fn input_violations(root: &Path) -> (usize, Vec<String>) {
     }
     let bad = senders
         .iter()
-        .filter(|function| function.is_test && !function.ignored)
+        .filter(|function| function.is_test && function.ignored.is_none())
         .map(|function| format!("`{}` may send real input, at {}", function.name, function.at))
         .collect();
     (senders.iter().filter(|function| function.is_test).count(), bad)
@@ -1103,7 +1112,16 @@ struct TestFns<'a> {
 impl TestFns<'_> {
     fn add(&mut self, attrs: &[Attribute], name: &syn::Ident, body: &syn::Block) {
         let has = |wanted: &str| attrs.iter().any(|attr| attr.path().is_ident(wanted));
-        let (mut names, mut sends) = (Vec::new(), false);
+        let ignored = attrs.iter().find(|attr| attr.path().is_ident("ignore"));
+        let ignored = ignored.map(|attr| match attr.meta.require_name_value() {
+            Ok(syn::MetaNameValue {
+                value: syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(why), .. }),
+                ..
+            }) => why.value(),
+            _ => String::new(),
+        });
+        let is_test = has("test");
+        let (mut names, mut sends, mut opens_clipboard) = (Vec::new(), false, false);
         // Tokens, as an action may be asked for in a macro.
         each_token(body.to_token_stream(), &mut |tokens, at| {
             let Some(TokenTree::Ident(word)) = tokens.get(at) else { return };
@@ -1113,6 +1131,8 @@ impl TestFns<'_> {
                 tokens.get(at + 1),
                 Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis
             );
+            opens_clipboard |=
+                word == "test_lock" || (is_test && CLIPBOARD_OPENERS.contains(&word.as_str()));
             sends |= SENDS_INPUT.contains(&word.as_str())
                 || (is_method && is_call && CLIENT_ACTS.contains(&word.as_str()));
             // A function that is called, or a type.
@@ -1125,8 +1145,9 @@ impl TestFns<'_> {
             at: located(self.root, self.path, name.span().start().line),
             names,
             sends,
-            is_test: has("test"),
-            ignored: has("ignore"),
+            opens_clipboard,
+            is_test,
+            ignored,
         });
     }
 }
@@ -1157,6 +1178,52 @@ fn no_test_sends_real_input_unless_it_is_asked_for() {
         bad.is_empty(),
         "mark each `#[ignore = \"…: run it on a desktop of its own; CI runs it with --ignored\"]`: \
          {bad:#?}"
+    );
+}
+
+// ---- No test opens a person's clipboard unless it is asked for ---------------
+
+/// How the reason begins for which a test of the clipboard is ignored. Who runs
+/// the ignored tests on a desktop in use finds by it the ones to leave out.
+const OPENS_CLIPBOARD: &str = "opens the clipboard";
+
+/// What opens it: a field does when it is sent one of the messages.
+const CLIPBOARD_OPENERS: [&str; 7] = [
+    "Clipboard",
+    "WM_COPY",
+    "WM_CUT",
+    "WM_PASTE",
+    "WindowsClipboard",
+    "read_text_now",
+    "write_text_now",
+];
+
+/// How many functions of the Windows backend take the lock of the clipboard's
+/// tests or are a test that opens it, and each that is not ignored for
+/// [`OPENS_CLIPBOARD`]. A function that takes the lock and is no test counts
+/// too: the test it takes it for would go unseen. (A driver that opens the
+/// clipboard of a window station it makes itself takes no lock. A test that has
+/// Ctrl+C or Ctrl+V pressed, and nothing else of these, goes unseen.)
+fn clipboard_violations(root: &Path) -> (usize, Vec<String>) {
+    let mut takers = windows_functions(root, |_| true);
+    takers.retain(|function| function.opens_clipboard);
+    let marked = |why: &String| why.starts_with(OPENS_CLIPBOARD);
+    let bad = takers
+        .iter()
+        .filter(|function| !function.ignored.as_ref().is_some_and(marked))
+        .map(|function| format!("`{}` opens the clipboard, at {}", function.name, function.at))
+        .collect();
+    (takers.len(), bad)
+}
+
+#[test]
+fn no_test_opens_the_clipboard_unless_it_is_asked_for() {
+    let (found, bad) = clipboard_violations(&repository());
+    assert!(found >= 5, "only {found} tests of the clipboard found: the walk misses them");
+    assert!(
+        bad.is_empty(),
+        "take the lock in the test itself, and mark it `#[ignore = \"{OPENS_CLIPBOARD}, …: run it \
+         in a window station of its own; CI runs it with --ignored\"]`: {bad:#?}"
     );
 }
 
@@ -1254,6 +1321,17 @@ fn every_check_rejects_the_canary() {
             "`it_closes` may",
             "`it_moves` may",
             "`it_resizes` may",
+        ],
+    );
+    expect(
+        "the clipboard",
+        &clipboard_violations(&root).1,
+        &[
+            "`it_reads` opens",
+            "`it_writes_slowly` opens",
+            "`held` opens",
+            "`it_copies` opens",
+            "`it_holds_it` opens",
         ],
     );
 }
