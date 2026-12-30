@@ -211,6 +211,33 @@ fn a_slider_moves_by_key_click_and_drag() {
     );
 }
 
+// Finding 16 of the terminal's review: a drag went to whatever had the focus,
+// wherever the button had gone down.
+#[test]
+fn a_drag_that_begins_beside_a_control_leaves_the_focused_one_alone() {
+    for key in ["slider", "text"] {
+        let (log, mut terminal) = launch();
+        focus(&mut terminal, "text");
+        terminal.type_text("some words");
+        focus(&mut terminal, key);
+        let node = terminal.node(key).unwrap();
+        let (x, y) = (u16::try_from(node.cells.x).unwrap(), u16::try_from(node.cells.y).unwrap());
+        let label = terminal.node("status").unwrap();
+        let label = (u16::try_from(label.cells.x).unwrap(), u16::try_from(label.cells.y).unwrap());
+        let before = (terminal.golden(), log.borrow().len());
+        terminal.drag(label, (x + 4, y));
+        assert_eq!(terminal.focused_key().as_deref(), Some(key));
+        assert_eq!(terminal.golden(), before.0, "{key} moved");
+        let told = log.borrow()[before.1..]
+            .iter()
+            .any(|event| matches!(event, Event::ValueChanged { .. } | Event::TextChanged { .. }));
+        assert!(!told, "{key} was told of a change");
+        // The next one that begins on it is its own.
+        terminal.drag((x, y), (x + 4, y));
+        assert_ne!(terminal.golden(), before.0, "{key} is dragged");
+    }
+}
+
 #[test]
 fn a_select_opens_as_a_list_and_chooses() {
     let (log, mut terminal) = launch();

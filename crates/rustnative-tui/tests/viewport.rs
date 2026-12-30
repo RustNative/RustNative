@@ -1039,6 +1039,38 @@ fn a_drag_goes_on_over_a_node_as_far_away_as_a_coordinate_goes() {
     assert!(moved, "{:?}", log.borrow());
 }
 
+// Finding 16 of the terminal's review: a window that opened during a drag was
+// asked for the end of a press it never had, and the first one heard of none.
+#[test]
+fn a_press_ends_in_the_window_it_began_in() {
+    fn shown(log: &common::Log) -> Shown {
+        let view: fn(&str) -> Node =
+            |_| Node::label("held", "held").with_input(InputInterest::new().pointer());
+        Shown { view, log: std::rc::Rc::clone(log), ..Shown::new(()) }
+    }
+    let (first, second) = (common::Log::default(), common::Log::default());
+    let log = std::rc::Rc::clone(&first);
+    let mut terminal = TuiHarness::launch(common::window("first"), 20, 3, move || shown(&log));
+    terminal.send(b"\x1b[<0;2;1M");
+    let opened =
+        terminal.application_mut().open_window(shown(&second), common::window("second"), None);
+    terminal.settle();
+    assert_eq!(terminal.session().shown_window(), Some(opened));
+    terminal.send(b"\x1b[<32;3;1M\x1b[<0;3;1m");
+    let told = |log: &common::Log| -> Vec<&str> {
+        let name = |event: &Event| match event {
+            Event::PointerDown { .. } => Some("down"),
+            Event::PointerMove { .. } => Some("move"),
+            Event::PointerUp { .. } => Some("up"),
+            Event::Click { .. } => Some("click"),
+            _ => None,
+        };
+        log.borrow().iter().filter_map(name).collect()
+    };
+    assert_eq!(told(&first), ["down", "move", "up"]);
+    assert!(told(&second).is_empty(), "{:?}", told(&second));
+}
+
 // U51c: with cells of one pixel, so may a cell be.
 #[test]
 fn the_list_of_a_select_as_far_away_as_a_cell_goes_is_beside_it() {

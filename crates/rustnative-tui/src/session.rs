@@ -188,6 +188,9 @@ struct Press {
     window: WindowId,
     node: NodeId,
     button: MouseButton,
+    /// The control the press was given to: a drag is its, wherever the focus
+    /// is by then.
+    widget: Option<NodeId>,
 }
 
 /// A running terminal application.
@@ -1980,7 +1983,8 @@ impl<T: Terminal> Session<T> {
                         self.move_focus(window, Some(focus), true);
                     }
                 }
-                self.press = Some(Press { window, node: target, button: pressed });
+                let widget = (pressed == MouseButton::Left).then_some(focus.unwrap_or(target));
+                self.press = Some(Press { window, node: target, button: pressed, widget });
                 self.last_press_column = Some(x);
                 if let Some(model) = self.models.get_mut(&window) {
                     model.set_pressed(Some(target));
@@ -1994,13 +1998,14 @@ impl<T: Terminal> Session<T> {
                         Event::PointerDown { target: pointer.0, pointer: pointer.1 },
                     );
                 }
-                if pressed == MouseButton::Left {
-                    self.press_widget(window, focus.unwrap_or(target), x, y, false);
+                if let Some(widget) = widget {
+                    self.press_widget(window, widget, x, y, false);
                 }
                 self.dirty = true;
             }
             MouseKind::Drag(held) => {
                 let Some(press) = self.press else { return };
+                let window = press.window;
                 let target = self.pointer_capture.map_or(press.node, |(node, _)| node);
                 if let Some(pointer) = self.pointer_target(window, target).and_then(|node| {
                     self.pointer_event(window, node, &mouse, button(held))
@@ -2011,11 +2016,8 @@ impl<T: Terminal> Session<T> {
                         Event::PointerMove { target: pointer.0, pointer: pointer.1 },
                     );
                 }
-                if held == MouseButton::Left {
-                    let focus = self.models.get(&window).and_then(TuiModel::focused);
-                    if let Some(focus) = focus {
-                        self.press_widget(window, focus, x, y, true);
-                    }
+                if let Some(widget) = press.widget.filter(|_| held == MouseButton::Left) {
+                    self.press_widget(window, widget, x, y, true);
                 }
             }
             MouseKind::Up(_) => {
@@ -2024,12 +2026,12 @@ impl<T: Terminal> Session<T> {
                     model.set_pressed(None);
                 }
                 let target = self.pointer_capture.map_or(press.node, |(node, _)| node);
-                if let Some(pointer) = self.pointer_target(window, target).and_then(|node| {
-                    self.pointer_event(window, node, &mouse, button(press.button))
+                if let Some(pointer) = self.pointer_target(press.window, target).and_then(|node| {
+                    self.pointer_event(press.window, node, &mouse, button(press.button))
                         .map(|event| (node, event))
                 }) {
                     self.dispatch(
-                        window,
+                        press.window,
                         Event::PointerUp { target: pointer.0, pointer: pointer.1 },
                     );
                 }
