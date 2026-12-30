@@ -639,10 +639,15 @@ impl WindowRegistry {
         runtime.presentation = presentation;
         self.with_application(|application| {
             application.dispatch_to_window(window, Event::WindowResized { window, size });
-            application.dispatch_to_window(
-                window,
-                Event::WindowStateChanged { window, state: presentation },
-            );
+            // GTK is asked with every size; the component hears a change.
+            let shown =
+                application.window_state(window).map(rustnative_core::WindowState::presentation);
+            if shown != Some(presentation) {
+                application.dispatch_to_window(
+                    window,
+                    Event::WindowStateChanged { window, state: presentation },
+                );
+            }
         });
         // Either dispatch may have re-rendered; the render lays out at the
         // new size, and an unchanged tree still needs placing again.

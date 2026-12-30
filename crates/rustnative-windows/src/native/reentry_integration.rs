@@ -105,9 +105,20 @@ fn a_programmatic_text_write_is_never_reported_and_never_swallows_the_next_keyst
     harness.send(window, WM_SIZE, 0, size_lparam(300, 180));
     assert_eq!(
         *log.borrow(),
-        ["resized", "state"],
+        ["resized"],
         "the write the resize caused is not an edit, and nothing ran inside the resize"
     );
+    log.borrow_mut().clear();
+
+    // The window's state is told where it changed, not with each size.
+    let maximized = windows_sys::Win32::UI::WindowsAndMessaging::SIZE_MAXIMIZED as usize;
+    for (how, heard) in [(maximized, ["resized", "state"].as_slice()), (maximized, &["resized"])] {
+        harness.send(window, WM_SIZE, how, size_lparam(400, 300));
+        assert_eq!(*log.borrow(), heard);
+        log.borrow_mut().clear();
+    }
+    harness.send(window, WM_SIZE, 0, size_lparam(300, 180));
+    assert_eq!(*log.borrow(), ["resized", "state"], "and as it is given back");
     log.borrow_mut().clear();
 
     harness.click(WindowId::PRIMARY, "set");
@@ -222,11 +233,7 @@ fn a_text_mappers_write_is_never_reported_as_an_edit() {
     let window = harness.hwnd(WindowId::PRIMARY);
     harness.send(window, WM_SIZE, 0, size_lparam(300, 180));
     assert_eq!(super::util::window_text(field), "[programmatic]!");
-    assert_eq!(
-        *log.borrow(),
-        ["resized", "state"],
-        "the mappers' writes on an update are not edits either"
-    );
+    assert_eq!(*log.borrow(), ["resized"], "the mappers' writes on an update are not edits either");
 }
 
 // ---------------------------------------------------------------------------

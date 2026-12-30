@@ -1075,7 +1075,12 @@ fn window_proc_impl(delivered: &Delivered) -> LRESULT {
                     2 => rustnative_core::WindowPresentation::Maximized,
                     _ => rustnative_core::WindowPresentation::Normal,
                 };
-                if runtime.dispatch_or_quit(Event::WindowStateChanged { window, state })
+                // Win32 says it with every size; the component hears a change.
+                let shown = runtime.with_application(|application| {
+                    application.window_state(window).map(rustnative_core::WindowState::presentation)
+                });
+                if (shown == Some(state)
+                    || runtime.dispatch_or_quit(Event::WindowStateChanged { window, state }))
                     && !minimized
                 {
                     runtime.relayout();
