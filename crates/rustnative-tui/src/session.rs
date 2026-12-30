@@ -252,11 +252,17 @@ fn reduced_motion_from(input: &DetectInput) -> MotionPreference {
     }
 }
 
-fn locale_from(input: &DetectInput) -> Option<Locale> {
+/// The locale's name as POSIX finds it: the first of the three variables
+/// that is set to anything, also where that asks for no language (`C`).
+fn locale_name(input: &DetectInput) -> Option<&str> {
     ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| {
         let (_, value) = input.vars.iter().find(|(key, _)| key == name)?;
-        Locale::from_posix(value)
+        (!value.is_empty()).then_some(value.as_str())
     })
+}
+
+fn locale_from(input: &DetectInput) -> Option<Locale> {
+    locale_name(input).and_then(Locale::from_posix)
 }
 
 impl<T: Terminal> Session<T> {
@@ -273,7 +279,9 @@ impl<T: Terminal> Session<T> {
         let mut session = Self::with_environment(terminal, app, clock, config, channel, &input);
         // Not before: how wide the console draws a character is not the
         // person's language.
-        session.locale = session.locale.or_else(crate::term::system_locale);
+        if locale_name(&input).is_none() {
+            session.locale = crate::term::system_locale();
+        }
         session
     }
 
@@ -2946,6 +2954,13 @@ mod tests {
         assert_eq!(locale(&[("LANG", "C.UTF-8")]), None);
         assert_eq!(locale(&[("LC_ALL", ""), ("LANG", "ar_EG.UTF-8")]), Some(Locale::new("ar-EG")));
         assert_eq!(locale(&[("LANG", "sr_RS@latin")]), Some(Locale::new("sr-Latn-RS")));
+        // Finding 22 of the terminal's review: a variable that asks for no
+        // language was passed over for one that counts for less.
+        for none in ["C", "POSIX", "C.UTF-8"] {
+            assert_eq!(locale(&[("LC_ALL", none), ("LANG", "de_DE.UTF-8")]), None, "{none}");
+            let messages = [("LC_MESSAGES", none), ("LANG", "de_DE.UTF-8")];
+            assert_eq!(locale(&messages), None, "{none}");
+        }
     }
 
     // U45 review of the rebase, L3.
