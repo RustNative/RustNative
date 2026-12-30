@@ -441,6 +441,11 @@ fn key_up(runtime: &mut Runtime, message: &MSG) {
         reason = "a virtual-key code fits the low byte of `wParam`"
     )]
     let key = key_code(message.wParam as u32);
+    if key == rustnative_core::KeyCode::Tab {
+        // Its press moved the focus and was told to nobody: the node that
+        // has the focus now would hear a release without a press.
+        return;
+    }
     let target = focused_node(runtime);
     runtime.dispatch_or_quit(Event::KeyUp { target, key, modifiers: modifiers() });
 }

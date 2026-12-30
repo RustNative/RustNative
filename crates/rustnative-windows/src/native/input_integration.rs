@@ -666,6 +666,13 @@ fn native_copy_shortcut_and_key_up() {
         ],
         "C without Ctrl is a key and a character, not a copy; Ctrl+C types nothing"
     );
+
+    // Tab goes to the next control and is told to neither, its release too.
+    let tab = usize::from(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_TAB);
+    harness.post(top, WM_KEYDOWN, tab, 0);
+    harness.post(top, WM_KEYUP, tab, 0);
+    let heard = fixture.take();
+    assert!(!heard.iter().any(|line| line.contains("Tab")), "{heard:?}");
 }
 
 /// Ctrl+V on the focused node delivers the key press and then a paste
