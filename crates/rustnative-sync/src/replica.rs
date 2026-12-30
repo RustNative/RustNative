@@ -1672,9 +1672,11 @@ impl<T: Record> SyncedCollection<T> {
     ///
     /// To open another person's copy, or another file's, put a new collection
     /// in the place of this one: a sync that is under way ends then, and takes
-    /// nothing into the new one. After a [`Self::restore`] into this one it
-    /// goes on over the same `transport`, and sends what waits in the snapshot:
-    /// restore only a copy of the same person here.
+    /// nothing into the new one. One that waited for it ends too, with an empty
+    /// report: sync the new one with a call of its own. After a
+    /// [`Self::restore`] into this one it goes on over the same `transport`,
+    /// and sends what waits in the snapshot: restore only a copy of the same
+    /// person here.
     ///
     /// # Errors
     ///
