@@ -220,13 +220,24 @@ impl<M> std::fmt::Debug for Effect<M> {
 }
 
 /// Where a native client component's server calls go, and what they carry:
-/// a `Services` extension.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// a `Services` extension. Its `Debug` names the headers and prints none of
+/// their values. It prints the server as it is written, so a password does not
+/// belong in it.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ClientConfig {
     /// The server's base URL (`https://example.com`).
     pub server: String,
     /// Headers every call carries (an `Authorization`).
     pub headers: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for ClientConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientConfig")
+            .field("server", &self.server)
+            .field("headers", &crate::request::names(&self.headers))
+            .finish()
+    }
 }
 
 /// Where a native client component's navigations go: a `Services`
@@ -2081,6 +2092,17 @@ pub mod rt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_client_config_prints_the_names_of_its_headers_only() {
+        let config = ClientConfig {
+            server: "https://example.com".into(),
+            headers: vec![("Authorization".into(), "Bearer zq-marker".into())],
+        };
+        let printed = format!("{config:?} {config:#?}");
+        assert!(!printed.contains("zq-marker"), "{printed}");
+        assert!(printed.contains("Authorization"), "{printed}");
+    }
 
     #[test]
     fn state_beyond_javascript_is_refused() {

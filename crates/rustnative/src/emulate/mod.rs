@@ -22,8 +22,10 @@ pub fn io(what: impl Into<String>) -> impl FnOnce(std::io::Error) -> Error {
     move |cause| Error::Io { what, cause }
 }
 
-/// A request as the emulators read it off a socket.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// A request as the emulators read it off a socket. Its `Debug` prints
+/// neither the query, a header's value nor the body. It prints the path, and
+/// with it a token that is a part of one.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct HttpRequest {
     /// `GET`, `POST`, ….
     pub method: String,
@@ -36,6 +38,18 @@ pub struct HttpRequest {
     /// The client's address, which a host hands the function (WAGI's
     /// `REMOTE_ADDR`, a function runtime's `sourceIp`).
     pub peer: Option<std::net::SocketAddr>,
+}
+
+impl std::fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpRequest")
+            .field("method", &self.method)
+            .field("target", &self.path())
+            .field("headers", &names(&self.headers))
+            .field("body", &format_args!("{} bytes", self.body.len()))
+            .field("peer", &self.peer)
+            .finish()
+    }
 }
 
 impl HttpRequest {
@@ -60,6 +74,11 @@ impl HttpRequest {
 
 /// Headers, names lowercased, in order.
 type Headers = Vec<(String, String)>;
+
+/// The names of `pairs`, for a `Debug` that must not print their values.
+fn names(pairs: &[(String, String)]) -> Vec<&str> {
+    pairs.iter().map(|(name, _)| name.as_str()).collect()
+}
 
 /// What a head says of its body's length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,6 +325,28 @@ const fn http_reason(status: u16) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lambda::LambdaOptions;
+
+    #[test]
+    fn a_functions_options_print_the_names_of_the_secrets_only() {
+        let env = vec![("API_KEY".to_owned(), "zq-marker".to_owned())];
+        let printed = format!("{:?}", LambdaOptions { env, ..LambdaOptions::default() });
+        assert!(!printed.contains("zq-marker") && printed.contains("API_KEY"), "{printed}");
+    }
+
+    #[test]
+    fn a_request_prints_no_value_that_lets_somebody_in() {
+        let request = HttpRequest {
+            target: "/callback?code=zq-1".into(),
+            headers: vec![("cookie".into(), "sid=zq-2".into())],
+            body: b"password=zq-3".to_vec(),
+            ..HttpRequest::default()
+        };
+        let printed = format!("{request:?}");
+        // Bytes print as numbers: 122, 113 is `zq`.
+        assert!(!printed.contains("zq-") && !printed.contains("122, 113"), "{printed}");
+        assert!(printed.contains("/callback") && printed.contains("cookie"), "{printed}");
+    }
 
     fn chunked(mut body: &[u8]) -> Result<Vec<u8>, BadBody> {
         read_body(&mut body, Framing::Chunked, 64, true)

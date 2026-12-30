@@ -387,10 +387,18 @@ fn check_field(spec: &Spec, raw: &str) -> Vec<FieldError> {
 }
 
 /// Validated output: every field of the schema, cast to its type — and
-/// nothing else the raw input held (`L8-F16`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// nothing else the raw input held (`L8-F16`). Its `Debug` prints the fields and
+/// their types, not what was typed.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Valid {
     values: BTreeMap<&'static str, (Kind, String)>,
+}
+
+impl std::fmt::Debug for Valid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Valid ")?;
+        f.debug_map().entries(self.values.iter().map(|(name, (kind, _))| (name, kind))).finish()
+    }
 }
 
 impl Valid {
@@ -410,13 +418,30 @@ impl Valid {
 }
 
 /// Raw input to a [`Schema`], as the person types it, with its errors and
-/// what changed; see the [module documentation](self).
-#[derive(Debug, Clone)]
+/// what changed; see the [module documentation](self). Its `Debug` names the
+/// fields and those that changed, and prints nothing that was typed.
+#[derive(Clone)]
 pub struct Changeset<'a> {
     schema: &'a Schema,
     initial: BTreeMap<String, String>,
     raw: BTreeMap<String, String>,
     errors: FieldErrors,
+}
+
+impl std::fmt::Debug for Changeset<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let fields: Vec<&str> = self.schema.names().collect();
+        let changed: Vec<&str> = self
+            .schema
+            .names()
+            .filter(|name| self.raw.get(*name) != self.initial.get(*name))
+            .collect();
+        f.debug_struct("Changeset")
+            .field("fields", &fields)
+            .field("changed", &changed)
+            .field("errors", &self.errors)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> Changeset<'a> {

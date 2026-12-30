@@ -37,14 +37,24 @@ const XML: &str = r#"<node><interface name="org.freedesktop.Application">
   <method name="ActivateAction"><arg type="s" name="action_name" direction="in"/><arg type="av" name="parameter" direction="in"/><arg type="a{sv}" name="platform_data" direction="in"/></method>
 </interface></node>"#;
 
-/// What a second launch asked for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a second launch asked for. Its `Debug` prints whether there is a URL, not
+/// which: a sign-in comes back in one.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Activation {
     /// The URL it was launched with, if any.
     pub url: Option<String>,
     /// The launch's activation token (`XDG_ACTIVATION_TOKEN` on Wayland,
     /// `DESKTOP_STARTUP_ID` on X11), for bringing the window forward.
     pub token: Option<String>,
+}
+
+impl std::fmt::Debug for Activation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Activation")
+            .field("url", &self.url.as_ref().map(|_| "[redacted]"))
+            .field("token", &self.token)
+            .finish()
+    }
 }
 
 /// The claim on being the one instance.
@@ -301,6 +311,13 @@ fn forward_on(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_activation_does_not_print_its_url() {
+        let url = Some("app://signed-in?code=zq-marker".to_owned());
+        let printed = format!("{:?}", Activation { url, token: None });
+        assert!(!printed.contains("zq-marker") && printed.contains("url: Some"), "{printed}");
+    }
 
     #[test]
     fn ids_map_to_paths_and_bus_names() {

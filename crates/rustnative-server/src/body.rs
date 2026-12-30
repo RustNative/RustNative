@@ -17,14 +17,26 @@ use tokio::sync::mpsc;
 
 use crate::response::Response;
 
-/// The body the server sends.
-#[derive(Debug)]
+/// The body the server sends. Its `Debug` prints how long it is, not what is in
+/// it.
 pub enum Body {
     /// All of it at once.
     Full(Option<Bytes>),
     /// Chunks as they are produced; the body ends when the sender is
     /// dropped.
     Stream(mpsc::Receiver<Bytes>),
+}
+
+impl std::fmt::Debug for Body {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Full(bytes) => {
+                let bytes = bytes.as_ref().map_or(0, Bytes::len);
+                f.debug_tuple("Full").field(&format_args!("{bytes} bytes")).finish()
+            }
+            Self::Stream(_) => f.debug_tuple("Stream").finish_non_exhaustive(),
+        }
+    }
 }
 
 impl From<Bytes> for Body {
@@ -114,5 +126,15 @@ pub(crate) fn into_body(response: Response) -> http::Response<Body> {
     match stream {
         Some(receiver) => response.map(|_| Body::Stream(receiver)),
         None => response.map(Body::from),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_body_prints_its_length_and_not_what_is_in_it() {
+        assert_eq!(format!("{:?}", Body::from("zq-marker")), "Full(9 bytes)");
     }
 }

@@ -882,8 +882,9 @@ pub mod outbound {
         }
     }
 
-    /// A response: status, headers (names lowercased), and body as text.
-    #[derive(Debug, Clone, PartialEq, Eq)]
+    /// A response: status, headers (names lowercased), and body as text. Its
+    /// `Debug` prints neither a header's value nor the body.
+    #[derive(Clone, PartialEq, Eq)]
     pub struct Reply {
         /// The status.
         pub status: u16,
@@ -891,6 +892,17 @@ pub mod outbound {
         pub headers: Vec<(String, String)>,
         /// The body.
         pub body: String,
+    }
+
+    impl std::fmt::Debug for Reply {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let names: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
+            f.debug_struct("Reply")
+                .field("status", &self.status)
+                .field("headers", &names)
+                .field("body", &format_args!("{} bytes", self.body.len()))
+                .finish()
+        }
     }
 
     /// Sends `method url` with `headers` and `body`.
@@ -1044,6 +1056,17 @@ pub mod outbound {
 
     #[cfg(test)]
     mod tests {
+        #[test]
+        fn a_reply_prints_no_cookie_and_no_body() {
+            let reply = super::Reply {
+                status: 200,
+                headers: vec![("set-cookie".into(), "sid=zq-1".into())],
+                body: r#"{"access_token":"zq-2"}"#.into(),
+            };
+            let printed = format!("{reply:?}");
+            assert!(!printed.contains("zq-") && printed.contains("set-cookie"), "{printed}");
+        }
+
         // L9-F23: an answer cut short was returned as the whole of it.
         #[test]
         fn a_truncated_answer_is_an_error() {

@@ -56,10 +56,22 @@ impl<T> std::ops::Deref for Personal<T> {
     }
 }
 
-impl<T: std::fmt::Debug> std::fmt::Debug for Personal<T> {
+/// Says nothing of the value: it is one person's, and may let them in.
+impl<T> std::fmt::Debug for Personal<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.value.fmt(f)
+        f.write_str("[redacted]")
     }
+}
+
+/// The names of `pairs`, for a `Debug` that must not print their values.
+pub(crate) fn names(pairs: &[(String, String)]) -> Vec<&str> {
+    pairs.iter().map(|(name, _)| name.as_str()).collect()
+}
+
+/// What a `Debug` prints for a secret: whether there is one, as its want is a
+/// common fault.
+pub(crate) const fn redacted(value: &str) -> &'static str {
+    if value.is_empty() { "" } else { "[redacted]" }
 }
 
 impl<T: PartialEq> PartialEq for Personal<T> {
@@ -74,8 +86,10 @@ impl<T: Eq> Eq for Personal<T> {}
 /// the same for whoever is at it.
 const OF_THE_BROWSER: [&str; 2] = ["accept", "accept-language"];
 
-/// The request a page answers.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// The request a page answers. Its `Debug` names the headers and the
+/// parameters and prints neither their values, the query, the tokens nor the
+/// owner. It prints the path, and with it a token that is a part of one.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct RequestInfo {
     /// The path (`/notes/7`).
     pub path: String,
@@ -99,6 +113,21 @@ pub struct RequestInfo {
     /// not start from the previous one's (`L7-F9`). Migration (2026-12):
     /// new; struct literals name it (`..RequestInfo::default()` covers it).
     pub owner: Personal<String>,
+}
+
+impl std::fmt::Debug for RequestInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RequestInfo")
+            .field("path", &self.path)
+            .field("query", &redacted(&self.query))
+            .field("headers", &names(self.headers.peek()))
+            .field("params", &names(&self.params))
+            .field("csrf", &redacted(&self.csrf))
+            .field("nonce", &redacted(&self.nonce))
+            .field("limits", &self.limits)
+            .field("owner", &redacted(self.owner.peek()))
+            .finish()
+    }
 }
 
 impl RequestInfo {
@@ -470,6 +499,36 @@ pub fn request<M: Send + 'static>(context: &ComponentContext<'_, M>) -> Option<A
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_prints_the_names_of_its_headers_and_no_secret() {
+        let request = RequestInfo {
+            headers: vec![("cookie".to_owned(), "sid=zq-1".to_owned())].into(),
+            csrf: "zq-2".into(),
+            nonce: "zq-3".into(),
+            owner: "zq-4".to_owned().into(),
+            params: vec![("token".to_owned(), "zq-6".to_owned())],
+            ..RequestInfo::get("/reset?code=zq-5")
+        };
+        let printed = format!("{request:?} {request:#?}");
+        assert!(!printed.contains("zq-"), "{printed}");
+        for shown in ["/reset", "cookie", "token"] {
+            assert!(printed.contains(shown), "{shown}: {printed}");
+        }
+        assert!(!request.is_personal(), "printing it is no reading by the page");
+
+        // That there was none is no secret, and what one looks for.
+        let printed = format!("{:?}", RequestInfo::get("/reset"));
+        for none in ["query", "csrf", "nonce", "owner"] {
+            assert!(printed.contains(&format!("{none}: \"\"")), "{none}: {printed}");
+        }
+    }
+
+    #[test]
+    fn a_personal_part_prints_nothing_of_its_value() {
+        let cookie = Personal::from("zq-marker".to_owned());
+        assert_eq!(format!("{cookie:?}"), "[redacted]");
+    }
 
     #[test]
     fn a_typed_query_round_trips_through_the_address() {

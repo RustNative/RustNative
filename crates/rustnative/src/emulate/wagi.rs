@@ -54,7 +54,9 @@ use crate::net;
 const REQUEST_BYTES: u64 = 6 * 1024 * 1024;
 
 /// What the host allows each request.
-#[derive(Debug, Clone)]
+///
+/// Its `Debug` names what is in `env` and prints none of the values.
+#[derive(Clone)]
 pub struct WagiOptions {
     /// The CPU budget, in fuel, for a route with no budget of its own.
     pub fuel: u64,
@@ -75,6 +77,22 @@ pub struct WagiOptions {
     pub allow_http: Vec<String>,
     /// Stop after this many requests (for tests).
     pub requests: Option<usize>,
+}
+
+impl std::fmt::Debug for WagiOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WagiOptions")
+            .field("fuel", &self.fuel)
+            .field("route_fuel", &self.route_fuel)
+            .field("memory_bytes", &self.memory_bytes)
+            .field("response_bytes", &self.response_bytes)
+            .field("deadline", &self.deadline)
+            .field("actor_prefix", &self.actor_prefix)
+            .field("env", &super::names(&self.env))
+            .field("allow_http", &self.allow_http)
+            .field("requests", &self.requests)
+            .finish()
+    }
 }
 
 impl Default for WagiOptions {
@@ -705,8 +723,9 @@ fn linker(engine: &Engine, module: &Module) -> Result<Linker<State>> {
     Ok(linker)
 }
 
-/// A request's outcome.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A request's outcome. Its `Debug` prints neither a header's value (a
+/// `Set-Cookie`) nor the body.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Outcome {
     /// The status.
     pub status: u16,
@@ -714,6 +733,16 @@ pub struct Outcome {
     pub headers: Vec<(String, String)>,
     /// The body.
     pub body: Vec<u8>,
+}
+
+impl std::fmt::Debug for Outcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Outcome")
+            .field("status", &self.status)
+            .field("headers", &super::names(&self.headers))
+            .field("body", &format_args!("{} bytes", self.body.len()))
+            .finish()
+    }
 }
 
 /// A header's name as its CGI variable; `None` for one that is not passed
@@ -1018,6 +1047,21 @@ mod tests {
 
     // The sources of the output here are in
     // `tests/fixtures/serverless/README.md`.
+    #[test]
+    fn an_outcome_prints_no_cookie_and_no_body() {
+        let outcome = parse_cgi(b"Set-Cookie: sid=zq-1\r\n\r\nzq-2");
+        let printed = format!("{outcome:?}").to_ascii_lowercase();
+        assert!(!printed.contains("zq-") && !printed.contains("122, 113"), "{printed}");
+        assert!(printed.contains("set-cookie"), "{printed}");
+    }
+
+    #[test]
+    fn the_hosts_options_print_the_names_of_the_secrets_only() {
+        let env = vec![("API_KEY".to_owned(), "zq-marker".to_owned())];
+        let printed = format!("{:?}", WagiOptions { env, ..WagiOptions::default() });
+        assert!(!printed.contains("zq-marker") && printed.contains("API_KEY"), "{printed}");
+    }
+
     #[test]
     fn cgi_output_becomes_a_response() {
         let plain = |status| (status, vec![("content-type".to_owned(), "text/plain".to_owned())]);

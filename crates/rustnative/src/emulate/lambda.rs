@@ -38,8 +38,9 @@ use crate::net;
 /// synchronous invocation).
 const PAYLOAD_LIMIT: u64 = 6 * 1024 * 1024;
 
-/// How the emulated function is configured.
-#[derive(Debug, Clone)]
+/// How the emulated function is configured. Its `Debug` names the
+/// configuration and prints none of the values.
+#[derive(Clone)]
 pub struct LambdaOptions {
     /// The memory size reported to the function, in megabytes.
     pub memory_mb: u64,
@@ -50,6 +51,17 @@ pub struct LambdaOptions {
     /// Configuration for the function, beside this process's environment,
     /// which it inherits.
     pub env: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for LambdaOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LambdaOptions")
+            .field("memory_mb", &self.memory_mb)
+            .field("timeout", &self.timeout)
+            .field("requests", &self.requests)
+            .field("env", &super::names(&self.env))
+            .finish()
+    }
 }
 
 impl Default for LambdaOptions {

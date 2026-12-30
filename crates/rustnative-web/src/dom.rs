@@ -344,8 +344,8 @@ fn is_focusable_tag(tag: &str) -> bool {
 /// What a page render marks in the tree it realizes: which components are
 /// interactive islands (by their index in the page data), which nodes are
 /// forms that post without JavaScript, and the request-forgery token those
-/// forms carry.
-#[derive(Debug, Clone, Default)]
+/// forms carry, which its `Debug` does not print.
+#[derive(Clone, Default)]
 pub struct Marks {
     /// Island owners, with each island's index.
     pub islands: HashMap<ComponentId, usize>,
@@ -372,6 +372,21 @@ pub struct Marks {
     /// (`ComponentTree::node_component_path`): what the names in a form
     /// say of the components in it.
     pub paths: HashMap<ComponentId, String>,
+}
+
+impl std::fmt::Debug for Marks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Marks")
+            .field("islands", &self.islands)
+            .field("notes", &self.notes)
+            .field("csrf", &crate::request::redacted(&self.csrf))
+            .field("live", &self.live)
+            .field("names", &self.names)
+            .field("client_only", &self.client_only)
+            .field("images", &self.images)
+            .field("paths", &self.paths)
+            .finish()
+    }
 }
 
 /// Converts core nodes to [`Element`]s, collecting the stylesheet rules
@@ -1602,6 +1617,13 @@ mod tests {
         let mut sheet = StyleSheet::new();
         let element = Realizer::new(&mut sheet, "", node).root(node);
         (element, sheet)
+    }
+
+    #[test]
+    fn marks_do_not_print_the_forms_token() {
+        let marks = Marks { csrf: "zq-marker".into(), ..Marks::default() };
+        let printed = format!("{marks:?}");
+        assert!(!printed.contains("zq-marker"), "{printed}");
     }
 
     #[test]

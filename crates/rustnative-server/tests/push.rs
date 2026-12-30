@@ -42,6 +42,20 @@ fn subscription(endpoint: &str) -> Subscription {
     }
 }
 
+#[test]
+fn a_subscription_does_not_print_its_endpoint() {
+    let subscription = subscription("https://wns2-par02p.notify.windows.com/w/?token=zq-1");
+    let printed = format!("{subscription:?}");
+    assert!(!printed.contains("zq-"), "{printed}");
+}
+
+#[test]
+fn a_subscriptions_keys_do_not_print_the_secret() {
+    let keys = subscription("").keys;
+    let printed = format!("{keys:?}");
+    assert!(!printed.contains(&keys.auth) && printed.contains(&keys.p256dh), "{printed}");
+}
+
 fn vapid() -> Vapid {
     Vapid::new(Secret::new([3; 32]), "mailto:ops@example.com")
 }

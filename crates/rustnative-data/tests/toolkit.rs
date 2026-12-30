@@ -1024,6 +1024,20 @@ fn a_response_cache_prints_no_access_token() {
 }
 
 #[test]
+fn a_form_prints_its_fields_and_not_what_was_typed() {
+    let schema = Schema::new().field(NAME, []).field(EMAIL, []);
+    let mut form = Form::new(&schema);
+    form.changes.set(NAME, "zq-marker");
+    let printed = format!("{form:?}");
+    assert!(!printed.contains("zq-marker"), "{printed}");
+    assert!(printed.contains(r#"changed: ["name"]"#) && printed.contains("email"), "{printed}");
+
+    let valid = form.changes.validate().unwrap();
+    let printed = format!("{valid:?}");
+    assert!(!printed.contains("zq-marker") && printed.contains("name"), "{printed}");
+}
+
+#[test]
 fn a_response_cache_is_bounded_and_keeps_nothing_marked_no_store() {
     // L8-F16 (3)
     let tagged = |headers: &[(&str, &str)]| {

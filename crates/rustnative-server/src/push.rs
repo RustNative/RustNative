@@ -39,8 +39,9 @@ use crate::config::Secret;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
-/// A browser's push subscription, as `PushSubscription.toJSON()` gives it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A browser's push subscription, as `PushSubscription.toJSON()` gives it. Its
+/// `Debug` does not print the endpoint, which may carry a token of its own.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Subscription {
     /// The push service endpoint.
     pub endpoint: String,
@@ -48,13 +49,31 @@ pub struct Subscription {
     pub keys: SubscriptionKeys,
 }
 
-/// A subscription's keys, base64url.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl std::fmt::Debug for Subscription {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Subscription")
+            .field("endpoint", &"[redacted]")
+            .field("keys", &self.keys)
+            .finish()
+    }
+}
+
+/// A subscription's keys, base64url. Its `Debug` does not print the secret.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubscriptionKeys {
     /// The user agent's public key (65 bytes, uncompressed).
     pub p256dh: String,
     /// The authentication secret (16 bytes).
     pub auth: String,
+}
+
+impl std::fmt::Debug for SubscriptionKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubscriptionKeys")
+            .field("p256dh", &self.p256dh)
+            .field("auth", &"[redacted]")
+            .finish()
+    }
 }
 
 /// Why a push could not be made.

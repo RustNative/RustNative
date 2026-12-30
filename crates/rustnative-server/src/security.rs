@@ -201,9 +201,20 @@ pub(crate) fn bucket_name(address: Option<std::net::IpAddr>) -> String {
 
 /// The per-response content-security-policy nonce: a `<script>` or
 /// `<style>` the page writes itself carries it (`nonce="…"`), and nothing
-/// else runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// else runs. Its `Debug` does not print it.
+#[derive(Clone, PartialEq, Eq)]
 pub struct CspNonce(pub String);
+
+impl std::fmt::Debug for CspNonce {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("CspNonce").field(&redacted(&self.0)).finish()
+    }
+}
+
+/// What a `Debug` prints for a secret: whether there is one.
+const fn redacted(value: &str) -> &'static str {
+    if value.is_empty() { "" } else { "[redacted]" }
+}
 
 impl crate::request::FromRequest for CspNonce {
     fn from_request(request: &RequestContext) -> Result<Self, ServerError> {
@@ -212,9 +223,16 @@ impl crate::request::FromRequest for CspNonce {
 }
 
 /// The request-forgery token to put in a form (`<input type="hidden"
-/// name="_csrf" value="…">`) or send as `X-CSRF-Token`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// name="_csrf" value="…">`) or send as `X-CSRF-Token`. Its `Debug` does
+/// not print it.
+#[derive(Clone, PartialEq, Eq)]
 pub struct CsrfToken(pub String);
+
+impl std::fmt::Debug for CsrfToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("CsrfToken").field(&redacted(&self.0)).finish()
+    }
+}
 
 impl crate::request::FromRequest for CsrfToken {
     fn from_request(request: &RequestContext) -> Result<Self, ServerError> {
@@ -299,13 +317,27 @@ pub use rustnative_core::secret::constant_time_eq;
 /// let cookie = Cookie::new("theme", "dark").unwrap().to_string();
 /// assert_eq!(cookie, "theme=dark; Path=/; Secure; HttpOnly; SameSite=Lax");
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Its `Debug` does not print the value; `to_string` does.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Cookie {
     name: String,
     value: String,
     http_only: bool,
     same_site: &'static str,
     max_age: Option<Duration>,
+}
+
+impl std::fmt::Debug for Cookie {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cookie")
+            .field("name", &self.name)
+            .field("value", &redacted(&self.value))
+            .field("http_only", &self.http_only)
+            .field("same_site", &self.same_site)
+            .field("max_age", &self.max_age)
+            .finish()
+    }
 }
 
 impl Cookie {
@@ -555,6 +587,18 @@ mod tests {
     use std::net::IpAddr;
 
     use super::*;
+
+    #[test]
+    fn a_token_a_nonce_and_a_cookie_print_only_whether_there_is_one() {
+        let of = |value: &str| {
+            let (token, nonce) = (CsrfToken(value.into()), CspNonce(value.into()));
+            format!("{token:?} {nonce:?} {:?}", Cookie::new("sid", value).unwrap())
+        };
+        let (some, none) = (of("zq-marker"), of(""));
+        assert!(!some.contains("zq-marker") && some.contains("name: \"sid\""), "{some}");
+        assert!(none.contains("CsrfToken(\"\") CspNonce(\"\")"), "{none}");
+        assert!(none.contains("value: \"\""), "{none}");
+    }
 
     // One bound on a peer that does not read, for both listeners. (Written out
     // in `default`, which builds without `serve`.)

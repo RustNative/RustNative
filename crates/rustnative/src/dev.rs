@@ -98,12 +98,18 @@ fn say(project: &Project, message: &str) {
 }
 
 /// Where the application runs.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Remote {
     /// The agent's address: a loopback one ([`net::loopback_only`]).
     pub addr: SocketAddr,
     /// The token the agent printed.
     pub token: String,
+}
+
+impl std::fmt::Debug for Remote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Remote").field("addr", &self.addr).field("token", &"[redacted]").finish()
+    }
 }
 
 /// What one save needs.
@@ -1230,6 +1236,13 @@ impl Agent {
 mod tests {
     use super::*;
     use crate::watch::scan;
+
+    #[test]
+    fn a_remote_does_not_print_its_token() {
+        let remote = Remote { addr: ([127, 0, 0, 1], 7).into(), token: "zq-marker".into() };
+        let printed = format!("{remote:?}");
+        assert!(!printed.contains("zq-marker") && printed.contains("127.0.0.1:7"), "{printed}");
+    }
 
     // U46's rule: what did not decode is not quoted.
     #[test]
