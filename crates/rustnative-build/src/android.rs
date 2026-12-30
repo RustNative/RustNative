@@ -521,6 +521,8 @@ impl AndroidProject {
             out.push_str("            android:windowSoftInputMode=\"adjustResize\" />\n");
             // One of the application's own, with no word of what it handles.
             out.push_str("        <activity\n            android:name=\"dev.rustnative.android.RnTestHost\"\n            android:exported=\"false\" />\n");
+            // An empty one, to share the screen with.
+            out.push_str("        <activity\n            android:name=\"android.app.Activity\"\n            android:exported=\"false\" />\n");
             // The writer in a process of its own, which a test ends (L3-F37).
             let _ = writeln!(
                 out,

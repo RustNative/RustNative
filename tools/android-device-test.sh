@@ -60,6 +60,11 @@ settings=(
     "secure enabled_accessibility_services"
     "secure accessibility_enabled"
     "system font_scale"
+    "global animator_duration_scale"
+    "secure high_text_contrast_enabled"
+    "secure contrast_level"
+    "system accelerometer_rotation"
+    "system user_rotation"
 )
 # In the order of `settings`: the bash macOS has (3.2) knows no other arrays.
 had=()
@@ -179,6 +184,7 @@ restores() {
     has "system font_scale" ""
     has "secure accessibility_enabled"
     has "global stay_on_while_plugged_in"
+    has "system user_rotation"
     has night custom_schedule
     has debug.checkjni ""
     # One that went away says nothing, and nothing of it is changed.

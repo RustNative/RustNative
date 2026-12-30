@@ -361,6 +361,28 @@ impl Drop for WithoutFocus<'_> {
     }
 }
 
+/// An input device that is pulled out when it goes.
+pub(crate) struct Plugged<'a>(&'a Instrumentation);
+
+impl Plugged<'_> {
+    /// Moves it a little way.
+    ///
+    /// # Panics
+    ///
+    /// When it is not there any more.
+    pub(crate) fn nudge(&self) {
+        call(&self.0.0, "nudge", "()V", &[]).expect("it moves");
+    }
+}
+
+impl Drop for Plugged<'_> {
+    fn drop(&mut self) {
+        if call(&self.0.0, "pull", "()V", &[]).is_err() {
+            rustnative_core::log::error("the input device was not pulled out");
+        }
+    }
+}
+
 impl Instrumentation {
     /// Takes the focus from the test activity's window until the answer
     /// goes, as a dialog does or the other half of a split screen: what is
@@ -519,6 +541,34 @@ impl Instrumentation {
         restore
     }
 
+    /// Plugs a mouse of the kernel's own (`uinput`) into the device until the
+    /// answer goes.
+    ///
+    /// # Panics
+    ///
+    /// When the shell cannot be reached.
+    pub(crate) fn mouse(&self) -> Plugged<'_> {
+        // EV_KEY and EV_REL; BTN_LEFT, BTN_RIGHT, BTN_MIDDLE; REL_X, REL_Y.
+        self.plug("1,2", "272,273,274", "0,1")
+    }
+
+    /// Plugs a game controller in, as [`Self::mouse`].
+    ///
+    /// # Panics
+    ///
+    /// When the shell cannot be reached.
+    pub(crate) fn controller(&self) -> Plugged<'_> {
+        // EV_KEY; BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST, BTN_START.
+        self.plug("1", "304,305,307,308,315", "")
+    }
+
+    fn plug(&self, events: &str, keys: &str, axes: &str) -> Plugged<'_> {
+        let signature = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
+        let args = [Arg::Str(events), Arg::Str(keys), Arg::Str(axes)];
+        call(&self.0, "plug", signature, &args).expect("an input device");
+        Plugged(self)
+    }
+
     /// Runs `command` as the shell user (`UiAutomation.executeShellCommand`)
     /// and returns its output.
     pub(crate) fn shell(&self, command: &str) -> String {
@@ -540,6 +590,16 @@ impl Instrumentation {
         timeout: Duration,
         done: impl Fn() -> bool + Send + Sync + Clone + 'static,
     ) {
+        assert!(self.comes_true(timeout, done), "timed out waiting for {what}");
+    }
+
+    /// Whether `done` holds on the main thread before `timeout` passes, the
+    /// main looper running in between.
+    pub(crate) fn comes_true(
+        &self,
+        timeout: Duration,
+        done: impl Fn() -> bool + Send + Sync + Clone + 'static,
+    ) -> bool {
         let until = Instant::now() + timeout;
         loop {
             self.wait_idle();
@@ -548,9 +608,11 @@ impl Instrumentation {
                 crate::looper::run_pending();
                 check()
             }) {
-                return;
+                return true;
             }
-            assert!(Instant::now() < until, "timed out waiting for {what}");
+            if Instant::now() >= until {
+                return false;
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
     }

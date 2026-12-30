@@ -18,6 +18,7 @@ mod conformance;
 mod documents;
 mod graphics;
 pub(crate) mod harness;
+mod host_keys;
 mod input;
 mod made_anew;
 mod realization;
@@ -439,6 +440,8 @@ const TESTS: &[(&str, Test)] = &[
     ("conformance::a_refused_close_keeps_the_window_and_the_looper_running", conformance::a_refused_close_keeps_the_window_and_the_looper_running),
     ("conformance::an_activity_let_go_reaches_no_other_application", conformance::an_activity_let_go_reaches_no_other_application),
     ("services::redirects_are_followed_as_far_as_the_request_allows", services::redirects_are_followed_as_far_as_the_request_allows),
+    ("host_keys::before_android_13_animations_follow_their_setting", host_keys::before_android_13_animations_follow_their_setting),
+    ("host_keys::every_key_android_feeds_arrives_in_the_window", host_keys::every_key_android_feeds_arrives_in_the_window),
     ("documents::a_write_that_fails_half_way_leaves_the_old_document", documents::a_write_that_fails_half_way_leaves_the_old_document),
     ("documents::a_write_cut_off_with_its_process_is_finished_at_the_next_start", documents::a_write_cut_off_with_its_process_is_finished_at_the_next_start),
     ("documents::a_write_cut_off_without_a_grant_is_kept_until_there_is_one", documents::a_write_cut_off_without_a_grant_is_kept_until_there_is_one),

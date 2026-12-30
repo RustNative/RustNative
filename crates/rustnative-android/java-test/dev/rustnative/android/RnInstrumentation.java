@@ -904,6 +904,40 @@ public class RnInstrumentation extends Instrumentation {
         return text.toString();
     }
 
+    /** What the {@code uinput} command reads: its device is there while it is open. */
+    private java.io.OutputStream device;
+
+    /**
+     * Plugs in an input device as the kernel sees one, until {@link #pull}:
+     * {@code events} are its {@code UI_SET_EVBIT}s, {@code keys} and
+     * {@code axes} the buttons and the relative axes it has.
+     */
+    void plug(String events, String keys, String axes) throws java.io.IOException {
+        android.os.ParcelFileDescriptor[] ends = automation().executeShellCommandRw("uinput -");
+        ends[0].close();
+        device = new android.os.ParcelFileDescriptor.AutoCloseOutputStream(ends[1]);
+        tellDevice("{\"id\":1,\"command\":\"register\",\"name\":\"Suite device\",\"vid\":6353,"
+            + "\"pid\":43981,\"bus\":\"usb\",\"configuration\":[{\"type\":100,\"data\":[" + events
+            + "]},{\"type\":101,\"data\":[" + keys + "]},{\"type\":102,\"data\":[" + axes + "]}]}");
+    }
+
+    /** Moves it a little way: EV_REL REL_X, EV_REL REL_Y, EV_SYN. */
+    void nudge() throws java.io.IOException {
+        tellDevice("{\"id\":1,\"command\":\"inject\",\"events\":[2,0,5,2,1,5,0,0,0]}");
+    }
+
+    void pull() throws java.io.IOException {
+        if (device != null) {
+            device.close();
+            device = null;
+        }
+    }
+
+    private void tellDevice(String words) throws java.io.IOException {
+        device.write((words + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        device.flush();
+    }
+
     /** Reports one test: status 1 started, 0 passed, -2 failed, -3 skipped (Rust calls it). */
     void report(String name, int status, String message) {
         Bundle bundle = new Bundle();

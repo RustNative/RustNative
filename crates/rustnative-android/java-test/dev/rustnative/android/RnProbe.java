@@ -1,5 +1,6 @@
 package dev.rustnative.android;
 
+import android.app.Activity;
 import android.content.Intent;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -812,5 +813,155 @@ final class RnProbe {
     /** Whether anybody has a camera (main thread). */
     static boolean cameraOn() {
         return !TAKEN.isEmpty();
+    }
+
+    /**
+     * What the system says of {@code activity}'s window, in pixels: what its
+     * bars, its cutout and the keyboard cover on the left, top, right and
+     * bottom; its width and height; and its display's width.
+     */
+    static int[] window(Activity activity) {
+        android.view.WindowManager windows = activity.getWindowManager();
+        android.view.WindowMetrics window = windows.getCurrentWindowMetrics();
+        android.graphics.Insets covered = activity.getWindow().getDecorView().getRootWindowInsets().getInsets(
+            android.view.WindowInsets.Type.systemBars()
+                | android.view.WindowInsets.Type.displayCutout()
+                | android.view.WindowInsets.Type.ime());
+        return new int[] {covered.left, covered.top, covered.right, covered.bottom,
+            window.getBounds().width(), window.getBounds().height(),
+            windows.getMaximumWindowMetrics().getBounds().width()};
+    }
+
+    /** Gives the application the language {@code tag} (Android 13), or with "" the device's again. */
+    static void language(Activity activity, String tag) {
+        activity.getSystemService(android.app.LocaleManager.class)
+            .setApplicationLocales(android.os.LocaleList.forLanguageTags(tag));
+    }
+
+    /** What is said of animations before Android 13. */
+    static boolean animates(boolean setting, boolean animators) {
+        return RnPlatform.animates(setting, animators);
+    }
+
+    /** The person answered a question about a permission, as the activity is told of it. */
+    static void answered() {
+        RnBridge.nativePermissions(-1, new String[0], new int[0]);
+    }
+
+    /** Hides the system's bars over {@code activity}, or shows them again. */
+    static void bars(Activity activity, boolean shown) {
+        android.view.WindowInsetsController bars = activity.getWindow().getInsetsController();
+        if (shown) {
+            bars.show(android.view.WindowInsets.Type.systemBars());
+        } else {
+            bars.hide(android.view.WindowInsets.Type.systemBars());
+        }
+    }
+
+    /** Opens an empty activity of the suite's, in a task of its own. */
+    static void openBeside(Activity activity) {
+        activity.startActivity(new Intent().setClassName(activity, "android.app.Activity")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK));
+    }
+
+    /** Closes it. */
+    static void closeBeside(Activity activity) {
+        android.app.ActivityManager manager =
+            (android.app.ActivityManager) activity.getSystemService(android.content.Context.ACTIVITY_SERVICE);
+        for (android.app.ActivityManager.AppTask task : manager.getAppTasks()) {
+            android.content.ComponentName first = task.getTaskInfo().baseIntent.getComponent();
+            if (first != null && first.getClassName().equals("android.app.Activity")) {
+                task.finishAndRemoveTask();
+            }
+        }
+    }
+
+    /** Brings the task of {@code activity} to the front, as the person does who comes back to it. */
+    static void comeBack(Activity activity) {
+        android.app.ActivityManager manager =
+            (android.app.ActivityManager) activity.getSystemService(android.content.Context.ACTIVITY_SERVICE);
+        for (android.app.ActivityManager.AppTask task : manager.getAppTasks()) {
+            if (task.getTaskInfo().taskId == activity.getTaskId()) {
+                task.moveToFront();
+            }
+        }
+    }
+
+    /**
+     * Stands in for the system's folding component
+     * ({@code androidx.window.extensions.layout.WindowLayoutComponent}) on a
+     * device that does not fold. {@link RnPosture} finds its methods, and
+     * those of what it tells, by name.
+     */
+    public static final class Folding {
+        private static Folding standing;
+        private java.util.function.Consumer<Object> told;
+
+        public void addWindowLayoutInfoListener(Activity activity,
+            java.util.function.Consumer<Object> listener) {
+            told = listener;
+        }
+    }
+
+    /** A {@code WindowLayoutInfo}, with one fold or none. */
+    public static final class Layout {
+        private final Fold fold;
+
+        Layout(Fold fold) {
+            this.fold = fold;
+        }
+
+        public List<Fold> getDisplayFeatures() {
+            return fold == null ? java.util.Collections.<Fold>emptyList()
+                : java.util.Collections.singletonList(fold);
+        }
+    }
+
+    /** A half-opened {@code FoldingFeature}. */
+    public static final class Fold {
+        private final android.graphics.Rect bounds;
+
+        Fold(android.graphics.Rect bounds) {
+            this.bounds = bounds;
+        }
+
+        public android.graphics.Rect getBounds() {
+            return bounds;
+        }
+
+        public int getType() {
+            return 1;
+        }
+
+        public int getState() {
+            return 2;
+        }
+    }
+
+    /**
+     * Whether an activity attached from now on hears of folds from
+     * {@link Folding}, or again from the device's own component.
+     */
+    static void folds(boolean stand) throws ReflectiveOperationException {
+        Folding.standing = stand ? new Folding() : null;
+        set("component", Folding.standing);
+        set("probed", stand);
+    }
+
+    private static void set(String name, Object value) throws ReflectiveOperationException {
+        java.lang.reflect.Field field = RnPosture.class.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(null, value);
+    }
+
+    /** The device is half open, the fold at these pixels of the window. */
+    static void halfOpen(int left, int top, int right, int bottom) {
+        Folding.standing.told.accept(new Layout(
+            new Fold(new android.graphics.Rect(left, top, right, bottom))));
+    }
+
+    /** It lies flat again, and nothing of it is left. */
+    static void flat() {
+        Folding.standing.told.accept(new Layout(null));
     }
 }
