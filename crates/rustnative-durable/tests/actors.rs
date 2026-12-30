@@ -278,6 +278,57 @@ async fn an_alarm_sent_twice_is_handled_once() {
     assert_eq!(handled("twice"), 1);
 }
 
+// As of a full disk, at each place on an alarm's way: it is delivered again.
+#[tokio::test(start_paused = true)]
+async fn an_alarm_is_not_lost_to_an_error_of_the_database() {
+    let run = |db: &Db, sql: &str| db.blocking_writer().unwrap().execute_batch(sql).unwrap();
+    let gone = "ALTER TABLE _actor_alarms RENAME TO away";
+    let back = "ALTER TABLE away RENAME TO _actor_alarms";
+    let no_room = |when: &str| {
+        format!(
+            "CREATE TRIGGER no_{when} BEFORE {when} ON _actor_alarms
+             BEGIN SELECT RAISE(ABORT, 'no room'); END;"
+        )
+    };
+    let (system, db, clock) = reminders("actors-alarm-errors");
+
+    // Before it is taken: `fire_alarms` says so, and the next one delivers it.
+    for (id, breaks, mends) in
+        [("read", gone.to_owned(), back), ("claimed", no_room("UPDATE"), "DROP TRIGGER no_UPDATE")]
+    {
+        system.ask(id, Some(0)).await.unwrap();
+        run(&db, &breaks);
+        system.fire_alarms().await.expect_err(id);
+        run(&db, mends);
+        assert_eq!(system.fire_alarms().await.unwrap(), 1, "{id}");
+        assert_eq!(system.ask(id, None).await.unwrap(), 1, "{id}");
+        assert_eq!(handled(id), 1, "{id}");
+        run(&db, "DELETE FROM _actor_alarms");
+    }
+
+    // Once its actor has it, and its lease cannot be given back either: it
+    // fires again when that has run out.
+    let both = no_room("DELETE") + &no_room("UPDATE");
+    for (id, breaks, mends, times) in [
+        ("looked at", gone, back, 0),
+        ("ended", both.as_str(), "DROP TRIGGER no_DELETE; DROP TRIGGER no_UPDATE", 1),
+    ] {
+        system.ask(id, Some(0)).await.unwrap();
+        assert_eq!(system.fire_alarms().await.unwrap(), 1, "{id}");
+        run(&db, breaks);
+        // Answered behind the alarm.
+        assert_eq!(system.ask(id, None).await.unwrap(), 0, "{id}: what it did is not kept");
+        assert_eq!(handled(id), times, "{id}");
+        run(&db, mends);
+        assert_eq!(system.fire_alarms().await.unwrap(), 0, "{id}: it is leased");
+        clock.fetch_add(60_000, Ordering::SeqCst);
+        assert_eq!(system.fire_alarms().await.unwrap(), 1, "{id}");
+        assert_eq!(system.ask(id, None).await.unwrap(), 1, "{id}");
+        assert_eq!(handled(id), times + 1, "{id}");
+        run(&db, "DELETE FROM _actor_alarms");
+    }
+}
+
 /// Sets its alarm when asked to; the alarm always panics, that of `held`
 /// once [`HELD`] lets it.
 struct Stubborn;
