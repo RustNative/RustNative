@@ -69,7 +69,6 @@ fn list(
 ) -> Node {
     let (ItemExtent::Fixed(each) | ItemExtent::Estimated(each)) = extent;
     let least = u32::try_from(count).unwrap_or(u32::MAX).min(most).saturating_mul(each);
-    let least = i32::try_from(least).unwrap_or(i32::MAX);
     let layout = LayoutStyle::new().width(SizeMode::Fill);
     let layout = match height {
         Some(height) => layout.height(SizeMode::Fixed(height)),
@@ -1689,7 +1688,7 @@ pub struct AdaptiveNavigation {
 }
 
 /// How narrow a sidebar gets, whatever its content needs.
-const SIDEBAR: i32 = 240;
+const SIDEBAR: u32 = 240;
 
 impl Component for AdaptiveNavigation {
     type Props = AdaptiveNavigationProps;

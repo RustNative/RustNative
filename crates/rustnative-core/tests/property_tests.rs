@@ -167,7 +167,7 @@ fn size_mode() -> impl Strategy<Value = SizeMode> {
 }
 
 fn layout_style() -> impl Strategy<Value = LayoutStyle> {
-    (size_mode(), size_mode(), 0i32..64, 0i32..64).prop_map(|(width, height, min_w, min_h)| {
+    (size_mode(), size_mode(), 0u32..64, 0u32..64).prop_map(|(width, height, min_w, min_h)| {
         LayoutStyle::new()
             .width(width)
             .height(height)
@@ -269,10 +269,10 @@ proptest! {
         let max_width = min_width + extra_width;
         let max_height = min_height + extra_height;
         let constraints = Constraints::new()
-            .with_min_width(min_width)
-            .with_max_width(max_width)
-            .with_min_height(min_height)
-            .with_max_height(max_height);
+            .with_min_width(min_width.unsigned_abs())
+            .with_max_width(max_width.unsigned_abs())
+            .with_min_height(min_height.unsigned_abs())
+            .with_max_height(max_height.unsigned_abs());
         let tree = Node::column(
             "root",
             [Node::label_with_layout(
@@ -792,10 +792,10 @@ mod layout_laws {
                 .margin(Margin::all(value(2)))
                 .constraints(
                     Constraints::new()
-                        .with_min_width(value(3))
-                        .with_max_width(value(4))
-                        .with_min_height(value(5))
-                        .with_max_height(value(6)),
+                        .with_min_width(value(3).unsigned_abs())
+                        .with_max_width(value(4).unsigned_abs())
+                        .with_min_height(value(5).unsigned_abs())
+                        .with_max_height(value(6).unsigned_abs()),
                 );
             let shapes = [
                 Shape::Leaf { text: 3, layout: layout_style },

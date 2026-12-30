@@ -999,7 +999,7 @@ export function constrain(constraints, field, value) {
   const least = field[1] === "i", other = (least ? "max" : "min") + field.slice(3);
   /** @type {Record<string, any>} */
   const next = { ...constraints };
-  value = maxOf(0, value);
+  value = px(value);
   if (!least) value = value > next[other] ? value : next[other];
   else if (next[other] !== null && next[other] < value) next[other] = value;
   next[field] = value;

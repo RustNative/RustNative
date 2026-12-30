@@ -41,7 +41,7 @@ fn stroke(element: Element, paint_: Paint) -> Element {
     element
         .attr("fill", "none")
         .attr("stroke", paint(paint_.color))
-        .attr("stroke-width", number(paint_.stroke_width.get()))
+        .attr("stroke-width", number(paint_.line_width().get()))
 }
 
 fn path_data(path: &Path) -> String {

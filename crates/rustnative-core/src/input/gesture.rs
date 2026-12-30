@@ -88,7 +88,7 @@ pub enum PointerPhase {
 pub struct GestureConfig {
     /// How far (in logical pixels, per axis) a pointer may move and still
     /// count as stationary for tap/long-press purposes.
-    pub slop: i32,
+    pub slop: u32,
     /// The longest press that still counts as a tap.
     pub tap_timeout: Duration,
     /// How long a stationary press must be held to become a long press.
@@ -358,7 +358,7 @@ impl GestureRecognizer {
 
     fn beyond_slop(&self, start: Point, position: Point) -> bool {
         let moved = difference(position, start);
-        moved.x.saturating_abs() > self.config.slop || moved.y.saturating_abs() > self.config.slop
+        moved.x.unsigned_abs() > self.config.slop || moved.y.unsigned_abs() > self.config.slop
     }
 }
 

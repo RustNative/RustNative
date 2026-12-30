@@ -152,7 +152,7 @@ pub trait IntrinsicMeasurer {
     /// its viewport; a row that scrolls gives it up only while its content
     /// is higher than it. 0 (the default) where the bar floats over the
     /// content or stands outside it.
-    fn scroll_gutter(&self) -> i32 {
+    fn scroll_gutter(&self) -> u32 {
         0
     }
 

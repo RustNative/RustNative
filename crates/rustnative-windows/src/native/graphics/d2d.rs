@@ -197,7 +197,7 @@ impl Painter {
         let (figure, color) = match command {
             DrawCommand::FillRect(rect, paint) => (Figure::FillRect(d2d_rect(*rect)), paint.color),
             DrawCommand::StrokeRect(rect, paint) => {
-                (Figure::StrokeRect(d2d_rect(*rect), paint.stroke_width.get()), paint.color)
+                (Figure::StrokeRect(d2d_rect(*rect), paint.line_width().get()), paint.color)
             }
             DrawCommand::FillRoundedRect(rect, radius, paint) => {
                 let rounded = D2D1_ROUNDED_RECT {
@@ -219,7 +219,7 @@ impl Painter {
                 (Figure::FillEllipse(ellipse), paint.color)
             }
             DrawCommand::StrokeLine(from, to, paint) => {
-                let line = Figure::Line(vector(*from), vector(*to), paint.stroke_width.get());
+                let line = Figure::Line(vector(*from), vector(*to), paint.line_width().get());
                 (line, paint.color)
             }
             DrawCommand::FillPath(path, paint) => {
@@ -227,7 +227,7 @@ impl Painter {
             }
             DrawCommand::StrokePath(path, paint) => {
                 let geometry = geometry(&factories.d2d, path)?;
-                (Figure::StrokePath(geometry, paint.stroke_width.get()), paint.color)
+                (Figure::StrokePath(geometry, paint.line_width().get()), paint.color)
             }
             DrawCommand::Text { origin, text, size, color } => {
                 let brush = self.brush(target, *color)?;

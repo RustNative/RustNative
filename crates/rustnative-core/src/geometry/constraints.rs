@@ -21,7 +21,8 @@ pub struct Constraints {
 }
 
 /// The wire form of [`Constraints`], rebuilt through its setters so a
-/// transmitted value cannot break the `min <= max` invariant.
+/// transmitted value cannot break the `min <= max` invariant, and a negative
+/// one is 0.
 #[derive(serde::Deserialize)]
 struct ConstraintsRepr {
     min_width: i32,
@@ -32,13 +33,15 @@ struct ConstraintsRepr {
 
 impl From<ConstraintsRepr> for Constraints {
     fn from(repr: ConstraintsRepr) -> Self {
-        let mut constraints =
-            Self::new().with_min_width(repr.min_width).with_min_height(repr.min_height);
+        let bound = |stored: i32| u32::try_from(stored).unwrap_or(0);
+        let mut constraints = Self::new()
+            .with_min_width(bound(repr.min_width))
+            .with_min_height(bound(repr.min_height));
         if let Some(max) = repr.max_width {
-            constraints = constraints.with_max_width(max);
+            constraints = constraints.with_max_width(bound(max));
         }
         if let Some(max) = repr.max_height {
-            constraints = constraints.with_max_height(max);
+            constraints = constraints.with_max_height(bound(max));
         }
         constraints
     }
@@ -51,40 +54,40 @@ impl Constraints {
         Self { min_width: 0, max_width: None, min_height: 0, max_height: None }
     }
 
-    /// Sets the minimum width, clamped to be non-negative; raises the
+    /// Sets the minimum width, held at `i32::MAX`; raises the
     /// maximum width to match if it would otherwise fall below the new
     /// minimum.
     #[must_use]
-    pub const fn with_min_width(mut self, value: i32) -> Self {
-        self.min_width = non_negative(value);
+    pub const fn with_min_width(mut self, value: u32) -> Self {
+        self.min_width = SizeMode::px(value);
         self.max_width = raise_to(self.max_width, self.min_width);
         self
     }
 
-    /// Sets the maximum width, clamped to be non-negative and no lower than
+    /// Sets the maximum width, held at `i32::MAX` and no lower than
     /// the current minimum width.
     #[must_use]
-    pub const fn with_max_width(mut self, value: i32) -> Self {
-        let value = non_negative(value);
+    pub const fn with_max_width(mut self, value: u32) -> Self {
+        let value = SizeMode::px(value);
         self.max_width = Some(if value > self.min_width { value } else { self.min_width });
         self
     }
 
-    /// Sets the minimum height, clamped to be non-negative; raises the
+    /// Sets the minimum height, held at `i32::MAX`; raises the
     /// maximum height to match if it would otherwise fall below the new
     /// minimum.
     #[must_use]
-    pub const fn with_min_height(mut self, value: i32) -> Self {
-        self.min_height = non_negative(value);
+    pub const fn with_min_height(mut self, value: u32) -> Self {
+        self.min_height = SizeMode::px(value);
         self.max_height = raise_to(self.max_height, self.min_height);
         self
     }
 
-    /// Sets the maximum height, clamped to be non-negative and no lower
+    /// Sets the maximum height, held at `i32::MAX` and no lower
     /// than the current minimum height.
     #[must_use]
-    pub const fn with_max_height(mut self, value: i32) -> Self {
-        let value = non_negative(value);
+    pub const fn with_max_height(mut self, value: u32) -> Self {
+        let value = SizeMode::px(value);
         self.max_height = Some(if value > self.min_height { value } else { self.min_height });
         self
     }
@@ -135,10 +138,6 @@ impl Constraints {
             _ => value,
         }
     }
-}
-
-const fn non_negative(value: i32) -> i32 {
-    if value > 0 { value } else { 0 }
 }
 
 const fn raise_to(max: Option<i32>, min: i32) -> Option<i32> {
@@ -440,9 +439,11 @@ mod tests {
     }
 
     #[test]
-    fn constraints_reject_negative_bounds() {
-        let constraints = Constraints::new().with_min_width(-5).with_max_height(-1);
-        assert_eq!(constraints.min_width(), 0);
-        assert_eq!(constraints.max_height(), Some(0));
+    fn a_negative_bound_that_was_stored_is_nothing_and_the_largest_is_layouts() {
+        let stored = r#"{"min_width":-5,"max_width":null,"min_height":0,"max_height":-1}"#;
+        let constraints: Constraints = serde_json::from_str(stored).unwrap();
+        assert_eq!(constraints, Constraints::new().with_max_height(0));
+        let largest = Constraints::new().with_min_width(u32::MAX).with_max_height(u32::MAX);
+        assert_eq!((largest.min_width(), largest.max_height()), (i32::MAX, Some(i32::MAX)));
     }
 }

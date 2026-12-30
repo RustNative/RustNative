@@ -897,7 +897,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
     /// What a column always gives up at its end edge for the host's scroll
     /// bar ([`IntrinsicMeasurer::scroll_gutter`]).
     fn scroll_gutter(&self, node: &TreeNode) -> i32 {
-        if node.scrolls_down() { self.measurer.scroll_gutter().max(0) } else { 0 }
+        if node.scrolls_down() { SizeMode::px(self.measurer.scroll_gutter()) } else { 0 }
     }
 
     /// What a row gives up at its end edge for the host's scroll bar, by
@@ -911,7 +911,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         children: &[&TreeNode],
         style: ResolvedContainerStyle,
     ) -> i32 {
-        let gutter = self.measurer.scroll_gutter().max(0);
+        let gutter = SizeMode::px(self.measurer.scroll_gutter());
         if gutter == 0 || !node.keeps_scroll_gutter(ContentSize::new(0, 1)) {
             return 0;
         }
@@ -1997,14 +1997,14 @@ mod tests {
     }
 
     /// A host that draws a scroll bar this wide inside the container.
-    struct Barred(i32);
+    struct Barred(u32);
 
     impl IntrinsicMeasurer for Barred {
         fn measure(&self, kind: NodeKind, text: Option<&str>, max_width: Option<i32>) -> Size {
             DefaultIntrinsicMeasurer.measure(kind, text, max_width)
         }
 
-        fn scroll_gutter(&self) -> i32 {
+        fn scroll_gutter(&self) -> u32 {
             self.0
         }
     }
@@ -2056,7 +2056,7 @@ mod tests {
     // too, and had no bar.
     #[test]
     fn a_row_gives_up_the_bars_width_only_while_it_scrolls_down() {
-        let laid_out = |height: i32, measurer: &Barred| {
+        let laid_out = |height: u32, measurer: &Barred| {
             let child = Node::column_with_layout(
                 "child",
                 [],
@@ -2116,7 +2116,7 @@ mod tests {
     }
 
     /// A row that scrolls down, around `children`, at least `height` high.
-    fn tall_row(key: String, height: i32, children: Vec<Node>) -> Node {
+    fn tall_row(key: String, height: u32, children: Vec<Node>) -> Node {
         Node::row_with_layout(
             key,
             children,
@@ -2135,7 +2135,7 @@ mod tests {
         let work = |depth: i32| {
             // Each is higher than the one around it.
             let tree = (0..depth).fold(Node::label("leaf", "leaf"), |inside, level| {
-                tall_row(format!("row-{level}"), 1_000 - level * 10, vec![inside])
+                tall_row(format!("row-{level}"), 1_000 - level.unsigned_abs() * 10, vec![inside])
             });
             let snapshot = snapshot_of(&tree);
             WORK.with(|work| work.set(0));
@@ -3004,7 +3004,7 @@ mod tests {
                 LayoutStyle::new()
                     .width(SizeMode::Fixed(u32::MAX))
                     .height(SizeMode::Fixed(u32::MAX))
-                    .constraints(Constraints::new().with_max_width(i32::MAX)),
+                    .constraints(Constraints::new().with_max_width(u32::MAX)),
             )],
         );
         let snapshot = snapshot_of(&tree);

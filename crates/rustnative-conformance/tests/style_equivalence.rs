@@ -419,10 +419,10 @@ fn typed_length(property: StyleProperty, px: i32) -> Node {
         StyleProperty::MarginStart => laid_out(layout.margin(Margin { start: px, ..none })),
         StyleProperty::Width => laid_out(layout.width(SizeMode::Fixed(long))),
         StyleProperty::Height => laid_out(layout.height(SizeMode::Fixed(long))),
-        StyleProperty::MinWidth => laid_out(layout.constraints(bounds.with_min_width(px))),
-        StyleProperty::MinHeight => laid_out(layout.constraints(bounds.with_min_height(px))),
-        StyleProperty::MaxWidth => laid_out(layout.constraints(bounds.with_max_width(px))),
-        StyleProperty::MaxHeight => laid_out(layout.constraints(bounds.with_max_height(px))),
+        StyleProperty::MinWidth => laid_out(layout.constraints(bounds.with_min_width(long))),
+        StyleProperty::MinHeight => laid_out(layout.constraints(bounds.with_min_height(long))),
+        StyleProperty::MaxWidth => laid_out(layout.constraints(bounds.with_max_width(long))),
+        StyleProperty::MaxHeight => laid_out(layout.constraints(bounds.with_max_height(long))),
         StyleProperty::Gap => column(ColumnStyle::new().gap(long)),
         other => panic!("`{other}` is not a length"),
     }
@@ -926,6 +926,8 @@ fn a_negative_width_or_height_is_ignored() {
     let node = resolved(label().with_declarations(styles!("width: -4px")));
     assert_eq!(node.layout(), unstyled.layout());
     let node = resolved(label().with_declarations(styles!("height: -1rem")));
+    assert_eq!(node.layout(), unstyled.layout());
+    let node = resolved(label().with_declarations(styles!("max-width: -4px; min-height: -1px")));
     assert_eq!(node.layout(), unstyled.layout());
 }
 

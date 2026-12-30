@@ -114,8 +114,8 @@ impl IntrinsicMeasurer for TuiMeasurer {
     }
 
     /// One column: the bar is drawn in the container's last.
-    fn scroll_gutter(&self) -> i32 {
-        i32::try_from(self.mapping.unit_width()).unwrap_or(0)
+    fn scroll_gutter(&self) -> u32 {
+        self.mapping.unit_width()
     }
 
     /// A terminal has one font.

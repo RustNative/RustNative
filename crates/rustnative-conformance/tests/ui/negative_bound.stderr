@@ -1,0 +1,39 @@
+error[E0600]: cannot apply unary operator `-` to type `u32`
+ --> tests/ui/negative_bound.rs:5:47
+  |
+5 |     let _ = Constraints::new().with_min_width(-5).with_max_height(-1);
+  |                                               ^^ cannot apply unary operator `-`
+  |
+  = note: unsigned values cannot be negated
+
+error[E0600]: cannot apply unary operator `-` to type `u32`
+ --> tests/ui/negative_bound.rs:5:67
+  |
+5 |     let _ = Constraints::new().with_min_width(-5).with_max_height(-1);
+  |                                                                   ^^ cannot apply unary operator `-`
+  |
+  = note: unsigned values cannot be negated
+help: you may have meant the maximum value of `u32`
+  |
+5 -     let _ = Constraints::new().with_min_width(-5).with_max_height(-1);
+5 +     let _ = Constraints::new().with_min_width(-5).with_max_height(u32::MAX);
+  |
+
+error[E0600]: cannot apply unary operator `-` to type `u32`
+ --> tests/ui/negative_bound.rs:6:35
+  |
+6 |     let _ = GestureConfig { slop: -8, ..GestureConfig::default() };
+  |                                   ^^ cannot apply unary operator `-`
+  |
+  = note: unsigned values cannot be negated
+
+error[E0616]: field `stroke_width` of struct `Paint` is private
+ --> tests/ui/negative_bound.rs:7:47
+  |
+7 |     let _ = Paint::color(Color::rgb(0, 0, 0)).stroke_width;
+  |                                               ^^^^^^^^^^^^ private field
+  |
+help: a method `stroke_width` also exists, call it with parentheses
+  |
+7 |     let _ = Paint::color(Color::rgb(0, 0, 0)).stroke_width(_);
+  |                                                           +++

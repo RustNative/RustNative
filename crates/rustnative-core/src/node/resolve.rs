@@ -293,7 +293,7 @@ fn apply_normal(
         | StyleProperty::MinHeight
         | StyleProperty::MaxWidth
         | StyleProperty::MaxHeight => {
-            if let Some(length) = length {
+            if let Some(length) = length.and_then(|px| u32::try_from(px).ok()) {
                 let layout = node.layout_mut();
                 let constraints: Constraints = layout.constraints;
                 layout.constraints = match property {

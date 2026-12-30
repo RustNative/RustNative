@@ -702,14 +702,20 @@
 //! - **[`EdgeInsets`] holds `u32`s**: a negative padding does not compile.
 //!   One that is computed says what it is below zero:
 //!   `EdgeInsets::all(wide.saturating_sub(8))`.
-//! - **A gap is a `u32`** too, in `ColumnStyle`, `RowStyle` and `GridStyle`.
+//! - **A gap is a `u32`** too, in `ColumnStyle`, `RowStyle` and `GridStyle`,
+//!   and so are the bounds `Constraints`' setters take, the bar's width a
+//!   backend answers from `IntrinsicMeasurer::scroll_gutter`, and
+//!   `GestureConfig::slop`.
+//! - **A stroke's width** is read with `Paint::line_width` and set with
+//!   `Paint::stroke_width`: the field could be given a negative one.
+//!   `VisualStyle::shadow` cuts a layer's negative blur to 0.
 //! - **A margin is a [`Margin`]** of `i32`s, `LayoutStyle::margin`'s field
 //!   included. The builder takes `EdgeInsets` as before, for a margin that is
 //!   not negative; `EdgeInsets::all(-4)` becomes `Margin::all(-4)`. It takes
 //!   `impl Into<Margin>`, so it is no `const fn` any more: a `const` layout
 //!   sets the field.
-//! - **What was stored or is sent** is read as before, a negative padding or
-//!   gap as 0, and written in the same form.
+//! - **What was stored or is sent** is read as before, a negative padding, gap
+//!   or bound as 0, and written in the same form.
 //!
 //! # Migration notes (2026-12, `U51`): a run owns its application
 //!

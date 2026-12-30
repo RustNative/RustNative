@@ -522,7 +522,7 @@ fn a_row_that_scrolls_down_has_its_bar_beside_the_content() {
                 buttons(prefix, usize::try_from(count).unwrap()),
                 LayoutStyle::new()
                     .width(SizeMode::Fill)
-                    .constraints(Constraints::new().with_min_height(count * 16)),
+                    .constraints(Constraints::new().with_min_height(count.unsigned_abs() * 16)),
                 ColumnStyle::new().padding(EdgeInsets::all(0)).gap(0),
             );
             Node::row_with_layout(

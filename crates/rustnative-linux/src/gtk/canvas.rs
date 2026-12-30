@@ -115,7 +115,7 @@ fn rect(cr: &cairo::Context, r: RectF) {
 
 fn stroke_with(cr: &cairo::Context, paint: Paint) {
     source(cr, paint.color);
-    cr.set_line_width(f64::from(paint.stroke_width.get()));
+    cr.set_line_width(f64::from(paint.line_width().get()));
     #[expect(
         clippy::let_underscore_must_use,
         reason = "a cairo error leaves the context in an error state that later drawing ignores; it has no other channel here"

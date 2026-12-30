@@ -674,7 +674,7 @@ pub mod copied {
                     Node::label_with_layout(
                         "limited",
                         "l",
-                        base.constraints(limits.with_min_width(5)),
+                        base.constraints(limits.with_min_width(5).with_max_width(u32::MAX)),
                     ),
                     Node::label_with_layout("free", "f", base.constraints(limits)),
                     Node::label_with_layout("plain", "p", base),

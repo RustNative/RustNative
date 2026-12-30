@@ -206,7 +206,7 @@ fn boundaries(same: &mut impl FnMut(&str, &Node, &Node)) {
     layout!(margin in margins);
     layout!(margin in insets.clone());
     layout!(align_self in alignments);
-    layout!(constraints in pixels.map(|bound| {
+    layout!(constraints in [0, 5, i32::MAX.unsigned_abs(), u32::MAX].map(|bound| {
         // The minimum above the maximum, at each end of the range.
         Constraints::new()
             .with_max_width(bound)

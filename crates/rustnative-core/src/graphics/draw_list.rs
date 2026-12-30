@@ -14,8 +14,8 @@ use super::path::Path;
 pub struct Paint {
     /// The color, including alpha.
     pub color: Color,
-    /// Line width for strokes, in canvas units. Ignored by fills.
-    pub stroke_width: Scalar,
+    /// See [`Self::line_width`].
+    stroke_width: Scalar,
 }
 
 impl Paint {
@@ -25,11 +25,19 @@ impl Paint {
         Self { color, stroke_width: Scalar::ONE }
     }
 
-    /// Sets the stroke width.
+    /// Sets the stroke width: a negative or undefined one is 0, an endless one
+    /// the largest there is.
     #[must_use]
     pub fn stroke_width(mut self, width: f32) -> Self {
         self.stroke_width = Scalar::new(width.max(0.0));
         self
+    }
+
+    /// The line width of a stroke, in canvas units, never negative. Fills
+    /// ignore it.
+    #[must_use]
+    pub const fn line_width(self) -> Scalar {
+        self.stroke_width
     }
 }
 
@@ -302,6 +310,14 @@ fn contains_under(transform: Transform2D, rect: RectF, x: f32, y: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A50: written to the field, a width could be negative.
+    #[test]
+    fn a_line_is_never_less_than_nothing_wide() {
+        let width = |set: f32| red().stroke_width(set).line_width().get();
+        assert_eq!([-1.0, -0.0, f32::NAN, f32::NEG_INFINITY].map(width), [0.0; 4]);
+        assert_eq!([2.5, f32::INFINITY].map(width), [2.5, f32::MAX]);
+    }
 
     fn red() -> Paint {
         Paint::color(Color::rgb(255, 0, 0))

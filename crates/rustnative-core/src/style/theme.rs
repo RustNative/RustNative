@@ -12,6 +12,8 @@ use crate::geometry::EdgeInsets;
 use crate::kind::NodeKind;
 
 pub use rustnative_style::{ShadowLayer, StyleValue, TokenTable};
+
+use rustnative_style::Fixed;
 pub use rustnative_types::Color;
 
 /// Font family, size, and weight.
@@ -74,11 +76,16 @@ impl VisualStyle {
     }
 
     /// Sets the shadow override: its layers, first painted last; an empty
-    /// list is "no shadow". A backend that cannot draw shadows says so in
+    /// list is "no shadow". A blur below 0 is 0: a shadow is never less than
+    /// sharp. A backend that cannot draw shadows says so in
     /// its capability table (`Platform::style_capabilities`).
     #[must_use]
     pub fn shadow(mut self, layers: impl Into<Vec<ShadowLayer>>) -> Self {
-        self.shadow = Some(layers.into());
+        let mut layers = layers.into();
+        for layer in &mut layers {
+            layer.blur = layer.blur.max(Fixed::ZERO);
+        }
+        self.shadow = Some(layers);
         self
     }
 
@@ -643,6 +650,18 @@ mod tests {
             theme.button().normal.background_override()
         );
         assert_eq!(resolved.state(), ControlState::Normal);
+    }
+
+    // A50: a browser drops the whole `box-shadow` for a negative blur.
+    #[test]
+    fn a_shadow_is_never_less_than_sharp() {
+        let layer = |blur| {
+            let [x, y, spread] = [-1, 2, -3].map(Fixed::from_int);
+            let blur = Fixed::from_int(blur);
+            ShadowLayer { x, y, blur, spread, color: Color::rgb(1, 2, 3), inset: false }
+        };
+        let style = VisualStyle::new().shadow([layer(-4), layer(5)]);
+        assert_eq!(style.shadow_override(), Some(&[layer(0), layer(5)][..]));
     }
 
     #[test]

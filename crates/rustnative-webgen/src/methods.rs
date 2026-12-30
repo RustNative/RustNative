@@ -2810,7 +2810,6 @@ impl Cx<'_> {
         call: &mut syn::ExprMethodCall,
         span: Span,
     ) -> R<V> {
-        let int = Ty::Int(IntK::I32);
         // `$r` is the receiver and `$0` an argument, all put in at once: a
         // variable may be called `info$1` (web review, the small ones).
         let receiver = r;
@@ -2848,7 +2847,7 @@ impl Cx<'_> {
                 Ty::Constraints,
                 "with_min_width" | "with_max_width" | "with_min_height" | "with_max_height",
             ) => (
-                vec![int],
+                vec![Ty::Int(IntK::U32)],
                 format!(
                     "rn.constrain({r}, \"{}\", $0)",
                     method.strip_prefix("with_").unwrap_or(method)

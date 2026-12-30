@@ -672,9 +672,8 @@ pub(super) fn map_node(
     use crate::geometry::{Constraints, EdgeInsets, Margin, SizeMode, Track};
     // A mapping that sends a length below zero leaves nothing of it, but for
     // a margin.
-    let length = |value: u32, axis: &dyn Fn(i32) -> i32| {
-        u32::try_from(axis(SizeMode::px(value))).unwrap_or(0)
-    };
+    let bound = |value: i32, axis: &dyn Fn(i32) -> i32| u32::try_from(axis(value)).unwrap_or(0);
+    let length = |value: u32, axis: &dyn Fn(i32) -> i32| bound(SizeMode::px(value), axis);
     let insets = |insets: EdgeInsets| EdgeInsets {
         top: length(insets.top, vertical),
         end: length(insets.end, horizontal),
@@ -693,13 +692,13 @@ pub(super) fn map_node(
         Margin::logical(vertical(top), horizontal(end), vertical(bottom), horizontal(start));
     let old = layout.constraints;
     let mut constraints = Constraints::new()
-        .with_min_width(horizontal(old.min_width()))
-        .with_min_height(vertical(old.min_height()));
+        .with_min_width(bound(old.min_width(), horizontal))
+        .with_min_height(bound(old.min_height(), vertical));
     if let Some(max) = old.max_width() {
-        constraints = constraints.with_max_width(horizontal(max));
+        constraints = constraints.with_max_width(bound(max, horizontal));
     }
     if let Some(max) = old.max_height() {
-        constraints = constraints.with_max_height(vertical(max));
+        constraints = constraints.with_max_height(bound(max, vertical));
     }
     layout.constraints = constraints;
     if let Some(style) = &mut node.column_style {
@@ -789,13 +788,13 @@ mod tests {
     // A50: a mapping that takes more off a length than there is.
     #[test]
     fn a_length_mapped_below_zero_is_nothing_but_for_a_margin() {
-        use crate::geometry::{EdgeInsets, Margin};
+        use crate::geometry::{Constraints, EdgeInsets, Margin};
         let padding = EdgeInsets::logical(4, 12, 4, 12);
         let leaf = crate::style::VisualStyle::new().padding(padding);
         let view = Node::column_with_layout(
             "root",
             [Node::label("leaf", "x").with_style(leaf)],
-            LayoutStyle::new().margin(padding),
+            LayoutStyle::new().margin(padding).constraints(Constraints::new().with_min_height(4)),
             ColumnStyle::new().gap(4).padding(padding),
         );
         // With a theme, which is what a leaf's padding is resolved with.
@@ -806,6 +805,7 @@ mod tests {
         assert_eq!(root.column_style.unwrap().padding, mapped);
         assert_eq!(root.column_style.unwrap().gap, 0);
         assert_eq!(root.layout.margin, Margin::logical(-6, 2, -6, 2));
+        assert_eq!(root.layout.constraints.min_height(), 0);
         let leaf = snapshot.get(NodeId::from_key("leaf")).unwrap();
         assert_eq!(leaf.visual_style.properties().padding_override(), Some(mapped));
     }

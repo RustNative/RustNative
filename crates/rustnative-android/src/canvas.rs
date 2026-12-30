@@ -65,7 +65,7 @@ impl Writer {
     }
     fn stroke(&mut self, paint: Paint) {
         self.color(paint.color);
-        self.f32(paint.stroke_width.get());
+        self.f32(paint.line_width().get());
     }
     fn text(&mut self, text: &str) {
         self.u32(u32::try_from(text.len()).unwrap_or(0));
