@@ -8,7 +8,7 @@
 //! first; [`Editor`] syncs when asked and whenever the server signals a
 //! change.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, Component, ComponentContext, Event, Node, NodeId,
@@ -102,19 +102,34 @@ impl PartialEq for EditorProps {
 pub struct Editor {
     props: EditorProps,
     clock: Arc<HlcClock>,
-    docs: Arc<tokio::sync::Mutex<SyncedCollection<Doc>>>,
+    docs: Arc<Mutex<SyncedCollection<Doc>>>,
+    /// The document as it is shown. A sync under way puts what others wrote
+    /// into the device's copy before this shows it, so an edit is one of this.
+    shown: Rga<char>,
     text: String,
     status: String,
     sync_requested: bool,
 }
 
 impl Editor {
-    fn current(&self) -> Doc {
-        self.docs
-            .try_lock()
-            .ok()
-            .and_then(|docs| docs.get(&self.props.doc))
+    /// The device's copy. A sync never holds it while it waits for the server.
+    fn docs(&self) -> MutexGuard<'_, SyncedCollection<Doc>> {
+        self.docs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The document in `docs`, the device's copy.
+    fn current(&self, docs: &SyncedCollection<Doc>) -> Doc {
+        docs.get(&self.props.doc)
             .unwrap_or_else(|| Doc { id: self.props.doc.clone(), text: Rga::default() })
+    }
+
+    /// Puts what was typed into the device's copy, beside what a sync may
+    /// have brought there since.
+    fn save(&self) -> Result<(), SyncError> {
+        let mut docs = self.docs();
+        let mut doc = self.current(&docs);
+        doc.text.merge(&self.shown);
+        docs.put(&doc)
     }
 }
 
@@ -124,11 +139,12 @@ impl Component for Editor {
 
     fn new(props: EditorProps) -> Self {
         let clock = Arc::new(HlcClock::new(props.replica));
-        let docs = Arc::new(tokio::sync::Mutex::new(SyncedCollection::new(Arc::clone(&clock))));
+        let docs = Arc::new(Mutex::new(SyncedCollection::new(Arc::clone(&clock))));
         Self {
             props,
             clock,
             docs,
+            shown: Rga::default(),
             text: String::new(),
             status: "Not synced yet".into(),
             sync_requested: true,
@@ -147,12 +163,9 @@ impl Component for Editor {
     fn update(&mut self, event: Event) {
         match event {
             Event::TextChanged { target, value } if target == NodeId::from_key("text") => {
-                let mut doc = self.current();
-                apply_edit(&mut doc.text, &self.text, &value, &self.clock);
-                if let Ok(mut docs) = self.docs.try_lock() {
-                    if let Err(error) = docs.put(&doc) {
-                        self.status = format!("Not saved: {error}");
-                    }
+                apply_edit(&mut self.shown, &self.text, &value, &self.clock);
+                if let Err(error) = self.save() {
+                    self.status = format!("Not saved: {error}");
                 }
                 self.text = value;
             }
@@ -170,18 +183,19 @@ impl Component for Editor {
             Ok(report) => format!("Synced: {} sent, {} received", report.sent, report.received),
             Err(error) => format!("Offline — edits are kept ({error})"),
         };
-        self.text = self.current().text.text();
+        let current = self.current(&self.docs());
+        self.shown = current.text;
+        self.text = self.shown.text();
     }
 
     fn render(&mut self, context: &mut ComponentContext<'_, Done>) -> Node {
         if std::mem::take(&mut self.sync_requested) {
             let (docs, transport) = (Arc::clone(&self.docs), Arc::clone(&self.props.transport));
             context.spawn(async move {
-                let result = docs.lock().await.sync(&*transport).await;
-                Done::Synced(result)
+                Done::Synced(SyncedCollection::sync_shared(&docs, &*transport).await)
             });
         }
-        let pending = self.docs.try_lock().map_or(0, |docs| docs.pending());
+        let pending = self.docs().pending();
         Node::column(
             "editor",
             [

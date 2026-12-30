@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use rustnative_sync::{
     Access, Change, Channel, ConflictPolicy, Filter, Hlc, HlcClock, InMemory, LocalHub, Presence,
-    Pull, PullReply, Push, PushReply, Record, SyncError, SyncServer, SyncTransport,
-    SyncedCollection,
+    Pull, PullReply, Push, PushReply, Record, SyncError, SyncReport, SyncServer, SyncTransport,
+    SyncedCollection, Wrote,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -584,4 +584,334 @@ impl SyncTransport for OnePage {
         }
         self.0.pull(pull).await
     }
+}
+
+type Shared = Arc<Mutex<SyncedCollection<Note>>>;
+type Meanwhile = Box<dyn FnOnce(&mut SyncedCollection<Note>) + Send>;
+
+/// Somebody uses the collection while a request is on its way: what they do
+/// during the pushes, one after the other, and during the pulls.
+struct Busy {
+    inner: InMemory,
+    notes: Shared,
+    pushes: Mutex<Vec<Meanwhile>>,
+    pulls: Mutex<Vec<Meanwhile>>,
+    /// The line breaks before a pull is answered.
+    breaks: bool,
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl Busy {
+    fn new(inner: &InMemory, notes: &Shared) -> Self {
+        Self {
+            inner: inner.clone(),
+            notes: Arc::clone(notes),
+            pushes: Mutex::default(),
+            pulls: Mutex::default(),
+            breaks: false,
+            asked: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn during_push(self, act: impl FnOnce(&mut SyncedCollection<Note>) + Send + 'static) -> Self {
+        self.pushes.lock().unwrap().push(Box::new(act));
+        self
+    }
+
+    fn during_pull(self, act: impl FnOnce(&mut SyncedCollection<Note>) + Send + 'static) -> Self {
+        self.pulls.lock().unwrap().push(Box::new(act));
+        self
+    }
+
+    async fn meanwhile(&self, acts: &Mutex<Vec<Meanwhile>>) {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        // First, so that a second sync has asked for its turn by then.
+        tokio::task::yield_now().await;
+        let act = {
+            let mut acts = acts.lock().unwrap();
+            (!acts.is_empty()).then(|| acts.remove(0))
+        };
+        if let Some(act) = act {
+            act(&mut self.notes.try_lock().expect("the collection is free while a request waits"));
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl SyncTransport for Busy {
+    async fn push(&self, push: Push) -> Result<PushReply, SyncError> {
+        self.meanwhile(&self.pushes).await;
+        self.inner.push(push).await
+    }
+
+    async fn pull(&self, pull: Pull) -> Result<PullReply, SyncError> {
+        self.meanwhile(&self.pulls).await;
+        if self.breaks {
+            return Err(SyncError::Unreachable("offline".into()));
+        }
+        self.inner.pull(pull).await
+    }
+}
+
+fn shared(replica: u64) -> Shared {
+    Arc::new(Mutex::new(SyncedCollection::new(Arc::new(HlcClock::new(replica)))))
+}
+
+fn text(notes: &Shared, id: &str) -> Option<String> {
+    notes.lock().unwrap().get(id).map(|note| note.text)
+}
+
+// Review of server and sync, 12: a sync held the collection for as long as the
+// network took, and what a person wrote meanwhile had nowhere to go.
+#[tokio::test]
+async fn what_is_written_while_a_sync_waits_stays_and_goes_with_the_next() {
+    let server = server(ConflictPolicy::ServerAuthority);
+    let link = InMemory::new(Arc::clone(&server), "ada");
+    let notes = shared(1);
+    for id in ["edited", "deleted", "other"] {
+        notes.lock().unwrap().put(&note(id, "ada", "v1")).unwrap();
+    }
+    let busy = Busy::new(&link, &notes)
+        .during_push(|notes| {
+            assert_eq!(notes.get("edited").unwrap().text, "v1", "it can be read");
+            notes.put(&note("edited", "ada", "v2")).unwrap();
+            notes.delete("deleted");
+        })
+        .during_pull(|notes| notes.put(&note("other", "ada", "v2")).unwrap());
+    let report = SyncedCollection::sync_shared(&notes, &busy).await.unwrap();
+    assert_eq!((report.sent, report.refused), (3, 0));
+    let written = |id| text(&notes, id);
+    assert_eq!(written("edited").as_deref(), Some("v2"));
+    assert_eq!(written("deleted"), None);
+    assert_eq!(written("other").as_deref(), Some("v2"));
+    assert_eq!(notes.lock().unwrap().pending(), 3);
+
+    let report = SyncedCollection::sync_shared(&notes, &link).await.unwrap();
+    assert_eq!((report.sent, report.refused), (3, 0), "each is based on what the first sync sent");
+    assert_eq!(notes.lock().unwrap().conflicts(), []);
+    let other = shared(2);
+    SyncedCollection::sync_shared(&other, &link).await.unwrap();
+    assert_eq!(other.lock().unwrap().list(), notes.lock().unwrap().list());
+}
+
+// The reading that a new server asks for made the newer write one that is
+// based on nothing: it was refused, though nobody else had written.
+#[tokio::test]
+async fn what_is_written_during_the_first_sync_with_a_new_server_is_based_on_it() {
+    let notes = shared(1);
+    let old = InMemory::new(server(ConflictPolicy::ServerAuthority), "ada");
+    notes.lock().unwrap().put(&note("n1", "ada", "v0")).unwrap();
+    SyncedCollection::sync_shared(&notes, &old).await.unwrap();
+
+    let link = InMemory::new(server(ConflictPolicy::ServerAuthority), "ada");
+    for id in ["n1", "n2"] {
+        notes.lock().unwrap().put(&note(id, "ada", "v1")).unwrap();
+    }
+    let busy = Busy::new(&link, &notes)
+        .during_push(|notes| notes.put(&note("n1", "ada", "v2")).unwrap())
+        .during_pull(|notes| notes.put(&note("n2", "ada", "v2")).unwrap());
+    let report = SyncedCollection::sync_shared(&notes, &busy).await.unwrap();
+    assert_eq!((report.sent, report.refused), (2, 0));
+    let report = SyncedCollection::sync_shared(&notes, &link).await.unwrap();
+    assert_eq!((report.sent, report.refused), (2, 0));
+    assert_eq!(notes.lock().unwrap().conflicts(), []);
+}
+
+#[tokio::test]
+async fn what_is_written_during_a_push_is_based_on_it_also_when_the_pull_fails() {
+    let link = InMemory::new(server(ConflictPolicy::ServerAuthority), "ada");
+    let notes = shared(1);
+    notes.lock().unwrap().put(&note("n1", "ada", "v1")).unwrap();
+    SyncedCollection::sync_shared(&notes, &link).await.unwrap();
+
+    notes.lock().unwrap().put(&note("n1", "ada", "v2")).unwrap();
+    let mut busy =
+        Busy::new(&link, &notes).during_push(|notes| notes.put(&note("n1", "ada", "v3")).unwrap());
+    busy.breaks = true;
+    SyncedCollection::sync_shared(&notes, &busy).await.unwrap_err();
+    let report = SyncedCollection::sync_shared(&notes, &link).await.unwrap();
+    assert_eq!((report.sent, report.refused), (1, 0));
+    assert_eq!(text(&notes, "n1").as_deref(), Some("v3"));
+}
+
+// Everything is read again for another filter, but from the same server: the
+// copy a write was made on is still the server's.
+#[tokio::test]
+async fn what_is_written_while_another_filter_is_read_keeps_its_base() {
+    let link = InMemory::new(server(ConflictPolicy::ServerAuthority), "ada");
+    let mut before = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(1)));
+    before.put(&note("n1", "ada", "v1")).unwrap();
+    before.sync(&link).await.unwrap();
+
+    let mut filtered = SyncedCollection::new(Arc::new(HlcClock::new(1))).filtered(of("ada"));
+    filtered.restore(before.snapshot().unwrap()).unwrap();
+    let notes: Shared = Arc::new(Mutex::new(filtered));
+    let busy =
+        Busy::new(&link, &notes).during_pull(|notes| notes.put(&note("n1", "ada", "v2")).unwrap());
+    let report = SyncedCollection::sync_shared(&notes, &busy).await.unwrap();
+    assert_eq!((report.sent, report.refused), (0, 0));
+    let report = SyncedCollection::sync_shared(&notes, &link).await.unwrap();
+    assert_eq!((report.sent, report.refused), (1, 0));
+}
+
+#[tokio::test]
+async fn an_answer_to_an_older_write_does_not_settle_the_newer_one() {
+    let server = server(ConflictPolicy::ServerAuthority);
+    let link = InMemory::new(Arc::clone(&server), "ada");
+    let (notes, theirs) = (shared(1), shared(2));
+    theirs.lock().unwrap().put(&note("n1", "ada", "theirs")).unwrap();
+    SyncedCollection::sync_shared(&theirs, &link).await.unwrap();
+
+    // Refused, while there is a newer one.
+    notes.lock().unwrap().put(&note("n1", "ada", "mine")).unwrap();
+    let busy = Busy::new(&link, &notes)
+        .during_push(|notes| notes.put(&note("n1", "ada", "mine, longer")).unwrap());
+    let report = SyncedCollection::sync_shared(&notes, &busy).await.unwrap();
+    assert_eq!((report.sent, report.refused), (0, 0));
+    assert_eq!(text(&notes, "n1").as_deref(), Some("mine, longer"));
+    assert_eq!(notes.lock().unwrap().pending(), 1);
+    // The newer one was not based on theirs either.
+    let report = SyncedCollection::sync_shared(&notes, &link).await.unwrap();
+    assert_eq!((report.sent, report.refused), (0, 1));
+    assert_eq!(text(&notes, "n1").as_deref(), Some("theirs"));
+    let conflicts = notes.lock().unwrap().conflicts();
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].wrote, Wrote::Record(note("n1", "ada", "mine, longer")));
+
+    // The server had taken it, and only its answer was lost.
+    notes.lock().unwrap().put(&note("n2", "ada", "v1")).unwrap();
+    let lost = LostAnswer(link.clone());
+    SyncedCollection::sync_shared(&notes, &lost).await.unwrap_err();
+    let busy =
+        Busy::new(&link, &notes).during_push(|notes| notes.put(&note("n2", "ada", "v2")).unwrap());
+    SyncedCollection::sync_shared(&notes, &busy).await.unwrap();
+    let report = SyncedCollection::sync_shared(&notes, &link).await.unwrap();
+    assert_eq!((report.sent, report.refused), (1, 0));
+
+    // Too large as it was, and shortened since.
+    let narrow = Arc::new(Narrow::new(&server, 1_000));
+    notes.lock().unwrap().put(&note("n3", "ada", &"x".repeat(2_000))).unwrap();
+    let shortens = Shortens(Arc::clone(&narrow), Arc::clone(&notes));
+    SyncedCollection::sync_shared(&notes, &shortens).await.unwrap();
+    assert!(notes.lock().unwrap().too_large().is_empty());
+    let report = SyncedCollection::sync_shared(&notes, &*narrow).await.unwrap();
+    assert_eq!((report.sent, notes.lock().unwrap().pending()), (1, 0));
+}
+
+/// Hands each push on, and loses the answer.
+struct LostAnswer(InMemory);
+
+#[async_trait::async_trait]
+impl SyncTransport for LostAnswer {
+    async fn push(&self, push: Push) -> Result<PushReply, SyncError> {
+        self.0.push(push).await?;
+        Err(SyncError::Unreachable("the answer was lost".into()))
+    }
+
+    async fn pull(&self, pull: Pull) -> Result<PullReply, SyncError> {
+        self.0.pull(pull).await
+    }
+}
+
+/// The person shortens the note `n3` while it is on its way.
+struct Shortens(Arc<Narrow>, Shared);
+
+#[async_trait::async_trait]
+impl SyncTransport for Shortens {
+    async fn push(&self, push: Push) -> Result<PushReply, SyncError> {
+        self.1.lock().unwrap().put(&note("n3", "ada", "short")).unwrap();
+        self.0.push(push).await
+    }
+
+    async fn pull(&self, pull: Pull) -> Result<PullReply, SyncError> {
+        self.0.pull(pull).await
+    }
+}
+
+#[tokio::test]
+async fn syncs_of_one_collection_take_turns() {
+    let server = server(ConflictPolicy::ServerAuthority);
+    let link = InMemory::new(Arc::clone(&server), "ada");
+    let notes = shared(1);
+    notes.lock().unwrap().put(&note("n1", "ada", "v1")).unwrap();
+    let busy = Busy::new(&link, &notes);
+    let (first, second) = tokio::join!(
+        SyncedCollection::sync_shared(&notes, &busy),
+        SyncedCollection::sync_shared(&notes, &busy),
+    );
+    assert_eq!((first.unwrap().sent, second.unwrap()), (1, SyncReport::default()));
+    assert_eq!(busy.asked.load(std::sync::atomic::Ordering::SeqCst), 3, "a push and two pulls");
+
+    // One that is given up leaves its turn to the next.
+    let mut given_up = Box::pin(SyncedCollection::sync_shared(&notes, &busy));
+    std::future::poll_fn(|context| {
+        assert!(given_up.as_mut().poll(context).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    drop(given_up);
+    let next = SyncedCollection::sync_shared(&notes, &link);
+    tokio::time::timeout(Duration::from_secs(10), next).await.unwrap().unwrap();
+}
+
+// Another person signs in while a request of the first one's is under way.
+#[tokio::test]
+async fn a_collection_put_in_the_place_of_another_gets_none_of_its_answers() {
+    let server = server(ConflictPolicy::ServerAuthority);
+    let link = InMemory::new(Arc::clone(&server), "ada");
+    let theirs = || {
+        let mut file = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(2)));
+        file.put(&note("n2", "grace", "hers")).unwrap();
+        let mut opened = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(2)));
+        opened.restore(file.snapshot().unwrap()).unwrap();
+        opened
+    };
+    let mine = || {
+        let notes = shared(1);
+        let saved = notes.lock().unwrap().snapshot().unwrap();
+        notes.lock().unwrap().restore(saved).unwrap();
+        notes.lock().unwrap().put(&note("n1", "ada", "mine")).unwrap();
+        notes
+    };
+    for pushes in [true, false] {
+        let (notes, opened) = (mine(), theirs());
+        let busy = Busy::new(&link, &notes);
+        let busy = if pushes {
+            busy.during_push(move |notes| *notes = opened)
+        } else {
+            busy.during_pull(move |notes| *notes = opened)
+        };
+        // The second one waits for the turn of a collection that is gone then.
+        let (first, second) = tokio::join!(
+            SyncedCollection::sync_shared(&notes, &busy),
+            SyncedCollection::sync_shared(&notes, &busy),
+        );
+        first.unwrap();
+        assert_eq!(second.unwrap(), SyncReport::default());
+        let asked = busy.asked.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(asked, if pushes { 1 } else { 2 }, "nothing is sent for the new one");
+        let notes = notes.lock().unwrap();
+        assert_eq!((ids(&notes), notes.pending(), notes.epoch()), (vec!["n2".to_owned()], 1, 0));
+    }
+    let mut ada = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(3)));
+    ada.sync(&link).await.unwrap();
+    assert_eq!(ids(&ada), ["n1"], "and none of hers is on the server as Ada's");
+}
+
+#[tokio::test]
+async fn an_answer_from_before_a_restore_is_not_taken() {
+    let server = server(ConflictPolicy::ServerAuthority);
+    let link = InMemory::new(Arc::clone(&server), "ada");
+    let (notes, theirs) = (shared(1), shared(2));
+    let empty = notes.lock().unwrap().snapshot().unwrap();
+    theirs.lock().unwrap().put(&note("n1", "ada", "v1")).unwrap();
+    SyncedCollection::sync_shared(&theirs, &link).await.unwrap();
+    SyncedCollection::sync_shared(&notes, &link).await.unwrap();
+    theirs.lock().unwrap().put(&note("n2", "ada", "v1")).unwrap();
+    SyncedCollection::sync_shared(&theirs, &link).await.unwrap();
+
+    let busy = Busy::new(&link, &notes).during_pull(move |notes| notes.restore(empty).unwrap());
+    let report = SyncedCollection::sync_shared(&notes, &busy).await.unwrap();
+    assert_eq!(report.received, 2, "both are read for the copy that was restored");
+    assert_eq!(notes.lock().unwrap().list(), theirs.lock().unwrap().list());
 }

@@ -22,7 +22,13 @@ notes.sync(&transport).await?; // push what changed, pull what others changed
 - **Local first.** Reads and writes use the local copy. Writes made
   offline stay pending until a sync succeeds. `snapshot` and `restore`
   persist the copy across restarts (`restore` refuses what is not a
-  snapshot).
+  snapshot). `sync` has the collection to itself for as long as the network
+  takes. An application that shows it meanwhile keeps it in an
+  `Arc<Mutex<_>>` and calls `SyncedCollection::sync_shared(&notes,
+  &transport)`, which locks it to make a request and to settle the answer
+  only. What is written in between is sent by the next sync. For another
+  person's copy put a new collection in its place: a sync under way ends then,
+  and takes nothing into the new one.
 - **Access.** Every push and pull is made as a principal (over HTTP, the
   request's `Principal<P>`; `InMemory::new(server, principal)` in
   process). The collection's `Access` decides, record by record: `Owner`

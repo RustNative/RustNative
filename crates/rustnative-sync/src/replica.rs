@@ -1081,17 +1081,18 @@ impl Local {
 
     /// Puts the records read again in the place of the old ones. A local
     /// write not yet sent stays: it is settled at its push.
-    fn finish(&mut self, rebuild: Rebuild, report: &mut SyncReport) {
+    fn finish(&mut self, rebuild: Rebuild, round: &mut Round) {
         let Rebuild { mut records, cursor, epoch, same } = rebuild;
-        records.retain(|id, _| !self.pending.contains_key(id));
-        report.received += records.len();
         for (id, change) in &mut self.pending {
+            let copy = records.remove(id);
             if !same {
-                // Its base is a sequence of the old records.
-                change.base = 0;
+                // Its base is a sequence of the old records, unless this sync
+                // brought the new server the copy it was made on.
+                change.base = copy.filter(|copy| round.has(copy)).map_or(0, |copy| copy.sequence);
             }
-            records.insert(id.clone(), change.clone());
         }
+        round.report.received += records.len();
+        records.extend(self.pending.iter().map(|(id, change)| (id.clone(), change.clone())));
         (self.records, self.cursor, self.epoch) = (records, cursor, epoch);
     }
 
@@ -1113,6 +1114,11 @@ pub struct SyncedCollection<T: Record> {
     /// The most bytes in a push of several writes: less than [`PAGE_BYTES`]
     /// once the server refused as much. Not in the snapshot either.
     part: usize,
+    /// How often it was restored: an answer to a request made before is none
+    /// for what is here now.
+    restored: u64,
+    /// Held by the one [`Self::sync_shared`] that runs.
+    turn: Arc<tokio::sync::Mutex<()>>,
     clock: Arc<HlcClock>,
     filter: Option<Filter>,
     _record: std::marker::PhantomData<fn() -> T>,
@@ -1145,6 +1151,54 @@ pub enum Wrote<T> {
     },
 }
 
+/// A sync under way. Between a request and its answer the collection may be
+/// written to, so what was sent is kept here to tell it from what is there.
+#[derive(Default)]
+struct Round {
+    report: SyncReport,
+    /// The [`SyncedCollection::turn`] of the collection it is about.
+    turn: Arc<tokio::sync::Mutex<()>>,
+    /// The [`SyncedCollection::restored`] it is about.
+    restored: u64,
+    /// The written records that are still to be sent.
+    waiting: VecDeque<String>,
+    /// What the last push had in it, by record, and about how many bytes.
+    sent: BTreeMap<String, Change>,
+    size: usize,
+    /// The stamps of the server's copies that the pushes were answered with,
+    /// by record: what is written here meanwhile is based on them, also when
+    /// the pull after them starts over.
+    kept: BTreeMap<String, Hlc>,
+}
+
+/// A request to the server.
+enum Ask {
+    Push(Push),
+    Pull(Pull),
+}
+
+/// The answer to an [`Ask`].
+enum Answer {
+    Push(Result<PushReply, SyncError>),
+    Pull(Result<PullReply, SyncError>),
+}
+
+impl Round {
+    /// Whether `copy` is the server's copy that a push was answered with.
+    fn has(&self, copy: &Change) -> bool {
+        self.kept.get(&copy.id) == Some(&copy.stamp)
+    }
+}
+
+impl Ask {
+    async fn to(self, transport: &dyn SyncTransport) -> Answer {
+        match self {
+            Self::Push(push) => Answer::Push(transport.push(push).await),
+            Self::Pull(pull) => Answer::Pull(transport.pull(pull).await),
+        }
+    }
+}
+
 /// What one sync did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SyncReport {
@@ -1171,6 +1225,8 @@ impl<T: Record> SyncedCollection<T> {
             local: Local::default(),
             too_large: BTreeSet::new(),
             part: PAGE_BYTES,
+            restored: 0,
+            turn: Arc::default(),
             clock,
             filter: None,
             _record: std::marker::PhantomData,
@@ -1215,6 +1271,7 @@ impl<T: Record> SyncedCollection<T> {
             .map_err(|error| SyncError::Decode(rustnative_core::log::json_error(&error)))?;
         self.too_large.clear();
         self.part = PAGE_BYTES;
+        self.restored += 1;
         Ok(())
     }
 
@@ -1361,54 +1418,166 @@ impl<T: Record> SyncedCollection<T> {
         self.local.epoch
     }
 
-    /// Pushes every local write, as many at a time as a request takes. Each
-    /// push is settled before the next: one that fails undoes none before it.
-    async fn send(
+    /// A sync that begins now.
+    fn begin(&self) -> Round {
+        let waiting = self.local.pending.keys().filter(|id| !self.too_large.contains(*id));
+        Round {
+            turn: Arc::clone(&self.turn),
+            restored: self.restored,
+            waiting: waiting.cloned().collect(),
+            ..Round::default()
+        }
+    }
+
+    /// Settles `answer`, the one to the last request of `round`, and says what
+    /// to ask next: nothing when the sync is over. It is over as well when
+    /// this is not the collection it began with, but one that was put in its
+    /// place meanwhile: the answer is none for this one, and the transport may
+    /// be another person's.
+    fn next(
         &mut self,
-        transport: &dyn SyncTransport,
-        report: &mut SyncReport,
-    ) -> Result<(), SyncError> {
-        let mut waiting = self
-            .local
-            .pending
-            .keys()
-            .filter(|id| !self.too_large.contains(*id))
-            .cloned()
-            .collect::<VecDeque<_>>();
-        while !waiting.is_empty() {
-            let (mut changes, mut size) = (Vec::new(), 0_usize);
-            for change in waiting.iter().filter_map(|id| self.local.pending.get(id)) {
-                let with_it = size.saturating_add(bytes(change));
-                if with_it > self.part && !changes.is_empty() {
-                    break;
-                }
-                size = with_it;
-                changes.push(change.clone());
-            }
-            let sent = changes.len();
-            let versions = BTreeMap::from([(T::COLLECTION.to_owned(), T::VERSION)]);
-            let epoch = self.local.bases_from();
-            match transport.push(Push { changes, versions, epoch }).await {
-                Ok(reply) => self.settle(reply, report),
-                // This server's limit is a lower one.
-                Err(SyncError::TooLarge) if sent > 1 => {
-                    self.part = size / 2;
-                    continue;
-                }
-                Err(SyncError::TooLarge) => {
-                    self.too_large.extend(waiting.pop_front());
-                    continue;
-                }
-                Err(error) => return Err(error),
-            }
-            let before = waiting.len();
-            waiting.retain(|id| self.local.pending.contains_key(id));
-            if waiting.len() == before {
-                // It answered for none of them; the next sync asks again.
-                break;
+        round: &mut Round,
+        answer: Option<Answer>,
+    ) -> Result<Option<Ask>, SyncError> {
+        if !Arc::ptr_eq(&round.turn, &self.turn) {
+            return Ok(None);
+        }
+        if let Some(answer) = answer {
+            if self.answered(round, answer)? {
+                return Ok(None);
             }
         }
-        Ok(())
+        Ok(Some(self.ask(round)))
+    }
+
+    /// The next request of `round`: a push of the local writes, as many at a
+    /// time as a request takes, until each was sent once; then a pull.
+    fn ask(&mut self, round: &mut Round) -> Ask {
+        if round.restored != self.restored {
+            *round = self.begin();
+        }
+        round.sent.clear();
+        round.size = 0;
+        for change in round.waiting.iter().filter_map(|id| self.local.pending.get(id)) {
+            let with_it = round.size.saturating_add(bytes(change));
+            if with_it > self.part && !round.sent.is_empty() {
+                break;
+            }
+            round.size = with_it;
+            round.sent.insert(change.id.clone(), change.clone());
+        }
+        if !round.sent.is_empty() {
+            return Ask::Push(Push {
+                changes: round.sent.values().cloned().collect(),
+                versions: BTreeMap::from([(T::COLLECTION.to_owned(), T::VERSION)]),
+                epoch: self.local.bases_from(),
+            });
+        }
+        self.local.read_with(self.filter.as_ref());
+        let (since, epoch) = match &self.local.rebuild {
+            Some(rebuild) => (rebuild.cursor, rebuild.epoch),
+            None => (self.local.cursor, self.local.epoch),
+        };
+        Ask::Pull(Pull {
+            collection: T::COLLECTION.into(),
+            since,
+            filter: self.filter.clone(),
+            version: T::VERSION,
+            epoch,
+        })
+    }
+
+    /// Settles the answer to the last request of `round`, and says whether it
+    /// was the last one. Each is settled before the next request: one that
+    /// fails undoes none before it.
+    fn answered(&mut self, round: &mut Round, answer: Answer) -> Result<bool, SyncError> {
+        if round.restored != self.restored {
+            return Ok(false);
+        }
+        match answer {
+            Answer::Push(Ok(reply)) => {
+                let before = round.waiting.len();
+                let answers = || reply.accepted.iter().chain(&reply.refused);
+                let settled = answers().map(|change| change.id.clone()).collect::<BTreeSet<_>>();
+                round.waiting.retain(|id| !settled.contains(id));
+                if round.waiting.len() == before {
+                    // It answered for none of them; the next sync asks again.
+                    round.waiting.clear();
+                }
+                self.settle(reply, round);
+            }
+            // This server's limit is a lower one.
+            Answer::Push(Err(SyncError::TooLarge)) if round.sent.len() > 1 => {
+                self.part = round.size / 2;
+            }
+            Answer::Push(Err(SyncError::TooLarge)) => {
+                for id in round.sent.keys() {
+                    round.waiting.retain(|waits| waits != id);
+                    if !self.rewritten(id, round) {
+                        self.too_large.insert(id.clone());
+                    }
+                }
+            }
+            Answer::Push(Err(error)) | Answer::Pull(Err(error)) => return Err(error),
+            Answer::Pull(Ok(PullReply::NeedsUpgrade { minimum })) => {
+                return Err(SyncError::NeedsUpgrade(minimum));
+            }
+            Answer::Pull(Ok(PullReply::Changes { changes, cursor, epoch, reset, more })) => {
+                if reset {
+                    self.local.start_over();
+                }
+                self.page(changes, round);
+                if let Some(rebuild) = &mut self.local.rebuild {
+                    (rebuild.cursor, rebuild.epoch) = (cursor, epoch);
+                } else {
+                    (self.local.cursor, self.local.epoch) = (cursor, epoch);
+                }
+                self.local.more = more;
+                if !more {
+                    if let Some(rebuild) = self.local.rebuild.take() {
+                        self.local.finish(rebuild, round);
+                    }
+                    self.local.drop_unread();
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether the record `id` was written again since `round` sent it.
+    fn rewritten(&self, id: &str, round: &Round) -> bool {
+        let sent = round.sent.get(id).map(|sent| sent.stamp);
+        self.local.pending.get(id).is_some_and(|waits| Some(waits.stamp) != sent)
+    }
+
+    /// Takes a page of what the server has.
+    fn page(&mut self, changes: Vec<Change>, round: &mut Round) {
+        for change in &changes {
+            self.adopt(change.stamp, &mut round.report);
+        }
+        let Local { records, pending, rebuild, .. } = &mut self.local;
+        let held = rebuild.as_mut().map(|rebuild| &mut rebuild.records);
+        let rebuilds = held.is_some();
+        let held = held.unwrap_or(records);
+        for change in changes {
+            // Gone, or not wanted, and never here. Without a filter the first
+            // is kept: a write under that id is based on it.
+            let nothing = change.value.is_none() && !held.contains_key(&change.id);
+            if nothing && self.filter.is_some() {
+                continue;
+            }
+            let waits = pending.get_mut(&change.id).filter(|_| !rebuilds);
+            // A local write not yet sent is settled at its push.
+            if let Some(waits) = waits {
+                if round.has(&change) {
+                    waits.base = change.sequence;
+                }
+                continue;
+            }
+            held.insert(change.id.clone(), change);
+            round.report.received += usize::from(!rebuilds);
+        }
     }
 
     /// Keeps the server's copy of a record that was written here. The server
@@ -1420,15 +1589,30 @@ impl<T: Record> SyncedCollection<T> {
         self.local.records.insert(change.id.clone(), change);
     }
 
-    fn settle(&mut self, reply: PushReply, report: &mut SyncReport) {
+    fn settle(&mut self, reply: PushReply, round: &mut Round) {
         for accepted in reply.accepted {
-            self.adopt(accepted.stamp, report);
+            self.adopt(accepted.stamp, &mut round.report);
+            round.report.sent += 1;
+            round.kept.insert(accepted.id.clone(), accepted.stamp);
+            if self.rewritten(&accepted.id, round) {
+                self.follows(&accepted);
+                continue;
+            }
             self.local.pending.remove(&accepted.id);
             self.keep(accepted);
-            report.sent += 1;
         }
         for refused in reply.refused {
-            self.adopt(refused.stamp, report);
+            self.adopt(refused.stamp, &mut round.report);
+            if self.rewritten(&refused.id, round) {
+                // The newer write is settled at its own push. The server may
+                // have had this one already, and only its answer was lost.
+                if round.sent.get(&refused.id).is_some_and(|sent| sent.value == refused.value) {
+                    round.kept.insert(refused.id.clone(), refused.stamp);
+                    self.follows(&refused);
+                }
+                continue;
+            }
+            round.kept.insert(refused.id.clone(), refused.stamp);
             if let Some(wrote) = self.local.pending.remove(&refused.id) {
                 let conflicts = &mut self.local.conflicts;
                 let text_waits = wrote.value.is_none() && conflicts.contains_key(&wrote.id);
@@ -1437,7 +1621,15 @@ impl<T: Record> SyncedCollection<T> {
                 }
             }
             self.keep(refused);
-            report.refused += 1;
+            round.report.refused += 1;
+        }
+    }
+
+    /// Bases the write that waits on `kept`, the server's copy of the one that
+    /// it was made on.
+    fn follows(&mut self, kept: &Change) {
+        if let Some(waits) = self.local.pending.get_mut(&kept.id) {
+            waits.base = kept.sequence;
         }
     }
 
@@ -1455,69 +1647,56 @@ impl<T: Record> SyncedCollection<T> {
     /// next one, also after a restart of the app from a [`Self::snapshot`]
     /// taken in between; [`Self::is_complete`] is `false` until then.
     ///
+    /// The collection cannot be read or written until this is done, which may
+    /// take as long as the network does. An application that shows it
+    /// meanwhile uses [`Self::sync_shared`].
+    ///
     /// # Errors
     ///
     /// The transport failed (the writes stay pending, the pages read are
     /// kept), or the server needs a newer application.
     pub async fn sync(&mut self, transport: &dyn SyncTransport) -> Result<SyncReport, SyncError> {
-        let mut report = SyncReport::default();
-        self.send(transport, &mut report).await?;
-        self.local.read_with(self.filter.as_ref());
+        let mut round = self.begin();
+        let mut answer = None;
+        while let Some(ask) = self.next(&mut round, answer)? {
+            answer = Some(ask.to(transport).await);
+        }
+        Ok(round.report)
+    }
+
+    /// [`Self::sync`] for a collection that is used meanwhile: it is locked to
+    /// make a request and to settle the answer, and never while one waits for
+    /// the server. What is written in between stays as it is written, and
+    /// [`Self::pending`] until the next sync. One sync runs at a time; another
+    /// one that is asked for waits, and then syncs what is left.
+    ///
+    /// To open another person's copy, or another file's, put a new collection
+    /// in the place of this one: a sync that is under way ends then, and takes
+    /// nothing into the new one. After a [`Self::restore`] into this one it
+    /// goes on over the same `transport`, and sends what waits in the snapshot:
+    /// restore only a copy of the same person here.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::sync`].
+    pub async fn sync_shared(
+        collection: &Mutex<Self>,
+        transport: &dyn SyncTransport,
+    ) -> Result<SyncReport, SyncError> {
+        let lock = || collection.lock().unwrap_or_else(PoisonError::into_inner);
+        let turn = Arc::clone(&lock().turn);
+        let _turn = turn.lock().await;
+        let mut round = lock().begin();
+        if !Arc::ptr_eq(&round.turn, &turn) {
+            // Another one was put in its place while this waited.
+            return Ok(round.report);
+        }
+        let mut answer = None;
         loop {
-            let (since, epoch) = match &self.local.rebuild {
-                Some(rebuild) => (rebuild.cursor, rebuild.epoch),
-                None => (self.local.cursor, self.local.epoch),
-            };
-            let pull = Pull {
-                collection: T::COLLECTION.into(),
-                since,
-                filter: self.filter.clone(),
-                version: T::VERSION,
-                epoch,
-            };
-            match transport.pull(pull).await? {
-                PullReply::NeedsUpgrade { minimum } => {
-                    return Err(SyncError::NeedsUpgrade(minimum));
-                }
-                PullReply::Changes { changes, cursor, epoch, reset, more } => {
-                    for change in &changes {
-                        self.adopt(change.stamp, &mut report);
-                    }
-                    if reset {
-                        self.local.start_over();
-                    }
-                    let Local { records, pending, rebuild, .. } = &mut self.local;
-                    let filtered = self.filter.is_some();
-                    let held = rebuild.as_mut().map(|rebuild| &mut rebuild.records);
-                    let rebuilds = held.is_some();
-                    let held = held.unwrap_or(records);
-                    for change in changes {
-                        // Gone, or not wanted, and never here. Without a filter
-                        // the first is kept: a write under that id is based on it.
-                        if filtered && change.value.is_none() && !held.contains_key(&change.id) {
-                            continue;
-                        }
-                        // A local write not yet sent is settled at its push.
-                        if rebuilds || !pending.contains_key(&change.id) {
-                            held.insert(change.id.clone(), change);
-                            report.received += usize::from(!rebuilds);
-                        }
-                    }
-                    match rebuild {
-                        Some(rebuild) => (rebuild.cursor, rebuild.epoch) = (cursor, epoch),
-                        None => (self.local.cursor, self.local.epoch) = (cursor, epoch),
-                    }
-                    self.local.more = more;
-                    if !more {
-                        break;
-                    }
-                }
-            }
+            // The lock is let go before the request is sent.
+            let next = lock().next(&mut round, answer);
+            let Some(ask) = next? else { return Ok(round.report) };
+            answer = Some(ask.to(transport).await);
         }
-        if let Some(rebuild) = self.local.rebuild.take() {
-            self.local.finish(rebuild, &mut report);
-        }
-        self.local.drop_unread();
-        Ok(report)
     }
 }

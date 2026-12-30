@@ -144,16 +144,22 @@ impl Record for Note {
     }
 }
 
-/// A transport that can deliver each push twice.
+/// A transport that can deliver each push twice, and whose user can write a
+/// note while a push is on its way.
 struct Twice {
     inner: InMemory,
-    twice: AtomicBool,
+    repeats: AtomicBool,
+    notes: Arc<Mutex<SyncedCollection<Note>>>,
+    meanwhile: Mutex<Option<Note>>,
 }
 
 #[async_trait::async_trait]
 impl SyncTransport for Twice {
     async fn push(&self, push: Push) -> Result<PushReply, SyncError> {
-        if self.twice.load(Ordering::SeqCst) {
+        if let Some(note) = self.meanwhile.lock().unwrap().take() {
+            self.notes.lock().unwrap().put(&note).unwrap();
+        }
+        if self.repeats.load(Ordering::SeqCst) {
             self.inner.push(push.clone()).await?;
         }
         self.inner.push(push).await
@@ -169,7 +175,7 @@ impl SyncTransport for Twice {
 enum SyncStep {
     Put(usize, u8, u8),
     Delete(usize, u8),
-    Sync(usize, bool),
+    Sync(usize, bool, Option<(u8, u8)>),
     Online(usize, bool),
 }
 
@@ -177,7 +183,8 @@ fn sync_step() -> impl Strategy<Value = SyncStep> {
     prop_oneof![
         (0usize..5, 0u8..6, any::<u8>()).prop_map(|(r, id, v)| SyncStep::Put(r, id, v)),
         (0usize..5, 0u8..6).prop_map(|(r, id)| SyncStep::Delete(r, id)),
-        (0usize..5, any::<bool>()).prop_map(|(r, twice)| SyncStep::Sync(r, twice)),
+        (0usize..5, any::<bool>(), prop::option::of((0u8..6, any::<u8>())))
+            .prop_map(|(r, twice, meanwhile)| SyncStep::Sync(r, twice, meanwhile)),
         (0usize..5, any::<bool>()).prop_map(|(r, online)| SyncStep::Online(r, online)),
     ]
 }
@@ -204,14 +211,17 @@ mod property_synced {
                 let server = Arc::new(Mutex::new(
                     SyncServer::new().collection::<Note>(policy, 1, Access::Everyone),
                 ));
-                let links: Vec<Twice> = (0..replicas)
-                    .map(|index| Twice {
-                        inner: InMemory::new(Arc::clone(&server), format!("user-{index}")),
-                        twice: AtomicBool::new(false),
-                    })
+                let collections: Vec<Arc<Mutex<SyncedCollection<Note>>>> = (0..replicas)
+                    .map(|index| Arc::new(HlcClock::new(index as u64 + 1)))
+                    .map(|clock| Arc::new(Mutex::new(SyncedCollection::new(clock))))
                     .collect();
-                let mut collections: Vec<SyncedCollection<Note>> = (0..replicas)
-                    .map(|index| SyncedCollection::new(Arc::new(HlcClock::new(index as u64 + 1))))
+                let links: Vec<Twice> = collections.iter().enumerate()
+                    .map(|(index, notes)| Twice {
+                        inner: InMemory::new(Arc::clone(&server), format!("user-{index}")),
+                        repeats: AtomicBool::new(false),
+                        notes: Arc::clone(notes),
+                        meanwhile: Mutex::new(None),
+                    })
                     .collect();
                 // Who wrote each note, and what the last write was.
                 let mut written = BTreeMap::<String, (BTreeSet<usize>, Option<Note>)>::new();
@@ -219,36 +229,48 @@ mod property_synced {
                     match step {
                         SyncStep::Put(replica, id, value) => {
                             let note = Note { id: format!("n{id}"), text: format!("{value}") };
-                            collections[replica % replicas].put(&note).unwrap();
+                            collections[replica % replicas].lock().unwrap().put(&note).unwrap();
                             let (who, last) = written.entry(note.id.clone()).or_default();
                             who.insert(replica % replicas);
                             *last = Some(note);
                         }
                         SyncStep::Delete(replica, id) => {
-                            collections[replica % replicas].delete(&format!("n{id}"));
+                            collections[replica % replicas].lock().unwrap().delete(&format!("n{id}"));
                             let (who, last) = written.entry(format!("n{id}")).or_default();
                             who.insert(replica % replicas);
                             *last = None;
                         }
-                        SyncStep::Sync(replica, twice) => {
+                        SyncStep::Sync(replica, twice, meanwhile) => {
                             let replica = replica % replicas;
-                            links[replica].twice.store(twice, Ordering::SeqCst);
+                            links[replica].repeats.store(twice, Ordering::SeqCst);
+                            let note = meanwhile
+                                .map(|(id, value)| Note { id: format!("n{id}"), text: format!("{value}") });
+                            links[replica].meanwhile.lock().unwrap().clone_from(&note);
                             #[expect(clippy::let_underscore_must_use, reason = "a round may fail while links are partitioned; convergence is asserted after")]
-                            let _ = collections[replica].sync(&links[replica]).await;
+                            let _ = SyncedCollection::sync_shared(&collections[replica], &links[replica]).await;
+                            // Nothing was sent: then nobody wrote meanwhile.
+                            let left = links[replica].meanwhile.lock().unwrap().take();
+                            if let Some(note) = note.filter(|_| left.is_none()) {
+                                let (who, last) = written.entry(note.id.clone()).or_default();
+                                who.insert(replica);
+                                *last = Some(note);
+                            }
                         }
                         SyncStep::Online(replica, online) => {
                             links[replica % replicas].inner.set_online(online);
                         }
                     }
                 }
-                for (collection, link) in collections.iter_mut().zip(&links) {
+                for (collection, link) in collections.iter().zip(&links) {
                     link.inner.set_online(true);
-                    collection.sync(link).await.unwrap();
+                    SyncedCollection::sync_shared(collection, link).await.unwrap();
                 }
-                for (collection, link) in collections.iter_mut().zip(&links) {
-                    collection.sync(link).await.unwrap();
-                    assert_eq!(collection.pending(), 0);
+                for (collection, link) in collections.iter().zip(&links) {
+                    SyncedCollection::sync_shared(collection, link).await.unwrap();
+                    assert_eq!(collection.lock().unwrap().pending(), 0);
                 }
+                let collections: Vec<_> =
+                    collections.iter().map(|collection| collection.lock().unwrap()).collect();
                 for collection in &collections[1..] {
                     assert_eq!(collection.list(), collections[0].list());
                 }

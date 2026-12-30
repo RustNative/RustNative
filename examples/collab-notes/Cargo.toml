@@ -28,4 +28,5 @@ serde_json = "1"
 tokio = { workspace = true, features = ["sync", "net", "rt-multi-thread", "macros"] }
 
 [dev-dependencies]
+async-trait.workspace = true
 rustnative-headless.workspace = true
