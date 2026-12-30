@@ -47,7 +47,8 @@ use super::{CONTAINER_CLASS_NAME, WINDOW_CLASS_NAME, WM_FRAMEWORK_SCHEDULE, WM_M
 use crate::Error;
 use crate::error::NativeContext;
 use crate::native::util::{
-    client_rect, destroy_window, enable_window, kill_timer, post, post_quit, window_text,
+    client_rect, destroy_window, enable_window, is_empty_in_minimized, kill_timer, post, post_quit,
+    window_text,
 };
 
 /// Whether the loop should keep going after a message, or stop because
@@ -1037,6 +1038,13 @@ fn window_proc_impl(delivered: &Delivered) -> LRESULT {
                     // its mode.
                     input::window_minimized(runtime);
                 } else {
+                    let width = super::util::loword_signed(lparam);
+                    let height = super::util::hiword_signed(lparam);
+                    // A root in a host's window that is minimized: the host
+                    // lays it out in no room, and again as it comes back.
+                    if is_empty_in_minimized(hwnd, (width.into(), height.into())) {
+                        return;
+                    }
                     // A snap is a new size and nothing else. Before the
                     // resize is told, which renders the window.
                     super::host_traits::sync_window_mode(runtime);
@@ -1045,10 +1053,7 @@ fn window_proc_impl(delivered: &Delivered) -> LRESULT {
                     let logical = |value: u16| {
                         u32::try_from(super::dpi::to_logical(i32::from(value), dpi)).unwrap_or(0)
                     };
-                    let size = rustnative_core::Size::new(
-                        logical(super::util::loword_signed(lparam)),
-                        logical(super::util::hiword_signed(lparam)),
-                    );
+                    let size = rustnative_core::Size::new(logical(width), logical(height));
                     if !runtime.dispatch_or_quit(Event::WindowResized { window, size }) {
                         return;
                     }

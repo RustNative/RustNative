@@ -50,7 +50,8 @@ use super::super::measure::WindowsIntrinsicMeasurer;
 use super::super::registry::{NativeObject, NativeObjectRegistry};
 use super::super::user_data::BackgroundColorSlot;
 use super::super::util::{
-    client_rect, enable_window, focus_window, focused_window, invalidate, is_minimized, within,
+    client_rect, enable_window, focus_window, focused_window, invalidate, is_empty_in_minimized,
+    is_minimized, within,
 };
 use super::super::win32::{best_effort, informational};
 use super::accessibility::AccessibilityBridge;
@@ -357,9 +358,10 @@ impl Renderer {
             "GetClientRect(window)",
             "layout falls back to a zero-size client",
         );
-        if !is_minimized(window) {
-            let client = read_client_rect.unwrap_or_default();
-            self.client = (client.right - client.left, client.bottom - client.top);
+        let client = read_client_rect.unwrap_or_default();
+        let client = (client.right - client.left, client.bottom - client.top);
+        if !is_minimized(window) && !is_empty_in_minimized(window, client) {
+            self.client = client;
         }
         let (width, height) = self.client;
 

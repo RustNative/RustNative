@@ -98,6 +98,12 @@ with the host's window, the root lays itself out for that scale in the pixels it
 has; give it its new bounds as you answer `WM_DPICHANGED`. A controller is the
 root's while the host's window is the active one.
 
+`WINDOW_MODE` in the tree is that of the host's window. It is asked when the root
+gets another size and when a setting changes, so a root whose size stays as the
+window is snapped has the earlier mode until then. While the host's window is
+minimized, bounds without room (`set_bounds(0, 0, 0, 0)`) are not told to the
+tree: it keeps its layout until you place it again.
+
 ## Rung 3: foreign objects
 
 `register_foreign(kind, preferred_size, factory)` on the UI thread;

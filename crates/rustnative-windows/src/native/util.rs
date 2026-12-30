@@ -13,11 +13,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetActiveWindow, GetFocus, SetFocus,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, GetClientRect, GetCursorPos, GetWindowRect, GetWindowTextLengthW,
+    DestroyWindow, GA_ROOT, GetClientRect, GetCursorPos, GetWindowRect, GetWindowTextLengthW,
     GetWindowTextW, IsChild, IsIconic, IsWindow, KillTimer, MB_ICONERROR, MB_OK, MB_SETFOREGROUND,
     MessageBoxW, PostMessageW, PostQuitMessage,
 };
 
+use super::context::ancestor;
 use super::win32::{ignored_by_contract, informational};
 
 pub(crate) fn module_instance() -> HINSTANCE {
@@ -86,6 +87,12 @@ pub(crate) fn is_window(hwnd: HWND) -> bool {
 pub(crate) fn is_minimized(hwnd: HWND) -> bool {
     // SAFETY: any handle value may be asked about.
     unsafe { IsIconic(hwnd) != 0 }
+}
+
+/// Whether `hwnd`, of `size`, has no room because the window it is in is
+/// minimized: a child of it, which is itself never minimized, or the window.
+pub(crate) fn is_empty_in_minimized(hwnd: HWND, (width, height): (i32, i32)) -> bool {
+    (width <= 0 || height <= 0) && is_minimized(ancestor(hwnd, GA_ROOT))
 }
 
 /// The window of this thread that has the keyboard; null when none has.

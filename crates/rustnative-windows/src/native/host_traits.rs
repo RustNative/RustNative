@@ -39,7 +39,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::context::ancestor;
 use super::runtime::Runtime;
-use super::util::{wide, window_rect};
+use super::util::{is_minimized, wide, window_rect};
 
 /// Everything this module reads, in one value — what a test compares.
 #[derive(Debug, Clone, PartialEq)]
@@ -172,9 +172,14 @@ pub(crate) fn apply(application: &mut Application, traits: &HostTraits) {
 }
 
 /// Reads the window's mode and feeds it into that window's environment. A tree
-/// in a host's window shares the monitor as that window does.
+/// in a host's window shares the monitor as that window does. A minimized one
+/// keeps the mode it comes back to.
 pub(crate) fn sync_window_mode(runtime: &mut Runtime) {
-    let mode = window_mode(ancestor(runtime.window, GA_ROOT));
+    let top = ancestor(runtime.window, GA_ROOT);
+    if is_minimized(top) {
+        return;
+    }
+    let mode = window_mode(top);
     let window = runtime.window_id;
     runtime.with_application(|application| {
         // `false`: the window closed meanwhile, and nobody reads its mode.

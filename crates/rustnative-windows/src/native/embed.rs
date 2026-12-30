@@ -1090,6 +1090,84 @@ mod tests {
             .unwrap();
     }
 
+    /// Catches: a tree told that it is 0 by 0, laid out for that, and in a
+    /// window that shares the monitor no more, as its host is minimized and
+    /// lays out what is in it.
+    #[test]
+    fn a_root_in_a_minimized_host_keeps_what_it_comes_back_to() {
+        use rustnative_core::{Scalar, WindowMode, keys};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, ShowWindow,
+        };
+
+        let host = super::super::test_support::TestWindow::new_top_level();
+        let show = |how| {
+            // SAFETY: a live window of this thread.
+            unsafe { ShowWindow(host.hwnd, how) };
+        };
+        let heard: Rc<RefCell<Vec<Event>>> = Rc::default();
+        let mut application = Application::new(
+            Player::new(Rc::clone(&heard)),
+            Window::new("player", Size::new(300, 150)),
+        );
+        let resized = |width, height| Event::WindowResized {
+            window: WindowId::PRIMARY,
+            size: Size::new(width, height),
+        };
+        let _scale = super::super::dpi::force_dpi(96);
+        crate::WindowsPlatform::new()
+            .embed(host.hwnd, &mut application, |root| {
+                let text = || {
+                    let node = rustnative_core::NodeId::from_key("text");
+                    let text = with_root(root, |runtime| {
+                        runtime
+                            .renderer
+                            .registry
+                            .get(node)
+                            .map(super::super::registry::NativeObject::hwnd)
+                    });
+                    let rect = super::super::util::window_rect(text.unwrap()).unwrap();
+                    (rect.right - rect.left, rect.bottom - rect.top)
+                };
+                // As if the host were snapped, which no desktop has to be for this.
+                let split = WindowMode::Split { fraction: Scalar::new(0.5) };
+                let mode = |set: bool| {
+                    with_root(root, |runtime| {
+                        runtime.with_application(|application| {
+                            if set {
+                                application.set_window_environment(
+                                    WindowId::PRIMARY,
+                                    &keys::WINDOW_MODE,
+                                    split,
+                                );
+                            }
+                            application.environment_for(WindowId::PRIMARY, &keys::WINDOW_MODE)
+                        })
+                    })
+                };
+                root.set_bounds(0, 0, 300, 150);
+                let laid_out = text();
+                assert_eq!(mode(true), split);
+                show(SW_SHOWMINNOACTIVE);
+                heard.borrow_mut().clear();
+                root.set_bounds(0, 0, 0, 0);
+                tell_top_level_windows(WM_SETTINGCHANGE, 0);
+                with_root(root, super::super::runtime::Runtime::relayout);
+                assert!(heard.borrow().is_empty(), "{:?}", heard.borrow());
+                assert_eq!(text(), laid_out, "laid out as it was");
+                assert_eq!(mode(false), split, "the mode it comes back to");
+
+                // A size of its own is one, also there: it may stay.
+                root.set_bounds(0, 0, 200, 100);
+                assert_eq!(*heard.borrow(), [resized(200, 100)]);
+                show(SW_SHOWNOACTIVATE);
+                root.set_bounds(0, 0, 300, 150);
+                assert_eq!(heard.borrow().last(), Some(&resized(300, 150)));
+                assert_eq!(mode(false), WindowMode::Full, "asked again");
+            })
+            .unwrap();
+    }
+
     /// Started from inside one of the backend's own callbacks, a guest is
     /// refused rather than run on top of the state that callback holds.
     #[test]
