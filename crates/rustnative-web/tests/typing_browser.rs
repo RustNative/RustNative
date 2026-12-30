@@ -623,6 +623,13 @@ fn a_press_elsewhere_moves_no_focus_before_it_is_over() {
     assert_eq!(came, json!([true, true]));
 }
 
+/// The seeds of the random runs, in calls of 200, each for a fresh page. One
+/// call may take 30 s (`Browser`), and with all the seeds in one that ran out
+/// on a busy machine.
+fn seeds() -> Vec<Vec<u32>> {
+    (1..=2400).collect::<Vec<u32>>().chunks(200).map(<[u32]>::to_vec).collect()
+}
+
 // U41b round 4, 3, and all that Safari's first run found: in no order of keys,
 // words, presses, moves of the focus and late ends does an editor have another
 // text than what was typed. With seed 2298 a word of one editor ends late,
@@ -632,11 +639,14 @@ fn no_order_of_what_a_keyboard_does_loses_a_letter() {
     let Some(browser) = browser_or_skip("no_order_of_what_a_keyboard_does_loses_a_letter") else {
         return;
     };
-    let seeds: Vec<u32> = (1..=2400).collect();
     for live in [false, true] {
-        let (_server, page) = editors(&browser);
-        let failed = page.eval(&format!("({RANDOM})({live}, {})", json!(seeds))).unwrap();
-        assert_eq!(failed, Value::from(""), "live: {live}");
+        for seeds in seeds() {
+            let (_server, page) = editors(&browser);
+            let failed = page
+                .eval(&format!("({RANDOM})({live}, {})", json!(seeds)))
+                .unwrap_or_else(|error| panic!("live: {live}, seeds from {}: {error}", seeds[0]));
+            assert_eq!(failed, Value::from(""), "live: {live}");
+        }
     }
 }
 
@@ -659,13 +669,15 @@ fn a_tap_ends_a_word_once_and_the_focus_stays_where_the_person_went() {
         [60, 95, 105, 150, 400]
             .map(|delay| json!((0..16).map(|tap| [tap / 4, tap % 4, delay]).collect::<Vec<_>>())),
     );
-    runs.push(json!((1..=2400).collect::<Vec<u32>>()));
+    runs.extend(seeds().into_iter().map(|seeds| json!(seeds)));
     let mut failed = Vec::new();
     for live in [false, true] {
         // A run that failed is not to be seen in the next: a page for each.
         for seeds in &runs {
             let (_server, page) = editors(&browser);
-            let failure = page.eval(&format!("({RANDOM})({live}, {seeds}, true)")).unwrap();
+            let failure = page
+                .eval(&format!("({RANDOM})({live}, {seeds}, true)"))
+                .unwrap_or_else(|error| panic!("live: {live}, seeds from {}: {error}", seeds[0]));
             if failure != "" {
                 failed.push(format!("live: {live}: {}", failure.as_str().unwrap()));
             }
