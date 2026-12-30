@@ -10,12 +10,16 @@ use windows_sys::Win32::UI::Controls::{
     DTM_SETSYSTEMTIME, DTN_DATETIMECHANGE, GDT_VALID, NMHDR, PBM_GETPOS, TB_THUMBPOSITION,
     TBM_SETPOS,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F4;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, GetClassNameW, GetParent, SendMessageW,
-    SetWindowTextW, WM_COMMAND, WM_NOTIFY,
+    SetWindowTextW, WM_COMMAND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NOTIFY,
 };
 
+use super::WM_MOUSELEAVE;
 use super::harness::NativeHarness;
+use super::input::read_only::is_open;
+use super::util::focus_window;
 
 struct Settings {
     remember: bool,
@@ -447,4 +451,62 @@ fn a_change_only_the_control_carries_reaches_the_native_control() {
     assert_eq!(second, "Plum", "the options changed under the same selection");
     assert_eq!(send(control(&harness, "remember"), BM_GETCHECK, 0, 0), 1, "named, toggled");
     assert_eq!(class(control(&harness, "embed")), "Edit", "a different factory kind");
+}
+
+/// A drop-down whose name says how often the application changed it.
+struct Counted(u32);
+
+impl Component for Counted {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(0)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let fruit = Node::select("fruit", ["Apple", "Pear", "Plum"], Some(0));
+        let info = fruit.accessibility().clone().name(format!("Fruit, {}", self.0));
+        Node::column("root", [fruit.with_accessibility(info), Node::button("more", "More")])
+    }
+    fn update(&mut self, event: Event) {
+        self.0 += u32::from(matches!(event, Event::Click { .. }));
+    }
+}
+
+/// Catches: an open list that closes under the person, with nothing chosen: as
+/// the pointer comes to the box or leaves it, as the application changes the
+/// control, and as the button is let go at the box.
+#[test]
+fn native_an_open_list_stays_open_until_the_person_closes_it() {
+    let window = Window::new("list", Size::new(320, 240));
+    let mut application = Application::new(Counted::new(()), window);
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let fruit = harness.expect_control(WindowId::PRIMARY, "fruit");
+    focus_window(fruit);
+    harness.pump();
+    harness.post(fruit, WM_KEYDOWN, usize::from(VK_F4), 0);
+    assert!(is_open(fruit), "F4 opens it");
+    let at = 0x000C_000C;
+    harness.post(fruit, WM_MOUSEMOVE, 0, at);
+    assert!(is_open(fruit), "the pointer is over the box");
+    // (Where the real pointer is elsewhere, Windows has said so already.)
+    harness.post(fruit, WM_MOUSELEAVE, 0, 0);
+    assert!(is_open(fruit), "the pointer left the box");
+    harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+        let target = NodeId::from_key("more");
+        runtime.dispatch(Event::Click { target }).expect("the window renders");
+    });
+    harness.pump();
+    assert!(is_open(fruit), "the application changed the control");
+    harness.post(fruit, WM_KEYDOWN, usize::from(VK_F4), 0);
+    assert!(!is_open(fruit), "F4 closes it");
+
+    harness.post(fruit, WM_LBUTTONDOWN, 1, at);
+    assert!(is_open(fruit), "a press opens it");
+    harness.post(fruit, WM_LBUTTONUP, 0, at);
+    assert!(is_open(fruit), "the button was let go");
 }

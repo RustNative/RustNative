@@ -43,7 +43,7 @@ use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GA_PARENT, GW_HWNDPREV, GWL_STYLE, GetAncestor, GetParent, GetWindow, GetWindowLongPtrW,
     HWND_TOP, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SendMessageW, SetParent, SetWindowPos, ShowWindow, WM_SETFONT, WS_VISIBLE,
+    SendMessageW, SetParent, SetWindowPos, ShowWindow, WM_GETFONT, WM_SETFONT, WS_VISIBLE,
 };
 
 use super::super::measure::WindowsIntrinsicMeasurer;
@@ -1457,8 +1457,15 @@ pub(crate) fn is_shown(hwnd: HWND) -> bool {
     visible
 }
 
-/// Gives `hwnd` a font to draw with; a null one is the system's own.
+/// Gives `hwnd` a font to draw with, unless it has it; a null one is the
+/// system's own. A combo box closes its open list with every font it is sent,
+/// the same one too, and a control is styled anew as the pointer comes or goes.
 fn set_font(hwnd: HWND, font: HFONT, redraw: bool) {
+    // A window that does not know the question answers 0: it is sent every font,
+    // the null one too, as the one it has is freed after that.
+    if !font.is_null() && super::native_controls::send(hwnd, WM_GETFONT, 0, 0) == font as isize {
+        return;
+    }
     // SAFETY: a live window owned by the renderer's registry. The message
     // returns nothing.
     let sent = unsafe { SendMessageW(hwnd, WM_SETFONT, font as WPARAM, isize::from(redraw)) };
