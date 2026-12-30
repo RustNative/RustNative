@@ -407,6 +407,12 @@ fn the_keyboard_is_on_a_date_once_its_calendar_is_closed_behind_a_dialog() {
         // SAFETY: `application` outlives `harness`, declared after it.
         let harness = unsafe { Harness::attach(&mut application) };
         let main = harness.gtk_window(WindowId::PRIMARY).expect("open");
+        // GTK shows a popover that closes by itself to somebody with a
+        // keyboard or a pointer, and a headless Weston has neither.
+        if gtk::prelude::WidgetExt::display(&main).default_seat().is_none() {
+            crate::skip::skip("no calendar opens on a display without input devices");
+            return;
+        }
         let date = harness.expect_as::<gtk::MenuButton>("second");
         let popover = date.popover().expect("a popover");
         let calendar = popover.child().expect("a calendar");
