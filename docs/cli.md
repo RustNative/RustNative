@@ -49,8 +49,9 @@ describes every command; the other pages here describe what each is for.
   may go unmeasured (`optional = "only with --build-times"`), not `true`.
   `rustnative bench --check` fails when nothing was measured.
 - `rustnative soak` fails when a scenario finishes no round for more than a
-  minute anywhere in the run (a fifth of a run under five minutes). It failed
-  only one that finished none at all after its warm-up.
+  minute anywhere in the run (a fifth of a run under five minutes, but never
+  less than 10 seconds). It failed only one that finished none at all after
+  its warm-up.
 - `artifact_size_kb` is the size of an application as it ships
   (`examples/reference-app`, or `examples/tui-demo` in the terminal), not of
   the bench harness. Do not compare it with earlier reports.
