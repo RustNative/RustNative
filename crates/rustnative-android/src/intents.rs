@@ -72,18 +72,25 @@ pub(crate) fn drop_data(described: &str) -> rustnative_core::DragData {
     }
 }
 
-/// Reads `intent`.
+/// Reads `intent`. Any application can send one, with whatever extras it
+/// likes: one that cannot be read brings nothing, and is no error of this
+/// application's, which would end it.
 #[cfg(target_os = "android")]
-pub(crate) fn read(intent: &crate::jni_host::JavaRef) -> Result<Incoming, crate::Error> {
+pub(crate) fn read(intent: &crate::jni_host::JavaRef) -> Incoming {
     use crate::jni_host::{Arg, Class, call_static};
-    let parts = call_static(
+    let described = call_static(
         Class::Intents,
         "describe",
         "(Landroid/content/Intent;)[Ljava/lang/String;",
         &[Arg::Obj(intent)],
-    )?
-    .strings();
-    Ok(from_description(&parts))
+    );
+    match described {
+        Ok(parts) => from_description(&parts.strings()),
+        Err(error) => {
+            rustnative_core::log::error(&format!("an intent could not be read: {error}"));
+            Incoming::Nothing
+        }
+    }
 }
 
 #[cfg(test)]

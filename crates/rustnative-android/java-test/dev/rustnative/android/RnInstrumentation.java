@@ -616,6 +616,12 @@ public class RnInstrumentation extends Instrumentation {
         });
     }
 
+    /** Hands {@code activity} the intent {@link RnProbe#strange} makes of {@code how}. */
+    void sendStrange(final Activity activity, final String how) {
+        final Intent intent = RnProbe.strange(how);
+        runOnMainSync(() -> callActivityOnNewIntent(activity, intent));
+    }
+
     private ActivityMonitor opener;
     private volatile String[] opened = new String[0];
 

@@ -650,7 +650,7 @@ impl WindowRegistry {
 
     /// An intent: a deep link (`ACTION_VIEW`) or a share (`ACTION_SEND`).
     pub(crate) fn intent(&mut self, window: WindowId, intent: &JavaRef) -> Result<(), Error> {
-        match crate::intents::read(intent)? {
+        match crate::intents::read(intent) {
             crate::intents::Incoming::DeepLink(url) => {
                 self.dispatch(WindowId::PRIMARY, Event::DeepLink { url })?;
             }

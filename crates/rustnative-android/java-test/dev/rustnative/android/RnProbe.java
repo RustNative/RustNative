@@ -470,6 +470,119 @@ final class RnProbe {
         return RnDocuments.shared(RnServices.context(), intent).toArray(new String[0]);
     }
 
+    /** Of a class only this package has: to another application, one nobody knows. */
+    public static final class Unknown implements android.os.Parcelable {
+        public static final Creator<Unknown> CREATOR = new Creator<Unknown>() {
+            @Override
+            public Unknown createFromParcel(android.os.Parcel in) {
+                return new Unknown();
+            }
+
+            @Override
+            public Unknown[] newArray(int size) {
+                return new Unknown[size];
+            }
+        };
+
+        @Override
+        public int describeContents() {
+            return 0;
+        }
+
+        @Override
+        public void writeToParcel(android.os.Parcel out, int flags) {}
+    }
+
+    /** {@code intent} as it arrives from another process, whose classes are not known here. */
+    private static Intent arrived(Intent intent) {
+        android.os.Parcel parcel = android.os.Parcel.obtain();
+        try {
+            intent.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            Intent arrived = Intent.CREATOR.createFromParcel(parcel);
+            arrived.setExtrasClassLoader(String.class.getClassLoader());
+            return arrived;
+        } finally {
+            parcel.recycle();
+        }
+    }
+
+    /** Extras that hold a value of no kind Android has. */
+    private static android.os.Bundle garbled() {
+        android.os.Parcel parcel = android.os.Parcel.obtain();
+        try {
+            parcel.writeInt(0);
+            parcel.writeInt(0x4C444E42);
+            int start = parcel.dataPosition();
+            parcel.writeInt(1);
+            parcel.writeString("x");
+            parcel.writeInt(99);
+            parcel.writeInt(0);
+            int length = parcel.dataPosition() - start;
+            parcel.setDataPosition(0);
+            parcel.writeInt(length);
+            parcel.setDataPosition(0);
+            return parcel.readBundle(null);
+        } finally {
+            parcel.recycle();
+        }
+    }
+
+    /** What another application can send that no honest one does. */
+    static Intent strange(String how) {
+        android.net.Uri document = android.net.Uri.parse("content://settings/system/font_scale");
+        java.util.ArrayList<android.os.Parcelable> several = new java.util.ArrayList<>();
+        Intent one = new Intent(Intent.ACTION_SEND).setType("image/png")
+            .putExtra(Intent.EXTRA_TEXT, "words");
+        Intent more = new Intent(Intent.ACTION_SEND_MULTIPLE).setType("image/png")
+            .putExtra(Intent.EXTRA_TEXT, "words");
+        switch (how) {
+            case "a string":
+                return arrived(one.putExtra(Intent.EXTRA_STREAM, document.toString()));
+            case "a point":
+                return arrived(one.putExtra(Intent.EXTRA_STREAM, new android.graphics.Point(1, 2)));
+            case "a list for one":
+                several.add(document);
+                return arrived(one.putParcelableArrayListExtra(Intent.EXTRA_STREAM, several));
+            case "an unknown class":
+                return arrived(one.putExtra(Intent.EXTRA_STREAM, new Unknown()));
+            case "garbled extras":
+                return one.replaceExtras(garbled());
+            case "strings":
+                return arrived(more.putStringArrayListExtra(Intent.EXTRA_STREAM,
+                    new java.util.ArrayList<>(java.util.Arrays.asList(document.toString()))));
+            case "one for a list":
+                return arrived(more.putExtra(Intent.EXTRA_STREAM, document));
+            case "a mixture":
+                several.add(new android.graphics.Point(1, 2));
+                several.add(null);
+                several.add(document);
+                return arrived(more.putParcelableArrayListExtra(Intent.EXTRA_STREAM, several));
+            case "numbers":
+                return arrived(one.putExtra(Intent.EXTRA_TEXT, 7).putExtra(Intent.EXTRA_SUBJECT, 8)
+                    .putExtra(Intent.EXTRA_STREAM, document));
+            case "half a character":
+                return arrived(one.putExtra(Intent.EXTRA_TEXT, "a\ud800b"));
+            case "a clip":
+                one.setClipData(android.content.ClipData.newIntent("", new Intent().putExtra("x", new Unknown())));
+                return arrived(one);
+            case "an address that is no path":
+                return arrived(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("mailto:a")));
+            case "no address":
+                return arrived(new Intent(Intent.ACTION_VIEW).putExtra("x", new Unknown()));
+            default:
+                return arrived(one.putExtra(Intent.EXTRA_STREAM, document));
+        }
+    }
+
+    /** What a drop of an intent brings whose extras cannot be read, beside some words. */
+    static String dropsStrange() {
+        Intent unreadable = arrived(new Intent().putExtra("x", new Unknown()));
+        android.content.ClipData clip = android.content.ClipData.newPlainText("", "words");
+        clip.addItem(new android.content.ClipData.Item(unreadable));
+        return RnDocuments.dropped(RnServices.context(), clip);
+    }
+
     /** Whether a launch that asks for inspection gets it. */
     static boolean inspects(boolean debuggable) {
         return RnIntents.inspects(

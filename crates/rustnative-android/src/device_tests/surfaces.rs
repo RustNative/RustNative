@@ -103,6 +103,101 @@ pub(super) fn a_share_cannot_name_the_receivers_own_files(_: &Instrumentation) {
     assert_eq!(shared(document).first().map(String::as_str), Some(document));
 }
 
+/// What [`Receiver`] was sent.
+static RECEIVED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+struct Receiver;
+
+impl Component for Receiver {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("receiver", "Receiving")
+    }
+    fn update(&mut self, event: Event) {
+        let said = match event {
+            Event::DeepLink { url } => format!("link {url}"),
+            Event::ShareReceived { share } => {
+                let items: Vec<_> = share.items.iter().map(|item| item.uri.as_str()).collect();
+                format!("{:?} {:?} {items:?}", share.text, share.subject)
+            }
+            _ => return,
+        };
+        RECEIVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(said);
+    }
+}
+
+// Any application can start the launcher activity with an intent of its own
+// making: an extra of another type, or of a class nobody here has, was an
+// error of the backend, and the application ended.
+pub(super) fn no_intent_ends_the_application(instrumentation: &Instrumentation) {
+    use super::harness::{Harness, keep, on_main, stop_running, test_activity, with_kept};
+    // Before Android 13 one extra nobody can read takes the others with it.
+    let sdk = instrumentation.shell("getprop ro.build.version.sdk");
+    let apart = sdk.trim().parse().unwrap_or(0) >= 33;
+    let words = r#"Some("words") None []"#;
+    let document = r#"["content://settings/system/font_scale"]"#;
+    let with_document = format!(r#"Some("words") None {document}"#);
+    let alone = format!("None None {document}");
+    let mut wrong = Vec::new();
+    for (how, wanted) in [
+        ("a string", Some(words)),
+        ("a point", Some(words)),
+        ("a list for one", Some(words)),
+        ("an unknown class", apart.then_some(words)),
+        ("garbled extras", None),
+        ("strings", Some(words)),
+        ("one for a list", Some(words)),
+        ("a mixture", Some(with_document.as_str())),
+        ("numbers", Some(alone.as_str())),
+        ("half a character", Some("Some(\"a\u{fffd}\u{fffd}\u{fffd}b\") None []")),
+        ("a clip", Some(words)),
+        ("an address that is no path", Some("link mailto:a")),
+        ("no address", None),
+        ("a document", Some(with_document.as_str())),
+    ] {
+        RECEIVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        // Another application each time: one that has ended hears no more.
+        let activity = on_main(|| {
+            let window = Window::new("Receiver", Size::new(300, 200));
+            keep(Harness::launch(Application::new(Receiver, window)));
+            test_activity()
+        });
+        crate::jni_host::call(
+            &instrumentation.0,
+            "sendStrange",
+            "(Landroid/app/Activity;Ljava/lang/String;)V",
+            &[Arg::Obj(&activity), Arg::Str(how)],
+        )
+        .expect("sent");
+        let (ended, why) = on_main(|| {
+            with_kept(|harness| {
+                harness.pump();
+                harness.ended()
+            })
+        });
+        let heard = RECEIVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        if ended || heard != wanted.map(str::to_owned).into_iter().collect::<Vec<_>>() {
+            wrong.push(format!("{how}: heard {heard:?}, not {wanted:?}; ended: {ended} {why:?}"));
+        }
+    }
+    on_main(stop_running);
+    let dropped =
+        crate::jni_host::call_static(Class::Probe, "dropsStrange", "()Ljava/lang/String;", &[]);
+    match dropped.map(crate::jni_host::Ret::string) {
+        Ok(Some(told)) if crate::intents::drop_data(&told).text() == Some("words") => {}
+        other => wrong.push(format!("a drop with an intent nobody can read: {other:?}")),
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 // L6-F39: any application can start the launcher activity with the extra.
 pub(super) fn only_a_debuggable_build_is_inspected(_: &Instrumentation) {
     let inspects =

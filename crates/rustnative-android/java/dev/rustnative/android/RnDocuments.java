@@ -71,26 +71,36 @@ final class RnDocuments {
         return declared == null || declared.indexOf('*') >= 0 ? UNKNOWN : declared;
     }
 
-    /** The documents a share carries, as URI and type pairs. */
+    /**
+     * The documents a share carries, as URI and type pairs. Another
+     * application wrote the extra: what is no URI there is no document.
+     */
     @SuppressWarnings("deprecation")
     static List<String> shared(Context context, Intent intent) {
-        List<Uri> uris = new ArrayList<>();
+        List<Object> streams = new ArrayList<>();
         ClipData clip = intent.getClipData();
         if (clip != null) {
             for (int i = 0; i < clip.getItemCount(); i++) {
-                uris.add(clip.getItemAt(i).getUri());
-            }
-        } else if (Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
-            ArrayList<Uri> streams = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
-            if (streams != null) {
-                uris.addAll(streams);
+                streams.add(clip.getItemAt(i).getUri());
             }
         } else {
-            uris.add((Uri) intent.getParcelableExtra(Intent.EXTRA_STREAM));
+            try {
+                if (Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
+                    // A list of anything, whatever its type parameter says.
+                    List<?> several = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+                    if (several != null) {
+                        streams.addAll(several);
+                    }
+                } else {
+                    streams.add(intent.<android.os.Parcelable>getParcelableExtra(Intent.EXTRA_STREAM));
+                }
+            } catch (RuntimeException unreadable) {
+                // Of a class this application does not have: no document.
+            }
         }
         List<String> out = new ArrayList<>();
-        for (Uri uri : uris) {
-            Uri document = foreign(context, uri);
+        for (Object stream : streams) {
+            Uri document = stream instanceof Uri ? foreign(context, (Uri) stream) : null;
             if (document != null) {
                 out.add(document.toString());
                 out.add(typeOf(context, document, intent.getType()));
@@ -122,7 +132,12 @@ final class RnDocuments {
             if (document != null) {
                 documents.put(document.toString());
             } else if (item.getUri() == null) {
-                CharSequence words = item.coerceToText(context);
+                CharSequence words = null;
+                try {
+                    words = item.coerceToText(context);
+                } catch (RuntimeException unreadable) {
+                    // An intent with extras this application cannot read.
+                }
                 text.append(words == null ? "" : words);
             }
         }
