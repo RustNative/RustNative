@@ -572,10 +572,15 @@ impl Component for Around {
         Node::column("around", std::iter::once(Node::button("whole", "Whole")).chain(child))
     }
     fn update(&mut self, event: Event) {
-        assert!(!matches!(event, Event::Composition { .. } | Event::FocusLost { .. }), "{event:?}");
-        if matches!(event, Event::Command { .. }) {
-            self.0.borrow_mut().heard.push("parent's".to_owned());
-        }
+        let childs = matches!(event, Event::Composition { target: Some(_), .. });
+        assert!(!childs && !matches!(event, Event::FocusLost { .. }), "{event:?}");
+        let said = match event {
+            Event::Command { .. } => "parent's".to_owned(),
+            Event::Composition { composition, .. } => format!("root {composition:?}"),
+            Event::TextInput { text, .. } => format!("root typed {text}"),
+            _ => return,
+        };
+        self.0.borrow_mut().heard.push(said);
     }
 }
 
@@ -765,6 +770,58 @@ fn a_node_shown_again_at_once_hears_that_it_has_the_focus_before_a_key_or_text()
         open.heard();
         open.tree.dispatch(event(Some(open.it)));
         assert_eq!(open.heard(), heard);
+    }
+}
+
+// While the node was gone a word was begun in no node: it stayed open beside
+// the node's own, or ended only once the node had heard of the focus.
+#[test]
+fn a_word_at_the_windows_root_ends_before_a_node_shown_again_has_the_focus() {
+    type Say = Box<dyn FnOnce(Option<NodeId>) -> Event>;
+    let step = |composition| move |target| Event::Composition { target, composition };
+    let updated = |text: &str| Composition::Updated { text: text.to_owned(), cursor: 1 };
+    let key = |target| Event::KeyDown {
+        target,
+        key: KeyCode::Character('a'),
+        modifiers: KeyModifiers::default(),
+    };
+    for (word, end) in [
+        ("か", &["root Committed { text: \"か\" }", "root typed か"][..]),
+        ("", &["root Cancelled"]),
+    ] {
+        // The input method is in the node by now, or it is still at the root.
+        let says: [(Kind, Say, &[&str], bool); 6] = [
+            (Kind::Editor, Box::new(step(updated("ほ"))), &["in", "Started", "ほ"], false),
+            (Kind::Editor, Box::new(step(Composition::Started)), &["in", "Started"], false),
+            (
+                Kind::Editor,
+                Box::new(step(Composition::Committed { text: "本".to_owned() })),
+                &["in", "typed 本"],
+                false,
+            ),
+            (
+                Kind::Editor,
+                Box::new(|target| Event::TextInput { target, text: "a".to_owned() }),
+                &["in", "typed a"],
+                true,
+            ),
+            (Kind::Editor, Box::new(key), &["in", "key"], true),
+            (Kind::Button, Box::new(key), &["in", "key"], true),
+        ];
+        for (kind, say, then, reset) in says {
+            let mut open = Open::new(kind);
+            open.stage.borrow_mut().keeps = true;
+            open.change(|stage| stage.place = Place::Nowhere);
+            open.tree.dispatch(step(Composition::Started)(None));
+            open.tree.dispatch(step(updated(word))(None));
+            open.heard();
+            open.tree.take_input_requests();
+            open.tree.dispatch(say(Some(open.it)));
+            assert_eq!(open.heard(), [end, then].concat(), "{word:?}");
+            let resets = open.tree.take_input_requests();
+            let asked = [InputRequest::EndComposition { node: None }];
+            assert_eq!(resets, asked[..usize::from(reset)], "{word:?}, {then:?}");
+        }
     }
 }
 

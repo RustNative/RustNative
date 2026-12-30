@@ -30,7 +30,8 @@
 //!   whatever the host says of it later. If the node is shown again before
 //!   the host took the focus from it, the next key, text or composition step
 //!   in it says that it has it still: the component hears first that it
-//!   gained the focus. A menu goes to it before that too.
+//!   gained the focus, and before that a word open at the window's root ends.
+//!   A menu goes to it before that too.
 //! - Whenever the tree ends a session on its own, the host is asked
 //!   to reset its input method ([`InputRequest::EndComposition`]).
 
@@ -113,6 +114,14 @@ impl ComponentTree {
 
     fn follow(&mut self, event: Event, first: &mut Vec<Event>) -> Option<Event> {
         if let Some(target) = self.kept_focus(&event) {
+            // A word opened at the window's root while no node had the focus
+            // ends first. An input method that is in the node by now has gone
+            // on by itself, and a reset could take what it began there.
+            if matches!(event, Event::Composition { .. }) {
+                self.end_composition(first);
+            } else {
+                self.leave_composition(|composing| composing != Some(target), first);
+            }
             first.push(Event::FocusGained { target });
         }
         match event {
