@@ -1305,6 +1305,71 @@ impl LiveApp for ClockedApp {
     }
 }
 
+/// [`Clocked`], whose state is the count alone: what the clock says is shown,
+/// and kept nowhere.
+struct Shown(Clocked);
+
+impl Component for Shown {
+    type Props = Option<Value>;
+    type Message = u64;
+    fn new(_: Option<Value>) -> Self {
+        unreachable!("only ever a root")
+    }
+    fn props(&self) -> &Option<Value> {
+        self.0.props()
+    }
+    fn set_props(&mut self, _: Option<Value>) {}
+    fn view(&self) -> Node {
+        self.0.view()
+    }
+    fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, u64>) -> Node {
+        self.0.render(context)
+    }
+    fn message(&mut self, now: u64) {
+        self.0.message(now);
+    }
+    fn update(&mut self, event: Event) {
+        self.0.update(event);
+    }
+    fn inspect(&self) -> Option<Value> {
+        Some(json!({ "count": self.0.count }))
+    }
+}
+
+struct ShownApp(ClockedApp);
+
+impl LiveApp for ShownApp {
+    type Root = Shown;
+    fn root(&self, snapshot: Option<Value>) -> Shown {
+        Shown(self.0.root(snapshot))
+    }
+}
+
+// The client has the seal already: a clock on the screen would send the whole
+// state, sealed, with every tick.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_seal_the_client_has_is_not_sent_again() {
+    let (tick, clock) = tokio::sync::watch::channel(0);
+    let app = ShownApp(ClockedApp(clock));
+    let (_server, url) = server_for(app, Duration::from_secs(30)).await;
+    let mut socket = raw_hello(&url, json!({ "frame": "hello", "session": null })).await;
+    let mut had = next_frame(&mut socket, "tree").await.unwrap()["sealed"].clone();
+    assert!(had.is_string());
+    for turn in 1..=2 {
+        // The screen changes, and not the state.
+        tick.send(turn).unwrap();
+        let tree = next_frame(&mut socket, "tree").await.unwrap();
+        assert_eq!(frame_text(&tree, "clock"), Some(format!("Clock {turn}")));
+        assert_eq!(tree.get("sealed"), None, "the client has it");
+        // Now the state does.
+        send(&mut socket, turn, json!({ "event": "click", "target": "increment" })).await;
+        let tree = next_frame(&mut socket, "tree").await.unwrap();
+        assert_eq!(frame_text(&tree, "count"), Some(format!("Count {turn}")));
+        assert!(tree["sealed"].is_string() && tree["sealed"] != had, "another state");
+        had = tree["sealed"].clone();
+    }
+}
+
 // U51 R1: a session's end recorded the last seal it made. What a clock had
 // sealed, into a connection that was dead, voided the seal the client had,
 // with every event in it.
