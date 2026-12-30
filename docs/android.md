@@ -128,6 +128,18 @@ seen by nobody.
 
 ## Input
 
+What the device says of itself reaches the components that read it while the
+window is open, and not only at its next change of configuration: Android tells
+of the animation scale, high contrast text, and the input devices by listeners
+of their own, each of which the backend follows. `POINTER` turns `Fine` with
+the first event of a mouse or a stylus, and `Coarse` with the next touch.
+The contrast of the colours is known from Android 14 on. The backend follows no
+listener for it: on the emulator (API 37) Android makes the activity anew at that
+change, and elsewhere it is read when the application comes back to the front.
+No listener tells of a permission either: what the device can do is read again
+when the person has answered the question for one, and when the application comes
+back to the front, as after a visit to the system's settings.
+
 Touch, mouse, and stylus arrive as `MotionEvent`s with their pointer kind,
 pressure, and tilt; hover and the mouse wheel included. Keys arrive through
 the activity, so a command's shortcut works from anywhere in the window

@@ -462,8 +462,8 @@ pub(crate) fn gamepad(
 }
 
 /// Something of the host's that comes with no configuration change may be
-/// another now: animations, high contrast
-/// text.
+/// another now: animations, high contrast text, an input device, a
+/// permission.
 pub(crate) fn host_changed() {
     post(Work::Call(Box::new(|registry| {
         if let Err(error) = registry.refresh_host_traits() {

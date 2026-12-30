@@ -53,18 +53,24 @@ public final class RnBridge {
         RnServices.init(context);
         nativeInit(context.getApplicationContext());
         RnPlatform.follow(context.getApplicationContext(), main);
-        // A controller's slot is free again when it goes (gamepad.rs).
+        // A controller's slot is free again when it goes (gamepad.rs), and
+        // each device may bring a capability or take it along.
         ((InputManager) context.getSystemService(Context.INPUT_SERVICE))
             .registerInputDeviceListener(new InputManager.InputDeviceListener() {
                 @Override
-                public void onInputDeviceAdded(int device) {}
+                public void onInputDeviceAdded(int device) {
+                    nativeHostChanged();
+                }
 
                 @Override
-                public void onInputDeviceChanged(int device) {}
+                public void onInputDeviceChanged(int device) {
+                    nativeHostChanged();
+                }
 
                 @Override
                 public void onInputDeviceRemoved(int device) {
                     nativeDeviceRemoved(device);
+                    nativeHostChanged();
                 }
             }, main);
     }
@@ -322,7 +328,7 @@ public final class RnBridge {
     /** Input device {@code device} went away. */
     static native void nativeDeviceRemoved(int device);
 
-    /** A trait may be another, with no configuration change (main thread). */
+    /** A trait or a capability may be another, with no configuration change (main thread). */
     static native void nativeHostChanged();
 
     /** A timer Rust scheduled fired. */

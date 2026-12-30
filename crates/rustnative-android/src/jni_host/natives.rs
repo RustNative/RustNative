@@ -390,6 +390,8 @@ extern "system" fn native_permissions(
         let permissions = read_strings(&mut env, &permissions);
         let results = read_ints(&mut env, &results);
         crate::services::permissions_answered(request, &permissions, &results);
+        // What was allowed may be a capability.
+        crate::backend::host_changed();
     });
 }
 

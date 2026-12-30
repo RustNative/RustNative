@@ -152,6 +152,8 @@ pub(crate) struct WindowRegistry {
     pub(crate) windows: HashMap<WindowId, WindowRuntime>,
     /// The host's traits, last read.
     pub(crate) traits: crate::host_traits::HostTraits,
+    /// What this backend realizes on the device, as last asked.
+    pub(crate) capabilities: rustnative_core::PlatformCapabilities,
     /// An idle callback has been asked for and has not run: shared with
     /// every window's resume (`ask_idle`), so one is queued at a time for
     /// the whole application. Per registry, so an application started
@@ -169,6 +171,7 @@ impl WindowRegistry {
             application: RefCell::new(application),
             windows: HashMap::new(),
             traits: crate::host_traits::HostTraits::default(),
+            capabilities: rustnative_core::PlatformCapabilities::default(),
             idle_asked: Arc::new(AtomicBool::new(false)),
             reporting_ranges: false,
             timers: crate::timers::Timers::new(),
@@ -1001,10 +1004,11 @@ impl WindowRegistry {
         }
     }
 
-    /// Reads the host's traits, feeds them into the environment, and
-    /// realizes what that changed in every window. Each window has those of
-    /// its own activity, which may be on another display; the application
-    /// has one environment, and the first window's stand in it.
+    /// Reads the host's traits and capabilities, feeds them into the
+    /// environment, and realizes what that changed in every window. Each
+    /// window has the traits of its own activity, which may be on another
+    /// display; the application has one environment, and the first window's
+    /// stand in it.
     pub(crate) fn refresh_host_traits(&mut self) -> Result<(), Error> {
         let mut shown: Vec<(WindowId, JavaRef)> = self
             .windows
@@ -1028,6 +1032,12 @@ impl WindowRegistry {
         if read.is_empty() {
             return Ok(());
         }
+        let capabilities = crate::capabilities::current();
+        let other = capabilities != self.capabilities;
+        self.capabilities = capabilities.clone();
+        self.with_application(|application| {
+            application.set_environment(&rustnative_core::keys::CAPABILITIES, capabilities);
+        });
         let windows: Vec<WindowId> = self.windows.keys().copied().collect();
         for window in windows {
             let mut changed = everywhere;
@@ -1047,7 +1057,7 @@ impl WindowRegistry {
                 runtime.traits = Some(traits);
             }
             crate::environment::window_changed(self, window);
-            if changed {
+            if changed || other {
                 self.render(window)?;
             }
         }

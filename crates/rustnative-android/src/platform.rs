@@ -61,7 +61,6 @@ impl Platform for AndroidPlatform {
         let pending = crate::entry::take_pending().ok_or(Error::NoActivity)?;
         rustnative_core::perf::mark(rustnative_core::perf::StartupPhase::RuntimeReady);
         crate::inspect::enable_from_intent(application, pending.intent.as_ref());
-        application.set_environment(&rustnative_core::keys::CAPABILITIES, self.capabilities());
         let backend = crate::backend::Backend::start(application.take());
         let attached = backend.guarded(WindowId::PRIMARY, |registry| {
             registry.attach_activity(

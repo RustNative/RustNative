@@ -135,6 +135,8 @@ mod platform {
                 // This activity can be seen again; its first start is its
                 // creation, not a return.
                 if returning {
+                    // The person may have been in the device's settings.
+                    registry.refresh_host_traits()?;
                     registry.window_lifecycle(window, WindowLifecycle::Foregrounded);
                 }
             }
