@@ -186,7 +186,11 @@ mod platform {
                 KeyStep::CaretMoves => caret_moves(registry, window)?,
                 KeyStep::Shortcut => {
                     let taken = registry.with_application(|application| {
-                        application.handle_shortcut(window, key, modifiers, target)
+                        if frame.repeat > 0 {
+                            application.repeat_shortcut(window, key, modifiers, target)
+                        } else {
+                            application.handle_shortcut(window, key, modifiers, target)
+                        }
                     });
                     if taken {
                         registry.render(window)?;

@@ -187,6 +187,8 @@ pub(crate) fn attach(
         Some(id),
         || glib::Propagation::Proceed,
         move |controller, keyval, keycode, modifier| {
+            let time = controller.current_event_time();
+            let repeated = DOWN.with(|down| down.borrow_mut().pressed(keycode, time));
             // The input method's own, as on Windows and in a browser: Escape
             // ends what is being composed, not the dialog it is composed in.
             if answer(id, |registry| Ok(registry.composes(id))) == Some(true) {
@@ -222,8 +224,8 @@ pub(crate) fn attach(
                 let root = controller.widget().and_then(|widget| widget.root());
                 super::rendering::number::done(root.and_then(|root| root.focus()));
             }
-            let shortcut = answer(id, |registry| registry.shortcut(id, key, held)).unwrap_or(false);
-            if shortcut {
+            let shortcut = answer(id, |registry| registry.shortcut(id, key, held, repeated));
+            if shortcut.unwrap_or(false) {
                 return glib::Propagation::Stop;
             }
             if answer(id, |registry| registry.radio_key(id, key, held)).unwrap_or(false) {
@@ -239,6 +241,7 @@ pub(crate) fn attach(
         Some(id),
         || (),
         move |controller, keyval, keycode, modifier| {
+            DOWN.with(|down| down.borrow_mut().released(keycode));
             let group = controller
                 .current_event()
                 .and_then(|event| event.downcast::<gtk::gdk::KeyEvent>().ok())
@@ -287,7 +290,7 @@ pub(crate) fn attach(
     } else {
         // One toplevel is listened to at a time: a host may move the
         // root to another window, and realizes it again when it does.
-        let heard = std::cell::RefCell::new(None::<(gtk::Window, glib::SignalHandlerId)>);
+        let heard = RefCell::new(None::<(gtk::Window, glib::SignalHandlerId)>);
         window.connect_realize(crate::gtk::callbacks::callback!(
             "root realize",
             Some(id),
@@ -435,6 +438,34 @@ fn takes_text(snapshot: &TreeSnapshot, node: Option<NodeId>) -> bool {
         node.accessibility.role() == rustnative_core::AccessibilityRole::TextInput
             && !node.accessibility.is_read_only()
     })
+}
+
+thread_local! {
+    /// Of every window: the Enter that opens a dialog's window is held on there.
+    static DOWN: RefCell<KeyDown> = const { RefCell::new(KeyDown(None)) };
+}
+
+/// The key pressed last, and when, in milliseconds, until it is released. GTK
+/// does not say that a press is a repeat of one that is held down.
+#[derive(Debug, Default)]
+struct KeyDown(Option<(u32, u32)>);
+
+impl KeyDown {
+    /// Longer than any wait before a key begins to repeat. A press after it is
+    /// a new one: the release went to another application's window.
+    const FORGOTTEN: u32 = 2_500;
+
+    /// Notes a press of `key` at `time`, 0 if that is not known; whether it
+    /// repeats one.
+    fn pressed(&mut self, key: u32, time: u32) -> bool {
+        let last = self.0.replace((key, time));
+        time != 0
+            && last.is_some_and(|(down, at)| down == key && time.wrapping_sub(at) < Self::FORGOTTEN)
+    }
+
+    fn released(&mut self, key: u32) {
+        self.0 = self.0.filter(|(down, _)| *down != key);
+    }
 }
 
 impl InputState {
@@ -737,17 +768,22 @@ impl WindowRegistry {
         self.windows.get(&window).is_some_and(|runtime| runtime.input.composes.get())
     }
 
-    /// Offers a key press to the window's command shortcuts; whether one
-    /// took it.
+    /// Offers a key press, or one that is `repeated` as the key is held down,
+    /// to the window's command shortcuts; whether one took it.
     pub(crate) fn shortcut(
         &mut self,
         window: WindowId,
         key: KeyCode,
         modifiers: KeyModifiers,
+        repeated: bool,
     ) -> Result<bool, crate::Error> {
         let focused = self.windows.get(&window).and_then(|runtime| runtime.input.focused);
         let handled = self.with_application(|application| {
-            application.handle_shortcut(window, key, modifiers, focused)
+            if repeated {
+                application.repeat_shortcut(window, key, modifiers, focused)
+            } else {
+                application.handle_shortcut(window, key, modifiers, focused)
+            }
         });
         if handled {
             self.render(window)?;
@@ -974,6 +1010,21 @@ pub(crate) fn clipboard_shortcut(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_that_is_held_down_repeats_until_it_is_released() {
+        let (enter, other) = (36, 54);
+        let mut down = KeyDown::default();
+        assert!(!down.pressed(enter, 1_000));
+        assert!(down.pressed(enter, 1_500) && down.pressed(enter, 1_530));
+        down.released(other);
+        assert!(down.pressed(enter, 1_560));
+        down.released(enter);
+        assert!(!down.pressed(enter, 1_600), "pressed again");
+        assert!(!down.pressed(other, 1_610) && !down.pressed(enter, 1_620));
+        assert!(!down.pressed(enter, 9_000), "its release went to another application");
+        assert!(!down.pressed(enter, 0), "a press with no time");
+    }
 
     #[test]
     fn clipboard_shortcuts_include_the_cua_keys() {

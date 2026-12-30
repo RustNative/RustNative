@@ -2,9 +2,9 @@
 //! shortcuts, routed through the focus chain.
 
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, Application, Command, CommandId, Component,
-    ComponentContext, ComponentTree, Event, KeyCode, KeyModifiers, MenuBar, MenuItem, Node, NodeId,
-    Shortcut, Size, Window, WindowId,
+    AccessibilityInfo, AccessibilityRole, Application, CalendarDate, Command, CommandId, Component,
+    ComponentContext, ComponentTree, DrawList, Event, KeyCode, KeyModifiers, LayoutStyle, MenuBar,
+    MenuItem, Node, NodeId, Shortcut, Size, Window, WindowId,
 };
 
 const SAVE: CommandId = CommandId::new("test.save");
@@ -1175,5 +1175,306 @@ fn what_a_dialog_was_given_to_show_takes_a_key_before_it() {
         let wanted =
             [lower, lower, lower, "1 picked", "test.close"].map(|did| (true, did.to_owned()));
         assert_eq!(did.collect::<Vec<_>>(), wanted, "enabled: {enabled}");
+    }
+}
+
+const YES: CommandId = CommandId::new("test.yes");
+const NO: CommandId = CommandId::new("test.no");
+
+/// How a [`Sheet`] stands on its [`Desk`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sheets {
+    /// What the person can be at in it, by its name in [`control`].
+    at: &'static str,
+    /// How its buttons are shown.
+    buttons: Shown,
+    /// Whether the desk's Yes and No are enabled.
+    enabled: bool,
+}
+
+const SHEET: Sheets = Sheets { at: "field", buttons: Shown::Usable, enabled: true };
+
+fn control(name: &str) -> Node {
+    let of = || ["One", "Two"];
+    match name {
+        "button" => Node::button(name, "Help"),
+        "link" => Node::link(name, "Help"),
+        "select" => Node::select(name, of(), None),
+        "list" => Node::list_box(name, of(), None),
+        "tabs" => Node::tab_bar(name, of(), 0, LayoutStyle::new()),
+        "date" => CalendarDate::new(2026, 12, 28)
+            .map_or_else(|| panic!("a day"), |day| Node::date_picker(name, day)),
+        "lines" => Node::multiline_text(name, ""),
+        "canvas" => Node::canvas(name, DrawList::new(), LayoutStyle::new()),
+        "combo" => {
+            let info = AccessibilityInfo::new(AccessibilityRole::ComboBox).name("Fruit");
+            Node::text_input(name, "").with_accessibility(info)
+        }
+        "check" => Node::checkbox(name, "All", false),
+        "switch" => Node::toggle(name, "All", false),
+        "radio" => Node::radio(name, "All", false),
+        "slider" => Node::slider(name, 1, 0, 9),
+        "number" => Node::spinner(name, 1, 0, 9),
+        _ => Node::text_input(name, ""),
+    }
+}
+
+/// A dialog that gives another's Yes and No the keys Enter and Escape.
+struct Sheet(Sheets);
+
+impl Component for Sheet {
+    type Props = Sheets;
+    type Message = ();
+    fn new(sheet: Sheets) -> Self {
+        Self(sheet)
+    }
+    fn props(&self) -> &Sheets {
+        &self.0
+    }
+    fn set_props(&mut self, sheet: Sheets) {
+        self.0 = sheet;
+    }
+    fn view(&self) -> Node {
+        let button = |key: &str, id| {
+            let button = Node::button(key, key).with_command(id);
+            let shown = self.0.buttons;
+            button.disabled(shown == Shown::Disabled).hidden(shown == Shown::Hidden)
+        };
+        let info = AccessibilityInfo::new(AccessibilityRole::Dialog).name("Sheet");
+        Node::column("sheet", [control(self.0.at), button("yes", YES), button("no", NO)])
+            .with_accessibility(info)
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.bind_shortcut(YES, Shortcut::ENTER);
+        context.bind_shortcut(NO, ESCAPE);
+        self.view()
+    }
+}
+
+/// Performs Yes and No, and has commands of its own for the same two keys.
+struct Desk(Sheets, String);
+
+impl Component for Desk {
+    type Props = Sheets;
+    type Message = ();
+    fn new(sheet: Sheets) -> Self {
+        Self(sheet, String::new())
+    }
+    fn props(&self) -> &Sheets {
+        &self.0
+    }
+    fn set_props(&mut self, sheet: Sheets) {
+        self.0 = sheet;
+    }
+    fn view(&self) -> Node {
+        Node::column("desk", [])
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::Command { id } = event {
+            self.1.push_str(id.name());
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.command(Command::new(SAVE, "Save").shortcut(Shortcut::ENTER));
+        context.command(Command::new(CLOSE, "Close").shortcut(ESCAPE));
+        context.command(Command::new(YES, "Yes").enabled(self.0.enabled));
+        context.command(Command::new(NO, "No").enabled(self.0.enabled));
+        let sheet = context.child_with_props::<Sheet, _>("s", self.0, Sheet::new);
+        let ran = Node::label("ran", self.1.clone());
+        Node::column(
+            "desk",
+            [Node::text_input("name", ""), Node::button("open", "Open"), ran, sheet],
+        )
+    }
+}
+
+/// Whether `key` was taken at the control `focused`, pressed or `repeated`,
+/// and what the desk heard of it.
+fn answer(sheet: Sheets, key: KeyCode, focused: Option<&str>, repeated: bool) -> (bool, String) {
+    let mut application = Application::new(Desk::new(sheet), window());
+    let focused = focused.map(|key| in_each_pane(&application, key)[0]);
+    let none = KeyModifiers::default();
+    let taken = if repeated {
+        application.repeat_shortcut(WindowId::PRIMARY, key, none, focused)
+    } else {
+        application.handle_shortcut(WindowId::PRIMARY, key, none, focused)
+    };
+    (taken, copies(&application)[0].clone())
+}
+
+// Finding 9: Enter in a dialog did nothing, but on the button with the focus.
+#[test]
+fn enter_confirms_a_dialog_but_where_a_control_in_it_answers_enter() {
+    for at in ["field", "check", "switch", "radio", "slider", "number"] {
+        let sheet = Sheets { at, ..SHEET };
+        let heard = answer(sheet, KeyCode::Enter, Some(at), false);
+        assert_eq!(heard, (true, "test.yes".into()), "at a {at}");
+    }
+    let buttons = ["button", "link", "select", "list", "tabs", "date"];
+    for (at, once) in buttons.map(|at| (at, true)).into_iter().chain([
+        ("lines", false),
+        ("canvas", false),
+        ("combo", false),
+    ]) {
+        let sheet = Sheets { at, ..SHEET };
+        let kept = answer(sheet, KeyCode::Enter, Some(at), false);
+        assert_eq!(kept, (false, String::new()), "the key of the {at}");
+        // Held on, it writes another line, but presses no button again.
+        let held = answer(sheet, KeyCode::Enter, Some(at), true);
+        assert_eq!(held, (once, String::new()), "held on, at the {at}");
+        // Only Enter is the control's.
+        let escape = answer(sheet, KeyCode::Escape, Some(at), false);
+        assert_eq!(escape, (true, "test.no".into()), "at the {at}");
+    }
+    // Nor does Cancel with the focus on it confirm; one in the page under the
+    // dialog cannot be used, and has no Enter of its own.
+    assert_eq!(answer(SHEET, KeyCode::Enter, Some("no"), false), (false, String::new()));
+    for focused in [Some("open"), Some("name"), None] {
+        let heard = answer(SHEET, KeyCode::Enter, focused, false);
+        assert_eq!(heard, (true, "test.yes".into()), "the focus in {focused:?}");
+    }
+}
+
+// The Enter that opened a dialog, still held down, is not its answer.
+#[test]
+fn a_key_that_is_held_down_answers_no_dialog() {
+    for focused in [Some("field"), Some("open"), Some("name"), None] {
+        for key in [KeyCode::Enter, KeyCode::Escape] {
+            let heard = answer(SHEET, key, focused, true);
+            assert_eq!(heard, (true, String::new()), "{key:?} with the focus in {focused:?}");
+        }
+    }
+    // A command's own shortcut repeats, as an undo does.
+    let mut application = Application::new(Undoes::new(()), window());
+    let ctrl = KeyModifiers { ctrl: true, ..KeyModifiers::default() };
+    for _ in 0..2 {
+        let undo = KeyCode::Character('z');
+        assert!(application.repeat_shortcut(WindowId::PRIMARY, undo, ctrl, None));
+    }
+    assert_eq!(copies(&application), ["2"]);
+}
+
+/// Counts the undos.
+struct Undoes(u32);
+
+impl Component for Undoes {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(0)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("undone", self.0.to_string())
+    }
+    fn update(&mut self, event: Event) {
+        self.0 += u32::from(matches!(event, Event::Command { .. }));
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let undo = Shortcut::ctrl(KeyCode::Character('z'));
+        context.command(Command::new(SAVE, "Undo").shortcut(undo));
+        self.view()
+    }
+}
+
+// The key of a button that cannot be used now went to the page under it.
+#[test]
+fn a_dialogs_key_whose_command_is_disabled_reaches_nothing_under_it() {
+    let off = [
+        Sheets { enabled: false, ..SHEET },
+        Sheets { buttons: Shown::Disabled, ..SHEET },
+        Sheets { buttons: Shown::Hidden, ..SHEET },
+    ];
+    for sheet in off {
+        for focused in [Some("field"), Some("open"), Some("name"), None] {
+            for key in [KeyCode::Enter, KeyCode::Escape] {
+                let heard = answer(sheet, key, focused, false);
+                assert_eq!(heard, (true, String::new()), "{key:?}, {sheet:?}, at {focused:?}");
+            }
+        }
+        // A Live client is told to keep them from the page, too.
+        let tree = ComponentTree::new(Desk::new(sheet));
+        assert_eq!(tree.given_shortcuts(), [Shortcut::ENTER, ESCAPE], "{sheet:?}");
+    }
+}
+
+/// A dialog that confirms with Enter, and shows what it was given.
+struct Frame(Vec<Node>);
+
+impl Component for Frame {
+    type Props = Vec<Node>;
+    type Message = ();
+    fn new(given: Vec<Node>) -> Self {
+        Self(given)
+    }
+    fn props(&self) -> &Vec<Node> {
+        &self.0
+    }
+    fn set_props(&mut self, given: Vec<Node>) {
+        self.0 = given;
+    }
+    fn view(&self) -> Node {
+        let info = AccessibilityInfo::new(AccessibilityRole::Dialog).name("Frame");
+        Node::column("frame", self.0.clone()).with_accessibility(info)
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.bind_shortcut(YES, Shortcut::ENTER);
+        self.view()
+    }
+}
+
+/// Gives a [`Frame`] a component of its own to show, and hears its Yes.
+struct Gallery(u32);
+
+impl Component for Gallery {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(0)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, event: Event) {
+        self.0 += u32::from(matches!(event, Event::Command { .. }));
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.command(Command::new(YES, "Yes"));
+        let asks = Some(Shown::Usable);
+        let given = vec![context.child_with_props::<Question, _>("q", asks, Question::new)];
+        let frame = context.child_with_props::<Frame, _>("f", given, Frame::new);
+        Node::column("page", [Node::label("heard", self.0.to_string()), frame])
+    }
+}
+
+#[test]
+fn a_button_that_a_page_gives_a_dialog_keeps_its_enter() {
+    for (at, taken, heard) in [("why", true, "1"), ("no", false, "0")] {
+        let mut application = Application::new(Gallery::new(()), window());
+        let focused = Some(in_each_pane(&application, at)[0]);
+        let none = KeyModifiers::default();
+        let came = application.handle_shortcut(WindowId::PRIMARY, KeyCode::Enter, none, focused);
+        assert_eq!((came, copies(&application).concat().as_str()), (taken, heard), "at the {at}");
+    }
+}
+
+#[test]
+fn only_the_dialog_on_top_keeps_a_key_from_the_page() {
+    for (layers, given) in [
+        (vec![(Gives(LOWER), false)], vec![ESCAPE]),
+        (vec![(Gives(LOWER), false), (Leaves, false)], vec![]),
+        (vec![(Gives(LOWER), true)], vec![]),
+    ] {
+        let page = Layers { open: layers.clone(), ..Layers::new(()) };
+        assert_eq!(ComponentTree::new(page).given_shortcuts(), given, "{layers:?}");
     }
 }

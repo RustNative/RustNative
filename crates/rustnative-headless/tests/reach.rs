@@ -335,6 +335,24 @@ fn a_key_does_what_the_focused_control_does_with_it() {
     assert_eq!(app.find(&Query::key("line")).unwrap().text.as_deref(), Some("A"));
 }
 
+/// Held down, a key types on, and presses and turns over nothing again.
+#[test]
+fn a_key_that_is_held_acts_on_a_control_once() {
+    use KeyCode::{Character, Enter, Space};
+    for (focus, key, heard) in [
+        ("button", Enter, "click"),
+        ("link", Enter, "click"),
+        ("check", Space, "toggled:true"),
+        ("line", Character('a'), r#"text:"a" text:"aa""#),
+    ] {
+        let mut app = keys(focus);
+        app.press(key, KeyModifiers::default());
+        app.hold(key, KeyModifiers::default());
+        let label = app.find(&Query::key("heard")).unwrap().text.clone();
+        assert_eq!(label.as_deref(), Some(heard), "{focus}: {key:?}");
+    }
+}
+
 /// What the driver does not do, or hosts do differently, fails the test that
 /// asks for it.
 #[test]

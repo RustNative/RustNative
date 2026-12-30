@@ -403,6 +403,7 @@ fn server_frames() -> Vec<ServerFrame> {
                 KeyCode::Character('s'),
                 KeyModifiers { ctrl: true, ..KeyModifiers::default() },
             )],
+            given: Vec::new(),
         },
         ServerFrame::Drain {
             to: "wss://b.example/live".into(),
@@ -417,6 +418,10 @@ fn server_frames() -> Vec<ServerFrame> {
             sealed: None,
             acknowledged: 0,
             refused: Vec::new(),
+        },
+        ServerFrame::Shortcuts {
+            keys: vec![(KeyCode::Enter, KeyModifiers::default())],
+            given: vec![(KeyCode::Enter, KeyModifiers::default())],
         },
     ]
 }

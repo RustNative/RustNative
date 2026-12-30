@@ -1629,6 +1629,7 @@ impl Driver for AndroidDriver<'_> {
 const KEYCODE_DPAD_DOWN: i32 = 20;
 const KEYCODE_DPAD_RIGHT: i32 = 22;
 const KEYCODE_TAB: i32 = 61;
+const KEYCODE_ENTER: i32 = 66;
 const KEYCODE_ESCAPE: i32 = 111;
 // `MotionEvent` actions and its first button.
 const ACTION_DOWN: i32 = 0;
@@ -1651,6 +1652,7 @@ const FOCUS_DOWN: i32 = 130;
 fn key_code(key: KeyCode) -> Option<i32> {
     match key {
         KeyCode::Tab => Some(KEYCODE_TAB),
+        KeyCode::Enter => Some(KEYCODE_ENTER),
         KeyCode::Escape => Some(KEYCODE_ESCAPE),
         KeyCode::ArrowDown => Some(KEYCODE_DPAD_DOWN),
         KeyCode::ArrowRight => Some(KEYCODE_DPAD_RIGHT),

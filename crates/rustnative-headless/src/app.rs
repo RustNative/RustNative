@@ -920,6 +920,27 @@ impl HeadlessApp {
     /// control would do something with the key that this driver does not do,
     /// or that hosts do not agree on; the message names what to call instead.
     pub fn press(&mut self, key: KeyCode, modifiers: KeyModifiers) {
+        if self.key_down(key, modifiers, false) {
+            let focused = self.realized().focused();
+            self.dispatch(Event::KeyUp { target: focused, key, modifiers });
+        }
+    }
+
+    /// Repeats a press of `key` with `modifiers`, as a host does while the key
+    /// is held down after [`Self::press`]. It is told apart from a press: a
+    /// key that a dialog gives a command answers once for each press
+    /// ([`rustnative_core::Application::repeat_shortcut`]), and so does a
+    /// button, a link and a toggle.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::press`].
+    pub fn hold(&mut self, key: KeyCode, modifiers: KeyModifiers) {
+        self.key_down(key, modifiers, true);
+    }
+
+    /// Whether the key went to a node, which hears of its release too.
+    fn key_down(&mut self, key: KeyCode, modifiers: KeyModifiers, repeated: bool) -> bool {
         if let Err(error) = self.reachable() {
             not_pressed(key, &error);
         }
@@ -928,13 +949,18 @@ impl HeadlessApp {
             if let Some(next) = self.realized().next_focus(modifiers.shift) {
                 self.move_focus(Some(next), false);
             }
-            return;
+            return false;
         }
         // A command's shortcut takes the key before the focused control
         // does, as it does on every desktop host.
-        if self.app.handle_shortcut(self.window, key, modifiers, focused) {
+        let taken = if repeated {
+            self.app.repeat_shortcut(self.window, key, modifiers, focused)
+        } else {
+            self.app.handle_shortcut(self.window, key, modifiers, focused)
+        };
+        if taken {
             self.settle();
-            return;
+            return false;
         }
         let act = |app: &Self| match app.key_action(focused, key, modifiers) {
             Ok(event) => event,
@@ -960,13 +986,13 @@ impl HeadlessApp {
             } else if tree.focused() == focused {
                 match act(self) {
                     Some(Event::TextChanged { target, value }) => self.edit(target, value),
+                    Some(Event::Click { .. } | Event::Toggled { .. }) if repeated => {}
                     Some(event) => self.dispatch(event),
                     None => {}
                 }
             }
         }
-        let focused = self.realized().focused();
-        self.dispatch(Event::KeyUp { target: focused, key, modifiers });
+        true
     }
 
     /// What the control `target`, which has the keyboard, does with `key`.

@@ -1775,6 +1775,31 @@
       "frame": "drain",
       "sealed": null,
       "to": ""
+    },
+    {
+      "frame": "shortcuts",
+      "given": [
+        [
+          "Enter",
+          {
+            "alt": false,
+            "ctrl": false,
+            "meta": false,
+            "shift": false
+          }
+        ]
+      ],
+      "keys": [
+        [
+          "Enter",
+          {
+            "alt": false,
+            "ctrl": false,
+            "meta": false,
+            "shift": false
+          }
+        ]
+      ]
     }
   ]
 }

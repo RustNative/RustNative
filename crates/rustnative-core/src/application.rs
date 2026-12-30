@@ -1248,10 +1248,35 @@ impl Application {
         modifiers: crate::event::KeyModifiers,
         focused: Option<crate::identity::NodeId>,
     ) -> bool {
+        self.press_shortcut(id, key, modifiers, focused, false)
+    }
+
+    /// [`Self::handle_shortcut`] for a press that the host repeats, as the
+    /// key is held down ([`crate::ComponentTree::repeat_shortcut`]). A host
+    /// that does not tell them apart lets the Enter that opened a dialog
+    /// confirm it too.
+    pub fn repeat_shortcut(
+        &mut self,
+        id: WindowId,
+        key: crate::event::KeyCode,
+        modifiers: crate::event::KeyModifiers,
+        focused: Option<crate::identity::NodeId>,
+    ) -> bool {
+        self.press_shortcut(id, key, modifiers, focused, true)
+    }
+
+    fn press_shortcut(
+        &mut self,
+        id: WindowId,
+        key: crate::event::KeyCode,
+        modifiers: crate::event::KeyModifiers,
+        focused: Option<crate::identity::NodeId>,
+        repeated: bool,
+    ) -> bool {
         let covered = self.has_dialog(id);
         let Some(entry) = self.windows.get_mut(&id) else { return false };
-        let menu = entry.window.menu();
-        let handled = entry.components.handle_shortcut_in(key, modifiers, focused, menu, covered);
+        let window = crate::component::KeyWindow { menu: entry.window.menu(), covered, repeated };
+        let handled = entry.components.handle_shortcut_in(key, modifiers, focused, window);
         self.apply_queued_window_commands();
         handled
     }

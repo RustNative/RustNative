@@ -11,7 +11,9 @@
 
 use std::time::{Duration, Instant};
 
-use rustnative_core::{Component, ComponentTree, Event, Node, NodeId};
+use rustnative_core::{
+    AccessibilityInfo, AccessibilityRole, Component, ComponentTree, Event, Node, NodeId,
+};
 use rustnative_sync::live::{
     ClientModules, LiveApp, LiveClient, LiveServer, RenderMode, Subtree, SubtreeProps,
 };
@@ -839,6 +841,65 @@ async fn a_shortcut_frame_never_runs_what_no_button_offers() {
             let shows = (frame["frame"] == "tree").then(|| frame_text(&frame, "ran")).flatten();
             assert_eq!(shows, expected, "{shown}, the focus at {target}");
         }
+    }
+}
+
+/// A dialog that gives Delete the key Enter, if it is `enabled`.
+struct Confirming(bool);
+
+impl Component for Confirming {
+    type Props = bool;
+    type Message = ();
+    fn new(enabled: bool) -> Self {
+        Self(enabled)
+    }
+    fn props(&self) -> &bool {
+        &self.0
+    }
+    fn set_props(&mut self, enabled: bool) {
+        self.0 = enabled;
+    }
+    fn view(&self) -> Node {
+        let info = AccessibilityInfo::new(AccessibilityRole::Dialog).name("Delete?");
+        Node::column("confirming", [Node::label("text", "Delete?")]).with_accessibility(info)
+    }
+    fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, ()>) -> Node {
+        let shortcut = rustnative_core::Shortcut::ctrl(rustnative_core::KeyCode::Character('d'));
+        let delete = rustnative_core::Command::new(DELETE, "Delete").shortcut(shortcut);
+        context.command(delete.enabled(self.0));
+        context.bind_shortcut(DELETE, rustnative_core::Shortcut::ENTER);
+        self.view()
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+struct ConfirmingApp(bool);
+
+impl LiveApp for ConfirmingApp {
+    type Root = Confirming;
+    fn root(&self, _: Option<Value>) -> Confirming {
+        Confirming::new(self.0)
+    }
+}
+
+// The browser cannot ask whether a key repeats, or belongs to the button with
+// the focus, before it takes the key: it is told which keys ask for that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_browser_is_told_which_keys_a_dialog_gives() {
+    for (enabled, keys) in
+        [(true, json!(["Enter", { "Character": "d" }])), (false, json!(["Enter"]))]
+    {
+        let (_server, url) = server_for(ConfirmingApp(enabled), Duration::from_secs(30)).await;
+        let mut socket = raw_hello(&url, json!({ "frame": "hello", "session": null })).await;
+        let frame = next_frame(&mut socket, "shortcuts").await.unwrap();
+        let named = |field: &str| {
+            let mut keys: Vec<_> =
+                frame[field].as_array().unwrap().iter().map(|key| key[0].clone()).collect();
+            keys.sort_by_key(|key| !key.is_string());
+            Value::from(keys)
+        };
+        assert_eq!(named("keys"), keys, "enabled: {enabled}");
+        assert_eq!(named("given"), json!(["Enter"]), "enabled: {enabled}");
     }
 }
 

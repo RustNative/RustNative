@@ -32,6 +32,7 @@ pub use pure::{Pure, PureComponent};
 pub use tree::{ComponentTree, Deferred};
 
 pub(crate) use context::{RootTree, WindowCommand};
+pub(crate) use tree::KeyWindow;
 
 use crate::event::Event;
 use crate::node::Node;

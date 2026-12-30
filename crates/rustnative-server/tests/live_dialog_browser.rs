@@ -8,7 +8,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustnative_components::{Dialog, DialogProps};
-use rustnative_core::{Command, CommandId, Component, ComponentContext, Event, Node, NodeId};
+use rustnative_core::{
+    AccessibilityInfo, AccessibilityRole, Command, CommandId, Component, ComponentContext, Event,
+    KeyCode, Node, NodeId, Shortcut,
+};
 use rustnative_server::{MethodRouter, ServerApp, get};
 use rustnative_sync::live::{LiveApp, LiveServer};
 use rustnative_web::live::{Live, LiveProps};
@@ -19,10 +22,18 @@ use serde_json::{Value, json};
 const DELETE: CommandId = CommandId::new("test.delete");
 const KEEP: [CommandId; 2] = [CommandId::new("test.keep"), CommandId::new("test.stay")];
 
+const RENAME: CommandId = CommandId::new("test.rename");
+const LEAVE: CommandId = CommandId::new("test.leave");
+
 /// A note, and up to two dialogs about it, one over the other.
 #[derive(Default)]
 struct Note {
     open: usize,
+    /// The dialog that destroys nothing, if it is open, and whether what it
+    /// confirms is enabled.
+    rename: Option<bool>,
+    /// How often that was opened.
+    opened: u32,
     heard: Vec<&'static str>,
     text: String,
 }
@@ -47,21 +58,33 @@ impl Component for Note {
             }
             // Or the session puts the field back to what it was.
             Event::TextChanged { value, .. } => self.text = value,
+            Event::Click { target } => {
+                self.rename = Some(target == NodeId::from_key("rename"));
+                self.opened += 1;
+            }
             Event::Command { id } => {
                 self.heard.push(id.name());
-                self.open -= 1;
+                if [RENAME, LEAVE].contains(&id) {
+                    self.rename = None;
+                } else {
+                    self.open -= 1;
+                }
             }
             _ => {}
         }
     }
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
-        for id in [DELETE].into_iter().chain(KEEP) {
+        for id in [DELETE, LEAVE].into_iter().chain(KEEP) {
             context.command(Command::new(id, "Answer"));
         }
+        context.command(Command::new(RENAME, "Rename").enabled(self.rename != Some(false)));
         let shown = [
             Node::label("heard", self.heard.join(" ")),
             Node::text_input("text", self.text.clone()),
             Node::button("ask", "Delete…"),
+            Node::label("opened", self.opened.to_string()),
+            Node::button("rename", "Rename…"),
+            Node::button("locked", "Rename what is locked…"),
         ];
         let dialogs = (0..self.open).map(|level| {
             let props = DialogProps {
@@ -73,7 +96,21 @@ impl Component for Note {
             };
             context.child_with_props::<Dialog, _>(format!("dialog-{level}"), props, Dialog::new)
         });
-        Node::column("note", shown.into_iter().chain(dialogs).collect::<Vec<_>>())
+        let mut inside = shown.into_iter().chain(dialogs).collect::<Vec<_>>();
+        if self.rename.is_some() {
+            let props = DialogProps {
+                title: "Rename the note?".into(),
+                confirm: (RENAME, "Rename".into()),
+                cancel: (LEAVE, "Leave it".into()),
+                ..DialogProps::default()
+            };
+            inside.push(context.child_with_props::<Dialog, _>("renames", props, Dialog::new));
+        }
+        // One on a screen that is hidden is not on top, though it comes last.
+        let away = AccessibilityInfo::new(AccessibilityRole::Dialog).name("Away");
+        let away = Node::column("away", []).with_accessibility(away);
+        inside.push(Node::column("screen", [away]).hidden(true));
+        Node::column("note", inside)
     }
 }
 
@@ -86,14 +123,14 @@ impl LiveApp for Notes {
     }
 }
 
-/// The page the note is on.
-struct Desk;
+/// The page a live component is on.
+struct Desk<C>(std::marker::PhantomData<C>);
 
-impl Component for Desk {
+impl<C: Component<Props = ()>> Component for Desk<C> {
     type Props = ();
     type Message = ();
     fn new((): ()) -> Self {
-        Self
+        Self(std::marker::PhantomData)
     }
     fn props(&self) -> &() {
         &()
@@ -105,17 +142,127 @@ impl Component for Desk {
     fn update(&mut self, _: Event) {}
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         let props = LiveProps::server("/live", ());
-        Node::column("desk", [context.child_with_props::<Live<Note>, _>("live", props, Live::new)])
+        Node::column("desk", [context.child_with_props::<Live<C>, _>("live", props, Live::new)])
+    }
+}
+
+/// Gives another's Rename the key Enter, and is no dialog.
+struct Asker(u32);
+
+impl Component for Asker {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(0)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let count = Node::label("clicks", self.0.to_string());
+        Node::column("asker", [Node::button("go", "Go"), Node::text_input("line", ""), count])
+    }
+    fn update(&mut self, event: Event) {
+        self.0 += u32::from(matches!(event, Event::Click { .. }));
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.bind_shortcut(RENAME, Shortcut::ENTER);
+        self.view()
+    }
+}
+
+/// A dialog to write in, that gives another's Leave the keys Ctrl+Enter.
+struct Memo;
+
+impl Component for Memo {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let info = AccessibilityInfo::new(AccessibilityRole::Dialog).name("Memo");
+        Node::column("memo", [Node::multiline_text("lines", "")]).with_accessibility(info)
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.bind_shortcut(LEAVE, Shortcut::ctrl(KeyCode::Enter));
+        self.view()
+    }
+}
+
+/// An [`Asker`], and a [`Memo`] once it is asked for.
+#[derive(Default)]
+struct Keys {
+    writes: bool,
+    heard: Vec<&'static str>,
+}
+
+impl Component for Keys {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self::default()
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("keys", [])
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::Command { id } => self.heard.push(id.name()),
+            Event::Click { .. } => self.writes = true,
+            _ => {}
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        for id in [RENAME, LEAVE] {
+            context.command(Command::new(id, "Do"));
+        }
+        let mut inside = vec![
+            Node::label("heard", self.heard.join(" ")),
+            Node::button("write", "Write"),
+            context.child_with_props::<Asker, _>("asker", (), Asker::new),
+        ];
+        if self.writes {
+            inside.push(context.child_with_props::<Memo, _>("memo", (), Memo::new));
+        }
+        Node::column("keys", inside)
+    }
+}
+
+struct Keyed;
+
+impl LiveApp for Keyed {
+    type Root = Keys;
+    fn root(&self, _: Option<Value>) -> Keys {
+        Keys::new(())
     }
 }
 
 fn serve() -> String {
+    serve_live::<Note, _>(Notes)
+}
+
+fn serve_live<C, A>(app: A) -> String
+where
+    C: Component<Props = ()>,
+    A: LiveApp<Root = C>,
+{
     let runtime =
         tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-    let live = LiveServer::new(Notes, Duration::from_secs(30));
+    let live = LiveServer::new(app, Duration::from_secs(30));
     live.set_browser_encoding(Arc::new(rustnative_web::live::encode));
     let page = || async {
-        Page::new::<Desk>(Head::new("Desk", "A dialog, for its tests."), ()).lang("en")
+        Page::new::<Desk<C>>(Head::new("Desk", "A dialog, for its tests."), ()).lang("en")
     };
     let app = ServerApp::new().prefix("/app").route("/", get(page).public());
     let app = live.mount::<()>(app, "/live", MethodRouter::public);
@@ -145,7 +292,8 @@ fn a_live_dialogs_cancel_and_escape_reach_who_performs_them_in_a_browser() {
     page.wait_until(&format!("(async () => {live}?.frames > 0)()"), WAIT).unwrap();
 
     let open = |count: usize| {
-        let shown = format!("document.querySelectorAll('dialog').length === {count}");
+        let shown =
+            format!("document.querySelectorAll('dialog:not([hidden] *)').length === {count}");
         page.wait_until(&shown, WAIT).unwrap();
         // The keys the session answers came with it, or right after.
         let escape = format!(
@@ -184,4 +332,145 @@ fn a_live_dialogs_cancel_and_escape_reach_who_performs_them_in_a_browser() {
     page.press("Escape").unwrap();
     open(0);
     assert_eq!(heard(), "test.keep test.stay test.keep", "once, and not for the word");
+}
+
+// Finding 9: Enter did nothing in a dialog, but on the button with the focus.
+#[test]
+fn enter_confirms_a_live_dialog_once_for_each_press_in_a_browser() {
+    let Some(browser) = browser_with_or_skip(
+        "enter_confirms_a_live_dialog_once_for_each_press_in_a_browser",
+        &["Input.imeSetComposition"],
+    ) else {
+        return;
+    };
+    let origin = serve();
+    let page = browser.page().unwrap();
+    page.goto(&origin).unwrap();
+    let runtime = rustnative_web::runtime::runtime_url("/app/_rn/");
+    let live = format!("(await import('{runtime}')).islands[0]");
+    page.wait_until(&format!("(async () => {live}?.frames > 0)()"), WAIT).unwrap();
+
+    let open = |is: bool| {
+        // With the keys the session answers, which come with it or right after.
+        let shown = format!(
+            "(async () => document.querySelectorAll('dialog:not([hidden] *)').length === {count} && ({live}.given ?? []).length === {keys})()",
+            count = u8::from(is),
+            keys = if is { 2 } else { 0 },
+        );
+        page.wait_until(&shown, WAIT).unwrap();
+    };
+    let text =
+        |key: &str| page.eval(&format!("document.getElementById('i0-{key}').textContent")).unwrap();
+    // Enter with no text of its own: held down, or the input method's.
+    let enter = |repeats: bool| {
+        page.call(
+            "Input.dispatchKeyEvent",
+            json!({
+                "type": "rawKeyDown", "key": "Enter", "code": "Enter",
+                "windowsVirtualKeyCode": 13, "autoRepeat": repeats,
+            }),
+        )
+        .unwrap();
+    };
+
+    // The Enter that opened it, held on, is no answer to it.
+    page.focus("#i0-rename").unwrap();
+    page.press("Enter").unwrap();
+    open(true);
+    for _ in 0..3 {
+        enter(true);
+    }
+    page.press("Escape").unwrap();
+    open(false);
+    assert_eq!(text("heard"), "test.leave", "only Escape");
+    assert_eq!(text("opened"), "1", "nor did it press the button under the dialog");
+
+    // Pressed again it confirms, wherever the focus is in the page under it.
+    page.press("Enter").unwrap();
+    open(true);
+    page.press("Enter").unwrap();
+    open(false);
+    assert_eq!(text("heard"), "test.leave test.rename");
+    assert_eq!(text("opened"), "2");
+
+    // But the button of the dialog that has the focus keeps it.
+    page.press("Enter").unwrap();
+    open(true);
+    page.focus("dialog button[id$=cancel]").unwrap();
+    page.press("Enter").unwrap();
+    open(false);
+    assert_eq!(text("heard"), "test.leave test.rename test.leave");
+
+    // Enter that ends a composition writes the word, and no more.
+    page.click("#i0-rename").unwrap();
+    open(true);
+    page.focus("#i0-text").unwrap();
+    page.call(
+        "Input.imeSetComposition",
+        json!({ "text": "にほ", "selectionStart": 2, "selectionEnd": 2 }),
+    )
+    .unwrap();
+    enter(false);
+    page.call("Input.insertText", json!({ "text": "日本" })).unwrap();
+    page.wait_until("document.getElementById('i0-text').value === '日本'", WAIT).unwrap();
+    page.press("Escape").unwrap();
+    open(false);
+    assert_eq!(text("heard"), "test.leave test.rename test.leave test.leave", "only Escape");
+
+    // What cannot be confirmed now is not, and the button under it, which has
+    // the focus, is not pressed either.
+    page.focus("#i0-locked").unwrap();
+    page.press("Enter").unwrap();
+    open(true);
+    let opened = text("opened");
+    page.press("Enter").unwrap();
+    page.press("Escape").unwrap();
+    open(false);
+    assert_eq!(
+        text("heard"),
+        "test.leave test.rename test.leave test.leave test.leave",
+        "only Escape"
+    );
+    assert_eq!(text("opened"), opened);
+}
+
+// Review of `dialog-enter`: Ctrl+Enter was taken for Enter, which a text of
+// several lines keeps; and where no dialog is open, a button with the focus
+// lost its Enter to what another component gives that key.
+#[test]
+fn enter_is_kept_by_a_control_in_a_browser_as_core_says() {
+    const CTRL: u8 = 2;
+    let Some(browser) = browser_with_or_skip(
+        "enter_is_kept_by_a_control_in_a_browser_as_core_says",
+        &["Input.dispatchKeyEvent"],
+    ) else {
+        return;
+    };
+    let origin = serve_live::<Keys, _>(Keyed);
+    let page = browser.page().unwrap();
+    page.goto(&origin).unwrap();
+    let runtime = rustnative_web::runtime::runtime_url("/app/_rn/");
+    let live = format!("(await import('{runtime}')).islands[0]");
+    let given = |count: usize| {
+        page.wait_until(&format!("(async () => {live}?.given?.length === {count})()"), WAIT)
+            .unwrap();
+    };
+    let says = |key: &str, text: &str| {
+        let is = format!("document.querySelector('[id$={key}]').textContent === '{text}'");
+        page.wait_until(&is, WAIT).unwrap();
+    };
+    given(1);
+    page.focus("button[id$=go]").unwrap();
+    page.press("Enter").unwrap();
+    says("clicks", "1");
+    page.focus("input[id$=line]").unwrap();
+    page.press("Enter").unwrap();
+    says("heard", "test.rename");
+
+    page.click("#i0-write").unwrap();
+    given(2);
+    page.focus("textarea").unwrap();
+    page.press_with("Enter", CTRL).unwrap();
+    says("heard", "test.rename test.leave");
+    says("clicks", "1");
 }

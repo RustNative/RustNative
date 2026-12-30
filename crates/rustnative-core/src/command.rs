@@ -52,6 +52,14 @@
 //! dialog. So a dialog that is to have Escape wherever the focus is gives it
 //! with `bind_shortcut`, to a command of its own as to another's.
 //!
+//! A key that is given answers once for each press: while it is held on, it
+//! goes nowhere, so that the Enter that opened a dialog does not confirm it
+//! ([`crate::ComponentTree::repeat_shortcut`]). And Enter alone
+//! ([`Shortcut::ENTER`]) stays with the focused control beside it that answers
+//! Enter itself: a button, a link, a choice, text of several lines, what draws
+//! itself. A field of one line, a check box, a radio button and a slider leave
+//! it to the command, on every host.
+//!
 //! That keeps a person, or a client that sends what it likes, to what the
 //! interface offers. Whether they may do it at all is still for the code
 //! that does it to check.
@@ -245,6 +253,12 @@ impl Shortcut {
     pub const fn new(key: KeyCode, modifiers: KeyModifiers) -> Self {
         Self { key, modifiers }
     }
+
+    /// Enter alone, which the default button of a dialog has.
+    pub const ENTER: Self = Self {
+        key: KeyCode::Enter,
+        modifiers: KeyModifiers { shift: false, ctrl: false, alt: false, meta: false },
+    };
 
     /// Ctrl (the host's primary modifier on Windows and Linux) plus `key`.
     #[must_use]

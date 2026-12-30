@@ -693,7 +693,7 @@ const does = {
   acknowledged: (island, frame) => [island.unacknowledged.length, island.snapshot, island.sealed, 0, frame.snapshot, frame.sealed ?? null],
   watch: (island, frame) => [island.watched, frame.keys],
   caret: (island, frame) => [island.carets.get(frame.target), frame.area],
-  shortcuts: (island, frame) => [island.shortcuts, frame.keys],
+  shortcuts: (island, frame) => [island.shortcuts, island.given ?? null, frame.keys, frame.given ?? null],
   drain: (island, frame) => [island.sealed, island.spec.url, frame.sealed, frame.to || "/live"],
 };
 const unread = [];

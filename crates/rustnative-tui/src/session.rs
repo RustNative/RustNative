@@ -1502,7 +1502,14 @@ impl<T: Terminal> Session<T> {
             self.move_focus(window, next, false);
             return;
         }
-        if self.app.handle_shortcut(window, key.code, modifiers, focused) {
+        // Few terminals say that a press is a repeat, and none that sends
+        // Enter as it always was: there a key held on is pressed again.
+        let taken = if key.kind == KeyKind::Repeat {
+            self.app.repeat_shortcut(window, key.code, modifiers, focused)
+        } else {
+            self.app.handle_shortcut(window, key.code, modifiers, focused)
+        };
+        if taken {
             self.dirty = true;
             return;
         }

@@ -128,6 +128,8 @@ pub enum Mutation {
     ShortcutToField,
     /// Escape goes to the focused node, never to a command's shortcut.
     EscapeToNode,
+    /// Enter at a check box checks it, as GTK's own does.
+    EnterChecks,
     /// The window is resized 100 px narrower than asked.
     ResizeShort,
     /// Every lifecycle transition arrives as low memory.
@@ -297,6 +299,12 @@ pub const ALL: &[Case] = &[
         suites::escape_closes_the_dialog_on_top,
         || MutantHost::new(Mutation::EscapeToNode),
         "what Escape did",
+    ),
+    (
+        "enter_confirms_the_dialog",
+        suites::enter_confirms_the_dialog,
+        || MutantHost::new(Mutation::EnterChecks),
+        "what Enter did at `all`",
     ),
     (
         "a_resize_reaches_the_window_width",
@@ -707,6 +715,14 @@ impl Driver for MutantDriver {
             Mutation::EscapeToNode if key == KeyCode::Escape => {
                 let target = self.inner.0.realized().focused();
                 self.inner.0.dispatch(Event::KeyDown { target, key, modifiers });
+                Ok(())
+            }
+            Mutation::EnterChecks
+                if key == KeyCode::Enter && self.inner.focused()?.as_deref() == Some("all") =>
+            {
+                if let Some(target) = self.inner.0.realized().focused() {
+                    self.inner.0.dispatch(Event::Toggled { target, on: true });
+                }
                 Ok(())
             }
             _ => self.inner.press(key, modifiers),

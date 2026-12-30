@@ -34,6 +34,14 @@ receives it, and nobody above does. A component that only shows a button for
 another's command, as `Dialog` does for its two, may give that command a key
 with `ComponentContext::bind_shortcut`. The key does what the button does.
 
+Enter confirms a `Dialog`, on every host, unless what it confirms is
+`destructive`: that takes its button. A button, a link, a list of choices or
+text of several lines that has the focus in the dialog keeps Enter for itself; a
+field of one line, a check box, a radio button and a slider do not, also on a
+host whose own answers it (GTK's check box). Each press answers once: the Enter
+that opened a dialog does not confirm it while it is held down. While what it
+confirms is disabled, Enter does nothing, in the dialog or under it.
+
 ## The components and their accessibility
 
 The roles below are asserted in every state of each component
@@ -328,6 +336,8 @@ renders every script (`TextProfile::full()`).
 - `Idioms` and `IDIOMS` are `rustnative_core`'s (`rustnative_components` still
   names them), and each backend provides its own: a dialog on Linux and Android
   has Cancel first. `Idioms::mark_destructive`, which nothing read, is gone.
+- Enter confirms a `Dialog` that is not `destructive`. A component that shows
+  one and answered Enter for it itself no longer should.
 - `AdaptiveNavigation::style_for` and `NavigationStyle` are gone.
 - `DataTable` and `SectionedView` have a `label`, their accessible name, and
   `SectionedView` a store for the item that was chosen (`activated`).

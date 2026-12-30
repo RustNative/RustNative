@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 
-use rustnative_core::{Event, KeyCode, KeyModifiers, NodeId, TreeSnapshot};
+use rustnative_core::{Event, KeyCode, KeyModifiers, NodeId, NodeKind, TreeSnapshot};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GW_ENABLEDPOPUP, GetWindow, UIS_CLEAR, UISF_HIDEACCEL, UISF_HIDEFOCUS, WM_NULL,
@@ -92,6 +92,34 @@ pub(crate) fn choose_next_radio(
     focus_by_key(runtime, next);
     sync_focus(runtime);
     runtime.dispatch_or_quit(Event::Toggled { target: next, on: true });
+    true
+}
+
+/// Clicks the button `focused`, which `key` was pressed on, if that is Enter;
+/// whether it did. The system's button answers Space alone: Enter is for its
+/// dialog manager, which is not in use here. Not when what the component did
+/// about the key took the keyboard elsewhere, or opened a dialog.
+pub(crate) fn press_button(
+    runtime: &mut Runtime,
+    focused: NodeId,
+    key: KeyCode,
+    modifiers: KeyModifiers,
+) -> bool {
+    let snapshot = &runtime.renderer.snapshot;
+    let button = snapshot.get(focused).is_some_and(|node| node.kind == NodeKind::Button);
+    if key != KeyCode::Enter
+        || modifiers != KeyModifiers::default()
+        || !button
+        || !takes_keys(snapshot, focused)
+        || focused_node(runtime) != Some(focused)
+    {
+        return false;
+    }
+    let window = runtime.window_id;
+    if runtime.with_application(|application| application.has_dialog(window)) {
+        return false;
+    }
+    runtime.dispatch_or_quit(Event::Click { target: focused });
     true
 }
 

@@ -141,7 +141,7 @@ fn a_shortcut_reaches_its_command_before_the_focused_field() {
         harness.pump();
         let ctrl = KeyModifiers { ctrl: true, ..KeyModifiers::default() };
         let taken = super::backend::answer(WindowId::PRIMARY, |registry| {
-            registry.shortcut(WindowId::PRIMARY, KeyCode::Character('S'), ctrl)
+            registry.shortcut(WindowId::PRIMARY, KeyCode::Character('S'), ctrl, false)
         });
         assert_eq!(taken, Some(true), "Ctrl+S is the command's");
         assert_eq!(
@@ -149,7 +149,7 @@ fn a_shortcut_reaches_its_command_before_the_focused_field() {
             vec![Event::Command { id: SAVE }]
         );
         let other = super::backend::answer(WindowId::PRIMARY, |registry| {
-            registry.shortcut(WindowId::PRIMARY, KeyCode::Character('Q'), ctrl)
+            registry.shortcut(WindowId::PRIMARY, KeyCode::Character('Q'), ctrl, false)
         });
         assert_eq!(other, Some(false), "Ctrl+Q is nobody's");
     });

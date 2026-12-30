@@ -717,6 +717,11 @@ pub enum ServerFrame {
     Shortcuts {
         /// Each shortcut's key and modifiers.
         keys: Vec<(rustnative_core::KeyCode, rustnative_core::KeyModifiers)>,
+        /// Those of them that a dialog gives a command: once for each press,
+        /// and Enter not where a control in the dialog answers it
+        /// (`ComponentTree::given_shortcuts`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        given: Vec<(rustnative_core::KeyCode, rustnative_core::KeyModifiers)>,
     },
     /// This instance is going away: reconnect to `to` after a pause.
     Drain {
@@ -779,7 +784,9 @@ impl std::fmt::Debug for ServerFrame {
             Self::Caret { target, area } => {
                 f.debug_struct("Caret").field("target", target).field("area", area).finish()
             }
-            Self::Shortcuts { keys } => f.debug_struct("Shortcuts").field("keys", keys).finish(),
+            Self::Shortcuts { keys, given } => {
+                f.debug_struct("Shortcuts").field("keys", keys).field("given", given).finish()
+            }
             Self::Drain { to, after_ms, sealed, acknowledged, refused } => f
                 .debug_struct("Drain")
                 .field("to", to)
@@ -2235,6 +2242,23 @@ fn session_tree(root: impl Component, services: Services, scheduler: &Scheduler)
     tree
 }
 
+/// A shortcut's key and modifiers, as [`ServerFrame::Shortcuts`] has them.
+type Pressed = (rustnative_core::KeyCode, rustnative_core::KeyModifiers);
+
+/// The `keys` and the `given` of a [`ServerFrame::Shortcuts`] for `tree`.
+fn shortcuts_of(tree: &ComponentTree) -> [Vec<Pressed>; 2] {
+    let given = tree.given_shortcuts();
+    let mut keys = tree.shortcuts();
+    // One whose command is disabled is taken too: a dialog's is not for what
+    // is under it.
+    keys.extend(
+        given.iter().filter(|shortcut| !keys.contains(shortcut)).copied().collect::<Vec<_>>(),
+    );
+    [keys, given].map(|shortcuts| {
+        shortcuts.into_iter().map(|shortcut| (shortcut.key, shortcut.modifiers)).collect()
+    })
+}
+
 /// One session's thread: owns the tree, applies events, runs its tasks on
 /// `scheduler`, and sends the tree whenever it changed. It sleeps while there
 /// is nothing to do, and never renders what nothing changed: each open session
@@ -2268,8 +2292,7 @@ fn run_session<A: LiveApp>(
     let mut acknowledged = 0;
     let mut acknowledged_sent = 0;
     let mut last: Option<Node> = None;
-    let mut shortcuts_sent: Option<Vec<(rustnative_core::KeyCode, rustnative_core::KeyModifiers)>> =
-        None;
+    let mut shortcuts_sent: Option<[Vec<Pressed>; 2]> = None;
     let mut watch_sent: Option<Vec<String>> = None;
     // Where the session's own editors draw the text being typed, and what
     // this connection knows of it.
@@ -2492,13 +2515,10 @@ fn run_session<A: LiveApp>(
             watch_sent = Some(watched);
         }
         // The shortcuts a key press can invoke, when they change.
-        let shortcuts: Vec<_> = tree
-            .shortcuts()
-            .into_iter()
-            .map(|shortcut| (shortcut.key, shortcut.modifiers))
-            .collect();
+        let shortcuts = shortcuts_of(&tree);
         if shortcuts_sent.as_ref() != Some(&shortcuts) {
-            batch.push(ServerFrame::Shortcuts { keys: shortcuts.clone() });
+            let [keys, given] = shortcuts.clone();
+            batch.push(ServerFrame::Shortcuts { keys, given });
             shortcuts_sent = Some(shortcuts);
         }
         // There is room; the connection may be gone.

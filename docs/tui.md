@@ -244,6 +244,8 @@ Ctrl+letter, and key releases are not reported (`KeyUp` follows each
 `KeyDown`). With it, the terminal also names the key a letter is on
 (alternate keys), so Ctrl+С on a Cyrillic layout is Ctrl+C; without it, a
 Ctrl+letter of a non-Latin layout is whatever the terminal makes of it.
+With or without it, an Enter that is held down arrives as one press after
+another, so the Enter that opened a dialog confirms it if it is held on.
 
 | Terminal | Keys with modifiers | Kitty protocol | Mouse | Bracketed paste | Focus |
 |---|---|---|---|---|---|

@@ -106,7 +106,8 @@ rather than assumed — see `docs/styling.md`.
 Keyboard, pointer, touch, and pen come from GTK's event controllers; a
 letter on a layout without Latin letters is the Latin one its key has;
 commands' shortcuts are offered first, in the capture phase, so a shortcut
-works from anywhere in the window. While text is being composed every key is
+works from anywhere in the window: so Enter at a check box in a dialog
+confirms the dialog, where GTK's own would check the box. While text is being composed every key is
 the input method's. Text is GTK's input method
 (`GtkIMMulticontext`: IBus, Fcitx, the compositor's text-input), with
 composition reported as on Windows. A syllable that is being composed in a

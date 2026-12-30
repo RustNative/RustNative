@@ -345,6 +345,44 @@ fn a_shortcut_reaches_its_command_from_a_focused_field_and_takes_ctrl_c() {
     assert!(!terminal.session().is_finished(), "a command bound to Ctrl+C takes it from closing");
 }
 
+/// A dialog that gives Save the key Enter, over a field.
+#[derive(Default)]
+struct Saves(Editor);
+
+impl Component for Saves {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self::default()
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        self.0.view()
+    }
+    fn update(&mut self, event: Event) {
+        self.0.update(event);
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.bind_shortcut(SAVE, Shortcut::ENTER);
+        self.0.render(context)
+    }
+}
+
+// The Enter that opened a dialog, held on, confirmed it.
+#[test]
+fn enter_that_a_terminal_repeats_is_no_new_answer() {
+    let mut terminal = TuiHarness::launch(common::window("editor"), 40, 6, Saves::default);
+    terminal.click_key("body");
+    for (bytes, saves) in [("\x1b[13;1:1u", 1), ("\x1b[13;1:2u", 1), ("\r", 2)] {
+        terminal.send(bytes.as_bytes());
+        let text = terminal.text();
+        assert!(text.contains(&format!("saves {saves}")), "after {bytes:?}: {text}");
+    }
+}
+
 #[test]
 fn a_second_window_covers_the_first_until_it_closes() {
     let mut terminal = TuiHarness::launch(common::window("first"), 40, 6, || Colored);

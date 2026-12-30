@@ -33,8 +33,8 @@ use super::input::pointer::{
     LONG_PRESS_TIMER_ID, MOUSE_POINTER_ID, WM_FRAMEWORK_CAPTURE_LOST, WM_POINTERCAPTURECHANGED,
 };
 use super::input::{
-    self, choose_next_radio, clipboard, focus_next, focused_node, key_code, modifiers, set_hovered,
-    set_pressed, sync_focus,
+    self, choose_next_radio, clipboard, focus_next, focused_node, key_code, modifiers,
+    press_button, set_hovered, set_pressed, sync_focus,
 };
 use super::registry::NativeObject;
 use super::runtime::Runtime;
@@ -399,7 +399,9 @@ fn key_down(runtime: &mut Runtime, message: &MSG) -> MessageFlow {
     }
     // A command's shortcut wins over the focused control's own handling of
     // the key, as an accelerator does.
-    match super::commands::shortcut(runtime, key, held, target) {
+    // Bit 30 of `lParam`: the key was down before this message.
+    let repeated = message.lParam & (1 << 30) != 0;
+    match super::commands::shortcut(runtime, key, held, target, repeated) {
         Ok(true) => return MessageFlow::Consumed,
         Ok(false) => {}
         Err(error) => {
@@ -411,6 +413,10 @@ fn key_down(runtime: &mut Runtime, message: &MSG) -> MessageFlow {
     if runtime.dispatch_or_quit(Event::KeyDown { target, key, modifiers: held }) {
         clipboard::shortcut(runtime, key, held);
         if target.is_some_and(|radio| choose_next_radio(runtime, radio, key, held)) {
+            return MessageFlow::Consumed;
+        }
+        // Once for each press, as on every host.
+        if !repeated && target.is_some_and(|button| press_button(runtime, button, key, held)) {
             return MessageFlow::Consumed;
         }
     }

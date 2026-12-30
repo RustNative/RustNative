@@ -17,6 +17,7 @@ use super::effects::{DeclaredEffect, EffectContext, EffectDependencies, EffectEn
 use super::error::RenderError;
 use super::invalidation::{RenderCause, RenderRecord};
 use crate::command::Shortcut;
+use crate::control::Control;
 use crate::environment::{EnvKey, EnvValue, Environment, Preference, PreferenceKey, Stored};
 use crate::event::Event;
 use crate::identity::{ComponentId, NodeId};
@@ -1666,20 +1667,31 @@ impl ComponentTree {
         modifiers: crate::event::KeyModifiers,
         focused: Option<NodeId>,
     ) -> bool {
-        self.handle_shortcut_in(key, modifiers, focused, None, false)
+        self.handle_shortcut_in(key, modifiers, focused, KeyWindow::default())
     }
 
-    /// [`Self::handle_shortcut`] in a window with `menu`, whose items are
-    /// controls too, and which is `covered` by one that is modal to it, so
-    /// that none of its controls can be used.
+    /// [`Self::handle_shortcut`] for a press that the host repeats, as the
+    /// key is held down. A key that a component gives a command it does not
+    /// declare, as a dialog does, is one answer: held on, it goes nowhere.
+    pub fn repeat_shortcut(
+        &mut self,
+        key: crate::event::KeyCode,
+        modifiers: crate::event::KeyModifiers,
+        focused: Option<NodeId>,
+    ) -> bool {
+        let window = KeyWindow { repeated: true, ..KeyWindow::default() };
+        self.handle_shortcut_in(key, modifiers, focused, window)
+    }
+
+    /// [`Self::handle_shortcut`] in `window`.
     pub(crate) fn handle_shortcut_in(
         &mut self,
         key: crate::event::KeyCode,
         modifiers: crate::event::KeyModifiers,
         focused: Option<NodeId>,
-        menu: Option<&crate::menu::MenuBar>,
-        covered: bool,
+        window: KeyWindow<'_>,
     ) -> bool {
+        let KeyWindow { menu, covered, repeated } = window;
         let chain = self.focus_chain(focused);
         let offered = |declarer, id| {
             let nodes = self.usable_controls(|of| of == id).get(&(declarer, id)).copied();
@@ -1688,6 +1700,7 @@ impl ComponentTree {
         };
         let top = self.dialog_on_top();
         // What the key a binder gives does: `None`, if that is nothing.
+        let own = |found| (None, Some(found));
         let bound = |binder: &ComponentId| {
             let given = self.commands.bound_by(*binder).iter();
             let mut given = given.filter(|(_, shortcut)| shortcut.matches(key, modifiers));
@@ -1704,7 +1717,7 @@ impl ComponentTree {
             let dead = answer.is_none()
                 && self.is_at(*binder, top)
                 && given.any(|(id, _)| self.commands.resolve(*id, &[]).is_some());
-            (answer.is_some() || dead).then_some(answer)
+            (answer.is_some() || dead).then_some((Some(*binder), answer))
         };
         let binders = self.shortcut_binders();
         let direct = self.commands.for_shortcut(key, modifiers, &chain, offered);
@@ -1718,12 +1731,29 @@ impl ComponentTree {
         let found = chain[..nearer.min(inside)]
             .iter()
             .find_map(&bound)
-            .or_else(|| direct.filter(|_| nearer < inside).map(Some))
+            .or_else(|| direct.filter(|_| nearer < inside).map(own))
             .or_else(|| binders.iter().filter(|binder| self.is_at(**binder, top)).find_map(&bound))
             .or_else(|| chain[..nearer].iter().find_map(&bound))
-            .or_else(|| direct.map(Some))
+            .or_else(|| direct.map(own))
             .or_else(|| binders.iter().find_map(&bound));
-        let Some(answer) = found else {
+        if let Some((Some(binder), _)) = found {
+            // The control the person is at does what Enter does there, once
+            // for each press if it is a button: in the dialog on top, also one
+            // that it was given to show.
+            let enter = Shortcut::new(key, modifiers) == Shortcut::ENTER;
+            let around = match (self.root_view.as_ref(), top) {
+                (Some(view), Some(dialog)) if self.is_at(binder, top) => node_at(view, dialog),
+                (view, _) => view.filter(|_| chain.contains(&binder)),
+            };
+            let at = around.zip(focused.filter(|_| enter));
+            if let Some(once) = at.and_then(|(around, id)| enter_of(around, id)) {
+                return once && repeated;
+            }
+            if repeated {
+                return true;
+            }
+        }
+        let Some((_, answer)) = found else {
             if crate::dev::is_dev() {
                 self.say_undeclared(&binders, key, modifiers);
             }
@@ -1733,6 +1763,33 @@ impl ComponentTree {
             self.deliver_to_declarer(declarer, &Event::Command { id });
         }
         true
+    }
+
+    /// The keys that components give commands they do not declare, as a
+    /// dialog does ([`crate::ComponentContext::bind_shortcut`]), and that a
+    /// press now goes to: one that is held on ([`Self::repeat_shortcut`]), and
+    /// Enter at a control that answers it, do not. [`Self::shortcuts`] has
+    /// those of them that invoke a command now.
+    #[must_use]
+    pub fn given_shortcuts(&self) -> Vec<Shortcut> {
+        let mut shortcuts = Vec::new();
+        let top = self.dialog_on_top();
+        for binder in self.shortcut_binders() {
+            if self.is_under(binder, top) {
+                continue;
+            }
+            for (id, shortcut) in self.commands.bound_by(binder) {
+                let invokes = || self.bound_declarer(binder, *id, |_| true).is_some();
+                let declared = self.commands.resolve(*id, &[]).is_some();
+                if declared
+                    && !shortcuts.contains(shortcut)
+                    && (self.is_at(binder, top) || invokes())
+                {
+                    shortcuts.push(*shortcut);
+                }
+            }
+        }
+        shortcuts
     }
 
     /// The shortcuts a key press can invoke now, each once: with the focus in
@@ -3451,6 +3508,43 @@ fn escape_key(key: &str) -> String {
         }
     }
     escaped
+}
+
+/// Where a key is pressed: in a window with `menu`, whose items are controls
+/// too, and which is `covered` by one that is modal to it, so that none of its
+/// controls can be used; and whether the host repeats the press.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct KeyWindow<'a> {
+    pub(crate) menu: Option<&'a crate::menu::MenuBar>,
+    pub(crate) covered: bool,
+    pub(crate) repeated: bool,
+}
+
+/// Whether the control `id` of `view` answers Enter itself, and then whether
+/// it does so once for each press. A field of one line, a box to check, a
+/// radio button and a slider leave it to the default button of their dialog,
+/// also on a host whose own answers it.
+fn enter_of(view: &Node, id: NodeId) -> Option<bool> {
+    if view.id() != id {
+        return view.child_nodes().iter().find_map(|child| enter_of(child, id));
+    }
+    match view {
+        Node::TextInput(_) => {
+            let role = view.accessibility().role();
+            (role == crate::semantics::AccessibilityRole::ComboBox).then_some(false)
+        }
+        Node::Control(control) => match control.control() {
+            Control::Link { .. }
+            | Control::Select { .. }
+            | Control::ListBox { .. }
+            | Control::DatePicker { .. } => Some(true),
+            Control::MultilineText { .. } => Some(false),
+            _ => None,
+        },
+        Node::Button(_) | Node::TabBar(_) => Some(true),
+        // What draws itself, and what an application makes of a container.
+        _ => Some(false),
+    }
 }
 
 /// Where `owner` sits in the window, for tree order (see

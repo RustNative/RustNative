@@ -14,7 +14,7 @@ This page is the whole table for Windows.
 | Behaviour | Windows | Where it is implemented |
 |---|---|---|
 | Button order | confirm, then cancel ("OK", "Cancel") | `Dialog`, from `Idioms::confirm_first` |
-| Default button | the confirming button | `Dialog`: Enter activates it |
+| Default button | the confirming button, unless it destroys something; a button that has the focus is pressed instead | `Dialog`, with `Shortcut::ENTER` |
 | Escape | cancels, wherever focus is in the dialog | `Dialog`, from `Idioms::escape_dismisses` |
 | Destructive confirm | labelled with the verb ("Delete"), not "OK", and styled `danger` | `Dialog` with `destructive: true` |
 | Title | a sentence-case heading, no trailing punctuation | the application's text |

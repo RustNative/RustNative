@@ -15,8 +15,10 @@ use rustnative_core::{
     Theme, Window, WindowId,
 };
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE, VK_PROCESSKEY};
-use windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    SetFocus, VK_ESCAPE, VK_PROCESSKEY, VK_RETURN,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, WM_KEYDOWN};
 
 use super::harness::NativeHarness;
 
@@ -121,19 +123,22 @@ thread_local! {
     static HEARD: RefCell<Vec<CommandId>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Asks whether to delete, and performs both answers.
-struct Asks;
+/// Asks whether to delete, and performs both answers; whether its dialog says
+/// that this destroys something.
+struct Asks(bool);
 
 impl Component for Asks {
-    type Props = ();
+    type Props = bool;
     type Message = ();
-    fn new((): ()) -> Self {
-        Self
+    fn new(destructive: bool) -> Self {
+        Self(destructive)
     }
-    fn props(&self) -> &() {
-        &()
+    fn props(&self) -> &bool {
+        &self.0
     }
-    fn set_props(&mut self, (): ()) {}
+    fn set_props(&mut self, destructive: bool) {
+        self.0 = destructive;
+    }
     fn view(&self) -> Node {
         Node::column("asks", [])
     }
@@ -152,7 +157,7 @@ impl Component for Asks {
                 message: "It cannot be brought back.".into(),
                 confirm: (DELETE, "Delete".into()),
                 cancel: (KEEP, "Keep".into()),
-                destructive: true,
+                destructive: self.0,
             },
             Dialog::new,
         );
@@ -165,7 +170,8 @@ impl Component for Asks {
 #[test]
 fn native_dialog_buttons_and_escape_reach_the_parent() {
     let heard = || HEARD.with(|heard| std::mem::take(&mut *heard.borrow_mut()));
-    let mut application = Application::new(Asks::new(()), Window::new("asks", Size::new(400, 300)));
+    let mut application =
+        Application::new(Asks::new(true), Window::new("asks", Size::new(400, 300)));
     // SAFETY: `application` is declared first, so it outlives the harness.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
     harness.click(WindowId::PRIMARY, "confirm");
@@ -183,5 +189,38 @@ fn native_dialog_buttons_and_escape_reach_the_parent() {
         // takes, as the Escape that ends a composition.
         harness.press_key(WindowId::PRIMARY, u32::from(VK_PROCESSKEY));
         assert!(heard().is_empty(), "a key of the input method's");
+    }
+}
+
+// Review of the components, 9: Enter confirmed no dialog, and pressed no button
+// that had the focus either, as the system's own dialogs have it do both.
+#[test]
+fn native_enter_confirms_a_dialog_once_for_each_press() {
+    let heard = || HEARD.with(|heard| std::mem::take(&mut *heard.borrow_mut()));
+    for (destructive, inside, runs) in [
+        (false, None, Some(DELETE)),
+        (true, None, None),
+        (false, Some("cancel"), Some(KEEP)),
+        (true, Some("confirm"), Some(DELETE)),
+    ] {
+        let window = Window::new("asks", Size::new(400, 300));
+        let mut application = Application::new(Asks::new(destructive), window);
+        // SAFETY: `application` is declared first, so it outlives the harness.
+        let mut harness = unsafe { NativeHarness::attach(&mut application) };
+        let top = harness.hwnd(WindowId::PRIMARY);
+        let focus = inside.map_or(top, |key| harness.expect_control(WindowId::PRIMARY, key));
+        // SAFETY: a live window of this thread.
+        unsafe { SetFocus(focus) };
+        harness.pump();
+        let case = format!("destructive: {destructive}, the focus in {inside:?}");
+        // Bit 30: the key was down before, as when it opened the dialog.
+        harness.post(top, WM_KEYDOWN, usize::from(VK_RETURN), 1 << 30);
+        harness.pump();
+        assert!(heard().is_empty(), "held down, {case}");
+        // The Enter that ends a composition.
+        harness.press_key(WindowId::PRIMARY, u32::from(VK_PROCESSKEY));
+        assert!(heard().is_empty(), "the input method's, {case}");
+        harness.press_key(WindowId::PRIMARY, u32::from(VK_RETURN));
+        assert_eq!(heard(), Vec::from_iter(runs), "{case}");
     }
 }

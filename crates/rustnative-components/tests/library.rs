@@ -378,6 +378,116 @@ fn a_dialogs_buttons_and_escape_reach_the_parent() {
     }
 }
 
+/// Asks for a name when its button is pressed, and counts the presses.
+struct Renames {
+    /// Whether the dialog it opens destroys, and whether its OK is enabled.
+    how: (bool, bool),
+    open: bool,
+    presses: u32,
+}
+
+impl Component for Renames {
+    type Props = (bool, bool);
+    type Message = ();
+    fn new(how: (bool, bool)) -> Self {
+        Self { how, open: false, presses: 0 }
+    }
+    fn props(&self) -> &(bool, bool) {
+        &self.how
+    }
+    fn set_props(&mut self, how: (bool, bool)) {
+        self.how = how;
+    }
+    fn view(&self) -> Node {
+        Node::column("renames", [])
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::Click { .. } => {
+                self.presses += 1;
+                self.open = true;
+            }
+            Event::Command { id } => {
+                INVOKED.with(|invoked| invoked.borrow_mut().push(id));
+                self.open = false;
+            }
+            _ => {}
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (destructive, enabled) = self.how;
+        context.command(Command::new(OK, "OK").enabled(enabled));
+        context.command(Command::new(CANCEL, "Cancel"));
+        let dialog = self.open.then(|| {
+            let props = DialogProps {
+                title: "Rename?".into(),
+                confirm: (OK, "Rename".into()),
+                cancel: (CANCEL, "Cancel".into()),
+                destructive,
+                ..DialogProps::default()
+            };
+            context.child_with_props::<Dialog, _>("dialog", props, Dialog::new)
+        });
+        let page =
+            [Node::button("ask", "Rename…"), Node::label("presses", self.presses.to_string())];
+        Node::column("renames", page.into_iter().chain(dialog).collect::<Vec<_>>())
+    }
+}
+
+/// A page with its dialog opened by Enter on the button, which has the focus.
+fn asked(how: (bool, bool)) -> HeadlessApp {
+    INVOKED.with(|invoked| invoked.borrow_mut().clear());
+    let mut app = HeadlessApp::launch_with(
+        Window::new("Rename", Size::new(400, 300)),
+        Services::default(),
+        with_roles(rustnative_core::Theme::default()),
+        move || Renames::new(how),
+    );
+    app.tab();
+    app.press(KeyCode::Enter, KeyModifiers::default());
+    assert!(app.find(&Query::key("confirm")).is_ok(), "open");
+    app
+}
+
+// Finding 9: the confirming button said it was the default one, and Enter did
+// nothing.
+#[test]
+fn enter_confirms_a_dialog_once_it_is_pressed_again() {
+    let none = KeyModifiers::default();
+    let mut app = asked((false, true));
+    // Still the press that opened it.
+    for _ in 0..3 {
+        app.hold(KeyCode::Enter, none);
+    }
+    assert!(invoked().is_empty(), "held down");
+    app.press(KeyCode::Enter, none);
+    assert_eq!(invoked(), [OK]);
+    assert!(app.find(&Query::key("confirm")).is_err(), "closed");
+    assert_eq!(text(&app, "presses"), "1", "the button under it was not pressed again");
+}
+
+#[test]
+fn enter_does_not_confirm_what_destroys() {
+    let none = KeyModifiers::default();
+    let mut app = asked((true, true));
+    app.press(KeyCode::Enter, none);
+    assert_eq!(invoked(), []);
+    // Only on the button itself.
+    tab_to(&mut app, "confirm");
+    app.press(KeyCode::Enter, none);
+    assert_eq!(invoked(), [OK]);
+}
+
+#[test]
+fn enter_does_nothing_while_what_it_confirms_is_disabled() {
+    let mut app = asked((false, false));
+    app.press(KeyCode::Enter, KeyModifiers::default());
+    assert_eq!(invoked(), []);
+    assert_eq!(text(&app, "presses"), "1", "nor what is under the dialog");
+    app.press(KeyCode::Escape, KeyModifiers::default());
+    assert_eq!(invoked(), [CANCEL]);
+}
+
 #[test]
 fn a_toast_dismisses_itself() {
     let mut app = launch();

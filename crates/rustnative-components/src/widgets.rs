@@ -644,7 +644,7 @@ impl Default for DialogProps {
 
 /// A dialog laid out by the host's idioms (`docs/idioms/windows.md`): its
 /// buttons in the host's order, its destructive action marked, Escape
-/// cancelling.
+/// cancelling, and Enter confirming what destroys nothing.
 #[derive(Debug)]
 pub struct Dialog {
     props: DialogProps,
@@ -712,6 +712,9 @@ impl Component for Dialog {
                 rustnative_core::KeyModifiers::default(),
             );
             context.bind_shortcut(self.props.cancel.0, escape);
+        }
+        if !self.props.destructive {
+            context.bind_shortcut(self.props.confirm.0, rustnative_core::Shortcut::ENTER);
         }
         self.view()
     }

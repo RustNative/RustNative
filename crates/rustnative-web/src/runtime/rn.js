@@ -4244,7 +4244,8 @@ export class LiveIsland extends Host {
         this.caret(frame.target, frame.area);
         break;
       case "shortcuts":
-        this.shortcuts = frame.keys || [];
+        this.shortcuts = frame.keys;
+        this.given = frame.given;
         break;
       case "drain":
         // The session and secret stay: the sealed state opens only with them.
@@ -4364,7 +4365,16 @@ export class LiveIsland extends Host {
       const same = (a, b) => json(a).toLowerCase() === json(b).toLowerCase();
       /** @param {any} modifiers */
       const held = (modifiers) => Object.keys(event.modifiers).every((name) => Boolean(modifiers[name]) === event.modifiers[name]);
-      if (!(this.shortcuts || []).some((/** @type {any} */ [key, modifiers]) => same(key, event.key) && held(modifiers))) return true;
+      const is = (/** @type {any} */ [key, modifiers]) => same(key, event.key) && held(modifiers);
+      if (!this.shortcuts?.some(is)) return true;
+      if (this.given?.some(is)) {
+        // As core's `enter_of`: a control in the dialog on top, or in a page
+        // without one, that answers Enter keeps it, a button once for each
+        // press. And a key that is held on answers no dialog.
+        const at = from.target, once = from.repeat && at.matches("button,a,select");
+        if (event.key === "Enter" && !Object.values(event.modifiers).includes(true) && !once && ([...this.root.querySelectorAll("dialog,[role=dialog]")].filter((dialog) => !dialog.closest("[hidden]")).pop() ?? this.root).contains(at) && !at.matches("input:not([type=date],[role=combobox])")) return true;
+        if (from.repeat) return from.preventDefault();
+      }
       from.preventDefault();
     }
     const sent = { event: type.replace(/\B[A-Z]/g, "_$&").toLowerCase(), ...event, ...range };

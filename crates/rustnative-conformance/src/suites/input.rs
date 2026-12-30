@@ -41,6 +41,9 @@ pub(crate) enum Scene {
     /// A button that opens a dialog over the page, and another over that one
     /// ([`Asking`]).
     Dialogs,
+    /// A page with a dialog that asks for a name and gives its commands Enter
+    /// and Escape ([`Naming`]).
+    Naming,
     /// The window's width, read from the environment.
     Width,
     /// A node that takes pointer input.
@@ -172,6 +175,42 @@ impl Component for Asking {
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         let escape = Shortcut::new(KeyCode::Escape, KeyModifiers::default());
         context.bind_shortcut(CLOSE[self.0], escape);
+        self.view()
+    }
+}
+
+/// The commands of [`Scene::Naming`]: to confirm, and to cancel.
+const NAME: [CommandId; 2] =
+    [CommandId::new("conformance.confirm"), CommandId::new("conformance.cancel")];
+
+/// A dialog in the window with a field, a check box and two buttons; Enter is
+/// its first button's key.
+struct Naming;
+
+impl Component for Naming {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let [confirm, cancel] = NAME;
+        let info = AccessibilityInfo::new(AccessibilityRole::Dialog).name("Name it");
+        let asked = [
+            Node::text_input("name", ""),
+            Node::checkbox("all", "All of them", false),
+            Node::button("no", "No").with_command(cancel),
+            Node::button("yes", "Yes").with_command(confirm),
+        ];
+        Node::column("naming", asked).with_accessibility(info)
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.bind_shortcut(NAME[0], Shortcut::ENTER);
         self.view()
     }
 }
@@ -325,6 +364,13 @@ impl Component for Recorder {
                 });
                 let button = Node::button("ask", "Ask");
                 Node::column("root", std::iter::once(button).chain(dialogs).collect::<Vec<_>>())
+            }
+            Scene::Naming => {
+                for command in NAME {
+                    context.command(Command::new(command, "Answer"));
+                }
+                let naming = context.child_with_props::<Naming, _>("naming", (), Naming::new);
+                Node::column("root", [Node::button("before", "Before"), naming])
             }
             Scene::Width => {
                 let width = context.env(&keys::WINDOW_WIDTH);
@@ -725,6 +771,34 @@ pub fn escape_closes_the_dialog_on_top(host: &mut impl ConformanceHost) {
             driver.press(KeyCode::Escape, KeyModifiers::default())?;
             let events = probe.events();
             assert_eq!(events[2..], *heard, "{name}: what Escape did");
+        }
+        Ok(())
+    });
+}
+
+/// Enter confirms a dialog with the focus in a field or at a check box, also on
+/// a host whose own check box answers it, and is a button's own key where one
+/// has the focus.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot press
+/// Enter there and the gap is not declared.
+pub fn enter_confirms_the_dialog(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    run_scene(host, "enter_confirms_the_dialog", Scene::Naming, |driver, probe| {
+        let [confirm, cancel] = NAME.map(CommandId::name);
+        let mut heard = Vec::new();
+        let presses = [("name", confirm), ("all", confirm), ("no", cancel)];
+        for (key, runs) in std::iter::once(("before", "")).chain(presses) {
+            driver.press(KeyCode::Tab, KeyModifiers::default())?;
+            assert_eq!(driver.focused()?.as_deref(), Some(key), "{name}: Tab goes there");
+            if runs.is_empty() {
+                continue;
+            }
+            driver.press(KeyCode::Enter, KeyModifiers::default())?;
+            heard.push(runs);
+            assert_eq!(probe.events(), heard, "{name}: what Enter did at `{key}`");
         }
         Ok(())
     });

@@ -21,17 +21,23 @@ use super::util::wide;
 use super::win32::ignored_by_contract;
 use crate::Error;
 
-/// Offers a key press to the window's command shortcuts. Returns whether a
-/// command took it, in which case it must not be delivered further.
+/// Offers a key press, or one that is `repeated` as the key is held down, to
+/// the window's command shortcuts. Returns whether a command took it, in which
+/// case it must not be delivered further.
 pub(crate) fn shortcut(
     runtime: &mut Runtime,
     key: KeyCode,
     modifiers: KeyModifiers,
     focused: Option<NodeId>,
+    repeated: bool,
 ) -> Result<bool, Error> {
     let window = runtime.window_id;
     let handled = runtime.with_application(|application| {
-        application.handle_shortcut(window, key, modifiers, focused)
+        if repeated {
+            application.repeat_shortcut(window, key, modifiers, focused)
+        } else {
+            application.handle_shortcut(window, key, modifiers, focused)
+        }
     });
     if handled {
         runtime.finish_application_change(true)?;
