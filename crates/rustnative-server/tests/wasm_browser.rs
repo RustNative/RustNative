@@ -409,7 +409,7 @@ fn a_webassembly_subtree_hears_what_the_persons_browser_is_like() {
         page.goto(&format!("{origin}{path}")).unwrap();
         let sent = page.eval("fetch(location.href).then((page) => page.text())").unwrap();
         let assumed = format!(
-            "{} Full Standard Fine 1024 Medium [true, false]",
+            "{} Full Standard Fine 1024 Medium [true, true, false]",
             if provided { "Dark" } else { "Light" }
         );
         assert!(sent.as_str().unwrap().contains(&assumed), "{path}: {sent}");
@@ -421,12 +421,14 @@ fn a_webassembly_subtree_hears_what_the_persons_browser_is_like() {
             assert!(waited.is_ok(), "{path}: {is:?} is not {expected}: {:?}", page.console());
         };
         let scheme = if provided { "Dark" } else { "Light" };
-        is(&format!("{scheme} Reduced High Fine 500 Compact [true, false]"));
+        // A worker has neither a storage nor a clipboard, whatever the page has.
+        let can = if path.ends_with("-in-worker") { "false, false" } else { "true, true" };
+        is(&format!("{scheme} Reduced High Fine 500 Compact [{can}, false]"));
         // Each changed by itself while it runs; the page's own scheme stays.
         media(&page, &[("prefers-color-scheme", if provided { "light" } else { "dark" })]);
-        is("Dark Full Standard Fine 500 Compact [true, false]");
+        is(&format!("Dark Full Standard Fine 500 Compact [{can}, false]"));
         page.emulate(None, Some(900)).unwrap();
-        is("Dark Full Standard Fine 900 Expanded [true, false]");
+        is(&format!("Dark Full Standard Fine 900 Expanded [{can}, false]"));
         let console = page.console();
         assert!(!console.iter().any(|line| line.contains("rn:mismatch")), "{path}: {console:?}");
     }

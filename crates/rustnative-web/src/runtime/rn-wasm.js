@@ -240,13 +240,15 @@ export default (rn) => {
       return { component, props, env: placed(env), scope: this.scope, flow: this.flow };
     }
 
+    told() { return told(); }
+
     /// The first view is as the server's markup, which knows no browser; from
     /// then on the module hears what this one is like, and each change.
     tellTraits() {
       if (this.ended) return;
       let last = "";
       const tell = () => {
-        const now = told(), text = json(now);
+        const now = this.told(), text = json(now);
         if (text === last) return;
         last = text;
         this.dispatch({ traits: now });
@@ -332,6 +334,9 @@ export default (rn) => {
     /// and may change: the request-forgery token, and the page's address.
     /** @this {any} @param {any} data */
     post(data) { this.worker.postMessage({ ...data, csrf: csrfToken(), page: location.href }); }
+
+    /// A worker has neither of the two, whatever its page has.
+    told() { return { ...super.told(), clipboard: false, storage: false }; }
 
     /** @this {any} */
     realize() {

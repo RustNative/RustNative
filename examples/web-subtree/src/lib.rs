@@ -509,7 +509,8 @@ pub mod place {
             let width = context.env(&keys::WINDOW_WIDTH);
             let class = context.env(&keys::SIZE_CLASS).width;
             let can = context.capabilities();
-            let asks = [Capability::Storage, Capability::Notifications].map(|it| can.supports(it));
+            let asks = [Capability::Storage, Capability::Clipboard, Capability::Notifications]
+                .map(|it| can.supports(it));
             let is = format!("{scheme:?} {motion:?} {contrast:?} {pointer:?} {width} {class:?}");
             Node::label("place", format!("{is} {asks:?}"))
         }

@@ -78,7 +78,7 @@ painted, it hears the real ones, and each change from then on:
 | `CONTRAST` | `prefers-contrast: more`, or `forced-colors` |
 | `POINTER` | `pointer: coarse` |
 | `WINDOW_WIDTH`, `SIZE_CLASS` | the window's width and height, in CSS pixels |
-| `CAPABILITIES` | HTTP, input and drawing always; storage and the clipboard where the page may use them |
+| `CAPABILITIES` | HTTP, input and drawing always; storage and the clipboard where the page may use them, in a worker neither |
 
 A live subtree's session hears the same, but for `CAPABILITIES`: its services are
 the server's, and it has its input method, its drawing, cursors and the
