@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Regenerates the public-API snapshots, `docs/api/crates/<crate>.txt`, one
 # per published crate (Task 1.12), with `cargo public-api --simplified`.
-# Needs `cargo install cargo-public-api --locked` and a nightly toolchain
-# named `nightly` (rustdoc's JSON output is nightly-only); CI's
-# `public-api` job runs it and fails when the result differs from the
-# committed files. The Windows and Android backends are described for
-# their own targets, where their API is.
+# Needs the version of `cargo-public-api` that CI's `public-api` job
+# installs, and that job's nightly toolchain in `RUSTUP_TOOLCHAIN` (rustdoc's
+# JSON output is nightly-only). The job runs it and fails when the result
+# differs from the committed files. The Windows and Android backends are
+# described for their own targets, where their API is.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 mkdir -p docs/api/crates

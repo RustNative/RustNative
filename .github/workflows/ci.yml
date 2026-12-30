@@ -147,12 +147,12 @@ jobs:
             image: fedora:latest
             packaging: rpm gzip
             setup: |
-              dnf -y install gcc pkgconf-pkg-config git curl gtk4-devel libsoup3-devel xorg-x11-server-Xvfb setxkbmap xdotool dbus-daemon dbus-tools at-spi2-core gnome-keyring mesa-dri-drivers mesa-libEGL libglvnd-gles dejavu-sans-fonts google-noto-sans-fonts glibc-langpack-en glibc-langpack-de glibc-langpack-fr glibc-langpack-tr rpm
+              dnf -y install gcc pkgconf-pkg-config git curl gtk4-devel libsoup3-devel xorg-x11-server-Xvfb setxkbmap xdotool dbus-daemon dbus-tools at-spi2-core gnome-keyring mesa-dri-drivers mesa-libEGL libglvnd-gles dejavu-sans-fonts google-noto-sans-fonts glibc-langpack-en glibc-langpack-de glibc-langpack-fr glibc-langpack-tr rpm python3
           - distro: arch
             image: archlinux:latest
             packaging: pacman gzip
             setup: |
-              pacman -Syu --noconfirm --needed base-devel git curl gtk4 libsoup3 xorg-server-xvfb xorg-setxkbmap xdotool dbus at-spi2-core gnome-keyring mesa ttf-dejavu noto-fonts
+              pacman -Syu --noconfirm --needed base-devel git curl gtk4 libsoup3 xorg-server-xvfb xorg-setxkbmap xdotool dbus at-spi2-core gnome-keyring mesa ttf-dejavu noto-fonts python
               sed -i 's/^#\(en_US\|en_NZ\|de_DE\|fr_FR\|tr_TR\)\.UTF-8/\1.UTF-8/' /etc/locale.gen
               locale-gen
     container: ${{ matrix.image }}
@@ -191,13 +191,13 @@ jobs:
         include:
           - linter: lintian
             image: debian:stable
-            setup: apt-get update && apt-get install -y gcc git curl ca-certificates lintian
+            setup: apt-get update && apt-get install -y gcc git curl ca-certificates python3 lintian
           - linter: rpmlint
             image: fedora:latest
-            setup: dnf -y install gcc git curl rpmlint
+            setup: dnf -y install gcc git curl python3 rpmlint
           - linter: namcap
             image: archlinux:latest
-            setup: pacman -Syu --noconfirm --needed base-devel git curl namcap
+            setup: pacman -Syu --noconfirm --needed base-devel git curl python namcap
     container: ${{ matrix.image }}
     env:
       RUSTNATIVE_PACKAGING_REQUIRED: ${{ matrix.linter }}
@@ -918,10 +918,10 @@ jobs:
           key: public-api
       - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
         run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
-      - name: cargo-public-api, with the pinned nightly as `nightly`
-        run: |
-          cargo install cargo-public-api --locked
-          rustup toolchain link nightly "$(rustc --print sysroot)"
+      # It takes the toolchain in use where that is a nightly. Which nightlies
+      # it can read is its version's: move the two together.
+      - name: cargo-public-api
+        run: cargo install cargo-public-api --version 0.53.0 --locked
       - name: regenerate the snapshots
         run: tools/ratchets/public-api.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
