@@ -562,7 +562,8 @@ pub(crate) struct OwnerKey(pub(crate) Secret<[u8; 32]>);
 #[derive(Clone)]
 pub(crate) struct AppKey(pub(crate) Secret<[u8; 32]>);
 
-/// A principal a bearer token authenticated, as canonical JSON.
+/// The principal of the bearer token that authenticated a request, as
+/// canonical JSON of the token's own words.
 #[derive(Clone)]
 pub(crate) struct TokenPrincipal(pub(crate) String);
 
@@ -581,17 +582,25 @@ pub(crate) fn derive_key_for(secret: &Secret<[u8; 32]>, purpose: &[u8]) -> Secre
     Secret::new(out)
 }
 
+/// Whom `request` is signed in as, as canonical JSON of what the session or the
+/// token says: a person who is read from that and written again may read
+/// otherwise each time, since a `HashSet` has no order.
+pub(crate) fn signed_in_as(request: &RequestContext) -> Option<String> {
+    if let Some(TokenPrincipal(principal)) = request.value() {
+        return Some(principal.clone());
+    }
+    let session = request.value::<crate::auth::session::Session>()?;
+    let principal = session.get::<serde_json::Value>(crate::auth::PRINCIPAL_KEY)?;
+    Some(principal.to_string())
+}
+
 /// The owner of `request`: who is signed in, as a keyed digest; `fallback`
 /// is the key when no middleware named one.
 pub(crate) fn owner(request: &RequestContext, fallback: &Secret<[u8; 32]>) -> String {
-    let session = request.value::<crate::auth::session::Session>();
-    let who = if let Some(TokenPrincipal(principal)) = request.value() {
+    let who = if let Some(principal) = signed_in_as(request) {
         format!("principal:{principal}").into_bytes()
-    } else if let Some(session) = session {
-        session
-            .get::<serde_json::Value>(crate::auth::PRINCIPAL_KEY)
-            .map_or_else(|| "signed out".to_owned(), |principal| format!("principal:{principal}"))
-            .into_bytes()
+    } else if request.value::<crate::auth::session::Session>().is_some() {
+        b"signed out".to_vec()
     } else {
         let csrf = format!("{}=", crate::security::cookie_name(crate::security::CSRF_COOKIE));
         let mut cookies: Vec<&[u8]> = crate::request::cookies(request.headers())
@@ -611,16 +620,7 @@ pub(crate) fn owner(request: &RequestContext, fallback: &Secret<[u8; 32]>) -> St
 pub(crate) fn is_anothers(request: &RequestContext, owner: &str) -> bool {
     let named = request.headers.get(OWNER);
     named.is_some_and(|theirs| theirs.as_bytes() != owner.as_bytes())
-        || (request.headers.contains_key(SIGNED_OUT) && signed_in(request))
-}
-
-/// Whether the bearer token or the session names a person. Without either
-/// there is no telling.
-fn signed_in(request: &RequestContext) -> bool {
-    request.value::<TokenPrincipal>().is_some()
-        || request.value::<crate::auth::session::Session>().is_some_and(|session| {
-            session.get::<serde_json::Value>(crate::auth::PRINCIPAL_KEY).is_some()
-        })
+        || (request.headers.contains_key(SIGNED_OUT) && signed_in_as(request).is_some())
 }
 
 /// The bucket a write's key counts against in the store
@@ -632,7 +632,7 @@ fn signed_in(request: &RequestContext) -> bool {
 /// then every client not signed in shares one bucket.
 pub(crate) fn bucket(request: &RequestContext, owner: &str) -> String {
     match request.client_address() {
-        Some(address) if !signed_in(request) => {
+        Some(address) if signed_in_as(request).is_none() => {
             format!("address:{}", crate::security::client_bucket(address))
         }
         _ => format!("owner:{owner}"),

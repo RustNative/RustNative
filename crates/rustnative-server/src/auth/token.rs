@@ -55,6 +55,11 @@ impl TokenSigner {
     }
 
     /// A token for `subject`, valid for `lifetime`.
+    ///
+    /// For `auth::Authentication` that is the person as JSON. Write the same
+    /// person in the same words each time, a `BTreeSet` and not a `HashSet`, and
+    /// no time in it: the words say whose a deferred write is, and one sent again
+    /// with a new token that has others is another person's, and runs again.
     #[must_use]
     pub fn issue(&self, subject: impl Into<String>, lifetime: Duration) -> String {
         let engine = &base64::engine::general_purpose::URL_SAFE_NO_PAD;

@@ -255,6 +255,30 @@ async fn a_signed_in_person_past_a_thousand_writes_still_has_each_run() {
     assert_eq!(counter.0.load(Ordering::SeqCst), 1_500);
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Clerk {
+    may: std::collections::HashSet<String>,
+}
+
+// The owner was made of the person as read from the token and written again:
+// a set comes in another order each time, so each request was somebody else's.
+#[tokio::test]
+async fn a_person_with_a_set_of_rights_is_one_owner_by_a_token() {
+    let signer = TokenSigner::new(Secret::new([4; 32]));
+    let clerk = Clerk { may: (0..8).map(|n| format!("right {n}")).collect() };
+    let token = signer.issue(serde_json::to_string(&clerk).unwrap(), Duration::from_secs(600));
+    let counter = Counter(Arc::default());
+    let service = unlimited(&counter)
+        .before(Authentication::<Clerk>::sessions().tokens(signer).middleware())
+        .into_service();
+    for _ in 0..5 {
+        let mut request = write("one", "");
+        request.headers_mut().insert("authorization", format!("Bearer {token}").parse().unwrap());
+        service.handle(request, Some(peer([10, 0, 0, 1]))).await;
+    }
+    assert_eq!(counter.0.load(Ordering::SeqCst), 1, "the same write ran again");
+}
+
 #[tokio::test]
 async fn one_anonymous_client_cannot_stop_another_writing() {
     // Re-review R1: everyone not signed in shares one owner; a client

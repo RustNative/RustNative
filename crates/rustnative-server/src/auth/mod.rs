@@ -90,12 +90,12 @@ impl<P: Serialize + DeserializeOwned + Clone + Send + Sync + 'static> Authentica
                     let principal = serde_json::from_str::<P>(&claims.subject)
                         .map_err(|_| ServerError::unauthorized())?;
                     // The deferred-write owner of a token client (`L7-F6`),
-                    // canonical as the session's is. A principal that does
-                    // not serialize is named as its token does: without a
-                    // name, it would share the owner of everyone signed out.
-                    // What leaves the server is a keyed digest of the name
-                    // (`crate::deferred::owner`).
-                    let named = serde_json::to_value(&principal)
+                    // in its own words, as the session's are the session's: the
+                    // person written again may read otherwise each time, or
+                    // not be written at all, and would share the owner of
+                    // everyone signed out. What leaves the server is a keyed
+                    // digest of the name (`crate::deferred::owner`).
+                    let named = serde_json::from_str::<serde_json::Value>(&claims.subject)
                         .map_or(claims.subject, |value| value.to_string());
                     request.insert(crate::deferred::TokenPrincipal(named));
                     Some(principal)
