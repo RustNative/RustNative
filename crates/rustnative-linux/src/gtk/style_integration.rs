@@ -1234,6 +1234,9 @@ fn a_font_change_measures_and_lays_the_window_out_again() {
         let settings = gtk::Settings::default().expect("a display");
         let previous = settings.gtk_font_name();
         let before = revision();
+        let caption = harness.expect("caption");
+        let height = caption.height();
+        assert!(height > 0);
         settings.set_gtk_font_name(Some("Serif 40"));
         super::testing::pump_until(
             "the measurements made in the old font forgotten",
@@ -1242,6 +1245,12 @@ fn a_font_change_measures_and_lays_the_window_out_again() {
                 harness.pump();
                 revision() > before
             },
+        );
+        // That the revision grew does not say what was measured.
+        super::testing::pump_until(
+            "the caption laid out in the new font",
+            std::time::Duration::from_secs(5),
+            || caption.height() > height,
         );
         settings.set_gtk_font_name(previous.as_deref());
         harness.settle();
