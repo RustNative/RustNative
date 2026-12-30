@@ -115,7 +115,9 @@ type Pair = (String, String);
 struct References {
     /// Every table, and its root page: a table that is renamed keeps it.
     pages: BTreeMap<String, i64>,
-    refer: BTreeSet<Pair>,
+    /// Which columns of a table refer to which of another, in their order. A
+    /// key that names no column of the other one has none there.
+    refer: BTreeMap<Pair, Vec<(String, Option<String>)>>,
     /// How many rows refer to a row that is not there.
     dangling: BTreeMap<Pair, u64>,
     /// The tables SQLite checks no row of, as they refer to columns that are
@@ -130,13 +132,17 @@ impl References {
             .prepare("SELECT lower(name), rootpage FROM sqlite_schema WHERE type = 'table'")?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<BTreeMap<String, i64>>>()?;
-        let refer = connection
-            .prepare(
-                "SELECT lower(child.name), lower(key.\"table\") FROM sqlite_schema child, \
-                 pragma_foreign_key_list(child.name) key WHERE child.type = 'table'",
-            )?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<rusqlite::Result<BTreeSet<Pair>>>()?;
+        let mut refer = BTreeMap::<Pair, Vec<_>>::new();
+        let mut keys = connection.prepare(
+            "SELECT lower(child.name), lower(key.\"table\"), lower(key.\"from\"), lower(key.\"to\") \
+             FROM sqlite_schema child, pragma_foreign_key_list(child.name) key \
+             WHERE child.type = 'table' ORDER BY 1, 2, key.id, key.seq",
+        )?;
+        let mut keys = keys.query([])?;
+        while let Some(row) = keys.next()? {
+            let pair = (row.get(0)?, row.get(1)?);
+            refer.entry(pair).or_default().push((row.get(2)?, row.get(3)?));
+        }
         let (mut dangling, mut unchecked) = (BTreeMap::new(), BTreeSet::new());
         let mut check = connection.prepare(
             "SELECT lower(\"table\"), lower(parent), COUNT(*) FROM pragma_foreign_key_check(?1) \
@@ -176,7 +182,8 @@ impl References {
     /// it was renamed from.
     ///
     /// ponytail: a new table may be given the page of one that was dropped, and
-    /// is then taken for that one renamed. It can hide only its own new rows.
+    /// is then taken for that one renamed. For the rows it can hide only its own
+    /// new ones; [`closed`] asks for the same columns as well.
     fn named<'a>(&'a self, after: &'a Self, table: &'a String) -> &'a String {
         if self.pages.contains_key(table) {
             return table;
@@ -210,7 +217,7 @@ fn say<'a>(rows: impl IntoIterator<Item = (&'a Pair, u64)>) {
 fn closed(before: &References, after: &References) -> Vec<String> {
     let still = after
         .refer
-        .iter()
+        .keys()
         .map(|(table, parent)| {
             (before.named(after, table).clone(), before.named(after, parent).clone())
         })
@@ -218,28 +225,33 @@ fn closed(before: &References, after: &References) -> Vec<String> {
     // What `table` referred to, and was there.
     let sound = |table: &String| {
         let table = table.clone();
-        before
-            .refer
-            .iter()
-            .filter(move |(child, parent)| *child == table && before.pages.contains_key(parent))
+        before.refer.iter().filter(move |((child, parent), _)| {
+            *child == table && before.pages.contains_key(parent)
+        })
     };
     let mut closed = Vec::new();
     for table in &after.unchecked {
         let had = before.named(after, table);
-        if !before.unchecked.contains(had) && sound(had).any(|pair| still.contains(pair)) {
+        if !before.unchecked.contains(had) && sound(had).any(|(pair, _)| still.contains(pair)) {
             closed.push(format!("{table} refers to columns that are no key now"));
         }
     }
-    for (table, parent) in &after.refer {
+    for ((table, parent), columns) in &after.refer {
         if after.pages.contains_key(parent) {
             continue;
         }
         let had = before.named(after, table);
         // The parent was dropped; or it was renamed, which the reference
         // followed, and dropped under that name. A reference to a table that
-        // is still to be made is neither.
+        // is still to be made is neither. A new table may have the name or the
+        // page of one that was dropped, and refers by other columns.
+        // ponytail: by the same columns, it is refused though nothing is gone;
+        // a column renamed together with such a parent is not noticed.
         let same = before.pages.get(had) == after.pages.get(table);
-        if sound(had).any(|pair| pair.1 == *parent || (same && !still.contains(pair))) {
+        if sound(had).any(|(pair, was)| {
+            let same = same && was.iter().all(|column| columns.contains(column));
+            pair.1 == *parent || (same && !still.contains(pair))
+        }) {
             closed.push(format!("{table} refers to {parent}, which is gone"));
         }
     }

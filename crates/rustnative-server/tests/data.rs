@@ -897,11 +897,16 @@ fn a_migration_after_which_a_table_takes_no_row_is_refused() {
          DROP TABLE old;",
         "",
     );
+    let with_one_more = format!(
+        "ALTER TABLE members ADD COLUMN second INTEGER REFERENCES teams; {}",
+        in_the_wrong_order.0
+    );
     let dropped = ("DROP TABLE teams;", "");
     // Also with no member, as in the database it is written against.
     for (name, last, why) in [
         ("key", without_its_key, "members refers to columns that are no key now"),
         ("order", in_the_wrong_order, "members refers to old, which is gone"),
+        ("added", (with_one_more.as_str(), ""), "members refers to old, which is gone"),
         ("dropped", dropped, "members refers to teams, which is gone"),
     ] {
         let db = Db::memory(&format!("closed-{name}"), 1).unwrap();
@@ -923,6 +928,40 @@ fn a_migration_after_which_a_table_takes_no_row_is_refused() {
         ("DROP TABLE members; DROP TABLE teams;", ""),
     ]);
     assert_eq!(all.apply(&mut connection).unwrap().len(), 6);
+}
+
+// SQLite gives a new table the page of the one that was dropped before it, by
+// which one that was renamed is known.
+#[test]
+fn a_new_table_in_place_of_a_dropped_one_may_refer_to_one_made_later() {
+    let clubs = ("CREATE TABLE clubs (id INTEGER PRIMARY KEY);", "");
+    for (index, (table, column)) in [
+        ("crew", "club INTEGER REFERENCES clubs"),
+        ("members", "club INTEGER REFERENCES clubs"),
+        // The same column, which refers to what it did as well.
+        ("members", "team INTEGER REFERENCES teams REFERENCES clubs"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let up =
+            format!("DROP TABLE members; CREATE TABLE {table} (id INTEGER PRIMARY KEY, {column});");
+        let db = Db::memory(&format!("in-place-{index}"), 1).unwrap();
+        let mut connection = db.blocking_writer().unwrap();
+        let page = |connection: &rusqlite::Connection, table: &str| {
+            let sql = "SELECT rootpage FROM sqlite_schema WHERE name = ?1";
+            connection.query_row(sql, [table], |row| row.get::<_, i64>(0)).unwrap()
+        };
+        teams(&[]).apply(&mut connection).unwrap();
+        let had = page(&connection, "members");
+        let ran = teams(&[(&up, ""), clubs]).apply(&mut connection);
+        assert_eq!(
+            ran.map_err(|error| error.to_string()).map(|ran| ran.len()),
+            Ok(2),
+            "{table}: {column}"
+        );
+        assert_eq!(page(&connection, table), had, "{table} has the page of the dropped one");
+    }
 }
 
 static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
