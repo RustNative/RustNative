@@ -18,7 +18,8 @@
 //! event callback is registered with `on_<event>` and removed with
 //! `off_<event>`, and runs on the thread whose call raised the event once
 //! that call has returned — unless it was removed, or the instance freed,
-//! before its turn.
+//! before its turn. Once either has returned the callback runs on no thread
+//! any more, except where it was called from inside the callback itself.
 //!
 //! No name in a description can change what the generated code means
 //! (L5-F19): every name the generated code declares for itself starts with
@@ -153,6 +154,13 @@ pub fn c(idl: &Idl) -> String {
                 "Waits its turn behind other threads' calls into the instance;\n   after the wait limit it returns {upper}_TIMED_OUT and the instance\n   stays (a finalizer's free then leaks it)."
             )
         };
+        let free = if service.events.is_empty() {
+            free
+        } else {
+            format!(
+                "{free} It\n   waits for the callbacks that run on other threads, as removing each\n   would (see there)."
+            )
+        };
         let _ = writeln!(
             out,
             "/* [any thread] {free} */\nint32_t {}({handle} rn_self);",
@@ -185,7 +193,7 @@ pub fn c(idl: &Idl) -> String {
             let _ = writeln!(out, "typedef void (*{callback})({});", params.join(", "));
             let _ = writeln!(
                 out,
-                "/* [owner thread] Adds or removes a callback. It runs on the thread whose call\n   raised the event, once that call returns, unless it is removed or the\n   instance freed before its turn. */"
+                "/* [owner thread] Adds or removes a callback. It runs on the thread whose call\n   raised the event, once that call returns, unless it is removed or the\n   instance freed before its turn.\n   Removing it, or freeing the instance, waits until it runs on no other\n   thread any more, however long that takes; then what it uses may go. So\n   hold no lock that the callback takes, and do not call from a thread that\n   it waits for. From inside the callback itself either returns at once: it\n   does not start again, but what it uses must stay until it has returned,\n   on every thread it runs on. */"
             );
             for verb in ["on", "off"] {
                 let _ = writeln!(
@@ -386,9 +394,11 @@ pub fn csharp(idl: &Idl) -> String {
         internal Subscription(global::System.Action release) {{ rn_release = release; }}
         public void Dispose()
         {{
+            // Forgotten first: the handler, which this waits for, may dispose too.
             global::System.Action release = rn_release;
             rn_release = null;
-            if (release != null) release();
+            try {{ if (release != null) release(); }}
+            catch {{ rn_release = release; throw; }}
         }}
     }}
 "#
@@ -518,18 +528,18 @@ fn csharp_class(out: &mut String, idl: &Idl, service: &Service, namespace: &str,
         };
         let _ = writeln!(
             out,
-            "        /// <returns>The registration: disposing it removes the handler.</returns>\n        public global::System.IDisposable On{}({action} rn_handler)\n        {{\n            {delegate} rn_callback = ({}) => rn_handler({});\n{}\n            rn_callbacks.Add(rn_callback);\n            return new global::{namespace}.Subscription(() =>\n            {{\n                if (rn_handle != 0)\n                {{\n{}\n                }}\n                rn_callbacks.Remove(rn_callback);\n            }});\n        }}\n",
+            "        /// <returns>The registration: disposing it removes the handler, and waits until it runs on no other thread. Hold no lock then that the handler takes.</returns>\n        public global::System.IDisposable On{}({action} rn_handler)\n        {{\n            {delegate} rn_callback = ({}) => rn_handler({});\n{}\n            rn_callbacks.Add(rn_callback);\n            return new global::{namespace}.Subscription(() =>\n            {{\n                // Freed, or about to be: the delegate stays, for the library may\n                // still call it.\n                if (rn_handle == 0) return;\n{}\n                rn_callbacks.Remove(rn_callback);\n            }});\n        }}\n",
             pascal(&event.name),
             lambda_params.join(", "),
             forwarded.join(", "),
             cs_call(native, &register("on"), "            ", "rn_status"),
-            cs_call(native, &register("off"), "                    ", "rn_off_status")
+            cs_call(native, &register("off"), "                ", "rn_off_status")
         );
     }
     let free = symbol(idl, service, "free");
     let _ = writeln!(
         out,
-        "        public void Dispose()\n        {{\n            if (rn_handle == 0) return;\n            {native}.Check({native}.{free}(rn_handle));\n            rn_handle = 0;\n            global::System.GC.SuppressFinalize(this);\n        }}\n\n        // A forgotten Dispose: the library frees the instance from this\n        // thread, or, for an owner-thread service, on its owner thread at\n        // that thread's next call (L5-F20).\n        ~{name}()\n        {{\n            if (rn_handle != 0) {native}.{free}(rn_handle);\n        }}\n    }}\n"
+        "        public void Dispose()\n        {{\n            if (rn_handle == 0) return;\n            // Forgotten first: a handler, which this waits for, may dispose too.\n            ulong rn_freed = rn_handle;\n            rn_handle = 0;\n            try {{ {native}.Check({native}.{free}(rn_freed)); }}\n            catch {{ rn_handle = rn_freed; throw; }}\n            global::System.GC.SuppressFinalize(this);\n        }}\n\n        // A forgotten Dispose: the library frees the instance from this\n        // thread, or, for an owner-thread service, on its owner thread at\n        // that thread's next call (L5-F20).\n        ~{name}()\n        {{\n            if (rn_handle != 0) {native}.{free}(rn_handle);\n        }}\n    }}\n"
     );
 }
 
@@ -694,7 +704,7 @@ fn rust_service(out: &mut String, service: &Service) {
     }
     let _ = writeln!(
         out,
-        "    rn_raised: ::core::cell::RefCell<::std::vec::Vec<{RUNTIME}::Raised>>,\n}}\n\n{NAMING}\nimpl {name}Events {{"
+        "    rn_raised: ::core::cell::RefCell<::std::vec::Vec<{RUNTIME}::Raised>>,\n    rn_deliveries: {RUNTIME}::Deliveries,\n}}\n\n{NAMING}\nimpl {name}Events {{"
     );
     for event in &service.events {
         rust_doc(out, &event.doc, "    ");
@@ -722,7 +732,7 @@ fn rust_service(out: &mut String, service: &Service) {
         }
         let _ = writeln!(
             out,
-            "    /// Raises `{event}`: every registered callback runs on this thread once\n    /// the call raising it has returned, so it may call back into the instance.\n    pub fn {event}(&self{comma}{params}) {{\n{conversions}        for (rn_callback, rn_context, rn_registration) in &self.{event} {{\n            let (rn_callback, rn_context) = (*rn_callback, *rn_context);\n{copies}            self.rn_raised.borrow_mut().push({RUNTIME}::Raised::new(rn_registration, move || {{\n                // SAFETY: the host registered `rn_callback` with `rn_context` for\n                // this event, and its contract keeps both valid until it\n                // unregisters them or frees the instance — and the delivery\n                // checks both are still so.\n                unsafe {{ rn_callback({arguments}) }};\n            }}));\n        }}\n    }}",
+            "    /// Raises `{event}`: every registered callback runs on this thread once\n    /// the call raising it has returned, so it may call back into the instance.\n    pub fn {event}(&self{comma}{params}) {{\n{conversions}        for (rn_callback, rn_context, rn_registration) in &self.{event} {{\n            let (rn_callback, rn_context) = (*rn_callback, *rn_context);\n{copies}            self.rn_raised.borrow_mut().push({RUNTIME}::Raised::new(rn_registration, move || {{\n                // SAFETY: the host registered `rn_callback` with `rn_context` for\n                // this event, and its contract keeps both valid until it\n                // unregisters them or frees the instance, each of which\n                // waits for this run of it to end.\n                unsafe {{ rn_callback({arguments}) }};\n            }}));\n        }}\n    }}",
             event = event.name,
             comma = if params.is_empty() { "" } else { ", " },
             params = params.join(", "),
@@ -731,7 +741,7 @@ fn rust_service(out: &mut String, service: &Service) {
     }
     let _ = writeln!(
         out,
-        "    #[doc(hidden)]\n    pub fn rn_take_raised(&self) -> ::std::vec::Vec<{RUNTIME}::Raised> {{\n        self.rn_raised.take()\n    }}\n}}\n"
+        "    #[doc(hidden)]\n    pub fn rn_take_raised(&self) -> ::std::vec::Vec<{RUNTIME}::Raised> {{\n        self.rn_raised.take()\n    }}\n\n    #[doc(hidden)]\n    pub const fn rn_deliveries(&self) -> &{RUNTIME}::Deliveries {{\n        &self.rn_deliveries\n    }}\n}}\n"
     );
     // The trait.
     rust_doc(out, &service.doc, "");
@@ -792,7 +802,7 @@ fn rust_service_shims(out: &mut String, idl: &Idl, service: &Service, attributes
     let arguments: Vec<String> = service.constructor.iter().map(arg).collect();
     let _ = writeln!(
         out,
-        "{attributes}\n        pub unsafe extern \"C\" fn {}({}) -> {status} {{\n            {RUNTIME}::guard(|| {{\n{}                let rn_value = <{ty} as {name}>::new({});\n                let rn_handle = {table}.insert({name}Instance {{\n                    value: rn_value,\n                    events: <{name}Events as ::core::default::Default>::default(),\n                }});\n                // SAFETY: the header's contract: `rn_out` is valid for one handle.\n                unsafe {{ {RUNTIME}::write(rn_out, rn_handle) }}\n            }})\n        }}\n",
+        "{attributes}\n        pub unsafe extern \"C\" fn {}({}) -> {status} {{\n            {RUNTIME}::guard(|| {{\n{}                let rn_value = <{ty} as {name}>::new({});\n                let rn_events = <{name}Events as ::core::default::Default>::default();\n                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());\n                let rn_handle = {table}.insert({name}Instance {{ value: rn_value, events: rn_events }}, &rn_deliveries);\n                // SAFETY: the header's contract: `rn_out` is valid for one handle.\n                unsafe {{ {RUNTIME}::write(rn_out, rn_handle) }}\n            }})\n        }}\n",
         symbol(idl, service, "new"),
         params.join(", "),
         rust_prologue(&service.constructor),
@@ -826,7 +836,7 @@ fn rust_service_shims(out: &mut String, idl: &Idl, service: &Service, attributes
         }
         let result = if method.returns.is_some() { "rn_result" } else { "()" };
         let call = format!(
-            "                let ({result}, rn_raised) = {table}.with(rn_this, {RUNTIME}::Affinity::{affinity}, |rn_instance| {{\n                    let {name}Instance {{ value: rn_value, events: rn_events }} = rn_instance;\n                    let rn_result = <{ty} as {name}>::{}({});\n                    (rn_result, rn_events.rn_take_raised())\n                }})?;\n                for rn_raised in rn_raised {{\n                    rn_raised.deliver(|| {table}.contains(rn_this));\n                }}",
+            "                let ({result}, rn_raised) = {table}.with(rn_this, {RUNTIME}::Affinity::{affinity}, |rn_instance| {{\n                    let {name}Instance {{ value: rn_value, events: rn_events }} = rn_instance;\n                    let rn_result = <{ty} as {name}>::{}({});\n                    (rn_result, rn_events.rn_take_raised())\n                }})?;\n                for rn_raised in rn_raised {{\n                    rn_raised.deliver();\n                }}",
             method.name,
             arguments.join(", ")
         );
@@ -860,7 +870,7 @@ fn rust_service_shims(out: &mut String, idl: &Idl, service: &Service, attributes
         );
         let _ = writeln!(
             out,
-            "{attributes}\n        pub extern \"C\" fn {on}(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<{callback}>, rn_context: *mut ::core::ffi::c_void) -> {status} {{\n{prologue}\n                {table}.with(rn_this, {RUNTIME}::Affinity::Owner, |rn_instance| {{\n                    rn_instance.events.{field}.push((rn_callback, rn_context, {RUNTIME}::Registration::new()));\n                }})\n            }})\n        }}\n\n{attributes}\n        pub extern \"C\" fn {off}(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<{callback}>, rn_context: *mut ::core::ffi::c_void) -> {status} {{\n{prologue}\n                let rn_removed = {table}.with(rn_this, {RUNTIME}::Affinity::Owner, |rn_instance| {{\n                    let rn_list = &mut rn_instance.events.{field};\n                    let rn_before = rn_list.len();\n                    // An event raised before this, not yet delivered, is not delivered.\n                    rn_list.retain(|(rn_registered, rn_with, rn_registration)| {{\n                        let rn_keep = *rn_registered as ::core::primitive::usize != rn_callback as ::core::primitive::usize\n                            || *rn_with != rn_context;\n                        if !rn_keep {{\n                            rn_registration.end();\n                        }}\n                        rn_keep\n                    }});\n                    rn_before - rn_list.len()\n                }})?;\n                if rn_removed == 0 {{\n                    return ::core::result::Result::Err({RUNTIME}::fail({RUNTIME}::status::INVALID_ARGUMENT, \"that callback is not registered\"));\n                }}\n                ::core::result::Result::Ok(())\n            }})\n        }}\n",
+            "{attributes}\n        pub extern \"C\" fn {on}(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<{callback}>, rn_context: *mut ::core::ffi::c_void) -> {status} {{\n{prologue}\n                {table}.with(rn_this, {RUNTIME}::Affinity::Owner, |rn_instance| {{\n                    let rn_registration = rn_instance.events.rn_deliveries().register(\"{field}\");\n                    rn_instance.events.{field}.push((rn_callback, rn_context, rn_registration));\n                }})\n            }})\n        }}\n\n{attributes}\n        pub extern \"C\" fn {off}(rn_this: ::core::primitive::u64, rn_callback: ::core::option::Option<{callback}>, rn_context: *mut ::core::ffi::c_void) -> {status} {{\n{prologue}\n                let rn_removed = {table}.with(rn_this, {RUNTIME}::Affinity::Owner, |rn_instance| {{\n                    let mut rn_removed = ::std::vec::Vec::new();\n                    // An event raised before this, not yet delivered, is not delivered.\n                    rn_instance.events.{field}.retain(|(rn_registered, rn_with, rn_registration)| {{\n                        let rn_keep = *rn_registered as ::core::primitive::usize != rn_callback as ::core::primitive::usize\n                            || *rn_with != rn_context;\n                        if !rn_keep {{\n                            rn_registration.end();\n                            rn_removed.push(::core::clone::Clone::clone(rn_registration));\n                        }}\n                        rn_keep\n                    }});\n                    rn_removed\n                }})?;\n                if rn_removed.is_empty() {{\n                    return ::core::result::Result::Err({RUNTIME}::fail({RUNTIME}::status::INVALID_ARGUMENT, \"that callback is not registered\"));\n                }}\n                // The instance is free again: the callback may be waiting for it.\n                for rn_registration in &rn_removed {{\n                    rn_registration.wait();\n                }}\n                ::core::result::Result::Ok(())\n            }})\n        }}\n",
             on = symbol(idl, service, &format!("on_{}", event.name)),
             off = symbol(idl, service, &format!("off_{}", event.name)),
         );
@@ -961,6 +971,11 @@ mod tests {
             assert!(bindings.contains(member), "{member}\n{bindings}");
         }
         assert!(!bindings.contains("using "), "every type is named by its full path");
+        // A handler that disposes while `free` waits for it finds no handle.
+        let (_, dispose) = bindings.split_once("ulong rn_freed = rn_handle;").unwrap();
+        let at = |text: &str| dispose.find(text).unwrap_or_else(|| panic!("{text}\n{dispose}"));
+        let (forgotten, freed) = (at("rn_handle = 0;"), at("Counter_free(rn_freed)"));
+        assert!(forgotten < freed && freed < at("catch { rn_handle = rn_freed; throw; }"));
         // R7: every call through the handle keeps the wrapper alive until
         // it returns: three methods, and `on` and `off`.
         assert_eq!(bindings.matches("global::System.GC.KeepAlive(this);").count(), 5, "{bindings}");
@@ -976,7 +991,7 @@ mod tests {
             "static RN_COUNTER_COUNTER_INSTANCES",
             "fn increment(&mut self, rn_events: &CounterEvents) -> ::core::primitive::u32;",
             "macro_rules! export_counter",
-            "rn_raised.deliver(|| RN_COUNTER_COUNTER_INSTANCES.contains(rn_this));",
+            "rn_raised.deliver();",
         ] {
             assert!(shims.contains(item), "{item}\n{shims}");
         }

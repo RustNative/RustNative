@@ -29,7 +29,9 @@ typedef uint64_t rn_lib_Send;
 int32_t rn_lib_Send_new(uint32_t rn_arg_LIB_OK, int32_t rn_arg_INT32_MAX, uint64_t rn_arg_UINT64_C, uint8_t rn_arg_LIB_H, const char* rn_arg_NULL, int64_t rn_arg_EOF, double rn_arg_LIB_SEND_INSTANCES, rn_lib_Send* rn_out);
 /* [any thread] Waits its turn behind other threads' calls into the instance;
    after the wait limit it returns RN_LIB_TIMED_OUT and the instance
-   stays (a finalizer's free then leaks it). */
+   stays (a finalizer's free then leaks it). It
+   waits for the callbacks that run on other threads, as removing each
+   would (see there). */
 int32_t rn_lib_Send_free(rn_lib_Send rn_self);
 /* [any thread] */
 int32_t rn_lib_Send_ok(rn_lib_Send rn_self, uint32_t rn_arg_Ok, int32_t rn_arg_Err, uint64_t rn_arg_Some, uint8_t rn_arg_None, uint32_t* rn_out);
@@ -44,13 +46,25 @@ int32_t rn_lib_Send_drop(rn_lib_Send rn_self, double* rn_out);
 typedef void (*rn_lib_Send_value_fn)(void* rn_context, uint32_t rn_arg_Ok, const char* rn_arg_None, uint8_t rn_arg_events, int64_t rn_arg_context, double rn_arg_callback, uint64_t rn_arg_LIB_OK);
 /* [owner thread] Adds or removes a callback. It runs on the thread whose call
    raised the event, once that call returns, unless it is removed or the
-   instance freed before its turn. */
+   instance freed before its turn.
+   Removing it, or freeing the instance, waits until it runs on no other
+   thread any more, however long that takes; then what it uses may go. So
+   hold no lock that the callback takes, and do not call from a thread that
+   it waits for. From inside the callback itself either returns at once: it
+   does not start again, but what it uses must stay until it has returned,
+   on every thread it runs on. */
 int32_t rn_lib_Send_on_value(rn_lib_Send rn_self, rn_lib_Send_value_fn rn_callback, void* rn_context);
 int32_t rn_lib_Send_off_value(rn_lib_Send rn_self, rn_lib_Send_value_fn rn_callback, void* rn_context);
 typedef void (*rn_lib_Send_raised_fn)(void* rn_context);
 /* [owner thread] Adds or removes a callback. It runs on the thread whose call
    raised the event, once that call returns, unless it is removed or the
-   instance freed before its turn. */
+   instance freed before its turn.
+   Removing it, or freeing the instance, waits until it runs on no other
+   thread any more, however long that takes; then what it uses may go. So
+   hold no lock that the callback takes, and do not call from a thread that
+   it waits for. From inside the callback itself either returns at once: it
+   does not start again, but what it uses must stay until it has returned,
+   on every thread it runs on. */
 int32_t rn_lib_Send_on_raised(rn_lib_Send rn_self, rn_lib_Send_raised_fn rn_callback, void* rn_context);
 int32_t rn_lib_Send_off_raised(rn_lib_Send rn_self, rn_lib_Send_raised_fn rn_callback, void* rn_context);
 
@@ -58,14 +72,22 @@ typedef uint64_t rn_lib_Sized;
 
 int32_t rn_lib_Sized_new(uint32_t rn_arg_Sized, rn_lib_Sized* rn_out);
 /* [any thread] From another thread it ends the handle at once, and the owner
-   thread drops the instance at its next call into this service. */
+   thread drops the instance at its next call into this service. It
+   waits for the callbacks that run on other threads, as removing each
+   would (see there). */
 int32_t rn_lib_Sized_free(rn_lib_Sized rn_self);
 /* [owner thread] */
 int32_t rn_lib_Sized_clone(rn_lib_Sized rn_self, char** rn_out);
 typedef void (*rn_lib_Sized_take_raised_fn)(void* rn_context, uint8_t rn_arg_Some);
 /* [owner thread] Adds or removes a callback. It runs on the thread whose call
    raised the event, once that call returns, unless it is removed or the
-   instance freed before its turn. */
+   instance freed before its turn.
+   Removing it, or freeing the instance, waits until it runs on no other
+   thread any more, however long that takes; then what it uses may go. So
+   hold no lock that the callback takes, and do not call from a thread that
+   it waits for. From inside the callback itself either returns at once: it
+   does not start again, but what it uses must stay until it has returned,
+   on every thread it runs on. */
 int32_t rn_lib_Sized_on_take_raised(rn_lib_Sized rn_self, rn_lib_Sized_take_raised_fn rn_callback, void* rn_context);
 int32_t rn_lib_Sized_off_take_raised(rn_lib_Sized rn_self, rn_lib_Sized_take_raised_fn rn_callback, void* rn_context);
 
@@ -138,14 +160,22 @@ typedef uint64_t rn_lib_Clone;
 
 int32_t rn_lib_Clone_new(rn_lib_Clone* rn_out);
 /* [any thread] From another thread it ends the handle at once, and the owner
-   thread drops the instance at its next call into this service. */
+   thread drops the instance at its next call into this service. It
+   waits for the callbacks that run on other threads, as removing each
+   would (see there). */
 int32_t rn_lib_Clone_free(rn_lib_Clone rn_self);
 /* [owner thread] */
 int32_t rn_lib_Clone_fire(rn_lib_Clone rn_self);
 typedef void (*rn_lib_Clone_changed_fn)(void* rn_context, const char* rn_arg_value);
 /* [owner thread] Adds or removes a callback. It runs on the thread whose call
    raised the event, once that call returns, unless it is removed or the
-   instance freed before its turn. */
+   instance freed before its turn.
+   Removing it, or freeing the instance, waits until it runs on no other
+   thread any more, however long that takes; then what it uses may go. So
+   hold no lock that the callback takes, and do not call from a thread that
+   it waits for. From inside the callback itself either returns at once: it
+   does not start again, but what it uses must stay until it has returned,
+   on every thread it runs on. */
 int32_t rn_lib_Clone_on_changed(rn_lib_Clone rn_self, rn_lib_Clone_changed_fn rn_callback, void* rn_context);
 int32_t rn_lib_Clone_off_changed(rn_lib_Clone rn_self, rn_lib_Clone_changed_fn rn_callback, void* rn_context);
 
@@ -162,14 +192,22 @@ typedef uint64_t rn_lib_Action;
 
 int32_t rn_lib_Action_new(uint32_t rn_arg_Action, rn_lib_Action* rn_out);
 /* [any thread] From another thread it ends the handle at once, and the owner
-   thread drops the instance at its next call into this service. */
+   thread drops the instance at its next call into this service. It
+   waits for the callbacks that run on other threads, as removing each
+   would (see there). */
 int32_t rn_lib_Action_free(rn_lib_Action rn_self);
 /* [owner thread] */
 int32_t rn_lib_Action_fire(rn_lib_Action rn_self);
 typedef void (*rn_lib_Action_act_fn)(void* rn_context, uint8_t rn_arg_Action);
 /* [owner thread] Adds or removes a callback. It runs on the thread whose call
    raised the event, once that call returns, unless it is removed or the
-   instance freed before its turn. */
+   instance freed before its turn.
+   Removing it, or freeing the instance, waits until it runs on no other
+   thread any more, however long that takes; then what it uses may go. So
+   hold no lock that the callback takes, and do not call from a thread that
+   it waits for. From inside the callback itself either returns at once: it
+   does not start again, but what it uses must stay until it has returned,
+   on every thread it runs on. */
 int32_t rn_lib_Action_on_act(rn_lib_Action rn_self, rn_lib_Action_act_fn rn_callback, void* rn_context);
 int32_t rn_lib_Action_off_act(rn_lib_Action rn_self, rn_lib_Action_act_fn rn_callback, void* rn_context);
 

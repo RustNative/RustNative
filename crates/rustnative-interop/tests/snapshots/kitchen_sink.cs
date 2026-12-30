@@ -103,9 +103,11 @@ namespace Sink.Interop
         internal Subscription(global::System.Action release) { rn_release = release; }
         public void Dispose()
         {
+            // Forgotten first: the handler, which this waits for, may dispose too.
             global::System.Action release = rn_release;
             rn_release = null;
-            if (release != null) release();
+            try { if (release != null) release(); }
+            catch { rn_release = release; throw; }
         }
     }
 
@@ -192,7 +194,7 @@ namespace Sink.Interop
             return global::Sink.Interop.Native.TakeUtf8(rn_result);
         }
 
-        /// <summary>Adds one, from any thread.</summary>
+        /// <summary>Adds one, from any thread, and raises `empty`.</summary>
         public ulong Bump()
         {
             ulong rn_result;
@@ -228,7 +230,7 @@ namespace Sink.Interop
         }
 
         /// <summary>Raised by `fire`.</summary>
-        /// <returns>The registration: disposing it removes the handler.</returns>
+        /// <returns>The registration: disposing it removes the handler, and waits until it runs on no other thread. Hold no lock then that the handler takes.</returns>
         public global::System.IDisposable OnFired(global::System.Action<string, bool, uint> rn_handler)
         {
             global::Sink.Interop.MixedFiredFn rn_callback = (rn_context, @label, @flag, @count) => rn_handler(global::Sink.Interop.Native.Utf8(@label), @flag != 0, @count);
@@ -238,17 +240,17 @@ namespace Sink.Interop
             rn_callbacks.Add(rn_callback);
             return new global::Sink.Interop.Subscription(() =>
             {
-                if (rn_handle != 0)
-                {
-                    int rn_off_status = global::Sink.Interop.Native.rn_sink_Mixed_off_fired(rn_handle, rn_callback, global::System.IntPtr.Zero);
-                    global::System.GC.KeepAlive(this);
-                    global::Sink.Interop.Native.Check(rn_off_status);
-                }
+                // Freed, or about to be: the delegate stays, for the library may
+                // still call it.
+                if (rn_handle == 0) return;
+                int rn_off_status = global::Sink.Interop.Native.rn_sink_Mixed_off_fired(rn_handle, rn_callback, global::System.IntPtr.Zero);
+                global::System.GC.KeepAlive(this);
+                global::Sink.Interop.Native.Check(rn_off_status);
                 rn_callbacks.Remove(rn_callback);
             });
         }
 
-        /// <returns>The registration: disposing it removes the handler.</returns>
+        /// <returns>The registration: disposing it removes the handler, and waits until it runs on no other thread. Hold no lock then that the handler takes.</returns>
         public global::System.IDisposable OnEmpty(global::System.Action rn_handler)
         {
             global::Sink.Interop.MixedEmptyFn rn_callback = (rn_context) => rn_handler();
@@ -258,12 +260,12 @@ namespace Sink.Interop
             rn_callbacks.Add(rn_callback);
             return new global::Sink.Interop.Subscription(() =>
             {
-                if (rn_handle != 0)
-                {
-                    int rn_off_status = global::Sink.Interop.Native.rn_sink_Mixed_off_empty(rn_handle, rn_callback, global::System.IntPtr.Zero);
-                    global::System.GC.KeepAlive(this);
-                    global::Sink.Interop.Native.Check(rn_off_status);
-                }
+                // Freed, or about to be: the delegate stays, for the library may
+                // still call it.
+                if (rn_handle == 0) return;
+                int rn_off_status = global::Sink.Interop.Native.rn_sink_Mixed_off_empty(rn_handle, rn_callback, global::System.IntPtr.Zero);
+                global::System.GC.KeepAlive(this);
+                global::Sink.Interop.Native.Check(rn_off_status);
                 rn_callbacks.Remove(rn_callback);
             });
         }
@@ -271,8 +273,11 @@ namespace Sink.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Sink.Interop.Native.Check(global::Sink.Interop.Native.rn_sink_Mixed_free(rn_handle));
+            // Forgotten first: a handler, which this waits for, may dispose too.
+            ulong rn_freed = rn_handle;
             rn_handle = 0;
+            try { global::Sink.Interop.Native.Check(global::Sink.Interop.Native.rn_sink_Mixed_free(rn_freed)); }
+            catch { rn_handle = rn_freed; throw; }
             global::System.GC.SuppressFinalize(this);
         }
 
@@ -316,7 +321,7 @@ namespace Sink.Interop
             global::Sink.Interop.Native.Check(rn_status);
         }
 
-        /// <returns>The registration: disposing it removes the handler.</returns>
+        /// <returns>The registration: disposing it removes the handler, and waits until it runs on no other thread. Hold no lock then that the handler takes.</returns>
         public global::System.IDisposable OnRenamed(global::System.Action<string> rn_handler)
         {
             global::Sink.Interop.LocalRenamedFn rn_callback = (rn_context, @name) => rn_handler(global::Sink.Interop.Native.Utf8(@name));
@@ -326,12 +331,12 @@ namespace Sink.Interop
             rn_callbacks.Add(rn_callback);
             return new global::Sink.Interop.Subscription(() =>
             {
-                if (rn_handle != 0)
-                {
-                    int rn_off_status = global::Sink.Interop.Native.rn_sink_Local_off_renamed(rn_handle, rn_callback, global::System.IntPtr.Zero);
-                    global::System.GC.KeepAlive(this);
-                    global::Sink.Interop.Native.Check(rn_off_status);
-                }
+                // Freed, or about to be: the delegate stays, for the library may
+                // still call it.
+                if (rn_handle == 0) return;
+                int rn_off_status = global::Sink.Interop.Native.rn_sink_Local_off_renamed(rn_handle, rn_callback, global::System.IntPtr.Zero);
+                global::System.GC.KeepAlive(this);
+                global::Sink.Interop.Native.Check(rn_off_status);
                 rn_callbacks.Remove(rn_callback);
             });
         }
@@ -339,8 +344,11 @@ namespace Sink.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Sink.Interop.Native.Check(global::Sink.Interop.Native.rn_sink_Local_free(rn_handle));
+            // Forgotten first: a handler, which this waits for, may dispose too.
+            ulong rn_freed = rn_handle;
             rn_handle = 0;
+            try { global::Sink.Interop.Native.Check(global::Sink.Interop.Native.rn_sink_Local_free(rn_freed)); }
+            catch { rn_handle = rn_freed; throw; }
             global::System.GC.SuppressFinalize(this);
         }
 

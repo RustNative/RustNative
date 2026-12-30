@@ -15,6 +15,7 @@ pub struct SendEvents {
     value: ::std::vec::Vec<(SendValueFn, ::core::primitive::usize, ::rustnative_interop::runtime::Registration)>,
     raised: ::std::vec::Vec<(SendRaisedFn, ::core::primitive::usize, ::rustnative_interop::runtime::Registration)>,
     rn_raised: ::core::cell::RefCell<::std::vec::Vec<::rustnative_interop::runtime::Raised>>,
+    rn_deliveries: ::rustnative_interop::runtime::Deliveries,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
@@ -29,8 +30,8 @@ impl SendEvents {
             self.rn_raised.borrow_mut().push(::rustnative_interop::runtime::Raised::new(rn_registration, move || {
                 // SAFETY: the host registered `rn_callback` with `rn_context` for
                 // this event, and its contract keeps both valid until it
-                // unregisters them or frees the instance — and the delivery
-                // checks both are still so.
+                // unregisters them or frees the instance, each of which
+                // waits for this run of it to end.
                 unsafe { rn_callback(rn_context as *mut ::core::ffi::c_void, rn_arg_Ok, rn_arg_None.as_ptr(), ::core::convert::From::from(rn_arg_events), rn_arg_context, rn_arg_callback, rn_arg_LIB_OK) };
             }));
         }
@@ -43,8 +44,8 @@ impl SendEvents {
             self.rn_raised.borrow_mut().push(::rustnative_interop::runtime::Raised::new(rn_registration, move || {
                 // SAFETY: the host registered `rn_callback` with `rn_context` for
                 // this event, and its contract keeps both valid until it
-                // unregisters them or frees the instance — and the delivery
-                // checks both are still so.
+                // unregisters them or frees the instance, each of which
+                // waits for this run of it to end.
                 unsafe { rn_callback(rn_context as *mut ::core::ffi::c_void) };
             }));
         }
@@ -52,6 +53,11 @@ impl SendEvents {
     #[doc(hidden)]
     pub fn rn_take_raised(&self) -> ::std::vec::Vec<::rustnative_interop::runtime::Raised> {
         self.rn_raised.take()
+    }
+
+    #[doc(hidden)]
+    pub const fn rn_deliveries(&self) -> &::rustnative_interop::runtime::Deliveries {
+        &self.rn_deliveries
     }
 }
 
@@ -87,6 +93,7 @@ pub type SizedTakeRaisedFn = unsafe extern "C" fn(*mut ::core::ffi::c_void, ::co
 pub struct SizedEvents {
     take_raised: ::std::vec::Vec<(SizedTakeRaisedFn, ::core::primitive::usize, ::rustnative_interop::runtime::Registration)>,
     rn_raised: ::core::cell::RefCell<::std::vec::Vec<::rustnative_interop::runtime::Raised>>,
+    rn_deliveries: ::rustnative_interop::runtime::Deliveries,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
@@ -99,8 +106,8 @@ impl SizedEvents {
             self.rn_raised.borrow_mut().push(::rustnative_interop::runtime::Raised::new(rn_registration, move || {
                 // SAFETY: the host registered `rn_callback` with `rn_context` for
                 // this event, and its contract keeps both valid until it
-                // unregisters them or frees the instance — and the delivery
-                // checks both are still so.
+                // unregisters them or frees the instance, each of which
+                // waits for this run of it to end.
                 unsafe { rn_callback(rn_context as *mut ::core::ffi::c_void, ::core::convert::From::from(rn_arg_Some)) };
             }));
         }
@@ -108,6 +115,11 @@ impl SizedEvents {
     #[doc(hidden)]
     pub fn rn_take_raised(&self) -> ::std::vec::Vec<::rustnative_interop::runtime::Raised> {
         self.rn_raised.take()
+    }
+
+    #[doc(hidden)]
+    pub const fn rn_deliveries(&self) -> &::rustnative_interop::runtime::Deliveries {
+        &self.rn_deliveries
     }
 }
 
@@ -132,6 +144,7 @@ pub struct SizedInstance<T> {
 #[derive(Default)]
 pub struct u8Events {
     rn_raised: ::core::cell::RefCell<::std::vec::Vec<::rustnative_interop::runtime::Raised>>,
+    rn_deliveries: ::rustnative_interop::runtime::Deliveries,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
@@ -139,6 +152,11 @@ impl u8Events {
     #[doc(hidden)]
     pub fn rn_take_raised(&self) -> ::std::vec::Vec<::rustnative_interop::runtime::Raised> {
         self.rn_raised.take()
+    }
+
+    #[doc(hidden)]
+    pub const fn rn_deliveries(&self) -> &::rustnative_interop::runtime::Deliveries {
+        &self.rn_deliveries
     }
 }
 
@@ -163,6 +181,7 @@ pub struct u8Instance<T> {
 #[derive(Default)]
 pub struct strEvents {
     rn_raised: ::core::cell::RefCell<::std::vec::Vec<::rustnative_interop::runtime::Raised>>,
+    rn_deliveries: ::rustnative_interop::runtime::Deliveries,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
@@ -170,6 +189,11 @@ impl strEvents {
     #[doc(hidden)]
     pub fn rn_take_raised(&self) -> ::std::vec::Vec<::rustnative_interop::runtime::Raised> {
         self.rn_raised.take()
+    }
+
+    #[doc(hidden)]
+    pub const fn rn_deliveries(&self) -> &::rustnative_interop::runtime::Deliveries {
+        &self.rn_deliveries
     }
 }
 
@@ -193,6 +217,7 @@ pub struct strInstance<T> {
 #[derive(Default)]
 pub struct i32Events {
     rn_raised: ::core::cell::RefCell<::std::vec::Vec<::rustnative_interop::runtime::Raised>>,
+    rn_deliveries: ::rustnative_interop::runtime::Deliveries,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
@@ -200,6 +225,11 @@ impl i32Events {
     #[doc(hidden)]
     pub fn rn_take_raised(&self) -> ::std::vec::Vec<::rustnative_interop::runtime::Raised> {
         self.rn_raised.take()
+    }
+
+    #[doc(hidden)]
+    pub const fn rn_deliveries(&self) -> &::rustnative_interop::runtime::Deliveries {
+        &self.rn_deliveries
     }
 }
 
@@ -223,6 +253,7 @@ pub struct i32Instance<T> {
 #[derive(Default)]
 pub struct usizeEvents {
     rn_raised: ::core::cell::RefCell<::std::vec::Vec<::rustnative_interop::runtime::Raised>>,
+    rn_deliveries: ::rustnative_interop::runtime::Deliveries,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
@@ -230,6 +261,11 @@ impl usizeEvents {
     #[doc(hidden)]
     pub fn rn_take_raised(&self) -> ::std::vec::Vec<::rustnative_interop::runtime::Raised> {
         self.rn_raised.take()
+    }
+
+    #[doc(hidden)]
+    pub const fn rn_deliveries(&self) -> &::rustnative_interop::runtime::Deliveries {
+        &self.rn_deliveries
     }
 }
 
@@ -253,6 +289,7 @@ pub struct usizeInstance<T> {
 #[derive(Default)]
 pub struct OkEvents {
     rn_raised: ::core::cell::RefCell<::std::vec::Vec<::rustnative_interop::runtime::Raised>>,
+    rn_deliveries: ::rustnative_interop::runtime::Deliveries,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
@@ -260,6 +297,11 @@ impl OkEvents {
     #[doc(hidden)]
     pub fn rn_take_raised(&self) -> ::std::vec::Vec<::rustnative_interop::runtime::Raised> {
         self.rn_raised.take()
+    }
+
+    #[doc(hidden)]
+    pub const fn rn_deliveries(&self) -> &::rustnative_interop::runtime::Deliveries {
+        &self.rn_deliveries
     }
 }
 
@@ -283,6 +325,7 @@ pub struct OkInstance<T> {
 #[derive(Default)]
 pub struct NoneEvents {
     rn_raised: ::core::cell::RefCell<::std::vec::Vec<::rustnative_interop::runtime::Raised>>,
+    rn_deliveries: ::rustnative_interop::runtime::Deliveries,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
@@ -290,6 +333,11 @@ impl NoneEvents {
     #[doc(hidden)]
     pub fn rn_take_raised(&self) -> ::std::vec::Vec<::rustnative_interop::runtime::Raised> {
         self.rn_raised.take()
+    }
+
+    #[doc(hidden)]
+    pub const fn rn_deliveries(&self) -> &::rustnative_interop::runtime::Deliveries {
+        &self.rn_deliveries
     }
 }
 
@@ -313,6 +361,7 @@ pub struct NoneInstance<T> {
 #[derive(Default)]
 pub struct SomeEvents {
     rn_raised: ::core::cell::RefCell<::std::vec::Vec<::rustnative_interop::runtime::Raised>>,
+    rn_deliveries: ::rustnative_interop::runtime::Deliveries,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
@@ -320,6 +369,11 @@ impl SomeEvents {
     #[doc(hidden)]
     pub fn rn_take_raised(&self) -> ::std::vec::Vec<::rustnative_interop::runtime::Raised> {
         self.rn_raised.take()
+    }
+
+    #[doc(hidden)]
+    pub const fn rn_deliveries(&self) -> &::rustnative_interop::runtime::Deliveries {
+        &self.rn_deliveries
     }
 }
 
@@ -343,6 +397,7 @@ pub struct SomeInstance<T> {
 #[derive(Default)]
 pub struct ErrEvents {
     rn_raised: ::core::cell::RefCell<::std::vec::Vec<::rustnative_interop::runtime::Raised>>,
+    rn_deliveries: ::rustnative_interop::runtime::Deliveries,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
@@ -350,6 +405,11 @@ impl ErrEvents {
     #[doc(hidden)]
     pub fn rn_take_raised(&self) -> ::std::vec::Vec<::rustnative_interop::runtime::Raised> {
         self.rn_raised.take()
+    }
+
+    #[doc(hidden)]
+    pub const fn rn_deliveries(&self) -> &::rustnative_interop::runtime::Deliveries {
+        &self.rn_deliveries
     }
 }
 
@@ -373,6 +433,7 @@ pub struct ErrInstance<T> {
 #[derive(Default)]
 pub struct OptionEvents {
     rn_raised: ::core::cell::RefCell<::std::vec::Vec<::rustnative_interop::runtime::Raised>>,
+    rn_deliveries: ::rustnative_interop::runtime::Deliveries,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
@@ -380,6 +441,11 @@ impl OptionEvents {
     #[doc(hidden)]
     pub fn rn_take_raised(&self) -> ::std::vec::Vec<::rustnative_interop::runtime::Raised> {
         self.rn_raised.take()
+    }
+
+    #[doc(hidden)]
+    pub const fn rn_deliveries(&self) -> &::rustnative_interop::runtime::Deliveries {
+        &self.rn_deliveries
     }
 }
 
@@ -408,6 +474,7 @@ pub type CloneChangedFn = unsafe extern "C" fn(*mut ::core::ffi::c_void, *const 
 pub struct CloneEvents {
     changed: ::std::vec::Vec<(CloneChangedFn, ::core::primitive::usize, ::rustnative_interop::runtime::Registration)>,
     rn_raised: ::core::cell::RefCell<::std::vec::Vec<::rustnative_interop::runtime::Raised>>,
+    rn_deliveries: ::rustnative_interop::runtime::Deliveries,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
@@ -422,8 +489,8 @@ impl CloneEvents {
             self.rn_raised.borrow_mut().push(::rustnative_interop::runtime::Raised::new(rn_registration, move || {
                 // SAFETY: the host registered `rn_callback` with `rn_context` for
                 // this event, and its contract keeps both valid until it
-                // unregisters them or frees the instance — and the delivery
-                // checks both are still so.
+                // unregisters them or frees the instance, each of which
+                // waits for this run of it to end.
                 unsafe { rn_callback(rn_context as *mut ::core::ffi::c_void, rn_arg_value.as_ptr()) };
             }));
         }
@@ -431,6 +498,11 @@ impl CloneEvents {
     #[doc(hidden)]
     pub fn rn_take_raised(&self) -> ::std::vec::Vec<::rustnative_interop::runtime::Raised> {
         self.rn_raised.take()
+    }
+
+    #[doc(hidden)]
+    pub const fn rn_deliveries(&self) -> &::rustnative_interop::runtime::Deliveries {
+        &self.rn_deliveries
     }
 }
 
@@ -455,6 +527,7 @@ pub struct CloneInstance<T> {
 #[derive(Default)]
 pub struct FromEvents {
     rn_raised: ::core::cell::RefCell<::std::vec::Vec<::rustnative_interop::runtime::Raised>>,
+    rn_deliveries: ::rustnative_interop::runtime::Deliveries,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
@@ -462,6 +535,11 @@ impl FromEvents {
     #[doc(hidden)]
     pub fn rn_take_raised(&self) -> ::std::vec::Vec<::rustnative_interop::runtime::Raised> {
         self.rn_raised.take()
+    }
+
+    #[doc(hidden)]
+    pub const fn rn_deliveries(&self) -> &::rustnative_interop::runtime::Deliveries {
+        &self.rn_deliveries
     }
 }
 
@@ -491,6 +569,7 @@ pub type ActionActFn = unsafe extern "C" fn(*mut ::core::ffi::c_void, ::core::pr
 pub struct ActionEvents {
     act: ::std::vec::Vec<(ActionActFn, ::core::primitive::usize, ::rustnative_interop::runtime::Registration)>,
     rn_raised: ::core::cell::RefCell<::std::vec::Vec<::rustnative_interop::runtime::Raised>>,
+    rn_deliveries: ::rustnative_interop::runtime::Deliveries,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
@@ -503,8 +582,8 @@ impl ActionEvents {
             self.rn_raised.borrow_mut().push(::rustnative_interop::runtime::Raised::new(rn_registration, move || {
                 // SAFETY: the host registered `rn_callback` with `rn_context` for
                 // this event, and its contract keeps both valid until it
-                // unregisters them or frees the instance — and the delivery
-                // checks both are still so.
+                // unregisters them or frees the instance, each of which
+                // waits for this run of it to end.
                 unsafe { rn_callback(rn_context as *mut ::core::ffi::c_void, ::core::convert::From::from(rn_arg_Action)) };
             }));
         }
@@ -512,6 +591,11 @@ impl ActionEvents {
     #[doc(hidden)]
     pub fn rn_take_raised(&self) -> ::std::vec::Vec<::rustnative_interop::runtime::Raised> {
         self.rn_raised.take()
+    }
+
+    #[doc(hidden)]
+    pub const fn rn_deliveries(&self) -> &::rustnative_interop::runtime::Deliveries {
+        &self.rn_deliveries
     }
 }
 
@@ -536,6 +620,7 @@ pub struct ActionInstance<T> {
 #[derive(Default)]
 pub struct IntPtrEvents {
     rn_raised: ::core::cell::RefCell<::std::vec::Vec<::rustnative_interop::runtime::Raised>>,
+    rn_deliveries: ::rustnative_interop::runtime::Deliveries,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
@@ -543,6 +628,11 @@ impl IntPtrEvents {
     #[doc(hidden)]
     pub fn rn_take_raised(&self) -> ::std::vec::Vec<::rustnative_interop::runtime::Raised> {
         self.rn_raised.take()
+    }
+
+    #[doc(hidden)]
+    pub const fn rn_deliveries(&self) -> &::rustnative_interop::runtime::Deliveries {
+        &self.rn_deliveries
     }
 }
 
@@ -566,6 +656,7 @@ pub struct IntPtrInstance<T> {
 #[derive(Default)]
 pub struct GCEvents {
     rn_raised: ::core::cell::RefCell<::std::vec::Vec<::rustnative_interop::runtime::Raised>>,
+    rn_deliveries: ::rustnative_interop::runtime::Deliveries,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
@@ -573,6 +664,11 @@ impl GCEvents {
     #[doc(hidden)]
     pub fn rn_take_raised(&self) -> ::std::vec::Vec<::rustnative_interop::runtime::Raised> {
         self.rn_raised.take()
+    }
+
+    #[doc(hidden)]
+    pub const fn rn_deliveries(&self) -> &::rustnative_interop::runtime::Deliveries {
+        &self.rn_deliveries
     }
 }
 
@@ -596,6 +692,7 @@ pub struct GCInstance<T> {
 #[derive(Default)]
 pub struct EncodingEvents {
     rn_raised: ::core::cell::RefCell<::std::vec::Vec<::rustnative_interop::runtime::Raised>>,
+    rn_deliveries: ::rustnative_interop::runtime::Deliveries,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
@@ -603,6 +700,11 @@ impl EncodingEvents {
     #[doc(hidden)]
     pub fn rn_take_raised(&self) -> ::std::vec::Vec<::rustnative_interop::runtime::Raised> {
         self.rn_raised.take()
+    }
+
+    #[doc(hidden)]
+    pub const fn rn_deliveries(&self) -> &::rustnative_interop::runtime::Deliveries {
+        &self.rn_deliveries
     }
 }
 
@@ -626,6 +728,7 @@ pub struct EncodingInstance<T> {
 #[derive(Default)]
 pub struct SystemEvents {
     rn_raised: ::core::cell::RefCell<::std::vec::Vec<::rustnative_interop::runtime::Raised>>,
+    rn_deliveries: ::rustnative_interop::runtime::Deliveries,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
@@ -633,6 +736,11 @@ impl SystemEvents {
     #[doc(hidden)]
     pub fn rn_take_raised(&self) -> ::std::vec::Vec<::rustnative_interop::runtime::Raised> {
         self.rn_raised.take()
+    }
+
+    #[doc(hidden)]
+    pub const fn rn_deliveries(&self) -> &::rustnative_interop::runtime::Deliveries {
+        &self.rn_deliveries
     }
 }
 
@@ -656,6 +764,7 @@ pub struct SystemInstance<T> {
 #[derive(Default)]
 pub struct InteropEvents {
     rn_raised: ::core::cell::RefCell<::std::vec::Vec<::rustnative_interop::runtime::Raised>>,
+    rn_deliveries: ::rustnative_interop::runtime::Deliveries,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
@@ -663,6 +772,11 @@ impl InteropEvents {
     #[doc(hidden)]
     pub fn rn_take_raised(&self) -> ::std::vec::Vec<::rustnative_interop::runtime::Raised> {
         self.rn_raised.take()
+    }
+
+    #[doc(hidden)]
+    pub const fn rn_deliveries(&self) -> &::rustnative_interop::runtime::Deliveries {
+        &self.rn_deliveries
     }
 }
 
@@ -686,6 +800,7 @@ pub struct InteropInstance<T> {
 #[derive(Default)]
 pub struct LibEvents {
     rn_raised: ::core::cell::RefCell<::std::vec::Vec<::rustnative_interop::runtime::Raised>>,
+    rn_deliveries: ::rustnative_interop::runtime::Deliveries,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
@@ -693,6 +808,11 @@ impl LibEvents {
     #[doc(hidden)]
     pub fn rn_take_raised(&self) -> ::std::vec::Vec<::rustnative_interop::runtime::Raised> {
         self.rn_raised.take()
+    }
+
+    #[doc(hidden)]
+    pub const fn rn_deliveries(&self) -> &::rustnative_interop::runtime::Deliveries {
+        &self.rn_deliveries
     }
 }
 
@@ -741,10 +861,9 @@ macro_rules! export_lib {
                 // UTF-8 string valid for the call.
                 let rn_arg_NULL = unsafe { ::rustnative_interop::runtime::borrow_str(rn_arg_NULL, "NULL") }?;
                 let rn_value = <$send as Send>::new(rn_arg_LIB_OK, rn_arg_INT32_MAX, rn_arg_UINT64_C, rn_arg_LIB_H, rn_arg_NULL, rn_arg_EOF, rn_arg_LIB_SEND_INSTANCES);
-                let rn_handle = RN_LIB_SEND_INSTANCES.insert(SendInstance {
-                    value: rn_value,
-                    events: <SendEvents as ::core::default::Default>::default(),
-                });
+                let rn_events = <SendEvents as ::core::default::Default>::default();
+                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());
+                let rn_handle = RN_LIB_SEND_INSTANCES.insert(SendInstance { value: rn_value, events: rn_events }, &rn_deliveries);
                 // SAFETY: the header's contract: `rn_out` is valid for one handle.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_handle) }
             })
@@ -767,7 +886,7 @@ macro_rules! export_lib {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_LIB_SEND_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 // SAFETY: the header's contract: `rn_out` is valid for one result.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_result) }
@@ -788,7 +907,7 @@ macro_rules! export_lib {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_LIB_SEND_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 // SAFETY: the header's contract: `rn_out` is valid for one result.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, ::rustnative_interop::runtime::owned_string(&rn_result)) }
@@ -805,7 +924,7 @@ macro_rules! export_lib {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_LIB_SEND_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 // SAFETY: the header's contract: `rn_out` is valid for one result.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, ::core::convert::From::from(rn_result)) }
@@ -822,7 +941,7 @@ macro_rules! export_lib {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_LIB_SEND_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 ::core::result::Result::Ok(())
             })
@@ -838,7 +957,7 @@ macro_rules! export_lib {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_LIB_SEND_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 // SAFETY: the header's contract: `rn_out` is valid for one result.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_result) }
@@ -854,7 +973,8 @@ macro_rules! export_lib {
                 })?;
                 let rn_context = rn_context as ::core::primitive::usize;
                 RN_LIB_SEND_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
-                    rn_instance.events.value.push((rn_callback, rn_context, ::rustnative_interop::runtime::Registration::new()));
+                    let rn_registration = rn_instance.events.rn_deliveries().register("value");
+                    rn_instance.events.value.push((rn_callback, rn_context, rn_registration));
                 })
             })
         }
@@ -868,21 +988,25 @@ macro_rules! export_lib {
                 })?;
                 let rn_context = rn_context as ::core::primitive::usize;
                 let rn_removed = RN_LIB_SEND_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
-                    let rn_list = &mut rn_instance.events.value;
-                    let rn_before = rn_list.len();
+                    let mut rn_removed = ::std::vec::Vec::new();
                     // An event raised before this, not yet delivered, is not delivered.
-                    rn_list.retain(|(rn_registered, rn_with, rn_registration)| {
+                    rn_instance.events.value.retain(|(rn_registered, rn_with, rn_registration)| {
                         let rn_keep = *rn_registered as ::core::primitive::usize != rn_callback as ::core::primitive::usize
                             || *rn_with != rn_context;
                         if !rn_keep {
                             rn_registration.end();
+                            rn_removed.push(::core::clone::Clone::clone(rn_registration));
                         }
                         rn_keep
                     });
-                    rn_before - rn_list.len()
+                    rn_removed
                 })?;
-                if rn_removed == 0 {
+                if rn_removed.is_empty() {
                     return ::core::result::Result::Err(::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "that callback is not registered"));
+                }
+                // The instance is free again: the callback may be waiting for it.
+                for rn_registration in &rn_removed {
+                    rn_registration.wait();
                 }
                 ::core::result::Result::Ok(())
             })
@@ -897,7 +1021,8 @@ macro_rules! export_lib {
                 })?;
                 let rn_context = rn_context as ::core::primitive::usize;
                 RN_LIB_SEND_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
-                    rn_instance.events.raised.push((rn_callback, rn_context, ::rustnative_interop::runtime::Registration::new()));
+                    let rn_registration = rn_instance.events.rn_deliveries().register("raised");
+                    rn_instance.events.raised.push((rn_callback, rn_context, rn_registration));
                 })
             })
         }
@@ -911,21 +1036,25 @@ macro_rules! export_lib {
                 })?;
                 let rn_context = rn_context as ::core::primitive::usize;
                 let rn_removed = RN_LIB_SEND_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
-                    let rn_list = &mut rn_instance.events.raised;
-                    let rn_before = rn_list.len();
+                    let mut rn_removed = ::std::vec::Vec::new();
                     // An event raised before this, not yet delivered, is not delivered.
-                    rn_list.retain(|(rn_registered, rn_with, rn_registration)| {
+                    rn_instance.events.raised.retain(|(rn_registered, rn_with, rn_registration)| {
                         let rn_keep = *rn_registered as ::core::primitive::usize != rn_callback as ::core::primitive::usize
                             || *rn_with != rn_context;
                         if !rn_keep {
                             rn_registration.end();
+                            rn_removed.push(::core::clone::Clone::clone(rn_registration));
                         }
                         rn_keep
                     });
-                    rn_before - rn_list.len()
+                    rn_removed
                 })?;
-                if rn_removed == 0 {
+                if rn_removed.is_empty() {
                     return ::core::result::Result::Err(::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "that callback is not registered"));
+                }
+                // The instance is free again: the callback may be waiting for it.
+                for rn_registration in &rn_removed {
+                    rn_registration.wait();
                 }
                 ::core::result::Result::Ok(())
             })
@@ -939,10 +1068,9 @@ macro_rules! export_lib {
         pub unsafe extern "C" fn rn_lib_Sized_new(rn_arg_Sized: ::core::primitive::u32, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$sized as Sized>::new(rn_arg_Sized);
-                let rn_handle = RN_LIB_SIZED_INSTANCES.insert(SizedInstance {
-                    value: rn_value,
-                    events: <SizedEvents as ::core::default::Default>::default(),
-                });
+                let rn_events = <SizedEvents as ::core::default::Default>::default();
+                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());
+                let rn_handle = RN_LIB_SIZED_INSTANCES.insert(SizedInstance { value: rn_value, events: rn_events }, &rn_deliveries);
                 // SAFETY: the header's contract: `rn_out` is valid for one handle.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_handle) }
             })
@@ -964,7 +1092,7 @@ macro_rules! export_lib {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_LIB_SIZED_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 // SAFETY: the header's contract: `rn_out` is valid for one result.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, ::rustnative_interop::runtime::owned_string(&rn_result)) }
@@ -980,7 +1108,8 @@ macro_rules! export_lib {
                 })?;
                 let rn_context = rn_context as ::core::primitive::usize;
                 RN_LIB_SIZED_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
-                    rn_instance.events.take_raised.push((rn_callback, rn_context, ::rustnative_interop::runtime::Registration::new()));
+                    let rn_registration = rn_instance.events.rn_deliveries().register("take_raised");
+                    rn_instance.events.take_raised.push((rn_callback, rn_context, rn_registration));
                 })
             })
         }
@@ -994,21 +1123,25 @@ macro_rules! export_lib {
                 })?;
                 let rn_context = rn_context as ::core::primitive::usize;
                 let rn_removed = RN_LIB_SIZED_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
-                    let rn_list = &mut rn_instance.events.take_raised;
-                    let rn_before = rn_list.len();
+                    let mut rn_removed = ::std::vec::Vec::new();
                     // An event raised before this, not yet delivered, is not delivered.
-                    rn_list.retain(|(rn_registered, rn_with, rn_registration)| {
+                    rn_instance.events.take_raised.retain(|(rn_registered, rn_with, rn_registration)| {
                         let rn_keep = *rn_registered as ::core::primitive::usize != rn_callback as ::core::primitive::usize
                             || *rn_with != rn_context;
                         if !rn_keep {
                             rn_registration.end();
+                            rn_removed.push(::core::clone::Clone::clone(rn_registration));
                         }
                         rn_keep
                     });
-                    rn_before - rn_list.len()
+                    rn_removed
                 })?;
-                if rn_removed == 0 {
+                if rn_removed.is_empty() {
                     return ::core::result::Result::Err(::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "that callback is not registered"));
+                }
+                // The instance is free again: the callback may be waiting for it.
+                for rn_registration in &rn_removed {
+                    rn_registration.wait();
                 }
                 ::core::result::Result::Ok(())
             })
@@ -1022,10 +1155,9 @@ macro_rules! export_lib {
         pub unsafe extern "C" fn rn_lib_u8_new(rn_arg_u8: ::core::primitive::u32, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$u8 as u8>::new(rn_arg_u8);
-                let rn_handle = RN_LIB_U8_INSTANCES.insert(u8Instance {
-                    value: rn_value,
-                    events: <u8Events as ::core::default::Default>::default(),
-                });
+                let rn_events = <u8Events as ::core::default::Default>::default();
+                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());
+                let rn_handle = RN_LIB_U8_INSTANCES.insert(u8Instance { value: rn_value, events: rn_events }, &rn_deliveries);
                 // SAFETY: the header's contract: `rn_out` is valid for one handle.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_handle) }
             })
@@ -1048,7 +1180,7 @@ macro_rules! export_lib {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_LIB_U8_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 // SAFETY: the header's contract: `rn_out` is valid for one result.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, ::core::convert::From::from(rn_result)) }
@@ -1066,10 +1198,9 @@ macro_rules! export_lib {
                 // UTF-8 string valid for the call.
                 let rn_arg_str = unsafe { ::rustnative_interop::runtime::borrow_str(rn_arg_str, "str") }?;
                 let rn_value = <$str as str>::new(rn_arg_str);
-                let rn_handle = RN_LIB_STR_INSTANCES.insert(strInstance {
-                    value: rn_value,
-                    events: <strEvents as ::core::default::Default>::default(),
-                });
+                let rn_events = <strEvents as ::core::default::Default>::default();
+                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());
+                let rn_handle = RN_LIB_STR_INSTANCES.insert(strInstance { value: rn_value, events: rn_events }, &rn_deliveries);
                 // SAFETY: the header's contract: `rn_out` is valid for one handle.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_handle) }
             })
@@ -1089,10 +1220,9 @@ macro_rules! export_lib {
         pub unsafe extern "C" fn rn_lib_i32_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$i32 as i32>::new();
-                let rn_handle = RN_LIB_I32_INSTANCES.insert(i32Instance {
-                    value: rn_value,
-                    events: <i32Events as ::core::default::Default>::default(),
-                });
+                let rn_events = <i32Events as ::core::default::Default>::default();
+                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());
+                let rn_handle = RN_LIB_I32_INSTANCES.insert(i32Instance { value: rn_value, events: rn_events }, &rn_deliveries);
                 // SAFETY: the header's contract: `rn_out` is valid for one handle.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_handle) }
             })
@@ -1112,10 +1242,9 @@ macro_rules! export_lib {
         pub unsafe extern "C" fn rn_lib_usize_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$usize as usize>::new();
-                let rn_handle = RN_LIB_USIZE_INSTANCES.insert(usizeInstance {
-                    value: rn_value,
-                    events: <usizeEvents as ::core::default::Default>::default(),
-                });
+                let rn_events = <usizeEvents as ::core::default::Default>::default();
+                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());
+                let rn_handle = RN_LIB_USIZE_INSTANCES.insert(usizeInstance { value: rn_value, events: rn_events }, &rn_deliveries);
                 // SAFETY: the header's contract: `rn_out` is valid for one handle.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_handle) }
             })
@@ -1135,10 +1264,9 @@ macro_rules! export_lib {
         pub unsafe extern "C" fn rn_lib_Ok_new(rn_arg_Ok: ::core::primitive::u32, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$ok as Ok>::new(rn_arg_Ok);
-                let rn_handle = RN_LIB_OK_INSTANCES.insert(OkInstance {
-                    value: rn_value,
-                    events: <OkEvents as ::core::default::Default>::default(),
-                });
+                let rn_events = <OkEvents as ::core::default::Default>::default();
+                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());
+                let rn_handle = RN_LIB_OK_INSTANCES.insert(OkInstance { value: rn_value, events: rn_events }, &rn_deliveries);
                 // SAFETY: the header's contract: `rn_out` is valid for one handle.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_handle) }
             })
@@ -1158,10 +1286,9 @@ macro_rules! export_lib {
         pub unsafe extern "C" fn rn_lib_None_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$none as None>::new();
-                let rn_handle = RN_LIB_NONE_INSTANCES.insert(NoneInstance {
-                    value: rn_value,
-                    events: <NoneEvents as ::core::default::Default>::default(),
-                });
+                let rn_events = <NoneEvents as ::core::default::Default>::default();
+                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());
+                let rn_handle = RN_LIB_NONE_INSTANCES.insert(NoneInstance { value: rn_value, events: rn_events }, &rn_deliveries);
                 // SAFETY: the header's contract: `rn_out` is valid for one handle.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_handle) }
             })
@@ -1181,10 +1308,9 @@ macro_rules! export_lib {
         pub unsafe extern "C" fn rn_lib_Some_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$some as Some>::new();
-                let rn_handle = RN_LIB_SOME_INSTANCES.insert(SomeInstance {
-                    value: rn_value,
-                    events: <SomeEvents as ::core::default::Default>::default(),
-                });
+                let rn_events = <SomeEvents as ::core::default::Default>::default();
+                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());
+                let rn_handle = RN_LIB_SOME_INSTANCES.insert(SomeInstance { value: rn_value, events: rn_events }, &rn_deliveries);
                 // SAFETY: the header's contract: `rn_out` is valid for one handle.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_handle) }
             })
@@ -1204,10 +1330,9 @@ macro_rules! export_lib {
         pub unsafe extern "C" fn rn_lib_Err_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$err as Err>::new();
-                let rn_handle = RN_LIB_ERR_INSTANCES.insert(ErrInstance {
-                    value: rn_value,
-                    events: <ErrEvents as ::core::default::Default>::default(),
-                });
+                let rn_events = <ErrEvents as ::core::default::Default>::default();
+                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());
+                let rn_handle = RN_LIB_ERR_INSTANCES.insert(ErrInstance { value: rn_value, events: rn_events }, &rn_deliveries);
                 // SAFETY: the header's contract: `rn_out` is valid for one handle.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_handle) }
             })
@@ -1227,10 +1352,9 @@ macro_rules! export_lib {
         pub unsafe extern "C" fn rn_lib_Option_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$option as Option>::new();
-                let rn_handle = RN_LIB_OPTION_INSTANCES.insert(OptionInstance {
-                    value: rn_value,
-                    events: <OptionEvents as ::core::default::Default>::default(),
-                });
+                let rn_events = <OptionEvents as ::core::default::Default>::default();
+                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());
+                let rn_handle = RN_LIB_OPTION_INSTANCES.insert(OptionInstance { value: rn_value, events: rn_events }, &rn_deliveries);
                 // SAFETY: the header's contract: `rn_out` is valid for one handle.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_handle) }
             })
@@ -1250,10 +1374,9 @@ macro_rules! export_lib {
         pub unsafe extern "C" fn rn_lib_Clone_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$clone as Clone>::new();
-                let rn_handle = RN_LIB_CLONE_INSTANCES.insert(CloneInstance {
-                    value: rn_value,
-                    events: <CloneEvents as ::core::default::Default>::default(),
-                });
+                let rn_events = <CloneEvents as ::core::default::Default>::default();
+                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());
+                let rn_handle = RN_LIB_CLONE_INSTANCES.insert(CloneInstance { value: rn_value, events: rn_events }, &rn_deliveries);
                 // SAFETY: the header's contract: `rn_out` is valid for one handle.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_handle) }
             })
@@ -1275,7 +1398,7 @@ macro_rules! export_lib {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_LIB_CLONE_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 ::core::result::Result::Ok(())
             })
@@ -1290,7 +1413,8 @@ macro_rules! export_lib {
                 })?;
                 let rn_context = rn_context as ::core::primitive::usize;
                 RN_LIB_CLONE_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
-                    rn_instance.events.changed.push((rn_callback, rn_context, ::rustnative_interop::runtime::Registration::new()));
+                    let rn_registration = rn_instance.events.rn_deliveries().register("changed");
+                    rn_instance.events.changed.push((rn_callback, rn_context, rn_registration));
                 })
             })
         }
@@ -1304,21 +1428,25 @@ macro_rules! export_lib {
                 })?;
                 let rn_context = rn_context as ::core::primitive::usize;
                 let rn_removed = RN_LIB_CLONE_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
-                    let rn_list = &mut rn_instance.events.changed;
-                    let rn_before = rn_list.len();
+                    let mut rn_removed = ::std::vec::Vec::new();
                     // An event raised before this, not yet delivered, is not delivered.
-                    rn_list.retain(|(rn_registered, rn_with, rn_registration)| {
+                    rn_instance.events.changed.retain(|(rn_registered, rn_with, rn_registration)| {
                         let rn_keep = *rn_registered as ::core::primitive::usize != rn_callback as ::core::primitive::usize
                             || *rn_with != rn_context;
                         if !rn_keep {
                             rn_registration.end();
+                            rn_removed.push(::core::clone::Clone::clone(rn_registration));
                         }
                         rn_keep
                     });
-                    rn_before - rn_list.len()
+                    rn_removed
                 })?;
-                if rn_removed == 0 {
+                if rn_removed.is_empty() {
                     return ::core::result::Result::Err(::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "that callback is not registered"));
+                }
+                // The instance is free again: the callback may be waiting for it.
+                for rn_registration in &rn_removed {
+                    rn_registration.wait();
                 }
                 ::core::result::Result::Ok(())
             })
@@ -1332,10 +1460,9 @@ macro_rules! export_lib {
         pub unsafe extern "C" fn rn_lib_From_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$from as From>::new();
-                let rn_handle = RN_LIB_FROM_INSTANCES.insert(FromInstance {
-                    value: rn_value,
-                    events: <FromEvents as ::core::default::Default>::default(),
-                });
+                let rn_events = <FromEvents as ::core::default::Default>::default();
+                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());
+                let rn_handle = RN_LIB_FROM_INSTANCES.insert(FromInstance { value: rn_value, events: rn_events }, &rn_deliveries);
                 // SAFETY: the header's contract: `rn_out` is valid for one handle.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_handle) }
             })
@@ -1358,7 +1485,7 @@ macro_rules! export_lib {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_LIB_FROM_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 // SAFETY: the header's contract: `rn_out` is valid for one result.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, ::core::convert::From::from(rn_result)) }
@@ -1373,10 +1500,9 @@ macro_rules! export_lib {
         pub unsafe extern "C" fn rn_lib_Action_new(rn_arg_Action: ::core::primitive::u32, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$action as Action>::new(rn_arg_Action);
-                let rn_handle = RN_LIB_ACTION_INSTANCES.insert(ActionInstance {
-                    value: rn_value,
-                    events: <ActionEvents as ::core::default::Default>::default(),
-                });
+                let rn_events = <ActionEvents as ::core::default::Default>::default();
+                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());
+                let rn_handle = RN_LIB_ACTION_INSTANCES.insert(ActionInstance { value: rn_value, events: rn_events }, &rn_deliveries);
                 // SAFETY: the header's contract: `rn_out` is valid for one handle.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_handle) }
             })
@@ -1398,7 +1524,7 @@ macro_rules! export_lib {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_LIB_ACTION_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 ::core::result::Result::Ok(())
             })
@@ -1413,7 +1539,8 @@ macro_rules! export_lib {
                 })?;
                 let rn_context = rn_context as ::core::primitive::usize;
                 RN_LIB_ACTION_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
-                    rn_instance.events.act.push((rn_callback, rn_context, ::rustnative_interop::runtime::Registration::new()));
+                    let rn_registration = rn_instance.events.rn_deliveries().register("act");
+                    rn_instance.events.act.push((rn_callback, rn_context, rn_registration));
                 })
             })
         }
@@ -1427,21 +1554,25 @@ macro_rules! export_lib {
                 })?;
                 let rn_context = rn_context as ::core::primitive::usize;
                 let rn_removed = RN_LIB_ACTION_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
-                    let rn_list = &mut rn_instance.events.act;
-                    let rn_before = rn_list.len();
+                    let mut rn_removed = ::std::vec::Vec::new();
                     // An event raised before this, not yet delivered, is not delivered.
-                    rn_list.retain(|(rn_registered, rn_with, rn_registration)| {
+                    rn_instance.events.act.retain(|(rn_registered, rn_with, rn_registration)| {
                         let rn_keep = *rn_registered as ::core::primitive::usize != rn_callback as ::core::primitive::usize
                             || *rn_with != rn_context;
                         if !rn_keep {
                             rn_registration.end();
+                            rn_removed.push(::core::clone::Clone::clone(rn_registration));
                         }
                         rn_keep
                     });
-                    rn_before - rn_list.len()
+                    rn_removed
                 })?;
-                if rn_removed == 0 {
+                if rn_removed.is_empty() {
                     return ::core::result::Result::Err(::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "that callback is not registered"));
+                }
+                // The instance is free again: the callback may be waiting for it.
+                for rn_registration in &rn_removed {
+                    rn_registration.wait();
                 }
                 ::core::result::Result::Ok(())
             })
@@ -1455,10 +1586,9 @@ macro_rules! export_lib {
         pub unsafe extern "C" fn rn_lib_IntPtr_new(rn_arg_IntPtr: ::core::primitive::u32, rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$intptr as IntPtr>::new(rn_arg_IntPtr);
-                let rn_handle = RN_LIB_INTPTR_INSTANCES.insert(IntPtrInstance {
-                    value: rn_value,
-                    events: <IntPtrEvents as ::core::default::Default>::default(),
-                });
+                let rn_events = <IntPtrEvents as ::core::default::Default>::default();
+                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());
+                let rn_handle = RN_LIB_INTPTR_INSTANCES.insert(IntPtrInstance { value: rn_value, events: rn_events }, &rn_deliveries);
                 // SAFETY: the header's contract: `rn_out` is valid for one handle.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_handle) }
             })
@@ -1478,10 +1608,9 @@ macro_rules! export_lib {
         pub unsafe extern "C" fn rn_lib_GC_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$gc as GC>::new();
-                let rn_handle = RN_LIB_GC_INSTANCES.insert(GCInstance {
-                    value: rn_value,
-                    events: <GCEvents as ::core::default::Default>::default(),
-                });
+                let rn_events = <GCEvents as ::core::default::Default>::default();
+                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());
+                let rn_handle = RN_LIB_GC_INSTANCES.insert(GCInstance { value: rn_value, events: rn_events }, &rn_deliveries);
                 // SAFETY: the header's contract: `rn_out` is valid for one handle.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_handle) }
             })
@@ -1501,10 +1630,9 @@ macro_rules! export_lib {
         pub unsafe extern "C" fn rn_lib_Encoding_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$encoding as Encoding>::new();
-                let rn_handle = RN_LIB_ENCODING_INSTANCES.insert(EncodingInstance {
-                    value: rn_value,
-                    events: <EncodingEvents as ::core::default::Default>::default(),
-                });
+                let rn_events = <EncodingEvents as ::core::default::Default>::default();
+                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());
+                let rn_handle = RN_LIB_ENCODING_INSTANCES.insert(EncodingInstance { value: rn_value, events: rn_events }, &rn_deliveries);
                 // SAFETY: the header's contract: `rn_out` is valid for one handle.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_handle) }
             })
@@ -1524,10 +1652,9 @@ macro_rules! export_lib {
         pub unsafe extern "C" fn rn_lib_System_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$system as System>::new();
-                let rn_handle = RN_LIB_SYSTEM_INSTANCES.insert(SystemInstance {
-                    value: rn_value,
-                    events: <SystemEvents as ::core::default::Default>::default(),
-                });
+                let rn_events = <SystemEvents as ::core::default::Default>::default();
+                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());
+                let rn_handle = RN_LIB_SYSTEM_INSTANCES.insert(SystemInstance { value: rn_value, events: rn_events }, &rn_deliveries);
                 // SAFETY: the header's contract: `rn_out` is valid for one handle.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_handle) }
             })
@@ -1547,10 +1674,9 @@ macro_rules! export_lib {
         pub unsafe extern "C" fn rn_lib_Interop_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$interop as Interop>::new();
-                let rn_handle = RN_LIB_INTEROP_INSTANCES.insert(InteropInstance {
-                    value: rn_value,
-                    events: <InteropEvents as ::core::default::Default>::default(),
-                });
+                let rn_events = <InteropEvents as ::core::default::Default>::default();
+                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());
+                let rn_handle = RN_LIB_INTEROP_INSTANCES.insert(InteropInstance { value: rn_value, events: rn_events }, &rn_deliveries);
                 // SAFETY: the header's contract: `rn_out` is valid for one handle.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_handle) }
             })
@@ -1570,10 +1696,9 @@ macro_rules! export_lib {
         pub unsafe extern "C" fn rn_lib_Lib_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$lib as Lib>::new();
-                let rn_handle = RN_LIB_LIB_INSTANCES.insert(LibInstance {
-                    value: rn_value,
-                    events: <LibEvents as ::core::default::Default>::default(),
-                });
+                let rn_events = <LibEvents as ::core::default::Default>::default();
+                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());
+                let rn_handle = RN_LIB_LIB_INSTANCES.insert(LibInstance { value: rn_value, events: rn_events }, &rn_deliveries);
                 // SAFETY: the header's contract: `rn_out` is valid for one handle.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_handle) }
             })

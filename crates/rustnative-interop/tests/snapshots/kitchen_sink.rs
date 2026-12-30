@@ -15,6 +15,7 @@ pub struct MixedEvents {
     fired: ::std::vec::Vec<(MixedFiredFn, ::core::primitive::usize, ::rustnative_interop::runtime::Registration)>,
     empty: ::std::vec::Vec<(MixedEmptyFn, ::core::primitive::usize, ::rustnative_interop::runtime::Registration)>,
     rn_raised: ::core::cell::RefCell<::std::vec::Vec<::rustnative_interop::runtime::Raised>>,
+    rn_deliveries: ::rustnative_interop::runtime::Deliveries,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
@@ -30,8 +31,8 @@ impl MixedEvents {
             self.rn_raised.borrow_mut().push(::rustnative_interop::runtime::Raised::new(rn_registration, move || {
                 // SAFETY: the host registered `rn_callback` with `rn_context` for
                 // this event, and its contract keeps both valid until it
-                // unregisters them or frees the instance — and the delivery
-                // checks both are still so.
+                // unregisters them or frees the instance, each of which
+                // waits for this run of it to end.
                 unsafe { rn_callback(rn_context as *mut ::core::ffi::c_void, rn_arg_label.as_ptr(), ::core::convert::From::from(rn_arg_flag), rn_arg_count) };
             }));
         }
@@ -44,8 +45,8 @@ impl MixedEvents {
             self.rn_raised.borrow_mut().push(::rustnative_interop::runtime::Raised::new(rn_registration, move || {
                 // SAFETY: the host registered `rn_callback` with `rn_context` for
                 // this event, and its contract keeps both valid until it
-                // unregisters them or frees the instance — and the delivery
-                // checks both are still so.
+                // unregisters them or frees the instance, each of which
+                // waits for this run of it to end.
                 unsafe { rn_callback(rn_context as *mut ::core::ffi::c_void) };
             }));
         }
@@ -53,6 +54,11 @@ impl MixedEvents {
     #[doc(hidden)]
     pub fn rn_take_raised(&self) -> ::std::vec::Vec<::rustnative_interop::runtime::Raised> {
         self.rn_raised.take()
+    }
+
+    #[doc(hidden)]
+    pub const fn rn_deliveries(&self) -> &::rustnative_interop::runtime::Deliveries {
+        &self.rn_deliveries
     }
 }
 
@@ -73,7 +79,7 @@ pub trait Mixed: ::core::marker::Send + 'static {
     fn echo_f64(&self, rn_arg_value: ::core::primitive::f64) -> ::core::primitive::f64;
     /// Echoes a string: src/**/*.rs.
     fn echo_string(&self, rn_arg_value: &::core::primitive::str) -> ::std::string::String;
-    /// Adds one, from any thread.
+    /// Adds one, from any thread, and raises `empty`.
     fn bump(&mut self, rn_events: &MixedEvents) -> ::core::primitive::u64;
     fn total(&self) -> ::core::primitive::u64;
     /// Raises `fired` and `empty`.
@@ -99,6 +105,7 @@ pub type LocalRenamedFn = unsafe extern "C" fn(*mut ::core::ffi::c_void, *const 
 pub struct LocalEvents {
     renamed: ::std::vec::Vec<(LocalRenamedFn, ::core::primitive::usize, ::rustnative_interop::runtime::Registration)>,
     rn_raised: ::core::cell::RefCell<::std::vec::Vec<::rustnative_interop::runtime::Raised>>,
+    rn_deliveries: ::rustnative_interop::runtime::Deliveries,
 }
 
 #[allow(non_camel_case_types, non_snake_case, dead_code, clippy::too_many_arguments, clippy::must_use_candidate, clippy::missing_safety_doc, reason = "generated from the interface description: names and parameter lists are its own, a service with no methods never reads its instance or raises, and a C caller neither sees `#[must_use]` nor reads Rust safety docs (the header states the contract)")]
@@ -113,8 +120,8 @@ impl LocalEvents {
             self.rn_raised.borrow_mut().push(::rustnative_interop::runtime::Raised::new(rn_registration, move || {
                 // SAFETY: the host registered `rn_callback` with `rn_context` for
                 // this event, and its contract keeps both valid until it
-                // unregisters them or frees the instance — and the delivery
-                // checks both are still so.
+                // unregisters them or frees the instance, each of which
+                // waits for this run of it to end.
                 unsafe { rn_callback(rn_context as *mut ::core::ffi::c_void, rn_arg_name.as_ptr()) };
             }));
         }
@@ -122,6 +129,11 @@ impl LocalEvents {
     #[doc(hidden)]
     pub fn rn_take_raised(&self) -> ::std::vec::Vec<::rustnative_interop::runtime::Raised> {
         self.rn_raised.take()
+    }
+
+    #[doc(hidden)]
+    pub const fn rn_deliveries(&self) -> &::rustnative_interop::runtime::Deliveries {
+        &self.rn_deliveries
     }
 }
 
@@ -173,10 +185,9 @@ macro_rules! export_sink {
                 // UTF-8 string valid for the call.
                 let rn_arg_label = unsafe { ::rustnative_interop::runtime::borrow_str(rn_arg_label, "label") }?;
                 let rn_value = <$mixed as Mixed>::new(rn_arg_flag, rn_arg_small, rn_arg_count, rn_arg_big, rn_arg_huge, rn_arg_ratio, rn_arg_label);
-                let rn_handle = RN_SINK_MIXED_INSTANCES.insert(MixedInstance {
-                    value: rn_value,
-                    events: <MixedEvents as ::core::default::Default>::default(),
-                });
+                let rn_events = <MixedEvents as ::core::default::Default>::default();
+                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());
+                let rn_handle = RN_SINK_MIXED_INSTANCES.insert(MixedInstance { value: rn_value, events: rn_events }, &rn_deliveries);
                 // SAFETY: the header's contract: `rn_out` is valid for one handle.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_handle) }
             })
@@ -199,7 +210,7 @@ macro_rules! export_sink {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_SINK_MIXED_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 // SAFETY: the header's contract: `rn_out` is valid for one result.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, ::core::convert::From::from(rn_result)) }
@@ -216,7 +227,7 @@ macro_rules! export_sink {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_SINK_MIXED_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 // SAFETY: the header's contract: `rn_out` is valid for one result.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_result) }
@@ -233,7 +244,7 @@ macro_rules! export_sink {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_SINK_MIXED_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 // SAFETY: the header's contract: `rn_out` is valid for one result.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_result) }
@@ -250,7 +261,7 @@ macro_rules! export_sink {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_SINK_MIXED_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 // SAFETY: the header's contract: `rn_out` is valid for one result.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_result) }
@@ -267,7 +278,7 @@ macro_rules! export_sink {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_SINK_MIXED_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 // SAFETY: the header's contract: `rn_out` is valid for one result.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_result) }
@@ -284,7 +295,7 @@ macro_rules! export_sink {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_SINK_MIXED_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 // SAFETY: the header's contract: `rn_out` is valid for one result.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_result) }
@@ -304,7 +315,7 @@ macro_rules! export_sink {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_SINK_MIXED_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 // SAFETY: the header's contract: `rn_out` is valid for one result.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, ::rustnative_interop::runtime::owned_string(&rn_result)) }
@@ -321,7 +332,7 @@ macro_rules! export_sink {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_SINK_MIXED_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 // SAFETY: the header's contract: `rn_out` is valid for one result.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_result) }
@@ -338,7 +349,7 @@ macro_rules! export_sink {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_SINK_MIXED_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 // SAFETY: the header's contract: `rn_out` is valid for one result.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_result) }
@@ -359,7 +370,7 @@ macro_rules! export_sink {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_SINK_MIXED_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 ::core::result::Result::Ok(())
             })
@@ -375,7 +386,7 @@ macro_rules! export_sink {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_SINK_MIXED_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 ::core::result::Result::Ok(())
             })
@@ -390,7 +401,8 @@ macro_rules! export_sink {
                 })?;
                 let rn_context = rn_context as ::core::primitive::usize;
                 RN_SINK_MIXED_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
-                    rn_instance.events.fired.push((rn_callback, rn_context, ::rustnative_interop::runtime::Registration::new()));
+                    let rn_registration = rn_instance.events.rn_deliveries().register("fired");
+                    rn_instance.events.fired.push((rn_callback, rn_context, rn_registration));
                 })
             })
         }
@@ -404,21 +416,25 @@ macro_rules! export_sink {
                 })?;
                 let rn_context = rn_context as ::core::primitive::usize;
                 let rn_removed = RN_SINK_MIXED_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
-                    let rn_list = &mut rn_instance.events.fired;
-                    let rn_before = rn_list.len();
+                    let mut rn_removed = ::std::vec::Vec::new();
                     // An event raised before this, not yet delivered, is not delivered.
-                    rn_list.retain(|(rn_registered, rn_with, rn_registration)| {
+                    rn_instance.events.fired.retain(|(rn_registered, rn_with, rn_registration)| {
                         let rn_keep = *rn_registered as ::core::primitive::usize != rn_callback as ::core::primitive::usize
                             || *rn_with != rn_context;
                         if !rn_keep {
                             rn_registration.end();
+                            rn_removed.push(::core::clone::Clone::clone(rn_registration));
                         }
                         rn_keep
                     });
-                    rn_before - rn_list.len()
+                    rn_removed
                 })?;
-                if rn_removed == 0 {
+                if rn_removed.is_empty() {
                     return ::core::result::Result::Err(::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "that callback is not registered"));
+                }
+                // The instance is free again: the callback may be waiting for it.
+                for rn_registration in &rn_removed {
+                    rn_registration.wait();
                 }
                 ::core::result::Result::Ok(())
             })
@@ -433,7 +449,8 @@ macro_rules! export_sink {
                 })?;
                 let rn_context = rn_context as ::core::primitive::usize;
                 RN_SINK_MIXED_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
-                    rn_instance.events.empty.push((rn_callback, rn_context, ::rustnative_interop::runtime::Registration::new()));
+                    let rn_registration = rn_instance.events.rn_deliveries().register("empty");
+                    rn_instance.events.empty.push((rn_callback, rn_context, rn_registration));
                 })
             })
         }
@@ -447,21 +464,25 @@ macro_rules! export_sink {
                 })?;
                 let rn_context = rn_context as ::core::primitive::usize;
                 let rn_removed = RN_SINK_MIXED_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
-                    let rn_list = &mut rn_instance.events.empty;
-                    let rn_before = rn_list.len();
+                    let mut rn_removed = ::std::vec::Vec::new();
                     // An event raised before this, not yet delivered, is not delivered.
-                    rn_list.retain(|(rn_registered, rn_with, rn_registration)| {
+                    rn_instance.events.empty.retain(|(rn_registered, rn_with, rn_registration)| {
                         let rn_keep = *rn_registered as ::core::primitive::usize != rn_callback as ::core::primitive::usize
                             || *rn_with != rn_context;
                         if !rn_keep {
                             rn_registration.end();
+                            rn_removed.push(::core::clone::Clone::clone(rn_registration));
                         }
                         rn_keep
                     });
-                    rn_before - rn_list.len()
+                    rn_removed
                 })?;
-                if rn_removed == 0 {
+                if rn_removed.is_empty() {
                     return ::core::result::Result::Err(::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "that callback is not registered"));
+                }
+                // The instance is free again: the callback may be waiting for it.
+                for rn_registration in &rn_removed {
+                    rn_registration.wait();
                 }
                 ::core::result::Result::Ok(())
             })
@@ -475,10 +496,9 @@ macro_rules! export_sink {
         pub unsafe extern "C" fn rn_sink_Local_new(rn_out: *mut ::core::primitive::u64) -> ::core::primitive::i32 {
             ::rustnative_interop::runtime::guard(|| {
                 let rn_value = <$local as Local>::new();
-                let rn_handle = RN_SINK_LOCAL_INSTANCES.insert(LocalInstance {
-                    value: rn_value,
-                    events: <LocalEvents as ::core::default::Default>::default(),
-                });
+                let rn_events = <LocalEvents as ::core::default::Default>::default();
+                let rn_deliveries = ::core::clone::Clone::clone(rn_events.rn_deliveries());
+                let rn_handle = RN_SINK_LOCAL_INSTANCES.insert(LocalInstance { value: rn_value, events: rn_events }, &rn_deliveries);
                 // SAFETY: the header's contract: `rn_out` is valid for one handle.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, rn_handle) }
             })
@@ -500,7 +520,7 @@ macro_rules! export_sink {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_SINK_LOCAL_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 // SAFETY: the header's contract: `rn_out` is valid for one result.
                 unsafe { ::rustnative_interop::runtime::write(rn_out, ::rustnative_interop::runtime::owned_string(&rn_result)) }
@@ -520,7 +540,7 @@ macro_rules! export_sink {
                     (rn_result, rn_events.rn_take_raised())
                 })?;
                 for rn_raised in rn_raised {
-                    rn_raised.deliver(|| RN_SINK_LOCAL_INSTANCES.contains(rn_this));
+                    rn_raised.deliver();
                 }
                 ::core::result::Result::Ok(())
             })
@@ -535,7 +555,8 @@ macro_rules! export_sink {
                 })?;
                 let rn_context = rn_context as ::core::primitive::usize;
                 RN_SINK_LOCAL_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
-                    rn_instance.events.renamed.push((rn_callback, rn_context, ::rustnative_interop::runtime::Registration::new()));
+                    let rn_registration = rn_instance.events.rn_deliveries().register("renamed");
+                    rn_instance.events.renamed.push((rn_callback, rn_context, rn_registration));
                 })
             })
         }
@@ -549,21 +570,25 @@ macro_rules! export_sink {
                 })?;
                 let rn_context = rn_context as ::core::primitive::usize;
                 let rn_removed = RN_SINK_LOCAL_INSTANCES.with(rn_this, ::rustnative_interop::runtime::Affinity::Owner, |rn_instance| {
-                    let rn_list = &mut rn_instance.events.renamed;
-                    let rn_before = rn_list.len();
+                    let mut rn_removed = ::std::vec::Vec::new();
                     // An event raised before this, not yet delivered, is not delivered.
-                    rn_list.retain(|(rn_registered, rn_with, rn_registration)| {
+                    rn_instance.events.renamed.retain(|(rn_registered, rn_with, rn_registration)| {
                         let rn_keep = *rn_registered as ::core::primitive::usize != rn_callback as ::core::primitive::usize
                             || *rn_with != rn_context;
                         if !rn_keep {
                             rn_registration.end();
+                            rn_removed.push(::core::clone::Clone::clone(rn_registration));
                         }
                         rn_keep
                     });
-                    rn_before - rn_list.len()
+                    rn_removed
                 })?;
-                if rn_removed == 0 {
+                if rn_removed.is_empty() {
                     return ::core::result::Result::Err(::rustnative_interop::runtime::fail(::rustnative_interop::runtime::status::INVALID_ARGUMENT, "that callback is not registered"));
+                }
+                // The instance is free again: the callback may be waiting for it.
+                for rn_registration in &rn_removed {
+                    rn_registration.wait();
                 }
                 ::core::result::Result::Ok(())
             })

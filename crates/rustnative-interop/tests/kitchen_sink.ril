@@ -17,7 +17,7 @@ service Mixed [thread = owner] {
     fn echo_f64(&self, value: f64) -> f64;
     /// Echoes a string: src/**/*.rs.
     fn echo_string(&self, value: string) -> string;
-    /// Adds one, from any thread.
+    /// Adds one, from any thread, and raises `empty`.
     fn bump(&mut self) -> u64 [thread = any];
     fn total(&self) -> u64 [thread = any];
     /// Raises `fired` and `empty`.

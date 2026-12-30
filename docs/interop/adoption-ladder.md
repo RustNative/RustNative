@@ -30,7 +30,10 @@ contain every failure at the boundary — a panic, a call from the wrong thread,
 a stale or freed handle, invalid UTF-8 — as a status code with a message,
 never a crash. An event's handlers run once the call that raised it returns,
 so a handler may call back into the instance; `off_<event>` (in C#, disposing
-what `On<Event>` returned) removes one. `[thread = any]` calls from several
+what `On<Event>` returned) removes one. Removing it, or freeing the instance,
+waits until it runs on no other thread, without a limit, so that what it uses
+may go afterwards: hold no lock then that the handler takes. From inside the
+handler itself either returns at once. `[thread = any]` calls from several
 threads wait their turn, first come first served, for at most
 `runtime::WAIT_LIMIT` (then `TIMED_OUT`). A handler removed, or whose instance
 is freed, by an earlier handler of the same call does not run. A call that

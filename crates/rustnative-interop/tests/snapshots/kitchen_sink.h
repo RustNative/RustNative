@@ -29,7 +29,9 @@ typedef uint64_t rn_sink_Mixed;
 int32_t rn_sink_Mixed_new(uint8_t rn_arg_flag, int32_t rn_arg_small, uint32_t rn_arg_count, int64_t rn_arg_big, uint64_t rn_arg_huge, double rn_arg_ratio, const char* rn_arg_label, rn_sink_Mixed* rn_out);
 /* [any thread] Waits its turn behind other threads' calls into the instance;
    after the wait limit it returns RN_SINK_TIMED_OUT and the instance
-   stays (a finalizer's free then leaks it). */
+   stays (a finalizer's free then leaks it). It
+   waits for the callbacks that run on other threads, as removing each
+   would (see there). */
 int32_t rn_sink_Mixed_free(rn_sink_Mixed rn_self);
 /* Echoes a bool. */
 /* [owner thread] */
@@ -47,7 +49,7 @@ int32_t rn_sink_Mixed_echo_f64(rn_sink_Mixed rn_self, double rn_arg_value, doubl
 /* Echoes a string: src/ ** / *.rs. */
 /* [owner thread] */
 int32_t rn_sink_Mixed_echo_string(rn_sink_Mixed rn_self, const char* rn_arg_value, char** rn_out);
-/* Adds one, from any thread. */
+/* Adds one, from any thread, and raises `empty`. */
 /* [any thread] */
 int32_t rn_sink_Mixed_bump(rn_sink_Mixed rn_self, uint64_t* rn_out);
 /* [any thread] */
@@ -62,13 +64,25 @@ int32_t rn_sink_Mixed_explode(rn_sink_Mixed rn_self);
 typedef void (*rn_sink_Mixed_fired_fn)(void* rn_context, const char* rn_arg_label, uint8_t rn_arg_flag, uint32_t rn_arg_count);
 /* [owner thread] Adds or removes a callback. It runs on the thread whose call
    raised the event, once that call returns, unless it is removed or the
-   instance freed before its turn. */
+   instance freed before its turn.
+   Removing it, or freeing the instance, waits until it runs on no other
+   thread any more, however long that takes; then what it uses may go. So
+   hold no lock that the callback takes, and do not call from a thread that
+   it waits for. From inside the callback itself either returns at once: it
+   does not start again, but what it uses must stay until it has returned,
+   on every thread it runs on. */
 int32_t rn_sink_Mixed_on_fired(rn_sink_Mixed rn_self, rn_sink_Mixed_fired_fn rn_callback, void* rn_context);
 int32_t rn_sink_Mixed_off_fired(rn_sink_Mixed rn_self, rn_sink_Mixed_fired_fn rn_callback, void* rn_context);
 typedef void (*rn_sink_Mixed_empty_fn)(void* rn_context);
 /* [owner thread] Adds or removes a callback. It runs on the thread whose call
    raised the event, once that call returns, unless it is removed or the
-   instance freed before its turn. */
+   instance freed before its turn.
+   Removing it, or freeing the instance, waits until it runs on no other
+   thread any more, however long that takes; then what it uses may go. So
+   hold no lock that the callback takes, and do not call from a thread that
+   it waits for. From inside the callback itself either returns at once: it
+   does not start again, but what it uses must stay until it has returned,
+   on every thread it runs on. */
 int32_t rn_sink_Mixed_on_empty(rn_sink_Mixed rn_self, rn_sink_Mixed_empty_fn rn_callback, void* rn_context);
 int32_t rn_sink_Mixed_off_empty(rn_sink_Mixed rn_self, rn_sink_Mixed_empty_fn rn_callback, void* rn_context);
 
@@ -77,7 +91,9 @@ typedef uint64_t rn_sink_Local;
 
 int32_t rn_sink_Local_new(rn_sink_Local* rn_out);
 /* [any thread] From another thread it ends the handle at once, and the owner
-   thread drops the instance at its next call into this service. */
+   thread drops the instance at its next call into this service. It
+   waits for the callbacks that run on other threads, as removing each
+   would (see there). */
 int32_t rn_sink_Local_free(rn_sink_Local rn_self);
 /* [owner thread] */
 int32_t rn_sink_Local_label(rn_sink_Local rn_self, char** rn_out);
@@ -86,7 +102,13 @@ int32_t rn_sink_Local_rename(rn_sink_Local rn_self, const char* rn_arg_name);
 typedef void (*rn_sink_Local_renamed_fn)(void* rn_context, const char* rn_arg_name);
 /* [owner thread] Adds or removes a callback. It runs on the thread whose call
    raised the event, once that call returns, unless it is removed or the
-   instance freed before its turn. */
+   instance freed before its turn.
+   Removing it, or freeing the instance, waits until it runs on no other
+   thread any more, however long that takes; then what it uses may go. So
+   hold no lock that the callback takes, and do not call from a thread that
+   it waits for. From inside the callback itself either returns at once: it
+   does not start again, but what it uses must stay until it has returned,
+   on every thread it runs on. */
 int32_t rn_sink_Local_on_renamed(rn_sink_Local rn_self, rn_sink_Local_renamed_fn rn_callback, void* rn_context);
 int32_t rn_sink_Local_off_renamed(rn_sink_Local rn_self, rn_sink_Local_renamed_fn rn_callback, void* rn_context);
 

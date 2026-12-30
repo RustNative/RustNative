@@ -177,9 +177,11 @@ namespace Lib.Interop
         internal Subscription(global::System.Action release) { rn_release = release; }
         public void Dispose()
         {
+            // Forgotten first: the handler, which this waits for, may dispose too.
             global::System.Action release = rn_release;
             rn_release = null;
-            if (release != null) release();
+            try { if (release != null) release(); }
+            catch { rn_release = release; throw; }
         }
     }
 
@@ -244,7 +246,7 @@ namespace Lib.Interop
             return rn_result;
         }
 
-        /// <returns>The registration: disposing it removes the handler.</returns>
+        /// <returns>The registration: disposing it removes the handler, and waits until it runs on no other thread. Hold no lock then that the handler takes.</returns>
         public global::System.IDisposable OnValue(global::System.Action<uint, string, bool, long, double, ulong> rn_handler)
         {
             global::Lib.Interop.SendValueFn rn_callback = (rn_context, @Ok, @None, @events, @context, @callback, @LIB_OK) => rn_handler(@Ok, global::Lib.Interop.Native.Utf8(@None), @events != 0, @context, @callback, @LIB_OK);
@@ -254,17 +256,17 @@ namespace Lib.Interop
             rn_callbacks.Add(rn_callback);
             return new global::Lib.Interop.Subscription(() =>
             {
-                if (rn_handle != 0)
-                {
-                    int rn_off_status = global::Lib.Interop.Native.rn_lib_Send_off_value(rn_handle, rn_callback, global::System.IntPtr.Zero);
-                    global::System.GC.KeepAlive(this);
-                    global::Lib.Interop.Native.Check(rn_off_status);
-                }
+                // Freed, or about to be: the delegate stays, for the library may
+                // still call it.
+                if (rn_handle == 0) return;
+                int rn_off_status = global::Lib.Interop.Native.rn_lib_Send_off_value(rn_handle, rn_callback, global::System.IntPtr.Zero);
+                global::System.GC.KeepAlive(this);
+                global::Lib.Interop.Native.Check(rn_off_status);
                 rn_callbacks.Remove(rn_callback);
             });
         }
 
-        /// <returns>The registration: disposing it removes the handler.</returns>
+        /// <returns>The registration: disposing it removes the handler, and waits until it runs on no other thread. Hold no lock then that the handler takes.</returns>
         public global::System.IDisposable OnRaised(global::System.Action rn_handler)
         {
             global::Lib.Interop.SendRaisedFn rn_callback = (rn_context) => rn_handler();
@@ -274,12 +276,12 @@ namespace Lib.Interop
             rn_callbacks.Add(rn_callback);
             return new global::Lib.Interop.Subscription(() =>
             {
-                if (rn_handle != 0)
-                {
-                    int rn_off_status = global::Lib.Interop.Native.rn_lib_Send_off_raised(rn_handle, rn_callback, global::System.IntPtr.Zero);
-                    global::System.GC.KeepAlive(this);
-                    global::Lib.Interop.Native.Check(rn_off_status);
-                }
+                // Freed, or about to be: the delegate stays, for the library may
+                // still call it.
+                if (rn_handle == 0) return;
+                int rn_off_status = global::Lib.Interop.Native.rn_lib_Send_off_raised(rn_handle, rn_callback, global::System.IntPtr.Zero);
+                global::System.GC.KeepAlive(this);
+                global::Lib.Interop.Native.Check(rn_off_status);
                 rn_callbacks.Remove(rn_callback);
             });
         }
@@ -287,8 +289,11 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Send_free(rn_handle));
+            // Forgotten first: a handler, which this waits for, may dispose too.
+            ulong rn_freed = rn_handle;
             rn_handle = 0;
+            try { global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Send_free(rn_freed)); }
+            catch { rn_handle = rn_freed; throw; }
             global::System.GC.SuppressFinalize(this);
         }
 
@@ -324,7 +329,7 @@ namespace Lib.Interop
             return global::Lib.Interop.Native.TakeUtf8(rn_result);
         }
 
-        /// <returns>The registration: disposing it removes the handler.</returns>
+        /// <returns>The registration: disposing it removes the handler, and waits until it runs on no other thread. Hold no lock then that the handler takes.</returns>
         public global::System.IDisposable OnTakeRaised(global::System.Action<bool> rn_handler)
         {
             global::Lib.Interop.SizedTakeRaisedFn rn_callback = (rn_context, @Some) => rn_handler(@Some != 0);
@@ -334,12 +339,12 @@ namespace Lib.Interop
             rn_callbacks.Add(rn_callback);
             return new global::Lib.Interop.Subscription(() =>
             {
-                if (rn_handle != 0)
-                {
-                    int rn_off_status = global::Lib.Interop.Native.rn_lib_Sized_off_take_raised(rn_handle, rn_callback, global::System.IntPtr.Zero);
-                    global::System.GC.KeepAlive(this);
-                    global::Lib.Interop.Native.Check(rn_off_status);
-                }
+                // Freed, or about to be: the delegate stays, for the library may
+                // still call it.
+                if (rn_handle == 0) return;
+                int rn_off_status = global::Lib.Interop.Native.rn_lib_Sized_off_take_raised(rn_handle, rn_callback, global::System.IntPtr.Zero);
+                global::System.GC.KeepAlive(this);
+                global::Lib.Interop.Native.Check(rn_off_status);
                 rn_callbacks.Remove(rn_callback);
             });
         }
@@ -347,8 +352,11 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Sized_free(rn_handle));
+            // Forgotten first: a handler, which this waits for, may dispose too.
+            ulong rn_freed = rn_handle;
             rn_handle = 0;
+            try { global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Sized_free(rn_freed)); }
+            catch { rn_handle = rn_freed; throw; }
             global::System.GC.SuppressFinalize(this);
         }
 
@@ -384,8 +392,11 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_u8_free(rn_handle));
+            // Forgotten first: a handler, which this waits for, may dispose too.
+            ulong rn_freed = rn_handle;
             rn_handle = 0;
+            try { global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_u8_free(rn_freed)); }
+            catch { rn_handle = rn_freed; throw; }
             global::System.GC.SuppressFinalize(this);
         }
 
@@ -412,8 +423,11 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_str_free(rn_handle));
+            // Forgotten first: a handler, which this waits for, may dispose too.
+            ulong rn_freed = rn_handle;
             rn_handle = 0;
+            try { global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_str_free(rn_freed)); }
+            catch { rn_handle = rn_freed; throw; }
             global::System.GC.SuppressFinalize(this);
         }
 
@@ -440,8 +454,11 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_i32_free(rn_handle));
+            // Forgotten first: a handler, which this waits for, may dispose too.
+            ulong rn_freed = rn_handle;
             rn_handle = 0;
+            try { global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_i32_free(rn_freed)); }
+            catch { rn_handle = rn_freed; throw; }
             global::System.GC.SuppressFinalize(this);
         }
 
@@ -468,8 +485,11 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_usize_free(rn_handle));
+            // Forgotten first: a handler, which this waits for, may dispose too.
+            ulong rn_freed = rn_handle;
             rn_handle = 0;
+            try { global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_usize_free(rn_freed)); }
+            catch { rn_handle = rn_freed; throw; }
             global::System.GC.SuppressFinalize(this);
         }
 
@@ -496,8 +516,11 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Ok_free(rn_handle));
+            // Forgotten first: a handler, which this waits for, may dispose too.
+            ulong rn_freed = rn_handle;
             rn_handle = 0;
+            try { global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Ok_free(rn_freed)); }
+            catch { rn_handle = rn_freed; throw; }
             global::System.GC.SuppressFinalize(this);
         }
 
@@ -524,8 +547,11 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_None_free(rn_handle));
+            // Forgotten first: a handler, which this waits for, may dispose too.
+            ulong rn_freed = rn_handle;
             rn_handle = 0;
+            try { global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_None_free(rn_freed)); }
+            catch { rn_handle = rn_freed; throw; }
             global::System.GC.SuppressFinalize(this);
         }
 
@@ -552,8 +578,11 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Some_free(rn_handle));
+            // Forgotten first: a handler, which this waits for, may dispose too.
+            ulong rn_freed = rn_handle;
             rn_handle = 0;
+            try { global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Some_free(rn_freed)); }
+            catch { rn_handle = rn_freed; throw; }
             global::System.GC.SuppressFinalize(this);
         }
 
@@ -580,8 +609,11 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Err_free(rn_handle));
+            // Forgotten first: a handler, which this waits for, may dispose too.
+            ulong rn_freed = rn_handle;
             rn_handle = 0;
+            try { global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Err_free(rn_freed)); }
+            catch { rn_handle = rn_freed; throw; }
             global::System.GC.SuppressFinalize(this);
         }
 
@@ -608,8 +640,11 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Option_free(rn_handle));
+            // Forgotten first: a handler, which this waits for, may dispose too.
+            ulong rn_freed = rn_handle;
             rn_handle = 0;
+            try { global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Option_free(rn_freed)); }
+            catch { rn_handle = rn_freed; throw; }
             global::System.GC.SuppressFinalize(this);
         }
 
@@ -643,7 +678,7 @@ namespace Lib.Interop
             global::Lib.Interop.Native.Check(rn_status);
         }
 
-        /// <returns>The registration: disposing it removes the handler.</returns>
+        /// <returns>The registration: disposing it removes the handler, and waits until it runs on no other thread. Hold no lock then that the handler takes.</returns>
         public global::System.IDisposable OnChanged(global::System.Action<string> rn_handler)
         {
             global::Lib.Interop.CloneChangedFn rn_callback = (rn_context, @value) => rn_handler(global::Lib.Interop.Native.Utf8(@value));
@@ -653,12 +688,12 @@ namespace Lib.Interop
             rn_callbacks.Add(rn_callback);
             return new global::Lib.Interop.Subscription(() =>
             {
-                if (rn_handle != 0)
-                {
-                    int rn_off_status = global::Lib.Interop.Native.rn_lib_Clone_off_changed(rn_handle, rn_callback, global::System.IntPtr.Zero);
-                    global::System.GC.KeepAlive(this);
-                    global::Lib.Interop.Native.Check(rn_off_status);
-                }
+                // Freed, or about to be: the delegate stays, for the library may
+                // still call it.
+                if (rn_handle == 0) return;
+                int rn_off_status = global::Lib.Interop.Native.rn_lib_Clone_off_changed(rn_handle, rn_callback, global::System.IntPtr.Zero);
+                global::System.GC.KeepAlive(this);
+                global::Lib.Interop.Native.Check(rn_off_status);
                 rn_callbacks.Remove(rn_callback);
             });
         }
@@ -666,8 +701,11 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Clone_free(rn_handle));
+            // Forgotten first: a handler, which this waits for, may dispose too.
+            ulong rn_freed = rn_handle;
             rn_handle = 0;
+            try { global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Clone_free(rn_freed)); }
+            catch { rn_handle = rn_freed; throw; }
             global::System.GC.SuppressFinalize(this);
         }
 
@@ -703,8 +741,11 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_From_free(rn_handle));
+            // Forgotten first: a handler, which this waits for, may dispose too.
+            ulong rn_freed = rn_handle;
             rn_handle = 0;
+            try { global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_From_free(rn_freed)); }
+            catch { rn_handle = rn_freed; throw; }
             global::System.GC.SuppressFinalize(this);
         }
 
@@ -738,7 +779,7 @@ namespace Lib.Interop
             global::Lib.Interop.Native.Check(rn_status);
         }
 
-        /// <returns>The registration: disposing it removes the handler.</returns>
+        /// <returns>The registration: disposing it removes the handler, and waits until it runs on no other thread. Hold no lock then that the handler takes.</returns>
         public global::System.IDisposable OnAct(global::System.Action<bool> rn_handler)
         {
             global::Lib.Interop.ActionActFn rn_callback = (rn_context, @Action) => rn_handler(@Action != 0);
@@ -748,12 +789,12 @@ namespace Lib.Interop
             rn_callbacks.Add(rn_callback);
             return new global::Lib.Interop.Subscription(() =>
             {
-                if (rn_handle != 0)
-                {
-                    int rn_off_status = global::Lib.Interop.Native.rn_lib_Action_off_act(rn_handle, rn_callback, global::System.IntPtr.Zero);
-                    global::System.GC.KeepAlive(this);
-                    global::Lib.Interop.Native.Check(rn_off_status);
-                }
+                // Freed, or about to be: the delegate stays, for the library may
+                // still call it.
+                if (rn_handle == 0) return;
+                int rn_off_status = global::Lib.Interop.Native.rn_lib_Action_off_act(rn_handle, rn_callback, global::System.IntPtr.Zero);
+                global::System.GC.KeepAlive(this);
+                global::Lib.Interop.Native.Check(rn_off_status);
                 rn_callbacks.Remove(rn_callback);
             });
         }
@@ -761,8 +802,11 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Action_free(rn_handle));
+            // Forgotten first: a handler, which this waits for, may dispose too.
+            ulong rn_freed = rn_handle;
             rn_handle = 0;
+            try { global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Action_free(rn_freed)); }
+            catch { rn_handle = rn_freed; throw; }
             global::System.GC.SuppressFinalize(this);
         }
 
@@ -789,8 +833,11 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_IntPtr_free(rn_handle));
+            // Forgotten first: a handler, which this waits for, may dispose too.
+            ulong rn_freed = rn_handle;
             rn_handle = 0;
+            try { global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_IntPtr_free(rn_freed)); }
+            catch { rn_handle = rn_freed; throw; }
             global::System.GC.SuppressFinalize(this);
         }
 
@@ -817,8 +864,11 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_GC_free(rn_handle));
+            // Forgotten first: a handler, which this waits for, may dispose too.
+            ulong rn_freed = rn_handle;
             rn_handle = 0;
+            try { global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_GC_free(rn_freed)); }
+            catch { rn_handle = rn_freed; throw; }
             global::System.GC.SuppressFinalize(this);
         }
 
@@ -845,8 +895,11 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Encoding_free(rn_handle));
+            // Forgotten first: a handler, which this waits for, may dispose too.
+            ulong rn_freed = rn_handle;
             rn_handle = 0;
+            try { global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Encoding_free(rn_freed)); }
+            catch { rn_handle = rn_freed; throw; }
             global::System.GC.SuppressFinalize(this);
         }
 
@@ -873,8 +926,11 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_System_free(rn_handle));
+            // Forgotten first: a handler, which this waits for, may dispose too.
+            ulong rn_freed = rn_handle;
             rn_handle = 0;
+            try { global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_System_free(rn_freed)); }
+            catch { rn_handle = rn_freed; throw; }
             global::System.GC.SuppressFinalize(this);
         }
 
@@ -901,8 +957,11 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Interop_free(rn_handle));
+            // Forgotten first: a handler, which this waits for, may dispose too.
+            ulong rn_freed = rn_handle;
             rn_handle = 0;
+            try { global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Interop_free(rn_freed)); }
+            catch { rn_handle = rn_freed; throw; }
             global::System.GC.SuppressFinalize(this);
         }
 
@@ -929,8 +988,11 @@ namespace Lib.Interop
         public void Dispose()
         {
             if (rn_handle == 0) return;
-            global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Lib_free(rn_handle));
+            // Forgotten first: a handler, which this waits for, may dispose too.
+            ulong rn_freed = rn_handle;
             rn_handle = 0;
+            try { global::Lib.Interop.Native.Check(global::Lib.Interop.Native.rn_lib_Lib_free(rn_freed)); }
+            catch { rn_handle = rn_freed; throw; }
             global::System.GC.SuppressFinalize(this);
         }
 

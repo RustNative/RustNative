@@ -14,7 +14,9 @@
 )]
 
 use std::ffi::{CStr, CString, c_char, c_void};
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
 
 use rustnative_interop::runtime::status;
 
@@ -23,16 +25,19 @@ mod support;
 mod sink {
     use std::cell::RefCell;
     use std::rc::Rc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     include!("snapshots/kitchen_sink.rs");
 
     pub struct MixedImpl {
         total: u64,
+        /// Whether a call is in `bump`.
+        bumping: AtomicBool,
     }
 
     impl Mixed for MixedImpl {
         fn new(_: bool, _: i32, count: u32, _: i64, _: u64, _: f64, _: &str) -> Self {
-            Self { total: u64::from(count) }
+            Self { total: u64::from(count), bumping: AtomicBool::new(false) }
         }
         fn echo_bool(&self, value: bool) -> bool {
             value
@@ -55,8 +60,12 @@ mod sink {
         fn echo_string(&self, value: &str) -> String {
             value.to_owned()
         }
-        fn bump(&mut self, _events: &MixedEvents) -> u64 {
+        fn bump(&mut self, events: &MixedEvents) -> u64 {
+            assert!(!self.bumping.swap(true, Ordering::SeqCst), "entered twice at a time");
+            std::thread::yield_now();
             self.total += 1;
+            self.bumping.store(false, Ordering::SeqCst);
+            events.empty();
             self.total
         }
         fn total(&self) -> u64 {
@@ -190,10 +199,13 @@ fn a_freed_handle_is_refused_every_time() {
 }
 
 /// L5d.7: owner-thread methods refuse other threads; `[thread = any]`
-/// methods from many threads are serialized, never `BUSY` (L5-F18).
+/// methods from many threads are serialized, never `BUSY` (L5-F18), also
+/// with a callback that calls back into the instance.
 #[test]
 fn threads_follow_the_description() {
-    let handle = new_mixed();
+    let mut handle = new_mixed();
+    let context = (&raw mut handle).cast::<c_void>();
+    assert_eq!(rn_sink_Mixed_on_empty(handle, Some(read_back), context), status::OK);
     let codes: Vec<(i32, i32)> = (0..8)
         .map(|_| {
             std::thread::spawn(move || {
@@ -221,6 +233,15 @@ fn threads_follow_the_description() {
     assert_eq!(total, 3 + 8 * 2_000);
     // Freed from another thread: allowed, the value being `Send`.
     assert_eq!(std::thread::spawn(move || rn_sink_Mixed_free(handle)).join().unwrap(), status::OK);
+}
+
+unsafe extern "C" fn read_back(context: *mut c_void) {
+    let mut total = 0;
+    // SAFETY: the context is the handle the test registered with, which it
+    // keeps until the threads that raise the event are done.
+    let handle = unsafe { *context.cast::<u64>() };
+    // SAFETY: a valid out-pointer.
+    assert_eq!(unsafe { rn_sink_Mixed_total(handle, &raw mut total) }, status::OK);
 }
 
 static FIRED: AtomicU32 = AtomicU32::new(0);
@@ -362,6 +383,113 @@ fn a_handler_removed_or_freed_by_an_earlier_one_does_not_run() {
         assert_eq!(seen, (status::OK, 0), "local, free: {free}");
         assert_eq!(rn_sink_Local_free(handle) == status::OK, !free);
     }
+}
+
+/// A callback that takes its time, and says when it is at it.
+struct Slow {
+    entered: Sender<()>,
+    running: AtomicBool,
+}
+
+impl Slow {
+    fn new() -> (Self, Receiver<()>) {
+        let (entered, was_entered) = channel();
+        (Self { entered, running: AtomicBool::new(false) }, was_entered)
+    }
+
+    fn run(&self) {
+        self.running.store(true, Ordering::SeqCst);
+        self.entered.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        self.running.store(false, Ordering::SeqCst);
+    }
+}
+
+unsafe extern "C" fn slow_empty(context: *mut c_void) {
+    // SAFETY: registered with a `Slow` the test keeps alive.
+    unsafe { &*context.cast::<Slow>() }.run();
+}
+
+unsafe extern "C" fn slow_renamed(context: *mut c_void, _name: *const c_char) {
+    // SAFETY: registered with a `Slow` the test keeps alive.
+    unsafe { &*context.cast::<Slow>() }.run();
+}
+
+/// What a callback uses may go once `off_` or `free` has returned: neither
+/// does while the callback runs on another thread. (It could also start
+/// after they had returned.)
+#[test]
+fn removing_a_callback_or_freeing_waits_until_it_runs_no_more() {
+    for free in [false, true] {
+        let handle = new_mixed();
+        let (slow, entered) = Slow::new();
+        let context = std::ptr::from_ref(&slow).cast_mut().cast::<c_void>();
+        assert_eq!(rn_sink_Mixed_on_empty(handle, Some(slow_empty), context), status::OK);
+        let raising = std::thread::spawn(move || {
+            let mut total = 0;
+            // SAFETY: a valid out-pointer.
+            unsafe { rn_sink_Mixed_bump(handle, &raw mut total) }
+        });
+        entered.recv().unwrap();
+        let code = if free {
+            rn_sink_Mixed_free(handle)
+        } else {
+            rn_sink_Mixed_off_empty(handle, Some(slow_empty), context)
+        };
+        let still_running = slow.running.load(Ordering::SeqCst);
+        assert_eq!((code, raising.join().unwrap()), (status::OK, status::OK));
+        assert!(!still_running, "free: {free}");
+        assert_eq!(rn_sink_Mixed_free(handle) == status::OK, !free);
+    }
+}
+
+/// The same for a service of one thread, which another may free.
+#[test]
+fn freeing_from_another_thread_waits_for_the_owners_callback() {
+    let mut handle = 0;
+    // SAFETY: a valid out-pointer.
+    assert_eq!(unsafe { rn_sink_Local_new(&raw mut handle) }, status::OK);
+    let (slow, entered) = Slow::new();
+    let context = std::ptr::from_ref(&slow).cast_mut().cast::<c_void>();
+    assert_eq!(rn_sink_Local_on_renamed(handle, Some(slow_renamed), context), status::OK);
+    let name = CString::new("x").unwrap();
+    let running = &slow.running;
+    let (code, still_running) = std::thread::scope(|scope| {
+        let freeing = scope.spawn(move || {
+            entered.recv().unwrap();
+            (rn_sink_Local_free(handle), running.load(Ordering::SeqCst))
+        });
+        // SAFETY: a valid string.
+        assert_eq!(unsafe { rn_sink_Local_rename(handle, name.as_ptr()) }, status::OK);
+        freeing.join().unwrap()
+    });
+    assert_eq!((code, still_running), (status::OK, false));
+}
+
+/// How often [`remove_itself`] ran.
+static REMOVED_ITSELF: AtomicU32 = AtomicU32::new(0);
+
+unsafe extern "C" fn remove_itself(context: *mut c_void) {
+    REMOVED_ITSELF.fetch_add(1, Ordering::SeqCst);
+    // SAFETY: the context is the handle the test registered with.
+    let handle = unsafe { *context.cast::<u64>() };
+    assert_eq!(rn_sink_Mixed_off_empty(handle, Some(remove_itself), context), status::OK);
+}
+
+/// A callback that removes itself does not wait for itself, and is not run
+/// again.
+#[test]
+fn a_callback_may_remove_itself() {
+    let mut handle = new_mixed();
+    let context = (&raw mut handle).cast::<c_void>();
+    assert_eq!(rn_sink_Mixed_on_empty(handle, Some(remove_itself), context), status::OK);
+    for _ in 0..2 {
+        let mut total = 0;
+        // SAFETY: a valid out-pointer.
+        assert_eq!(unsafe { rn_sink_Mixed_bump(handle, &raw mut total) }, status::OK);
+    }
+    assert_eq!(REMOVED_ITSELF.load(Ordering::SeqCst), 1);
+    assert_eq!(rn_sink_Mixed_free(handle), status::OK);
 }
 
 /// An owner-only instance: other threads get `WRONG_THREAD` for calls, and

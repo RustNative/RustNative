@@ -88,6 +88,13 @@
 //! - In a library that also turns on `rustnative_core`'s crash capture, a
 //!   panic answered as `PANICKED` is reported as contained, without a dump and
 //!   at most once per interval, where it was reported as a crash.
+//! - `off_<event>` and `free` return only when the callback runs on no other
+//!   thread any more, without a limit: what it uses may be freed then, which
+//!   was not so. A host that holds a lock the callback takes, or whose
+//!   callback waits for the thread that removes it, now waits for ever; a
+//!   development build names the event after 5 seconds. From inside the
+//!   callback itself both return at once, as before. Generate the bindings
+//!   again: [`runtime`]'s part of them changed.
 #![deny(missing_docs)]
 
 pub mod generate;

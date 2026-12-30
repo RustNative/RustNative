@@ -8,10 +8,11 @@
 //! library's `last_error`.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{CStr, CString, c_char};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::io::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
@@ -157,33 +158,152 @@ pub unsafe fn write<T>(out: *mut T, value: T) -> Result<(), (i32, String)> {
     Ok(())
 }
 
-/// A host's registration of an event callback. Ended when the host
-/// unregisters the callback, so an event raised before that is not
-/// delivered after it (an earlier handler of the same event may be the one
-/// that unregisters it).
-#[derive(Clone, Debug)]
-pub struct Registration(Arc<AtomicBool>);
+/// One callback's run, as long as it lasts.
+#[derive(Debug)]
+struct Run {
+    registration: u64,
+    event: &'static str,
+    thread: ThreadId,
+}
 
-impl Registration {
-    /// A live registration.
+#[derive(Debug, Default)]
+struct Callbacks {
+    registered: u64,
+    /// The registrations that have not ended.
+    live: BTreeSet<u64>,
+    running: Vec<Run>,
+}
+
+/// The event callbacks registered with one instance, and those running now:
+/// what lets a host free what a callback uses once `off_<event>` or `free`
+/// has returned. It is shared by the instance's events, which only a call
+/// reaches, and its place in the table, which a `free` from any thread does.
+#[derive(Clone, Debug, Default)]
+pub struct Deliveries(Arc<(Mutex<Callbacks>, Condvar)>);
+
+/// How long a development build waits for a callback before it says which one
+/// it is waiting for.
+const SAY_AFTER: Duration = Duration::from_secs(5);
+
+impl Deliveries {
+    fn callbacks(&self) -> MutexGuard<'_, Callbacks> {
+        self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Registers a callback of `event`.
     #[must_use]
-    pub fn new() -> Self {
-        Self(Arc::new(AtomicBool::new(true)))
+    pub fn register(&self, event: &'static str) -> Registration {
+        let mut callbacks = self.callbacks();
+        callbacks.registered += 1;
+        let id = callbacks.registered;
+        callbacks.live.insert(id);
+        drop(callbacks);
+        Registration { id, event, deliveries: self.clone() }
     }
 
-    /// Ends the registration: nothing raised under it runs from now on.
-    pub fn end(&self) {
-        self.0.store(false, Ordering::SeqCst);
+    /// Ends every registration, for a `free`, and waits as
+    /// [`Registration::wait`] does.
+    fn end(&self) {
+        self.callbacks().live.clear();
+        self.wait(|_| true, SAY_AFTER, say);
     }
 
-    fn is_live(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+    /// Waits until none of the callbacks `ended` names runs on another
+    /// thread, however long that is: a wait that gave up would have the host
+    /// free what the callback still uses. Not for one this thread is in
+    /// itself, which cannot end before this returns.
+    fn wait(&self, ended: impl Fn(u64) -> bool, say_after: Duration, say: impl Fn(&str)) {
+        let here = std::thread::current().id();
+        let mut callbacks = self.callbacks();
+        let inside: Vec<u64> = callbacks
+            .running
+            .iter()
+            .filter(|run| run.thread == here)
+            .map(|run| run.registration)
+            .collect();
+        let awaited = |run: &&Run| ended(run.registration) && !inside.contains(&run.registration);
+        let started = Instant::now();
+        let mut said = !cfg!(debug_assertions);
+        while let Some(event) = callbacks.running.iter().find(awaited).map(|run| run.event) {
+            let left = say_after.saturating_sub(started.elapsed());
+            callbacks = if said {
+                self.0.1.wait(callbacks).unwrap_or_else(PoisonError::into_inner)
+            } else if left.is_zero() {
+                said = true;
+                // Without the lock: a standard error nobody reads would hold
+                // up every callback of the instance.
+                drop(callbacks);
+                say(event);
+                self.callbacks()
+            } else {
+                let waited = self.0.1.wait_timeout(callbacks, left);
+                waited.unwrap_or_else(PoisonError::into_inner).0
+            };
+        }
     }
 }
 
-impl Default for Registration {
-    fn default() -> Self {
-        Self::new()
+/// Tells a developer what a call into the library is waiting for.
+fn say(event: &str) {
+    // A process without a standard error loses the line and nothing else.
+    writeln!(
+        std::io::stderr(),
+        "an `off_` or `free` has waited {SAY_AFTER:?} for a callback of `{event}` that runs on \
+         another thread: does it take a lock the caller holds, or wait for the caller's thread?"
+    )
+    .unwrap_or(());
+}
+
+/// A host's registration of an event callback.
+#[derive(Clone, Debug)]
+pub struct Registration {
+    id: u64,
+    event: &'static str,
+    deliveries: Deliveries,
+}
+
+impl Registration {
+    /// Ends the registration: no run of the callback starts from now on, also
+    /// for an event raised before (an earlier handler of the same event may
+    /// be the one that unregisters it).
+    pub fn end(&self) {
+        self.deliveries.callbacks().live.remove(&self.id);
+    }
+
+    /// Waits until no run of the callback is left on another thread, without
+    /// a limit. From inside the callback itself it returns at once.
+    ///
+    /// Not to be called during a call on the instance, whose turn the
+    /// callback may be waiting for.
+    pub fn wait(&self) {
+        self.deliveries.wait(|registration| registration == self.id, SAY_AFTER, say);
+    }
+
+    /// Starts a run of the callback, which lasts until the result is dropped,
+    /// unless the registration has ended.
+    fn run(&self) -> Option<Running<'_>> {
+        let mut callbacks = self.deliveries.callbacks();
+        if !callbacks.live.contains(&self.id) {
+            return None;
+        }
+        let thread = std::thread::current().id();
+        callbacks.running.push(Run { registration: self.id, event: self.event, thread });
+        Some(Running(self))
+    }
+}
+
+struct Running<'a>(&'a Registration);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let here = std::thread::current().id();
+        let mut callbacks = self.0.deliveries.callbacks();
+        let this = |run: &Run| run.registration == self.0.id && run.thread == here;
+        if let Some(at) = callbacks.running.iter().position(this) {
+            callbacks.running.swap_remove(at);
+        }
+        drop(callbacks);
+        self.0.deliveries.0.1.notify_all();
     }
 }
 
@@ -199,11 +319,11 @@ impl Raised {
         Self { registration: registration.clone(), deliver: Box::new(deliver) }
     }
 
-    /// Runs the callback — unless its registration has ended or
-    /// `instance_live` says the instance has been freed since the event was
-    /// raised, both of which an earlier handler may have done (L5-F20).
-    pub fn deliver(self, instance_live: impl FnOnce() -> bool) {
-        if self.registration.is_live() && instance_live() {
+    /// Runs the callback, unless its registration has ended or the instance
+    /// been freed since the event was raised, both of which an earlier
+    /// handler may have done (L5-F20).
+    pub fn deliver(self) {
+        if let Some(_running) = self.registration.run() {
             (self.deliver)();
         }
     }
@@ -226,6 +346,15 @@ enum State<T> {
 struct Slot<T> {
     state: State<T>,
     owner: ThreadId,
+    deliveries: Deliveries,
+}
+
+impl<T> Slot<T> {
+    /// A free instance, owned by this thread.
+    fn new(value: T, deliveries: &Deliveries) -> Self {
+        let owner = std::thread::current().id();
+        Self { state: State::Idle(Box::new(value)), owner, deliveries: deliveries.clone() }
+    }
 }
 
 /// A table's contents, as the guard that ends a call sees them.
@@ -359,11 +488,11 @@ impl<T: Send> HandleTable<T> {
         }
     }
 
-    /// Adds an instance owned by the calling thread; returns its handle
-    /// (never 0, never reused).
-    pub fn insert(&self, value: T) -> u64 {
+    /// Adds an instance owned by the calling thread, whose events'
+    /// `deliveries` are; returns its handle (never 0, never reused).
+    pub fn insert(&self, value: T, deliveries: &Deliveries) -> u64 {
         let handle = self.next.fetch_add(1, Ordering::Relaxed);
-        let slot = Slot { state: State::Idle(Box::new(value)), owner: std::thread::current().id() };
+        let slot = Slot::new(value, deliveries);
         self.slots
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -456,20 +585,21 @@ impl<T: Send> HandleTable<T> {
     }
 
     /// Removes and drops an instance — from any thread, its value being
-    /// `Send` — once the calls that arrived before have had it.
+    /// `Send` — once the calls that arrived before have had it, and no
+    /// callback of its events runs on another thread any more.
     ///
     /// # Errors
     ///
     /// A stale handle, a call in progress on this thread, or a wait longer
     /// than [`WAIT_LIMIT`].
     pub fn remove(&self, handle: u64) -> Result<(), (i32, String)> {
-        let removed = self.when_free(handle, Affinity::Any, |slots| {
+        let Queued { slot, .. } = self.when_free(handle, Affinity::Any, |slots| {
             match slots.get(&handle).map(|entry| &entry.slot.state) {
                 Some(State::InCall(_)) => Ok(None),
                 _ => Ok(slots.remove(&handle)),
             }
         })?;
-        drop(removed);
+        slot.deliveries.end();
         Ok(())
     }
 }
@@ -532,7 +662,8 @@ pub struct OwnerTable<T> {
 // a call's `Restore` drops a value freed during the call on the thread in
 // the call, its owner; and `Drop` leaks the values other threads own.
 // Another thread holding `&OwnerTable` only moves the `Box` pointers within
-// the map under its lock, never touching what they point at. So sharing
+// the map under its lock, never touching what they point at, and uses the
+// `Deliveries` beside them, which are `Sync` themselves. So sharing
 // the table needs nothing of `T`; sending it (an auto trait, through the
 // `Box<T>`s) still needs `T: Send`.
 unsafe impl<T> Sync for OwnerTable<T> {}
@@ -570,12 +701,12 @@ impl<T> OwnerTable<T> {
         drop(dropped);
     }
 
-    /// Adds an instance owned by the calling thread; returns its handle
-    /// (never 0, never reused).
-    pub fn insert(&self, value: T) -> u64 {
+    /// Adds an instance owned by the calling thread, whose events'
+    /// `deliveries` are; returns its handle (never 0, never reused).
+    pub fn insert(&self, value: T, deliveries: &Deliveries) -> u64 {
         self.sweep();
         let handle = self.next.fetch_add(1, Ordering::Relaxed);
-        let slot = Slot { state: State::Idle(Box::new(value)), owner: std::thread::current().id() };
+        let slot = Slot::new(value, deliveries);
         self.owned
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -626,7 +757,8 @@ impl<T> OwnerTable<T> {
     /// Removes an instance: dropped here on its owner thread; released for
     /// its owner to drop when freed from another — even while the owner is
     /// in a call on it, which then drops it when the call ends (L5-F20: a
-    /// finalizer's free is never refused).
+    /// finalizer's free is never refused). From another thread it waits for
+    /// a callback of the instance's events that the owner is in.
     ///
     /// # Errors
     ///
@@ -642,7 +774,10 @@ impl<T> OwnerTable<T> {
                 .ok_or_else(|| stale(handle))?;
             if entry.slot.owner != std::thread::current().id() {
                 entry.released = true;
+                let deliveries = entry.slot.deliveries.clone();
                 owned.released.push(handle);
+                drop(owned);
+                deliveries.end();
                 return Ok(());
             }
             if matches!(entry.slot.state, State::InCall(_)) {
@@ -650,7 +785,9 @@ impl<T> OwnerTable<T> {
             }
             owned.slots.remove(&handle)
         };
-        drop(removed);
+        if let Some(OwnerSlot { slot, .. }) = removed {
+            slot.deliveries.end();
+        }
         Ok(())
     }
 }
@@ -677,6 +814,7 @@ impl<T> Drop for OwnerTable<T> {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
     use std::sync::mpsc::channel;
 
     use super::*;
@@ -684,7 +822,7 @@ mod tests {
     #[test]
     fn a_reentrant_call_is_busy_and_a_panic_is_contained() {
         let table = HandleTable::new();
-        let handle = table.insert(5_u32);
+        let handle = table.insert(5_u32, &Deliveries::default());
         let inner = table.with(handle, Affinity::Owner, |value| {
             *value += 1;
             (
@@ -747,7 +885,7 @@ mod tests {
     #[test]
     fn owner_affinity_is_checked() {
         let table = Arc::new(HandleTable::new());
-        let handle = table.insert(1_u32);
+        let handle = table.insert(1_u32, &Deliveries::default());
         let other = Arc::clone(&table);
         let codes = std::thread::spawn(move || {
             (
@@ -765,7 +903,7 @@ mod tests {
     #[test]
     fn any_thread_calls_under_contention_are_serialized_never_busy() {
         let table = Arc::new(HandleTable::new());
-        let handle = table.insert(0_u64);
+        let handle = table.insert(0_u64, &Deliveries::default());
         let threads: Vec<_> = (0..8)
             .map(|_| {
                 let table = Arc::clone(&table);
@@ -825,7 +963,7 @@ mod tests {
     #[test]
     fn waiting_calls_take_the_instance_in_the_order_they_arrived() {
         let table = Arc::new(HandleTable::new());
-        let handle = table.insert(0_u64);
+        let handle = table.insert(0_u64, &Deliveries::default());
         let (release, holder) = hold(&table, handle);
         let order = Arc::new(Mutex::new(Vec::new()));
         let waiters: Vec<_> = (0..6)
@@ -853,7 +991,7 @@ mod tests {
     #[test]
     fn a_wait_longer_than_the_limit_times_out_and_leaves_the_line() {
         let table = Arc::new(HandleTable::waiting_at_most(Duration::from_millis(50)));
-        let handle = table.insert(0_u64);
+        let handle = table.insert(0_u64, &Deliveries::default());
         let (release, holder) = hold(&table, handle);
         let other = Arc::clone(&table);
         let codes = std::thread::spawn(move || {
@@ -893,7 +1031,7 @@ mod tests {
     fn an_owner_instance_freed_elsewhere_is_dropped_on_its_owner() {
         let (tracked, dropped) = Tracked::new();
         let table = OwnerTable::new();
-        let handle = table.insert(tracked);
+        let handle = table.insert(tracked, &Deliveries::default());
         let codes = std::thread::scope(|scope| {
             scope
                 .spawn(|| {
@@ -922,7 +1060,7 @@ mod tests {
     fn an_owner_instance_freed_elsewhere_during_a_call_is_dropped_when_it_ends() {
         let (tracked, dropped) = Tracked::new();
         let table = OwnerTable::new();
-        let handle = table.insert(tracked);
+        let handle = table.insert(tracked, &Deliveries::default());
         let freed = table.with(handle, Affinity::Owner, |_| {
             let freed =
                 std::thread::scope(|scope| scope.spawn(|| table.remove(handle)).join().unwrap());
@@ -941,16 +1079,16 @@ mod tests {
     #[test]
     fn a_dropped_table_leaks_the_values_other_threads_own() {
         static SHARED: OwnerTable<std::rc::Rc<u32>> = OwnerTable::new();
-        let handle = SHARED.insert(std::rc::Rc::new(1));
+        let handle = SHARED.insert(std::rc::Rc::new(1), &Deliveries::default());
         assert_eq!(SHARED.with(handle, Affinity::Owner, |value| **value), Ok(1));
         let table = OwnerTable::new();
         let (mine, mine_dropped) = Tracked::new();
-        table.insert(mine);
+        table.insert(mine, &Deliveries::default());
         let theirs_dropped = std::thread::scope(|scope| {
             scope
                 .spawn(|| {
                     let (theirs, dropped) = Tracked::new();
-                    table.insert(theirs);
+                    table.insert(theirs, &Deliveries::default());
                     dropped
                 })
                 .join()
@@ -965,14 +1103,15 @@ mod tests {
     #[test]
     fn a_sweep_drops_only_this_threads_released_instances() {
         let table = OwnerTable::new();
-        let handles: Vec<u64> = (0..4).map(|_| table.insert(Tracked::new().0)).collect();
+        let handles: Vec<u64> =
+            (0..4).map(|_| table.insert(Tracked::new().0, &Deliveries::default())).collect();
         std::thread::scope(|scope| {
             scope
                 .spawn(|| {
                     for handle in &handles {
                         table.remove(*handle).unwrap();
                     }
-                    table.insert(Tracked::new().0)
+                    table.insert(Tracked::new().0, &Deliveries::default())
                 })
                 .join()
                 .unwrap()
@@ -995,13 +1134,18 @@ mod tests {
                 delivered.fetch_add(1, Ordering::SeqCst);
             })
         };
-        let registration = Registration::new();
-        raise(&registration).deliver(|| true);
-        raise(&registration).deliver(|| false);
-        let ended = raise(&registration);
-        registration.end();
-        ended.deliver(|| true);
-        assert_eq!(delivered.load(Ordering::SeqCst), 1);
+        let deliveries = Deliveries::default();
+        let (removed, kept) = (deliveries.register("changed"), deliveries.register("changed"));
+        raise(&removed).deliver();
+        let (ended, still) = (raise(&removed), raise(&kept));
+        removed.end();
+        ended.deliver();
+        still.deliver();
+        assert_eq!(delivered.load(Ordering::SeqCst), 2, "one ended, the other not");
+        let freed = raise(&kept);
+        deliveries.end();
+        freed.deliver();
+        assert_eq!(delivered.load(Ordering::SeqCst), 2);
     }
 
     // L5d.3: the one export outside `guard` cannot panic.
@@ -1011,5 +1155,37 @@ mod tests {
         // SAFETY: `last_error` points at this thread's live message.
         let message = unsafe { CStr::from_ptr(last_error()) }.to_str().unwrap().to_owned();
         assert_eq!(message, "one two");
+    }
+
+    // What a development build says of a wait that lasts: the event, once.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn a_wait_for_a_callback_that_lasts_names_its_event() {
+        let deliveries = Deliveries::default();
+        let registration = deliveries.register("changed");
+        let (entered, release) = (channel(), channel::<()>());
+        let running = std::thread::spawn({
+            let registration = registration.clone();
+            move || {
+                Raised::new(&registration, move || {
+                    entered.0.send(()).unwrap();
+                    release.1.recv().unwrap();
+                })
+                .deliver();
+            }
+        });
+        entered.1.recv().unwrap();
+        registration.end();
+        let said = RefCell::new(Vec::new());
+        deliveries.wait(
+            |_| true,
+            Duration::from_millis(20),
+            |event| {
+                said.borrow_mut().push(event.to_owned());
+                release.0.send(()).unwrap();
+            },
+        );
+        assert_eq!(said.take(), ["changed"]);
+        running.join().unwrap();
     }
 }
