@@ -64,7 +64,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::accessibility::{AccessibilityInfo, AccessibilityRole};
+use crate::accessibility::{AccessibilityInfo, AccessibilityRole, RelationTarget};
 use crate::command::CommandId;
 use crate::control::Control;
 use crate::identity::{ComponentId, NodeId};
@@ -440,26 +440,47 @@ fn needs_escape(key: &str) -> bool {
 }
 
 /// What the key of a node outside the reader's own tree begins with, where
-/// a [`crate::RelationTarget`] names it on a wire: then [`key_of`] of that
+/// a [`RelationTarget`] names it on a wire: then [`key_of`] of that
 /// node. [`key_of`] writes a digit after the `#` of a node without a key,
 /// and escapes a key that starts with one, so no node has such a key.
 const OUTSIDE: &str = "#^";
 
 /// A relationship's target as props carry it: a key of the component that
 /// declares the relationship, or (`placed`) a node of the sender's tree.
-pub(crate) fn relation_key(id: NodeId, placed: bool) -> String {
+fn relation_key(id: NodeId, placed: bool) -> String {
     let key = key_of(id);
     // One read off a wire already says so, and goes on unchanged.
     if placed && !key.starts_with(OUTSIDE) { format!("{OUTSIDE}{key}") } else { key }
 }
 
 /// What [`relation_key`] wrote, or `None` for a text it never writes.
-pub(crate) fn read_relation_key(key: &str) -> Option<(NodeId, bool)> {
+fn read_relation_key(key: &str) -> Option<(NodeId, bool)> {
     if key.strip_prefix(OUTSIDE).is_some_and(|node| !node.is_empty()) {
         return Some((NodeId::outside(key), true));
     }
     let local = own_key(key)?;
     Some((NodeId::from_key(local), false))
+}
+
+// Here and not beside the type: this is where a key on a wire is written and
+// read, and `semantics` is above it in the crate's module map.
+impl Serialize for RelationTarget {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&relation_key(self.id, self.placed))
+    }
+}
+
+/// For props of one's own. A target outside the reader's tree is kept for the
+/// rest of the program, so one that a stranger sends does not belong here:
+/// each new text would stay.
+impl<'de> Deserialize<'de> for RelationTarget {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let key = String::deserialize(deserializer)?;
+        let (id, placed) = read_relation_key(&key).ok_or_else(|| {
+            serde::de::Error::invalid_value(serde::de::Unexpected::Str(&key), &"a relation target")
+        })?;
+        Ok(Self { id, placed })
+    }
 }
 
 /// The local key a root key on a wire stands for ([`key_of`]'s plain or
@@ -760,7 +781,6 @@ mod tests {
     // node, and none of the island's own, whatever their keys are.
     #[test]
     fn a_relation_target_off_a_wire_names_only_the_node_it_named() {
-        use crate::RelationTarget;
         let text = |target: &RelationTarget| serde_json::to_value(target).unwrap();
         let read = |key: &str| serde_json::from_value::<RelationTarget>(key.into());
         let owner = crate::ComponentId::next(&mut 3);

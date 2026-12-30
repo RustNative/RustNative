@@ -282,10 +282,10 @@ struct Relationships {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RelationTarget {
-    id: NodeId,
+    pub(crate) id: NodeId,
     /// Whether `id` already names a node of one component, rather than a
     /// key of whichever one declares the relationship.
-    placed: bool,
+    pub(crate) placed: bool,
 }
 
 impl RelationTarget {
@@ -298,25 +298,6 @@ impl RelationTarget {
             NodeId::scoped(owner, local)
         };
         Self { id, placed: true }
-    }
-}
-
-impl serde::Serialize for RelationTarget {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&crate::wire::relation_key(self.id, self.placed))
-    }
-}
-
-/// For props of one's own. A target outside the reader's tree is kept for the
-/// rest of the program, so one that a stranger sends does not belong here:
-/// each new text would stay.
-impl<'de> serde::Deserialize<'de> for RelationTarget {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let key = String::deserialize(deserializer)?;
-        let (id, placed) = crate::wire::read_relation_key(&key).ok_or_else(|| {
-            serde::de::Error::invalid_value(serde::de::Unexpected::Str(&key), &"a relation target")
-        })?;
-        Ok(Self { id, placed })
     }
 }
 

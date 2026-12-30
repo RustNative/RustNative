@@ -1,12 +1,12 @@
 //! A [`LocaleService`] from CLDR's data, for a host whose system has none.
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
 
 use rustnative_i18n::{Formats, lowercase, uppercase};
 
 use super::{Date, DateStyle, InvariantLocale, LocaleService, Time, Unit};
 use crate::environment::Locale;
+use crate::lock::Lock;
 
 /// Finds the formats of a locale by its tag.
 type Find = Box<dyn Fn(&str) -> Option<Formats> + Send + Sync>;
@@ -24,7 +24,7 @@ pub struct CldrLocale {
     find: Find,
     /// The locale asked for last, with its formats: a page or a window
     /// writes in one, and to find them takes ten times what a number does.
-    last: Mutex<Option<(String, Option<Formats>)>>,
+    last: Lock<Option<(String, Option<Formats>)>>,
 }
 
 impl std::fmt::Debug for CldrLocale {
@@ -43,7 +43,7 @@ impl CldrLocale {
     /// Every locale CLDR has.
     #[must_use]
     pub fn new() -> Self {
-        Self { find: Box::new(Formats::of), last: Mutex::default() }
+        Self { find: Box::new(Formats::of), last: Lock::default() }
     }
 
     /// The locales in `rows` only ([`Self::rows`]), so that a program can be
@@ -55,7 +55,7 @@ impl CldrLocale {
             .filter_map(|(tag, row)| Some((tag.clone(), Formats::from_row(row)?)))
             .collect();
         let find = Box::new(move |locale: &str| Formats::among(locale, &rows).cloned());
-        Self { find, last: Mutex::default() }
+        Self { find, last: Lock::default() }
     }
 
     /// What [`Self::from_rows`] needs to write as [`Self::new`] does in
@@ -78,7 +78,7 @@ impl CldrLocale {
         otherwise: impl FnOnce() -> String,
     ) -> String {
         let written = {
-            let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut last = self.last.lock();
             let tag = locale.tag();
             let (_, formats) = match last.take() {
                 Some(known) if known.0 == tag => last.insert(known),

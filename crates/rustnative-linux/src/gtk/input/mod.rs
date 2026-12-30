@@ -71,7 +71,7 @@ pub(crate) struct InputState {
     /// What that one typed since the caret last moved.
     typed: Rc<RefCell<typed::Typed>>,
     /// What the node shows, and whether it was typed.
-    pub(crate) typing: rustnative_core::input::Typing,
+    pub(crate) typing: rustnative_core::reconcile::Typing,
     clipboard: Option<(gtk::gdk::Clipboard, glib::SignalHandlerId)>,
     pub(crate) long_press: crate::gtk::timer::Timer,
 }
@@ -96,7 +96,7 @@ impl Default for InputState {
             key_controller: None,
             im: None,
             typed: Rc::default(),
-            typing: rustnative_core::input::Typing::default(),
+            typing: rustnative_core::reconcile::Typing::default(),
             clipboard: None,
             long_press: crate::gtk::timer::Timer::default(),
         }
@@ -635,7 +635,7 @@ impl WindowRegistry {
     }
 
     /// An input method said `event` of its text: what it changes, all of it
-    /// rendered here, is typed ([`rustnative_core::input::Typing`]).
+    /// rendered here, is typed ([`rustnative_core::reconcile::Typing`]).
     fn typed(&mut self, window: WindowId, event: Event) -> Result<(), crate::Error> {
         if let Some(runtime) = self.windows.get_mut(&window) {
             runtime.input.typing.dispatching(&event);

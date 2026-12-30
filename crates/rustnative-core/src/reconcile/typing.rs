@@ -4,8 +4,9 @@
 use crate::event::Event;
 use crate::identity::NodeId;
 use crate::input::{Composition, KeyCode};
-use crate::reconcile::TreeSnapshot;
 use crate::semantics::AccessibleValue;
+
+use super::TreeSnapshot;
 
 /// Tells a change of its text a custom text target makes by itself from one
 /// that typing made. After the first, what the keyboard typed is no longer

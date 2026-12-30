@@ -32,7 +32,6 @@ mod gesture;
 mod ime;
 mod keyboard;
 mod pointer;
-mod typing;
 
 pub use arbitration::{GestureConflict, GesturePolicy, Winner, arbitrate};
 pub use cursor::Cursor;
@@ -44,7 +43,6 @@ pub use gesture::{Gesture, GestureConfig, GesturePhase, GestureRecognizer, Point
 pub use ime::{ClipboardAction, Composition};
 pub use keyboard::{KeyCode, KeyModifiers};
 pub use pointer::{PointerButton, PointerButtons, PointerEvent, PointerKind, WheelDelta};
-pub use typing::Typing;
 
 pub use rustnative_types::Scalar;
 

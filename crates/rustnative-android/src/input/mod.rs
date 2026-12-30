@@ -107,7 +107,7 @@ pub(crate) struct InputState {
     /// Whether the soft keyboard is shown for a custom text target.
     pub(crate) keyboard_shown: bool,
     /// What that target shows, and whether it was typed.
-    pub(crate) typing: rustnative_core::input::Typing,
+    pub(crate) typing: rustnative_core::reconcile::Typing,
 }
 
 /// The most keys one deletion of an input method is: it may ask for any
