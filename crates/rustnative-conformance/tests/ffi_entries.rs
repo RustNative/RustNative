@@ -54,7 +54,7 @@ const ENTRIES: [&str; 3] = ["guarded", "guarded_com", "guard"];
 /// Host callbacks that are not wrapped: file (relative to `crates/`),
 /// function, whether it is a signal handler (and so must contain no
 /// panicking call), and why.
-const ALLOWED: [(&str, &str, bool, &str); 18] = [
+const ALLOWED: [(&str, &str, bool, &str); 19] = [
     (
         "rustnative-tui/src/term/unix.rs",
         "on_signal",
@@ -116,6 +116,12 @@ const ALLOWED: [(&str, &str, bool, &str); 18] = [
         "HandleAutomationEvent",
         false,
         "a test-only UI Automation client handler (cfg(test))",
+    ),
+    (
+        "rustnative-linux/src/services/http.rs",
+        "connect_timeout",
+        false,
+        "the standard library's socket in a test, which takes no callback (cfg(test))",
     ),
     WASM[0],
     WASM[1],
