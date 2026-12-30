@@ -96,6 +96,12 @@ impl ServiceHost for Terminal {
         self.block_on(clipboard.read_text()).expect("the clipboard");
         Some(shown_by_kitty(&std::fs::read_to_string(self.folder.join(SHOWN)).expect("a list")))
     }
+
+    fn notifications_unseen(&self) -> Option<&'static str> {
+        let why = "OSC 9 and 777 show a title and a body changed to fit one line; the parent \
+                   compares those with what it expects, itself";
+        (!self.tells_exactly).then_some(why)
+    }
 }
 
 /// What kitty shows for the OSC 99 sequences `raw` holds, a line each: the
