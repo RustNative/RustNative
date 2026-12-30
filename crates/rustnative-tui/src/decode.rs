@@ -340,7 +340,9 @@ fn function_tilde(code: u16) -> Option<KeyCode> {
     })
 }
 
-/// A Unicode key code (kitty's and `modifyOtherKeys`'), as a key.
+/// A Unicode key code (kitty's and `modifyOtherKeys`'), as a key; `None` for a
+/// key that is none here (Caps Lock, a media key, a modifier by itself). The
+/// keypad's keys are those they do the work of.
 fn unicode_key(code: u32) -> Option<KeyCode> {
     Some(match code {
         9 => KeyCode::Tab,
@@ -349,18 +351,24 @@ fn unicode_key(code: u32) -> Option<KeyCode> {
         32 => KeyCode::Space,
         8 | 127 => KeyCode::Backspace,
         // kitty's functional keys, in the private-use area.
-        57_348 => KeyCode::Insert,
-        57_349 => KeyCode::Delete,
-        57_350 => KeyCode::ArrowLeft,
-        57_351 => KeyCode::ArrowRight,
-        57_352 => KeyCode::ArrowUp,
-        57_353 => KeyCode::ArrowDown,
-        57_354 => KeyCode::PageUp,
-        57_355 => KeyCode::PageDown,
-        57_356 => KeyCode::Home,
-        57_357 => KeyCode::End,
+        57_348 | 57_425 => KeyCode::Insert,
+        57_349 | 57_426 => KeyCode::Delete,
+        57_350 | 57_417 => KeyCode::ArrowLeft,
+        57_351 | 57_418 => KeyCode::ArrowRight,
+        57_352 | 57_419 => KeyCode::ArrowUp,
+        57_353 | 57_420 => KeyCode::ArrowDown,
+        57_354 | 57_421 => KeyCode::PageUp,
+        57_355 | 57_422 => KeyCode::PageDown,
+        57_356 | 57_423 => KeyCode::Home,
+        57_357 | 57_424 => KeyCode::End,
         57_364..=57_398 => KeyCode::Function(u8::try_from(code - 57_363).ok()?),
-        57_441..=57_454 => return None, // a modifier key on its own
+        // The keypad's digits and signs, in the protocol's order.
+        57_399..=57_416 => {
+            let sign = b"0123456789./*-+\r=,"[usize::try_from(code - 57_399).ok()?];
+            KeyCode::Character(char::from(sign))
+        }
+        // The rest of the area the protocol numbers its keys in.
+        57_344..=63_743 => return None,
         _ => KeyCode::Character(char::from_u32(code)?),
     })
 }
@@ -1409,6 +1417,53 @@ mod tests {
             assert_eq!(decoder.flush(), []);
             assert_eq!(decoder.pending_timeout(), None);
             assert_eq!(decoder.feed(b"[1;5D"), typed("[1;5D"));
+        }
+    }
+
+    // Android and terminal review, 17: the keypad typed characters nobody sees.
+    #[test]
+    fn the_keypad_under_the_kitty_protocol_is_the_keys_it_stands_for() {
+        let key = |code: u32| only(&format!("\x1b[{code}u"));
+        let keypad = [
+            (57_417, KeyCode::ArrowLeft),
+            (57_418, KeyCode::ArrowRight),
+            (57_419, KeyCode::ArrowUp),
+            (57_420, KeyCode::ArrowDown),
+            (57_421, KeyCode::PageUp),
+            (57_422, KeyCode::PageDown),
+            (57_423, KeyCode::Home),
+            (57_424, KeyCode::End),
+            (57_425, KeyCode::Insert),
+            (57_426, KeyCode::Delete),
+            (57_414, KeyCode::Enter),
+        ];
+        for (code, is) in keypad {
+            let key = key(code).unwrap();
+            assert_eq!((key.code, key.text), (is, None), "{code}");
+        }
+        for (code, sign) in
+            (57_399..).zip("0123456789./*-+".chars()).chain([(57_415, '='), (57_416, ',')])
+        {
+            let key = key(code).unwrap();
+            assert_eq!((key.code, key.text), (KeyCode::Character(sign), Some(sign.to_string())));
+        }
+        // Nothing of the area the protocol numbers its keys in is text.
+        for code in 57_344..=63_743 {
+            if let Some(key) = key(code) {
+                let text = key.text.unwrap_or_default();
+                assert!(text.is_empty() || text.is_ascii(), "{code} types {text:?}");
+            }
+        }
+        for code in [57_358, 57_361, 57_363, 57_427, 57_430, 57_441] {
+            assert_eq!(key(code), None, "{code} is no key here");
+        }
+    }
+
+    fn only(bytes: &str) -> Option<Key> {
+        match decoded(&[bytes.as_bytes()]).as_slice() {
+            [] => None,
+            [InputEvent::Key(key)] => Some(key.clone()),
+            other => panic!("{bytes:?}: {other:?}"),
         }
     }
 
