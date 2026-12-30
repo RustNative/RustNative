@@ -91,6 +91,13 @@ reason = "new (task 1.14): blocking after a green week"
 
 [[gate]]
 workflow = "nightly.yml"
+job = "test-optimized"
+owner = "omar"
+expires = 2027-03-31
+reason = "new (task 1.3 step 3): has never run on Linux; blocking after a green week, once the tests that assume a debug build or an idle machine (OWED.md) are mended"
+
+[[gate]]
+workflow = "nightly.yml"
 job = "asan-gtk"
 owner = "omar"
 expires = 2027-03-31

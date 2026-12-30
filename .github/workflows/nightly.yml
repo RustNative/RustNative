@@ -273,6 +273,36 @@ jobs:
           ADOPTION_LIBRARY_DIR: ${{ github.workspace }}/target/x86_64-unknown-linux-gnu/debug
         run: python3 -I tools/gate/ran.py a_c_program_misusing -- cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p adoption-library --test hosts a_c_program_misusing
 
+  test-optimized:
+    # Task 1.3 step 3: the tests as an optimized build, with the overflow
+    # checks on (`[profile.bench]` in `Cargo.toml`). It also runs what a debug
+    # build leaves out: the language server's answer within 100 ms, a time.
+    # After `asan`, in the slot that one had (docs/quality/ci-budget.md).
+    name: tests, optimized (ubuntu)
+    needs: asan
+    if: "!cancelled() && github.event.schedule != '0 3 * * 0'"
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 150
+    env:
+      RUSTNATIVE_BROWSER_REQUIRED: "1"
+      RUSTNATIVE_NODE_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+          # The serverless and web tests build these.
+          targets: wasm32-unknown-unknown, wasm32-wasip1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: test-optimized
+      - name: GTK 4 and libsoup 3 (the workspace builds the Linux backend)
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+      - name: cargo test --profile bench
+        # The GTK backend's own tests need a display, as in `test-linux`.
+        run: cargo test --workspace --exclude rustnative-linux --profile bench --no-fail-fast
+
   asan-gtk:
     # The GTK backend under AddressSanitizer, on Xvfb. GLib and GTK keep
     # process-lifetime caches LeakSanitizer reports at exit;
