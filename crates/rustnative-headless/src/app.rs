@@ -645,6 +645,11 @@ impl HeadlessApp {
     /// does by itself; of anything else the application hears
     /// [`Event::AccessibilityAction`].
     ///
+    /// It acts on the node itself. An element inside a canvas
+    /// ([`rustnative_core::VirtualElement`]) is acted on by the event itself,
+    /// with [`dispatch`](Self::dispatch), which gives no reason when nothing
+    /// comes of it.
+    ///
     /// # Errors
     ///
     /// The query failed, or the node could not be acted on: it is disabled,
