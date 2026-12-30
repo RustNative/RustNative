@@ -25,13 +25,21 @@
 //! that finds the buffer full, and one that MQTT cannot carry (a topic past
 //! 65 535 bytes, published by the server itself).
 //!
+//! The retained values of a new subscription take no room in the buffer: they
+//! are read one at a time, in turn with what is in it ([`Incoming`]). One that
+//! is replaced before it was read comes as the new message only, so where that
+//! one is dropped, nothing comes for its topic: an at-most-once message to a
+//! full buffer, or to a session that is away.
+//!
 //! Migration, 2026-12: a [`LocalBus`] that is dropped is detached, as by
 //! [`LocalBus::vanish`]; before, its session stayed attached for ever. End
 //! one with [`LocalBus::disconnect`] when its will must not be published, and
 //! keep it for as long as its `incoming` is read: the receiver can no longer
-//! be moved out of it.
+//! be moved out of it. It is an [`Incoming`] in place of tokio's receiver, with
+//! the same `recv` and `try_recv`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::ops::{Bound, ControlFlow};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -246,6 +254,8 @@ struct Session {
     /// teardown cannot touch a newer one (L9-F47).
     generation: u64,
     subscriptions: BTreeMap<String, QoS>,
+    /// The subscriptions, by filter, whose retained values are not all read.
+    catching_up: BTreeMap<String, CatchUp>,
     queued: VecDeque<BusMessage>,
     online: Option<mpsc::Sender<BusMessage>>,
     /// Ends the current attachment's connection (it was taken over, or
@@ -262,6 +272,17 @@ struct Session {
     /// by which the client knows what it has already (MQTT 3.1.1 §4.4).
     inflight: Inflight,
     dropped: u64,
+}
+
+/// How far a subscription is with the values that were retained before it. They
+/// are looked up as they are read: a copy of each beforehand would be as many
+/// messages as the broker retains, for every filter that anyone names.
+struct CatchUp {
+    qos: QoS,
+    /// The values retained after this one come as messages of their own.
+    until: u64,
+    /// The topic of the last one read.
+    after: Option<String>,
 }
 
 /// The deliveries of a session that its client has not acknowledged.
@@ -305,6 +326,7 @@ impl Session {
             owner,
             generation: 0,
             subscriptions: BTreeMap::new(),
+            catching_up: BTreeMap::new(),
             queued: VecDeque::new(),
             online: None,
             kick: Arc::new(Notify::new()),
@@ -383,7 +405,9 @@ pub struct Broker {
 struct BrokerState {
     limits: BrokerLimits,
     sessions: HashMap<String, Session>,
-    retained: BTreeMap<String, BusMessage>,
+    /// By topic, each with its place in the order they were retained in.
+    retained: BTreeMap<String, (u64, BusMessage)>,
+    last_retained: u64,
     next_generation: u64,
 }
 
@@ -395,7 +419,8 @@ impl BrokerState {
             } else if self.retained.contains_key(&message.topic)
                 || self.retained.len() < self.limits.max_retained
             {
-                self.retained.insert(message.topic.clone(), message.clone());
+                self.last_retained += 1;
+                self.retained.insert(message.topic.clone(), (self.last_retained, message.clone()));
             }
         }
         let max_queued = self.limits.max_queued;
@@ -415,6 +440,41 @@ impl BrokerState {
             blocked.extend(session.deliver(client_id, delivered, max_queued));
         }
         blocked
+    }
+
+    /// The next retained value that a subscription of `client_id` has not
+    /// read, or `Break(None)` when there is none left. It continues when one
+    /// filter has no more, but another may.
+    fn next_retained(
+        &mut self,
+        client_id: &str,
+        generation: u64,
+    ) -> ControlFlow<Option<BusMessage>> {
+        let session = self.sessions.get_mut(client_id);
+        let session = session.filter(|session| session.generation == generation);
+        let Some(mut first) = session.and_then(|session| session.catching_up.first_entry()) else {
+            return ControlFlow::Break(None);
+        };
+        // Every topic a filter matches begins with what is before its first
+        // wildcard, but for the `/` there: `a/#` matches `a`.
+        let begin = first.key().split(['+', '#']).next().unwrap_or_default();
+        let begin = begin.strip_suffix('/').unwrap_or(begin);
+        let catch_up = first.get();
+        let from = catch_up.after.as_deref().map_or(Bound::Included(begin), Bound::Excluded);
+        let next = self
+            .retained
+            .range::<str, _>((from, Bound::Unbounded))
+            .take_while(|(topic, _)| topic.starts_with(begin))
+            .find(|(topic, (order, _))| {
+                *order <= catch_up.until && topic_matches(first.key(), topic)
+            });
+        let Some((topic, (_, message))) = next else {
+            first.remove();
+            return ControlFlow::Continue(());
+        };
+        let message = BusMessage { qos: message.qos.min(catch_up.qos), ..message.clone() };
+        first.get_mut().after = Some(topic.clone());
+        ControlFlow::Break(Some(message))
     }
 
     /// The session `client_id`, if `generation` still owns it.
@@ -541,6 +601,13 @@ impl Broker {
         session.online = Some(sender);
         let session = session.identity;
         drop(state);
+        let incoming = Incoming {
+            broker: self.clone(),
+            client_id: connect.client_id.clone(),
+            generation,
+            messages: receiver,
+            buffer_next: false,
+        };
         Ok(LocalBus {
             broker: self.clone(),
             client_id: connect.client_id,
@@ -548,7 +615,7 @@ impl Broker {
             generation,
             session_present,
             kick,
-            incoming: receiver,
+            incoming,
         })
     }
 
@@ -622,7 +689,64 @@ pub struct LocalBus {
     kick: Arc<Notify>,
     /// What arrives; it ends when a newer attachment takes the session or
     /// the session is disconnected for falling behind.
-    pub incoming: mpsc::Receiver<BusMessage>,
+    pub incoming: Incoming,
+}
+
+/// What arrives at a [`LocalBus`]: the retained values of its subscriptions,
+/// each looked up as it is read, and in turn with them the messages in its
+/// buffer. A value that another one took the place of meanwhile comes only as
+/// that one's message; one that was not replaced may come after a newer message
+/// that is not retained.
+pub struct Incoming {
+    broker: Broker,
+    client_id: String,
+    generation: u64,
+    messages: mpsc::Receiver<BusMessage>,
+    /// The last one was a retained value, so it is the buffer's turn: who has
+    /// many of them to read must not seem to take nothing from it.
+    buffer_next: bool,
+}
+
+impl Incoming {
+    /// The next message, or `None` once the attachment is over. It may be
+    /// dropped while it waits (as by `select!`): nothing is lost by that.
+    pub async fn recv(&mut self) -> Option<BusMessage> {
+        match self.in_turn() {
+            Some(message) => Some(message),
+            None => self.messages.recv().await,
+        }
+    }
+
+    /// The next message, if there is one now.
+    ///
+    /// # Errors
+    ///
+    /// There is none yet, or the attachment is over.
+    pub fn try_recv(&mut self) -> Result<BusMessage, mpsc::error::TryRecvError> {
+        self.in_turn().map_or_else(|| self.messages.try_recv(), Ok)
+    }
+
+    /// The next message, but `None` where only the buffer is left to ask.
+    fn in_turn(&mut self) -> Option<BusMessage> {
+        if std::mem::take(&mut self.buffer_next) {
+            if let Ok(message) = self.messages.try_recv() {
+                return Some(message);
+            }
+        }
+        let message = self.retained();
+        self.buffer_next = message.is_some();
+        message
+    }
+
+    fn retained(&self) -> Option<BusMessage> {
+        // The broker is free for others between two filters.
+        loop {
+            let next = self.broker.state().next_retained(&self.client_id, self.generation);
+            if let ControlFlow::Break(message) = next {
+                return message;
+            }
+        }
+    }
 }
 
 impl LocalBus {
@@ -647,19 +771,13 @@ impl LocalBus {
         Arc::clone(&self.kick)
     }
 
-    /// Subscribes; the topic's retained values are delivered at once.
+    /// Subscribes; the filter's retained values are the next to be read.
     /// `false` when refused: past [`BrokerLimits::max_subscriptions`], or
     /// a newer attachment holds the session.
     #[must_use]
     pub fn subscribe(&self, filter: &str, qos: QoS) -> bool {
         let mut state = self.broker.state();
-        let limits = state.limits;
-        let retained: Vec<BusMessage> = state
-            .retained
-            .values()
-            .filter(|message| topic_matches(filter, &message.topic))
-            .cloned()
-            .collect();
+        let (limits, until) = (state.limits, state.last_retained);
         let Some(session) = state.owned(&self.client_id, self.generation) else { return false };
         if !session.subscriptions.contains_key(filter)
             && session.subscriptions.len() >= limits.max_subscriptions
@@ -667,14 +785,7 @@ impl LocalBus {
             return false;
         }
         session.subscriptions.insert(filter.to_owned(), qos);
-        let mut blocked = Vec::new();
-        for message in retained {
-            let message = BusMessage { qos: message.qos.min(qos), ..message };
-            blocked.extend(session.deliver(&self.client_id, message, limits.max_queued));
-        }
-        for blocked in blocked {
-            state.give_up(blocked);
-        }
+        session.catching_up.insert(filter.to_owned(), CatchUp { qos, until, after: None });
         true
     }
 
@@ -803,9 +914,9 @@ impl LocalBus {
     /// newer attachment); a clean session gets nothing back, and neither does
     /// another one that has the client id by now.
     pub(crate) fn hand_back(&mut self, unsent: Option<BusMessage>) {
-        self.incoming.close();
+        self.incoming.messages.close();
         let mut messages: Vec<BusMessage> = unsent.into_iter().collect();
-        while let Ok(message) = self.incoming.try_recv() {
+        while let Ok(message) = self.incoming.messages.try_recv() {
             messages.push(message);
         }
         let mut state = self.broker.state();

@@ -631,6 +631,12 @@ slept for example: it has to join again.
     `max_delivery_wait` is disconnected, its persistent session keeping
     what it had not delivered. A full persistent queue keeps its oldest
     messages; the rest are counted by `Broker::dropped`.
+    The retained values of a new subscription take no room in the buffer:
+    they are read one at a time, in turn with what is in it, so all of them
+    arrive however many there are. One that is replaced before it was read
+    comes as the new message only: for a session that is away, an
+    `AtMostOnce` one is not kept, and nothing comes for that topic. (Migration, 2026-12: `LocalBus::incoming` is a
+    `bus::Incoming`, with the same `recv` and `try_recv` as tokio's receiver.)
   - **`$` topics.** A filter whose first level is `#` or `+` matches no
     topic starting with `$`, and an `Acl` rule like that grants none.
     An `Acl` user connects only with client ids under its own name.
