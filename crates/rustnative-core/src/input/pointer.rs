@@ -390,9 +390,7 @@ fn whole(rest: &mut f64, more: f64) -> i32 {
     let sum = if more.is_finite() { *rest + more } else { *rest };
     let units = (sum + ROUNDING.copysign(sum)).trunc();
     *rest = sum - units;
-    #[allow(clippy::cast_possible_truncation, reason = "whole; a cast of more than fits saturates")]
-    let units = units as i32;
-    units
+    rustnative_style::model::round_to_i32(units)
 }
 
 /// Tilt-X/tilt-Y in degrees to altitude and azimuth in radians (Pointer

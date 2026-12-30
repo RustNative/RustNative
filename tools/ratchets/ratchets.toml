@@ -73,7 +73,7 @@ raw_catch = 0
 
 [crates."rustnative-core"]
 unsafe = 1
-allow = 35
+allow = 34
 allow_bare = 0
 expect_attr = 33  # U36: `log::standard_error` has nowhere to say that stderr cannot be written
 unwrap = 13
