@@ -868,7 +868,7 @@ public class RnInstrumentation extends Instrumentation {
         return text.toString();
     }
 
-    /** Reports one test: status 1 started, 0 passed, -2 failed (Rust calls it). */
+    /** Reports one test: status 1 started, 0 passed, -2 failed, -3 skipped (Rust calls it). */
     void report(String name, int status, String message) {
         Bundle bundle = new Bundle();
         bundle.putString("class", "rustnative");
@@ -878,10 +878,12 @@ public class RnInstrumentation extends Instrumentation {
         } else if (status == -2) {
             failed++;
             bundle.putString("stack", message);
+        } else if (status == -3) {
+            bundle.putString("skipped", message);
         }
         if (message != null) {
             bundle.putString(Instrumentation.REPORT_KEY_STREAMRESULT,
-                (status == -2 ? "FAILED " : "") + name + ": " + message + "\n");
+                (status == -2 ? "FAILED " : status == -3 ? "skipped " : "") + name + ": " + message + "\n");
         }
         sendStatus(status, bundle);
     }

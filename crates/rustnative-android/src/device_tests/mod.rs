@@ -421,6 +421,10 @@ pub(crate) fn run(instrumentation: &JavaRef, filter: &str) {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(&driver)));
         match outcome {
             Ok(()) => report(instrumentation, name, 0, None),
+            Err(payload) if payload.is::<harness::Skipped>() => {
+                let why = payload.downcast_ref::<harness::Skipped>().map(|skipped| &*skipped.0);
+                report(instrumentation, name, -3, why);
+            }
             Err(payload) => {
                 let message = rustnative_core::scheduler::panic_message(payload.as_ref());
                 rustnative_core::log::error(&format!("device test {name} failed: {message}"));

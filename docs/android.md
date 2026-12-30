@@ -420,9 +420,9 @@ settings (`-night_mode_reaches`,`-font_scale_reaches`,`-running_talkback`).
 
 It keeps the screen on and CheckJNI on for the run, restores the device's
 settings afterwards however the run ends (screen timeout, accessibility
-services, font scale, night mode), and exits non-zero on any failure and
-on a run that did not complete (`--self-test` checks that verdict without a
-device). Host tests (`cargo test -p rustnative-android`) cover what
+services, font scale, night mode), names each test this device cannot run
+and why, and exits non-zero on any failure and on a run that did not
+complete (`--self-test` checks that verdict without a device). Host tests (`cargo test -p rustnative-android`) cover what
 needs no device; one of them runs Java, with the JDK of `JAVA_HOME` or the
 path, and is skipped without one unless `RUSTNATIVE_JAVA_REQUIRED` is set.
 

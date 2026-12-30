@@ -60,6 +60,17 @@ pub(crate) fn stop_running() {
     }
 }
 
+/// Why a test did not run ([`skip`]).
+pub(crate) struct Skipped(pub(crate) String);
+
+/// Ends the test here (instrumentation thread): what it checks cannot come
+/// about on this device. The run names it and says `why`; a test that only
+/// returned would count as one that passed.
+pub(crate) fn skip(why: &str) -> ! {
+    // Not a panic: nobody has to hear of one.
+    std::panic::resume_unwind(Box::new(Skipped(why.to_owned())))
+}
+
 /// Runs `task` on the main thread and returns what it returned.
 pub(crate) fn on_main<R: Send + 'static>(task: impl FnOnce() -> R + Send + 'static) -> R {
     crate::looper::on_main(task)

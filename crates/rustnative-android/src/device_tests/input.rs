@@ -944,7 +944,7 @@ pub(super) fn a_keyboard_goes_when_nothing_is_left_to_type_in(instrumentation: &
         })
     });
     if !shown {
-        return;
+        super::harness::skip("Android shows no keyboard for a window that has no view to type in");
     }
     assert!(keyboard_is(instrumentation, true), "one is shown");
     on_main(|| {

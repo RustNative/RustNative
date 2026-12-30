@@ -991,7 +991,7 @@ pub(super) fn a_camera_goes_with_its_preview(instrumentation: &Instrumentation) 
     let package = super::services::package();
     instrumentation.shell(&format!("pm grant {package} android.permission.CAMERA"));
     if !instrumentation.shell("pm list features").contains("android.hardware.camera") {
-        return;
+        super::harness::skip("the device has no camera");
     }
     let probe = |name: &'static str| on_main(move || java(Class::Probe, name, "()V", &[]));
     let texture = |there| {

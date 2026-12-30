@@ -17,26 +17,30 @@ cd "$(dirname "$0")/.."
 # crashed, or lost its device has no such line, whatever passed before.
 #
 # Each test is a block of `INSTRUMENTATION_STATUS: key=value` lines closed
-# by `INSTRUMENTATION_STATUS_CODE: 1` (started), `0` (passed), or `-2`
-# (failed).
+# by `INSTRUMENTATION_STATUS_CODE: 1` (started), `0` (passed), `-2`
+# (failed), or `-3` (skipped: it says why this device cannot run it).
 verdict() {
     tr -d '\r' < "$1" | awk -v code="$2" '
         /^INSTRUMENTATION_STATUS: test=/ { test = substr($0, index($0, "=") + 1) }
         /^INSTRUMENTATION_STATUS: stack=/ { stack = substr($0, index($0, "=") + 1); collecting = 1; next }
+        /^INSTRUMENTATION_STATUS: skipped=/ { why = substr($0, index($0, "=") + 1) }
         /^INSTRUMENTATION_/ { collecting = 0 }
         collecting { stack = stack "\n    " $0 }
         /^INSTRUMENTATION_STATUS_CODE: 1$/ { started++; running = test }
         /^INSTRUMENTATION_STATUS_CODE: 0$/ { print "ok      " test; passed++; stack = ""; running = "" }
         /^INSTRUMENTATION_STATUS_CODE: -2$/ { print "FAILED  " test "\n    " stack; failures++; stack = ""; running = "" }
+        /^INSTRUMENTATION_STATUS_CODE: -3$/ { print "skipped " test "\n    " why; skipped++; why = ""; running = "" }
         /^INSTRUMENTATION_RESULT: shortMsg=/ { print "crashed: " substr($0, index($0, "=") + 1); failures++ }
         /^INSTRUMENTATION_FAILED/ { print "the instrumentation did not run: " $0; failures++ }
         /^INSTRUMENTATION_CODE: -1$/ { completed = 1 }
         END {
-            printf "%d passed, %d failed\n", passed, failures
+            printf "%d passed, %d failed", passed, failures
+            if (skipped) printf ", %d skipped", skipped
+            print ""
             if (running != "") print "unfinished: " running
             if (code != 0) print "the run ended with exit code " code
             if (!completed) print "the run did not complete"
-            exit !(completed && code == 0 && failures == 0 && passed > 0 && started == passed)
+            exit !(completed && code == 0 && failures == 0 && passed > 0 && started == passed + skipped)
         }
     '
 }
@@ -204,8 +208,12 @@ self_test() {
     }
     local name='INSTRUMENTATION_STATUS: test=a' start='INSTRUMENTATION_STATUS_CODE: 1'
     local pass='INSTRUMENTATION_STATUS_CODE: 0' fail='INSTRUMENTATION_STATUS_CODE: -2'
+    local skip='INSTRUMENTATION_STATUS_CODE: -3'
     local complete='INSTRUMENTATION_CODE: -1' cancelled='INSTRUMENTATION_CODE: 0'
     expect 0 0 "$name" "$start" "$name" "$pass" "$complete"
+    # One that says it could not run is none that passed.
+    expect 0 0 "$name" "$start" "$name" "$pass" "$name" "$start" "$name" "$skip" "$complete"
+    expect 1 0 "$name" "$start" "$name" "$skip" "$complete"
     # Stalled twice, or the device went away: the last run's code says so.
     expect 1 124 "$name" "$start" "$name" "$pass" "$name" "$start"
     expect 1 1 "$name" "$start" "$name" "$pass"
