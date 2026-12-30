@@ -489,6 +489,8 @@ async fn a_session_nobody_comes_back_to_ends_with_its_grace_period() {
         let (mut back, by) = connect(&server, &welcome).await;
         assert_eq!(next(&mut back, "welcome").await["session"], welcome["session"]);
         tokio::time::sleep(grace + grace / 2).await;
+        // Asked of the server too: its thread may not be at its end yet.
+        assert_eq!(server.sessions(), 1, "it is in use; given up before: {given_up}");
         assert_eq!(ended.try_recv(), Err(mpsc::TryRecvError::Empty), "it is in use");
         (client, serving) = (Some(back), by);
     }
