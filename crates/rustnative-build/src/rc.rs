@@ -134,8 +134,9 @@ mod tests {
         assert!(script.contains(r#"VALUE "CompanyName", "Example \\ Co""#), "{script}");
     }
 
-    // Found with the names in the review of packaging: "Café" was
-    // "CafÃ©" in the executable's properties.
+    // Found with the names in the review of packaging: the last letter of
+    // "Café" was two others in the executable's properties, one for each of
+    // its bytes.
     #[test]
     fn a_name_is_read_as_the_utf_8_it_is_written_in() {
         let mut resources = resources();
