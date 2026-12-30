@@ -81,6 +81,7 @@ pub mod clock;
 pub mod crdt;
 #[cfg(feature = "net")]
 pub mod device;
+#[cfg(feature = "net")]
 mod format;
 #[cfg(feature = "net")]
 pub mod http;
