@@ -496,6 +496,83 @@ fn an_editor_that_moves_with_nothing_composed_hears_nothing_and_keeps_the_keyboa
     assert_eq!(heard, (vec![Event::Click { target: NodeId::from_key("next") }], vec![]));
 }
 
+// U41b: the component hears from core what an editor that goes was in the
+// middle of. What Windows says of the same afterwards is nobody's: neither
+// the component's a second time, nor the editor's that gets the keyboard.
+#[test]
+fn what_a_removed_editor_was_in_the_middle_of_is_told_once_and_to_no_other() {
+    use super::input::ime;
+
+    type View = fn(usize) -> Node;
+    fn editor(key: &str) -> Node {
+        Node::column(key, []).with_accessibility(
+            AccessibilityInfo::new(AccessibilityRole::TextInput).focusable(true),
+        )
+    }
+    let gone: [(&str, View); 3] = [
+        ("removed", |stage| {
+            let first = (stage == 0).then(|| editor("editor"));
+            Node::column("both", first.into_iter().chain([editor("other")]))
+        }),
+        ("removed with its container", |stage| {
+            let first = (stage == 0).then(|| Node::column("box", [editor("editor")]));
+            Node::column("both", first.into_iter().chain([editor("other")]))
+        }),
+        ("a label now", |stage| {
+            let first = if stage == 0 { editor("editor") } else { Node::label("editor", "gone") };
+            Node::column("both", [first, editor("other")])
+        }),
+    ];
+    let (id, other) = (NodeId::from_key("editor"), NodeId::from_key("other"));
+    let click = Event::Click { target: NodeId::from_key("next") };
+    let said = |composition| Event::Composition { target: Some(id), composition };
+    for (case, view) in gone {
+        for composing in [true, false] {
+            let (mut application, props) = application(view);
+            // SAFETY: `application` outlives `harness`.
+            let mut harness = unsafe { NativeHarness::attach(&mut application) };
+            let window = harness.hwnd(WindowId::PRIMARY);
+            let removed = control(&harness, "editor");
+            focus_window(removed);
+            harness.post(window, 0, 0, 0);
+            if composing {
+                harness.send(removed, ime::WM_IME_STARTCOMPOSITION, 0, 0);
+                // As `ime::handle` says it: no input method is guaranteed here.
+                let step = said(Composition::Updated { text: "ni".to_owned(), cursor: 2 });
+                harness
+                    .with_runtime_mut(WindowId::PRIMARY, |runtime| runtime.dispatch(step))
+                    .unwrap();
+            }
+            props.log.borrow_mut().clear();
+            harness
+                .with_runtime_mut(WindowId::PRIMARY, |runtime| runtime.dispatch(click.clone()))
+                .unwrap();
+            // The loop looks where the keyboard is; the end of the word may
+            // come late, to whatever window has it by then.
+            harness.post(window, 0, 0, 0);
+            harness.send(focused_window(), ime::WM_IME_ENDCOMPOSITION, 0, 0);
+            harness.post(window, 0, 0, 0);
+            let mut expected = vec![click.clone()];
+            if composing && case == "a label now" {
+                // Still a node, so its word ends as at any loss of the focus.
+                expected.push(said(Composition::Committed { text: "ni".to_owned() }));
+                expected.push(Event::TextInput { target: Some(id), text: "ni".to_owned() });
+            } else if composing {
+                expected.push(said(Composition::Cancelled));
+            }
+            expected.push(Event::FocusLost { target: id });
+            assert_eq!(props.log.take(), expected, "{case}, composing: {composing}");
+
+            focus_window(control(&harness, "other"));
+            harness.post(window, 0, 0, 0);
+            harness.send(focused_window(), ime::WM_IME_ENDCOMPOSITION, 0, 0);
+            harness.post(window, 0, 0, 0);
+            let heard = props.log.take();
+            assert_eq!(heard, [Event::FocusGained { target: other }], "{case}: {composing}");
+        }
+    }
+}
+
 // U44: what had the keyboard kept it out of sight or disabled, or nobody had
 // it, and shortcuts and Tab went nowhere.
 #[test]

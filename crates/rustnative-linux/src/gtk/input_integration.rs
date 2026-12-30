@@ -892,6 +892,131 @@ fn tab_after_the_focused_node_was_removed_goes_to_its_neighbour() {
     });
 }
 
+/// Two editors that draw their text themselves; a link takes the first one
+/// away, as it says.
+struct Leaving {
+    log: Log,
+    how: String,
+}
+
+impl Component for Leaving {
+    type Props = Log;
+    type Message = ();
+    fn new(log: Log) -> Self {
+        Self { log, how: String::new() }
+    }
+    fn props(&self) -> &Log {
+        &self.log
+    }
+    fn set_props(&mut self, log: Log) {
+        self.log = log;
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::DeepLink { url } = event {
+            self.how = url;
+        } else {
+            self.log.borrow_mut().push(event);
+        }
+    }
+    fn view(&self) -> Node {
+        let editor = |key: &str| {
+            Node::column(key, []).with_accessibility(
+                rustnative_core::AccessibilityInfo::new(
+                    rustnative_core::AccessibilityRole::TextInput,
+                )
+                .focusable(true),
+            )
+        };
+        let first = match self.how.as_str() {
+            "" => vec![Node::column("box", [editor("editor")])],
+            "removed" => vec![Node::column("box", [])],
+            "a label now" => vec![Node::column("box", [Node::label("editor", "gone")])],
+            _ => vec![],
+        };
+        Node::column("page", first.into_iter().chain([editor("other")]))
+    }
+}
+
+/// What is heard once the focused editor goes, `composing` "ni" or nothing,
+/// and the other one has the keyboard, which GTK may give it by itself. Its
+/// input method says the end of the word late, before that and after.
+fn heard_of_a_removal(how: &str, composing: bool) -> Vec<Event> {
+    let log: Log = Rc::default();
+    let window = Window::new("Leaving", Size::new(320, 240));
+    let mut application = Application::new(Leaving::new(log.clone()), window);
+    // SAFETY: `application` outlives `harness`.
+    let harness = unsafe { Harness::attach(&mut application) };
+    harness.gtk_window(WindowId::PRIMARY).expect("a window").present();
+    let focus = |key: &str| {
+        let what = format!("{key} is told of its focus ({how}, composing: {composing})");
+        assert!(harness.expect(key).grab_focus());
+        let gained = Event::FocusGained { target: NodeId::from_key(key) };
+        pump_until(&what, Duration::from_secs(2), || {
+            harness.pump();
+            log.borrow().contains(&gained)
+        });
+    };
+    let method = || {
+        harness.with_registry(|registry| {
+            registry.windows[&WindowId::PRIMARY].input.im.clone().expect("an input method")
+        })
+    };
+    let end = |im: &gtk::IMContext| {
+        im.emit_by_name::<()>("preedit-end", &[]);
+        harness.settle();
+        harness.pump();
+    };
+    focus("editor");
+    let first = method();
+    if composing {
+        first.emit_by_name::<()>("preedit-start", &[]);
+        // As the method says it: a test cannot give it text of its own.
+        post(Work::Composition {
+            window: WindowId::PRIMARY,
+            target: Some(NodeId::from_key("editor")),
+            composition: Composition::Updated { text: "ni".into(), cursor: 2 },
+        });
+        harness.pump();
+    }
+    log.borrow_mut().clear();
+    post(Work::Event(WindowId::PRIMARY, Event::DeepLink { url: how.to_owned() }));
+    harness.pump();
+    harness.settle();
+    end(&first);
+    focus("other");
+    end(&first);
+    end(&method());
+    log.take()
+}
+
+// U41b: the component hears from core what an editor that goes was in the
+// middle of. What GTK says of the same afterwards is nobody's: neither the
+// component's a second time, nor the editor's that gets the keyboard.
+#[test]
+fn what_a_removed_editor_was_in_the_middle_of_is_told_once_and_to_no_other() {
+    on_gtk(|| {
+        let target = NodeId::from_key("editor");
+        for how in ["removed", "removed with its container", "a label now"] {
+            for composing in [true, false] {
+                let said = |composition| Event::Composition { target: Some(target), composition };
+                let mut expected = match (composing, how) {
+                    (false, _) => vec![],
+                    // Still a node, so its word ends as at any loss of the focus.
+                    (true, "a label now") => vec![
+                        said(Composition::Committed { text: "ni".to_owned() }),
+                        Event::TextInput { target: Some(target), text: "ni".to_owned() },
+                    ],
+                    (true, _) => vec![said(Composition::Cancelled)],
+                };
+                expected.push(Event::FocusLost { target });
+                expected.push(Event::FocusGained { target: NodeId::from_key("other") });
+                let heard = heard_of_a_removal(how, composing);
+                assert_eq!(heard, expected, "{how}, composing: {composing}");
+            }
+        }
+    });
+}
+
 // L6-F11
 #[test]
 fn a_shortcut_works_on_a_layout_without_latin_letters() {
