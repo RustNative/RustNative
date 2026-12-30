@@ -1,5 +1,5 @@
 //! What `tools/gate/instructions.py` counts under `valgrind`: only what
-//! [`measured`] runs, so neither the building of a case nor its warming up
+//! [`counted_by_callgrind`] runs, so neither the building of a case nor its warming up
 //! is in the count. It is here because this is the crate that sees both the
 //! core and a traced server.
 
@@ -13,9 +13,10 @@ use rustnative_observe::{StdoutExporter, Telemetry, Tracer};
 use rustnative_server::local::InProcess;
 use rustnative_server::{ServerApp, get};
 
-/// Counting starts where this is entered and stops where it is left.
+/// Counting starts where this is entered and stops where it is left. Every
+/// function with this in its name turns it over, so nothing else may have it.
 #[inline(never)]
-fn measured(work: &mut dyn FnMut()) {
+fn counted_by_callgrind(work: &mut dyn FnMut()) {
     work();
 }
 
@@ -28,7 +29,9 @@ fn diff(count: usize) {
     };
     let (previous, next) = (tree(false), tree(true));
     let mut found = 0;
-    measured(&mut || found = black_box(TreeDiff::between(&previous, &next)).operations().len());
+    counted_by_callgrind(&mut || {
+        found = black_box(TreeDiff::between(&previous, &next)).operations().len();
+    });
     assert_eq!(found, 1);
 }
 
@@ -40,7 +43,7 @@ fn layout(count: usize) {
     });
     let snapshot = TreeSnapshot::from_node(&Node::column("root", rows)).expect("unique keys");
     let mut placed = 0;
-    measured(&mut || {
+    counted_by_callgrind(&mut || {
         placed = black_box(LayoutEngine::new().layout(&snapshot, Size::new(800, 600))).len();
     });
     assert_eq!(placed, count / 10 * 10 + 1);
@@ -69,7 +72,7 @@ fn request(traced: bool) {
         }
     };
     ask();
-    measured(&mut || ask());
+    counted_by_callgrind(&mut || ask());
 }
 
 fn main() {

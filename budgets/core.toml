@@ -1,8 +1,9 @@
 # The core's algorithmic budgets (plan Task 3.1 step 4). See SCHEMA.md.
 # Not a shipped target: nothing here is measured by `rustnative bench`. Each
-# key names the test that holds it. The keys that say so are also held in
-# instructions, by `tools/gate/instructions.py` under `valgrind` on Linux (CI
-# job `instructions`); beside each is what that counted, and with what.
+# key names what holds it. "In instructions" is `tools/gate/instructions.py`
+# under `valgrind` on Linux (CI job `instructions`); beside each such key is what
+# that counted, and with what. It counts the `bench` profile, which checks for
+# overflow (`Cargo.toml`), so a release build runs somewhat fewer.
 schema = 2
 target = "core"
 

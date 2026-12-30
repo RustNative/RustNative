@@ -4,7 +4,7 @@
     python3 -I tools/gate/instructions.py
 
 Runs each case of `crates/rustnative-observe/benches/instructions.rs` under
-`valgrind --tool=callgrind`, which counts what the case's `measured` executes:
+`valgrind --tool=callgrind`, which counts what the case's `counted_by_callgrind` executes:
 the same on a busy machine as on an idle one, where a time is not. Fails when
 a count or a ratio is over its budget.
 
@@ -46,14 +46,14 @@ def count(executable, case):
         out = os.path.join(folder, "out")
         run = subprocess.run(
             [os.environ.get("VALGRIND", "valgrind"), "--tool=callgrind",
-             "--toggle-collect=*measured*", f"--callgrind-out-file={out}", executable, case],
+             "--toggle-collect=*counted_by_callgrind*", f"--callgrind-out-file={out}", executable, case],
             capture_output=True, text=True)
         if run.returncode:
             sys.exit(f"{case}: exit {run.returncode}\n{run.stdout}{run.stderr}")
         with open(out, encoding="utf-8") as file:
             counted = int(re.search(r"^(?:summary|totals): (\d+)", file.read(), re.M)[1])
     if not counted:
-        sys.exit(f"{case}: nothing was counted: is `measured` still a function of its own?")
+        sys.exit(f"{case}: nothing was counted: is `counted_by_callgrind` still a function of its own?")
     return counted
 
 
