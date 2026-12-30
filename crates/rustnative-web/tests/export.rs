@@ -789,6 +789,30 @@ impl Component for InTheBrowser {
 }
 
 #[test]
+fn an_exported_site_has_and_counts_the_runtimes_part_for_live_subtrees() {
+    use rustnative_web::runtime::{RUNTIME_JS, RUNTIME_LIVE_JS, runtime_live_url};
+    let folder = fresh("live-part");
+    let held = || Page::new::<Held>(Head::new("Held", "A live subtree's first paint."), ());
+    let drawn = || Page::new::<InTheBrowser>(Head::new("Drawn", "A page the browser draws."), ());
+    let pwa = rustnative_web::pwa::Pwa::new("Exported");
+    let site = Site::new().page("/", held).page("/drawn", drawn).pwa(pwa);
+    let report = site.wasm_module("app", b"module".to_vec()).export(&folder).unwrap();
+    let url = runtime_live_url("/_rn/");
+    let html = std::fs::read_to_string(folder.join("index.html")).unwrap();
+    let part = std::fs::read_to_string(folder.join(url.trim_start_matches('/'))).unwrap();
+    let worker = std::fs::read_to_string(folder.join("_rn/sw.js")).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(part, RUNTIME_LIVE_JS);
+    assert!(html.contains(&format!(" src=\"{url}\"")), "{html}");
+    assert!(worker.contains(&url), "it is there without a connection: {worker}");
+    let script_bytes =
+        |path: &str| report.routes.iter().find(|route| route.path == path).unwrap().script_bytes;
+    assert_eq!(script_bytes("/"), RUNTIME_JS.len() + RUNTIME_LIVE_JS.len());
+    let wasm = rustnative_web::runtime::RUNTIME_WASM_JS;
+    assert_eq!(script_bytes("/drawn"), RUNTIME_JS.len() + wasm.len());
+}
+
+#[test]
 fn an_exported_site_has_and_counts_the_runtimes_part_for_webassembly_subtrees() {
     use rustnative_web::runtime::{RUNTIME_JS, RUNTIME_WASM_JS, runtime_wasm_url};
     let folder = fresh("wasm-part");

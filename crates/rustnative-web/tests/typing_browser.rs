@@ -21,7 +21,11 @@ const SECRET: &str = include_str!("fixtures/typing/secret.js");
 /// A page with the island `module` in `state`, as `host`.
 fn island(browser: &Browser, module: &str, state: &Value) -> (StaticServer, Page) {
     let server = StaticServer::start().unwrap();
-    for (path, script) in [("/rn.js", rustnative_web::runtime::RUNTIME_JS), ("/m.js", module)] {
+    for (path, script) in [
+        ("/rn.js", rustnative_web::runtime::RUNTIME_JS),
+        ("/rn-live.js", rustnative_web::runtime::RUNTIME_LIVE_JS),
+        ("/m.js", module),
+    ] {
         server.set(path, Response::ok("text/javascript", script));
     }
     let island = json!({ "i": 0, "kind": "client", "name": "editors", "m": "/m.js", "fresh": true, "persist": state.get("persist"), "s": state });
@@ -1541,7 +1545,7 @@ fn a_session_is_sent_a_word_with_its_last_letter_and_then_the_press() {
         let got = page
             .eval(&format!(
                 "(async () => {{ const rn = await import('/rn.js'); const element = host.realize(); host.end(); \
-                   const live = new rn.LiveIsland({{ i: 0, s: null }}, host.root); const sent = []; let was = null; \
+                   const live = new ((await import('/rn-live.js')).default(rn))({{ i: 0, s: null }}, host.root); const sent = []; let was = null; \
                    globalThis.WebSocket = class {{ readyState = 1; close() {{}} send(text) {{ \
                      const {{ frame, event, focused }} = JSON.parse(text); \
                      if (frame === 'event') sent.push(event.composition?.Committed?.text ?? event.event); \
@@ -1636,7 +1640,7 @@ fn a_first_frame_that_replaces_the_page_ends_a_word_by_the_same_rule() {
                 "(async () => {{ const rn = await import('/rn.js'); \
                    host.state.root = 'other'; host.state.nodes = [{left}]; const element = host.realize(); \
                    host.end(); \
-                   const live = new rn.LiveIsland({{ i: 0, s: null }}, host.root); const told = []; \
+                   const live = new ((await import('/rn-live.js')).default(rn))({{ i: 0, s: null }}, host.root); const told = []; \
                    live.socket = {{ readyState: 1, close() {{}}, send(frame) {{ \
                      const {{ event }} = JSON.parse(frame); \
                      if (event?.event === 'composition') told.push(Object.keys(event.composition)[0] === '0' ? event.composition : Object.keys(event.composition)[0]); }} }}; \

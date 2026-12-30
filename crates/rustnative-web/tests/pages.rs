@@ -1136,6 +1136,62 @@ fn only_a_page_with_a_webassembly_subtree_asks_for_the_runtimes_part_for_one() {
     assert!(!html.contains(&part), "{html}");
 }
 
+in_steps!(LiveLater, [1], |at, context| {
+    let props = LiveProps::server("/live", ());
+    let live =
+        (at > 0).then(|| context.child_with_props::<Live<Labelled>, _>("live", props, Live::new));
+    Node::column("page", [pending(context, "later", live, || Node::label("wait", "(live)"))])
+});
+
+in_steps!(LiveAtOnce, [1], |at, context| {
+    let props = LiveProps::server("/live", ());
+    let live = context.child_with_props::<Live<Labelled>, _>("live", props, Live::new);
+    Node::column("page", [live, wait_for(context, "later", at > 0, "LATER")])
+});
+
+// The split of the runtime: the page names the part, once and beside the
+// runtime, whenever its first live subtree is rendered.
+#[test]
+fn only_a_page_with_a_live_subtree_names_the_runtimes_part_for_one() {
+    let part = rustnative_web::runtime::runtime_live_url("/_rn/");
+    let runtime = rustnative_web::runtime::runtime_url("/_rn/");
+    let scripts = format!(
+        "</script><script type=\"module\" async src=\"{part}\" nonce=\"n0nce\"></script>\
+         <script type=\"module\" src=\"{runtime}\" nonce=\"n0nce\"></script></body></html>"
+    );
+    let whole = render(Page::new::<WithLive>(head(), ()), &cx("/")).html;
+    let late = sent::<LiveLater>().map(|chunks| chunks.concat());
+    let early = sent::<LiveAtOnce>().map(|chunks| chunks.concat());
+    for html in [whole].into_iter().chain(late).chain(early) {
+        assert!(html.ends_with(&scripts), "{html}");
+        assert_eq!(html.matches("rn-live.").count(), 1, "{html}");
+    }
+    let mut offline = cx("/");
+    offline.pwa = Some(Arc::new(rustnative_web::pwa::Pwa::new("Offline")));
+    for html in [
+        render(Page::new::<WithIsland>(head(), 0), &cx("/")).html,
+        render(Page::new::<InTheBrowser>(head(), ()), &cx("/")).html,
+        render(Page::new::<Static>(head(), ()), &offline).html,
+    ] {
+        assert!(html.contains(&runtime) && !html.contains("rn-live."), "{html}");
+    }
+}
+
+// So a frame brings a page no subtree whose part it has not: only what a page
+// renders is registered as one.
+#[test]
+fn a_sessions_frame_begins_no_subtree_of_its_own_on_the_page() {
+    let html = render(Page::new::<Subtrees>(head(), ()), &cx("/")).html;
+    assert_eq!(html.matches("data-rn-i=").count(), 4, "{html}");
+    let mut tree = rustnative_core::ComponentTree::new(Subtrees);
+    assert!(tree.render().is_ok());
+    let names = tree.component_names(rustnative_core::ComponentId::ROOT);
+    let options = serde_json::json!({ "scope": "i0-", "flow": null });
+    let frame = rustnative_web::live::encode(&tree.unresolved_view(), &names, &options, None);
+    let frame = frame.to_string();
+    assert!(frame.contains("Name") && !frame.contains("data-rn-i"), "{frame}");
+}
+
 /// A field with a label, inside subtrees of its own.
 struct Labelled;
 impl Component for Labelled {

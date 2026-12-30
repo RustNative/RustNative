@@ -15,6 +15,10 @@ pub const RUNTIME_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/rn.js"));
 /// development run only: a server serves it only there.
 pub const REBUILD_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/rebuild.js"));
 
+/// `rn-live.js`, as shipped: the runtime's part for live subtrees, which a
+/// page with one names beside the runtime.
+pub const RUNTIME_LIVE_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/rn-live.js"));
+
 /// `rn-wasm.js`, as shipped: the runtime's part for WebAssembly subtrees,
 /// which it loads from beside itself where a page has one.
 pub const RUNTIME_WASM_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/rn-wasm.js"));
@@ -23,12 +27,14 @@ pub const RUNTIME_WASM_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/rn-was
 /// before its build's values are written in.
 pub const SW_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/sw.js"));
 
-/// The runtime's own hash, of both its files: what their URLs carry, and the
+/// The runtime's own hash, of all its files: what their URLs carry, and the
 /// build of a page that is told no other ([`crate::PageContext`]`::build`).
 #[must_use]
 pub fn hash() -> &'static str {
     static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    HASH.get_or_init(|| crate::hash::class_name("", &[RUNTIME_JS, RUNTIME_WASM_JS].concat()))
+    HASH.get_or_init(|| {
+        crate::hash::class_name("", &[RUNTIME_JS, RUNTIME_LIVE_JS, RUNTIME_WASM_JS].concat())
+    })
 }
 
 /// The runtime's URL below `base` (`/_rn/`): its name carries its hash, so
@@ -36,6 +42,13 @@ pub fn hash() -> &'static str {
 #[must_use]
 pub fn runtime_url(base: &str) -> String {
     format!("{base}rn.{}.js", hash())
+}
+
+/// The URL below `base` of the runtime's part for live subtrees
+/// ([`RUNTIME_LIVE_JS`]), with the one hash too.
+#[must_use]
+pub fn runtime_live_url(base: &str) -> String {
+    format!("{base}rn-live.{}.js", hash())
 }
 
 /// The URL below `base` of the runtime's part for WebAssembly subtrees

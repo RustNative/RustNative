@@ -277,6 +277,7 @@ async fn the_runtime_is_served_immutable() {
     let service = app().into_service();
     for (url, text) in [
         (runtime::runtime_url("/_rn/"), runtime::RUNTIME_JS),
+        (runtime::runtime_live_url("/_rn/"), runtime::RUNTIME_LIVE_JS),
         (runtime::runtime_wasm_url("/_rn/"), runtime::RUNTIME_WASM_JS),
     ] {
         let request = http::Request::get(url.as_str()).body(Bytes::new()).unwrap();
@@ -415,8 +416,8 @@ async fn an_offline_application_is_configured_from_rustnative_toml() {
     assert_eq!(worker.headers()["service-worker-allowed"], "/");
     let worker = std::str::from_utf8(worker.body()).unwrap();
     assert!(worker.contains("const VERSION = \"build-2\";"));
-    // Both parts of the runtime are there without a connection.
-    let parts = [runtime::runtime_url, runtime::runtime_wasm_url];
+    // All parts of the runtime are there without a connection.
+    let parts = [runtime::runtime_url, runtime::runtime_live_url, runtime::runtime_wasm_url];
     for url in parts.map(|part| part("/_rn/")) {
         assert!(worker.contains(&format!("\"{url}\"")), "{url}");
     }

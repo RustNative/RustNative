@@ -308,6 +308,8 @@ fn run_node(script: &str, input: &Value) -> Value {
     ));
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("rn.mjs"), rustnative_web::runtime::RUNTIME_JS).unwrap();
+    std::fs::write(directory.join("rn-live.mjs"), rustnative_web::runtime::RUNTIME_LIVE_JS)
+        .unwrap();
     std::fs::write(directory.join("rn-wasm.mjs"), rustnative_web::runtime::RUNTIME_WASM_JS)
         .unwrap();
     // What the runtime loads from beside itself in a page of a development run,
@@ -508,6 +510,7 @@ fn a_frame_that_is_no_json_is_not_quoted() {
     }
     let script = r#"
 import * as rn from "./rn.mjs";
+const LiveIsland = (await import("./rn-live.mjs")).default(rn);
 globalThis.location = new URL("https://example.test/");
 let socket;
 globalThis.WebSocket = class { constructor() { socket = this; } };
@@ -515,7 +518,7 @@ const errors = [];
 // With a word that is waited for too: thrown later, it would take what the
 // person did meanwhile with it.
 for (const word of [null, {}]) {
-  rn.LiveIsland.prototype.connect.call({ spec: { url: "/live" }, ended: false, receive() {}, word, unsaid: [], inTurn: rn.LiveIsland.prototype.inTurn });
+  LiveIsland.prototype.connect.call({ spec: { url: "/live" }, ended: false, receive() {}, word, unsaid: [], inTurn: LiveIsland.prototype.inTurn });
   try { socket.onmessage({ data: 'hunter2' }); } catch (thrown) { errors.push(thrown.message); }
 }
 process.stdout.write(JSON.stringify(errors));
@@ -523,6 +526,7 @@ process.stdout.write(JSON.stringify(errors));
     assert_eq!(run_node(script, &Value::Null), json!(["it is not JSON", "it is not JSON"]));
     // Everything else is read by the same function.
     assert_eq!(rustnative_web::runtime::RUNTIME_JS.matches("JSON.parse(").count(), 1);
+    assert_eq!(rustnative_web::runtime::RUNTIME_LIVE_JS.matches("JSON.parse(").count(), 0);
     assert_eq!(rustnative_web::runtime::RUNTIME_WASM_JS.matches("JSON.parse(").count(), 0);
 }
 
@@ -536,9 +540,10 @@ fn what_waits_for_a_word_is_told_though_one_thing_throws() {
     }
     let script = r#"
 import * as rn from "./rn.mjs";
+const LiveIsland = (await import("./rn-live.mjs")).default(rn);
 const told = [];
 globalThis.reportError = (error) => told.push(error.message);
-const { inTurn, goOn } = rn.LiveIsland.prototype;
+const { inTurn, goOn } = LiveIsland.prototype;
 const host = { word: {}, unsaid: [], inTurn, goOn };
 host.inTurn(() => told.push("word"));
 host.inTurn(() => { throw new Error("a frame"); });
@@ -564,11 +569,12 @@ fn a_connection_that_closes_while_a_word_is_waited_for_is_heard_to_its_end() {
     }
     let script = r#"
 import * as rn from "./rn.mjs";
+const LiveIsland = (await import("./rn-live.mjs")).default(rn);
 globalThis.location = new URL("https://example.test/");
 globalThis.document = new EventTarget();
 let socket;
 globalThis.WebSocket = class { constructor() { socket = this; } };
-const { connect, inTurn, goOn } = rn.LiveIsland.prototype;
+const { connect, inTurn, goOn } = LiveIsland.prototype;
 const seen = [];
 for (const frame of ["denied", "drain", "dom"]) for (const word of [null, {}]) {
   const heard = [];
@@ -611,6 +617,7 @@ fn a_page_speaks_the_live_wire_as_it_is_frozen() {
     }
     let script = r#"
 import * as rn from "./rn.mjs";
+const LiveIsland = (await import("./rn-live.mjs")).default(rn);
 import { readFileSync } from "node:fs";
 const { client, server } = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const told = [];
@@ -628,7 +635,7 @@ let left = null;
 document.createElement = () => ({ setAttribute(name, value) { this[name] = value; } });
 const root = { contains: () => false, replaceWith: (nothing) => { left = nothing; } };
 const make = () => {
-  const island = new rn.LiveIsland({ i: 0, url: "/live", flow: { t: "root" } }, root);
+  const island = new LiveIsland({ i: 0, url: "/live", flow: { t: "root" } }, root);
   for (const name of ["reportHost", "observe", "show", "putBack", "takeOver", "later"]) island[name] = () => {};
   return island;
 };
@@ -751,12 +758,13 @@ fn a_masked_field_emptied_before_the_first_frame_stays_empty() {
     }
     let script = r#"
 import * as rn from "./rn.mjs";
+const LiveIsland = (await import("./rn-live.mjs")).default(rn);
 const shown = { t: "input", a: [["id", "pin"], ["type", "password"], ["value", "one"]] };
 const first = (unanswered) => {
   const field = { nodeType: 1, localName: "input", id: "pin", type: "password", value: "", childNodes: [] };
   field.getAttribute = (name) => ({ id: "pin", type: "password" })[name] ?? null;
   globalThis.document = { getElementById: () => field };
-  rn.LiveIsland.prototype.show.call({ tree: null, root: field, shown, owed: false, unanswered: () => new Set(unanswered) });
+  LiveIsland.prototype.show.call({ tree: null, root: field, shown, owed: false, unanswered: () => new Set(unanswered) });
   return field.value;
 };
 process.stdout.write(JSON.stringify([first([]), first(["pin"])]));
@@ -1418,6 +1426,7 @@ fn a_masked_value_reaches_no_storage_however_the_page_is_left() {
     }
     let script = r#"
 import * as rn from "./rn.mjs";
+const LiveIsland = (await import("./rn-live.mjs")).default(rn);
 const listeners = () => {
   const all = {};
   return { addEventListener: (type, run) => { (all[type] ??= []).push(run); }, fire: (type, event = {}) => { for (const run of all[type] ?? []) run(event); } };
@@ -1510,7 +1519,7 @@ rn.islands[4].root.fire("click", { target: rn.islands[4].root.find("next") });
 const root = new Part("div");
 new Part("body").appendChild(root);
 const shown = module(`${typed} view(state) { return ${field(false)}; }`);
-rn.islands[5] = new rn.LiveIsland({ i: 5, m: shown, s: {} }, root);
+rn.islands[5] = new LiveIsland({ i: 5, m: shown, s: {} }, root);
 for (const type of ["password", "text"]) rn.islands[5].receive({ frame: "dom", acknowledged: 0, snapshot: {}, element: { t: "input", k: "field", a: [["id", "i5-field"], ["type", type]] } });
 await rn.islands[5].handoff();
 await settle();
@@ -1975,6 +1984,7 @@ fn a_node_that_draws_its_own_text_is_typed_and_composed_in_alike_either_way() {
         return;
     }
     let script = r#"
+const LiveIsland = (await import("./rn-live.mjs")).default(rn);
 const wasm = (await import("./rn-wasm.mjs")).default(rn);
 const out = {};
 for (const modern of [true, false]) {
@@ -2024,7 +2034,7 @@ out.others = ["button", "a"].map((name) => {
   return node.editContext;
 });
 // Where the server, and a WebAssembly module, say the caret is.
-const live = new rn.LiveIsland({ i: 0, s: null }, { nodeType: 3 });
+const live = new LiveIsland({ i: 0, s: null }, { nodeType: 3 });
 live.root.getRootNode = () => ({ activeElement: null });
 live.receive({ frame: "caret", target: "editor", area: [12, 30, 1, 20] });
 const subtree = new wasm.WasmIsland({ i: 0, component: "notes", s: null }, { nodeType: 3 });
@@ -2463,13 +2473,14 @@ fn a_backspace_takes_of_what_is_typed_what_the_browsers_own_field_does() {
         return;
     }
     let script = r#"
+const LiveIsland = (await import("./rn-live.mjs")).default(rn);
 globalThis.addEventListener = () => {};
 globalThis.requestAnimationFrame = () => {};
 globalThis.innerWidth = globalThis.innerHeight = 600;
 globalThis.matchMedia = () => ({ matches: false, addEventListener() {} });
 globalThis.getComputedStyle = () => ({});
 const live = (root, heard) => {
-  const host = new rn.LiveIsland({ i: 0, s: null }, root);
+  const host = new LiveIsland({ i: 0, s: null }, root);
   host.socket = { readyState: 1, close() {}, send(text) { const { event } = JSON.parse(text); if (event) heard.push(event.composition?.Committed ?? { type: event.key ? "KeyDown" : event.event, key: event.key }); } };
   host.receive({ frame: "welcome", session: "s", secret: "t" });
   host.listen();
@@ -2552,6 +2563,7 @@ fn a_live_editor_sends_what_is_typed_and_gives_it_to_the_client_module_that_take
         return;
     }
     let script = r#"
+const LiveIsland = (await import("./rn-live.mjs")).default(rn);
 globalThis.addEventListener = () => {};
 globalThis.requestAnimationFrame = () => {};
 globalThis.innerWidth = globalThis.innerHeight = 600;
@@ -2561,7 +2573,7 @@ const out = [];
 for (const modern of [true, false]) {
   const { root, node, on, press, buffer, ime } = page(modern);
   document.activeElement = node;
-  const live = new rn.LiveIsland({ i: 0, s: null }, root);
+  const live = new LiveIsland({ i: 0, s: null }, root);
   live.listen();
   const wire = [];
   const socket = { readyState: 1, close() {}, send: (text) => { wire.push(JSON.parse(text)); } };
@@ -2645,6 +2657,7 @@ fn what_is_composed_offline_is_one_text_for_each_stay_in_the_editor() {
         return;
     }
     let script = r#"
+const LiveIsland = (await import("./rn-live.mjs")).default(rn);
 let resized = 0;
 globalThis.addEventListener = (type) => { resized += type === "resize"; };
 globalThis.requestAnimationFrame = () => {};
@@ -2659,7 +2672,7 @@ const out = [];
 for (const modern of [true, false]) {
   const { root, node, on, press, ime } = page(modern);
   document.activeElement = node;
-  const live = new rn.LiveIsland({ i: 0, s: null, url: "/live" }, root);
+  const live = new LiveIsland({ i: 0, s: null, url: "/live" }, root);
   resized = 0;
   live.begin();
   // As when its root is another.
@@ -2702,7 +2715,7 @@ for (const modern of [true, false]) {
   // A client module that takes over with no session before it.
   const second = page(modern);
   document.activeElement = second.node;
-  const early = new rn.LiveIsland({ i: 0, s: null, m: "data:text/javascript,export default () => globalThis.module" }, second.root);
+  const early = new LiveIsland({ i: 0, s: null, m: "data:text/javascript,export default () => globalThis.module" }, second.root);
   early.listen();
   second.ime.type("a");
   second.ime.start(); second.ime.update("b"); second.ime.end();

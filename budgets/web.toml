@@ -10,7 +10,7 @@ target = "web"
 # and since then takes a live part out of the page of who may not see it, and
 # keeps one at its page's address when a server drains; and it tells a session
 # where its page is and what the browser is like.
-route_script_kb = { max = 144.5, tolerance = 0.05 }          # 144.3
+route_script_kb = { max = 134.5, tolerance = 0.05 }          # 134.5
 # The browser runtime alone, as shipped: what every island page shares.
 # The limit is the next half KB above the measured size: one byte under a
 # limit, the next honest change would fail for nothing.
@@ -42,10 +42,16 @@ route_script_kb = { max = 144.5, tolerance = 0.05 }          # 144.3
 # Since then: what a tab keeps of a page is that person's alone, a page fetched
 # ahead is not shown after a write, and an effect that fails takes no other with
 # it.
-runtime_js_kb = { max = 143.5, tolerance = 0 }               # 143.46
+# 134: its part for live subtrees is a file of its own.
+runtime_js_kb = { max = 134, tolerance = 0 }                 # 133.6
+# What a page with a live subtree loads beside it (`rn-live.js`).
+runtime_live_js_kb = { max = 14.5, tolerance = 0 }           # 14.3
 # What a page with a WebAssembly subtree loads beside it (`rn-wasm.js`).
 # 10: it tells a module what the browser is like.
-runtime_wasm_js_kb = { max = 10, tolerance = 0 }             # 9.6
+runtime_wasm_js_kb = { max = 10, tolerance = 0 }             # 9.7
+# All of them, which a page with both kinds of subtree loads: a change that
+# moves code from one to another gains nothing here.
+runtime_all_js_kb = { max = 158, tolerance = 0 }             # 157.7
 # What ten unrelated routes with a heavy module add to it: nothing, since
 # each route loads only its own modules.
 unrelated_routes_script_growth_kb = { max = 0, tolerance = 0 }  # 0

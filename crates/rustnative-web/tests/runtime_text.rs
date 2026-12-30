@@ -13,10 +13,11 @@
 
 use std::process::Command;
 
-use rustnative_web::runtime::{REBUILD_JS, RUNTIME_JS, RUNTIME_WASM_JS, SW_JS};
+use rustnative_web::runtime::{REBUILD_JS, RUNTIME_JS, RUNTIME_LIVE_JS, RUNTIME_WASM_JS, SW_JS};
 
 const RN_SOURCE: &str = include_str!("../src/runtime/rn.js");
 const REBUILD_SOURCE: &str = include_str!("../src/runtime/rebuild.js");
+const LIVE_SOURCE: &str = include_str!("../src/runtime/rn-live.js");
 const WASM_SOURCE: &str = include_str!("../src/runtime/rn-wasm.js");
 const SW_SOURCE: &str = include_str!("../src/runtime/sw.js");
 
@@ -45,6 +46,7 @@ fn only_comments_types_and_indentation_are_dropped() {
     for (source, shipped) in [
         (RN_SOURCE, RUNTIME_JS),
         (REBUILD_SOURCE, REBUILD_JS),
+        (LIVE_SOURCE, RUNTIME_LIVE_JS),
         (WASM_SOURCE, RUNTIME_WASM_JS),
         (SW_SOURCE, SW_JS),
     ] {
@@ -85,6 +87,8 @@ fn the_shipped_runtime_parses_and_exports_what_the_source_does() {
         ("shipped.mjs", RUNTIME_JS),
         ("rebuild-source.mjs", REBUILD_SOURCE),
         ("rebuild-shipped.mjs", REBUILD_JS),
+        ("live-source.mjs", LIVE_SOURCE),
+        ("live-shipped.mjs", RUNTIME_LIVE_JS),
         ("wasm-source.mjs", WASM_SOURCE),
         ("wasm-shipped.mjs", RUNTIME_WASM_JS),
         ("sw-source.js", SW_SOURCE),
@@ -100,8 +104,10 @@ fn the_shipped_runtime_parses_and_exports_what_the_source_does() {
 const both = (name) => Promise.all([import(`./${name}source.mjs`), import(`./${name}shipped.mjs`)]);
 const shape = (m) => Object.keys(m).sort().map((k) => `${k}:${typeof m[k]}:${m[k]?.length}`).join("\n");
 const all = await Promise.all(["", "rebuild-"].map(both));
-// Called with the runtime, that part gives what it has.
-all.push((await both("wasm-")).map((part, at) => part.default(all[0][at])));
+// Called with the runtime, a part gives what it has.
+for (const name of ["live-", "wasm-"]) all.push((await both(name)).map((part, at) => part.default(all[0][at])));
+// Of a class, what each of its instances has.
+all.push(all[2].map(({ prototype }) => Object.fromEntries(Object.getOwnPropertyNames(prototype).map((name) => [name, prototype[name]]))));
 const said = all.map(([a, b]) =>
   shape(a) === shape(b) ? "same" : `source:\n${shape(a)}\nshipped:\n${shape(b)}`);
 process.stdout.write(said.join());
@@ -115,15 +121,29 @@ process.stdout.write(said.join());
     let _ = std::fs::remove_dir_all(&directory);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(stdout, "same,same,same");
+    assert_eq!(stdout, "same,same,same,same,same");
+}
+
+// Each part finds the others by the hash in its own name: with one that only
+// some of them made, a page of an earlier build would take a later part.
+#[test]
+fn the_parts_of_the_runtime_are_named_by_what_all_of_them_hold() {
+    use rustnative_web::runtime::{hash, runtime_live_url, runtime_url, runtime_wasm_url};
+    let all = [RUNTIME_JS, RUNTIME_LIVE_JS, RUNTIME_WASM_JS].concat();
+    let hash = hash();
+    assert_eq!(hash, rustnative_web::hash::class_name("", &all));
+    assert_eq!(
+        [runtime_url("/"), runtime_live_url("/"), runtime_wasm_url("/")],
+        ["rn", "rn-live", "rn-wasm"].map(|part| format!("/{part}.{hash}.js"))
+    );
 }
 
 /// `runtime_js_kb` (`budgets/web.toml`) counts the runtime,
-/// `runtime_wasm_js_kb` what a page with a WebAssembly subtree loads beside
-/// it, and
-/// `route_script_kb` the runtime and the home
-/// route's island module, as `examples/web-bench` measures it in a browser:
-/// the runtime and the smallest island module must fit under its `max`.
+/// `runtime_live_js_kb` and `runtime_wasm_js_kb` what a page with a live or a
+/// WebAssembly subtree loads beside it, `runtime_all_js_kb` all of them, and
+/// `route_script_kb` the runtime and the home route's island module, as
+/// `examples/web-bench` measures it in a browser: the runtime and the smallest
+/// island module must fit under its `max`.
 #[test]
 fn the_runtime_and_the_least_island_fit_the_route_script_budget() {
     let budgets = include_str!("../../../budgets/web.toml");
@@ -136,7 +156,9 @@ fn the_runtime_and_the_least_island_fit_the_route_script_budget() {
     let kilobytes = |bytes: usize| bytes as f64 / 1024.0;
     for (key, bytes) in [
         ("runtime_js_kb", RUNTIME_JS.len()),
+        ("runtime_live_js_kb", RUNTIME_LIVE_JS.len()),
         ("runtime_wasm_js_kb", RUNTIME_WASM_JS.len()),
+        ("runtime_all_js_kb", RUNTIME_JS.len() + RUNTIME_LIVE_JS.len() + RUNTIME_WASM_JS.len()),
         ("route_script_kb", RUNTIME_JS.len() + module.len()),
     ] {
         let (size, max) = (kilobytes(bytes), max(key));

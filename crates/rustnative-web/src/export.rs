@@ -221,6 +221,7 @@ impl Site {
             }
         }
         let runtime = crate::runtime::runtime_url("/_rn/");
+        let live = crate::runtime::runtime_live_url("/_rn/");
         let runtime_bytes = crate::runtime::RUNTIME_JS.len();
         // What the pages are of is known once they are all rendered.
         cx.build = String::new();
@@ -230,6 +231,9 @@ impl Site {
             let mut script_bytes = 0;
             if rendered.html.contains(&runtime) {
                 script_bytes += runtime_bytes;
+            }
+            if rendered.html.contains(&live) {
+                script_bytes += crate::runtime::RUNTIME_LIVE_JS.len();
             }
             if rendered.wasm {
                 script_bytes += crate::runtime::RUNTIME_WASM_JS.len();
@@ -265,6 +269,7 @@ impl Site {
             files.add(&format!("/_rn/{file}"), bytes)?;
         }
         files.add(&runtime, crate::runtime::RUNTIME_JS.as_bytes().to_vec())?;
+        files.add(&live, crate::runtime::RUNTIME_LIVE_JS.as_bytes().to_vec())?;
         files.add(
             &crate::runtime::runtime_wasm_url("/_rn/"),
             crate::runtime::RUNTIME_WASM_JS.as_bytes().to_vec(),

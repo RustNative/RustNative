@@ -801,11 +801,23 @@ fn document_end(out: &mut String, cx: &PageContext, specs: &[Value]) {
         });
         out.push_str("<script type=\"application/json\" id=\"rn-data\">");
         out.push_str(&json_for_script(&data));
-        out.push_str("</script><script type=\"module\" src=\"");
-        escape_into(out, &crate::runtime::runtime_url(&cx.assets));
-        out.push_str("\" nonce=\"");
-        escape_into(out, cx.nonce());
-        out.push_str("\"></script>");
+        out.push_str("</script>");
+        let mut runs = |how: &str, url: &str| {
+            out.push_str("<script type=\"module\"");
+            out.push_str(how);
+            out.push_str(" src=\"");
+            escape_into(out, url);
+            out.push_str("\" nonce=\"");
+            escape_into(out, cx.nonce());
+            out.push_str("\"></script>");
+        };
+        // Beside the runtime, not after it, for the runtime to find when it
+        // begins them. `async`: one that does not come keeps nothing else of
+        // the page waiting.
+        if specs.iter().any(|spec| spec["kind"] == "live") {
+            runs(" async", &crate::runtime::runtime_live_url(&cx.assets));
+        }
+        runs("", &crate::runtime::runtime_url(&cx.assets));
     }
     out.push_str("</body></html>");
 }

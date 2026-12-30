@@ -5910,13 +5910,14 @@ mod tests {
         };
         let mut here: Vec<&str> =
             kinds.into_iter().filter(|kind| event(kind).value_of().is_some()).collect();
-        let runtime = concat!(env!("CARGO_MANIFEST_DIR"), "/../rustnative-web/src/runtime/rn.js");
+        let runtime =
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../rustnative-web/src/runtime/rn-live.js");
         let runtime = std::fs::read_to_string(runtime).unwrap();
         let (_, rest) = runtime.split_once("const VALUES = ").unwrap();
         let mut there: Vec<&str> = serde_json::from_str(rest.split_once(';').unwrap().0).unwrap();
         here.sort_unstable();
         there.sort_unstable();
-        assert_eq!(there, here, "VALUES in rn.js, and value_of");
+        assert_eq!(there, here, "VALUES in rn-live.js, and value_of");
     }
 
     // L7-F16

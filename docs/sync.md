@@ -546,7 +546,8 @@ Application::new(RemoteView::new(client), window)
     show `seen.view`, await `changed`, and begin again. `RemoteView` and
     `Subtree` do so.
   - The browser client is built (Web milestone H): `LiveIsland` in the
-    runtime, with reconnect and the automatic hand-over to the client
+    runtime (`rn-live.js`, which only a page with a live subtree loads), with
+    reconnect and the automatic hand-over to the client
     module (`docs/web/wire-format.md`, `pages_in_a_browser`).
 
 ## Channels and presence

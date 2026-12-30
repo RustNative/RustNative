@@ -28,6 +28,7 @@ use rustnative_server::auth::session::{Session, Sessions};
 use rustnative_server::config::Secret;
 use rustnative_server::functions::{server_fn, server_fn_with};
 use rustnative_server::{AppService, Path, RequestContext, ServerApp, ServerError, get};
+use rustnative_web::live::{Live, LiveProps};
 use rustnative_web::pwa::Pwa;
 use rustnative_web::{Client, Head, Page};
 use rustnative_web_testing::{
@@ -403,6 +404,70 @@ fn the_start_page_and_the_precached_ones_open_offline_without_a_visit() {
     assert!(text("/").contains("Send"), "the start page");
     assert!(text("/about").contains("Tinted"), "the precached page");
     assert!(text("/other").contains("You are offline"), "a page the worker never saw");
+}
+
+/// A page whose subtree is held on a server until the browser has its module.
+struct Auto;
+
+impl Component for Auto {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("auto", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let props = LiveProps::auto("/live", sender::Sender::default());
+        context.child_with_props::<Live<Client<sender::Sender>>, _>("sender", props, Live::new)
+    }
+}
+
+// The split of the runtime: the worker has the live part from the start, as
+// it has the runtime, though no page has asked for it.
+#[test]
+fn a_live_subtree_opens_offline_without_a_visit_to_one() {
+    let _alone = one_at_a_time();
+    let Some(browser) = browser_with_or_skip(
+        "a_live_subtree_opens_offline_without_a_visit_to_one",
+        &["Target.getTargets", "Network.emulateNetworkConditions"],
+    ) else {
+        return;
+    };
+    let runtime =
+        tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let auto = || async { Page::new::<Auto>(Head::new("Auto", "A live subtree."), ()).lang("en") };
+    let app = ServerApp::new()
+        .route("/", get(home).public())
+        .route("/auto", get(auto).public())
+        .pwa(Pwa::new("Offline test").precache("/auto"));
+    let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let origin = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    std::thread::spawn(move || {
+        runtime.block_on(app.into_service().serve(listener, std::future::pending()))
+    });
+    let page = browser.page().unwrap();
+    page.goto(&format!("{origin}/")).unwrap();
+    page.wait_until("navigator.serviceWorker.controller !== null", WAIT).unwrap();
+    // The worker keeps the client module as it is loaded through it.
+    let module = <sender::Sender as rustnative_web::ClientLogic>::MODULE.url("/_rn/");
+    let kept = format!(
+        "(async () => {{ await (await fetch('{module}')).text(); return Boolean(await caches.match('{module}')); }})()"
+    );
+    page.wait_until(&kept, WAIT).unwrap();
+    page.set_offline_everywhere(true).unwrap();
+    page.goto(&format!("{origin}/auto")).unwrap();
+    page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+    // With no server to be had the module takes over what was done.
+    page.click("#i0-add").unwrap();
+    let counted = page.wait_until("document.getElementById('i0-count').textContent === '1'", WAIT);
+    assert!(counted.is_ok(), "{:?}", page.console());
 }
 
 // L7-F23: a browser that finds other bytes at the worker's address takes

@@ -64,6 +64,7 @@ impl Site {
         let server = StaticServer::start().unwrap();
         for (path, script) in [
             ("/rn.js", rustnative_web::runtime::RUNTIME_JS),
+            ("/rn-live.js", rustnative_web::runtime::RUNTIME_LIVE_JS),
             ("/rn-wasm.js", rustnative_web::runtime::RUNTIME_WASM_JS),
             ("/log.js", LOG_MODULE),
             ("/act.js", ACT_MODULE),
@@ -97,11 +98,17 @@ impl Site {
         let roots = roots.concat();
         let data = json!({ "config": config, "islands": islands });
         let build = config["version"].as_str().unwrap();
+        // As a server names it.
+        let live = islands.iter().any(|island| island["kind"] == "live").then(|| {
+            let part = runtime.replacen("/rn.", "/rn-live.", 1);
+            format!("<script type=\"module\" async src=\"{part}\"></script>")
+        });
+        let live = live.unwrap_or_default();
         let html = format!(
             "<!doctype html><html lang=\"en\" data-rn-build=\"{build}\"><head><meta charset=\"utf-8\"><title>{path}</title>\
              <link rel=\"icon\" href=\"data:,\"></head><body>{body}{roots}\
              <script type=\"application/json\" id=\"rn-data\">{data}</script>\
-             <script type=\"module\" src=\"{runtime}\"></script></body></html>"
+             {live}<script type=\"module\" src=\"{runtime}\"></script></body></html>"
         );
         Response::ok("text/html; charset=utf-8", html).header("x-rn-offline", "keep")
     }
@@ -3060,6 +3067,142 @@ self.onmessage = ({ data }) => {
     let said = "document.getElementById('i0-said') && document.getElementById('i2-said')";
     page.wait_until(said, WAIT).unwrap();
     assert_eq!(page.eval("failures").unwrap(), json!([]));
+}
+
+/// A live island, and the script that is its server ([`FAKE_SESSION`]).
+fn held(index: usize) -> (Value, String) {
+    let fake = format!("<script>{}</script>", FAKE_SESSION.replace("ELEMENT", "null"));
+    (json!({ "i": index, "kind": "live", "url": "/live", "s": null }), fake)
+}
+
+/// The files of the runtime's live part a page asked for.
+const LIVE_PARTS: &str = "performance.getEntriesByType('resource').map((it) => new URL(it.name).pathname).filter((it) => it.includes('rn-live'))";
+
+// The split of the runtime: until the next page's live subtrees can begin the
+// one on the screen stays and works, and what is done in it is kept.
+#[test]
+fn the_page_stays_until_the_next_ones_live_part_is_there() {
+    let test = "the_page_stays_until_the_next_ones_live_part_is_there";
+    let Some(site) = Site::start(test) else { return };
+    // It is there when the test says.
+    let part = format!(
+        "globalThis.asked = true; await new Promise((go) => {{ globalThis.give = go; }});\n{}",
+        rustnative_web::runtime::RUNTIME_LIVE_JS
+    );
+    site.server.set("/rn-live.js", Response::ok("text/javascript", part));
+    let (live, fake) = held(0);
+    site.page("/p", &fake, &[log(0, 0)]);
+    site.page("/q", "", &[live, log(1, 5)]);
+    site.page("/r", "", &[log(0, 7)]);
+    let count = |page: &Page, index: usize, is: &str| {
+        let shown = format!("document.getElementById('i{index}-count')?.textContent === '{is}'");
+        page.wait_until(&shown, WAIT).unwrap();
+    };
+    for overtaken in [false, true] {
+        let page = site.open("/p");
+        assert_eq!(page.eval("typeof asked").unwrap(), "undefined", "no live subtree, no part");
+        page.eval("import('/rn.js').then((rn) => { rn.go('/q'); }); null").unwrap();
+        page.wait_until("globalThis.give", WAIT).unwrap();
+        page.eval("document.getElementById('i0-add').click()").unwrap();
+        count(&page, 0, "1");
+        assert_eq!(page.eval("location.pathname").unwrap(), "/p");
+        if overtaken {
+            page.eval("import('/rn.js').then((rn) => rn.go('/r'))").unwrap();
+            page.eval("give(); new Promise((done) => setTimeout(done, 200))").unwrap();
+            assert_eq!(page.eval("location.pathname").unwrap(), "/r", "the later one stays");
+            count(&page, 0, "7");
+            assert_eq!(page.eval("sockets.length").unwrap(), 0);
+        } else {
+            page.eval("give()").unwrap();
+            count(&page, 1, "5");
+            page.wait_until("sockets.length === 1 && sockets[0].sent.length === 1", WAIT).unwrap();
+        }
+        page.back().unwrap();
+        count(&page, 0, "1");
+    }
+}
+
+// So does a page that is loaded anew, whose part and runtime are two files: a
+// part that is missing, or never comes, is its live subtree's loss alone.
+#[test]
+fn a_live_part_that_does_not_come_leaves_the_rest_of_the_page() {
+    let test = "a_live_part_that_does_not_come_leaves_the_rest_of_the_page";
+    let Some(site) = Site::start_with(test, &["Fetch.enable"]) else { return };
+    let (live, fake) = held(0);
+    let told = "<script>globalThis.failures = []; document.addEventListener('rn:failure', ({ detail }) => failures.push(detail.island));</script>";
+    site.page("/p", &format!("{told}{fake}"), &[log(0, 0)]);
+    site.page("/q", &format!("{told}{fake}"), &[live, log(1, 5)]);
+    let works = |page: &Page| {
+        page.wait_until("document.getElementById('i1-count')?.textContent === '5'", WAIT).unwrap();
+        page.eval("document.getElementById('i1-add').click()").unwrap();
+        page.wait_until("document.getElementById('i1-count').textContent === '6'", WAIT).unwrap();
+    };
+    // It never comes: the browser is told to wait with it for good.
+    let page = site.browser.page().unwrap();
+    let held = json!({ "patterns": [{ "urlPattern": "*/rn-live*" }] });
+    page.call("Fetch.enable", held).unwrap();
+    page.call("Page.navigate", json!({ "url": site.server.url("/q") })).unwrap();
+    works(&page);
+    assert_eq!(page.eval("[failures, sockets.length]").unwrap(), json!([[], 0]));
+
+    // It is missing.
+    let missing = Response { status: 404, ..Response::ok("text/plain", "") };
+    site.server.set("/rn-live.js", missing);
+    let page = site.open("/q");
+    works(&page);
+    assert_eq!(page.eval("failures").unwrap(), json!([0]));
+    let marked = "document.querySelector('[data-rn-failed]').dataset.rnI";
+    assert_eq!(page.eval(marked).unwrap(), "0");
+    let page = site.open("/p");
+    page.eval("import('/rn.js').then((rn) => rn.go('/q'))").unwrap();
+    works(&page);
+    assert_eq!(page.eval("failures").unwrap(), json!([0]));
+    assert_eq!(page.eval("location.pathname").unwrap(), "/q");
+}
+
+// A page of an earlier build has that build's runtime, whose parts are beside
+// it by the same name: never the ones of another.
+#[test]
+fn the_live_part_is_the_one_of_the_runtime_that_asks_for_it() {
+    let test = "the_live_part_is_the_one_of_the_runtime_that_asks_for_it";
+    let Some(site) = Site::start(test) else { return };
+    let ours = [
+        ("/_rn/rn.a1.js", rustnative_web::runtime::RUNTIME_JS),
+        ("/_rn/rn-live.a1.js", rustnative_web::runtime::RUNTIME_LIVE_JS),
+    ];
+    for (path, script) in ours {
+        site.server.set(path, Response::ok("text/javascript", script));
+    }
+    let (live, fake) = held(0);
+    let config = json!({ "version": "v1" });
+    site.page_of(&config, "/_rn/rn.a1.js", "/p", &fake, &[log(0, 0)]);
+    site.page_of(&config, "/_rn/rn.a1.js", "/q", &fake, &[live]);
+    let page = site.open("/q");
+    page.wait_until("sockets.length === 1", WAIT).unwrap();
+    assert_eq!(page.eval(LIVE_PARTS).unwrap(), json!(["/_rn/rn-live.a1.js"]));
+    let page = site.open("/p");
+    page.eval("import('/_rn/rn.a1.js').then((rn) => rn.go('/q'))").unwrap();
+    page.wait_until("sockets.length === 1", WAIT).unwrap();
+    assert_eq!(page.eval(LIVE_PARTS).unwrap(), json!(["/_rn/rn-live.a1.js"]));
+}
+
+#[test]
+fn a_page_fetched_ahead_brings_its_live_part() {
+    let Some(site) = Site::start("a_page_fetched_ahead_brings_its_live_part") else { return };
+    let (live, _) = held(0);
+    site.page("/r", "", &[log(0, 0)]);
+    site.page("/q", "", &[live]);
+    // A link in view is fetched ahead.
+    site.page("/to-r", "<a href=\"/r\">r</a>", &[log(0, 0)]);
+    site.page("/to-q", "<a href=\"/q\">q</a>", &[log(0, 0)]);
+    let page = site.open("/to-r");
+    let came = "performance.getEntriesByType('resource').some((it) => it.name.endsWith('/r'))";
+    page.wait_until(came, WAIT).unwrap();
+    page.eval("new Promise((done) => setTimeout(done, 200))").unwrap();
+    assert_eq!(page.eval(LIVE_PARTS).unwrap(), json!([]), "a page without a live subtree");
+    let page = site.open("/to-q");
+    page.wait_until(&format!("{LIVE_PARTS}.length === 1"), WAIT).unwrap();
+    assert_eq!(page.eval("location.pathname").unwrap(), "/to-q");
 }
 
 // Web review, 12: a worker has neither the page's cookie nor its address, so

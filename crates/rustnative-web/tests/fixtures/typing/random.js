@@ -48,7 +48,7 @@ async (live, seeds, taps = false) => {
     host.end();
     const session = { text: ["", ""], composed: ["", ""], elsewhere: 0, heard: 0, focus: null };
     state = () => session;
-    host = new rn.LiveIsland({ i: 0, s: null }, document.querySelector("[data-rn-i]"));
+    host = new ((await import("/rn-live.js")).default(rn))({ i: 0, s: null }, document.querySelector("[data-rn-i]"));
     host.socket = {
       readyState: 1, close() {},
       send(frame) {
