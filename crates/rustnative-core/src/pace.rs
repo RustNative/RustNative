@@ -166,6 +166,9 @@ impl PacedStream {
 
     /// Whether the peer is still there, as far as can be told without waiting
     /// or reading anything.
+    ///
+    /// The socket does not wait while this looks: a read in another thread at
+    /// that moment can fail with [`io::ErrorKind::WouldBlock`].
     #[must_use]
     pub fn is_connected(&self) -> bool {
         // Held, so that no write meets a socket that does not wait.
