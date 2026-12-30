@@ -26,7 +26,7 @@ use rustnative_core::{
 };
 
 use crate::behaviour::{ListSelection, Outcome, TreeItem, TreeNav};
-use crate::idioms::{IDIOMS, Idioms, STRINGS, Strings};
+use crate::idioms::{IDIOMS, Idioms, STRINGS, Strings, fill};
 
 /// Whether the layout `context` renders in goes from right to left.
 fn is_rtl<M: Send + 'static>(context: &mut ComponentContext<'_, M>) -> bool {
@@ -538,15 +538,13 @@ pub struct ProgressIndicatorProps {
 #[derive(Debug)]
 pub struct ProgressIndicator {
     props: ProgressIndicatorProps,
-    working: String,
+    /// What its status says.
+    status: String,
 }
 
 impl ProgressIndicator {
     fn render_view(&self) -> Node {
-        let status = self
-            .props
-            .percent
-            .map_or_else(|| self.working.clone(), |percent| format!("{percent}%"));
+        let status = self.status.clone();
         Node::column(
             "progress",
             [
@@ -563,7 +561,7 @@ impl Component for ProgressIndicator {
     type Props = ProgressIndicatorProps;
     type Message = ();
     fn new(props: ProgressIndicatorProps) -> Self {
-        Self { props, working: Strings::default().working }
+        Self { props, status: String::new() }
     }
     fn props(&self) -> &ProgressIndicatorProps {
         &self.props
@@ -576,7 +574,13 @@ impl Component for ProgressIndicator {
     }
     fn update(&mut self, _: Event) {}
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
-        self.working = context.env(&STRINGS).working;
+        let strings = context.env(&STRINGS);
+        self.status = self.props.percent.map_or(strings.working, |percent| {
+            let locale = context.env(&keys::LOCALE);
+            let service = context.services().locale_service();
+            let percent = service.format_number(&locale, f64::from(percent), 0);
+            fill(&strings.percent, &[("percent", &percent)])
+        });
         self.render_view()
     }
 }

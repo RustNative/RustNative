@@ -49,12 +49,15 @@ pub static IDIOMS: EnvKey<Idioms> = EnvKey::new("rustnative.components.idioms", 
 /// application that translates provides its own with
 /// `ComponentContext::provide_env(&STRINGS, ..)`.
 ///
-/// The `chart_*` templates name their parts in braces; each part is
+/// The `chart_*` templates and `percent` name their parts in braces; each part is
 /// replaced by its value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Strings {
     /// A progress indicator whose percentage is unknown.
     pub working: String,
+    /// A progress indicator's percentage: `{percent}`, a number in the host's
+    /// digits. Some languages put a space, or the sign first.
+    pub percent: String,
     /// A toast's dismiss button.
     pub dismiss: String,
     /// A search field's clear button.
@@ -97,6 +100,7 @@ impl Default for Strings {
     fn default() -> Self {
         Self {
             working: "Working…".into(),
+            percent: "{percent}%".into(),
             dismiss: "Dismiss".into(),
             clear: "Clear".into(),
             search: "Search".into(),

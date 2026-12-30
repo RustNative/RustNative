@@ -284,8 +284,8 @@ scheme. The host's `LocaleService` writes the numbers.
 ## Component text
 
 The text a component shows of its own accord, such as "Dismiss", "Clear",
-"Working…", and the chart's announcements and summary, comes from the
-`STRINGS` environment key (`Strings`). So does a text its props leave empty:
+"Working…", a percentage, and the chart's announcements and summary, comes from
+the `STRINGS` environment key (`Strings`). So does a text its props leave empty:
 a dialog's "OK" and "Cancel" and a search field's "Search". The defaults are
 English. An application that translates provides its own table with
 `context.provide_env(&STRINGS, strings)`.

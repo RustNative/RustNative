@@ -16,10 +16,12 @@ use rustnative_components::{
     ActionButton, ActionButtonProps, AdaptiveNavigation, AdaptiveNavigationProps, Badge,
     BadgeProps, ButtonVariant, Chart, ChartKind, ChartProps, CommandPalette, CommandPaletteProps,
     DataTable, DataTableProps, Dialog, DialogProps, IDIOMS, Idioms, ListView, ListViewProps,
-    RadioGroup, RadioGroupProps, SearchField, SearchFieldProps, Section, SectionLayout,
-    SectionedView, SectionedViewProps, Series, TextField, TextFieldProps, Toast, ToastProps, Tone,
-    TreeView, TreeViewProps, sorted_order, with_roles,
+    ProgressIndicator, ProgressIndicatorProps, RadioGroup, RadioGroupProps, STRINGS, SearchField,
+    SearchFieldProps, Section, SectionLayout, SectionedView, SectionedViewProps, Series, Strings,
+    TextField, TextFieldProps, Toast, ToastProps, Tone, TreeView, TreeViewProps, sorted_order,
+    with_roles,
 };
+use rustnative_core::i18n::{Date, DateStyle, InvariantLocale, LocaleService, Time};
 use rustnative_core::{
     AccessibilityRole, AccessibilityTree, Command, CommandId, Component, ComponentContext, Event,
     KeyCode, KeyModifiers, LiveAnnouncements, Locale, Node, NodeId, Services, Size, Store,
@@ -34,7 +36,7 @@ const CANCEL: CommandId = CommandId::new("gallery.cancel");
 thread_local! {
     static INVOKED: RefCell<Vec<CommandId>> = const { RefCell::new(Vec::new()) };
     static STORES: RefCell<Option<Stores>> = const { RefCell::new(None) };
-    static TEXT: RefCell<Option<rustnative_components::Strings>> = const { RefCell::new(None) };
+    static TEXT: RefCell<Option<Strings>> = const { RefCell::new(None) };
 }
 
 #[derive(Clone)]
@@ -497,6 +499,37 @@ fn sections_lay_out_as_list_grid_and_carousel() {
     assert_eq!(activated.get(), Some((1, 3)));
 }
 
+/// A host that writes a comma before the decimals and sorts Ö beside O.
+struct German;
+
+impl LocaleService for German {
+    fn format_number(&self, _: &Locale, value: f64, decimals: u8) -> String {
+        format!("{value:.*}", usize::from(decimals)).replace('.', ",")
+    }
+    fn format_currency(&self, locale: &Locale, value: f64, currency: &str) -> String {
+        InvariantLocale.format_currency(locale, value, currency)
+    }
+    fn format_date(&self, locale: &Locale, date: Date, style: DateStyle) -> String {
+        InvariantLocale.format_date(locale, date, style)
+    }
+    fn format_time(&self, locale: &Locale, time: Time) -> String {
+        InvariantLocale.format_time(locale, time)
+    }
+    fn compare(&self, _: &Locale, a: &str, b: &str) -> std::cmp::Ordering {
+        a.replace('Ö', "O").cmp(&b.replace('Ö', "O"))
+    }
+    fn to_upper(&self, locale: &Locale, text: &str) -> String {
+        InvariantLocale.to_upper(locale, text)
+    }
+    fn to_lower(&self, locale: &Locale, text: &str) -> String {
+        InvariantLocale.to_lower(locale, text)
+    }
+}
+
+fn german() -> Services {
+    Services::default().with_locale_service(std::sync::Arc::new(German))
+}
+
 /// The names of a table's first column, from the top.
 fn shown(app: &HeadlessApp) -> Vec<String> {
     let mut cells = app.find_all(&Query::role(AccessibilityRole::Cell));
@@ -506,36 +539,10 @@ fn shown(app: &HeadlessApp) -> Vec<String> {
 
 #[test]
 fn a_table_sorts_as_the_host_does_and_says_so() {
-    use rustnative_core::i18n::{Date, DateStyle, InvariantLocale, LocaleService, Time};
-    /// Ö beside O, as in German.
-    struct German;
-    impl LocaleService for German {
-        fn format_number(&self, locale: &Locale, value: f64, decimals: u8) -> String {
-            InvariantLocale.format_number(locale, value, decimals)
-        }
-        fn format_currency(&self, locale: &Locale, value: f64, currency: &str) -> String {
-            InvariantLocale.format_currency(locale, value, currency)
-        }
-        fn format_date(&self, locale: &Locale, date: Date, style: DateStyle) -> String {
-            InvariantLocale.format_date(locale, date, style)
-        }
-        fn format_time(&self, locale: &Locale, time: Time) -> String {
-            InvariantLocale.format_time(locale, time)
-        }
-        fn compare(&self, _: &Locale, a: &str, b: &str) -> std::cmp::Ordering {
-            a.replace('Ö', "O").cmp(&b.replace('Ö', "O"))
-        }
-        fn to_upper(&self, locale: &Locale, text: &str) -> String {
-            InvariantLocale.to_upper(locale, text)
-        }
-        fn to_lower(&self, locale: &Locale, text: &str) -> String {
-            InvariantLocale.to_lower(locale, text)
-        }
-    }
     let names = ["Zoo", "Nan", "Öl", "Ada", "7", "inf"];
     let mut app = HeadlessApp::launch_with(
         Window::new("Table", Size::new(400, 500)),
-        Services { locale: Some(std::sync::Arc::new(German)), ..Services::default() },
+        german(),
         with_roles(rustnative_core::Theme::default()),
         move || {
             DataTable::new(DataTableProps {
@@ -770,7 +777,6 @@ fn a_tree_view_keeps_what_was_expanded_when_an_item_is_added() {
 #[test]
 fn component_text_comes_from_the_environment() {
     // L8-F15 (4): fixed English.
-    use rustnative_components::Strings;
     TEXT.with(|text| {
         *text.borrow_mut() = Some(Strings { dismiss: "Schließen".into(), ..Strings::default() });
     });
@@ -819,7 +825,6 @@ impl Component for Untold {
 /// `Strings`.
 #[test]
 fn text_no_props_give_comes_from_the_environment() {
-    use rustnative_components::Strings;
     let shown = |strings: Option<Strings>| {
         TEXT.with(|text| *text.borrow_mut() = strings);
         let app = HeadlessApp::launch(Window::new("Untold", Size::new(600, 400)), || Untold);
@@ -887,6 +892,41 @@ fn a_text_field_for_a_secret_is_masked_with_an_error_and_without() {
             assert_eq!(input.text.as_deref(), Some(shown), "{error:?}");
         }
     }
+}
+
+#[test]
+fn a_percentage_is_translated() {
+    struct Page;
+    impl Component for Page {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::column("page", [])
+        }
+        fn update(&mut self, _: Event) {}
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            context.provide_env(
+                &STRINGS,
+                Strings { percent: "{percent} %".into(), ..Strings::default() },
+            );
+            let half = ProgressIndicatorProps { label: "Upload".into(), percent: Some(50) };
+            context.child_with_props::<ProgressIndicator, _>("p", half, ProgressIndicator::new)
+        }
+    }
+    let app = HeadlessApp::launch_with(
+        Window::new("Page", Size::new(400, 600)),
+        german(),
+        with_roles(rustnative_core::Theme::default()),
+        || Page,
+    );
+    assert_eq!(text(&app, "status"), "50 %");
 }
 
 /// A list of `items`, which the test changes, bound to `fruit`.
@@ -1150,34 +1190,7 @@ fn a_chart_is_dark_in_a_dark_scheme() {
 
 #[test]
 fn a_chart_writes_its_numbers_as_the_host_does() {
-    use rustnative_core::i18n::{Date, DateStyle, InvariantLocale, LocaleService, Time};
-    /// A comma before the decimals, as in German.
-    struct Comma;
-    impl LocaleService for Comma {
-        fn format_number(&self, _: &Locale, value: f64, decimals: u8) -> String {
-            format!("{value:.*}", usize::from(decimals)).replace('.', ",")
-        }
-        fn format_currency(&self, locale: &Locale, value: f64, currency: &str) -> String {
-            InvariantLocale.format_currency(locale, value, currency)
-        }
-        fn format_date(&self, locale: &Locale, date: Date, style: DateStyle) -> String {
-            InvariantLocale.format_date(locale, date, style)
-        }
-        fn format_time(&self, locale: &Locale, time: Time) -> String {
-            InvariantLocale.format_time(locale, time)
-        }
-        fn compare(&self, locale: &Locale, a: &str, b: &str) -> std::cmp::Ordering {
-            InvariantLocale.compare(locale, a, b)
-        }
-        fn to_upper(&self, locale: &Locale, text: &str) -> String {
-            InvariantLocale.to_upper(locale, text)
-        }
-        fn to_lower(&self, locale: &Locale, text: &str) -> String {
-            InvariantLocale.to_lower(locale, text)
-        }
-    }
-    let services = Services::default().with_locale_service(std::sync::Arc::new(Comma));
-    let mut app = chart_alone(ChartKind::Bar, services);
+    let mut app = chart_alone(ChartKind::Bar, german());
     press_in(&mut app, "plot", KeyCode::Home);
     assert_eq!(text(&app, "point"), "2025, Jan: 1000,50");
 }
