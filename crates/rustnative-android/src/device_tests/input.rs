@@ -944,9 +944,11 @@ pub(super) fn a_keyboard_goes_when_nothing_is_left_to_type_in(instrumentation: &
         })
     });
     if !shown {
-        super::harness::skip("Android shows no keyboard for a window that has no view to type in");
+        super::harness::skip(
+            "below API 30 no keyboard can be shown for a window with no view to type in",
+        );
     }
-    assert!(keyboard_is(instrumentation, true), "one is shown");
+    assert!(keyboard_is(instrumentation, true), "the keyboard asked for did not come in 10 s");
     on_main(|| {
         with_kept(|harness| {
             // As when a tap's report arrives after its target went.
