@@ -16,6 +16,7 @@ mod context;
 mod effects;
 mod error;
 mod invalidation;
+mod place;
 pub mod pure;
 mod tree;
 
