@@ -597,17 +597,28 @@ slept for example: it has to join again.
     client has said it has it, and never after. It takes a client that
     remembers its ids too. `MqttClient` does not: with it, exactly once
     holds within one connection, and after a break a message may arrive
-    again, or one it was publishing not at all. Give a command that must not
+    again, or one it was publishing not at all. A new message is never taken
+    for an old one: in a resumed session the client first has the broker
+    forget what it holds under that packet id. Give a command that must not
     run twice an id of its own, and have the device pass over an id it has
     seen.
+  - **Whether a message arrived.** `MqttClient::publish` returns when the
+    message is written, and sends nothing again. `publish_confirmed` returns
+    when the broker has it, and fails if the connection ends first or no
+    answer comes within 10 s: keep the message until then, and publish it
+    again. While a call waits for the broker, the client takes in what
+    arrives, 16 384 messages past its buffer of 1 024. If nobody reads
+    `incoming` past that, the calls fail.
+    (Migration, 2026-12: `MqttClient::incoming` is an `mqtt::Incoming`, with
+    the same `recv` and `try_recv` as tokio's receiver.)
   - `Broker` holds these semantics.
   - `LocalBus` is an in-process client. Dropped, it is detached and its will
     is published; `disconnect` ends it without the will. (Migration, 2026-12:
     a dropped one used to stay attached, and its `incoming` could be moved
     out of it.)
   - `mqtt` carries the same broker over MQTT 3.1.1: a packet codec, a
-    broker (`MqttServer`), and a client with acknowledgement and
-    redelivery. A persistent session keeps its filters across connections;
+    broker (`MqttServer`), which delivers again what a client has not
+    acknowledged, and a client (`MqttClient`). A persistent session keeps its filters across connections;
     `unsubscribe` takes one from it.
   - **Access.** An `MqttServer` is made with an `mqtt::Authority`: it
     turns the user name and password in `CONNECT` into a `Principal` and

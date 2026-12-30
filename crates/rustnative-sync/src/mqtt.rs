@@ -18,10 +18,10 @@
 //! within one connection.** If a connection breaks before the broker has
 //! heard that a message arrived, the next one delivers it again. A message
 //! that this client was publishing when the connection broke may not have
-//! arrived, and in a persistent session a later one that gets its packet id
-//! may be taken for it: publish such messages from a clean session. Give a
-//! command that must not run twice an id of its own, and have the device pass
-//! over an id it has seen.
+//! arrived ([`MqttClient::publish_confirmed`] says so), and in a persistent
+//! session a later one that gets its packet id may be taken for it: publish
+//! such messages from a clean session. Give a command that must not run twice
+//! an id of its own, and have the device pass over an id it has seen.
 //!
 //! # Access
 //!
@@ -82,9 +82,10 @@
 //! fails on a refused filter, and an `Acl` user connects only with its own
 //! client ids.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -801,8 +802,12 @@ impl Acl {
 impl Authority for Acl {
     fn authenticate(&self, client_id: &str, login: Option<&Login>) -> Option<Principal> {
         let login = login?;
-        let user = self.users.get(&login.username)?;
         let password = login.password.as_deref().unwrap_or_default();
+        // A name that is no user's, and a password of another length, cost
+        // the same comparison: the time of a refusal names no user.
+        let held = self.users.get(&login.username).map(|user| user.password.expose().as_slice());
+        let held = held.filter(|held| held.len() == password.len());
+        let equal = rustnative_core::secret::constant_time_eq(password, held.unwrap_or(password));
         let name = login.username.as_str();
         // The id belongs to the longest user name it is, or starts with
         // followed by `/`: with users `a` and `a/b`, `a/b/c` is `a/b`'s.
@@ -813,8 +818,7 @@ impl Authority for Acl {
         };
         let owner = self.users.keys().filter(|user| claims(user)).max_by_key(|user| user.len());
         let own_id = owner.is_some_and(|owner| owner == name);
-        (rustnative_core::secret::constant_time_eq(password, user.password.expose()) && own_id)
-            .then(|| Principal::named(name))
+        (equal && held.is_some() && own_id).then(|| Principal::named(name))
     }
     fn may_publish(&self, principal: &Principal, topic: &str) -> bool {
         self.users
@@ -1196,7 +1200,30 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(writer: &mut Writes<S>, packet:
 /// The keep-alive [`MqttClient`] asks for, in seconds; it pings at half.
 const CLIENT_KEEP_ALIVE: u16 = 30;
 
-type Writer = Arc<tokio::sync::Mutex<Box<dyn AsyncWrite + Send + Unpin>>>;
+/// The client's side of the stream that it writes to.
+struct Writer {
+    stream: Box<dyn AsyncWrite + Send + Unpin>,
+    /// A packet was written in part, and nothing can follow it: its writer was
+    /// dropped as it waited, or it failed.
+    cut_off: bool,
+}
+
+impl Writer {
+    async fn put(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if self.cut_off {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "an earlier packet was not written to its end",
+            ));
+        }
+        self.cut_off = true;
+        put(&mut self.stream, bytes).await?;
+        self.cut_off = false;
+        Ok(())
+    }
+}
+
+type SharedWriter = Arc<tokio::sync::Mutex<Writer>>;
 
 /// The client's packet ids in use, so a wrapped id is never reused before
 /// its acknowledgement.
@@ -1205,11 +1232,36 @@ struct PacketIds {
     used: Mutex<(u16, BTreeSet<u16>)>,
     /// SUBSCRIBE ids whose SUBACK refused a filter, until read.
     refused: Mutex<BTreeSet<u16>>,
+    /// Under which the broker remembers no message of an earlier connection,
+    /// where the session was resumed ([`Link::unused_id`]).
+    unused: Mutex<BTreeSet<u16>>,
+    /// Nobody reads any more what the broker acknowledges.
+    over: AtomicBool,
     freed: Notify,
 }
 
+/// Lets nobody wait on for an acknowledgement, however the reader ends.
+struct Reading(Arc<PacketIds>);
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        self.0.over.store(true, Ordering::SeqCst);
+        self.0.freed.notify_waiters();
+    }
+}
+
 impl PacketIds {
-    async fn take(&self) -> u16 {
+    /// Fails once the connection is over: it may have ended before the packet
+    /// of the id waited for was acknowledged.
+    fn open(&self) -> Result<(), MqttError> {
+        if self.over.load(Ordering::SeqCst) {
+            let why = "the connection ended before the broker's answer";
+            return Err(io::Error::new(io::ErrorKind::ConnectionAborted, why).into());
+        }
+        Ok(())
+    }
+
+    async fn take(&self) -> Result<u16, MqttError> {
         loop {
             let freed = self.freed.notified();
             {
@@ -1219,13 +1271,21 @@ impl PacketIds {
                     loop {
                         *next = next.wrapping_add(1).max(1);
                         if used.insert(*next) {
-                            return *next;
+                            return Ok(*next);
                         }
                     }
                 }
             }
+            self.open()?;
             freed.await;
         }
+    }
+
+    /// The broker has forgotten what an earlier connection sent under `id`,
+    /// which is the next to be taken.
+    fn forgotten(&self, id: u16) {
+        self.unused.lock().unwrap_or_else(PoisonError::into_inner).insert(id);
+        self.used.lock().unwrap_or_else(PoisonError::into_inner).0 = id.wrapping_sub(1);
     }
 
     fn release(&self, id: u16) {
@@ -1234,12 +1294,14 @@ impl PacketIds {
     }
 
     /// Waits until `id` is acknowledged; `false` if its SUBACK refused.
-    async fn acknowledged(&self, id: u16) -> bool {
+    async fn acknowledged(&self, id: u16) -> Result<bool, MqttError> {
         loop {
             let freed = self.freed.notified();
             if !self.used.lock().unwrap_or_else(PoisonError::into_inner).1.contains(&id) {
-                return !self.refused.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+                let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+                return Ok(!refused.remove(&id));
             }
+            self.open()?;
             freed.await;
         }
     }
@@ -1250,9 +1312,159 @@ impl PacketIds {
 /// it, as for any subscriber that falls behind).
 const CLIENT_INCOMING: usize = 1024;
 
-/// How long [`MqttClient::subscribe`] waits for its SUBACK, and
-/// [`MqttClient::unsubscribe`] for its UNSUBACK.
-const SUBACK_TIMEOUT: Duration = Duration::from_secs(10);
+/// How many more it holds of those that came while a call of the client waited:
+/// past it a call takes in nothing more, and waits only as long as it does for
+/// the broker. More than a broker retains by default, so that one filter after
+/// another can be subscribed to.
+const CLIENT_EARLY: usize = 16 * 1024;
+
+/// How long a call of the client waits for the broker's answer.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Takes `id` back when it is dropped: its packet was not written, and nobody
+/// will acknowledge it.
+struct Unwritten<'a>(&'a PacketIds, u16);
+
+impl Drop for Unwritten<'_> {
+    fn drop(&mut self) {
+        self.0.release(self.1);
+    }
+}
+
+/// What a client writes with.
+struct Link {
+    writer: SharedWriter,
+    ids: Arc<PacketIds>,
+    /// The broker had the session already.
+    resumed: bool,
+}
+
+impl Link {
+    async fn write(&self, packet: &Packet) -> Result<(), MqttError> {
+        let bytes = packet.encode()?;
+        self.writer.lock().await.put(&bytes).await?;
+        Ok(())
+    }
+
+    /// Writes `packet`, which has the packet id `id`. If it fails, or is dropped
+    /// as it waits, the id is free again. (After a part of it was written, the
+    /// connection takes no other packet.)
+    async fn write_with(&self, id: u16, packet: &Packet) -> Result<(), MqttError> {
+        let unwritten = Unwritten(&self.ids, id);
+        self.write(packet).await?;
+        std::mem::forget(unwritten);
+        Ok(())
+    }
+
+    /// Waits for the end of the exchange `id`; `false` if its SUBACK refused.
+    async fn answered(&self, id: u16, missing: &'static str) -> Result<bool, MqttError> {
+        let answer = tokio::time::timeout(ANSWER_TIMEOUT, self.ids.acknowledged(id)).await;
+        answer.unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, missing).into()))
+    }
+
+    /// A packet id for a message to arrive exactly once. In a resumed session
+    /// the broker may hold it for one of an earlier connection, whose end was
+    /// lost, and would take the new message for that one's repeat: it is told
+    /// first that the old exchange is over.
+    async fn unused_id(&self) -> Result<u16, MqttError> {
+        // ponytail: a round trip for each id, once; several at a time if a
+        // resumed session has to publish many of them fast.
+        loop {
+            let id = self.ids.take().await?;
+            let unused = &self.ids.unused;
+            if !self.resumed || unused.lock().unwrap_or_else(PoisonError::into_inner).contains(&id)
+            {
+                return Ok(id);
+            }
+            self.write_with(id, &Packet::PubRel(id)).await?;
+            self.answered(id, "no PUBCOMP").await?;
+            self.ids.forgotten(id);
+        }
+    }
+
+    async fn subscribe(&self, filter: &str, qos: QoS) -> Result<(), MqttError> {
+        let id = self.ids.take().await?;
+        let filters = vec![(filter.to_owned(), qos)];
+        self.write_with(id, &Packet::Subscribe { id, filters }).await?;
+        if self.answered(id, "no SUBACK").await? {
+            Ok(())
+        } else {
+            Err(MqttError::SubscriptionRefused)
+        }
+    }
+
+    async fn unsubscribe(&self, filter: &str) -> Result<(), MqttError> {
+        let id = self.ids.take().await?;
+        let filters = vec![filter.to_owned()];
+        self.write_with(id, &Packet::Unsubscribe { id, filters }).await?;
+        self.answered(id, "no UNSUBACK").await?;
+        Ok(())
+    }
+
+    /// Writes `message`; the packet id it has, if any.
+    async fn publish(&self, message: BusMessage) -> Result<Option<u16>, MqttError> {
+        let id = match message.qos {
+            QoS::AtMostOnce => None,
+            QoS::AtLeastOnce => Some(self.ids.take().await?),
+            QoS::ExactlyOnce => Some(self.unused_id().await?),
+        };
+        let packet = Packet::Publish { message, id, duplicate: false };
+        match id {
+            Some(id) => self.write_with(id, &packet).await?,
+            None => self.write(&packet).await?,
+        }
+        Ok(id)
+    }
+
+    async fn publish_confirmed(&self, message: BusMessage) -> Result<(), MqttError> {
+        if let Some(id) = self.publish(message).await? {
+            self.answered(id, "the broker did not acknowledge the message").await?;
+        }
+        Ok(())
+    }
+}
+
+/// What arrives at an [`MqttClient`], in the order it came.
+pub struct Incoming {
+    /// What came while a call of the client waited.
+    early: VecDeque<BusMessage>,
+    messages: mpsc::Receiver<BusMessage>,
+}
+
+impl Incoming {
+    /// The next message, or `None` once the connection is over. It may be
+    /// dropped while it waits (as by `select!`): nothing is lost by that.
+    pub async fn recv(&mut self) -> Option<BusMessage> {
+        match self.early.pop_front() {
+            Some(message) => Some(message),
+            None => self.messages.recv().await,
+        }
+    }
+
+    /// The next message, if there is one now.
+    ///
+    /// # Errors
+    ///
+    /// There is none yet, or the connection is over.
+    pub fn try_recv(&mut self) -> Result<BusMessage, mpsc::error::TryRecvError> {
+        self.early.pop_front().map_or_else(|| self.messages.try_recv(), Ok)
+    }
+
+    /// Runs `call`, and takes in what arrives as it waits: the client reads
+    /// nothing while its buffer is full, the answer to `call` neither, and
+    /// whoever could empty it waits for `call`.
+    async fn during<T>(&mut self, call: impl Future<Output = T>) -> T {
+        let mut call = std::pin::pin!(call);
+        loop {
+            let room = self.early.len() < CLIENT_EARLY;
+            tokio::select! {
+                biased;
+                done = &mut call => return done,
+                Some(message) = self.messages.recv(), if room => self.early.push_back(message),
+            }
+        }
+    }
+}
 
 /// What an [`MqttClient`] is made with, beside its [`Connect`]
 /// ([`MqttClient::connect_with`]).
@@ -1275,19 +1487,19 @@ impl Default for MqttClientOptions {
 
 /// An MQTT client.
 ///
-/// Each one begins without a memory of the packet ids before it. So **exactly
+/// Each one begins without a memory of the messages before it. So **exactly
 /// once ([`QoS::ExactlyOnce`]) holds within one connection only**: after a
 /// break a message may be delivered again by the next, and one that was being
 /// published may be missing. Give a command that must not run twice an id of
 /// its own, and have the device pass over an id it has seen.
 pub struct MqttClient {
-    writer: Writer,
+    link: Link,
     /// What arrives (acknowledged once it is in this buffer of
-    /// 1 024 messages; when full, the client stops reading). It ends with
-    /// the connection; [`MqttClient::closed`] says why.
-    pub incoming: mpsc::Receiver<BusMessage>,
+    /// 1 024 messages; when full, the client stops reading). A call that waits
+    /// for the broker takes in up to 16 384 more, so that the answer is read.
+    /// It ends with the connection; [`MqttClient::closed`] says why.
+    pub incoming: Incoming,
     closed: Arc<OnceLock<MqttError>>,
-    ids: Arc<PacketIds>,
     reader: tokio::task::JoinHandle<Result<(), rustnative_core::panic::Caught>>,
     pinger: tokio::task::JoinHandle<Result<(), rustnative_core::panic::Caught>>,
 }
@@ -1362,19 +1574,22 @@ impl MqttClient {
             login,
         };
         put(&mut writer, &packet.encode()?).await?;
-        match Packet::read(&mut reader).await? {
-            Packet::ConnAck { code: 0, .. } => {}
+        let resumed = match Packet::read(&mut reader).await? {
+            Packet::ConnAck { code: 0, session_present } => session_present,
             Packet::ConnAck { code, .. } => return Err(MqttError::Refused { code }),
             _ => return Err(MqttError::Malformed { offset: 0, what: "reply to CONNECT" }),
-        }
-        let writer: Writer = Arc::new(tokio::sync::Mutex::new(Box::new(writer)));
+        };
+        let writer = Writer { stream: Box::new(writer), cut_off: false };
+        let writer = Arc::new(tokio::sync::Mutex::new(writer));
         let ids = Arc::new(PacketIds::default());
-        let (deliver, incoming) = mpsc::channel(CLIENT_INCOMING);
+        let (deliver, messages) = mpsc::channel(CLIENT_INCOMING);
         let responder = Arc::clone(&writer);
         let acknowledged = Arc::clone(&ids);
         let closed = Arc::new(OnceLock::new());
         let closing = Arc::clone(&closed);
+        let reading = Reading(Arc::clone(&ids));
         let reader = tokio::spawn(catch_async(async move {
+            let _reading = reading;
             let mut seen_exactly_once = BTreeSet::new();
             let why = loop {
                 let packet = match Packet::read_limited(&mut reader, max_packet_size).await {
@@ -1437,7 +1652,7 @@ impl MqttClient {
                         Ok(bytes) => bytes,
                         Err(error) => break error,
                     };
-                    if let Err(error) = put(&mut *responder.lock().await, &bytes).await {
+                    if let Err(error) = responder.lock().await.put(&bytes).await {
                         break error.into();
                     }
                 }
@@ -1450,7 +1665,7 @@ impl MqttClient {
                 clippy::let_underscore_must_use,
                 reason = "the connection is over, whether the broker hears of it or not"
             )]
-            let _ = responder.lock().await.shutdown().await;
+            let _ = responder.lock().await.stream.shutdown().await;
         }));
         let pinging = Arc::clone(&writer);
         let pinger = tokio::spawn(catch_async(async move {
@@ -1458,12 +1673,13 @@ impl MqttClient {
             loop {
                 tokio::time::sleep(every).await;
                 let Ok(bytes) = Packet::PingReq.encode() else { break };
-                if put(&mut *pinging.lock().await, &bytes).await.is_err() {
+                if pinging.lock().await.put(&bytes).await.is_err() {
                     break;
                 }
             }
         }));
-        Ok(Self { writer, incoming, closed, ids, reader, pinger })
+        let incoming = Incoming { early: VecDeque::new(), messages };
+        Ok(Self { link: Link { writer, ids, resumed }, incoming, closed, reader, pinger })
     }
 
     /// Why the connection ended, once it has (`incoming` ends then too), and
@@ -1475,22 +1691,6 @@ impl MqttClient {
         self.closed.get()
     }
 
-    async fn write(&self, packet: &Packet) -> Result<(), MqttError> {
-        let bytes = packet.encode()?;
-        put(&mut *self.writer.lock().await, &bytes).await?;
-        Ok(())
-    }
-
-    /// Writes `packet`, which has the packet id `id`. An id that was not sent
-    /// is free again: nobody will acknowledge it.
-    async fn write_with(&self, id: u16, packet: &Packet) -> Result<(), MqttError> {
-        let written = self.write(packet).await;
-        if written.is_err() {
-            self.ids.release(id);
-        }
-        written
-    }
-
     /// Subscribes, and waits for the broker's SUBACK, so a message
     /// published after it returns is delivered.
     ///
@@ -1500,14 +1700,7 @@ impl MqttClient {
     /// longer than MQTT can carry, or the broker refused the filter
     /// ([`MqttError::SubscriptionRefused`]).
     pub async fn subscribe(&mut self, filter: &str, qos: QoS) -> Result<(), MqttError> {
-        let id = self.ids.take().await;
-        let filters = vec![(filter.to_owned(), qos)];
-        self.write_with(id, &Packet::Subscribe { id, filters }).await?;
-        match tokio::time::timeout(SUBACK_TIMEOUT, self.ids.acknowledged(id)).await {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(MqttError::SubscriptionRefused),
-            Err(_) => Err(MqttError::Io(io::Error::new(io::ErrorKind::TimedOut, "no SUBACK"))),
-        }
+        self.incoming.during(self.link.subscribe(filter, qos)).await
     }
 
     /// Ends the subscription to `filter`, as it was subscribed to, and waits
@@ -1520,29 +1713,40 @@ impl MqttClient {
     /// The connection failed, no UNSUBACK came within 10 s, or the filter is
     /// longer than MQTT can carry.
     pub async fn unsubscribe(&mut self, filter: &str) -> Result<(), MqttError> {
-        let id = self.ids.take().await;
-        let filters = vec![filter.to_owned()];
-        self.write_with(id, &Packet::Unsubscribe { id, filters }).await?;
-        match tokio::time::timeout(SUBACK_TIMEOUT, self.ids.acknowledged(id)).await {
-            Ok(_) => Ok(()),
-            Err(_) => Err(MqttError::Io(io::Error::new(io::ErrorKind::TimedOut, "no UNSUBACK"))),
-        }
+        self.incoming.during(self.link.unsubscribe(filter)).await
     }
 
     /// Publishes. At `QoS` 1 and 2 it takes a packet id no unacknowledged
     /// message holds, waiting if all 65 535 are in flight. It does not wait
     /// for the acknowledgement: if the connection breaks, the message may not
-    /// have arrived, and no later connection sends it again.
+    /// have arrived, and no later connection sends it again. Where that must
+    /// be known, use [`Self::publish_confirmed`]. In a persistent session that
+    /// was resumed, one at `QoS` 2 waits for a round trip first, once for each
+    /// packet id: the broker may hold a message of an earlier connection under
+    /// it, and would take the new one for that.
+    ///
+    /// Dropped while it waits, it may leave a packet half written, and then the
+    /// connection takes no other: put a time limit around it only to give the
+    /// connection up.
     ///
     /// # Errors
     ///
     /// The connection failed, or the message is longer than MQTT can carry.
     pub async fn publish(&mut self, message: BusMessage) -> Result<(), MqttError> {
-        if message.qos == QoS::AtMostOnce {
-            return self.write(&Packet::Publish { message, id: None, duplicate: false }).await;
-        }
-        let id = self.ids.take().await;
-        self.write_with(id, &Packet::Publish { message, id: Some(id), duplicate: false }).await
+        self.incoming.during(self.link.publish(message)).await?;
+        Ok(())
+    }
+
+    /// Publishes, and at `QoS` 1 and 2 waits until the broker has the message.
+    /// At `QoS` 0 nobody says that, and it is [`Self::publish`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::publish`], or the connection ended first, or no answer came
+    /// within 10 s: the message may have arrived or not. Publish it again, and
+    /// it may arrive twice.
+    pub async fn publish_confirmed(&mut self, message: BusMessage) -> Result<(), MqttError> {
+        self.incoming.during(self.link.publish_confirmed(message)).await
     }
 
     /// Says goodbye (no will), and shuts the stream down (for TLS, its
@@ -1552,12 +1756,12 @@ impl MqttClient {
             clippy::let_underscore_must_use,
             reason = "disconnecting is best effort: the broker treats a dropped connection the same"
         )]
-        let _ = self.write(&Packet::Disconnect).await;
+        let _ = self.link.write(&Packet::Disconnect).await;
         #[expect(
             clippy::let_underscore_must_use,
             reason = "disconnecting is best effort: the broker treats a dropped connection the same"
         )]
-        let _ = self.writer.lock().await.shutdown().await;
+        let _ = self.link.writer.lock().await.stream.shutdown().await;
     }
 
     /// Drops the connection without a word (the will is published).

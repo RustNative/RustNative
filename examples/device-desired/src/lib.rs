@@ -110,7 +110,8 @@ pub async fn device_session(
     Ok(())
 }
 
-/// Sends the agent's report, if it has one, which it keeps if that fails.
+/// Sends the agent's report, if it has one, which it keeps until the broker
+/// has it.
 async fn send_report(
     client: &mut MqttClient,
     id: &str,
@@ -123,7 +124,7 @@ async fn send_report(
         qos: QoS::AtLeastOnce,
         retain: true,
     };
-    client.publish(message).await?;
+    client.publish_confirmed(message).await?;
     agent.sent(&report);
     Ok(())
 }

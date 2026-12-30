@@ -234,12 +234,15 @@ fn no_secret_is_compared_with_the_equality_operator() {
             "live.rs",
             // A session's own data: whether a screen changed since it was
             // sealed, whether that seal is the one last sent, whether an
-            // event was refused, and whose session it is.
+            // event was refused, and whose session it is. And the lengths of
+            // two passwords, which are not secret: one of another length is
+            // compared all the same.
             &[
                 "&& *last == state)",
                 "sealed_sent.as_ref() != Some(sealed)",
                 "state.refused != before",
                 "session.owner == *principal",
+                "held.len() == password.len()",
             ],
         ),
         // Which refresh a request waited for, and a state machine's states.
