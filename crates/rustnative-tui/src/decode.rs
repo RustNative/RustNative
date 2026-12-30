@@ -27,14 +27,19 @@
 //!
 //! A lone `ESC` is ambiguous until the next byte arrives or does not: the
 //! decoder holds it, and the loop calls [`Decoder::flush`] once
-//! [`ESCAPE_TIMEOUT`] passes with nothing after it.
+//! [`ESCAPE_TIMEOUT`] passes with nothing after it. A sequence that a slow
+//! link cuts there, or after `ESC [`, has been taken for a key by then; what
+//! comes of it within [`PASTE_TIMEOUT`] is still read as the sequence it is,
+//! and never typed. Cut anywhere later, nobody could have typed it, and it is
+//! waited for as long. One rest cannot be told from a key: a single byte (the
+//! `A` of `ESC [ A`) with no other sequence behind it.
 
 use std::time::Duration;
 
 use rustnative_core::{Color, KeyCode, KeyModifiers};
 
 /// How long a lone `ESC` waits for a sequence to follow it before it is the
-/// Escape key.
+/// Escape key, and `ESC [` before it is Alt+`[`.
 pub const ESCAPE_TIMEOUT: Duration = Duration::from_millis(40);
 
 /// How long an open bracketed paste waits for more bytes before it ends
@@ -200,6 +205,9 @@ pub struct Decoder {
     /// How far the unfinished string the buffer starts with was searched
     /// for its end.
     searched: usize,
+    /// What a flush took for a key though a sequence may begin so, until the
+    /// next bytes say.
+    begun: Option<Vec<u8>>,
 }
 
 const PASTE_END: &[u8] = b"\x1b[201~";
@@ -244,6 +252,49 @@ const fn can_be_reply(bytes: &[u8]) -> bool {
             | [0x1B, b'P', b'0'..=b'9' | b'>' | b'!' | b'$' | b'+', ..]
             | [0x1B, b'_', b'G', ..]
     )
+}
+
+/// Whether `bytes`, which are unfinished, are more than a person types while
+/// the rest is awaited: a string that can be a reply, a control sequence with
+/// a parameter, or part of a character.
+fn is_no_key(bytes: &[u8]) -> bool {
+    can_be_reply(bytes)
+        || matches!(bytes, [0x1B, b'[', 0x20..=0x3F, ..])
+        || matches!(bytes, [first, ..] | [0x1B, first, ..] if *first >= 0xC0)
+}
+
+/// Whether `rest`, which came after a flush had taken `begun` for a key, is
+/// the rest of the sequence that began there. What a person types ahead must
+/// not be: it has to have the whole of a sequence known here, or what only a
+/// report or an answer has. The shortest, `ESC [ A` and `ESC O P`, are what may
+/// be typed as well: such a rest counts alone, after `ESC` by itself, or when
+/// another sequence follows it, for what a stall held up comes all at once.
+fn is_rest_of(begun: &[u8], rest: &[u8]) -> bool {
+    let bytes = [begun, rest].concat();
+    let ended = |body: &[u8]| body.iter().any(|byte| matches!(byte, 0x07 | 0x1B));
+    let is_apart = |after: &[u8]| after.first().map_or(begun.len() == 1, |next| *next == 0x1B);
+    match bytes.as_slice() {
+        [0x1B, b'[', b'<' | b'?', b'0'..=b'9', ..] => true,
+        [0x1B, b'[', body @ ..] => {
+            let end = body.iter().position(|byte| !(0x20..=0x3F).contains(byte));
+            let mut decoder = Decoder::new();
+            let whole = end.filter(|end| {
+                (0x40..=0x7E).contains(&body[*end]) && (*end > 0 || is_apart(&body[1..]))
+            });
+            whole.is_some_and(|end| {
+                body.starts_with(b"200~") || !decoder.feed(&bytes[..=2 + end]).is_empty()
+            })
+        }
+        [0x1B, b'O', last, after @ ..] => {
+            matches!(last, b'A'..=b'D' | b'F' | b'H' | b'M' | b'P'..=b'S') && is_apart(after)
+        }
+        [0x1B, b']', body @ ..] => {
+            // The answers [`reply_of`] reads: any other number may be typed.
+            body.starts_with(b"11;") || body.starts_with(b"52;")
+        }
+        [0x1B, b'P' | b'_', body @ ..] => can_be_reply(&bytes) && ended(body),
+        _ => false,
+    }
 }
 
 /// What a string that never got its end was: a reply, dropped, or keys.
@@ -439,17 +490,21 @@ impl Decoder {
     /// bracketed paste is open.
     #[must_use]
     pub fn has_pending(&self) -> bool {
-        self.pending_timeout().is_some()
+        self.paste.is_some() || self.dropping.is_some() || !self.buffer.is_empty()
     }
 
     /// How long after the last bytes arrived [`Decoder::flush`] is due:
-    /// [`PASTE_TIMEOUT`] while a paste is open, or a string that can be a
-    /// reply (a clipboard is as long as a paste, and is never to be typed),
-    /// [`ESCAPE_TIMEOUT`] while another sequence is unfinished, and `None`
-    /// when nothing is held.
+    /// [`PASTE_TIMEOUT`] while a paste is open, or what nobody types (a mouse
+    /// report, an answer: a clipboard is as long as a paste), and after a flush
+    /// that took the beginning of a sequence for a key; [`ESCAPE_TIMEOUT`]
+    /// while what is held may be a key; and `None` when nothing is awaited.
     #[must_use]
     pub fn pending_timeout(&self) -> Option<Duration> {
-        if self.paste.is_some() || self.dropping.is_some() || can_be_reply(&self.buffer) {
+        if self.paste.is_some()
+            || self.dropping.is_some()
+            || self.begun.is_some()
+            || is_no_key(&self.buffer)
+        {
             Some(PASTE_TIMEOUT)
         } else if self.buffer.is_empty() {
             None
@@ -460,18 +515,28 @@ impl Decoder {
 
     /// Decodes `bytes`, returning every event they complete.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<InputEvent> {
+        if let Some(begun) = self.begun.take() {
+            if is_rest_of(&begun, bytes) {
+                self.buffer = begun;
+            }
+        }
         self.buffer.extend_from_slice(bytes);
         self.drain(false)
     }
 
     /// The timeout passed with bytes held: an open paste ends with what has
-    /// arrived, a lone `ESC` is the Escape key, and an unfinished sequence
-    /// is taken as the keys it is made of.
+    /// arrived, a lone `ESC` is the Escape key and `ESC [` is Alt+`[`, and an
+    /// unfinished sequence that nobody types is dropped.
     pub fn flush(&mut self) -> Vec<InputEvent> {
         let mut events = Vec::new();
         if let Some(paste) = self.paste.take() {
             events.push(paste_event(&paste));
+            // All that is held beside a paste is the beginning of its end.
+            self.buffer.clear();
         }
+        self.begun =
+            matches!(self.buffer.as_slice(), [0x1B] | [0x1B, b'[' | b'O' | b']' | b'P' | b'_'])
+                .then(|| self.buffer.clone());
         events.extend(self.drain(true));
         self.dropping = None;
         events
@@ -633,6 +698,8 @@ impl Decoder {
                         return Parsed::Done(index + 2, reply_of(bytes[1], &body));
                     }
                     None if !flush => return Parsed::Incomplete,
+                    // Half of the end that never came, not the Escape key.
+                    None if can_be_reply(bytes) => return cut_short(bytes),
                     _ => return cut_short(&bytes[..index]),
                 }
             }
@@ -659,7 +726,10 @@ impl Decoder {
             return Parsed::Done(index, Vec::new());
         }
         let Some(&final_byte) = bytes.get(index) else {
-            return if flush {
+            return if flush && index > 2 {
+                // Nobody types this: its end was lost on the way.
+                Parsed::Done(index, Vec::new())
+            } else if flush {
                 // ESC [ with nothing after it: Alt+[.
                 Parsed::Done(2, vec![alt(printable('['))])
             } else {
@@ -1059,11 +1129,13 @@ mod tests {
         assert_eq!(decoder.flush(), vec![InputEvent::Paste("lost end".to_owned())]);
         assert!(!decoder.has_pending());
         assert_eq!(decoder.feed(b"x"), vec![InputEvent::Key(printable('x'))]);
-        // What looked like the start of the end marker is decoded as input.
-        let _ = decoder.feed(b"\x1b[200~more\x1b[20");
-        let flushed = decoder.flush();
-        assert_eq!(flushed.first(), Some(&InputEvent::Paste("more".to_owned())));
-        assert!(!decoder.has_pending());
+        // The start of the end marker is neither text nor a key.
+        for end in ["\x1b", "\x1b[", "\x1b[20"] {
+            let _ = decoder.feed(format!("\x1b[200~more{end}").as_bytes());
+            assert_eq!(decoder.flush(), [InputEvent::Paste("more".to_owned())], "{end:?}");
+            assert!(!decoder.has_pending());
+            assert_eq!(decoder.pending_timeout(), None);
+        }
     }
 
     // L6-F4: a huge paste arrives in bounded pieces, losing nothing.
@@ -1193,6 +1265,150 @@ mod tests {
                 let each: Vec<&[u8]> = bytes.chunks(1).collect();
                 assert_eq!(decoded(&each), whole, "{bytes:?} a byte at a time");
             }
+        }
+    }
+
+    /// Decodes `bytes` cut at `at` by a pause just longer than the decoder
+    /// said to wait.
+    fn after_a_pause(bytes: &[u8], at: usize) -> Vec<InputEvent> {
+        let mut decoder = Decoder::new();
+        let mut events = decoder.feed(&bytes[..at]);
+        if decoder.pending_timeout() == Some(ESCAPE_TIMEOUT) {
+            events.extend(decoder.flush());
+        }
+        events.extend(decoder.feed(&bytes[at..]));
+        events
+    }
+
+    // Android and terminal review, 18: a mouse report that a slow link cut was
+    // typed into the field with the focus.
+    #[test]
+    fn a_sequence_a_slow_link_cuts_anywhere_is_read_and_never_typed() {
+        let sequences: [&[u8]; 20] = [
+            b"\x1b[<35;40;12M",
+            b"\x1b[<0;3;4m",
+            b"\x1b[1;5D",
+            b"\x1b[3~",
+            b"\x1b[15;2~",
+            b"\x1b[27;5;105~",
+            b"\x1b[97;5u",
+            b"\x1b[97:65;2:1;65u",
+            b"\x1b[?62;22;52c",
+            b"\x1b[?2026;2$y",
+            b"\x1b[?5u",
+            b"\x1b[A",
+            b"\x1b[I",
+            b"\x1b[Z",
+            b"\x1bOP",
+            b"\x1b]11;rgb:1e1e/1e1e/2e2e\x07",
+            b"\x1b]52;c;aGVsbG8=\x1b\\",
+            b"\x1b[200~pasted\x1b[201~",
+            "\u{65e5}".as_bytes(),
+            "\u{1f600}".as_bytes(),
+        ];
+        for bytes in sequences {
+            let whole = decoded(&[bytes]);
+            assert_eq!(whole.len(), 1, "{bytes:?}");
+            for at in 1..bytes.len() {
+                let events = after_a_pause(bytes, at);
+                let begun: &[InputEvent] = match &bytes[..at] {
+                    b"\x1b" => &[InputEvent::Key(Key::new(KeyCode::Escape))],
+                    b"\x1b[" => &[alt(printable('['))],
+                    b"\x1b]" => &[alt(printable(']'))],
+                    b"\x1bO" => &[alt(printable('O'))],
+                    _ => &[],
+                };
+                // The one rest that a person may have typed.
+                let key = !begun.is_empty() && bytes.len() - at == 1;
+                let rest = if key { decoded(&[&bytes[at..]]) } else { whole.clone() };
+                assert_eq!(events, [begun, &rest].concat(), "{bytes:?} cut at {at}");
+            }
+            // Its end is lost: nothing of it is typed, and the next key is read.
+            for at in 3..bytes.len() {
+                let mut decoder = Decoder::new();
+                let mut events = decoder.feed(&bytes[..at]);
+                events.extend(decoder.flush());
+                events.retain(|event| !matches!(event, InputEvent::Paste(_)));
+                assert!(bytes[0] != 0x1B || events.is_empty(), "{bytes:?} to {at}: {events:?}");
+                assert_eq!(decoder.feed(b"x"), [InputEvent::Key(printable('x'))]);
+            }
+        }
+    }
+
+    // Its review: what a stall held up comes in one read, and of an arrow that
+    // was held down the first `[A` was typed.
+    #[test]
+    fn what_a_stall_held_up_comes_in_one_read_and_none_of_it_is_typed() {
+        let begun = |bytes: &[u8]| match bytes {
+            b"\x1b" => vec![InputEvent::Key(Key::new(KeyCode::Escape))],
+            _ => vec![alt(printable(char::from(bytes[1])))],
+        };
+        let sequences: [&[u8]; 9] = [
+            b"\x1b[A",
+            b"\x1b[I",
+            b"\x1b[Z",
+            b"\x1bOP",
+            b"\x1b[1;5D",
+            b"\x1b[3~",
+            b"\x1b[<35;40;12M",
+            b"\x1b[?5u",
+            b"\x1b]11;rgb:1e1e/1e1e/2e2e\x07",
+        ];
+        for first in sequences {
+            for second in sequences {
+                let bytes = [first, second, second].concat();
+                let whole = decoded(&[&bytes]);
+                assert_eq!(whole.len(), 3, "{bytes:?}");
+                for at in 1..=2 {
+                    let expected = [begun(&bytes[..at]), whole.clone()].concat();
+                    assert_eq!(after_a_pause(&bytes, at), expected, "{bytes:?} cut at {at}");
+                }
+            }
+        }
+    }
+
+    // What the rule above must not take: typing after Escape, or after Alt and
+    // the key that begins a sequence, also typed ahead of a slow application.
+    #[test]
+    fn what_is_typed_after_escape_stays_typed() {
+        let typed = |text: &str| -> Vec<_> {
+            let key = |key| match key {
+                '\r' => Key::new(KeyCode::Enter),
+                key => printable(key),
+            };
+            text.chars().map(|typed| InputEvent::Key(key(typed))).collect()
+        };
+        for begun in ["\x1b", "\x1b[", "\x1b]", "\x1bP", "\x1bO", "\x1b_"] {
+            for text in [
+                "[",
+                "5",
+                "A",
+                "[x",
+                "Post",
+                "OK",
+                "12",
+                "1;",
+                "hello [1] <3",
+                "?",
+                "<b>",
+                "[1\r",
+                "[1\u{e9}",
+                "[A\r",
+                "1\r",
+            ] {
+                let mut decoder = Decoder::new();
+                decoder.feed(begun.as_bytes());
+                assert_eq!(decoder.pending_timeout(), Some(ESCAPE_TIMEOUT));
+                assert_eq!(decoder.flush().len(), 1, "{begun:?} is a key");
+                assert_eq!(decoder.feed(text.as_bytes()), typed(text), "{begun:?}, then {text:?}");
+            }
+            // Once the time is over a rest is no rest.
+            let mut decoder = Decoder::new();
+            decoder.feed(begun.as_bytes());
+            decoder.flush();
+            assert_eq!(decoder.flush(), []);
+            assert_eq!(decoder.pending_timeout(), None);
+            assert_eq!(decoder.feed(b"[1;5D"), typed("[1;5D"));
         }
     }
 

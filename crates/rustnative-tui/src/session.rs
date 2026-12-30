@@ -447,7 +447,8 @@ impl<T: Terminal> Session<T> {
     }
 
     /// Whether input bytes wait for the rest of a sequence (a lone `ESC`)
-    /// or a bracketed paste is open.
+    /// or a bracketed paste is open, or may still come for one that was taken
+    /// for a key.
     pub const fn has_pending_input(&self) -> bool {
         self.pending_since.is_some()
     }
@@ -723,8 +724,10 @@ impl<T: Terminal> Session<T> {
         let now = self.now();
         let timeout = self.decoder.pending_timeout().unwrap_or(ESCAPE_TIMEOUT);
         if self.pending_since.is_some_and(|since| now >= since + timeout) {
-            self.pending_since = None;
             let events = self.decoder.flush();
+            // The rest of what was taken for a key may still come.
+            self.pending_since =
+                self.pending_since.filter(|_| self.decoder.pending_timeout().is_some());
             self.inputs(events);
         }
         if self.probe_until.is_some_and(|until| now >= until) {
