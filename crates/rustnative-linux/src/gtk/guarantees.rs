@@ -460,7 +460,7 @@ impl LinuxDriver<'_> {
 }
 
 /// Runs `xdotool` with `args` (XTest input on the private X server).
-fn xdotool(args: &[&str]) {
+pub(super) fn xdotool(args: &[&str]) {
     let status = std::process::Command::new("xdotool").args(args).status();
     assert!(
         status.is_ok_and(|status| status.success()),

@@ -702,7 +702,7 @@ impl WindowRegistry {
         runtime.follow_focus();
         super::input::pointer::prune(runtime);
         let snapshot = &runtime.renderer.snapshot;
-        runtime.input.rendered(snapshot);
+        runtime.input.rendered(window, snapshot);
         runtime.surfaces.retain(|node| snapshot.contains(node));
         runtime.watch_list_scrolling();
         self.report_container_sizes(window)?;

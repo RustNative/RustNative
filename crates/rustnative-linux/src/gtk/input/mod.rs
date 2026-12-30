@@ -5,7 +5,7 @@
 //!
 //! | Controller | Phase | Does |
 //! |---|---|---|
-//! | `GtkEventControllerKey` | capture | command shortcuts first (they win over the focused widget, as an accelerator does, but not over an input method that is composing in it), then `KeyDown`/`KeyUp` to the focused node; custom text targets get an input method |
+//! | `GtkEventControllerKey` | capture | command shortcuts first (they win over the focused widget, as an accelerator does, but not over an input method that is composing in it), then `KeyDown`/`KeyUp` to the focused node, and what the key types; a node that draws its own text has an input method take the keys first |
 //! | `GtkEventControllerLegacy` | capture | pointer, touch, and pen samples, hover, and wheel for nodes that declared interest; never consumes what a native widget needs |
 //! | `notify::focus-widget` | — | `FocusGained`/`FocusLost` |
 //! | the display's `GdkClipboard` | — | `ClipboardChanged` |
@@ -67,11 +67,14 @@ pub(crate) struct InputState {
     pub(crate) caret_told: Option<(gtk::IMContext, gtk::gdk::Rectangle)>,
     /// The answer to the drag in progress.
     pub(crate) drop_effect: rustnative_core::DropEffect,
-    /// The key controller, whose input method is switched on for custom
-    /// text targets and off for GTK's own text widgets (which have theirs).
+    /// The key controller. Its input method, if it has one, is given every
+    /// key before the focused widget, and keeps what types: the space bar.
     pub(crate) key_controller: Option<gtk::EventControllerKey>,
     /// The focused node's own ([`InputState::change_input_method`]).
     pub(crate) im: Option<gtk::IMContext>,
+    /// Whether one of GTK's text widgets has the keyboard, and with it an
+    /// input method of its own.
+    native_text: bool,
     /// What that one typed since the caret last moved.
     typed: Rc<RefCell<typed::Typed>>,
     /// What the node shows, and whether it was typed.
@@ -104,6 +107,7 @@ impl Default for InputState {
             drop_effect: rustnative_core::DropEffect::None,
             key_controller: None,
             im: None,
+            native_text: false,
             typed: Rc::default(),
             typing: rustnative_core::reconcile::Typing::default(),
             composes: Rc::default(),
@@ -234,6 +238,16 @@ pub(crate) fn attach(
                 return glib::Propagation::Stop;
             }
             post(Work::Key { window: id, key, modifiers: held, pressed: true });
+            // As on Windows: what the key types is told as well, whatever the
+            // focused control does with it.
+            let types = keyval.to_unicode().filter(|typed| !typed.is_control());
+            if let Some(typed) = types.filter(|_| !(held.ctrl || held.alt || held.meta))
+                && let Some(Some(target)) =
+                    answer(id, |registry| Ok(registry.types(id).then(|| registry.focused_node(id))))
+            {
+                let composition = Composition::Committed { text: typed.to_string() };
+                post(Work::Composition { window: id, target, composition });
+            }
             glib::Propagation::Proceed
         }
     ));
@@ -434,12 +448,21 @@ fn delete(
     true
 }
 
-/// Whether `node` is a text input whose text can be changed.
-fn takes_text(snapshot: &TreeSnapshot, node: Option<NodeId>) -> bool {
+/// Whether `node` is a text input the application draws: no control of GTK's,
+/// which has an input method of its own or no use for one.
+fn draws_text(snapshot: &TreeSnapshot, node: Option<NodeId>) -> bool {
     node.and_then(|node| snapshot.get(node)).is_some_and(|node| {
-        node.accessibility.role() == rustnative_core::AccessibilityRole::TextInput
-            && !node.accessibility.is_read_only()
+        !matches!(node.kind, NodeKind::TextInput | NodeKind::Control)
+            && node.accessibility.role() == rustnative_core::AccessibilityRole::TextInput
     })
+}
+
+/// Whether `node` is one whose text can be changed.
+fn takes_text(snapshot: &TreeSnapshot, node: Option<NodeId>) -> bool {
+    draws_text(snapshot, node)
+        && node
+            .and_then(|node| snapshot.get(node))
+            .is_some_and(|node| !node.accessibility.is_read_only())
 }
 
 thread_local! {
@@ -471,24 +494,20 @@ impl KeyDown {
 }
 
 impl InputState {
-    /// Gives what is now focused, `node`, an input method of its own, or
-    /// none when a native text control has the focus and brings its own.
-    /// The last one goes with what it was composing; what it may still say
-    /// names the node it was for, never the one focus moved to.
-    fn change_input_method(
-        &mut self,
-        id: WindowId,
-        node: Option<NodeId>,
-        native_text: bool,
-        snapshot: &TreeSnapshot,
-    ) {
+    /// Gives what is now focused, `node`, an input method of its own if it
+    /// draws its text itself. Nothing else gets one: GTK's text widgets have
+    /// theirs, and from a button, a tick box or a drawn control it would take
+    /// the space bar. The last one goes with what it was composing; what it
+    /// may still say names the node it was for, never the one focus moved to.
+    fn change_input_method(&mut self, id: WindowId, node: Option<NodeId>, snapshot: &TreeSnapshot) {
         let Some(controller) = &self.key_controller else { return };
         // What the last one still says is kept for nobody. Whether text is
         // taken is known before the new one first asks.
-        self.typed = Rc::new(RefCell::new(typed::Typed::new(takes_text(snapshot, node))));
-        let next = (!native_text)
+        let takes_text = takes_text(snapshot, node);
+        self.typed = Rc::new(RefCell::new(typed::Typed::new(takes_text)));
+        let next = draws_text(snapshot, node)
             .then(|| input_method(id, controller.widget().as_ref(), node, &self.typed));
-        controller.set_im_context(next.as_ref());
+        controller.set_im_context(next.as_ref().filter(|_| takes_text));
         if let Some(im) = &next {
             im.focus_in();
         }
@@ -521,9 +540,18 @@ impl InputState {
 
     /// A render has changed `snapshot`: a target that changed its text by
     /// itself has another before its caret than what was typed. A node that
-    /// takes no text is asked for none, which may be long.
-    pub(crate) fn rendered(&mut self, snapshot: &TreeSnapshot) {
-        let takes_text = self.im.is_some() && takes_text(snapshot, self.focused);
+    /// takes no text is asked for none, which may be long; and while it is
+    /// read-only, its input method is given no keys.
+    pub(crate) fn rendered(&mut self, id: WindowId, snapshot: &TreeSnapshot) {
+        if self.im.is_some() != draws_text(snapshot, self.focused) {
+            self.change_input_method(id, self.focused, snapshot);
+        }
+        let takes_text = takes_text(snapshot, self.focused);
+        if let Some(controller) = &self.key_controller
+            && controller.im_context().is_some() != takes_text
+        {
+            controller.set_im_context(self.im.as_ref().filter(|_| takes_text));
+        }
         let changed = self.typing.changed(snapshot, self.focused.filter(|_| takes_text));
         let mut typed = self.typed.borrow_mut();
         typed.takes_text(takes_text);
@@ -766,6 +794,14 @@ impl WindowRegistry {
         }
     }
 
+    /// Whether the component is told what a key pressed now types: not where
+    /// one of GTK's own texts tells its change, as core would drop it there
+    /// after a dispatch for each letter. (A key that an input method took is
+    /// none here.)
+    fn types(&self, window: WindowId) -> bool {
+        self.windows.get(&window).is_some_and(|runtime| !runtime.input.native_text)
+    }
+
     /// An input method said `event` of its text: what it changes, all of it
     /// rendered here, is typed ([`rustnative_core::reconcile::Typing`]).
     fn typed(&mut self, window: WindowId, event: Event) -> Result<(), crate::Error> {
@@ -895,9 +931,9 @@ impl WindowRegistry {
             });
         runtime.input.watch_composing(focus_widget.as_ref());
         let previous = std::mem::replace(&mut runtime.input.focused, next);
-        if previous != next || runtime.input.im.is_none() != native_text {
-            let snapshot = &runtime.renderer.snapshot;
-            runtime.input.change_input_method(window, next, native_text, snapshot);
+        runtime.input.native_text = native_text;
+        if previous != next {
+            runtime.input.change_input_method(window, next, &runtime.renderer.snapshot);
         }
         place_caret(runtime);
         if previous == next {
@@ -924,8 +960,7 @@ impl WindowRegistry {
                 InputRequest::EndComposition { node }
                     if node == runtime.input.focused && runtime.input.im.is_some() =>
                 {
-                    let snapshot = &runtime.renderer.snapshot;
-                    runtime.input.change_input_method(window, node, false, snapshot);
+                    runtime.input.change_input_method(window, node, &runtime.renderer.snapshot);
                 }
                 InputRequest::SetCaretArea { node, area } => {
                     if runtime.renderer.snapshot.contains(node) {

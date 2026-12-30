@@ -52,6 +52,8 @@ pub(crate) mod rendering;
 mod services_integration;
 pub(crate) mod session_end;
 #[cfg(test)]
+mod space_integration;
+#[cfg(test)]
 mod style_integration;
 pub(crate) mod surface;
 #[cfg(test)]

@@ -110,7 +110,12 @@ works from anywhere in the window: so Enter at a check box in a dialog
 confirms the dialog, where GTK's own would check the box. While text is being composed every key is
 the input method's. Text is GTK's input method
 (`GtkIMMulticontext`: IBus, Fcitx, the compositor's text-input), with
-composition reported as on Windows. A syllable that is being composed in a
+composition reported as on Windows. A node the application draws has one if
+its accessibility role is a text input, and while it is not read-only: an
+input method keeps every key that types something, so on a button, a tick box
+or a drawn control it would take the space bar. There, what a key types is a
+`TextInput` after its `KeyDown`, but a dead key is not joined with its letter.
+A syllable that is being composed in a
 native text field is lost when a render moves the field into another
 container, because GTK takes the input method from a widget it moves; what was
 committed stays, with the keyboard and the caret. A masked field accepts no

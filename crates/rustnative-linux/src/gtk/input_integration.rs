@@ -78,7 +78,7 @@ impl Component for Surface {
                     .with_cursor(Cursor::Pointer),
                 Node::column("custom", []).with_accessibility(
                     rustnative_core::AccessibilityInfo::new(
-                        rustnative_core::AccessibilityRole::Group,
+                        rustnative_core::AccessibilityRole::TextInput,
                     )
                     .name("Custom")
                     .focusable(true),
@@ -187,8 +187,8 @@ fn focus_and_keys_go_to_the_focused_node() {
             modifiers: KeyModifiers::default()
         }));
 
-        // A focusable container takes focus, loses it the field's way, and
-        // gets an input method: committed text and compositions reach it.
+        // A text the application draws takes focus, loses it the field's way,
+        // and gets an input method: committed text and compositions reach it.
         let custom = NodeId::from_key("custom");
         let custom_widget = harness.expect("custom");
         assert!(custom_widget.is_focusable(), "a focusable container is a GTK focus stop");

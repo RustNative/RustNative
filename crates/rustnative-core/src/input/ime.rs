@@ -11,7 +11,7 @@
 /// browser and Android report the text not yet committed too). These steps and
 /// [`Event::TextInput`](crate::Event::TextInput) are for nodes that take raw
 /// text themselves (a canvas editor), so that the component can draw the
-/// in-progress text; the tree delivers them to no other. Android and a
+/// in-progress text; the tree delivers them to no other. Android, GTK and a
 /// browser open their input method for such a node if its accessibility role
 /// is [`AccessibilityRole::TextInput`](crate::AccessibilityRole::TextInput).
 ///

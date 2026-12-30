@@ -355,9 +355,12 @@
 //!   `Event::FocusLost`, for any node that had the focus, a button too: no
 //!   host but a browser's client modules told it before. A non-empty
 //!   `Composition::Committed` is followed by one `Event::TextInput` of the
-//!   same text: handle one of them, not both. A backend sends what its input
-//!   method says and no `TextInput` of its own for committed text, and
-//!   resets its input method on `InputRequest::EndComposition` (a new
+//!   same text: handle one of them, not both. On GTK, as on Android and in a
+//!   browser, only a node whose accessibility role is `TextInput` composes:
+//!   an editor drawn under another role still gets its letters there, and no
+//!   longer dead keys or CJK text, so give it that role. A backend sends what
+//!   its input method says and no `TextInput` of its own for committed text,
+//!   and resets its input method on `InputRequest::EndComposition` (a new
 //!   variant). Recordings made before this replay as they did: the text
 //!   arrives once.
 //! - **Native text controls** (a text input, several lines of text, a
