@@ -1417,13 +1417,18 @@ impl<T: Terminal> Session<T> {
                 return;
             }
         }
+        let before = self.profile.clone();
         self.profile.accept(reply);
         // At once, not when the probe ends: a slow terminal answers after
         // its deadline too.
         if matches!(reply, Reply::KittyKeyboard(_)) {
             self.push(Pushed::KittyKeys);
         }
-        if matches!(reply, Reply::PrimaryAttributes(_)) && self.probe_until.is_some() {
+        // A clipboard's answer is to a read, not to the probe.
+        let late = self.probe_until.is_none()
+            && !matches!(reply, Reply::Clipboard(_))
+            && self.profile != before;
+        if late || (matches!(reply, Reply::PrimaryAttributes(_)) && self.probe_until.is_some()) {
             self.finish_probe();
         }
     }
@@ -2942,6 +2947,39 @@ mod tests {
         assert_eq!(terminal.uses_while_given_back(), 0);
         assert!(!session.is_probing(), "answered");
         assert_eq!(session.profile().dark_background(), Some(true));
+    }
+
+    // Finding 19 of the terminal's review: on a slow link what the terminal
+    // answered after the deadline was noted, and nobody was told.
+    #[test]
+    fn an_answer_after_the_deadline_counts_as_one_before_it() {
+        let terminal = SyntheticTerminal::new(40, 10, Answers::silent());
+        let store = Store::new(Write::Take);
+        let mut session = session(terminal.clone(), Saving::default(), &store, true);
+        session.start();
+        session.finish_probe();
+        turn(&mut session);
+        let scheme = |session: &Session<_>| {
+            let tree = session.application().components_for(WindowId::PRIMARY).expect("open");
+            tree.environment(&rustnative_core::keys::COLOR_SCHEME)
+        };
+        let light = rustnative_core::ColorScheme::Light;
+        assert!(!session.capabilities().supports(rustnative_core::Capability::Clipboard));
+        assert!(!session.channel().copy("before"), "it is not known to take a copy");
+        terminal.send(b"\x1b]11;rgb:0000/0000/0000\x07");
+        turn(&mut session);
+        assert_ne!(scheme(&session), light);
+        terminal.send(b"\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[?62;22;52c");
+        turn(&mut session);
+        assert_eq!(scheme(&session), light);
+        assert!(session.capabilities().supports(rustnative_core::Capability::Clipboard));
+        assert!(session.channel().copy("after"), "nor was the service told");
+        // What it says is drawn from the start once, and not for the same again.
+        let cleared = || String::from_utf8_lossy(&terminal.take_written()).contains(seq::CLEAR);
+        assert!(cleared());
+        terminal.send(b"\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[?62;22;52c");
+        turn(&mut session);
+        assert!(!cleared());
     }
 
     // `LANG=C.UTF-8`, a container's, was the locale `C`.
