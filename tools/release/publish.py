@@ -72,12 +72,14 @@ CONCAT_ENV = r'(?:::)?(?:core::|std::)?concat!\s*\(\s*(?:::)?(?:core::|std::)?en
 BESIDE = re.compile(rf"\s*{LITERAL}\s*,?\s*[)\]}}]")
 FROM_ROOT = re.compile(rf"\s*{CONCAT_ENV % 'CARGO_MANIFEST_DIR'}{LITERAL}\s*,?\s*\)\s*,?\s*[)\]}}]")
 GENERATED = re.compile(rf"\s*{CONCAT_ENV % 'OUT_DIR'}")
-# Files with an `include` or `#[path]` the check cannot read, and how many:
-# all of them write such code for an application, and include nothing here.
+# Files with an `include` or `#[path]` the check cannot read, and how many. None
+# includes anything here: they write such code for an application, but for
+# `laws.rs`, whose tests give the formatter a file that has a `#[path]`.
 UNREAD = {
     "rustnative-build": {"src/assets.rs": 1, "src/messages.rs": 1},
+    "rustnative-cli": {"src/markup/laws.rs": 1},
     "rustnative-macros": {"src/lib.rs": 2},
-    "rustnative-markup": {"src/rsx_file.rs": 2},
+    "rustnative-markup": {"src/rsx_file.rs": 1},
     "rustnative-server-macros": {"src/lib.rs": 1},
     "rustnative-webgen": {"src/lib.rs": 1},
 }
