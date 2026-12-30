@@ -467,12 +467,7 @@ fn geometry(factory: &ID2D1Factory, path: &Path) -> Result<ID2D1PathGeometry> {
                 PathSegment::LineTo(to)
                 | PathSegment::QuadTo { to, .. }
                 | PathSegment::CubicTo { to, .. } => {
-                    // A segment before any `MoveTo` starts its figure at the
-                    // origin, as the HTML canvas does.
-                    if !open {
-                        sink.BeginFigure(Vector2 { X: 0.0, Y: 0.0 }, D2D1_FIGURE_BEGIN_FILLED);
-                        open = true;
-                    }
+                    // Its figure has begun: `Path` starts each with a `MoveTo`.
                     match *segment {
                         PathSegment::QuadTo { control, .. } => {
                             sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {

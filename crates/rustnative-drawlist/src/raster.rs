@@ -932,6 +932,11 @@ mod tests {
         let units: Vec<_> = cells.fills.iter().map(|f| (f.0, f.1)).collect();
         assert!(units.contains(&(0, 0)));
         assert!(!units.contains(&(9, 4)));
+        // What is drawn after a closed figure starts where that one did.
+        let on = Path::new().line_to(8.0, 0.0).line_to(0.0, 8.0).close();
+        let on = on.line_to(80.0, 0.0).line_to(80.0, 80.0);
+        let (cells, _) = run(&DrawList::new().fill_path(on, Paint::color(RED)));
+        assert!(cells.fills.iter().any(|f| (f.0, f.1) == (8, 1)), "{:?}", cells.fills);
     }
 
     #[test]
