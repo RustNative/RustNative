@@ -126,6 +126,9 @@ pub(crate) enum Change {
     DisablesNext,
     /// Opens a dialog over the window.
     Opens,
+    /// Does nothing yet, and opens the dialog as the one after it gets the
+    /// focus.
+    OpensOnFocus,
 }
 
 /// The dialog of [`Change::Opens`].
@@ -227,7 +230,7 @@ const ROW: u32 = 48;
 pub(crate) struct Recorder {
     props: (Probe, Scene),
     /// Answers a close request in [`Scene::Unsaved`], and opens the dialog of
-    /// [`Change::Opens`].
+    /// [`Change::Opens`] and [`Change::OpensOnFocus`].
     windows: Option<WindowRequests>,
     /// Whether the button was pressed, so nothing keeps the window open.
     saved: bool,
@@ -242,6 +245,15 @@ pub(crate) struct Recorder {
 }
 
 impl Recorder {
+    /// Opens the dialog of `change`, if that is what is shown.
+    fn opens(&self, change: Change) {
+        let opens = self.props.1 == Scene::Changes(change);
+        if let Some(windows) = self.windows.as_ref().filter(|_| opens) {
+            let dialog = Window::new("Dialog", Size::new(160, 96));
+            windows.open(Dialog, dialog, Some(WindowId::PRIMARY));
+        }
+    }
+
     /// What [`Scene::Changes`] shows.
     fn changes(&self, change: Change) -> Node {
         let did = |what| self.changed && change == what;
@@ -469,11 +481,10 @@ impl Component for Recorder {
                 if is(target, "middle") =>
             {
                 self.changed = true;
-                let opens = self.props.1 == Scene::Changes(Change::Opens);
-                if let Some(windows) = self.windows.as_ref().filter(|_| opens) {
-                    let dialog = Window::new("Dialog", Size::new(160, 96));
-                    windows.open(Dialog, dialog, Some(WindowId::PRIMARY));
-                }
+                self.opens(Change::Opens);
+            }
+            Event::FocusGained { target } if is(target, "bottom") => {
+                self.opens(Change::OpensOnFocus);
             }
             Event::VisibleRangeChanged { range, .. } => self.range = range,
             Event::Lifecycle(lifecycle) => probe.record(format!("lifecycle:{lifecycle:?}")),
@@ -657,7 +668,8 @@ pub fn arrows_choose_among_radio_buttons(host: &mut impl ConformanceHost) {
 
 /// An arrow key on a radio button goes by what its component did about the
 /// key, as in a browser: from one that was disabled or removed nowhere, past
-/// one that was disabled, and nowhere behind a dialog it opened.
+/// one that was disabled, and nowhere behind a dialog it opened. Behind one it
+/// opens as the next gets the focus, that is not chosen.
 ///
 /// # Panics
 ///
@@ -673,6 +685,7 @@ pub fn an_arrow_key_follows_what_its_component_did(host: &mut impl ConformanceHo
         (Change::DisablesNext, Some("top")),
         // Nobody sees what is chosen behind a dialog (U51k review 6).
         (Change::Opens, None),
+        (Change::OpensOnFocus, None),
     ] {
         run_scene(host, suite, Scene::Changes(change), |driver, probe| {
             for _ in 0..2 {

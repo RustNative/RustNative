@@ -1085,7 +1085,8 @@ impl Application {
     /// Whether a window modal to `id` is open ([`WindowState::modal_parent`]):
     /// until it closes a person reaches nothing in `id`. What a backend asks
     /// before a key that a component has answered goes on to do what it does,
-    /// as the answer may have been to open a dialog.
+    /// as the answer may have been to open a dialog; and again once the key has
+    /// moved the focus, which the component answers too.
     #[must_use]
     pub fn has_dialog(&self, id: WindowId) -> bool {
         self.windows.values().any(|entry| entry.state.modal_parent() == Some(id))

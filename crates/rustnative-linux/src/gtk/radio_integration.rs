@@ -2,7 +2,9 @@
 //! stay it when it changes.
 
 use gtk::prelude::*;
-use rustnative_core::{Application, Component, Event, Node, Size, Window};
+use rustnative_core::{
+    Application, Component, Event, KeyCode, KeyModifiers, Node, NodeId, Size, Window, WindowId,
+};
 
 use super::backend::{Work, post};
 use super::testing::{Harness, on_gtk};
@@ -73,10 +75,7 @@ fn child_chooses_among_radio_buttons() {
             shown
         };
         let hold = |held: &str| {
-            post(Work::Event(
-                rustnative_core::WindowId::PRIMARY,
-                Event::DeepLink { url: held.to_owned() },
-            ));
+            post(Work::Event(WindowId::PRIMARY, Event::DeepLink { url: held.to_owned() }));
             harness.pump();
         };
         for (held, radio, shown) in [
@@ -120,4 +119,71 @@ fn radio_buttons_are_the_group_of_their_container_whatever_changes() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(output.status.success() && said.contains("1 passed"), "{said}");
+}
+
+/// Three radio buttons, the middle one chosen; the one after it is taken out of
+/// use as it gets the focus.
+struct Leaving {
+    how: &'static str,
+    left: bool,
+    chosen: String,
+}
+
+impl Component for Leaving {
+    type Props = &'static str;
+    type Message = ();
+    fn new(how: &'static str) -> Self {
+        Self { how, left: false, chosen: "middle".to_owned() }
+    }
+    fn props(&self) -> &&'static str {
+        &self.how
+    }
+    fn set_props(&mut self, how: &'static str) {
+        self.how = how;
+    }
+    fn view(&self) -> Node {
+        let is = |how| self.left && self.how == how;
+        let radio = |key: &str| Node::radio(key, key, self.chosen == key);
+        let bottom = radio("bottom").disabled(is("disabled")).hidden(is("hidden"));
+        let bottom = (!is("removed")).then_some(bottom);
+        Node::column("root", [radio("top"), radio("middle")].into_iter().chain(bottom))
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::FocusGained { target } if target == NodeId::from_key("bottom") => {
+                self.left = true;
+            }
+            Event::Toggled { target, on: true } => {
+                self.chosen = target.local_key().expect("a key of ours");
+            }
+            _ => {}
+        }
+    }
+}
+
+// Review of `arrow-dialog`: GTK keeps a radio button in its group after it has
+// left the window, and choosing it there turned off the one that was chosen.
+#[test]
+fn an_arrow_leaves_the_chosen_radio_button_as_the_next_is_taken_out_of_use() {
+    on_gtk(|| {
+        for (how, stays) in [("", false), ("removed", true), ("disabled", true), ("hidden", true)] {
+            let window = Window::new("Leaving", Size::new(320, 240));
+            let mut application = Application::new(Leaving::new(how), window);
+            // SAFETY: `application` outlives `harness`.
+            let harness = unsafe { Harness::attach(&mut application) };
+            let middle = harness.expect_as::<gtk::CheckButton>("middle");
+            assert!(middle.grab_focus(), "{how:?}: the focus is on it");
+            harness.pump();
+            let went = super::backend::answer(WindowId::PRIMARY, |registry| {
+                registry.group_key(WindowId::PRIMARY, KeyCode::ArrowDown, KeyModifiers::default())
+            });
+            assert_eq!(went, Some(true), "{how:?}: the arrow goes on");
+            harness.pump();
+            assert_eq!(middle.is_active(), stays, "{how:?}: the chosen one");
+            if let Some(bottom) = harness.widget(WindowId::PRIMARY, "bottom") {
+                let bottom = bottom.downcast::<gtk::CheckButton>().expect("a radio button");
+                assert_eq!(bottom.is_active(), !stays, "{how:?}: the next one");
+            }
+        }
+    });
 }

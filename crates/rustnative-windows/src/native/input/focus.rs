@@ -95,7 +95,9 @@ pub(crate) fn go_in_group(
     }
     focus_by_key(runtime, next);
     sync_focus(runtime);
-    if let Some(chosen) = chosen {
+    // Nor behind one that it opened as this got the focus.
+    let covered = runtime.with_application(|application| application.has_dialog(window));
+    if let Some(chosen) = chosen.filter(|_| !covered) {
         runtime.dispatch_or_quit(chosen);
     }
     true

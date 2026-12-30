@@ -576,8 +576,8 @@ impl Component for Taken {
     }
 }
 
-/// Behind a dialog the driver chose it all the same, which no person could
-/// have. The other cases the core refuses.
+/// Behind a dialog the driver chose it all the same, which no host should do.
+/// The other cases the core refuses.
 #[test]
 fn an_arrow_does_not_choose_a_radio_button_taken_out_of_use_as_it_gets_the_focus() {
     for (how, chosen) in [

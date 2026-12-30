@@ -1689,7 +1689,8 @@ impl<T: Terminal> Session<T> {
                 let next = next.filter(|_| !self.application().has_dialog(window));
                 let Some((next, chosen)) = next else { return false };
                 self.move_focus(window, Some(next), false);
-                if let Some(chosen) = chosen {
+                // Nor behind one that it opened as this got the focus.
+                if let Some(chosen) = chosen.filter(|_| !self.application().has_dialog(window)) {
                     self.dispatch(window, chosen);
                 }
                 true

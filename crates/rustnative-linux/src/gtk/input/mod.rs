@@ -661,7 +661,7 @@ impl WindowRegistry {
         focused: NodeId,
         key: KeyCode,
         modifiers: KeyModifiers,
-    ) -> Option<(gtk::Widget, Option<Event>)> {
+    ) -> Option<(NodeId, gtk::Widget, Option<Event>)> {
         let direction = self.with_application(|application| application.layout_direction(window));
         let renderer = &self.windows.get(&window)?.renderer;
         let (next, chosen) = renderer.snapshot.next_in_group(
@@ -672,7 +672,7 @@ impl WindowRegistry {
             |node| renderer.registry.get(node.id).is_some(),
             |node| renderer.in_view(node.id),
         )?;
-        Some((renderer.registry.get(next)?.widget.clone(), chosen))
+        Some((next, renderer.registry.get(next)?.widget.clone(), chosen))
     }
 
     /// Whether `key`, pressed on `focused`, is an arrow key that goes among
@@ -728,14 +728,26 @@ impl WindowRegistry {
             return Ok(true);
         }
         let next = self.next_in_group(window, pressed_on, key, modifiers);
-        if let Some((next, chosen)) = next.filter(|(next, _)| next.grab_focus()) {
+        if let Some((node, next, chosen)) = next.filter(|(_, next, _)| next.grab_focus()) {
             // As GTK does when a key moves it.
             if let Some(toplevel) = next.root().and_downcast::<gtk::Window>() {
                 GtkWindowExt::set_focus_visible(&toplevel, true);
             }
-            // GTK reports a radio button's choice as any.
+            // Told now, and not after this key as other moves of the focus
+            // are: nothing is chosen behind a dialog that is opened on it.
+            self.focus_changed(window)?;
+            if self.with_application(|application| application.has_dialog(window)) {
+                return Ok(true);
+            }
+            // GTK reports a radio button's choice as any. It would show one
+            // that the core refuses; and one that is gone, or is another
+            // node's by now, turns off the chosen one, whose group it is in.
             if let Some(radio) = next.downcast_ref::<gtk::CheckButton>() {
-                if !radio.has_css_class(super::rendering::controls::READ_ONLY) {
+                let read_only = radio.has_css_class(super::rendering::controls::READ_ONLY);
+                let runtime = self.windows.get(&window);
+                let now = runtime.and_then(|runtime| runtime.renderer.widget(node));
+                let there = now == Some(&next) && radio.is_sensitive() && radio.is_visible();
+                if there && !read_only {
                     radio.set_active(true);
                 }
             } else if let Some(chosen) = chosen {
