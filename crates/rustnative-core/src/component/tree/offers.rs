@@ -390,8 +390,11 @@ mod tests {
             tree.adopt_focus(Some(at()));
             assert_eq!(focus.take(), [Event::FocusGained { target: at() }]);
             tree.dispatch(Event::Click { target: NodeId::from_key("other") });
-            // The host says again where it is. News of a node that is gone
-            // has nobody to hear it, but the tree no longer has the focus there.
+            // The component hears that the focus went with its field.
+            let lost = (!disables).then_some(Event::FocusLost { target: at() });
+            assert_eq!(focus.take(), Vec::from_iter(lost));
+            // The host says again where it is: nothing more is heard of a node
+            // that is gone, and the tree does not have the focus there.
             tree.adopt_focus(Some(at()));
             assert_eq!(focus.take(), []);
             assert_eq!(tree.focused(), disables.then_some(at()));
