@@ -14,8 +14,9 @@
 )]
 
 use std::ffi::{CStr, CString, c_char, c_void};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
 use rustnative_interop::runtime::status;
@@ -385,23 +386,29 @@ fn a_handler_removed_or_freed_by_an_earlier_one_does_not_run() {
     }
 }
 
-/// A callback that takes its time, and says when it is at it.
+/// A callback that says when it runs, and then runs until it is told that
+/// what should wait for it has returned (`early`), or for a while.
 struct Slow {
     entered: Sender<()>,
-    running: AtomicBool,
+    returned: Mutex<Receiver<()>>,
+    early: AtomicBool,
 }
 
 impl Slow {
-    fn new() -> (Self, Receiver<()>) {
+    fn new() -> (Self, Receiver<()>, Sender<()>) {
         let (entered, was_entered) = channel();
-        (Self { entered, running: AtomicBool::new(false) }, was_entered)
+        let (returns, returned) = channel();
+        let slow = Self { entered, returned: Mutex::new(returned), early: AtomicBool::new(false) };
+        (slow, was_entered, returns)
     }
 
     fn run(&self) {
-        self.running.store(true, Ordering::SeqCst);
         self.entered.send(()).unwrap();
-        std::thread::sleep(Duration::from_millis(300));
-        self.running.store(false, Ordering::SeqCst);
+        // That a call does not return is seen only by waiting for it: the
+        // time runs out where it waits, as it should. A time too short for
+        // the machine finds less, and never fails.
+        let early = self.returned.lock().unwrap().recv_timeout(Duration::from_millis(300));
+        self.early.store(early != Err(RecvTimeoutError::Timeout), Ordering::SeqCst);
     }
 }
 
@@ -422,7 +429,7 @@ unsafe extern "C" fn slow_renamed(context: *mut c_void, _name: *const c_char) {
 fn removing_a_callback_or_freeing_waits_until_it_runs_no_more() {
     for free in [false, true] {
         let handle = new_mixed();
-        let (slow, entered) = Slow::new();
+        let (slow, entered, returns) = Slow::new();
         let context = std::ptr::from_ref(&slow).cast_mut().cast::<c_void>();
         assert_eq!(rn_sink_Mixed_on_empty(handle, Some(slow_empty), context), status::OK);
         let raising = std::thread::spawn(move || {
@@ -436,9 +443,9 @@ fn removing_a_callback_or_freeing_waits_until_it_runs_no_more() {
         } else {
             rn_sink_Mixed_off_empty(handle, Some(slow_empty), context)
         };
-        let still_running = slow.running.load(Ordering::SeqCst);
+        returns.send(()).unwrap();
         assert_eq!((code, raising.join().unwrap()), (status::OK, status::OK));
-        assert!(!still_running, "free: {free}");
+        assert!(!slow.early.load(Ordering::SeqCst), "free: {free}");
         assert_eq!(rn_sink_Mixed_free(handle) == status::OK, !free);
     }
 }
@@ -449,21 +456,22 @@ fn freeing_from_another_thread_waits_for_the_owners_callback() {
     let mut handle = 0;
     // SAFETY: a valid out-pointer.
     assert_eq!(unsafe { rn_sink_Local_new(&raw mut handle) }, status::OK);
-    let (slow, entered) = Slow::new();
+    let (slow, entered, returns) = Slow::new();
     let context = std::ptr::from_ref(&slow).cast_mut().cast::<c_void>();
     assert_eq!(rn_sink_Local_on_renamed(handle, Some(slow_renamed), context), status::OK);
     let name = CString::new("x").unwrap();
-    let running = &slow.running;
-    let (code, still_running) = std::thread::scope(|scope| {
+    let code = std::thread::scope(|scope| {
         let freeing = scope.spawn(move || {
             entered.recv().unwrap();
-            (rn_sink_Local_free(handle), running.load(Ordering::SeqCst))
+            let code = rn_sink_Local_free(handle);
+            returns.send(()).unwrap();
+            code
         });
         // SAFETY: a valid string.
         assert_eq!(unsafe { rn_sink_Local_rename(handle, name.as_ptr()) }, status::OK);
         freeing.join().unwrap()
     });
-    assert_eq!((code, still_running), (status::OK, false));
+    assert_eq!((code, slow.early.load(Ordering::SeqCst)), (status::OK, false));
 }
 
 /// How often [`remove_itself`] ran.
