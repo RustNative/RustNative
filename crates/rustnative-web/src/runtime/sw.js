@@ -18,6 +18,12 @@ const PAGES = `rn-pages-${VERSION}`;
 // idempotency key longer (`rustnative_server::deferred::WINDOW`).
 const LIFETIME = __RN_LIFETIME__;
 const LIMIT = 100;
+// How long a queued call may take to be answered before the queue goes on
+// without it: twice the server's own deadline (`Security::handler_timeout`, a
+// minute unless the application says otherwise). Giving up does the call no
+// harm: the server runs it to its end all the same, and tells the next
+// attempt, by its key, that it still runs or what became of it.
+const PATIENCE = 120_000;
 
 /// A queued call. `stale`: it is never sent again (`tellStale`).
 /** @typedef {{ id?: any, url: string, headers: [string, string][], body: string, key: string, owner: string, at: number, expires: number, tries?: number, next?: number, stale?: true | "unknown" }} Call */
@@ -255,9 +261,10 @@ async function keep(copy, response) {
   /** @type {Call} */
   const saved = { url: copy.url, headers, body: await copy.text(), key, owner, at: now, expires: now + LIFETIME };
   // Not yet: the running attempt ends first.
-  if (response !== null) { saved.tries = 1; saved.next = now + 5000; later(5000); }
+  if (response !== null) { saved.tries = 1; saved.next = now + 5000; }
   await store("calls", "readwrite", (calls) => calls.add(saved));
-  try { await worker.registration.sync.register("rn-calls"); } catch (_) { /* no Background Sync: the page asks when it is online */ }
+  // Without a page's word too: an answer can be lost while the network stays.
+  later(5000);
   return response === null
     ? answer(503, "offline: the call is queued and will be delivered when the network is back", true)
     : answer(503, "the call is queued: an earlier attempt of it still runs", true);
@@ -328,14 +335,33 @@ function unknown(response) {
 /** @param {Response} response */
 async function stale(response) {
   if (response.status !== 409) return false;
-  try { return (await response.clone().json()).error === "version"; } catch (_) { return false; }
+  const body = await response.text();
+  try { return JSON.parse(body).error === "version"; } catch (_) { return false; }
 }
 
-/// Asks to be woken to try the queue again.
+/// The one timer that tries the queue again, and when: a timer for each call
+/// kept would ask as many times as often.
+/** @type {number | undefined} */
+let timer;
+let due = Infinity;
+
+/// Asks to be woken to try the queue again, after `delay` or before. A
+/// browser may stop a worker that has nothing to do, and its timer with it:
+/// then Background Sync asks, where there is one, or the next page.
 /** @param {number} delay */
 function later(delay) {
-  try { worker.registration.sync.register("rn-calls"); } catch (_) { /* no Background Sync */ }
-  setTimeout(() => { replay(); }, Math.max(delay, 1000));
+  worker.registration.sync?.register("rn-calls").catch(() => {});
+  const at = Date.now() + Math.max(delay, 1000);
+  // A timer stands still while the machine sleeps: one that is overdue says
+  // nothing about when it fires.
+  if (at >= due && due >= Date.now()) return;
+  clearTimeout(timer);
+  due = at;
+  timer = setTimeout(() => {
+    due = Infinity;
+    // A replay that runs may not have seen the call this was set for.
+    if (replaying) later(5000); else replay().catch(() => {});
+  }, at - Date.now());
 }
 
 /// Delivers the queued calls, oldest first, in order. A call is removed
@@ -347,11 +373,13 @@ function later(delay) {
 /// replay sends it, and the calls after it go on; it is removed once the
 /// pages have been told (`tellStale`). A call is kept, and tried again after a
 /// growing delay, when the network is not there or the server answers
-/// "not yet" (`notYet`); while it waits, the calls after it wait too, so
-/// they keep their order. A call is dropped unsent once it has expired.
+/// "not yet" (`notYet`), or nothing within `PATIENCE`; while it waits, the
+/// calls after it wait too, so they keep their order. A call is dropped unsent once it has expired.
 function replay() {
   replaying ??= (async () => {
-    let wait = 0;
+    clearTimeout(timer);
+    due = Infinity;
+    let wait = 0, failed = true;
     try {
       /** @type {Call[]} */
       const calls = await store("calls", "readonly", (all) => all.getAll());
@@ -363,12 +391,13 @@ function replay() {
           continue;
         }
         if (saved.next && saved.next > now) { wait = saved.next - now; break; }
-        let response;
+        let response, old;
         try {
-          response = await fetch(saved.url, { method: "POST", headers: saved.headers, body: saved.body, credentials: "same-origin" });
+          response = await fetch(saved.url, { method: "POST", headers: saved.headers, body: saved.body, credentials: "same-origin", signal: AbortSignal.timeout(PATIENCE) });
+          old = await stale(response);
         } catch (_) {
           // No network after all (an `online` event can come before it
-          // works): tried again after a growing delay, or sooner when the
+          // works), or no answer, or half of one: tried again after a growing delay, or sooner when the
           // page or Background Sync asks.
           unreachable += 1;
           wait = Math.min(2 ** (unreachable - 1) * 5000, 60 * 60 * 1000);
@@ -382,7 +411,7 @@ function replay() {
           if (await putBack({ ...saved, tries, next: Date.now() + delay })) wait = delay;
           break;
         }
-        if (await stale(response)) {
+        if (old) {
           await putBack({ ...saved, stale: true });
         } else if (unknown(response)) {
           await putBack({ ...saved, stale: "unknown" });
@@ -391,10 +420,13 @@ function replay() {
         }
       }
       await tellStale();
+      failed = false;
     } finally {
       replaying = null;
+      // Also when the storage failed: the timer is gone, and calls may wait.
+      if (failed) wait = Math.max(wait, 60_000);
+      if (wait > 0) later(wait);
     }
-    if (wait > 0) later(wait);
   })();
   return replaying;
 }

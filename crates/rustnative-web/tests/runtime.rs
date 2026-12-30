@@ -1148,6 +1148,264 @@ process.stdout.write(JSON.stringify(out));
     );
 }
 
+/// What each script about the worker's queue starts with: a storage and a
+/// clock of its own, a browser without Background Sync (Safari), and
+/// `network`, which says what becomes of a request.
+const QUEUE: &str = r#"
+import { readFileSync } from "node:fs";
+const sw = JSON.parse(readFileSync(process.argv[2], "utf8"))
+  .replace("__RN_LIFETIME__", "86400000").replace(/= __RN_\w+__;/g, "= [];");
+const turn = () => new Promise((next) => setImmediate(next));
+const settle = async () => { for (let i = 0; i < 80; i += 1) await turn(); };
+let now = 1_000_000;
+let timers = [];
+Date.now = () => now;
+globalThis.setTimeout = (run, wait) => { const timer = { at: now + wait, run }; timers.push(timer); return timer; };
+globalThis.clearTimeout = (timer) => { timers = timers.filter((each) => each !== timer); };
+AbortSignal.timeout = (wait) => {
+  const late = new AbortController();
+  setTimeout(() => late.abort(new DOMException("late", "TimeoutError")), wait).limit = true;
+  return late.signal;
+};
+const pass = async (seconds) => {
+  const end = now + seconds * 1000;
+  for (;;) {
+    const next = timers.filter((timer) => timer.at <= end).sort((a, b) => a.at - b.at)[0];
+    if (!next) break;
+    clearTimeout(next);
+    now = Math.max(now, next.at);
+    next.run();
+    await settle();
+  }
+  now = end;
+};
+const calls = new Map();
+let last = 0;
+const asked = (result) => {
+  const request = { result };
+  queueMicrotask(() => request.onsuccess?.());
+  return request;
+};
+const stores = {
+  meta: { get: () => asked("ada"), put: () => asked() },
+  calls: {
+    count: () => asked(calls.size),
+    get: (id) => asked(calls.get(id)),
+    getAll: () => asked([...calls.values()]),
+    add: (call) => { last += 1; calls.set(last, { ...call, id: last }); return asked(last); },
+    put: (call) => { calls.set(call.id, call); return asked(call.id); },
+    delete: (id) => { calls.delete(id); return asked(); },
+  },
+};
+globalThis.indexedDB = { open: () => asked({ close() {}, transaction: (name) => {
+  const transaction = { objectStore: () => stores[name] };
+  turn().then(() => transaction.oncomplete());
+  return transaction;
+} }) };
+const handlers = {};
+globalThis.self = {
+  location: new URL("https://example.test/_rn/sw.js"),
+  addEventListener: (type, run) => { handlers[type] = run; },
+  registration: {},
+  clients: { matchAll: async () => [] },
+};
+let network;
+const began = now;
+// Each time the worker sent a queued call by itself: when, and which.
+const sent = [];
+globalThis.fetch = async (request, init) => {
+  if (init) sent.push([(now - began) / 1000, Object.fromEntries(init.headers)["idempotency-key"]]);
+  return network(init?.signal);
+};
+const none = async () => { throw new TypeError("no network"); };
+const well = async () => new Response("{}");
+const never = (signal) => new Promise((_, lost) => signal?.addEventListener("abort", () => lost(signal.reason)));
+new Function(sw)();
+const call = async (key) => {
+  let answer;
+  const request = new Request("https://example.test/_fn/f", { method: "POST", body: "{}", headers: { "idempotency-key": key } });
+  handlers.fetch({ request, respondWith: (response) => { answer = response; }, waitUntil() {} });
+  await settle();
+  return (await answer).headers.get("x-rn-queued");
+};
+const page = async () => { handlers.message({ data: "rn:replay", waitUntil() {} }); await settle(); };
+const left = () => [...calls.values()].map((call) => [call.key, call.stale ?? false]);
+const tell = (value) => process.stdout.write(JSON.stringify(value));
+"#;
+
+/// What `script` tells of the worker's queue, or `None` without node.
+fn queue(script: &str) -> Option<Value> {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return None;
+    }
+    Some(run_node(&format!("{QUEUE}{script}"), &json!(rustnative_web::runtime::SW_JS)))
+}
+
+// Safari on the iPhone (safari-queue): a call whose answer was lost while the
+// network stayed waited for the next page that started, for hours.
+#[test]
+fn a_call_whose_answer_was_lost_is_sent_again_though_no_page_asks() {
+    let told = queue(
+        r#"
+network = none;
+const queued = await call("a");
+network = well;
+await pass(600);
+tell([queued, sent, left()]);
+"#,
+    );
+    let Some(told) = told else { return };
+    assert_eq!(told, json!(["1", [[5, "a"]], []]), "once, with its key");
+}
+
+// The review of the plan for it: a timer for each call would ask as many
+// times as often.
+#[test]
+fn calls_made_offline_are_tried_together_and_ever_less_often() {
+    let told = queue(
+        r#"
+network = none;
+for (const key of "abcdefghij") { await call(key); await pass(0.1); }
+await pass(599);
+const offline = sent.splice(0);
+network = well;
+await page();
+tell([offline, sent.map(([, key]) => key).join(""), left(), timers.filter((timer) => !timer.limit).length]);
+"#,
+    );
+    let Some(told) = told else { return };
+    let rounds: Vec<Value> =
+        [5, 10, 20, 40, 80, 160, 320].iter().map(|at| json!([at, "a"])).collect();
+    assert_eq!(told, json!([rounds, "abcdefghij", [], 0]));
+}
+
+// As above: a request that never ended held the queue for as long as the
+// worker lived, with each call made after it.
+#[test]
+fn a_request_that_never_ends_holds_the_queue_up_for_a_while_only() {
+    let told = queue(
+        r#"
+network = none;
+await call("a");
+network = never;
+await pass(10);
+network = none;
+await call("b");
+await page();
+await pass(100);
+const held = sent.length;
+network = well;
+await pass(600);
+tell([held, sent, left()]);
+"#,
+    );
+    let Some(told) = told else { return };
+    assert_eq!(told, json!([1, [[5, "a"], [125, "a"], [125, "b"]], []]));
+}
+
+#[test]
+fn a_slow_answer_to_a_queued_call_is_waited_for() {
+    let told = queue(
+        r#"
+network = none;
+await call("a");
+network = (signal) => new Promise((come, lost) => {
+  signal?.addEventListener("abort", () => lost(signal.reason));
+  setTimeout(() => come(new Response("{}")), 110_000);
+});
+await pass(10);
+// Kept while the queue is being emptied, which has not seen it.
+network = none;
+await call("b");
+network = well;
+await pass(600);
+tell([sent, left()]);
+"#,
+    );
+    let Some(told) = told else { return };
+    assert_eq!(told, json!([[[5, "a"], [115, "b"]], []]));
+}
+
+// A body that never came was read as a refusal, and the call dropped.
+#[test]
+fn a_refusal_that_breaks_off_is_asked_for_again() {
+    let told = queue(
+        r#"
+network = none;
+await call("a");
+network = async (signal) => new Response(new ReadableStream({
+  start(body) { signal?.addEventListener("abort", () => body.error(signal.reason)); },
+}), { status: 409 });
+await pass(126);
+const held = left();
+network = async () => Response.json({ error: "version" }, { status: 409 });
+await pass(600);
+tell([held, sent, left()]);
+"#,
+    );
+    let Some(told) = told else { return };
+    assert_eq!(told, json!([[["a", false]], [[5, "a"], [130, "a"]], [["a", true]]]));
+}
+
+// Found in review (2ef2e50d): the round had cleared the timer, and a storage
+// that failed in it set no other, so the call waited for a page again.
+#[test]
+fn a_storage_that_fails_during_a_round_holds_no_call_back() {
+    let told = queue(
+        r#"
+const fail = (nth) => {
+  const open = indexedDB.open;
+  indexedDB.open = () => {
+    nth -= 1;
+    if (nth > 0) return open();
+    indexedDB.open = open;
+    const request = { error: new Error("the storage is gone") };
+    queueMicrotask(() => request.onerror());
+    return request;
+  };
+};
+network = none;
+await call("a");
+network = well;
+// As the round reads the calls.
+fail(1);
+await pass(600);
+network = none;
+await call("b");
+// After the request: the wait it asked for was known, and lost.
+fail(2);
+await pass(20);
+network = well;
+await pass(580);
+tell([sent, left()]);
+"#,
+    );
+    let Some(told) = told else { return };
+    assert_eq!(told, json!([[[65, "a"], [605, "b"], [665, "b"]], []]));
+}
+
+// As above: a timer stands still while the machine sleeps, and the clock does
+// not, so a new call waited out the rest of an old call's hour.
+#[test]
+fn a_call_made_after_a_sleep_does_not_wait_for_the_timer_from_before() {
+    let told = queue(
+        r#"
+network = none;
+await call("a");
+await pass(400);
+for (const timer of timers) timer.at += 7_200_000;
+now += 7_200_000;
+await call("b");
+network = well;
+await pass(3600);
+tell([sent.slice(-3), left()]);
+"#,
+    );
+    let Some(told) = told else { return };
+    assert_eq!(told, json!([[[320, "a"], [7605, "a"], [7605, "b"]], []]));
+}
+
 // Re-review N2: the runtime kept every island's state in the browser's
 // storage by itself, a login form's password with it.
 #[test]
