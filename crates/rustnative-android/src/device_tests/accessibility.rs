@@ -22,13 +22,22 @@ struct Form {
     element: Option<String>,
     /// Actions on the chart as a whole.
     chart: u32,
+    launch: String,
+}
+
+/// What the next form shows, and no other: a tree without it is of the form
+/// before ([`the_tree`]).
+fn next_launch() -> String {
+    static LAUNCHES: AtomicU32 = AtomicU32::new(1);
+    format!("launch {}", LAUNCHES.fetch_add(1, Ordering::Relaxed))
 }
 
 impl Component for Form {
     type Props = ();
     type Message = ();
     fn new((): ()) -> Self {
-        Self { wifi: true, volume: 4, pressed: 0, element: None, chart: 0 }
+        let launch = next_launch();
+        Self { wifi: true, volume: 4, pressed: 0, element: None, chart: 0, launch }
     }
     fn props(&self) -> &() {
         &()
@@ -69,6 +78,7 @@ impl Component for Form {
                     AccessibilityInfo::new(AccessibilityRole::Status).live(LiveRegion::Polite),
                 ),
                 Node::label("whole", format!("Chart {}", self.chart)),
+                Node::label("launch", self.launch.clone()),
                 Node::canvas("chart", chart, LayoutStyle::default().height(SizeMode::Fixed(90)))
                     .with_accessibility(
                         AccessibilityInfo::new(AccessibilityRole::Canvas)
@@ -170,10 +180,20 @@ fn label(key: &'static str) -> String {
     on_main(move || with_kept(|harness| harness.text(key).unwrap_or_default()))
 }
 
-/// Every element of the tree a screen reader sees.
+/// Every element of the tree a screen reader sees. For a moment it still sees
+/// what was on the screen before, which may be the same form.
 fn the_tree(instrumentation: &Instrumentation) -> Vec<A11y> {
-    instrumentation.wait_idle();
-    parse(&instrumentation.dump_accessibility())
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let launch = label("launch");
+    loop {
+        instrumentation.wait_idle();
+        let tree = parse(&instrumentation.dump_accessibility());
+        let shown = tree.iter().any(|node| node.text == launch);
+        if shown || std::time::Instant::now() > until {
+            return tree;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 pub(super) fn the_tree_carries_the_portable_model(instrumentation: &Instrumentation) {
@@ -287,7 +307,6 @@ pub(super) fn the_tree_is_served_to_a_running_talkback(instrumentation: &Instrum
 /// Things to choose from, and what was chosen of them.
 struct Choices {
     chosen: Vec<String>,
-    /// Which launch this is, shown: a tree with another is of the form before.
     launch: String,
 }
 
@@ -295,9 +314,7 @@ impl Component for Choices {
     type Props = ();
     type Message = ();
     fn new((): ()) -> Self {
-        static LAUNCHES: AtomicU32 = AtomicU32::new(1);
-        let launch = LAUNCHES.fetch_add(1, Ordering::Relaxed);
-        Self { chosen: Vec::new(), launch: format!("launch {launch}") }
+        Self { chosen: Vec::new(), launch: next_launch() }
     }
     fn props(&self) -> &() {
         &()
@@ -375,21 +392,6 @@ fn launch_choices() {
     });
 }
 
-/// The choices, as a screen reader sees them: for a moment it still sees what
-/// was on the screen before, which may be the choices of another test.
-fn the_choices(instrumentation: &Instrumentation) -> Vec<A11y> {
-    let until = std::time::Instant::now() + Duration::from_secs(10);
-    let launch = label("launch");
-    loop {
-        let tree = the_tree(instrumentation);
-        let shown = tree.iter().any(|node| node.text == launch);
-        if shown || std::time::Instant::now() > until {
-            return tree;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
 // What can be selected could be chosen by touch, and not with a screen
 // reader: its double tap is a click, which nothing took, and Android's own
 // answer to the action that selects only drew it as chosen.
@@ -397,7 +399,7 @@ pub(super) fn a_screen_reader_can_choose_what_is_selectable(instrumentation: &In
     const CLICK: i32 = 16;
     const SELECT: i32 = 4;
     launch_choices();
-    let tree = the_choices(instrumentation);
+    let tree = the_tree(instrumentation);
     let offered = |key: &str| {
         let flags = &find(&tree, key).flags;
         assert!(!flags.contains('L'), "{key} offers to be chosen no more");
@@ -437,7 +439,7 @@ pub(super) fn an_older_android_is_told_the_state_too(instrumentation: &Instrumen
     };
     as_android(29);
     launch_choices();
-    let tree = the_choices(instrumentation);
+    let tree = the_tree(instrumentation);
     as_android(0);
     let needed = find(&tree, "Terms");
     assert_eq!(needed.description, "Terms, Required");
