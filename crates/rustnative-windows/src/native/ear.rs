@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use rustnative_core::WindowId;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENDSESSION, WM_POWERBROADCAST,
+    CreateWindowExW, WM_CLOSE, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENDSESSION, WM_POWERBROADCAST,
     WM_QUERYENDSESSION, WM_SETTINGCHANGE, WS_POPUP,
 };
 
@@ -111,6 +111,8 @@ fn pass_on(delivered: &Delivered) -> LRESULT {
     match root_of(hwnd) {
         // As it came: its pointer is good until this returns.
         Some(root) if for_the_root => send(root, message, wparam, lparam),
+        // It goes with its root, whoever closes every window of the thread.
+        _ if message == WM_CLOSE => 0,
         _ => delivered.by_default(),
     }
 }

@@ -906,6 +906,11 @@ mod tests {
         crate::WindowsPlatform::new()
             .embed(host.hwnd, &mut application, |root| {
                 assert_eq!(ears(), 1);
+                for ear in top_level_windows(super::super::ear::EAR_CLASS_NAME) {
+                    // SAFETY: a live window, and a message without parameters.
+                    unsafe { SendMessageW(ear, WM_CLOSE, 0, 0) };
+                }
+                assert_eq!(ears(), 1, "it hears as long as its root is there");
                 let hwnd = root.hwnd();
                 // SAFETY: the live root, and a message without parameters.
                 unsafe { SendMessageW(hwnd, WM_CLOSE, 0, 0) };
