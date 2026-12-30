@@ -161,7 +161,11 @@ impl Component for Asker {
     fn set_props(&mut self, (): ()) {}
     fn view(&self) -> Node {
         let count = Node::label("clicks", self.0.to_string());
-        Node::column("asker", [Node::button("go", "Go"), Node::text_input("line", ""), count])
+        let terms = Node::multiline_text("terms", "None.");
+        let info = terms.accessibility().clone().read_only(true);
+        let terms = terms.with_accessibility(info);
+        let line = Node::text_input("line", "");
+        Node::column("asker", [Node::button("go", "Go"), line, terms, count])
     }
     fn update(&mut self, event: Event) {
         self.0 += u32::from(matches!(event, Event::Click { .. }));
@@ -466,11 +470,14 @@ fn enter_is_kept_by_a_control_in_a_browser_as_core_says() {
     page.focus("input[id$=line]").unwrap();
     page.press("Enter").unwrap();
     says("heard", "test.rename");
+    page.focus("textarea[readonly]").unwrap();
+    page.press("Enter").unwrap();
+    says("heard", "test.rename test.rename");
 
     page.click("#i0-write").unwrap();
     given(2);
-    page.focus("textarea").unwrap();
+    page.focus("textarea[id$=lines]").unwrap();
     page.press_with("Enter", CTRL).unwrap();
-    says("heard", "test.rename test.leave");
+    says("heard", "test.rename test.rename test.leave");
     says("clicks", "1");
 }

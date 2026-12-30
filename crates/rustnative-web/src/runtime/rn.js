@@ -4372,7 +4372,7 @@ export class LiveIsland extends Host {
         // without one, that answers Enter keeps it, a button once for each
         // press. And a key that is held on answers no dialog.
         const at = from.target, once = from.repeat && at.matches("button,a,select");
-        if (event.key === "Enter" && !Object.values(event.modifiers).includes(true) && !once && ([...this.root.querySelectorAll("dialog,[role=dialog]")].filter((dialog) => !dialog.closest("[hidden]")).pop() ?? this.root).contains(at) && !at.matches("input:not([type=date],[role=combobox])")) return true;
+        if (event.key === "Enter" && !Object.values(event.modifiers).includes(true) && !once && ([...this.root.querySelectorAll("dialog,[role=dialog]")].filter((dialog) => !dialog.closest("[hidden]")).pop() ?? this.root).contains(at) && !at.matches("input:not([type=date],[role=combobox]),textarea[readonly]")) return true;
         if (from.repeat) return from.preventDefault();
       }
       from.preventDefault();

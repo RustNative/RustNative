@@ -1205,6 +1205,11 @@ fn control(name: &str) -> Node {
         "date" => CalendarDate::new(2026, 12, 28)
             .map_or_else(|| panic!("a day"), |day| Node::date_picker(name, day)),
         "lines" => Node::multiline_text(name, ""),
+        "terms" => {
+            let terms = Node::multiline_text(name, "");
+            let info = terms.accessibility().clone().read_only(true);
+            terms.with_accessibility(info)
+        }
         "canvas" => Node::canvas(name, DrawList::new(), LayoutStyle::new()),
         "combo" => {
             let info = AccessibilityInfo::new(AccessibilityRole::ComboBox).name("Fruit");
@@ -1306,7 +1311,7 @@ fn answer(sheet: Sheets, key: KeyCode, focused: Option<&str>, repeated: bool) ->
 // Finding 9: Enter in a dialog did nothing, but on the button with the focus.
 #[test]
 fn enter_confirms_a_dialog_but_where_a_control_in_it_answers_enter() {
-    for at in ["field", "check", "switch", "radio", "slider", "number"] {
+    for at in ["field", "check", "switch", "radio", "slider", "number", "terms"] {
         let sheet = Sheets { at, ..SHEET };
         let heard = answer(sheet, KeyCode::Enter, Some(at), false);
         assert_eq!(heard, (true, "test.yes".into()), "at a {at}");

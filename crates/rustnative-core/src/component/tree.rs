@@ -3523,7 +3523,8 @@ pub(crate) struct KeyWindow<'a> {
 /// Whether the control `id` of `view` answers Enter itself, and then whether
 /// it does so once for each press. A field of one line, a box to check, a
 /// radio button and a slider leave it to the default button of their dialog,
-/// also on a host whose own answers it.
+/// also on a host whose own answers it; and so does a read-only field of
+/// several lines, in which Enter writes none.
 fn enter_of(view: &Node, id: NodeId) -> Option<bool> {
     if view.id() != id {
         return view.child_nodes().iter().find_map(|child| enter_of(child, id));
@@ -3538,7 +3539,9 @@ fn enter_of(view: &Node, id: NodeId) -> Option<bool> {
             | Control::Select { .. }
             | Control::ListBox { .. }
             | Control::DatePicker { .. } => Some(true),
-            Control::MultilineText { .. } => Some(false),
+            Control::MultilineText { .. } => {
+                (!view.accessibility().is_read_only()).then_some(false)
+            }
             _ => None,
         },
         Node::Button(_) | Node::TabBar(_) => Some(true),

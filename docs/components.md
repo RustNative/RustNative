@@ -37,8 +37,8 @@ with `ComponentContext::bind_shortcut`. The key does what the button does.
 Enter confirms a `Dialog`, on every host, unless what it confirms is
 `destructive`: that takes its button. A button, a link, a list of choices or
 text of several lines that has the focus in the dialog keeps Enter for itself; a
-field of one line, a check box, a radio button and a slider do not, also on a
-host whose own answers it (GTK's check box). Each press answers once: the Enter
+field of one line, a check box, a radio button, a slider and a read-only text do
+not, also on a host whose own answers it (GTK's check box). Each press answers once: the Enter
 that opened a dialog does not confirm it while it is held down. While what it
 confirms is disabled, Enter does nothing, in the dialog or under it.
 
