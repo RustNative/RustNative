@@ -87,6 +87,14 @@ pub(crate) const STATES: usize = 5;
 pub(crate) const STATE_INTS: usize = 4;
 pub(crate) const STATE_FLOATS: usize = 2;
 
+// Secrets (`RnServices.openSecret`): what the first byte says of the rest.
+/// The secret.
+pub(crate) const SECRET_OPENED: u8 = 1;
+/// Why not, in UTF-8.
+pub(crate) const SECRET_REFUSED: u8 = 2;
+/// The same, where the Keystore is not there or did not answer.
+pub(crate) const SECRET_UNAVAILABLE: u8 = 3;
+
 /// The tag menu choices are reported with.
 pub(crate) const MENU_TAG: i32 = -1;
 
@@ -177,6 +185,9 @@ mod tests {
             ("SOURCE_FILE", crate::sources::Source::File as i64),
             ("PIN_NONE", crate::services::Verdict::Unpinned as i64),
             ("PIN_ALLOWED", crate::services::Verdict::Allowed as i64),
+            ("SECRET_OPENED", super::SECRET_OPENED.into()),
+            ("SECRET_REFUSED", super::SECRET_REFUSED.into()),
+            ("SECRET_UNAVAILABLE", super::SECRET_UNAVAILABLE.into()),
             ("STATE_NORMAL", 0),
             ("STATE_HOVERED", 1),
             ("STATE_FOCUSED", 2),

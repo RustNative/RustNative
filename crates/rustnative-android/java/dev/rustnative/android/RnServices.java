@@ -22,6 +22,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyInfo;
+import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -787,12 +788,112 @@ final class RnServices {
 
     private static final String KEY_ALIAS = "rustnative.secure-storage";
 
-    private static SecretKey key() throws Exception {
+    /** Android's version, for the look-up below; the suite tries an older one's. */
+    static int keystoreSdk = Build.VERSION.SDK_INT;
+
+    /**
+     * The key, or null when it is certain that there is none. Throws when
+     * that cannot be found out.
+     */
+    private static synchronized SecretKey storedKey() throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
-        if (store.containsAlias(KEY_ALIAS)) {
-            return ((KeyStore.SecretKeyEntry) store.getEntry(KEY_ALIAS, null)).getSecretKey();
+        // Not `containsAlias`: that says no as well when the Keystore fails.
+        SecretKey key = (SecretKey) store.getKey(KEY_ALIAS, null);
+        if (key != null || keystoreSdk >= 31) {
+            return key;
         }
+        // And so does this before Android 12. A Keystore that finds a key just
+        // made, before and after it finds none here, does not fail.
+        try {
+            probe(store, true);
+            key = (SecretKey) store.getKey(KEY_ALIAS, null);
+            if (key == null) {
+                probe(store, false);
+            }
+            return key;
+        } finally {
+            try {
+                store.deleteEntry(PROBE_ALIAS);
+            } catch (java.security.KeyStoreException e) {
+                // The next look makes it anew.
+            }
+        }
+    }
+
+    private static final String PROBE_ALIAS = KEY_ALIAS + ".probe";
+
+    /** Throws unless {@code store} finds a key that is there, {@code made} now or before. */
+    private static void probe(KeyStore store, boolean made) {
+        try {
+            if (made) {
+                KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+                generator.init(new KeyGenParameterSpec.Builder(PROBE_ALIAS, KeyProperties.PURPOSE_ENCRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build());
+                generator.generateKey();
+            }
+            if (store.getKey(PROBE_ALIAS, null) != null) {
+                return;
+            }
+        } catch (Exception e) {
+            throw new IllegalStateException("the Keystore does not say whether it has the key", e);
+        }
+        throw new IllegalStateException("the Keystore does not find a key that is there");
+    }
+
+    /**
+     * The key, made when the Keystore says that there is none, or that the
+     * one there will never open anything again. At any other failure it stays:
+     * a new key takes its place, and all it sealed is lost. One caller at a
+     * time, or the second would replace the key the first has just made.
+     */
+    private static synchronized SecretKey key() throws Exception {
+        try {
+            SecretKey stored = storedKey();
+            if (stored != null) {
+                return stored;
+            }
+        } catch (java.security.UnrecoverableKeyException e) {
+            if (!goneForGood(e)) {
+                throw e;
+            }
+        }
+        return newKey();
+    }
+
+    /** A cipher that seals. */
+    private static synchronized Cipher sealing() throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        try {
+            cipher.init(Cipher.ENCRYPT_MODE, key());
+        } catch (KeyPermanentlyInvalidatedException e) {
+            cipher.init(Cipher.ENCRYPT_MODE, newKey());
+        }
+        return cipher;
+    }
+
+    /**
+     * Whether {@code e} says that the key will never open anything again: it
+     * was invalidated (the look-up says so without a cause, a use of it with
+     * the exception of that name), it is damaged, or it is no longer there.
+     */
+    private static boolean goneForGood(Throwable e) {
+        for (; e != null; e = e.getCause()) {
+            if (e instanceof KeyPermanentlyInvalidatedException
+                || (e instanceof java.security.UnrecoverableKeyException && e.getCause() == null)) {
+                return true;
+            }
+            if (Build.VERSION.SDK_INT >= 33 && e instanceof android.security.KeyStoreException) {
+                int code = ((android.security.KeyStoreException) e).getNumericErrorCode();
+                return code == android.security.KeyStoreException.ERROR_KEY_CORRUPTED
+                    || code == android.security.KeyStoreException.ERROR_KEY_DOES_NOT_EXIST;
+            }
+        }
+        return false;
+    }
+
+    private static SecretKey newKey() throws Exception {
         KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
         KeyGenParameterSpec.Builder spec = new KeyGenParameterSpec.Builder(KEY_ALIAS,
             KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
@@ -839,44 +940,92 @@ final class RnServices {
         return new File(directory, hex.toString());
     }
 
-    /** Seals {@code value} under {@code name}; an error message, or null. */
-    static String sealSecret(String name, byte[] value) {
+    /** Whether {@code e} says that the Keystore is not there or did not answer. */
+    static boolean unavailable(Throwable e) {
+        for (; e != null; e = e.getCause()) {
+            // It has no Keystore service to call, or lost the one it had. The
+            // class of the second is hidden.
+            if (e instanceof IllegalStateException
+                || e.getClass().getName().equals("android.security.keystore.KeyStoreConnectException")) {
+                return true;
+            }
+            if (Build.VERSION.SDK_INT >= 33 && e instanceof android.security.KeyStoreException) {
+                android.security.KeyStoreException refusal = (android.security.KeyStoreException) e;
+                int code = refusal.getNumericErrorCode();
+                return refusal.isSystemError() && (refusal.isTransientFailure()
+                    || code == android.security.KeyStoreException.ERROR_INTERNAL_SYSTEM_ERROR
+                    || code == android.security.KeyStoreException.ERROR_KEYSTORE_UNINITIALIZED);
+            }
+        }
+        return false;
+    }
+
+    /** An answer of {@link #openSecret}: what {@code told} is, and it. */
+    private static byte[] answer(int kind, byte[] told) {
+        byte[] answer = new byte[1 + told.length];
+        answer[0] = (byte) kind;
+        System.arraycopy(told, 0, answer, 1, told.length);
+        return answer;
+    }
+
+    private static byte[] refusal(Exception e) {
+        return answer(unavailable(e) ? Rn.SECRET_UNAVAILABLE : Rn.SECRET_REFUSED,
+            e.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    /** Seals {@code value} under {@code name}; null, or why not ({@link Rn#SECRET_REFUSED}). */
+    static byte[] sealSecret(String name, byte[] value) {
         try {
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, key());
+            Cipher cipher = sealing();
             byte[] iv = cipher.getIV();
             byte[] sealed = cipher.doFinal(value);
-            File file = secret(name);
-            File temporary = new File(file.getPath() + ".tmp");
-            try (FileOutputStream out = new FileOutputStream(temporary)) {
-                out.write(iv.length);
-                out.write(iv);
-                out.write(sealed);
-                out.getFD().sync();
-            }
-            if (!temporary.renameTo(file)) {
-                return "could not replace " + file;
-            }
+            keep(secret(name), iv, sealed);
             return null;
         } catch (Exception e) {
-            return e.toString();
+            return refusal(e);
         }
     }
 
-    /** The secret under {@code name}, or null when there is none. Throws on a refusal. */
-    static byte[] openSecret(String name) throws Exception {
+    /** Replaces {@code file}; one caller at a time, for two of one name write one other file first. */
+    private static synchronized void keep(File file, byte[] iv, byte[] sealed) throws java.io.IOException {
+        File temporary = new File(file.getPath() + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(temporary)) {
+            out.write(iv.length);
+            out.write(iv);
+            out.write(sealed);
+            out.getFD().sync();
+        }
+        if (!temporary.renameTo(file)) {
+            throw new java.io.IOException("could not replace " + file);
+        }
+    }
+
+    /**
+     * The secret under {@code name} after {@link Rn#SECRET_OPENED}, why not
+     * after another number, or null when there is none.
+     */
+    static byte[] openSecret(String name) {
         File file = secret(name);
         if (!file.exists()) {
             return null;
         }
-        byte[] stored;
-        try (InputStream in = new java.io.FileInputStream(file)) {
-            stored = drain(in);
+        try {
+            byte[] stored;
+            try (InputStream in = new java.io.FileInputStream(file)) {
+                stored = drain(in);
+            }
+            SecretKey key = storedKey();
+            if (key == null) {
+                throw new java.security.UnrecoverableKeyException("the key that sealed it is gone");
+            }
+            int length = stored[0];
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, stored, 1, length));
+            return answer(Rn.SECRET_OPENED,
+                cipher.doFinal(stored, 1 + length, stored.length - 1 - length));
+        } catch (Exception e) {
+            return refusal(e);
         }
-        int length = stored[0];
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, stored, 1, length));
-        return cipher.doFinal(stored, 1 + length, stored.length - 1 - length);
     }
 
     static boolean deleteSecret(String name) {

@@ -11,8 +11,8 @@ use rustnative_core::industrial::{PrintJob, PrintService};
 use rustnative_core::product::{CommerceService, PushService, SecureStorage};
 use rustnative_core::{
     ClipboardService, FileDialogKind, FileDialogRequest, FileDialogService, HttpRequest,
-    HttpService, Locale, Permission, PermissionService, PermissionState, StateStore, SystemService,
-    UrlPolicy,
+    HttpService, Locale, Permission, PermissionService, PermissionState, ServiceErrorKind,
+    StateStore, SystemService, UrlPolicy,
 };
 use rustnative_data::{Conditions, ImageDecoder};
 
@@ -396,6 +396,179 @@ pub(super) fn an_update_is_refused_while_nobody_knows_who_installed_the_applicat
     assert!(why.to_string().contains("who installed"), "{why}");
     assert_eq!(asked, Err(UpdateError::Io(why.clone())), "neither yes nor no");
     std::fs::remove_dir_all(root).expect("removed");
+}
+
+/// `RnLostKeystore.stand`: the device's Keystore again when it goes.
+struct Keystore;
+
+impl Keystore {
+    const NOT_THERE: i32 = 1;
+    const FAILING: i32 = 2;
+    const REFUSING: i32 = 3;
+    const KEY_DAMAGED: i32 = 4;
+    const KEY_INVALIDATED: i32 = 5;
+    const KEY_GONE_IN_USE: i32 = 6;
+    const SILENT: i32 = 7;
+    const SILENT_ONCE: i32 = 8;
+    const SILENT_AGAIN: i32 = 9;
+    const SILENT_THRICE: i32 = 10;
+
+    fn stands(stand: i32) -> Self {
+        java(Class::Probe, "keystore", "(I)V", &[Arg::Int(stand)]);
+        Self
+    }
+}
+
+impl Drop for Keystore {
+    fn drop(&mut self) {
+        crate::jni_host::best_effort(Class::Probe, "keystore", "(I)V", &[Arg::Int(0)]);
+    }
+}
+
+/// Secure storage on an older Android, until it goes.
+struct OlderKeystore;
+
+impl OlderKeystore {
+    fn stands() -> Self {
+        java(Class::Probe, "keystoreAs", "(I)V", &[Arg::Int(30)]);
+        Self
+    }
+}
+
+impl Drop for OlderKeystore {
+    fn drop(&mut self) {
+        crate::jni_host::best_effort(Class::Probe, "keystoreAs", "(I)V", &[Arg::Int(0)]);
+    }
+}
+
+// Before Android 12 a Keystore that fails finds no key, and says no more: the
+// key was made anew then, and opened nothing that was sealed before.
+pub(super) fn an_older_keystore_that_finds_no_key_is_asked_whether_it_finds_any(
+    _: &Instrumentation,
+) {
+    let _older = OlderKeystore::stands();
+    let store = AndroidSecureStorage;
+    let kept = |after: &str| {
+        let secret = store.get("older").unwrap_or_else(|error| panic!("{after}: {error}"));
+        assert_eq!(secret.as_deref(), Some(&b"s3cret"[..]), "{after}");
+    };
+    store.put("older", b"s3cret").expect("sealed");
+    for (stand, what) in [
+        (Keystore::SILENT, "one that finds nothing"),
+        (Keystore::SILENT_AGAIN, "one that fails again"),
+        (Keystore::SILENT_THRICE, "one that is well again too late"),
+    ] {
+        let stands = Keystore::stands(stand);
+        let refused = store.put("older", b"other").expect_err(what);
+        assert_eq!(refused.kind(), ServiceErrorKind::Unavailable, "{what}, put: {refused}");
+        drop(stands);
+        let stands = Keystore::stands(stand);
+        let refused = store.get("older").expect_err(what);
+        assert_eq!(refused.kind(), ServiceErrorKind::Unavailable, "{what}, get: {refused}");
+        drop(stands);
+        kept(what);
+    }
+    // It failed for one look: the key is found at the next.
+    let stands = Keystore::stands(Keystore::SILENT_ONCE);
+    kept("one that failed once");
+    drop(stands);
+    let stands = Keystore::stands(Keystore::SILENT_ONCE);
+    store.put("second", b"another").expect("sealed with the key there is");
+    drop(stands);
+    kept("a secret sealed after one failure");
+    // The key is gone, and the Keystore well.
+    java(Class::Probe, "forgetKey", "()V", &[]);
+    let refused = store.get("older").expect_err("no key");
+    assert_eq!(refused.kind(), ServiceErrorKind::Other, "{refused}");
+    assert!(refused.to_string().contains("cannot be opened"), "{refused}");
+    store.put("older", b"s3cret").expect("sealed with a new key");
+    kept("a new key");
+    let probe = [Arg::Str("rustnative.secure-storage.probe")];
+    let left = java(Class::Probe, "hasKey", "(Ljava/lang/String;)Z", &probe).bool();
+    assert!(!left, "the key it asked with is gone again");
+    store.delete("older").expect("deleted");
+    store.delete("second").expect("deleted");
+}
+
+// Plan 3.6: a Keystore that failed for a moment was taken for one without a
+// key, and the new key it was given opened nothing that was sealed before.
+pub(super) fn a_keystore_that_fails_says_so_and_keeps_every_secret(
+    instrumentation: &Instrumentation,
+) {
+    // Before Android 13 it does not say which of the two failed.
+    let api = instrumentation.shell("getprop ro.build.version.sdk");
+    let told = api.trim().parse::<u32>().expect("a number") >= 33;
+    let store = AndroidSecureStorage;
+    let kept = |after: &str| {
+        let secret = store.get("kept").unwrap_or_else(|error| panic!("{after}: {error}"));
+        assert_eq!(secret.as_deref(), Some(&b"s3cret"[..]), "{after}");
+    };
+    store.put("kept", b"s3cret").expect("sealed");
+    // Nothing says that the key is gone: it stays, whatever is asked.
+    let mut failures =
+        vec![(Keystore::NOT_THERE, ServiceErrorKind::Unavailable, "a Keystore not there")];
+    if told {
+        failures.push((Keystore::FAILING, ServiceErrorKind::Unavailable, "a failing one"));
+        failures.push((Keystore::REFUSING, ServiceErrorKind::Other, "a refusing one"));
+    }
+    for (stand, kind, what) in failures {
+        let stands = Keystore::stands(stand);
+        let refused = store.put("kept", b"other").expect_err(what);
+        assert_eq!(refused.kind(), kind, "{what}, put: {refused}");
+        let refused = store.get("kept").expect_err(what);
+        assert_eq!(refused.kind(), kind, "{what}, get: {refused}");
+        assert_eq!(store.get("no such").expect("not asked"), None, "{what}");
+        drop(stands);
+        kept(what);
+    }
+    // The key is gone for good: what it sealed cannot be opened, which is not
+    // "nothing there", and new secrets are sealed with a new one.
+    let mut losses = vec![
+        (Keystore::KEY_INVALIDATED, "an invalidated key"),
+        (Keystore::KEY_GONE_IN_USE, "a key gone when it is used"),
+    ];
+    if told {
+        losses.push((Keystore::KEY_DAMAGED, "a damaged key"));
+    }
+    let lost = |what: &str| {
+        let refused = store.get("kept").expect_err(what);
+        assert_eq!(refused.kind(), ServiceErrorKind::Other, "{what}: {refused}");
+        assert!(refused.to_string().contains("cannot be opened"), "{what}: {refused}");
+    };
+    for (stand, what) in losses {
+        let stands = Keystore::stands(stand);
+        lost(what);
+        store.put("kept", b"s3cret").unwrap_or_else(|error| panic!("{what}: {error}"));
+        drop(stands);
+        kept(what);
+    }
+    // As after a restored backup, which has the files and not the key. Many
+    // at once make one key between them.
+    for round in 0..5 {
+        java(Class::Probe, "forgetKey", "()V", &[]);
+        lost("no key");
+        let names: Vec<String> = (0..8).map(|name| format!("at once {name}")).collect();
+        std::thread::scope(|threads| {
+            for name in &names {
+                threads.spawn(|| store.put(name, name.as_bytes()).expect("sealed"));
+            }
+            // And under one name: one of them is kept, whole.
+            for each in 1..=8_u8 {
+                let secret = vec![each; usize::from(each) * 4096];
+                threads.spawn(move || store.put("one name", &secret).expect("sealed"));
+            }
+        });
+        let one = store.get("one name").expect("whole").expect("kept");
+        assert_eq!(one, vec![one[0]; usize::from(one[0]) * 4096], "{round}");
+        store.delete("one name").expect("deleted");
+        for name in &names {
+            let secret = store.get(name).unwrap_or_else(|error| panic!("{round}, {name}: {error}"));
+            assert_eq!(secret.as_deref(), Some(name.as_bytes()), "{round}");
+            store.delete(name).expect("deleted");
+        }
+        lost("another key");
+    }
+    store.delete("kept").expect("deleted");
 }
 
 pub(super) fn http_honours_the_platform_policy_and_pins(_: &Instrumentation) {

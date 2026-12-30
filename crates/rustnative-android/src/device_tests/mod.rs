@@ -308,6 +308,14 @@ const TESTS: &[(&str, Test)] = &[
     ("services::a_request_made_out_of_sight_waits_for_the_person", services::a_request_made_out_of_sight_waits_for_the_person),
     ("services::a_request_outlives_an_activity_and_no_more", services::a_request_outlives_an_activity_and_no_more),
     (
+        "services::a_keystore_that_fails_says_so_and_keeps_every_secret",
+        services::a_keystore_that_fails_says_so_and_keeps_every_secret,
+    ),
+    (
+        "services::an_older_keystore_that_finds_no_key_is_asked_whether_it_finds_any",
+        services::an_older_keystore_that_finds_no_key_is_asked_whether_it_finds_any,
+    ),
+    (
         "services::secure_storage_round_trips_in_the_keystore",
         services::secure_storage_round_trips_in_the_keystore,
     ),

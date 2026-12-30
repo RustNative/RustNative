@@ -101,4 +101,9 @@ final class Rn {
     // What the pins say of a certificate (`services/hosts.rs`); 0 refuses it.
     static final int PIN_NONE = 1;
     static final int PIN_ALLOWED = 2;
+
+    // What the first byte of a secret's answer says of the rest.
+    static final int SECRET_OPENED = 1;
+    static final int SECRET_REFUSED = 2;
+    static final int SECRET_UNAVAILABLE = 3;
 }

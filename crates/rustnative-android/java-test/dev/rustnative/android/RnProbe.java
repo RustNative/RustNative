@@ -509,6 +509,26 @@ final class RnProbe {
         });
     }
 
+    /** {@link RnLostKeystore#stand}. */
+    static void keystore(int in) throws Exception {
+        RnLostKeystore.stand(in);
+    }
+
+    /** Has secure storage look its key up as on Android {@code sdk} (0: as on this one). */
+    static void keystoreAs(int sdk) {
+        RnServices.keystoreSdk = sdk == 0 ? Build.VERSION.SDK_INT : sdk;
+    }
+
+    /** {@link RnLostKeystore#has}. */
+    static boolean hasKey(String alias) throws Exception {
+        return RnLostKeystore.has(alias);
+    }
+
+    /** {@link RnLostKeystore#forget}. */
+    static void forgetKey() throws Exception {
+        RnLostKeystore.forget();
+    }
+
     /** {@link RnTlsServer#connections}. */
     static int tlsConnections() {
         return RnTlsServer.connections();
