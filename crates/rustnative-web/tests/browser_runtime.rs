@@ -856,13 +856,18 @@ fn a_page_left_before_its_island_began_keeps_what_it_was_left_with() {
     let again = "--disable-features=BackForwardCache";
     site.browser = Browser::launch_with(&find_browser().unwrap(), &[again]).unwrap();
     // The island counts what it is told, and shows it.
-    let module = LIST_MODULE
-        .replace(
+    let mut module = LIST_MODULE.to_owned();
+    for (old, new) in [
+        (
             "state.range = event.range;",
             "{ state.range = event.range; state.told = (state.told ?? 0) + 1; }",
-        )
-        .replace("view({ count, range, row })", "view({ count, range, row, told = 0 })")
-        .replace("[list])", "[list, rn.label('told', String(told))])");
+        ),
+        ("view({ count, range, row, kept })", "view({ count, range, row, kept, told = 0 })"),
+        ("[list])", "[list, rn.label('told', String(told))])"),
+    ] {
+        assert!(module.contains(old), "the list's module has no {old}");
+        module = module.replace(old, new);
+    }
     let late = "if (sessionStorage.late) await new Promise((done) => { globalThis.go = done; });";
     site.server.set("/list.js", Response::ok("text/javascript", format!("{late}{module}")));
     let range = json!({ "first": 0, "last_exclusive": 14 });
