@@ -143,6 +143,10 @@ A save under `src/` or `locales/`, or of `Cargo.toml`, `build.rs`,
 second link to the same folder, and a link to a folder it is itself in, are
 not followed.
 
+A save of a `Cargo.toml` in any folder above the project is seen too. The
+workspace's own is one of them, and it can hold the paths, versions, patches,
+and profiles its members use.
+
 The same files are watched in every package the application is built with that
 is in a folder of this machine: a dependency with a `path`, a dependency of
 such a one, and the `[web] subtrees`. Which they are is asked of Cargo again

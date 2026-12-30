@@ -6,7 +6,8 @@
 //! rustnative run   <platform> [--release]
 //! rustnative check [platform]
 //! rustnative test  [-- cargo test arguments]
-//! rustnative package <platform> [--format zip|msix|all] [--sign CERT --password-env VAR]
+//! rustnative package <platform> [--format zip|msix|all]
+//!     [--sign CERT [--password-env VAR] [--timestamp URL]]
 //! rustnative doctor [--json]
 //! rustnative expand <file>
 //! rustnative fmt [files...] [--check]
