@@ -7,8 +7,9 @@ use std::time::Duration;
 use rustnative_core::command::standard::BACK;
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, Application, ColumnStyle, Command, Component,
-    ComponentContext, Composition, DrawList, Event, GamepadButton, GamepadInput, InputInterest,
-    InputRequests, LayoutStyle, Node, NodeId, Overflow, Rect, Size, SizeMode, Window, WindowId,
+    ComponentContext, Composition, DrawList, Event, GamepadButton, GamepadInput, GridPlacement,
+    GridStyle, InputInterest, InputRequests, LayoutStyle, Node, NodeId, Overflow, Rect, Size,
+    SizeMode, Track, Window, WindowId,
 };
 
 use super::harness::{Harness, Instrumentation, java, keep, on_main, with_kept};
@@ -136,7 +137,7 @@ pub(super) fn a_key_reaches_the_application(instrumentation: &Instrumentation) {
     });
 }
 
-/// Two columns of two buttons, side by side.
+/// Two columns of two buttons, side by side in one container.
 struct Columns;
 
 impl Component for Columns {
@@ -150,16 +151,23 @@ impl Component for Columns {
     }
     fn set_props(&mut self, (): ()) {}
     fn view(&self) -> Node {
-        let column = |key: &str| {
-            Node::column(key, [1, 2].map(|row| Node::button(format!("{key}{row}"), "Go")))
-        };
-        Node::row("root", [column("a"), column("b")])
+        let cells = [("a1", 0, 0), ("a2", 1, 0), ("b1", 0, 1), ("b2", 1, 1)];
+        Node::grid(
+            "root",
+            GridStyle::new([Track::Fraction(1), Track::Fraction(1)]),
+            LayoutStyle::new(),
+            cells.map(|(key, row, column)| {
+                let cell = LayoutStyle::new().grid(GridPlacement::at(row, column));
+                Node::button_with_layout(key, "Go", cell)
+            }),
+        )
     }
     fn update(&mut self, _event: Event) {}
 }
 
 // Tab follows the tree, down one column and then the next, as on every
-// other backend; Android's own order goes across the columns.
+// other backend; Android's own order goes across the columns, but only
+// where one container has them all: it sorts each container's children.
 pub(super) fn tab_follows_the_tree_and_not_the_screen(instrumentation: &Instrumentation) {
     const KEYCODE_TAB: i32 = 61;
     let _keys = instrumentation.past_keyboard();

@@ -43,9 +43,10 @@ pub(crate) struct HostObject {
     pub(crate) mappers: std::collections::BTreeSet<u64>,
 }
 
-/// What a view was last told of the properties every relayout and every
-/// update state again, so an unchanged one costs no call into Java
-/// (L6-F43). Interior: these are told through a shared `HostObject`.
+/// What a view was last told of the properties that every update of its node
+/// states again, and a layout that places every view (as when the keyboard
+/// comes), so an unchanged one costs no call into Java (L6-F43). Interior:
+/// these are told through a shared `HostObject`.
 #[derive(Debug, Default)]
 pub(crate) struct Told {
     visible: Cell<Option<bool>>,

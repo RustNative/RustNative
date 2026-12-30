@@ -818,14 +818,17 @@ pub(super) fn a_masked_field_shows_and_tells_no_text(instrumentation: &Instrumen
 }
 
 // L6-F43: laying out what has not changed tells no view anything, so its
-// cost does not grow with the views.
+// cost does not grow with the views. Nor does it when the keyboard takes some
+// of the window: every view is placed again then, and each where it was.
 pub(super) fn laying_out_the_same_tree_again_calls_no_view(_: &Instrumentation) {
     on_main(|| {
-        let calls = |rows| {
+        let calls = |rows, keyboard| {
             let harness = secret(rows);
             harness.settle();
             let again = || {
                 harness.with_registry(|registry| {
+                    let window = registry.windows.get_mut(&WindowId::PRIMARY).expect("a window");
+                    window.renderer.as_mut().expect("rendered").safe_area.bottom += keyboard;
                     registry.relayout(WindowId::PRIMARY).expect("laid out");
                 });
             };
@@ -835,7 +838,10 @@ pub(super) fn laying_out_the_same_tree_again_calls_no_view(_: &Instrumentation) 
             again();
             crate::jni_host::counts::calls() - before
         };
-        assert_eq!(calls(10), calls(60), "calls grew with the views");
+        for keyboard in [0, 1] {
+            let (few, many) = (calls(10, keyboard), calls(60, keyboard));
+            assert_eq!(few, many, "calls grew with the views, the keyboard by {keyboard}");
+        }
     });
 }
 

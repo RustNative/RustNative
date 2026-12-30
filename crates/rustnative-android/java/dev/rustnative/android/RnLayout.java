@@ -223,8 +223,8 @@ public class RnLayout extends ViewGroup {
 
     /**
      * Tab moves in the order of the tree, as on every other backend: down
-     * one column and then the next. Android's own search sorts by position
-     * and would go across them.
+     * one column and then the next. Android's own search sorts the children
+     * of each container by position, and would go across those of a grid.
      */
     @Override
     public View focusSearch(View focused, int direction) {

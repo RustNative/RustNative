@@ -796,12 +796,13 @@ pub(super) fn a_connection_is_reused_only_under_the_pins_that_approved_it(_: &In
         assert_eq!(get(client).expect("an answer").status(), 302);
     }
     assert_eq!(made(), 1, "a client with pins reuses its own, and not one made without pins");
-    // Both connections are open, and neither was let through by these.
+    // Before a pin is refused, which closes the connection it was shown.
+    get(&pinned(digest)).expect("an answer");
+    assert_eq!(made(), 1, "another client with the same pins makes its own");
+    // These connections are open, and none was let through by these pins.
     received();
     shown(&get(&wrong).expect_err("a wrong pin"));
     assert_eq!((made(), received().as_str()), (0, ""), "sent over another's connection");
-    get(&pinned(digest)).expect("an answer");
-    assert_eq!(made(), 1, "another client with the same pins makes its own");
 
     // The application's cache answers a client without pins, and no other.
     let _cache = Cache::new();
