@@ -575,6 +575,10 @@ slept for example: it has to join again.
   says what the device actually is.
   - Offline, the agent keeps the newest desire. Catching up applies only
     that one, not every desire it missed.
+  - `report` is the newest report to send, and it stays until `sent` is told
+    of it: one that could not be sent is sent later. Store the agent, and a
+    restart loses none either. (Migration, 2026-12: `take_reports` took it out
+    before it was sent.)
   - A change made on the device itself is settled by `DevicePolicy`
     (`DesiredWins` or `LastWriterWins`). A change stamped more than 60 s ahead
     of the device's own clock, from a time when that was wrong, does not

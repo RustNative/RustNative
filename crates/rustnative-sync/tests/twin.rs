@@ -106,6 +106,56 @@ fn a_local_change_from_the_future_does_not_outrank_a_desire() {
     }
 }
 
+// Server and sync review, 16: a report was gone from the agent before it was
+// sent, and every change made offline was kept though only the last is sent.
+#[test]
+fn the_newest_report_waits_until_it_is_sent() {
+    let mut agent = DeviceAgent::new(Thermostat { target: 16 }, stamp(1));
+    assert_eq!(agent.report(), None);
+    for n in 2..100 {
+        agent.local_change(Thermostat { target: 18 }, stamp(n));
+    }
+    // It could not be sent, and the device starts again from what it stored.
+    let stored = serde_json::to_string(&agent).unwrap();
+    assert!(stored.len() < 300, "one report and not 98: {stored}");
+    let mut agent: DeviceAgent<Thermostat> = serde_json::from_str(&stored).unwrap();
+    let report = agent.report().unwrap().clone();
+    assert_eq!(report.stamp, stamp(99));
+    // The knob is turned while it is under way.
+    agent.local_change(Thermostat { target: 19 }, stamp(100));
+    agent.sent(&report);
+    let report = agent.report().unwrap().clone();
+    assert_eq!(report.value.target, 19);
+    agent.sent(&report);
+    assert_eq!(agent.report(), None);
+}
+
+// It was never equal to the one that was sent, and was sent for ever.
+#[test]
+fn a_report_of_no_number_is_sent_once() {
+    let mut agent = DeviceAgent::new(20.5, stamp(1));
+    agent.local_change(f64::NAN, stamp(2));
+    let report = agent.report().unwrap().clone();
+    agent.sent(&report);
+    assert!(agent.report().is_none());
+}
+
+#[test]
+fn an_agent_stored_with_many_reports_sends_the_last() {
+    let state = |target, wall| {
+        format!(
+            r#"{{"value":{{"target":{target}}},"version":0,"stamp":{{"wall":{wall},"counter":0,"replica":2}}}}"#
+        )
+    };
+    let (first, last) = (state(17, 5), state(18, 6));
+    let stored = format!(r#"{{"current":{last},"outbox":[{first},{last}],"applications":0}}"#);
+    let mut agent: DeviceAgent<Thermostat> = serde_json::from_str(&stored).unwrap();
+    let report = agent.report().unwrap().clone();
+    assert_eq!(report.value.target, 18);
+    agent.sent(&report);
+    assert_eq!(agent.report(), None);
+}
+
 // Task 2.4
 #[test]
 fn an_unreadable_payload_is_a_typed_error() {

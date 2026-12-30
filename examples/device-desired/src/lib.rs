@@ -82,6 +82,8 @@ pub async fn device_session(
             retain: true,
         })
         .await?;
+    // What it could not send before.
+    send_report(&mut client, id, agent).await?;
     let deadline = tokio::time::Instant::now() + stay;
     let mut newest: Option<Versioned<Config>> = None;
     while let Ok(Some(message)) = tokio::time::timeout_at(deadline, client.incoming.recv()).await {
@@ -101,19 +103,28 @@ pub async fn device_session(
         }
         if let Some(desired) = newest.take() {
             agent.reconcile(&desired, DevicePolicy::DesiredWins, hardware, clock.now())?;
-            if let Some(report) = agent.take_reports() {
-                client
-                    .publish(BusMessage {
-                        topic: topic(id, "reported"),
-                        payload: encode(&report)?,
-                        qos: QoS::AtLeastOnce,
-                        retain: true,
-                    })
-                    .await?;
-            }
+            send_report(&mut client, id, agent).await?;
         }
     }
     client.vanish();
+    Ok(())
+}
+
+/// Sends the agent's report, if it has one, which it keeps if that fails.
+async fn send_report(
+    client: &mut MqttClient,
+    id: &str,
+    agent: &mut DeviceAgent<Config>,
+) -> Result<(), AppError> {
+    let Some(report) = agent.report().cloned() else { return Ok(()) };
+    let message = BusMessage {
+        topic: topic(id, "reported"),
+        payload: encode(&report)?,
+        qos: QoS::AtLeastOnce,
+        retain: true,
+    };
+    client.publish(message).await?;
+    agent.sent(&report);
     Ok(())
 }
 

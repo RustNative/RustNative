@@ -6,9 +6,11 @@
 //! - [`Twin`] holds a device's desired and reported state, each versioned.
 //! - A [`DeviceAgent`] on the device applies a newer desired state
 //!   (through the application's [`Actuate`]) and reports the result. Offline,
-//!   it keeps the last desired state it saw and queues its reports; back
+//!   it keeps the last desired state it saw and its newest report; back
 //!   online, it catches up — at most one application of the newest desire,
-//!   however many it missed.
+//!   however many it missed. It has the report until it is told that this was
+//!   sent ([`DeviceAgent::sent`]), also across a restart if the application
+//!   stores it.
 //! - A change made on the device itself (a knob turned) is settled with
 //!   the desired state by the declared [`DevicePolicy`].
 //! - [`DeviceModel`] maps typed state to a standard device data model's
@@ -21,6 +23,8 @@
 //!
 //! Migrating: [`Twin::report`] takes the cloud's [`HlcClock`], and refuses a
 //! report whose stamp is past its drift bound ([`DeviceError::Drift`]).
+//! `DeviceAgent::take_reports` is [`DeviceAgent::report`], which leaves the
+//! report where it is, and [`DeviceAgent::sent`] afterwards.
 
 use std::collections::BTreeMap;
 
@@ -175,6 +179,8 @@ pub trait Actuate<T> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceAgent<T> {
     current: Versioned<T>,
+    /// The report to send, if there is one. An agent that an earlier version
+    /// stored may have more, the newest last.
     outbox: Vec<Versioned<T>>,
     applications: u32,
 }
@@ -223,27 +229,36 @@ impl<T: Clone + PartialEq> DeviceAgent<T> {
             // The local change is newer: report it as the answer to this
             // desire, and let the cloud see what the device chose.
             self.current.version = desired.version;
-            self.outbox.push(self.current.clone());
+            self.outbox = vec![self.current.clone()];
             return Ok(());
         }
         let actual = actuator.apply(&desired.value).map_err(DeviceError::Refused)?;
         self.applications += 1;
         self.current = Versioned { value: actual, version: desired.version, stamp: now };
-        self.outbox.push(self.current.clone());
+        self.outbox = vec![self.current.clone()];
         Ok(())
     }
 
     /// A change made on the device itself.
     pub fn local_change(&mut self, value: T, now: Hlc) {
         self.current = Versioned { value, version: self.current.version, stamp: now };
-        self.outbox.push(self.current.clone());
+        self.outbox = vec![self.current.clone()];
     }
 
-    /// The reports to send (the newest only: older ones are superseded).
-    pub fn take_reports(&mut self) -> Option<Versioned<T>> {
-        let newest = self.outbox.pop();
-        self.outbox.clear();
-        newest
+    /// The report to send, if there is one: the newest, which says all that an
+    /// earlier one did. It stays until [`Self::sent`] is told of it.
+    pub fn report(&self) -> Option<&Versioned<T>> {
+        self.outbox.last()
+    }
+
+    /// `report` was sent and need not be again. One that came after it stays:
+    /// they are told apart by version and stamp, for a value may not be equal
+    /// to itself (a sensor's `NaN`).
+    pub fn sent(&mut self, report: &Versioned<T>) {
+        let of = |report: &Versioned<T>| (report.version, report.stamp);
+        if self.report().is_some_and(|newest| of(newest) == of(report)) {
+            self.outbox.clear();
+        }
     }
 }
 

@@ -105,8 +105,9 @@ fn a_device_converges_after_a_period_offline() {
         if let Some(desired) = newest {
             agent.reconcile(&desired, DevicePolicy::DesiredWins, heater, device.now()).unwrap();
         }
-        if let Some(report) = agent.take_reports() {
-            twin.report(report, &cloud).unwrap();
+        if let Some(report) = agent.report().cloned() {
+            twin.report(report.clone(), &cloud).unwrap();
+            agent.sent(&report);
         }
     };
     let mut bus = bus;
@@ -185,7 +186,7 @@ fn a_device_that_refuses_a_state_says_why_and_reports_nothing() {
     assert!(matches!(refused, DeviceError::Refused(_)), "{refused:?}");
     let cause = std::error::Error::source(&refused).and_then(|cause| cause.downcast_ref());
     assert_eq!(cause.map(std::io::Error::kind), Some(std::io::ErrorKind::ResourceBusy));
-    assert_eq!(agent.take_reports(), None);
+    assert_eq!(agent.report(), None);
 }
 
 // ERR-1, U36 N2: a JSON error quotes the value, so it is not kept as a cause.
