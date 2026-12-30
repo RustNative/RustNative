@@ -69,6 +69,13 @@
 //! - `DeviceAgent::reconcile` returns a [`device::DeviceError`]. It may grow
 //!   (`#[non_exhaustive]`), and `Refused` holds the actuator's own error.
 //! - [`SyncError::Unreachable`] holds an `AppError`.
+//!
+//! # Migration notes (2026-12, the sync service)
+//!
+//! - [`SyncError::TooLarge`] is a new variant, for a server's `413`, which was
+//!   `Unreachable`: an exhaustive `match` names it.
+//! - A [`PushReply`] may answer for the first of the writes only; push the rest
+//!   again. It has a field `epoch`, which code that builds one names.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

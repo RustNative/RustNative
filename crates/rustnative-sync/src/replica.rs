@@ -61,7 +61,11 @@
 //! and [`HttpSync::wait`](crate::http::HttpSync::wait) the collection; it
 //! answers a [`Waited`] where it answered a number. `/_sync/wait` is a
 //! `POST` with a [`Wait`]: a client from before is refused there, and syncs
-//! as it does without it.
+//! as it does without it. [`SyncError::TooLarge`] is new, for a `413`, which
+//! was [`SyncError::Unreachable`]. A [`PushReply`] may answer for the first of
+//! the writes only: push the rest again, as [`SyncedCollection::sync`] does.
+//! It has a field `epoch`, which code that builds one names
+//! ([`SyncServer::epoch`]).
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
