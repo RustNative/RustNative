@@ -494,8 +494,15 @@ mod platform {
                 pressure,
                 hover,
             } => {
-                if let Some(runtime) = registry.windows.get_mut(&window) {
-                    runtime.input.fine_pointer = kind != PointerKind::Touch;
+                let fine = kind != PointerKind::Touch;
+                let other = registry.windows.get_mut(&window).is_some_and(|runtime| {
+                    std::mem::replace(&mut runtime.input.fine_pointer, fine) != fine
+                });
+                if other {
+                    // `keys::POINTER`: a finger after a mouse, or a mouse
+                    // after a finger.
+                    crate::environment::window_changed(registry, window);
+                    registry.render(window)?;
                 }
                 let found = hit(registry, window, x, y);
                 let under = found.map(|(node, _)| node);
