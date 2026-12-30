@@ -99,6 +99,10 @@ pub struct Security {
     /// one that reads nothing, is disconnected and its slot freed. Time
     /// with nothing to send, as between the events of a stream, never
     /// counts. `0` still disconnects a client that takes nothing at all.
+    ///
+    /// On Linux a client whose line has a few times this speed can be
+    /// disconnected too, for the system takes a response in lumps: in tests,
+    /// some lines of 8 and 16 KiB a second were (`docs/server.md`).
     pub min_send_rate: u64,
     /// How long a client has to send a request's body, on the
     /// application's own listener (default 30 s); slower is `408`.

@@ -208,6 +208,9 @@ Application::new(RemoteView::new(client), window)
   less than 4 KiB a second for 30 s of waiting is cut off
   (`rustnative_core::listen::WriteDeadline`, the bound a `ServerApp` has; one
   a server is mounted on uses its own `header_timeout` and `min_send_rate`).
+  On Linux a person whose line has a few times that speed can be cut
+  off too: in tests, some lines of 8 and 16 KiB a second were
+  (`docs/server.md`).
   A client that says nothing for 20 s is asked with a WebSocket ping, which a
   browser and `LiveClient` answer by themselves. It has 40 s for its answer, and
   the time that reading what it was sent and has not answered yet takes at

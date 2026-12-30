@@ -65,6 +65,17 @@ application's own listener it runs to its deadline
 is free as soon as the client leaves, so `Security::max_connections` does not
 bound the handlers at work: the rate limit and the deadline together do.
 
+A client that takes less than 4 KiB a second of its response, over 30 s of
+waiting, is disconnected (`Security::min_send_rate`, `header_timeout`). On
+Linux a person whose line has a few times that speed can be disconnected too,
+because the system takes a response in lumps and a whole window can pass
+between two. Measured on Ubuntu with the window and the lines three times as
+fast (10 s for 30 s), three connections at each speed: all three at 8 KiB a
+second, one at 16, none at 5. Behind a proxy that takes the whole response in
+first, it is the proxy's reading that counts; one that passes it on as it goes
+is as slow as the person. The deploy proxy (`TrafficSplitter`) takes it in
+first, and keeps the same limit towards the person.
+
 ### Writes that were queued
 
 A write that a client queued says whose it is: `x-rn-owner` with the owner an

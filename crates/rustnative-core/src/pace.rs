@@ -2,9 +2,16 @@
 //! one rule for every listener here. The time writes spend waiting on the
 //! peer is counted in windows of `limit`; a window in which the peer took
 //! fewer than `floor` bytes ends the connection. So a client that reads
-//! nothing, or a byte now and then, is cut off, one that reads slowly but
-//! steadily is not, however large the answer, and time with nothing to write
-//! never counts.
+//! nothing, or a byte now and then, is cut off, one that reads fast enough is
+//! not, however large the answer, and time with nothing to write never counts.
+//!
+//! What counts is what our own system takes from us, not what the peer has
+//! received. Linux takes it in lumps, once about a third of the connection's
+//! send buffer is free, so a window can pass between two of them: a client
+//! that reads at a few times the floor can be cut off there. In runs on Ubuntu
+//! three times as fast as the default limit (10 s for 30 s), some of the lines
+//! of 5, 8 and 16 KiB a second were, and through [`PacedStream`] a program on
+//! the same machine that read 4 to 28 KiB a second; one that read 64 was not.
 //!
 //! [`PacedStream`] keeps it for a blocking socket, and `listen::WriteDeadline`
 //! (feature `listen`) for an asynchronous one.
