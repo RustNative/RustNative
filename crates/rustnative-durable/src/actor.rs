@@ -39,6 +39,8 @@ use std::collections::HashMap;
 #[cfg(feature = "local")]
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+#[cfg(feature = "local")]
+use std::task::Poll;
 use std::time::Duration;
 
 use crate::clock::{WallClock, ms_i64};
@@ -409,7 +411,7 @@ pub(crate) struct Unsaved {
 }
 
 /// The storage of one actor id: `store`, but what the actor stores between
-/// [`Self::hold`] and [`Self::take`] waits. Every [`Storage`] of the actor
+/// [`Self::hold`] and [`Self::take`] or `end` waits. Every [`Storage`] of the actor
 /// goes through it, one kept from [`Actor::start`] too.
 pub(crate) struct Held<B: ?Sized> {
     store: Arc<B>,
@@ -417,7 +419,7 @@ pub(crate) struct Held<B: ?Sized> {
 }
 
 /// What becomes of a write.
-pub(crate) enum Writes {
+enum Writes {
     /// It is stored at once.
     Stored,
     /// It waits here.
@@ -425,6 +427,16 @@ pub(crate) enum Writes {
     /// What waited was taken to be stored with the end of the message, and
     /// this is from a task the handler left behind.
     Refused,
+}
+
+impl Writes {
+    /// From now on `next`; what waited until now.
+    fn turn(&mut self, next: Self) -> Unsaved {
+        match std::mem::replace(self, next) {
+            Self::Wait(unsaved) => unsaved,
+            Self::Stored | Self::Refused => Unsaved::default(),
+        }
+    }
 }
 
 impl<B: ?Sized> Held<B> {
@@ -441,11 +453,28 @@ impl<B: ?Sized> Held<B> {
         *self.writes() = Writes::Wait(Unsaved::default());
     }
 
-    /// What waited; `next` is what becomes of later writes.
-    pub(crate) fn take(&self, next: Writes) -> Unsaved {
-        match std::mem::replace(&mut *self.writes(), next) {
-            Writes::Wait(unsaved) => unsaved,
-            Writes::Stored | Writes::Refused => Unsaved::default(),
+    /// What waited. Later writes are refused.
+    pub(crate) fn take(&self) -> Unsaved {
+        self.writes().turn(Writes::Refused)
+    }
+
+    /// Has `store` store what waited. Later writes are stored at once, but
+    /// behind that: none is let by before `store` has been polled, which
+    /// gives it its place in the queue of those who write.
+    #[cfg(feature = "local")]
+    async fn end<F: Future>(&self, store: impl FnOnce(Unsaved) -> F) -> F::Output {
+        let mut store = Some(store);
+        let begin = std::future::poll_fn(|context| {
+            let Some(store) = store.take() else { return Poll::Pending };
+            let mut writes = self.writes();
+            let waited = writes.turn(Writes::Stored);
+            let mut storing = Box::pin(store(waited));
+            let first = storing.as_mut().poll(context);
+            Poll::Ready((storing, first))
+        });
+        match begin.await {
+            (_, Poll::Ready(stored)) => stored,
+            (storing, Poll::Pending) => storing.await,
         }
     }
 
@@ -915,16 +944,17 @@ impl<A: Actor> ActorTask<A> {
         let (id, sqlite, at) = (&self.context.id, &self.store.store, firing.at);
         self.store.hold();
         let handled = catch_async(instance.alarm(&self.context)).await;
-        let done = self.store.take(Writes::Stored);
-        if handled.is_ok() {
-            match sqlite.finish_alarm(id, at, done).await {
-                Ok(true) => return true,
-                // Another process handled it meanwhile.
-                Ok(false) => return false,
-                Err(error) => rustnative_core::log::error(&format!(
-                    "rustnative-durable: actors: the end of the alarm of {id} at {at} was not stored ({error}), nor what it did; it fires again"
-                )),
-            }
+        let whole = handled.is_ok();
+        let end = |done| async move {
+            if whole { Some(sqlite.finish_alarm(id, at, done).await) } else { None }
+        };
+        match self.store.end(end).await {
+            // `false`: another process handled it meanwhile.
+            Some(Ok(first)) => return first,
+            Some(Err(error)) => rustnative_core::log::error(&format!(
+                "rustnative-durable: actors: the end of the alarm of {id} at {at} was not stored ({error}), nor what it did; it fires again"
+            )),
+            None => {}
         }
         self.release(firing).await;
         false
@@ -983,5 +1013,43 @@ impl<A: Actor> ActorTask<A> {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "local"))]
+#[allow(clippy::unwrap_used, reason = "a failed expectation in a test is the test failing")]
+mod tests {
+    use std::sync::mpsc::RecvTimeoutError;
+
+    use super::*;
+
+    // What waited was taken, and its place in the writers' queue came later:
+    // a write of a task the alarm left behind could stand before it, and the
+    // alarm's older value was stored over the newer one.
+    #[tokio::test]
+    async fn a_task_an_alarm_left_behind_stores_after_the_alarm() {
+        let sqlite = SqliteBackend::new(Db::memory("actor-left-behind", 2).unwrap()).unwrap();
+        sqlite.set_alarm("a", 7).await.unwrap();
+        let held = Arc::new(Held::new(Arc::new(sqlite)));
+        held.hold();
+        held.put("a", "count", "the alarm's").await.unwrap();
+        let (late, runtime) = (Arc::clone(&held), tokio::runtime::Handle::current());
+        let mut left_behind = None;
+        let end = held.end(|done| {
+            let (say, said) = std::sync::mpsc::channel::<()>();
+            left_behind = Some(std::thread::spawn(move || {
+                say.send(()).unwrap();
+                runtime.block_on(late.put("a", "count", "the later one")).unwrap();
+                drop(say);
+            }));
+            said.recv().unwrap();
+            // One that is let by ends, and this hears it.
+            let heard = said.recv_timeout(Duration::from_millis(200));
+            assert_eq!(heard, Err(RecvTimeoutError::Timeout), "it was let by");
+            held.store.finish_alarm("a", 7, done)
+        });
+        assert!(end.await.unwrap());
+        left_behind.unwrap().join().unwrap();
+        assert_eq!(held.get("a", "count").await.unwrap().as_deref(), Some("the later one"));
     }
 }

@@ -575,6 +575,9 @@ impl Db {
     /// at all, if `work` is one statement or one transaction. Two writes
     /// that a caller awaits one after the other are done in that order.
     ///
+    /// It has its place in the queue once its future was polled for the first
+    /// time: what asks to write after that is done after it.
+    ///
     /// # Errors
     ///
     /// `work` failed, or this is awaited inside another write's work, as for

@@ -97,7 +97,7 @@ use rustnative_server::serverless::path::{self, ActorPath};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::actor::{Actor, ActorContext, Backend, Held, Storage, StorageError, Writes};
+use crate::actor::{Actor, ActorContext, Backend, Held, Storage, StorageError};
 use crate::clock::WallClock;
 
 pub use replay::{KEYS, REPLY_BYTES};
@@ -301,7 +301,7 @@ where
     let kept = replay::Kept::new(digest, answer.status, reply);
     let now = WallClock::SYSTEM.now_i64();
     // A task the handler left behind runs while this is stored.
-    let effect = held.take(Writes::Refused);
+    let effect = held.take();
     let forgot = replay::commit(backend.as_ref(), id, record, key, kept, effect, now)
         .await
         .inspect_err(|failure| {
