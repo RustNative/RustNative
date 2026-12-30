@@ -818,6 +818,9 @@ mod tests {
             assert!(KvBackend.put("a", "count", "1").await.is_err());
             assert!(KvBackend.set_alarm("a", 0).await.is_err());
             assert!(KvBackend.finish_alarm("a", 0).await.is_err());
+            assert!(KvBackend.noted("a", "k").await.is_err(), "not a message that never ran");
+            assert!(KvBackend.note("a", "k", Some("{}")).await.is_err());
+            assert!(KvBackend.note("a", "k", None).await.is_err());
         });
     }
 

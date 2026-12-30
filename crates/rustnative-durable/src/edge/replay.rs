@@ -236,23 +236,27 @@ mod tests {
 
     /// A store that takes `left` more writes and then none (its process has
     /// stopped), and no value larger than `largest`; `keeps` deletes nothing.
+    /// It fails to read the value at `unread`.
     struct Store {
         values: Mutex<BTreeMap<String, String>>,
         left: Mutex<usize>,
         largest: usize,
         keeps: bool,
+        unread: Mutex<&'static str>,
     }
 
     impl Store {
         fn new(largest: usize) -> Arc<Self> {
             let left = Mutex::new(usize::MAX);
-            Arc::new(Self { values: Mutex::default(), left, largest, keeps: false })
+            let (values, unread) = Default::default();
+            Arc::new(Self { values, left, largest, keeps: false, unread })
         }
 
         /// A store that refuses every delete.
         fn keeping() -> Arc<Self> {
-            let (values, left) = (Mutex::default(), Mutex::new(usize::MAX));
-            Arc::new(Self { values, left, largest: usize::MAX, keeps: true })
+            let left = Mutex::new(usize::MAX);
+            let (values, unread) = Default::default();
+            Arc::new(Self { values, left, largest: usize::MAX, keeps: true, unread })
         }
 
         /// This store as it is, taking `left` more writes.
@@ -263,6 +267,7 @@ mod tests {
                 left: Mutex::new(left),
                 largest: self.largest,
                 keeps: self.keeps,
+                unread: Mutex::default(),
             })
         }
 
@@ -319,7 +324,11 @@ mod tests {
             if self.read(&key) == Some(at.to_string()) { self.write(key, None) } else { Ok(()) }
         }
         async fn noted(&self, actor: &str, name: &str) -> Result<Option<String>, StorageError> {
-            Ok(self.read(&format!("replay/{actor}/{name}")))
+            let key = format!("replay/{actor}/{name}");
+            if *self.unread.lock().unwrap() == key {
+                return Err(StorageError("the host did not answer".into()));
+            }
+            Ok(self.read(&key))
         }
         async fn note(
             &self,
@@ -425,6 +434,32 @@ mod tests {
             assert_eq!(message(&store, "tea", Some(key)).status, 400, "{key:?}");
         }
         assert_eq!(store.count("one tea"), 3);
+    }
+
+    // A read that failed looked like "no record": the message ran again, and
+    // its record was written over.
+    #[test]
+    fn a_record_that_cannot_be_read_is_not_a_message_that_never_ran() {
+        let store = Store::new(usize::MAX);
+        assert_eq!(message(&store, "tea", Some("k")).body, "1");
+        let stored = store.values.lock().unwrap().clone();
+        for unread in ["replay/a/", "replay/a/k"] {
+            *store.unread.lock().unwrap() = unread;
+            let again = message(&store, "tea", Some("k"));
+            assert_eq!(again.status, 503, "{unread}: {}", again.body);
+            assert_eq!(*store.values.lock().unwrap(), stored, "{unread}: nothing is written");
+        }
+        // Nor does any other request go by a record it could not read.
+        *store.unread.lock().unwrap() = "replay/a/";
+        assert_eq!(message(&store, "tea", Some("new")).status, 503);
+        assert_eq!(message(&store, "tea", None).status, 503);
+        assert_eq!(send(&store, "/actors/a/alarm", "", None).status, 503);
+        assert_eq!(*store.values.lock().unwrap(), stored);
+
+        *store.unread.lock().unwrap() = "";
+        let again = message(&store, "tea", Some("k"));
+        assert_eq!((again.status, again.body.as_str()), (200, "1"));
+        assert_eq!(header(&again, REPLAYED), Some("1"));
     }
 
     #[test]
