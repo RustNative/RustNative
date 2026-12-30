@@ -789,6 +789,86 @@ pub(super) fn the_client_keeps_the_conformance_suites_http_promises(_: &Instrume
     );
 }
 
+/// The requests a server read whole: on which connection, which on it, and
+/// its line.
+type Requests = std::sync::Arc<std::sync::Mutex<Vec<(usize, usize, String)>>>;
+
+/// A server that keeps its connections, and ends one, with no answer, once it
+/// has read a request to `/order` on it that is not its first. Its port, and
+/// what it read.
+fn forgetful() -> (u16, Requests) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    let read = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = std::sync::Arc::clone(&read);
+    std::thread::spawn(move || {
+        for (connection, stream) in listener.incoming().flatten().enumerate() {
+            let seen = std::sync::Arc::clone(&seen);
+            std::thread::spawn(move || {
+                let mut out = stream.try_clone().expect("a second handle");
+                let mut stream = BufReader::new(stream);
+                for nth in 0.. {
+                    let (mut first, mut length) = (String::new(), 0);
+                    loop {
+                        let mut line = String::new();
+                        if stream.read_line(&mut line).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let line = line.trim_end().to_ascii_lowercase();
+                        if line.is_empty() {
+                            break;
+                        }
+                        if first.is_empty() {
+                            first.clone_from(&line);
+                        }
+                        if let Some(said) = line.strip_prefix("content-length:") {
+                            length = said.trim().parse().expect("a length");
+                        }
+                    }
+                    if stream.read_exact(&mut vec![0; length]).is_err() {
+                        return;
+                    }
+                    let line = format!("{first} {length}");
+                    let ends = nth > 0 && line.contains("/order");
+                    seen.lock().expect("unpoisoned").push((connection, nth, line));
+                    if ends {
+                        return;
+                    }
+                    if out.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (port, read)
+}
+
+// Android's client kept the body, and sent the request again by itself when a
+// connection it used before ended without an answer.
+pub(super) fn an_order_is_sent_once(_: &Instrumentation) {
+    use rustnative_core::Method::{Patch, Post, Put};
+    let mut wrong = Vec::new();
+    for (method, body) in [(Post, "one"), (Post, ""), (Put, "one"), (Patch, "one")] {
+        let (port, read) = forgetful();
+        let url = |path: &str| format!("http://127.0.0.1:{port}/{path}");
+        let http = AndroidHttp::new();
+        let first = block_on(http.execute(HttpRequest::get(url("menu")))).expect("the menu");
+        assert_eq!(first.body_bytes(), b"ok");
+        let order = HttpRequest::new(method.clone(), url("order")).body(body.as_bytes().to_vec());
+        let answer = block_on(http.execute(order));
+        let read = read.lock().expect("unpoisoned").clone();
+        let orders: Vec<_> = read.iter().filter(|(_, _, line)| line.contains("/order")).collect();
+        // On the connection of the first request, or this shows nothing.
+        assert!(orders.first().is_some_and(|(_, nth, _)| *nth == 1), "reused: {read:?}");
+        if orders.len() != 1 || answer.is_ok() {
+            wrong.push(format!("{method:?} {body:?}: read {orders:?}, told {answer:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// The channel only the shared suites post on.
 const SUITES_CHANNEL: &str = "conformance";
 

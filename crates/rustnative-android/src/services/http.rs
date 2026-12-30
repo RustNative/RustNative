@@ -14,7 +14,9 @@
 //! every backend shares (L3-F35): at most [`HttpRequest::MAX_REDIRECTS`],
 //! never from `https` to `http`, and without credential headers to another
 //! origin ([`Redirects::Stop`] follows none, and a pinned host's redirect
-//! is handed back). Headers arrive checked by
+//! is handed back). A request that carries a body, or may, is sent once: when
+//! the connection ends before the answer the caller hears of it, and decides.
+//! Headers arrive checked by
 //! [`HttpRequest::header`] (`L6-F5`).
 
 use std::sync::Arc;

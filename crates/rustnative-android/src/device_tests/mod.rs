@@ -292,6 +292,7 @@ const TESTS: &[(&str, Test)] = &[
     ("services::notifications_keep_the_conformance_suites_promises", services::notifications_keep_the_conformance_suites_promises),
     ("services::a_share_keeps_the_conformance_suites_promises", services::a_share_keeps_the_conformance_suites_promises),
     ("services::the_clipboard_keeps_the_conformance_suites_promises", services::the_clipboard_keeps_the_conformance_suites_promises),
+    ("services::an_order_is_sent_once", services::an_order_is_sent_once),
     ("services::icu_formats_collates_and_cases", services::icu_formats_collates_and_cases),
     ("services::images_decode_and_downscale", services::images_decode_and_downscale),
     ("services::a_print_job_becomes_a_pdf", services::a_print_job_becomes_a_pdf),

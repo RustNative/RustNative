@@ -146,6 +146,10 @@ final class RnHttp {
         // how a pinned request came to carry no body (L6-F33).
         if (carriesBody(method, body)) {
             connection.setDoOutput(true);
+            // Without a length the platform keeps the body, and sends the
+            // request again by itself when a connection ends before the
+            // answer: a server that had taken an order takes it twice.
+            connection.setFixedLengthStreamingMode(body.length);
         }
         // By the client and never by the URL: which host this leads to is
         // known once it is connected.
