@@ -7,7 +7,7 @@ use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, AnimatedProperty, Application, Color, ColumnStyle,
     Component, ComponentContext, DrawList, Event, HostContent, ItemExtent, LayoutStyle, Node,
     NodeKind, Paint, Rect, RectF, Size, SizeMode, Transition, VirtualElement, VirtualListStyle,
-    VirtualRange, Window, WindowId,
+    VirtualRange, Window, WindowId, WindowRequests,
 };
 
 use raw_window_handle::HasWindowHandle as _;
@@ -135,6 +135,77 @@ pub(super) fn nothing_moves_as_a_window_opens(_: &Instrumentation) {
             assert!(moves(), "what a person sees move still does");
         });
     });
+}
+
+/// Opens [`Lowered`] in a window of its own.
+struct Opens(Option<WindowRequests>);
+
+impl Component for Opens {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(None)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::button("open", "Open")
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.0 = Some(context.windows());
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        if let (Event::Click { .. }, Some(windows)) = (event, &self.0) {
+            windows.open(Lowered::new(()), Window::new("Lowered", Size::new(300, 300)), None);
+        }
+    }
+}
+
+// The same where Android itself makes the activity, attaches it and then
+// gives it its size, as it does at each launch.
+pub(super) fn nothing_moves_in_an_activity_android_opens(instrumentation: &Instrumentation) {
+    /// Whether the second window is there, and at a size; whether it moves.
+    fn second() -> Option<(bool, bool)> {
+        with_kept(|harness| {
+            harness.with_registry(|registry| {
+                let mut others =
+                    registry.windows.iter().filter(|(id, _)| **id != WindowId::PRIMARY);
+                let (_, runtime) = others.next()?;
+                let shown = runtime.renderer.as_ref().is_some_and(|renderer| {
+                    renderer.placed.len() > 1 && runtime.size.width > 0 && runtime.size.height > 0
+                });
+                Some((shown, runtime.animation.timeline.is_active()))
+            })
+        })
+    }
+    on_main(|| {
+        keep(Harness::launch(Application::new(
+            Opens::new(()),
+            Window::new("Opens", Size::new(300, 300)),
+        )));
+        with_kept(|harness| harness.click("open"));
+    });
+    let soon = Duration::from_secs(10);
+    instrumentation.wait_for("the second window at its size", soon, || {
+        second().is_some_and(|(shown, _)| shown)
+    });
+    // The motion takes five seconds: one that began is still going.
+    let moves = on_main(|| second().is_some_and(|(_, moves)| moves));
+    on_main(|| {
+        with_kept(|harness| {
+            harness.with_registry(|registry| {
+                let ids = registry.with_application(|application| application.window_ids());
+                let second = ids.into_iter().find(|id| *id != WindowId::PRIMARY);
+                registry.close_requested(second.expect("the second window")).expect("closed");
+            });
+        });
+    });
+    instrumentation.wait_for("the window to go", soon, || second().is_none());
+    instrumentation.bring_to_front();
+    assert!(!moves, "it opens with the panel at its place");
 }
 
 fn alpha(key: &'static str) -> f32 {
