@@ -198,6 +198,52 @@ pub(super) fn no_intent_ends_the_application(instrumentation: &Instrumentation) 
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+// An activity keeps its intent, and each one made in its place told it anew.
+pub(super) fn a_share_is_received_once(instrumentation: &Instrumentation) {
+    use super::harness::{Harness, keep, on_main, stop_running, test_activity, with_kept};
+    let received = || RECEIVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    RECEIVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    let activity = on_main(|| {
+        let window = Window::new("Receiver", Size::new(300, 200));
+        keep(Harness::launch(Application::new(Receiver, window)));
+        test_activity()
+    });
+    crate::jni_host::call(
+        &instrumentation.0,
+        "sendStrange",
+        "(Landroid/app/Activity;Ljava/lang/String;)V",
+        &[Arg::Obj(&activity), Arg::Str("a document")],
+    )
+    .expect("sent");
+    let shows = || {
+        on_main(|| {
+            with_kept(|harness| {
+                harness.pump();
+                harness.with_registry(|registry| {
+                    registry.windows[&rustnative_core::WindowId::PRIMARY].activity_id
+                })
+            })
+        })
+    };
+    let first = shows();
+    assert_eq!(received().len(), 1, "the share");
+    on_main(move || {
+        crate::jni_host::call(&activity, "recreate", "()V", &[]).expect("recreated");
+    });
+    wait("another activity", || ![0, first].contains(&shows()));
+    instrumentation.wait_idle();
+    shows();
+    on_main(stop_running);
+    assert_eq!(received().len(), 1, "told again: {:?}", received());
+
+    let told = |recents| java(Class::Probe, "toldFrom", "(Z)Z", &[Arg::Bool(recents)]).bool();
+    assert_eq!((told(false), told(true)), (false, true), "from a link, and from Recents");
+    let knows = |told| {
+        on_main(move || java(Class::Probe, "embeddedKnows", "(Z)Z", &[Arg::Bool(told)]).bool())
+    };
+    assert_eq!((knows(false), knows(true)), (false, true), "in another application's activity");
+}
+
 // L6-F39: any application can start the launcher activity with the extra.
 pub(super) fn only_a_debuggable_build_is_inspected(_: &Instrumentation) {
     let inspects =

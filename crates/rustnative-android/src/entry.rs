@@ -26,6 +26,8 @@ pub(crate) struct Pending {
     pub(crate) activity: JavaRef,
     pub(crate) root: JavaRef,
     pub(crate) intent: Option<JavaRef>,
+    /// Whether what `intent` brings was told before: it is not told again.
+    pub(crate) told: bool,
 }
 
 thread_local! {
@@ -85,12 +87,13 @@ pub(crate) fn take_pending() -> Option<Pending> {
     PENDING.with(|pending| pending.borrow_mut().take())
 }
 
-/// An activity was created (`RnBridge.nativeCreate`).
+/// An activity was created (`RnBridge.nativeCreate`). `told` says that what
+/// `intent` brings was told before.
 pub(crate) fn activity_created(
     activity: JavaRef,
     window_raw: u64,
     root: JavaRef,
-    _restored: bool,
+    told: bool,
     intent: Option<JavaRef>,
 ) {
     crate::looper::install();
@@ -103,7 +106,7 @@ pub(crate) fn activity_created(
     .is_ok_and(crate::jni_host::Ret::bool);
     if test {
         #[cfg(feature = "device-tests")]
-        crate::device_tests::activity_ready(activity, root);
+        crate::device_tests::activity_ready(activity, root, intent.filter(|_| !told));
         return;
     }
     if let Some(backend) = crate::backend::current() {
@@ -119,6 +122,7 @@ pub(crate) fn activity_created(
         Arrival::Attach(window) => {
             // A window's activity, or one the system recreated: attach it to
             // the running application.
+            let intent = intent.filter(|_| !told);
             post(Work::Call(Box::new(move |registry| {
                 if let Err(error) =
                     registry.attach_activity(window, activity, root, intent.as_ref())
@@ -142,7 +146,7 @@ pub(crate) fn activity_created(
         }
     }
     PENDING.with(|pending| {
-        *pending.borrow_mut() = Some(Pending { activity: activity.clone(), root, intent });
+        *pending.borrow_mut() = Some(Pending { activity: activity.clone(), root, intent, told });
     });
     match MAIN.get().copied().flatten() {
         Some(main) => main(),

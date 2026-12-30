@@ -91,7 +91,8 @@ public class RnActivity extends Activity {
         }
         root = new RnLayout(this);
         setContentView(root);
-        RnBridge.nativeCreate(this, requested, root, saved != null, getIntent());
+        RnBridge.nativeCreate(this, requested, root,
+            RnIntents.told(getIntent(), saved != null), getIntent());
     }
 
     /** Rust attached this activity to its window, as number {@code window}. */

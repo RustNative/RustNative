@@ -39,6 +39,17 @@ final class RnIntents {
     }
 
     /**
+     * Whether what {@code intent} brings was told before. An activity keeps
+     * the last one for as long as it is there: made anew, from the state it
+     * saved ({@code restored}), it has it again, and so has one the person
+     * opens from Recents, days later and in another process.
+     */
+    static boolean told(Intent intent, boolean restored) {
+        return restored || (intent != null
+            && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0);
+    }
+
+    /**
      * Whether the launch asked for inspection (`rustnative run android
      * --inspect`) of an application that may be inspected. The launcher
      * activity is exported, so any application can add the extra; an

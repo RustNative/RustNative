@@ -62,3 +62,8 @@ at launch, or to the running application through `onNewIntent` — arrives as
 process. Content shared to the application (`ACTION_SEND` of one of
 `share-types`) arrives as `Event::ShareReceived`. A tap on a notification,
 widget, tile, or launcher shortcut arrives as `Event::SurfaceAction`.
+
+What an intent brings is told once. An activity keeps its last intent: one
+that the system makes anew from its saved state, or that the person opens from
+Recents, brings nothing. What another application put into an intent that is of
+the wrong type, or cannot be read, is left out.

@@ -31,9 +31,23 @@ pub(crate) fn test_activity() -> JavaRef {
         .expect("the test activity exists")
 }
 
-/// The test activity was created.
-pub(crate) fn activity_ready(activity: JavaRef, root: JavaRef) {
-    ACTIVITY.with(|slot| *slot.borrow_mut() = Some((activity, root)));
+/// The test activity was created, with an `intent` to tell. The system makes
+/// it anew when its theme's colours change (night, their contrast), which no
+/// manifest can take in place; a running harness then goes on in the new one,
+/// as an application does (`entry::activity_created`).
+pub(crate) fn activity_ready(activity: JavaRef, root: JavaRef, intent: Option<JavaRef>) {
+    ACTIVITY.with(|slot| *slot.borrow_mut() = Some((activity.clone(), root.clone())));
+    if RUNNING.with(|running| running.borrow().is_none()) {
+        return;
+    }
+    crate::backend::post(crate::backend::Work::Call(Box::new(move |registry| {
+        let intent = intent.as_ref();
+        if let Err(error) = registry.attach_activity(WindowId::PRIMARY, activity, root, intent) {
+            rustnative_core::log::error(&format!(
+                "attaching the suite's new activity failed: {error}"
+            ));
+        }
+    })));
 }
 
 /// Keeps `harness` for later trips to the main thread ([`with_kept`]), so a

@@ -620,6 +620,23 @@ final class RnProbe {
         RnTestHost.last.finish();
     }
 
+    /** Whether what a launch from the launcher or a link, and from Recents, brings was told. */
+    static boolean toldFrom(boolean recents) {
+        return RnIntents.told(new Intent(Intent.ACTION_VIEW, Uri.parse("app://pay"))
+            .addFlags(recents ? Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY : 0), false);
+    }
+
+    /** Whether a view made anew, in a host made anew, knows what the last one told. */
+    static boolean embeddedKnows(boolean told) {
+        RustNativeView last = new RustNativeView(RnServices.context());
+        last.told = told;
+        android.util.SparseArray<android.os.Parcelable> saved = new android.util.SparseArray<>();
+        last.saveHierarchyState(saved);
+        RustNativeView next = new RustNativeView(RnServices.context());
+        next.restoreHierarchyState(saved);
+        return next.told;
+    }
+
     /** Whether a launch that asks for inspection gets it. */
     static boolean inspects(boolean debuggable) {
         return RnIntents.inspects(

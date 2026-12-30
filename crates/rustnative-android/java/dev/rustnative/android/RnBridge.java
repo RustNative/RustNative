@@ -231,10 +231,10 @@ public final class RnBridge {
 
     /**
      * An activity was created for the application's window {@code window} (0 for the launcher
-     * activity), with {@code root} its content view; {@code restored} when
-     * the system recreated it from saved state.
+     * activity), with {@code root} its content view; {@code told} when
+     * what {@code intent} brings was told before ({@link RnIntents#told}).
      */
-    static native void nativeCreate(Activity activity, long window, RnLayout root, boolean restored,
+    static native void nativeCreate(Activity activity, long window, RnLayout root, boolean told,
         Intent intent);
 
     /** A lifecycle step ({@code Rn.LC_*}), with its argument. */

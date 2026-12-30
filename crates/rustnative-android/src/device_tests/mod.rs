@@ -362,6 +362,7 @@ const TESTS: &[(&str, Test)] = &[
     ("conformance::a_hundred_mounts_leave_no_reference_and_no_view", conformance::a_hundred_mounts_leave_no_reference_and_no_view),
     ("conformance::a_second_window_is_an_activity_until_it_closes", conformance::a_second_window_is_an_activity_until_it_closes),
     ("surfaces::a_share_cannot_name_the_receivers_own_files", surfaces::a_share_cannot_name_the_receivers_own_files),
+    ("surfaces::a_share_is_received_once", surfaces::a_share_is_received_once),
     ("surfaces::no_intent_ends_the_application", surfaces::no_intent_ends_the_application),
     ("surfaces::only_a_debuggable_build_is_inspected", surfaces::only_a_debuggable_build_is_inspected),
     ("realization::a_focused_field_outlives_the_container_it_leaves", realization::a_focused_field_outlives_the_container_it_leaves),

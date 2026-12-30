@@ -136,7 +136,7 @@ extern "system" fn native_create(
     activity: JObject<'_>,
     window_id: jlong,
     root: JObject<'_>,
-    restored: jboolean,
+    told: jboolean,
     intent: JObject<'_>,
 ) {
     super::guard("nativeCreate", || {
@@ -150,7 +150,7 @@ extern "system" fn native_create(
             activity,
             window(window_id),
             root,
-            restored != JNI_FALSE,
+            told != JNI_FALSE,
             intent,
         );
     });

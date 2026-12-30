@@ -68,7 +68,7 @@ impl Platform for AndroidPlatform {
                 WindowId::PRIMARY,
                 pending.activity,
                 pending.root,
-                pending.intent.as_ref(),
+                pending.intent.as_ref().filter(|_| !pending.told),
             )?;
             Ok((registry.flow(), ()))
         });

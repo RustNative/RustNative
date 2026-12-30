@@ -5,6 +5,7 @@ import android.app.Application;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.os.Bundle;
+import android.os.Parcelable;
 import android.util.AttributeSet;
 
 /**
@@ -25,14 +26,39 @@ import android.util.AttributeSet;
  * application ends when the host activity finishes.
  */
 public class RustNativeView extends RnLayout {
+    /** The id of a view its host gave none: without one Android saves no state of it. */
+    private static final int ID = 0x524E56;
+
     private boolean started;
+    /** Whether the application was told what the host's intent brings. */
+    boolean told;
 
     public RustNativeView(Context context) {
         super(context);
+        setId(ID);
     }
 
     public RustNativeView(Context context, AttributeSet attributes) {
         super(context);
+        setId(attributes == null ? ID : attributes.getIdAttributeResourceValue(ID));
+    }
+
+    @Override
+    protected Parcelable onSaveInstanceState() {
+        Bundle state = new Bundle();
+        state.putParcelable("view", super.onSaveInstanceState());
+        state.putBoolean("told", told);
+        return state;
+    }
+
+    @Override
+    protected void onRestoreInstanceState(Parcelable state) {
+        if (state instanceof Bundle) {
+            told = ((Bundle) state).getBoolean("told");
+            super.onRestoreInstanceState(((Bundle) state).getParcelable("view"));
+        } else {
+            super.onRestoreInstanceState(state);
+        }
     }
 
     static Activity activityOf(Context context) {
@@ -58,7 +84,9 @@ public class RustNativeView extends RnLayout {
         started = true;
         RnBridge.load(activity);
         activity.getApplication().registerActivityLifecycleCallbacks(new Lifecycle(activity));
-        RnBridge.nativeCreate(activity, 0, this, false, activity.getIntent());
+        boolean before = RnIntents.told(activity.getIntent(), told);
+        told = true;
+        RnBridge.nativeCreate(activity, 0, this, before, activity.getIntent());
     }
 
     /** Forwards the host activity's lifecycle to the embedded window. */
