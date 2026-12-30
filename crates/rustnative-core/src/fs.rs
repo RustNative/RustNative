@@ -62,6 +62,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
+use crate::lock::Lock;
+
 /// The extension of a temporary file [`write_atomic`] has not committed yet.
 pub(crate) const TEMPORARY_EXTENSION: &str = "tmp";
 
@@ -69,8 +71,7 @@ pub(crate) const TEMPORARY_EXTENSION: &str = "tmp";
 pub(crate) const ABANDONED: Duration = Duration::from_secs(60 * 60);
 
 /// The recordings running now, each of one folder, and what it has so far.
-static RECORDINGS: parking_lot::Mutex<Vec<(PathBuf, Vec<String>)>> =
-    parking_lot::Mutex::new(Vec::new());
+static RECORDINGS: Lock<Vec<(PathBuf, Vec<String>)>> = Lock::new(Vec::new());
 /// How many there are, so that a write that nobody records takes no lock.
 static RECORDING: AtomicUsize = AtomicUsize::new(0);
 
