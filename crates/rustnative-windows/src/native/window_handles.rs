@@ -88,28 +88,22 @@ pub(crate) fn get(window_id: WindowId) -> Option<isize> {
 mod tests {
     use super::*;
 
-    // `table()` is a single process-wide `static`, and `cargo test` runs
-    // test functions from the same binary concurrently on separate threads
-    // by default. `rustnative_core::WindowId` has no public constructor
-    // other than `PRIMARY`, so every test in this module necessarily reads
-    // and writes the *same* key — without serializing them against each
-    // other, one test's `clear` can race another's `set`/`get` and produce
-    // exactly the same false-failure symptom `measure.rs`'s
-    // `GDI_ACCOUNTING_LOCK` documents for the same underlying reason
-    // (shared process-global state, concurrent test execution). Held for
-    // each test's entire body, not just around individual calls.
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
+    // `table()` is one for the process, and `WindowId` has no public
+    // constructor but `PRIMARY`: every test here writes the entry of the window
+    // that each harness opens. So each holds the harness's lock for all of its
+    // body; a lock of this module's own let them clear the entry under a test
+    // whose window was open.
 
     #[test]
     fn a_window_id_with_no_recorded_handle_resolves_to_none() {
-        let _guard = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _exclusive = crate::native::harness::exclusive();
         clear(WindowId::PRIMARY);
         assert_eq!(get(WindowId::PRIMARY), None);
     }
 
     #[test]
     fn set_then_get_round_trips_the_same_raw_handle_value() {
-        let _guard = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _exclusive = crate::native::harness::exclusive();
         let sentinel: HWND = std::ptr::without_provenance_mut(0x1234);
         set(WindowId::PRIMARY, sentinel);
         assert_eq!(get(WindowId::PRIMARY), Some(sentinel as isize));
@@ -118,7 +112,7 @@ mod tests {
 
     #[test]
     fn clear_removes_the_entry_rather_than_leaving_a_stale_handle() {
-        let _guard = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _exclusive = crate::native::harness::exclusive();
         let sentinel: HWND = std::ptr::without_provenance_mut(0x5678);
         set(WindowId::PRIMARY, sentinel);
         clear(WindowId::PRIMARY);
