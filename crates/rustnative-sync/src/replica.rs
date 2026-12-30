@@ -1223,6 +1223,14 @@ impl Round {
         self.kept.insert(copy.id.clone(), (epoch, kept));
     }
 
+    /// Trusts none of the numbers any more: an older copy of the server's
+    /// records was put back, in the same epoch, and may give them again.
+    fn distrust(&mut self) {
+        for (of, _) in self.kept.values_mut() {
+            *of = 0;
+        }
+    }
+
     /// The copies that the server of `epoch` answered with. The number of
     /// another server's is the one of another record here.
     fn copies(&self, epoch: u64) -> impl Iterator<Item = &Change> {
@@ -1564,6 +1572,10 @@ impl<T: Record> SyncedCollection<T> {
             }
             Answer::Pull(Ok(PullReply::Changes { changes, cursor, epoch, reset, more })) => {
                 if reset {
+                    let rebuild = self.local.rebuild.as_ref();
+                    if rebuild.map_or(self.local.epoch, |rebuild| rebuild.epoch) == epoch {
+                        round.distrust();
+                    }
                     self.local.start_over();
                 }
                 self.page(changes, round);

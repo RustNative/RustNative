@@ -514,6 +514,51 @@ async fn a_write_the_server_has_not_answered_stays_through_a_reading() {
     assert_eq!(laptop.get("n0000").unwrap().text, "new");
 }
 
+/// An older copy of the records, with only `a` in it, is put back after a push.
+struct PutBack(InMemory, Db);
+
+#[async_trait::async_trait]
+impl SyncTransport for PutBack {
+    async fn push(&self, push: Push) -> Result<PushReply, SyncError> {
+        let reply = self.0.push(push).await;
+        let writer = self.1.blocking_writer().unwrap();
+        writer.execute("DELETE FROM _sync_records WHERE id <> 'a'", []).unwrap();
+        reply
+    }
+
+    async fn pull(&self, pull: Pull) -> Result<PullReply, SyncError> {
+        self.0.pull(pull).await
+    }
+}
+
+// The number a push was answered with was somebody else's afterwards.
+#[tokio::test]
+async fn a_number_from_before_an_older_copy_was_put_back_is_no_base() {
+    let db = Db::memory("sync-older-push", 2).unwrap();
+    let link = InMemory::new(start(&db, ConflictPolicy::ServerAuthority, Access::Owner), "ada");
+    let mut laptop = replica(1);
+    for id in ["a", "z1", "z2"] {
+        laptop.put(&note(id, "laptop's")).unwrap();
+    }
+    laptop.sync(&link).await.unwrap();
+    let epoch = laptop.epoch();
+    laptop.put(&note("n1", "laptop's")).unwrap();
+    laptop.sync(&PutBack(link.clone(), db)).await.unwrap();
+    assert_eq!((laptop.epoch(), laptop.list().len()), (epoch, 1), "it read again");
+
+    let mut phone = replica(2);
+    for id in ["p1", "p2", "n1"] {
+        phone.put(&note(id, "phone's")).unwrap();
+        phone.sync(&link).await.unwrap();
+    }
+    assert_eq!(phone.cursor(), 4, "the number that the laptop's had");
+    laptop.put(&note("n1", "laptop's again")).unwrap();
+    let report = laptop.sync(&link).await.unwrap();
+    assert_eq!((report.sent, report.refused), (0, 1));
+    assert_eq!(laptop.get("n1").unwrap().text, "phone's");
+    assert_eq!(laptop.conflicts().len(), 1);
+}
+
 // L9-F28: an older copy put back has the old epoch, and a number of it may
 // have been given to another write since.
 #[tokio::test]
