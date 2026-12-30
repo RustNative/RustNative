@@ -186,8 +186,9 @@ fn crack(url: &str) -> Result<Target, ServiceError> {
     })
 }
 
-/// The digest of the key the server of `request` presented.
-fn server_key(request: &Handle) -> Result<[u8; 32], ServiceError> {
+/// The digest of the key the server of `request` presented; `None` where no
+/// server presented one, over plain HTTP or as a proxy answered in its place.
+fn server_key(request: &Handle) -> Option<Result<[u8; 32], ServiceError>> {
     let mut context: *const CERT_CONTEXT = std::ptr::null();
     let mut size = u32::try_from(size_of::<*const CERT_CONTEXT>()).unwrap_or(0);
     // SAFETY: the option writes one `PCCERT_CONTEXT` into the buffer given,
@@ -201,7 +202,7 @@ fn server_key(request: &Handle) -> Result<[u8; 32], ServiceError> {
         )
     };
     if ok == 0 || context.is_null() {
-        return Err(last_error("reading the server certificate"));
+        return None;
     }
     // SAFETY: WinHTTP returned a valid certificate context, which we own
     // and free below; its encoded bytes live as long as it does.
@@ -215,7 +216,7 @@ fn server_key(request: &Handle) -> Result<[u8; 32], ServiceError> {
         CertFreeCertificateContext(context);
         digest
     };
-    digest.ok_or_else(|| ServiceError::new("the server's certificate could not be checked"))
+    Some(digest.ok_or_else(|| ServiceError::new("the server's certificate could not be checked")))
 }
 
 fn query_status(request: &Handle) -> Result<u16, ServiceError> {
@@ -461,10 +462,13 @@ fn expected_length(method: &Method, head: &HttpResponse) -> Result<Option<u64>, 
     Ok(length)
 }
 
+/// Reads the body, of at most `limit` bytes and all of the `expected` ones; of
+/// a proxy's answer that `WinHTTP` keeps the text of (`kept`), none may come.
 fn read_body(
     exchange: &mut Exchange,
     limit: usize,
     expected: Option<u64>,
+    kept: bool,
 ) -> Result<Vec<u8>, ServiceError> {
     const PART: u32 = 16 << 10;
     let mut body = Vec::new();
@@ -479,9 +483,9 @@ fn read_body(
         if read.is_empty() {
             let came = u64::try_from(body.len()).unwrap_or(u64::MAX);
             return match expected {
-                Some(length) if came < length => Err(ServiceError::new(format!(
-                    "the response stopped: {came} of its {length} bytes came"
-                ))),
+                Some(length) if came < length && !(kept && came == 0) => Err(ServiceError::new(
+                    format!("the response stopped: {came} of its {length} bytes came"),
+                )),
                 _ => Ok(body),
             };
         }
@@ -608,7 +612,9 @@ fn exchange(
     };
     exchange.finish(started, "WinHttpSendRequest")?;
     if let Some(digests) = digests {
-        if !digests.contains(&server_key(&exchange.handle)?) {
+        let key = server_key(&exchange.handle)
+            .ok_or_else(|| last_error("reading the server certificate"))??;
+        if !digests.contains(&key) {
             return Err(ServiceError::new(format!(
                 "{} presented a certificate that matches none of its pins",
                 target.host
@@ -652,16 +658,33 @@ fn send(
         },
         "WinHttpOpen",
     )?;
+    send_through(&session, pins, request, deadline)
+}
+
+/// [`send`], through a session that is open.
+fn send_through(
+    session: &Handle,
+    pins: &CertificatePins,
+    request: &HttpRequest,
+    deadline: Instant,
+) -> Result<HttpResponse, ServiceError> {
     let follow = request.redirect_policy() == Redirects::Follow;
     let mut request = request.clone();
     for _ in 0..=HttpRequest::MAX_REDIRECTS {
         let target = crack(request.url())?;
-        let mut answer = exchange(&session, pins, &target, &request, deadline)?;
+        let mut answer = exchange(session, pins, &target, &request, deadline)?;
         let head = HttpResponse::new(answer.status, answer.headers, Vec::new());
+        // A proxy that lets no secure request through answers it itself:
+        // `WinHTTP` hands over its status and headers, with the length of a
+        // text it keeps. No server has shown a certificate then, as each does
+        // that answers, also one that breaks off. (It makes an error of a
+        // redirect from there, which is not the server's to follow.)
+        let refused = target.secure && server_key(&answer.exchange.handle).is_none();
+        let follow = follow && !refused;
         let next = if follow { next_hop(&request, pins, &target.host, &head) } else { None };
         let Some(next) = next else {
             let length = expected_length(request.method(), &head)?;
-            let body = read_body(&mut answer.exchange, request.response_limit(), length)?;
+            let body = read_body(&mut answer.exchange, request.response_limit(), length, refused)?;
             return Ok(HttpResponse::new(head.status(), head.headers().to_vec(), body));
         };
         request = next?;
@@ -1194,6 +1217,67 @@ ok",
                 assert_eq!(error.contains(header), both, "{chunks:?}: {error}");
             }
         }
+    }
+
+    /// What a secure request with a body gets through a proxy that answers it
+    /// with `status` (and headers) and a text, and the first line of each of
+    /// the requests, up to `count`, that the proxy heard.
+    fn through_a_proxy(
+        status: &'static str,
+        count: usize,
+    ) -> (Result<HttpResponse, ServiceError>, Vec<String>) {
+        use windows_sys::Win32::Networking::WinHttp::WINHTTP_ACCESS_TYPE_NAMED_PROXY;
+        let (port, proxy) = serve(count, move |_, _| {
+            format!("HTTP/1.1 {status}\r\nContent-Length: 4\r\nConnection: close\r\n\r\nwhy?")
+                .into_bytes()
+        });
+        // The proxy is this session's alone.
+        let (agent, by) = (wide("test"), wide(&format!("127.0.0.1:{port}")));
+        // SAFETY: nul-terminated agent and proxy, live for the call.
+        let session = unsafe {
+            WinHttpOpen(
+                agent.as_ptr(),
+                WINHTTP_ACCESS_TYPE_NAMED_PROXY,
+                by.as_ptr(),
+                std::ptr::null(),
+                WINHTTP_FLAG_ASYNC,
+            )
+        };
+        let session = Handle::new(session, "WinHttpOpen").unwrap();
+        let request =
+            HttpRequest::new(Method::Post, "https://private.example/").body(b"x".to_vec());
+        let deadline = request.deadline_from(Instant::now());
+        let outcome = send_through(&session, &CertificatePins::new(), &request, deadline);
+        let seen = finish(port, count, proxy);
+        let first = |it: &String| it.lines().next().map(str::to_owned);
+        (outcome, seen.iter().filter_map(first).collect())
+    }
+
+    // Found with the trial of the sign-ins: the application got "the response
+    // stopped: 0 of its 4 bytes came" in place of the proxy's answer.
+    #[test]
+    fn a_proxys_refusal_of_a_secure_request_is_the_answer() {
+        for (status, line) in [
+            (403, "403 No\r\nX-Proxy: yes"),
+            (407, "407 No\r\nX-Proxy: yes"),
+            (502, "502 No\r\nX-Proxy: yes"),
+        ] {
+            let (outcome, seen) = through_a_proxy(line, 1);
+            assert_eq!(seen, ["CONNECT private.example:443 HTTP/1.1"], "{status}");
+            let answer = outcome.unwrap_or_else(|error| panic!("{status}: {error}"));
+            assert_eq!((answer.status(), answer.body_bytes()), (status, &b""[..]));
+            let headers = answer.headers();
+            assert!(headers.iter().any(|(name, value)| name == "X-Proxy" && value == "yes"));
+        }
+    }
+
+    // `WinHTTP` makes an error of it. Followed, it would send the request to
+    // wherever whoever sits at the proxy names, as the server's own redirect.
+    #[test]
+    fn a_proxys_redirect_of_a_secure_request_is_not_followed() {
+        let (outcome, seen) = through_a_proxy("307 Moved\r\nLocation: https://other.example/", 2);
+        assert!(outcome.is_err(), "{outcome:?}");
+        assert_eq!(seen, ["CONNECT private.example:443 HTTP/1.1"]);
     }
 
     // `WinHTTP` reads five bytes of each of the first two.

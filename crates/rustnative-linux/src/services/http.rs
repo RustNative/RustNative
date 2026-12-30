@@ -1025,6 +1025,27 @@ mod tests {
         assert!(error.contains("none of its pinned keys"), "{error}");
     }
 
+    // Found on Windows, where it was an error that not all of it came. libsoup
+    // hands on no more of it than the status, so that nothing is missed, and no
+    // redirect of whoever sits at the proxy is followed as the server's own.
+    #[test]
+    fn a_proxys_refusal_of_a_secure_request_is_the_answer() {
+        for status in [403, 407, 502, 307] {
+            let (port, proxy) = serve(2, move |_| {
+                format!("HTTP/1.1 {status} No\r\nLocation: https://other.example/\r\nContent-Length: 4\r\nConnection: close\r\n\r\nwhy?")
+                    .into_bytes()
+            });
+            let resolver =
+                gio::SimpleProxyResolver::new(Some(&format!("http://127.0.0.1:{port}")), [""; 0]);
+            SESSION.with(|session| session.set_proxy_resolver(Some(&resolver)));
+            let request = HttpRequest::get("https://private.example/");
+            let outcome = on_a_context(send("test", &CertificatePins::new(), &request));
+            assert_eq!(finish(port, 2, proxy), 1, "{status}: the proxy was asked once");
+            let told = outcome.map(|answer| (answer.status(), answer.headers().len()));
+            assert_eq!(told, Ok((status, 0)), "the status alone");
+        }
+    }
+
     // U44's review A1: a host written another way than its pin was looked up
     // as one without pins, and connected to. On the first hop and on a later.
     #[test]
