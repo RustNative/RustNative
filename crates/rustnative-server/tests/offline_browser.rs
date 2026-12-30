@@ -1025,7 +1025,7 @@ fn a_page_gone_back_to_after_another_signed_in_begins_anew() {
     let count = "document.getElementById('i0-count').textContent";
     let ready = "document.documentElement?.hasAttribute('data-rn-ready') === true";
     let back = |path: &str| {
-        page.eval("history.back()").unwrap();
+        page.back().unwrap();
         page.wait_until(&format!("location.pathname === '{path}' && {ready}"), WAIT).unwrap();
         // It has its own entry's place by then, and what that gave it.
         page.wait_until("document.getElementById('i0-count') !== null", WAIT).unwrap();
@@ -1055,7 +1055,15 @@ fn a_page_gone_back_to_after_another_signed_in_begins_anew() {
     page.wait_until(&format!("{count} === '1'"), WAIT).unwrap();
     go("/tinted");
     page.eval("fetch('/sign-in/carol').then((answer) => answer.text())").unwrap();
+    // This step loads no document: the page being left has the address at once,
+    // is ready, and has a counter at 0, all that `back` waits for.
+    page.eval(
+        "document.addEventListener('rn:navigated', () => { globalThis.came = true; }, \
+           { once: true })",
+    )
+    .unwrap();
     back("/");
+    page.wait_until("globalThis.came === true", WAIT).unwrap();
     assert_eq!(page.eval(count).unwrap(), "0", "Bob's is not Carol's");
 }
 

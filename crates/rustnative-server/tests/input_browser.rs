@@ -1029,13 +1029,13 @@ fn input_navigation_and_services_in_a_browser() {
     nav.wait_until("document.getElementById('i0-value')?.textContent === '0'", WAIT).unwrap();
     nav.click("#i0-inc").unwrap();
     nav.wait_until("document.getElementById('i0-value').textContent === '1'", WAIT).unwrap();
-    nav.eval("history.back()").unwrap();
+    nav.back().unwrap();
     nav.wait_until(
         "location.pathname === '/a' && document.getElementById('i0-value')?.textContent === '3'",
         WAIT,
     )
     .unwrap();
-    nav.eval("history.forward()").unwrap();
+    nav.forward().unwrap();
     nav.wait_until(
         "location.pathname === '/b' && document.getElementById('i0-value')?.textContent === '1'",
         WAIT,

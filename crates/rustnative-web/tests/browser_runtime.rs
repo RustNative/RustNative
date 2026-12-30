@@ -485,7 +485,7 @@ fn a_long_list_is_where_it_was_after_a_reload_and_after_going_back() {
 
     page.eval("document.getElementById('go').click()").unwrap();
     page.wait_until("document.querySelector('h1')?.textContent === 'Q'", WAIT).unwrap();
-    page.eval("history.back()").unwrap();
+    page.back().unwrap();
     page.wait_until("document.getElementById('i0-list')", WAIT).unwrap();
     ready(&page);
     page.eval("settled()").unwrap();
@@ -935,7 +935,7 @@ fn a_page_left_before_its_island_began_keeps_what_it_was_left_with() {
     for _ in 0..2 {
         page.eval("globalThis.before = true").unwrap();
         page.goto(&site.server.url("/away")).unwrap();
-        page.eval("history.back()").unwrap();
+        page.back().unwrap();
         page.wait_until(waits, WAIT).unwrap();
     }
     page.eval("go()").unwrap();
@@ -982,7 +982,7 @@ await defineElement('x-list', make, { count: 100000, range: { first: 0, last_exc
     for round in 0..2 {
         page.eval("document.getElementById('go').click()").unwrap();
         page.wait_until("document.querySelector('h1')?.textContent === 'Q'", WAIT).unwrap();
-        page.eval("history.back()").unwrap();
+        page.back().unwrap();
         page.wait_until(&come, WAIT).unwrap();
         assert_eq!(page.eval(&places).unwrap(), json!([20_000, 40_000]), "gone back {round}");
     }
@@ -1097,13 +1097,13 @@ fn back_shows_the_page_the_address_names() {
     page.wait_until("location.hash === '#s'", WAIT).unwrap();
     click("go");
     shows("Q");
-    page.eval("history.back()").unwrap();
+    page.back().unwrap();
     page.wait_until("location.pathname === '/p'", WAIT).unwrap();
     shows("P");
     page.wait_until("document.getElementById('i0-count')?.textContent === '1'", WAIT).unwrap();
     // To the entry before the fragment: the same page, not fetched again.
     page.eval("document.body.dataset.same = 'yes'").unwrap();
-    page.eval("history.back()").unwrap();
+    page.back().unwrap();
     page.wait_until("location.hash === ''", WAIT).unwrap();
     assert_eq!(page.eval("document.body.dataset.same").unwrap(), "yes");
 
@@ -1470,7 +1470,7 @@ fn what_a_page_was_left_with_goes_to_its_own_person_only() {
         page.eval("document.getElementById('i1-act').click()").unwrap();
         assert_eq!(gone_to(&page, "/next"), "ada at /next");
         assert_eq!(page.eval("globalThis.told ?? []").unwrap(), json!([]), "of the page before");
-        page.eval("history.back()").unwrap();
+        page.back().unwrap();
         shows(&page, "/", "ada");
         page.wait_until(&format!("{count} === '1'"), WAIT).unwrap();
 
@@ -1483,7 +1483,7 @@ fn what_a_page_was_left_with_goes_to_its_own_person_only() {
             page.eval("document.getElementById('i0-add').click()").unwrap();
             page.wait_until(&format!("{count} === '1'"), WAIT).unwrap();
         }
-        page.eval("history.back()").unwrap();
+        page.back().unwrap();
         shows(&page, "/", "bob");
         assert_eq!(page.eval(count).unwrap(), "0", "a page of its own for each: {whole}");
         let left = page.eval("JSON.stringify(sessionStorage)").unwrap();
@@ -1496,7 +1496,7 @@ fn what_a_page_was_left_with_goes_to_its_own_person_only() {
     click(&page, "add");
     gone_to(&page, "/next");
     signed_in("bob");
-    page.eval("history.back()").unwrap();
+    page.back().unwrap();
     shows(&page, "/", "bob");
     assert_eq!(page.eval(count).unwrap(), "0");
 }
@@ -2199,7 +2199,7 @@ fn second_build(site: &Site) -> Page {
     .unwrap();
     shows(&page, "/next", "two");
     // And back: the first build's page, if the browser kept it whole.
-    page.eval("history.back()").unwrap();
+    page.back().unwrap();
     page.wait_until(
         "location.pathname === '/' && globalThis.build === document.querySelector('h1')?.textContent",
         WAIT,

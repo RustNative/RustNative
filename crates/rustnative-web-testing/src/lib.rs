@@ -1060,6 +1060,34 @@ impl Page {
         Ok(result.pointer("/result/value").cloned().unwrap_or(Value::Null))
     }
 
+    /// Goes back in the page's history, as its own script does. The page may
+    /// be gone before it has answered, which is what was asked for: wait next
+    /// for something that only the page gone back to has.
+    ///
+    /// # Errors
+    ///
+    /// The browser did not take the step.
+    pub fn back(&self) -> Result<()> {
+        self.leave("history.back()")
+    }
+
+    /// As [`Page::back`], forward.
+    ///
+    /// # Errors
+    ///
+    /// The browser did not take the step.
+    pub fn forward(&self) -> Result<()> {
+        self.leave("history.forward()")
+    }
+
+    /// Evaluates `expression`, which the page may be left by.
+    fn leave(&self, expression: &str) -> Result<()> {
+        match self.eval(expression) {
+            Err(Error::Protocol(error)) if error.contains(NAVIGATED) => Ok(()),
+            answer => answer.map(drop),
+        }
+    }
+
     /// Waits until `expression` is truthy. The page may load another one
     /// meanwhile: what was being evaluated in the page that went is asked
     /// again in the one that came. While that one has no root element yet,

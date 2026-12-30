@@ -101,6 +101,33 @@ fn a_wait_goes_on_in_the_page_that_comes() {
     page.wait_until(came, Duration::from_secs(10)).unwrap();
 }
 
+// A page that was gone back from before it had answered failed the test, now
+// and then. Here it answers only once it is gone, so each time.
+#[test]
+fn a_page_may_be_gone_before_it_has_answered_a_step_back() {
+    let name = "a_page_may_be_gone_before_it_has_answered_a_step_back";
+    // A WebDriver server says it in other words, and may ask the script again.
+    let Some(browser) = browser_with_or_skip(name, &["Target.getTargets"]) else { return };
+    let server = StaticServer::start().unwrap();
+    let page = browser.page().unwrap();
+    for path in ["/one", "/two"] {
+        let slow = "for (const step of ['back', 'forward']) { const go = history[step]; \
+             history[step] = () => { go.call(history); return new Promise(() => {}); }; }";
+        let html = format!("<!doctype html><title>{path}</title><script>{slow}</script>");
+        server.set(path, Response::ok("text/html", html));
+        page.goto(&server.url(path)).unwrap();
+    }
+    let at = |path: &str| page.wait_until(&format!("document.title === '{path}'"), WAIT).unwrap();
+    page.back().unwrap();
+    at("/one");
+    page.forward().unwrap();
+    at("/two");
+    // A script of the test's own is told so.
+    let told = page.eval("history.back()");
+    assert!(matches!(told, Err(Error::Protocol(_))), "{told:?}");
+    at("/one");
+}
+
 // A page just loaded has no root element for a moment. A test that waited for
 // an attribute of it failed then, now and then.
 #[test]
