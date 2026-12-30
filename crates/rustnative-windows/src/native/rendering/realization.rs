@@ -1134,6 +1134,12 @@ impl Renderer {
             return;
         }
 
+        let list = match object {
+            super::super::registry::NativeObject::Control { hwnd, tag: "listbox", .. } => {
+                Some(*hwnd).filter(|list| super::native_controls::shows_no_entry(*list))
+            }
+            _ => None,
+        };
         // The layout engine always returns rectangles relative to the native
         // parent. Scrolling is deliberately NOT part of those rectangles;
         // see `super::scrolling`.
@@ -1155,6 +1161,9 @@ impl Renderer {
         // next layout pass, and there is no caller that could act on a
         // single control failing to move.
         best_effort(moved, "SetWindowPos(layout)", "the control keeps its previous geometry");
+        if let Some(list) = list {
+            super::native_controls::show_chosen(list);
+        }
         if let super::super::registry::NativeObject::Control {
             hwnd,
             companion: Some(companion),

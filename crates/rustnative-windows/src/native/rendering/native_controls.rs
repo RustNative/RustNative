@@ -32,11 +32,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BM_SETDONTCLICK, BS_CHECKBOX, BS_MULTILINE, BS_RADIOBUTTON,
     CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CBS_DROPDOWNLIST, CreateWindowExW,
     ES_AUTOVSCROLL, ES_LEFT, ES_MULTILINE, ES_NUMBER, ES_WANTRETURN, GWL_STYLE, GetWindowLongPtrW,
-    LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY,
-    SendMessageW, SetWindowLongPtrW, SetWindowTextW, WS_BORDER, WS_CHILD, WS_VISIBLE, WS_VSCROLL,
+    LB_ADDSTRING, LB_GETCURSEL, LB_GETITEMHEIGHT, LB_RESETCONTENT, LB_SETCURSEL, LB_SETTOPINDEX,
+    LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, SendMessageW, SetWindowLongPtrW, SetWindowTextW, WS_BORDER,
+    WS_CHILD, WS_VISIBLE, WS_VSCROLL,
 };
 
-use super::super::util::{module_instance, wide, window_text};
+use super::super::util::{client_rect, module_instance, wide, window_text};
 use super::super::win32::{best_effort, ignored_by_contract, informational};
 
 /// `TBM_GETPOS` (`WM_USER`), which `windows-sys` does not name.
@@ -359,6 +360,26 @@ fn set_items(hwnd: HWND, reset: u32, add: u32, items: &[String]) {
         let text = wide(item);
         send(hwnd, add, 0, text.as_ptr() as isize);
     }
+}
+
+/// Whether not one entry of the list box `hwnd` fits into it, as before its
+/// first layout. What is chosen in one then, Windows scrolls past, out of
+/// sight.
+pub(crate) fn shows_no_entry(hwnd: HWND) -> bool {
+    let entry = send(hwnd, LB_GETITEMHEIGHT, 0, 0);
+    client_rect(hwnd)
+        .is_some_and(|rect| isize::try_from(rect.bottom).is_ok_and(|height| height < entry))
+}
+
+/// Scrolls the list box `hwnd` to what is chosen in it, or to its top.
+pub(crate) fn show_chosen(hwnd: HWND) {
+    let chosen = send(hwnd, LB_GETCURSEL, 0, 0);
+    crate::native::context::quietly(|| {
+        send(hwnd, LB_SETTOPINDEX, 0, 0);
+        if let Ok(chosen) = usize::try_from(chosen) {
+            send(hwnd, LB_SETCURSEL, chosen, 0);
+        }
+    });
 }
 
 /// `date` as a date picker takes it, or `None` before 1601, where Windows'

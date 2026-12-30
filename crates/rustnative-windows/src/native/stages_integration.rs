@@ -13,8 +13,8 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Controls::{EM_CANUNDO, EM_GETPASSWORDCHAR};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    ES_PASSWORD, GWL_STYLE, GetWindowLongPtrW, InternalGetWindowText, LB_GETTOPINDEX,
-    LB_SETTOPINDEX, WM_CHAR, WM_GETFONT, WS_VISIBLE,
+    ES_PASSWORD, GWL_STYLE, GetWindowLongPtrW, InternalGetWindowText, LB_GETITEMHEIGHT,
+    LB_GETTOPINDEX, LB_SETTOPINDEX, WM_CHAR, WM_GETFONT, WS_VISIBLE,
 };
 
 use super::harness::NativeHarness;
@@ -667,6 +667,39 @@ fn a_recycled_list_is_at_its_top() {
         assert!(before.contains(&list), "the row's window is recycled");
         assert_eq!(harness.send(list, LB_GETTOPINDEX, 0, 0), 0, "row {row}");
     }
+}
+
+// A list is filled before it has a height, and Windows then scrolled past
+// what is chosen in it: it opened without the entry it was given.
+#[test]
+fn a_list_opens_with_its_chosen_entry_in_sight() {
+    for chosen in [None, Some(0), Some(1), Some(60), Some(99)] {
+        let view: fn(usize) -> Node = match chosen {
+            None => |_| list_of_a_hundred(None),
+            Some(0) => |_| list_of_a_hundred(Some(0)),
+            Some(1) => |_| list_of_a_hundred(Some(1)),
+            Some(60) => |_| list_of_a_hundred(Some(60)),
+            Some(_) => |_| list_of_a_hundred(Some(99)),
+        };
+        let (mut application, _) = application(view);
+        // SAFETY: `application` outlives `harness`.
+        let mut harness = unsafe { NativeHarness::attach(&mut application) };
+        let list = control(&harness, "entries");
+        assert_eq!(super::rendering::native_controls::selection(list, true), chosen);
+        let top = harness.send(list, LB_GETTOPINDEX, 0, 0);
+        let height = super::util::client_rect(list).expect("a live window").bottom;
+        let fit =
+            isize::try_from(height).expect("a height") / harness.send(list, LB_GETITEMHEIGHT, 0, 0);
+        assert!((2..90).contains(&fit), "{fit} entries fit");
+        let chosen = isize::try_from(chosen.unwrap_or(0)).expect("an entry");
+        assert!((top..top + fit).contains(&chosen), "{chosen} of {top} and the {fit} from it on");
+        assert!(chosen > 1 || top == 0, "{chosen} is seen from the top: {top}");
+    }
+}
+
+fn list_of_a_hundred(selected: Option<usize>) -> Node {
+    let items = (0..100).map(|item| format!("item {item}")).collect();
+    Node::control("entries", Control::ListBox { items, selected })
 }
 
 // Re-review R3, where the keyboard is in the control's companion.
