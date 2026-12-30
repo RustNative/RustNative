@@ -394,7 +394,7 @@ impl Component for Faulty {
 fn faults_in(view: fn() -> Node) -> Vec<String> {
     let measurer = HeadlessMeasurer::with_text_scale(1.0);
     let mut app =
-        HeadlessApp::launch(Window::new("faulty", Size::new(480, 600)), move || Faulty::new(view))
+        HeadlessApp::launch(Window::new("faulty", Size::new(480, 800)), move || Faulty::new(view))
             .with_measurer(measurer);
     check_app("faulty", &mut app, measurer, false)
 }
