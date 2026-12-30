@@ -56,8 +56,8 @@ use std::time::Duration;
 
 use rustnative_core::WindowId;
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, ERROR_TIMEOUT, GetLastError, HWND,
-    LPARAM, LRESULT, SetLastError, WPARAM,
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_INVALID_WINDOW_HANDLE, ERROR_SUCCESS,
+    ERROR_TIMEOUT, GetLastError, HWND, LPARAM, LRESULT, SetLastError, WPARAM,
 };
 use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -68,10 +68,10 @@ use windows_sys::Win32::System::Threading::{
     CreateMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, GWLP_USERDATA,
-    GetWindowLongPtrW, GetWindowThreadProcessId, HWND_MESSAGE, IsIconic, RegisterClassW,
-    SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOW, SendMessageTimeoutW, SetForegroundWindow,
-    SetWindowLongPtrW, ShowWindow, WM_APP, WM_CLOSE, WM_COPYDATA, WNDCLASSW, WSF_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, GetWindowThreadProcessId,
+    HWND_MESSAGE, IsIconic, RegisterClassW, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOW,
+    SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_APP, WM_CLOSE, WM_COPYDATA, WNDCLASSW,
+    WSF_VISIBLE,
 };
 
 use super::util::{error_box, module_instance, post, wide};
@@ -83,9 +83,6 @@ pub(crate) const WM_FRAMEWORK_DEEP_LINK: u32 = WM_APP + 6;
 /// Identifies a deep-link `WM_COPYDATA` among any others the window might
 /// receive: "RNDL".
 const COPY_DATA_TAG: usize = 0x524E_444C;
-
-/// What a listener's window data says once its instance ends.
-const ENDING: isize = 1;
 
 thread_local! {
     /// Links received and not yet delivered.
@@ -119,13 +116,10 @@ pub(crate) struct Instance {
 
 impl Drop for Instance {
     fn drop(&mut self) {
-        // SAFETY: the window `listen` created on this thread, whose data is
-        // this module's own.
-        unsafe {
-            // First: a launch that waits for an answer gets it from in there.
-            SetWindowLongPtrW(self.listener, GWLP_USERDATA, ENDING);
-            ignored_by_contract(DestroyWindow(self.listener));
-        }
+        // A launch that waits for an answer gets 0 now, without the window
+        // hearing of it: nothing was taken.
+        // SAFETY: the window `listen` created on this thread.
+        ignored_by_contract(unsafe { DestroyWindow(self.listener) });
     }
 }
 
@@ -164,8 +158,6 @@ pub(crate) fn launch(app_id: &str, url: &str) -> Result<Launch, crate::Error> {
                 Ok(true) => return Ok(Launch::HandedOver),
                 // It is ending, and the name is free in a moment.
                 Ok(false) => {}
-                // It ended without an answer.
-                Err(_) if !runs_this_application(listener) => {}
                 Err(error) => return Err(not_taken(app_id, error)),
             }
         }
@@ -408,7 +400,7 @@ fn executable_of(id: u32) -> Option<PathBuf> {
 }
 
 /// Sends `url` to a running instance's `listener`. Whether it was taken: an
-/// instance that ends takes nothing.
+/// instance that ends, or has ended, takes nothing.
 fn hand_over(listener: HWND, url: &str) -> Result<bool, crate::Error> {
     /// How long an instance that is busy, not hung, is waited for.
     const PATIENCE_MS: u32 = 10_000;
@@ -435,8 +427,11 @@ fn hand_over(listener: HWND, url: &str) -> Result<bool, crate::Error> {
             &raw mut taken,
         )
     } != 0;
-    must_succeed(sent, "SendMessageTimeoutW(the running instance)")?;
-    Ok(taken != 0)
+    match must_succeed(sent, "SendMessageTimeoutW(the running instance)") {
+        // It ended after it was found.
+        Err(crate::Error::WindowsApi { code: ERROR_INVALID_WINDOW_HANDLE, .. }) => Ok(false),
+        sent => sent.map(|()| taken != 0),
+    }
 }
 
 unsafe extern "system" fn listener_proc(
@@ -459,14 +454,10 @@ fn listener_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
         // SAFETY: exactly what Win32 delivered.
         return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
     }
-    // SAFETY: the data of this window, which only `Instance` sets; and for
-    // `WM_COPYDATA`, `lParam` points to a `COPYDATASTRUCT` valid for the
-    // duration of this call.
-    let (ending, data) = unsafe {
-        (GetWindowLongPtrW(hwnd, GWLP_USERDATA) == ENDING, &*(lparam as *const COPYDATASTRUCT))
-    };
-    // Nobody would deliver a link any more.
-    if ending || data.dwData != COPY_DATA_TAG {
+    // SAFETY: for `WM_COPYDATA`, `lParam` points to a `COPYDATASTRUCT` valid
+    // for the duration of this call.
+    let data = unsafe { &*(lparam as *const COPYDATASTRUCT) };
+    if data.dwData != COPY_DATA_TAG {
         return 0;
     }
     let units = usize::try_from(data.cbData / 2).unwrap_or(0);
@@ -1148,5 +1139,10 @@ mod tests {
             ending.join().unwrap();
             assert!(matches!(launched, Ok(Launch::Instance(_))), "killed {killed}: {launched:?}");
         }
+        // One that ended after it was found and before it was called.
+        let listener = listen(&format!("dev.rustnative.Ended{}", std::process::id()));
+        drop(Instance { _mutex: None, listener });
+        let taken = hand_over(listener, "myapp://open/7");
+        assert!(matches!(taken, Ok(false)), "{taken:?}");
     }
 }
