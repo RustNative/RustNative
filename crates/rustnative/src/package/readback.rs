@@ -51,6 +51,34 @@ fn described(reader: &Path, bytes: &[u8], extension: &str) -> Vec<String> {
     lines
 }
 
+/// Says what `test` left out, also in a run that shows no output of the
+/// tests that pass: the gate names it at its end.
+fn say(test: &str, left_out: &str) {
+    use std::io::Write as _;
+    writeln!(std::io::stderr(), "\nskipped {test}: {left_out}").unwrap();
+}
+
+/// Each name an mtree gives with a digest, and the digest, sorted.
+fn digests<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<(&'a str, &'a str)> {
+    let mut found: Vec<_> = lines
+        .filter_map(|line| {
+            let digest = line.split_once(" sha256digest=")?.1;
+            Some((line.split(' ').next()?, digest.split(' ').next()?))
+        })
+        .collect();
+    found.sort_unstable();
+    found
+}
+
+/// The text in `bytes`, which are gzip's.
+fn unzipped(bytes: &[u8]) -> String {
+    let path = std::env::temp_dir().join(format!("rustnative-unzipped-{}.gz", std::process::id()));
+    std::fs::write(&path, bytes).unwrap();
+    let text = answer(Command::new("gzip").arg("-dc").arg(&path));
+    std::fs::remove_file(&path).unwrap();
+    String::from_utf8(text).unwrap()
+}
+
 /// The `key = value` lines of a `.PKGINFO`, as pacman takes them apart: at
 /// the first `=`, without the spaces around each side.
 fn fields(info: &[u8]) -> Vec<(String, String)> {
@@ -214,6 +242,26 @@ proptest! {
         // one the package brings along, which leaves out only itself.
         let mut found = described(&reader, &package, "pkg.tar");
         found.retain(|line| !line.starts_with("./.MTREE "));
-        prop_assert_eq!(described(&reader, &data[..own - info.len()], "mtree.gz"), found);
+        let mut brought = described(&reader, &data[..own - info.len()], "mtree.gz");
+        if cfg!(target_os = "macos") {
+            // The one of macOS (3.7.4) counts the digests of an mtree anew,
+            // from files that are not there: these are read from the
+            // package's own lines.
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                say(
+                    "package::readback::property_a_pacman_packages_metadata_is_what_it_holds",
+                    "libarchive's reading of the digests, which this system's counts anew instead",
+                );
+            });
+            let given = unzipped(&data[..own - info.len()]);
+            let given = digests(given.lines());
+            prop_assert_eq!(given.len(), files.len() + 1, "each file's, and `.PKGINFO`'s");
+            prop_assert_eq!(given, digests(found.iter().map(String::as_str)));
+            for line in brought.iter_mut().chain(&mut found) {
+                line.truncate(line.find(" sha256digest=").unwrap_or(line.len()));
+            }
+        }
+        prop_assert_eq!(brought, found);
     }
 }
