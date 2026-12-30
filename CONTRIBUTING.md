@@ -145,6 +145,10 @@ Each backend is verified on its own host:
 GTK backend's own tests (`--exclude rustnative-linux`); run them through
 `tools/linux-session.sh` instead.
 
+The GTK tests write the clipboard of the display they run on, so on your own
+desktop start them through `tools/linux-session.sh xvfb` (or `wayland`), and
+the Android tests write the clipboard of the device.
+
 ## Releasing
 
 Every crate under `crates/` goes to crates.io, all under one version; every

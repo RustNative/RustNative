@@ -1474,6 +1474,10 @@ rather than failing or quietly passing, and CI runs them explicitly:
 cargo test --workspace -- --ignored
 ```
 
+On a desktop in use that moves the real mouse and types. The clipboard tests
+fail there without opening the clipboard, whose content they would replace:
+they run in a window station of their own, or in CI.
+
 ## Roadmap
 
 The complete master roadmap—including completed milestones, architectural invariants, and all planned future stages—is maintained in [`PLAN.md`](PLAN.md).

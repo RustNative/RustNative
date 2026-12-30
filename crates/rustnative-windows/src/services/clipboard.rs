@@ -51,13 +51,48 @@ fn unavailable(doing: &str, error: std::io::Error) -> rustnative_core::ServiceEr
         .with_source(error)
 }
 
+/// Holds the clipboard for one test ([`test_lock`]).
+#[cfg(all(test, windows))]
+pub(crate) struct TestLock {
+    _clipboard: std::sync::MutexGuard<'static, ()>,
+    _exclusive: crate::native::harness::Exclusive,
+}
+
 /// Serializes every test that touches the system clipboard: it is one
 /// process-wide (indeed system-wide) resource, and the test harness runs
 /// tests concurrently.
+///
+/// The harness's lock comes first, in every test alike, and is held: with it a
+/// driver puts the process on another window station for a while
+/// (`guarantees_integration`), whose name would then be the one found here.
+///
+/// # Panics
+///
+/// The clipboard is, or may be, that of the person at this PC, whom a test
+/// would cost what they copied. CI has nobody's.
 #[cfg(all(test, windows))]
-pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn test_lock() -> TestLock {
+    let _exclusive = crate::native::harness::exclusive();
+    let (station, ci) = crate::native::harness::where_the_tests_run();
+    lock_on(station.as_deref(), ci)
+}
+
+/// [`test_lock`], on the window station called `station` (`None`: Windows did
+/// not tell its name), run by CI or not.
+#[cfg(all(test, windows))]
+fn lock_on(station: Option<&str>, ci: bool) -> TestLock {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    let allowed = station
+        .is_some_and(|name| !name.is_empty() && (ci || !name.eq_ignore_ascii_case("WinSta0")));
+    assert!(
+        allowed,
+        "this test would empty the clipboard of the person at this PC: it runs on the window \
+         station {station:?}, and theirs is `WinSta0`. Nothing was opened. Run it in a window \
+         station of its own, which has a clipboard of its own, or in CI"
+    );
+    let exclusive = crate::native::harness::exclusive();
+    let clipboard = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    TestLock { _clipboard: clipboard, _exclusive: exclusive }
 }
 
 #[cfg(all(test, windows))]
@@ -65,6 +100,25 @@ mod tests {
     use rustnative_core::ClipboardService;
 
     use super::*;
+
+    /// Opens no clipboard: only the decision is made, for names given to it.
+    #[test]
+    fn a_test_is_refused_the_clipboard_of_the_person_at_the_pc() {
+        let (here, _) = crate::native::harness::where_the_tests_run();
+        assert!(here.is_some_and(|name| !name.is_empty()), "Windows tells the name");
+        let own = Some("Service-0x0-3e7$");
+        for (station, ci) in [(own, false), (own, true), (Some("WinSta0"), true)] {
+            drop(lock_on(station, ci));
+        }
+        let persons = [Some("WinSta0"), Some("winsta0"), Some(""), None].map(|name| (name, false));
+        for (station, ci) in persons.into_iter().chain([(Some(""), true), (None, true)]) {
+            let refused = std::panic::catch_unwind(|| drop(lock_on(station, ci)));
+            let refused = refused.expect_err("the clipboard may be the person's");
+            let why = refused.downcast_ref::<String>().map_or("", String::as_str);
+            assert!(why.contains("the person at this PC"), "{station:?}, {ci}: {why}");
+            assert!(why.contains("a window station of its own"), "{station:?}, {ci}: {why}");
+        }
+    }
 
     // One thread's close closed the clipboard another thread of the process
     // was reading, and the reader then took it for empty, or read text the

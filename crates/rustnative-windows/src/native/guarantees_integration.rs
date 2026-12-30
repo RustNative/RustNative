@@ -14,8 +14,8 @@ use rustnative_core::{
 use windows::Win32::UI::Accessibility::{IUIAutomationInvokePattern, UIA_InvokePatternId};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::System::StationsAndDesktops::{
-    CloseWindowStation, CreateWindowStationW, GetProcessWindowStation, GetUserObjectInformationW,
-    HWINSTA, OpenWindowStationW, SetProcessWindowStation, UOI_NAME,
+    CloseWindowStation, CreateWindowStationW, GetProcessWindowStation, HWINSTA, OpenWindowStationW,
+    SetProcessWindowStation,
 };
 use windows_sys::Win32::UI::Controls::EM_SETSEL;
 use windows_sys::Win32::UI::Input::Ime::{
@@ -34,7 +34,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::dpi;
-use super::harness::NativeHarness;
+use super::harness::{NativeHarness, station_name};
 use super::input_integration::client_point;
 use super::registry::NativeObject;
 use super::uia_integration::{element, with_client};
@@ -76,30 +76,13 @@ impl OwnClipboard {
         // From here on `Drop` puts the person's back.
         let this = Self { persons, own };
         // By their names: one station can have two handles.
-        assert_ne!(station_name(own), station_name(persons), "it is not the person's");
+        let names = [own, persons].map(|station| station_name(station).expect("its name"));
+        assert_ne!(names[0], names[1], "it is not the person's");
         // SAFETY: `own` is a live window station handle.
         let switched = unsafe { SetProcessWindowStation(own) } != 0;
         assert!(switched, "using it: {}", std::io::Error::last_os_error());
         this
     }
-}
-
-fn station_name(station: HWINSTA) -> String {
-    let mut name = [0_u16; 256];
-    let size = u32::try_from(size_of_val(&name)).unwrap();
-    // SAFETY: a live window station handle, and a buffer of the size stated;
-    // the length needed is not asked for.
-    let told = unsafe {
-        GetUserObjectInformationW(
-            station,
-            UOI_NAME,
-            name.as_mut_ptr().cast(),
-            size,
-            std::ptr::null_mut(),
-        )
-    };
-    assert!(told != 0, "a window station's name: {}", std::io::Error::last_os_error());
-    String::from_utf16_lossy(name.split(|unit| *unit == 0).next().unwrap_or_default())
 }
 
 // U51k second review 9: the handles were compared, and two handles of one
@@ -111,7 +94,8 @@ fn a_second_handle_to_the_persons_window_station_is_not_a_station_of_our_own() {
     let _exclusive = super::harness::exclusive();
     // SAFETY: no arguments; the handle is the process's and is not closed.
     let persons = unsafe { GetProcessWindowStation() };
-    let name: Vec<u16> = station_name(persons).encode_utf16().chain([0]).collect();
+    let name: Vec<u16> =
+        station_name(persons).expect("its name").encode_utf16().chain([0]).collect();
     // SAFETY: `name` is terminated and lives through the call.
     let second = unsafe { OpenWindowStationW(name.as_ptr(), 0, ACCESS) };
     assert!(!second.is_null() && second != persons, "{}", std::io::Error::last_os_error());

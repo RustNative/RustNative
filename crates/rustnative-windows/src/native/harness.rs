@@ -51,6 +51,9 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use rustnative_core::{Application, NodeId, WindowId};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows_sys::Win32::System::StationsAndDesktops::{
+    GetProcessWindowStation, GetUserObjectInformationW, HWINSTA, UOI_NAME,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsWindow, MSG, PM_REMOVE, PeekMessageW, SendMessageW, WM_CLOSE, WM_COMMAND, WM_KEYDOWN,
     WM_TIMER,
@@ -127,6 +130,37 @@ pub(crate) fn exclusive() -> Exclusive {
         held.0 += 1;
     });
     Exclusive(std::marker::PhantomData)
+}
+
+/// The name of a window station.
+pub(crate) fn station_name(station: HWINSTA) -> std::io::Result<String> {
+    let mut name = [0_u16; 256];
+    let size = u32::try_from(size_of_val(&name)).map_err(std::io::Error::other)?;
+    // SAFETY: a window station handle, live or refused, and a buffer of the
+    // size stated; the length needed is not asked for.
+    let told = unsafe {
+        GetUserObjectInformationW(
+            station,
+            UOI_NAME,
+            name.as_mut_ptr().cast(),
+            size,
+            std::ptr::null_mut(),
+        )
+    };
+    if told == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(String::from_utf16_lossy(name.split(|unit| *unit == 0).next().unwrap_or_default()))
+}
+
+/// The name of the window station this process is on, if Windows tells it, and
+/// whether CI runs the tests: by the variable its runner sets, which no
+/// person's PC has by chance (`CI` some do).
+pub(crate) fn where_the_tests_run() -> (Option<String>, bool) {
+    // SAFETY: no arguments; the handle is the process's and is not closed.
+    let station = unsafe { GetProcessWindowStation() };
+    let ci = std::env::var_os("GITHUB_ACTIONS").is_some_and(|value| value == "true");
+    (station_name(station).ok(), ci)
 }
 
 /// Drives an [`Application`] through the real Win32 backend for a bounded
