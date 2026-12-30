@@ -18,6 +18,9 @@ use super::testing::{Harness, on_gtk, pump_for};
 
 type Log = Rc<RefCell<Vec<Event>>>;
 
+/// The kind of an entry that the application made itself.
+const HOSTED: &str = "test.hosted-entry";
+
 /// One of each control that Space does something to, a button and a list the
 /// application draws, and an editor it draws, which F2 makes read-only or not;
 /// before them a field of several lines between two buttons.
@@ -68,6 +71,7 @@ impl Component for Controls {
                 drawn("drawn", AccessibilityRole::Button),
                 drawn("rows", AccessibilityRole::List),
                 drawn("editor", AccessibilityRole::TextInput),
+                Node::foreign("hosted", HOSTED, LayoutStyle::new()),
             ],
         )
     }
@@ -98,6 +102,10 @@ fn with_controls(body: fn(&Harness, &Log)) {
         return;
     }
     on_gtk(move || {
+        crate::register_foreign(HOSTED, Size::new(80, 32), || {
+            let widget = gtk::Entry::new().upcast();
+            Some(crate::ForeignWidget { widget, ownership: crate::Ownership::Owned })
+        });
         let log: Log = Rc::default();
         let window = Window::new("Space", Size::new(320, 640));
         let mut application = Application::new(Controls::new(log.clone()), window);
@@ -228,6 +236,12 @@ fn a_letter_is_a_key_and_what_it_types_where_no_text_is_drawn() {
         let heard = hears(harness, log, &["b"], &down("lines", KeyCode::Character('B')));
         assert!(heard.iter().any(|event| matches!(event, Event::TextChanged { .. })), "{heard:?}");
         assert!(!heard.contains(&typed("lines", "b")), "{heard:?}");
+        // A text in a widget of the application's own is that widget's.
+        let hosted = harness.expect("hosted").downcast::<gtk::Entry>().expect("an entry");
+        hosted.grab_focus();
+        let key = down("hosted", KeyCode::Character('B'));
+        assert_eq!(hears(harness, log, &["b"], &key), [key], "a hosted text");
+        assert_eq!(hosted.text(), "b");
     });
 }
 

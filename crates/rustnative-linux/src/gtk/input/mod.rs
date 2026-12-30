@@ -795,9 +795,10 @@ impl WindowRegistry {
     }
 
     /// Whether the component is told what a key pressed now types: not where
-    /// one of GTK's own texts tells its change, as core would drop it there
-    /// after a dispatch for each letter. (A key that an input method took is
-    /// none here.)
+    /// one of GTK's own texts has it. For a text control core would drop it,
+    /// after a dispatch for each letter; for a text in a foreign widget it
+    /// would not, as it knows of none there. (A key that an input method took
+    /// is none here.)
     fn types(&self, window: WindowId) -> bool {
         self.windows.get(&window).is_some_and(|runtime| !runtime.input.native_text)
     }
