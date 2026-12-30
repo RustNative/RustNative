@@ -80,23 +80,30 @@ fn told(caught: Caught) -> Caught {
 /// [`is_contained`] as it is, so a panic is reported as it would be under a
 /// catch of the runtime's.
 ///
+/// Work dropped before its first poll is dropped in a catch too: its panic
+/// goes to the error log.
+///
 /// # Errors
 ///
 /// The panic, when `work` panicked; [`is_cancellation`] tells
 /// dropped offloaded work from a panic.
-pub async fn catch_async<F: Future>(work: F) -> Result<F::Output, Caught> {
+pub fn catch_async<F: Future>(work: F) -> impl Future<Output = Result<F::Output, Caught>> {
+    // On the heap before the future is made: an `async fn` would hold `work`
+    // itself until its first poll, and whoever spawns it moves that about.
     let mut work = Kept::new("a future", Box::pin(work));
-    let outcome =
-        std::future::poll_fn(|context| match catch(false, || work.as_mut().poll(context)) {
-            Ok(poll) => poll.map(Ok),
-            Err(payload) => std::task::Poll::Ready(Err(payload)),
-        })
-        .await;
-    // What it held is dropped as a part of it.
-    let output = outcome.map(|output| Kept::new("a future's output", output))?;
-    match work.release(false) {
-        Some(payload) => Err(payload),
-        None => Ok(output.into_inner()),
+    async move {
+        let outcome =
+            std::future::poll_fn(|context| match catch(false, || work.as_mut().poll(context)) {
+                Ok(poll) => poll.map(Ok),
+                Err(payload) => std::task::Poll::Ready(Err(payload)),
+            })
+            .await;
+        // What it held is dropped as a part of it.
+        let output = outcome.map(|output| Kept::new("a future's output", output))?;
+        match work.release(false) {
+            Some(payload) => Err(payload),
+            None => Ok(output.into_inner()),
+        }
     }
 }
 
@@ -529,6 +536,36 @@ mod tests {
     fn the_default_policy_terminates() {
         assert_eq!(PanicPolicy::default(), PanicPolicy::Terminate);
         assert_eq!(PanicPolicy::default().resolve(&report(), true), PanicAction::Terminate);
+    }
+
+    #[test]
+    fn a_panic_after_any_await_is_caught() {
+        use std::task::{Context, Poll, Waker};
+
+        for at in 0..3 {
+            let mut caught = std::pin::pin!(catch_async(async move {
+                for step in 0..3 {
+                    assert!(step != at, "at {step}");
+                    let mut waited = false;
+                    std::future::poll_fn(|_| {
+                        if std::mem::replace(&mut waited, true) {
+                            Poll::Ready(())
+                        } else {
+                            Poll::Pending
+                        }
+                    })
+                    .await;
+                }
+            }));
+            let mut context = Context::from_waker(Waker::noop());
+            for _ in 0..at {
+                assert!(caught.as_mut().poll(&mut context).is_pending());
+            }
+            let Poll::Ready(Err(payload)) = caught.as_mut().poll(&mut context) else {
+                panic!("nothing caught at {at}");
+            };
+            assert_eq!(panic_message(&*payload), format!("at {at}"));
+        }
     }
 
     fn secondary() -> WindowId {

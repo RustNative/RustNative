@@ -730,6 +730,27 @@ fn a_future_that_panics_as_it_is_dropped_fails_its_component() {
     });
 }
 
+/// Whoever spawns it moves it several times: a server's request paid for that.
+#[test]
+fn a_caught_future_is_small_whatever_it_runs() {
+    let held = [0_u8; 4096];
+    let caught = rustnative_core::panic::catch_async(async move {
+        std::future::ready(()).await;
+        std::hint::black_box(held);
+    });
+    assert!(size_of_val(&caught) < 256, "{} bytes", size_of_val(&caught));
+}
+
+#[test]
+fn a_caught_future_dropped_before_its_first_poll_lets_no_panic_out() {
+    alone("a_caught_future_dropped_before_its_first_poll_lets_no_panic_out", || {
+        let caught = rustnative_core::panic::catch_async(Work { _held: Bomb("work"), ends: true });
+        arm("drop", "work");
+        assert_eq!(escaped(|| drop(caught)), None);
+        assert_eq!((logged("on purpose"), left()), (1, 0));
+    });
+}
+
 #[test]
 fn a_caught_future_that_panics_as_it_is_dropped_is_caught() {
     alone("a_caught_future_that_panics_as_it_is_dropped_is_caught", || {
