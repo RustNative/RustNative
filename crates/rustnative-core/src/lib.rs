@@ -648,7 +648,7 @@
 //! # Migration notes (2026-12, review of core and data)
 //!
 //! - **A redirect to another host** takes no idempotency key and no owner
-//!   (`x-rn-owner`) along, as it takes no credentials
+//!   (`x-rn-owner`, `x-rn-signed-out`) along, as it takes no credentials
 //!   ([`services::is_origin_header`]). A write that is redirected to another
 //!   host is one the client cannot repeat safely: give the client that host.
 //! - **The inspector listens on loopback only**, in a debug build too:

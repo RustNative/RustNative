@@ -157,6 +157,10 @@ pub const IDEMPOTENCY_KEY: &str = "idempotency-key";
 /// write, the owner it was queued under.
 pub const OWNER: &str = "x-rn-owner";
 
+/// The header (`1`) on a queued write that was made while no one was signed
+/// in, by a client that has no [`OWNER`] to name for that.
+pub const SIGNED_OUT: &str = "x-rn-signed-out";
+
 /// The headers that carry credentials: with the other headers of
 /// [`is_origin_header`], [`Redirects::Follow`] drops them when a redirect
 /// leads to another origin (scheme, host, or port).
@@ -171,14 +175,14 @@ pub fn is_credential_header(name: &str) -> bool {
 
 /// Whether header `name` is only for the origin a request is made to: one
 /// that carries credentials ([`is_credential_header`]), and a write's
-/// idempotency key and owner ([`IDEMPOTENCY_KEY`], [`OWNER`]), which another
-/// host has no use for and which say who is asking. None is sent to another
-/// origin ([`same_origin`]), not by `rustnative_data::Endpoint` and not by a
-/// redirect.
+/// idempotency key and owner ([`IDEMPOTENCY_KEY`], [`OWNER`], or
+/// [`SIGNED_OUT`] for no owner), which another host has no use for and which
+/// say who is asking. None is sent to another origin ([`same_origin`]), not
+/// by `rustnative_data::Endpoint` and not by a redirect.
 #[must_use]
 pub fn is_origin_header(name: &str) -> bool {
     is_credential_header(name)
-        || [IDEMPOTENCY_KEY, OWNER].iter().any(|own| own.eq_ignore_ascii_case(name))
+        || [IDEMPOTENCY_KEY, OWNER, SIGNED_OUT].iter().any(|own| own.eq_ignore_ascii_case(name))
 }
 
 /// Headers as `Debug` prints them: of one that carries credentials

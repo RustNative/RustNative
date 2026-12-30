@@ -306,6 +306,8 @@ mod tests {
             .unwrap()
             .header("x-rn-owner", "alice")
             .unwrap()
+            .header("X-RN-Signed-Out", "1")
+            .unwrap()
             .header("Accept", "application/json")
             .unwrap();
         let sent = |status, to: &str| {
@@ -322,7 +324,7 @@ mod tests {
             for other in ["https://cdn.example.com/a", "https://api.example.com:8443/a"] {
                 assert_eq!(sent(status, other), ["Accept"], "{status} to {other}");
             }
-            assert_eq!(sent(status, "/b").len(), 3, "{status} at home");
+            assert_eq!(sent(status, "/b").len(), 4, "{status} at home");
         }
     }
 }

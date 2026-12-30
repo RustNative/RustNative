@@ -36,7 +36,7 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use parking_lot::Mutex;
 use rustnative_core::secret::Secret;
-use rustnative_core::services::{IDEMPOTENCY_KEY, OWNER, origin, same_origin};
+use rustnative_core::services::{IDEMPOTENCY_KEY, OWNER, SIGNED_OUT, origin, same_origin};
 use rustnative_core::{HttpRequest, HttpResponse, HttpService, Method, ServiceError};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -315,7 +315,7 @@ fn carrying(request: HttpRequest) -> Result<HttpRequest, ServiceError> {
         Some(owner) => request.header(OWNER, owner),
         // Not a value of `x-rn-owner`: an older server would compare it with
         // the owner it names those signed out, and refuse all they made.
-        None => request.header("x-rn-signed-out", "1"),
+        None => request.header(SIGNED_OUT, "1"),
     }
 }
 

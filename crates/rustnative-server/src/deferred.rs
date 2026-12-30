@@ -76,8 +76,9 @@
 //!   refuses, with `403` and before anything runs, a write whose owner is
 //!   not the request's own: a write queued under one person never runs in
 //!   the next person's session on a shared device. A write marked
-//!   [`SIGNED_OUT`] is refused so when someone is signed in. One that names
-//!   neither, as a client of your own may send it, is not checked: it runs as
+//!   [`SIGNED_OUT`] is refused so when someone is signed in; without a
+//!   session or a bearer token no one is known to be, and it runs. One that
+//!   names neither, as a client of your own may send it, is not checked: it runs as
 //!   whoever is signed in when it arrives. The owner is an
 //!   HMAC-SHA256 digest of who is signed in — the bearer token's principal,
 //!   else the session's, else "signed out" — or, without the framework's
@@ -135,13 +136,7 @@ use crate::config::Secret;
 use crate::request::RequestContext;
 use crate::response::Response;
 
-pub use rustnative_core::services::{IDEMPOTENCY_KEY, OWNER};
-
-/// The header (`1`) on a queued write that was made while no one was signed
-/// in, by a client that has no [`OWNER`] to name for that.
-/// Without a session or a bearer token no one is known to be signed in, and
-/// it runs.
-pub const SIGNED_OUT: &str = "x-rn-signed-out";
+pub use rustnative_core::services::{IDEMPOTENCY_KEY, OWNER, SIGNED_OUT};
 
 /// The header marking an answer repeated from a write that already ran.
 pub const REPLAYED: &str = "x-rn-replayed";
