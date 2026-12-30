@@ -887,14 +887,27 @@ impl<T: Terminal> Session<T> {
         }
     }
 
-    /// Runs `pump` for every window, each inside its own panic boundary:
-    /// whether any changed, or `None` as soon as one panicked.
-    fn pump_windows(&mut self, pump: fn(&mut Application, WindowId) -> bool) -> Option<bool> {
+    /// Runs `pump` for every window but the `panicked`, each inside its own
+    /// panic boundary: whether any changed. One that panics joins them, and
+    /// the windows after it have their turn all the same: the wake that
+    /// brought this pump was theirs too, and none follows it.
+    fn pump_windows(
+        &mut self,
+        pump: fn(&mut Application, WindowId) -> bool,
+        panicked: &mut Vec<WindowId>,
+    ) -> bool {
         let mut changed = false;
         for id in self.app.window_ids() {
-            changed |= self.contained_in(id, |session| pump(&mut session.app, id))?;
+            if panicked.contains(&id) {
+                continue;
+            }
+            let pumped = self.contained_in(id, |session| pump(&mut session.app, id));
+            if pumped.is_none() {
+                panicked.push(id);
+            }
+            changed |= pumped.unwrap_or(true);
         }
-        Some(changed)
+        changed
     }
 
     fn dispatch(&mut self, window: WindowId, event: Event) {
@@ -948,23 +961,21 @@ impl<T: Terminal> Session<T> {
 
     fn pump(&mut self) {
         self.report_resumes();
+        // Not pumped again before the next wake: each pass could panic.
+        let mut panicked = Vec::new();
         for _ in 0..64 {
-            let changed = match self.pump_windows(Application::pump_tasks_for) {
-                Some(false) => self.pump_windows(Application::pump_deferred_for),
-                changed => changed,
-            };
-            let outcome = changed.and_then(|changed| {
-                let inspected = self.contained(|session| {
-                    let backend = crate::inspect::TuiInspect::new(
-                        &session.models,
-                        &session.capabilities,
-                        session.config.mapping,
-                    );
-                    session.app.poll_inspection(&backend)
-                })?;
-                Some(changed || inspected)
+            let changed = self.pump_windows(Application::pump_tasks_for, &mut panicked)
+                || self.pump_windows(Application::pump_deferred_for, &mut panicked);
+            let inspected = self.contained(|session| {
+                let backend = crate::inspect::TuiInspect::new(
+                    &session.models,
+                    &session.capabilities,
+                    session.config.mapping,
+                );
+                session.app.poll_inspection(&backend)
             });
-            // A panic ends the pump with windows left to run.
+            let outcome = inspected.map(|inspected| changed || inspected);
+            // A panic there ends the pump with windows left to run.
             self.changes += u64::from(outcome != Some(false));
             match outcome {
                 // Tasks still ready after a pump: its resume has woken the
@@ -1170,7 +1181,7 @@ impl<T: Terminal> Session<T> {
             // One pump: what it leaves ready resumes through the loop
             // (M5); the frame below needs only what the reports changed.
             self.report_resumes();
-            let _ = self.pump_windows(Application::pump_tasks_for);
+            self.pump_windows(Application::pump_tasks_for, &mut Vec::new());
             self.realize_each(Self::realize)?;
         }
         Some(())
@@ -2383,9 +2394,9 @@ mod tests {
 
     use rustnative_core::persistence::SAVE_DELAY;
     use rustnative_core::{
-        AccessibilityInfo, AccessibilityRole, Application, Component, ComponentContext, Control,
-        Event, Lifecycle, Locale, ManualExecutor, Node, NodeId, PanicPolicy, Rect, ServiceError,
-        Services, Size, StateChange, StateStore, Window, WindowId,
+        AccessibilityInfo, AccessibilityRole, Application, Callback, Component, ComponentContext,
+        Control, Event, Lifecycle, Locale, ManualExecutor, Node, NodeId, PanicPolicy, Rect,
+        ServiceError, Services, Size, StateChange, StateStore, Window, WindowId,
     };
 
     use super::{Session, SessionError, TuiConfig, locale_from};
@@ -3180,6 +3191,69 @@ mod tests {
             Some(SessionError::ComponentPanicked(message))
                 if message == "the primary window panicked"
         ));
+    }
+
+    /// Counts what its tasks tell it, or panics at it.
+    struct Told {
+        panics: bool,
+        count: Rc<Cell<usize>>,
+        tell: Rc<RefCell<Option<Callback<()>>>>,
+    }
+
+    impl Component for Told {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self { panics: false, count: Rc::default(), tell: Rc::default() }
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::label("told", format!("told {}", self.count.get()))
+        }
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            *self.tell.borrow_mut() = Some(context.callback());
+            self.view()
+        }
+        fn update(&mut self, _event: Event) {}
+        fn message(&mut self, (): ()) {
+            self.count.set(self.count.get() + 1);
+            assert!(!self.panics, "the result could not be used");
+        }
+    }
+
+    // Finding 20 of the terminal's review: the pump ended at the window that
+    // panicked, and the wake of those after it was already taken, so what
+    // their tasks had sent waited for the next key.
+    #[test]
+    fn a_contained_panic_in_one_window_holds_up_no_other() {
+        let terminal = SyntheticTerminal::new(40, 10, Answers::modern());
+        let store = Store::new(Write::Take);
+        // Whichever of the two is pumped first.
+        for primary_panics in [true, false] {
+            let made = |panics| {
+                let root = Told { panics, ..Told::new(()) };
+                let (told, tell) = (Rc::clone(&root.count), Rc::clone(&root.tell));
+                (root, told, tell)
+            };
+            let (first, first_told, tell_first) = made(primary_panics);
+            let (second, second_told, tell_second) = made(!primary_panics);
+            let mut session = session(terminal.clone(), first, &store, false);
+            let app = session.application_mut();
+            app.set_panic_policy(PanicPolicy::ReportAndContinue);
+            app.open_window(second, Window::new("second", Size::new(40, 10)), None);
+            session.start();
+            turn(&mut session);
+            for tell in [&tell_first, &tell_second] {
+                tell.borrow().as_ref().expect("rendered").send(());
+            }
+            session.step(Some(Duration::ZERO));
+            assert_eq!((first_told.get(), second_told.get()), (1, 1), "{primary_panics}");
+            assert!(!session.is_finished());
+            session.finish().expect("the final save");
+        }
     }
 
     // L6-F3: no application code runs in these steps, so only a fault put
