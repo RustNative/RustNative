@@ -19,7 +19,7 @@
 //! | `cache_put`, `cache_get` | Cache Storage | unavailable |
 //! | `copy`, `read_clipboard` | Clipboard | `ClipboardService` |
 //! | `notify` | Notifications | `SystemService::notify` |
-//! | `permission`, `request_permission` | Permissions | `PermissionService` |
+//! | `permission`, `request_permission` | Permissions | unsupported |
 //! | `share` | Web Share | unavailable |
 //! | `locate` | Geolocation | unavailable |
 //! | `open_file`, `save_file` | File System Access (an `<input type=file>` and a download where it is missing) | unavailable |

@@ -982,7 +982,7 @@ pub fn prerender_shell(page: &Page, cx: &PageContext) -> Shell {
     let realized = session.realize(&cx);
     let mut sent = Sent::default();
     sent.note(&realized.element, &realized);
-    let css = session.sheet.css(&session.theme);
+    let css = with_fonts(&cx, session.sheet.css(&session.theme));
     let mut body = String::new();
     render_into(&mut body, &realized.element);
     let mut open = Vec::new();
@@ -1040,7 +1040,7 @@ pub fn render_streamed(
     } else {
         let realized = session.realize(cx);
         islands.note(&realized.element, &realized);
-        let css = session.sheet.css(&session.theme);
+        let css = with_fonts(cx, session.sheet.css(&session.theme));
         open = Vec::new();
         note_waiting(&realized.element, &session.open_boundaries(), &mut Vec::new(), &mut open);
         let scrolls = may_scroll(&realized.element, &islands, !open.is_empty());

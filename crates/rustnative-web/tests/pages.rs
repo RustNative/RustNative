@@ -887,6 +887,36 @@ fn every_streamed_island_attaches_to_the_markup_its_state_made() {
     }
 }
 
+// Web review, 11: a page that was streamed, or whose shell was kept, loaded
+// the site's font and never used it.
+#[test]
+fn a_page_has_the_sites_font_faces_however_it_is_sent() {
+    let mut cx = cx("/");
+    cx.fonts.push(Arc::new(rustnative_web::fonts::FontFace {
+        url: "/_rn/f/site.ttf".into(),
+        bytes: Vec::new(),
+        css: "@font-face{font-family:Site;src:url(/_rn/f/site.ttf)}".into(),
+    }));
+    let page = || Page::new::<Streams>(head(), ());
+    let stream = |page: Page, shell: Option<&page::Shell>| {
+        let mut html = String::new();
+        render_streamed(page, &cx, shell, &mut |chunk| {
+            html.push_str(&chunk);
+            true
+        });
+        html
+    };
+    let shell = page::prerender_shell(&page().partial(), &cx);
+    for (how, html) in [
+        ("whole", render(page(), &cx).html),
+        ("streamed", stream(page().strategy(Strategy::Streamed), None)),
+        ("partial", stream(page().partial(), Some(&shell))),
+    ] {
+        assert!(html.contains("rel=\"preload\" as=\"font\""), "{how}: {html}");
+        assert_eq!(html.matches("@font-face{font-family:Site").count(), 1, "{how}: {html}");
+    }
+}
+
 /// A drawing with a photograph in it, and the photograph itself.
 struct Described;
 impl Component for Described {

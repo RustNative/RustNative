@@ -224,9 +224,9 @@ order and a test can compare them.
 | `fx.focus(key)` | moves focus to a node |
 | `fx.copy(text)` | writes the clipboard |
 | `fx.store(key, value, reply)`, `fx.load(key, reply)` | local storage; the replies are `Result`s with a `CapabilityError`, so a full or refused storage reaches the logic |
-| `fx.notify(text)` | an announcement to assistive technology |
+| `fx.notify(title, body)` | a notification of the system, if the person has permitted them (not an announcement to assistive technology) |
 | `fx.publish(topic, value)`, `fx.subscribe(topic, reply)` | values shared between the islands of a page |
-| `fx.download(name, bytes)` | offers a file to save |
+| `fx.download(name, text)` | offers a text file to save |
 | `fx.js(module, function, args, reply)` | calls hand-written JavaScript |
 | `fx.http_get`, `fx.share`, `fx.locate`, `fx.open_file`, `fx.db_put`, `fx.socket_open`, `fx.worker`, `fx.capture_pointer`, `fx.set_caret_area`, … | the platform capabilities (`docs/web/capabilities.md`) |
 

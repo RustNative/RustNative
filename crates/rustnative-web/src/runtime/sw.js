@@ -45,7 +45,8 @@ worker.addEventListener("install", (event) => {
     for (const path of KEEP) {
       try {
         const response = await fetch(BASE + path, { credentials: "same-origin" });
-        if (keepable(response)) await pages.put(BASE + path, response);
+        // Anew: a browser refuses one that was redirected as a page.
+        if (keepable(response)) await pages.put(BASE + path, new Response(response.body, response));
       } catch (_) { /* kept when it is next visited */ }
     }
   })());

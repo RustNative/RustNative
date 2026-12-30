@@ -240,6 +240,12 @@ pub fn render_into(out: &mut String, element: &Element) {
     if is_void(tag) {
         return;
     }
+    // The parser drops a line break that comes first in these.
+    if let ("textarea" | "pre", Some(Child::Text(text))) = (tag, element.children.first()) {
+        if text.starts_with('\n') {
+            out.push('\n');
+        }
+    }
     for child in &element.children {
         match child {
             Child::Text(text) => escape_into(out, text),
@@ -305,6 +311,17 @@ mod tests {
     fn void_elements_have_no_end_tag_and_flags_no_value() {
         let input = Element::new("input").attr("value", "x").flag("disabled", true);
         assert_eq!(render(&input), "<input value=\"x\" disabled>");
+    }
+
+    // Web review, small: a text that began with an empty line lost it.
+    #[test]
+    fn a_first_line_break_is_written_twice_where_the_parser_drops_one() {
+        for tag in ["textarea", "pre"] {
+            let element = Element::new(tag).text("\none");
+            assert_eq!(render(&element), format!("<{tag}>\n\none</{tag}>"));
+        }
+        assert_eq!(render(&Element::new("p").text("\none")), "<p>\none</p>");
+        assert_eq!(render(&Element::new("pre").text("one")), "<pre>one</pre>");
     }
 
     #[test]

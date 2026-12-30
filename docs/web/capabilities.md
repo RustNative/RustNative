@@ -132,7 +132,12 @@ microtask, however many events arrived in it; effects run after the patch.
 - Back and forward restore each page and its islands' state (kept per
   history entry in `sessionStorage`), and its scroll position; a page left
   for good (`pagehide`) keeps its entry's state for a return through the
-  browser's own history.
+  browser's own history. The state is its person's: when another signs in or
+  out at the same tab, the next page drops it, as it does what persistent
+  islands kept. Who is there is the owner of
+  `rustnative_server::deferred`: with neither the framework's sessions nor
+  its bearer tokens it is a digest of the cookies, so a page gone back to
+  begins anew whenever a cookie has changed.
 - A page of another build is loaded whole, so a new page never runs in an
   old runtime. Every page says its build, islands or not (`data-rn-build` on
   `<html>`): the server's `ServerApp::version`, or a hash of an export's
@@ -177,7 +182,7 @@ runs as JavaScript, so it holds the platform's words and not its error.
 | `db_put`, `db_get` | IndexedDB | `StorageService` |
 | `cache_put`, `cache_get` | Cache Storage | unavailable |
 | `copy`, `read_clipboard` | Clipboard | `ClipboardService` |
-| `notify` | Notifications | `SystemService::notify` |
+| `notify` | Notifications (in Chrome on Android the service worker's, so only with `ServerApp::pwa`) | `SystemService::notify` |
 | `permission`, `request_permission` | Permissions | unsupported |
 | `share` | Web Share | unavailable |
 | `locate` | Geolocation | unavailable |

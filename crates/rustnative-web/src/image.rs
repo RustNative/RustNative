@@ -60,7 +60,8 @@ pub fn variants(image: &ImageData) -> Vec<Variant> {
 }
 
 /// `image` scaled to `width` (box filter: each pixel the average of what it
-/// covers), keeping its aspect ratio.
+/// covers, a straight colour by how much of it is seen), keeping its aspect
+/// ratio.
 #[must_use]
 pub fn resize(image: &ImageData, width: u32) -> Option<ImageData> {
     let (source_width, source_height) = (image.width(), image.height());
@@ -84,19 +85,23 @@ pub fn resize(image: &ImageData, width: u32) -> Option<ImageData> {
     for y in 0..height {
         for x in 0..width {
             let mut sum = [0u64; 4];
-            let mut count = 0u64;
+            let (mut count, mut weight) = (0u64, 0u64);
             for source_y in covered(y, source_height, height) {
                 for source_x in covered(x, source_width, width) {
                     let at = (source_y * u64::from(source_width) + source_x) * 4;
                     let at = usize::try_from(at).unwrap_or(usize::MAX - 3);
+                    let of = |channel| u64::from(pixels.get(at + channel).copied().unwrap_or(0));
+                    let seen = if image.is_premultiplied() { 1 } else { of(3) };
                     for (channel, total) in sum.iter_mut().enumerate() {
-                        *total += u64::from(pixels.get(at + channel).copied().unwrap_or(0));
+                        *total += of(channel) * if channel == 3 { 1 } else { seen };
                     }
                     count += 1;
+                    weight += seen;
                 }
             }
-            for total in sum {
-                out.push(u8::try_from(total / count.max(1)).unwrap_or(u8::MAX));
+            for (channel, total) in sum.into_iter().enumerate() {
+                let of = if channel == 3 { count } else { weight };
+                out.push(u8::try_from(total / of.max(1)).unwrap_or(u8::MAX));
             }
         }
     }
@@ -483,6 +488,19 @@ mod tests {
         assert_eq!((halved.width(), halved.height()), (69_999, 1));
         assert_eq!(halved.pixels()[69_998 * 4..], [9, 9, 9, 255]);
         assert_eq!(halved.pixels()[..4], [0, 0, 0, 0]);
+    }
+
+    // Web review, small: what nobody sees, black mostly, darkened the edge.
+    #[test]
+    fn a_smaller_image_has_the_colour_of_what_is_seen_at_its_edge() {
+        let smaller = |pixels: &[u8], premultiplied| {
+            let image = ImageData::rgba(2, 1, pixels.to_vec(), premultiplied).unwrap();
+            resize(&image, 1).unwrap().pixels().to_vec()
+        };
+        assert_eq!(smaller(&[200, 100, 50, 255, 0, 0, 0, 0], false), [200, 100, 50, 127]);
+        assert_eq!(smaller(&[200, 100, 50, 255, 0, 0, 0, 0], true), [100, 50, 25, 127]);
+        assert_eq!(smaller(&[200, 0, 0, 255, 0, 0, 100, 255], false), [100, 0, 50, 255]);
+        assert_eq!(smaller(&[9, 9, 9, 0, 9, 9, 9, 0], false), [0, 0, 0, 0]);
     }
 
     // L7-F13

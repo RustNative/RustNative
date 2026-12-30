@@ -112,7 +112,7 @@ drives it. The component's services are carried out by the runtime:
 
 | Service | In the browser |
 |---|---|
-| `HttpService` | `fetch` (same-origin requests carry the request-forgery token) |
+| `HttpService` | `fetch` (same-origin requests carry the request-forgery token; a worker has the token, and the address a relative one is resolved against, from the page's last message to it) |
 | `StorageService` | `localStorage` (not in a worker) |
 | `ClipboardService` | the Clipboard API (not in a worker) |
 

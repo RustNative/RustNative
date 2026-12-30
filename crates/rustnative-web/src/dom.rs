@@ -1050,7 +1050,11 @@ impl<'a> Realizer<'a> {
                     Some(Note::Link(href)) => href.as_str(),
                     _ => "#",
                 };
-                let element = Element::new("a").attr("href", href).text(text.clone());
+                // One that is disabled goes nowhere, script or none.
+                let mut element = Element::new("a").text(text.clone());
+                if !self.disabled {
+                    element.set("href", href);
+                }
                 self.decorate(
                     element,
                     node,
@@ -1751,6 +1755,18 @@ mod tests {
         assert_eq!(slider.get("disabled"), Some(""));
         let Child::Element(gone) = &element.children[2] else { panic!() };
         assert_eq!(gone.get("hidden"), Some(""));
+    }
+
+    // Web review, small: it said `aria-disabled`, and was followed.
+    #[test]
+    fn a_disabled_link_goes_nowhere() {
+        let gone = Node::column("gone", [Node::link("inside", "x")]).disabled(true);
+        let own = Node::link("own", "x").disabled(true);
+        let tree = Node::column("page", [gone, own, Node::link("on", "x")]);
+        let (element, _) = realize(&tree);
+        let html = crate::html::render(&element);
+        assert_eq!(html.matches("<a ").count(), 3, "{html}");
+        assert_eq!(html.matches(" href=").count(), 1, "{html}");
     }
 
     // L3-F46: a control in a disabled container could still be used.

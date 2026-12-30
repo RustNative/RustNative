@@ -46,8 +46,9 @@
 //!   marked, for the next page that starts;
 //! - the worker's scope is the application's own addresses (its prefix,
 //!   when it is mounted below one);
-//! - persistent islands keep their state per owner, and the state of other
-//!   owners is removed when a page loads.
+//! - persistent islands keep their state per owner, as each tab does what its
+//!   pages were left with, and those of other owners are removed when a page
+//!   loads.
 //!
 //! Migration (2026-12): a queued call whose outcome is unknown was dropped
 //! as delivered; listen for `rn:unknown-calls`. [`Pwa::manifest`] and [`Pwa::head`] take the

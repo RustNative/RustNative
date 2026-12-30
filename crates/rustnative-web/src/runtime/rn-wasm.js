@@ -13,7 +13,16 @@ const json = JSON.stringify;
 
 /** @param {typeof import("./rn.js")} rn */
 export default (rn) => {
-  const { local, mismatch, applySheet, Island, csrfToken, decoded, errorOf, traits, onTraits, placed } = rn;
+  const { local, mismatch, applySheet, Island, config, csrfToken, decoded, errorOf, prefetched, traits, onTraits, placed } = rn;
+
+  /// In a worker, the address of the page it works for: its own is its
+  /// script's.
+  /** @type {string | undefined} */
+  let page;
+
+  /// What was fetched ahead of a write is old (`answerOf` in `rn.js`): a
+  /// worker has its page know.
+  let wrote = () => prefetched.clear();
 
   /** @type {Record<string, any>} */
   const utf8 = { encoder: new TextEncoder(), decoder: new TextDecoder() };
@@ -61,25 +70,26 @@ export default (rn) => {
   /// and clipboard services); the answer goes back as JSON.
   /** @param {any} request */
   async function serviceRequest(request) {
-    /** @param {unknown} error */
-    const failed = (error) => ({ error: errorOf(error) });
     try {
       switch (request.kind) {
         case "fetch": {
-          const target = local(request.url);
-          const headers = Object.fromEntries(request.headers || []);
-          if (target.origin === location.origin && request.method !== "GET" && request.method !== "HEAD") {
-            const token = csrfToken();
-            if (token) headers["x-csrf-token"] = token;
-          }
-          const body = request.method === "GET" || request.method === "HEAD" ? undefined : textBytes(request.body);
+          const target = new URL(request.url, page ?? location.href);
+          const headers = Object.fromEntries(request.headers);
+          const reads = ["GET", "HEAD"].includes(request.method);
+          const token = !reads && target.origin === location.origin && csrfToken();
+          if (token) headers["x-csrf-token"] = token;
+          const body = reads ? undefined : textBytes(request.body);
           // The request's limits (L3-F36): one deadline, a body cap, and
           // whether redirects are followed (the browser's own limit is 20;
           // with "manual" the answer is the opaque redirect: status 0).
           const signal = request.timeout ? AbortSignal.timeout(minOf(request.timeout, 2147483647)) : undefined;
-          const response = await fetch(target, { method: request.method, headers, body, credentials: "same-origin", signal, redirect: request.redirect || "follow" });
-          const bytes = await readLimited(response, request.limit);
-          return { status: response.status, headers: [...response.headers], body: bytesText(bytes) };
+          if (!reads) wrote();
+          try {
+            const response = await fetch(target, { method: request.method, headers, body, credentials: "same-origin", signal, redirect: request.redirect });
+            return { status: response.status, headers: [...response.headers], body: bytesText(await readLimited(response, request.limit)) };
+          } finally {
+            if (!reads) wrote();
+          }
         }
         // `rn:w:` held text, before values were kept byte for byte (migration,
         // 2026-12): it is read until the key is written again.
@@ -94,7 +104,7 @@ export default (rn) => {
         default: return { error: `no such service: ${request.kind}` };
       }
     } catch (error) {
-      return failed(error);
+      return { error: errorOf(error) };
     }
   }
 
@@ -303,6 +313,7 @@ export default (rn) => {
         this.worker.onmessage = (message) => {
           const data = message.data;
           if (data.type === "error") { failed(new Error(data.message)); return; }
+          if (data.type === "wrote") { wrote(); return; }
           // A view from before the latest event would undo what the person
           // just did (a character typed): only the answer to the latest
           // counts.
@@ -310,21 +321,26 @@ export default (rn) => {
           this.latest = data.view;
           if (this.tree) this.schedule();
           // Before the island says that it has drawn this one (`realize`).
-          else if (!asked && this.other()) { asked = true; worker.postMessage({ type: "other" }); }
+          else if (!asked && this.other()) { asked = true; this.post({ type: "other" }); }
           else { this.attach(this.fresh); this.tellTraits(); /** @type {any} */ (resolve)(); }
         };
-        this.worker.postMessage({ type: "init", url: local(this.spec.m).href, ...this.start() });
+        this.post({ type: "init", url: local(this.spec.m).href, ...this.start() });
       });
     }
 
+    /// Everything the worker is told has with it what the page alone knows,
+    /// and may change: the request-forgery token, and the page's address.
+    /** @this {any} @param {any} data */
+    post(data) { this.worker.postMessage({ ...data, csrf: csrfToken(), page: location.href }); }
+
     /** @this {any} */
     realize() {
-      this.worker.postMessage({ type: "drawn" });
+      this.post({ type: "drawn" });
       return super.realize();
     }
 
     /** @this {any} @param {any} event */
-    dispatch(event) { if (!this.ended) this.worker.postMessage({ type: "event", event, sequence: ++this.sent }); }
+    dispatch(event) { if (!this.ended) this.post({ type: "event", event, sequence: ++this.sent }); }
 
     render() {
       if (!this.latest) return;
@@ -376,8 +392,10 @@ export default (rn) => {
       woken = true;
       setTimeout(() => { woken = false; tick(false); }, 0);
     };
+    wrote = () => self.postMessage({ type: "wrote" });
     self.onmessage = async (message) => {
       const data = message.data;
+      ({ page, csrf: config.csrf } = data);
       try {
         if (data.type === "init") {
           subtree = await loadSubtree(data.url, wake, failed);

@@ -1635,7 +1635,7 @@ export class Realizer {
       case "Separator": return decorate(el("hr"), "Separator");
       case "Link": {
         const element = el("a");
-        setAttr(element, "href", safeUrl(data.href) ?? "#");
+        if (!this.disabled) setAttr(element, "href", safeUrl(data.href) ?? "#");
         element.c.push(data.text);
         return decorate(element, "Link", undefined, data.text);
       }
@@ -1833,13 +1833,29 @@ function putAt(list, offset, first) {
 /// What the page was left with that is yet to be given back: the state of
 /// each island that has not begun, by its index, and the places of their
 /// virtual lists, by element id.
-/** @type {{ states: Record<string, any>, lists: Record<string, [number, number?] | undefined> }} */
+/** @type {{ states: Record<string, any>, lists: Record<string, [number, number?] | undefined>, reloaded?: boolean }} */
 let owed = { states: {}, lists: {} };
 
-/** @param {unknown} id */
-function owe(id) {
-  const { states = {}, lists = {} } = savedEntry(id) ?? {};
-  owed = { states, lists };
+/// Takes what the page on screen says of itself (`rn-data`), whose it is
+/// among it, and then what entry `id` was left with, which it returns: of the
+/// same person alone. A reload by the runtime itself is the one there was at
+/// the page, whatever a server that was started anew calls them; what it was
+/// left with is for the next page to load, or for none.
+/** @param {unknown} id @param {any} declared */
+function owe(id, declared) {
+  Object.assign(config, declared.config);
+  forgetOtherOwners();
+  let entry = null;
+  try {
+    const [of, left] = decoded(sessionStorage.getItem("rn:restore") || "[]");
+    sessionStorage.removeItem("rn:restore");
+    if (of === id) entry = left;
+  // May fail: storage refused.
+  } catch {}
+  const reloaded = Boolean(entry);
+  try { entry ??= decoded(sessionStorage.getItem(keptAs("entry", id)) || "null"); } catch {}
+  owed = { states: {}, lists: {}, ...entry, reloaded };
+  return entry;
 }
 
 /// What was seen to scroll, and whether it does so by itself: a focus moves
@@ -2150,7 +2166,8 @@ export function patch(dom, old, next, svg = false) {
   if (originOf(nextAttrs) !== originOf(oldAttrs)) putAt(dom, scrolledTo(dom).offset);
   for (const [name] of oldAttrs) if (!nextAttrs.has(name)) {
     dom.removeAttribute(name);
-    if (PROPERTIES[name] && name in dom) dom[PROPERTIES[name]] = name === "value" ? "" : false;
+    // A progress without a value shows none, and one of "" shows nought.
+    if (PROPERTIES[name] && name in dom && next.t !== "progress") dom[PROPERTIES[name]] = name === "value" ? "" : false;
   }
   for (const [name, value] of nextAttrs) {
     if (name === "xmlns") continue;
@@ -2399,6 +2416,9 @@ function place(host, of) {
 }
 /** @type {Map<any, any>} */
 const topics = new Map();
+/// Who hears of which topic, an island of a custom element too, and as what.
+/** @type {Set<[any, string, (value: any) => any]>} */
+const subscribers = new Set();
 
 /// Whether a person's text goes to `element` itself, a canvas editor: it says
 /// it is a text input, is none of the browser's, and takes text now.
@@ -2624,8 +2644,6 @@ class Host {
     this.scope = `i${index}-`;
     /** @type {any} */
     this.tree = null;
-    /** @type {any[]} */
-    this.subscriptions = [];
     this.listening = new AbortController();
     // Whether it has ever drawn a password input. Its state may hold what is
     // typed there from then on, under any name and also while the input shows
@@ -3443,9 +3461,12 @@ export class Island extends Host {
         try { this.render(); } catch (error) { this.fail(error); return; }
         const effects = this.effects.splice(0);
         for (const [kind, args] of effects) {
-          // A custom element's published values are DOM events on it.
-          if (this.element && kind === "publish") this.element.dispatchEvent(new CustomEvent(args[0], { detail: clone(args[1]), bubbles: true, composed: true }));
-          perform(this, kind, args);
+          // One that this browser refuses takes none of the others with it.
+          try {
+            // A custom element's published values are DOM events on it.
+            if (this.element && kind === "publish") this.element.dispatchEvent(new CustomEvent(args[0], { detail: clone(args[1]), bubbles: true, composed: true }));
+            perform(this, kind, args);
+          } catch (error) { console.error(`rn: the effect ${kind} failed`, error); }
         }
       });
     });
@@ -3524,16 +3545,24 @@ export function csrfToken() {
   return match ? match[1] : null;
 }
 
-/// A fresh random idempotency key.
-function idempotencyKey() {
-  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 /// What the JSON `text` holds. The browser's own error quotes the text, which
 /// may be what a person typed.
 /** @param {string} text */
 export function decoded(text) { try { return JSON.parse(text); } catch { throw new Error("it is not JSON"); } }
+
+/// The answer to a request and all of its text. One that may write makes old
+/// what was fetched ahead before its answer is there.
+/** @param {string | URL} url @param {any} init @returns {Promise<[Response, string]>} */
+async function answerOf(url, init) {
+  const wrote = () => { if (init.method !== "GET") prefetched.clear(); };
+  wrote();
+  try {
+    const response = await fetch(url, { ...init, credentials: "same-origin" });
+    return [response, await response.text()];
+  } finally {
+    wrote();
+  }
+}
 
 /// Calls a server function: `Ok(output)` or `Err(ServerFnError)`.
 /** @param {string} path @param {unknown} input */
@@ -3545,15 +3574,15 @@ export async function callServer(path, input) {
   if (config.version) headers["x-rn-fn-version"] = config.version;
   // A call the service worker may queue carries a key fixed now, the same
   // on every attempt: the server runs it once (`rustnative_server::deferred`).
-  if (config.sw) headers["idempotency-key"] = idempotencyKey();
+  // A page that is not from a secure origin has neither a worker nor this.
+  if (config.sw && crypto.randomUUID) headers["idempotency-key"] = crypto.randomUUID();
   /** @type {any} */
-  let response;
+  let response, text;
   try {
-    response = await fetch(`${config.base}/_fn/${path}`, { method: "POST", headers, body: json(input), credentials: "same-origin" });
+    [response, text] = await answerOf(`${config.base}/_fn/${path}`, { method: "POST", headers, body: json(input) });
   } catch (error) {
-    return { Err: { Transport: String(error && /** @type {any} */ (error).message || error) } };
+    return { Err: { Transport: errorOf(error) } };
   }
-  const text = await response.text();
   if (response.status === 409) {
     // A new build is deployed: reload rather than speak an old wire format.
     /** @type {any} */
@@ -3602,14 +3631,29 @@ export function perform(island, kind, args) {
     case "focus": byId(island.scope + args[0])?.focus(); break;
     case "copy": navigator.clipboard?.writeText(args[0]).catch(() => {}); break;
     case "notify":
-      if (has("Notification") && Notification.permission === "granted") new Notification(args[0], { body: args[1] });
+      if (has("Notification") && Notification.permission === "granted") {
+        const more = { body: args[1] };
+        // Chrome on Android has the service worker's alone (`caps`).
+        try { new Notification(args[0], more); } catch (error) {
+          if (!registration) throw error;
+          registration.showNotification(args[0], more);
+        }
+      }
       break;
     case "publish": {
       topics.set(args[0], args[1]);
-      for (const other of islands) for (const [topic, map] of other.subscriptions) if (topic === args[0]) other.deliver(map(clone(args[1])));
+      for (const [other, topic, map] of subscribers) if (topic === args[0]) other.deliver(map(clone(args[1])));
       break;
     }
-    case "subscribe": island.subscriptions.push([args[0], args[1]]); if (topics.has(args[0])) queueMicrotask(() => island.deliver(args[1](clone(topics.get(args[0]))))); break;
+    case "subscribe": {
+      const [topic, map] = args;
+      /** @type {[any, string, (value: any) => any]} */
+      const hears = [island, topic, map];
+      subscribers.add(hears);
+      island.hold(() => subscribers.delete(hears));
+      if (topics.has(topic)) queueMicrotask(() => island.deliver(map(clone(topics.get(topic)))));
+      break;
+    }
     case "download": {
       const url = URL.createObjectURL(new Blob([args[1]], { type: "text/plain" }));
       const link = document.createElement("a");
@@ -3756,7 +3800,7 @@ export async function caps() {
     cache_get: cache,
     copy: secure && nav.clipboard?.writeText,
     read_clipboard: secure && nav.clipboard?.readText && allowed("clipboard-read"),
-    notify: has("Notification"),
+    notify: has("Notification") && (config.sw || !/Android.*Chrome/.test(nav.userAgent)),
     permission: nav.permissions,
     request_permission: nav.permissions,
     share: secure && typeof nav.share === "function" && allowed("web-share"),
@@ -3784,9 +3828,9 @@ async function http(url, init) {
   const target = local(url);
   const token = target.origin === location.origin && csrfToken();
   if (token) headers["x-csrf-token"] = token;
-  const response = await fetch(target, { ...init, headers, credentials: "same-origin" });
+  const [response, text] = await answerOf(target, { ...init, headers });
   if (!response.ok) throw { Status: response.status };
-  return response.text();
+  return text;
 }
 
 /// Where `key` of object store `store` is kept: each part escaped, so
@@ -3878,15 +3922,23 @@ const capabilityEffects = {
     /** @type {any} */
     let socket;
     try { socket = new WebSocket(local(url)); } catch (error) { reply(answer({ Failed: errorOf(error) })); return; }
+    const former = island.sockets[name];
     island.sockets[name] = socket;
     const drop = island.hold(() => socket.close());
+    // It takes the name of the one before, of which nothing more is heard.
+    if (former) { former.onclose = null; former.close(); }
     socket.onopen = () => reply(answer("Opened"));
     socket.onmessage = (/** @type {any} */ message) => reply(answer({ Message: String(message.data) }));
     socket.onerror = () => reply(answer({ Failed: "the connection failed" }));
     socket.onclose = () => { drop(); if (island.sockets[name] === socket) delete island.sockets[name]; reply(answer("Closed")); };
   },
   /** @param {any} island @param {unknown} arg1 */
-  socketSend(island, [name, text]) { island.sockets?.[name]?.send(text); },
+  socketSend(island, [name, text]) {
+    const socket = island.sockets?.[name];
+    // One that is still connecting takes nothing yet.
+    if (socket?.readyState === 0) socket.addEventListener("open", () => socket.send(text));
+    else socket?.send(text);
+  },
   /** @param {any} island @param {unknown} arg1 */
   socketClose(island, [name]) { island.sockets?.[name]?.close(); },
   /** @param {Island} island @param {unknown} arg1 */
@@ -4029,6 +4081,7 @@ export class LiveIsland extends Host {
   /** @param {any} frame */
   acknowledge({ acknowledged: sequence, refused = [], sealed }) {
     if (sealed) this.sealed = sealed;
+    if (this.unacknowledged.some(([, sent]) => sent <= sequence)) prefetched.clear();
     const before = this.unanswered();
     for (const [event, sent] of this.unacknowledged) if (refused.includes(sent)) this.refuse(event);
     this.unacknowledged = this.unacknowledged.filter(([, sent]) => sent > sequence);
@@ -4216,6 +4269,7 @@ export class LiveIsland extends Host {
   post(event, sequence) {
     if (!this.welcomed || this.socket?.readyState !== 1) return false;
     this.told = sequence;
+    if (!event.frame) prefetched.clear();
     this.socket.send(json(event.frame ? event : { frame: "event", event, sequence }));
     return true;
   }
@@ -4507,14 +4561,13 @@ export async function start(restored = null) {
   const roots = (declared.islands || []).map((/** @type {any} */ spec) => document.querySelector(`[data-rn-i="${spec.i}"]`));
   Object.assign(config, declared.config || {});
   for (const { m } of declared.islands || []) if (m) modules.set(moduleName(m), m);
-  forgetOtherOwners();
   census.created += document.querySelectorAll("[data-rn-i] [id], [data-rn-i][id]").length;
   // Generated modules receive this runtime's own namespace.
   const runtime = await import(import.meta.url);
   navigation();
   serviceWorker();
   development();
-  if (restored === null && history.state?.rn && (arrivedByHistory() || restoring(history.state.rn))) restored = owed.states;
+  if (restored === null && history.state?.rn && (arrivedByHistory() || owed.reloaded)) restored = owed.states;
   owed.states = { ...restored };
   /// The host of `spec`, for `place` to put on the page.
   /** @param {any} spec @param {HTMLElement} root @returns {Promise<any>} */
@@ -4525,11 +4578,11 @@ export async function start(restored = null) {
       let state = spec.s;
       if (spec.persist) {
         // May fail: storage refused.
-        try { const kept = localStorage.getItem(persistKey(spec.name)); if (kept !== null) state = stateOf(module, decoded(kept), spec.s) ?? state; } catch {}
+        try { const kept = localStorage.getItem(keptAs("persist", spec.name)); if (kept !== null) state = stateOf(module, decoded(kept), spec.s) ?? state; } catch {}
       }
       if (restored) state = stateOf(module, restored[spec.i], spec.s) ?? state;
       const island = new Island(spec.i, module, state, root, spec.flow);
-      island.persist = spec.persist ? persistKey(spec.name) : null;
+      island.persist = spec.persist ? keptAs("persist", spec.name) : null;
       island.fresh = Boolean(spec.fresh) || state !== spec.s;
       return island;
     }
@@ -4599,9 +4652,8 @@ function anchor(hash) {
   return byId(name) ?? byId(decoded);
 }
 
-function arrivedByHistory() {
-  return has("performance") && /** @type {any} */ (performance.getEntriesByType?.("navigation")[0])?.type === "back_forward";
-}
+/** @returns {boolean} */
+const arrivedByHistory = () => /** @type {any} */ (performance.getEntriesByType("navigation")[0])?.type === "back_forward";
 
 function newEntry() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -4610,24 +4662,21 @@ function newEntry() {
 /// Names the entry the page is at, if nothing has yet.
 function nameEntry() { if (!history.state?.rn) history.replaceState({ ...history.state, rn: newEntry() }, ""); }
 
-/** @param {unknown} id */
-function savedEntry(id) {
-  try { return decoded(sessionStorage.getItem(`rn:entry:${id}`) || "null"); } catch { return null; }
-}
-
-/// Keeps what the islands of the page being left hold, and where its
-/// virtual lists are scrolled, for a return to it; of an island that has not
-/// begun, what it was to be given.
-function saveEntry() {
-  const id = current;
-  if (!id) return;
+/// What the islands of the page being left hold, and where its virtual lists
+/// are scrolled, for a return to it; of an island that has not begun, what it
+/// was to be given.
+function entry() {
   const states = { ...owed.states }, lists = { ...owed.lists };
   // An island whose state may hold a password starts again, as does one
   // that keeps none (`WasmIsland`).
   islands.forEach((island, index) => { if (island instanceof Island && !island.masked) states[index] = island.kept(); });
   for (const list of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-vlist][id]"))) lists[list.id] = standing(list);
+  return { states, lists, scroll: [scrollX, scrollY] };
+}
+
+function saveEntry() {
   // May fail: storage refused.
-  try { sessionStorage.setItem(`rn:entry:${id}`, JSON.stringify({ states, lists, scroll: [scrollX, scrollY] })); } catch {}
+  try { if (current) sessionStorage.setItem(keptAs("entry", current), json(entry())); } catch {}
 }
 
 /// The page is left: what it started is over.
@@ -4635,30 +4684,25 @@ function teardown() {
   page++;
   for (const island of islands) island?.end?.();
   islands.length = 0;
+  topics.clear();
 }
 
-/// Where a persistent island named `name` keeps its state: per owner (who
-/// is signed in, as the server names it), so the next person on a shared
-/// browser starts afresh (`L7-F9`).
-/** @param {string} name */
-function persistKey(name) {
-  return config.owner ? `rn:persist:${config.owner}:${name}` : `rn:persist:${name}`;
-}
+/// Where the browser keeps `name` — a persistent island's state, or a
+/// history entry of this tab: per owner (who is signed in, as the server names
+/// them), so the next person at a shared browser starts afresh (`L7-F9`).
+/** @param {string} kind @param {unknown} name */
+const keptAs = (kind, name) => `rn:${kind}:${config.owner ? `${config.owner}:` : ""}${name}`;
 
-/// Removes the kept island state of other owners, and the state kept
-/// before it was kept per owner (`rn:persist:<name>`): it belongs to
-/// whoever used the browser before, and is never read again.
+/// Drops what is kept of other owners than the page's, and what was kept
+/// before it was kept per owner: it belongs to whoever used the browser
+/// before. A page that names no owner (a static export) says nothing of who
+/// is there.
 function forgetOtherOwners() {
   if (!config.owner) return;
   try {
-    const mine = `rn:persist:${config.owner}:`;
-    /** @type {any[]} */
-    const stale = [];
-    for (let index = 0; index < localStorage.length; index++) {
-      const key = localStorage.key(index);
-      if (key && key.startsWith("rn:persist:") && !key.startsWith(mine)) stale.push(key);
+    for (const [store, kind] of /** @type {[Storage, string][]} */ ([[localStorage, "persist"], [sessionStorage, "entry"]])) {
+      for (const key of Object.keys(store)) if (key.startsWith(`rn:${kind}:`) && !key.startsWith(keptAs(kind, ""))) store.removeItem(key);
     }
-    for (const key of stale) localStorage.removeItem(key);
   // May fail: storage refused.
   } catch {}
 }
@@ -4743,8 +4787,9 @@ export async function go(url, push = true) {
   // loads it, with its own. Every page says its build, one with no island
   // too; and a module here under another hash is another build's, whatever
   // the page says.
+  const declared = decoded(next.getElementById("rn-data")?.textContent || "{}");
   /** @type {any[]} */
-  const islands = decoded(next.getElementById("rn-data")?.textContent || "{}").islands ?? [];
+  const islands = declared.islands ?? [];
   if (next.documentElement.dataset.rnBuild !== document.documentElement.dataset.rnBuild
     || islands.some(({ m }) => m && (modules.get(moduleName(m)) ?? m) !== m)) {
     if (push) location.assign(target.href);
@@ -4781,14 +4826,13 @@ export async function go(url, push = true) {
     const value = next.documentElement.getAttribute(name);
     if (value === null) document.documentElement.removeAttribute(name); else document.documentElement.setAttribute(name, value);
   }
-  const at = response.redirected ? response.url : target.href;
+  const at = response.redirected ? response.url + target.hash : target.href;
   if (push) history.pushState({ rn: newEntry() }, "", at);
   else nameEntry();
   current = history.state.rn;
   shown = address();
-  const saved = push ? null : savedEntry(current);
   // Before the body: a custom element begins as it is put in.
-  owe(current);
+  const saved = owe(current, declared);
   document.body.replaceWith(document.importNode(next.body, true));
   if (!await start(saved ? saved.states : null)) return;
   if (saved) scrollTo(saved.scroll[0], saved.scroll[1]);
@@ -4801,7 +4845,7 @@ export async function go(url, push = true) {
 // pointer rests on it or it scrolls into view — at most a few per page, and
 // never when the person asked to save data.
 /** @type {Map<any, any>} */
-const prefetched = new Map();
+export const prefetched = new Map();
 const PREFETCH_LIMIT = 6;
 let prefetches = 0;
 /** @type {any} */
@@ -4844,9 +4888,10 @@ function navigation() {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const link = /** @type {any} */ (event.target).closest?.("a[href]") ?? null;
     if (!link || link.target || link.hasAttribute("download")) return;
-    const href = link.getAttribute("href");
-    if (!href || href.startsWith("#")) return;
+    if (!link.getAttribute("href")) return;
     const url = local(link.href);
+    // To a part of the page on screen the browser goes itself.
+    if (url.href.includes("#") && url.pathname + url.search === address()) return;
     if (url.origin !== location.origin) return;
     event.preventDefault();
     go(url.href, true);
@@ -5069,9 +5114,8 @@ function development() {
 
 /// Keeps the page's state for the reload to come.
 function saveForReload() {
-  saveEntry();
   // May fail: storage refused: the state starts again.
-  try { sessionStorage.setItem("rn:restore", current); } catch {}
+  try { sessionStorage.setItem("rn:restore", json([current, entry()])); } catch {}
 }
 
 function reloadKeepingState() {
@@ -5084,18 +5128,6 @@ function reloadKeepingState() {
 /** @type {any} */
 let registration = null;
 let updating = false;
-
-/// Whether this load is the reload of an applied update, for entry `id`.
-/** @param {unknown} id */
-function restoring(id) {
-  try {
-    if (sessionStorage.getItem("rn:restore") !== id) return false;
-    sessionStorage.removeItem("rn:restore");
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /// Registers the application's service worker, announces a new build's
 /// waiting worker (`rn:update`), and has the worker deliver calls queued
@@ -5152,7 +5184,7 @@ export function applyUpdate() {
 }
 
 if (has("document") && byId("rn-data")) {
-  owe(history.state?.rn);
+  owe(history.state?.rn, decoded(byId("rn-data").textContent));
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", () => { start(); });
   else start();
 }

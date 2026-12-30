@@ -38,6 +38,16 @@ const LOG_MODULE: &str = r#"export default (rn) => ({
   ]),
 });"#;
 
+/// An island whose button does what the page's `act` says, with its effects,
+/// and that notes each message in `told`.
+const ACT_MODULE: &str = r#"export default (rn) => ({
+  name: "act", shape: "a",
+  init(state, fx) { globalThis.begin?.(fx); },
+  update(state, event, fx) { if (event.type === "Click") act(fx); },
+  message(state, message) { (globalThis.told ??= []).push(message); },
+  view: () => rn.button("act", "Act"),
+});"#;
+
 struct Site {
     server: StaticServer,
     browser: Browser,
@@ -56,6 +66,7 @@ impl Site {
             ("/rn.js", rustnative_web::runtime::RUNTIME_JS),
             ("/rn-wasm.js", rustnative_web::runtime::RUNTIME_WASM_JS),
             ("/log.js", LOG_MODULE),
+            ("/act.js", ACT_MODULE),
         ] {
             server.set(path, Response::ok("text/javascript", script));
         }
@@ -71,6 +82,16 @@ impl Site {
     /// [`Self::page`] of the build that is `config`'s version, whose runtime
     /// is at `runtime`.
     fn page_of(&self, config: &Value, runtime: &str, path: &str, body: &str, islands: &[Value]) {
+        self.server.set(path, Self::response(config, runtime, path, body, islands));
+    }
+
+    fn response(
+        config: &Value,
+        runtime: &str,
+        path: &str,
+        body: &str,
+        islands: &[Value],
+    ) -> Response {
         let roots: Vec<String> =
             (0..islands.len()).map(|index| format!("<div data-rn-i=\"{index}\"></div>")).collect();
         let roots = roots.concat();
@@ -82,8 +103,7 @@ impl Site {
              <script type=\"application/json\" id=\"rn-data\">{data}</script>\
              <script type=\"module\" src=\"{runtime}\"></script></body></html>"
         );
-        let page = Response::ok("text/html; charset=utf-8", html).header("x-rn-offline", "keep");
-        self.server.set(path, page);
+        Response::ok("text/html; charset=utf-8", html).header("x-rn-offline", "keep")
     }
 
     fn open(&self, path: &str) -> Page {
@@ -101,6 +121,17 @@ fn ready(page: &Page) {
 /// A log island counting from `count`, rendered by the browser.
 fn log(index: usize, count: i64) -> Value {
     json!({ "i": index, "kind": "client", "name": "log", "m": "/log.js", "fresh": true, "s": { "count": count } })
+}
+
+/// An island of [`ACT_MODULE`].
+fn act(index: usize) -> Value {
+    json!({ "i": index, "kind": "client", "name": "act", "m": "/act.js", "fresh": true, "s": {} })
+}
+
+/// What the first island was told, once that is `count` messages.
+fn told(page: &Page, count: usize) -> Value {
+    page.wait_until(&format!("globalThis.told?.length === {count}"), WAIT).unwrap();
+    page.eval("told").unwrap()
 }
 
 fn events(page: &Page) -> Vec<Value> {
@@ -1148,6 +1179,400 @@ fn a_page_fetched_ahead_is_not_shown_once_half_a_minute_is_over() {
     assert_eq!(shown_after(30_000), "new");
 }
 
+/// Moves the pointer onto `link`, and waits for the page it names to be
+/// fetched ahead for the `time`th time.
+fn fetched_ahead(page: &Page, link: &str, time: usize) {
+    page.eval(&format!(
+        "document.getElementById('{link}').dispatchEvent(new Event('pointerover', {{ bubbles: true }}))"
+    ))
+    .unwrap();
+    page.wait_until(
+        &format!(
+            "performance.getEntriesByType('resource').filter((it) => it.name.endsWith('/{link}') && it.responseEnd > 0).length === {time}"
+        ),
+        WAIT,
+    )
+    .unwrap();
+}
+
+/// What the page at `path` is called, once `page` has gone there.
+fn gone_to(page: &Page, path: &str) -> Value {
+    page.eval(&format!("import('/rn.js').then((rn) => rn.go('{path}'))")).unwrap();
+    page.eval("document.querySelector('h1').textContent").unwrap()
+}
+
+// Web review, 2: a person who adds to a cart and follows the link to it was
+// shown the cart from before, for half a minute.
+#[test]
+fn a_page_fetched_ahead_is_not_shown_after_a_write() {
+    let Some(site) = Site::start("a_page_fetched_ahead_is_not_shown_after_a_write") else {
+        return;
+    };
+    let answer = Response::ok("application/json", "1");
+    site.server.set("/_fn/add", answer.clone());
+    site.server.set("/add", answer);
+    let cart = |is: &str| site.page("/cart", &format!("<h1>{is}</h1>"), &[]);
+    let open = |effect: &str| {
+        cart("old");
+        let script = format!("<script>act = (fx) => fx.{effect}</script>");
+        site.page("/", &format!("<a id=\"cart\" href=\"/cart\">go</a>{script}"), &[act(0)]);
+        let page = site.open("/");
+        fetched_ahead(&page, "cart", 1);
+        page
+    };
+    let done = |effect: &str| {
+        let page = open(effect);
+        cart("new");
+        click(&page, "act");
+        told(&page, 1);
+        gone_to(&page, "/cart")
+    };
+    assert_eq!(done("httpGet('/add', (it) => it)"), "old", "what only reads leaves it");
+    let writes = ["call('add', 1, (it) => it)", "httpPost('/add', '1', (it) => it)"];
+    // The server has it, and its answer is yet to come.
+    let hold = "const real = fetch; fetch = async (url, init) => { \
+                  const answer = await real(url, init); \
+                  if (init.method === 'POST') await new Promise((go) => { globalThis.arrive = go; }); \
+                  return answer; }; null";
+    for effect in writes {
+        assert_eq!(done(effect), "new", "{effect}");
+
+        let page = open(effect);
+        page.eval(hold).unwrap();
+        cart("new");
+        click(&page, "act");
+        page.wait_until("globalThis.arrive", WAIT).unwrap();
+        assert_eq!(gone_to(&page, "/cart"), "new", "{effect}, before its answer");
+
+        let page = open(effect);
+        page.eval(hold).unwrap();
+        click(&page, "act");
+        page.wait_until("globalThis.arrive", WAIT).unwrap();
+        fetched_ahead(&page, "cart", 2);
+        cart("new");
+        page.eval("arrive()").unwrap();
+        told(&page, 1);
+        assert_eq!(gone_to(&page, "/cart"), "new", "{effect}, fetched while it was under way");
+    }
+}
+
+// The same, of what a live part does on the server.
+#[test]
+fn a_page_fetched_ahead_is_not_shown_after_a_live_event() {
+    let Some(site) = Site::start("a_page_fetched_ahead_is_not_shown_after_a_live_event") else {
+        return;
+    };
+    let cart = |is: &str| site.page("/cart", &format!("<h1>{is}</h1>"), &[]);
+    let open = || {
+        cart("old");
+        let page = live(&site);
+        page.eval(
+            "welcome('one'); tree(0, null); \
+             document.body.insertAdjacentHTML('beforeend', '<a id=\"cart\" href=\"/cart\">go</a>')",
+        )
+        .unwrap();
+        fetched_ahead(&page, "cart", 1);
+        page
+    };
+    let page = open();
+    page.eval("tree(0, null)").unwrap();
+    cart("new");
+    assert_eq!(gone_to(&page, "/cart"), "old", "a frame alone leaves it");
+
+    let page = open();
+    click(&page, "pay");
+    cart("new");
+    assert_eq!(gone_to(&page, "/cart"), "new");
+
+    let page = open();
+    click(&page, "pay");
+    fetched_ahead(&page, "cart", 2);
+    cart("new");
+    page.eval("tree(sockets.at(-1).sent.at(-1).sequence, null)").unwrap();
+    assert_eq!(gone_to(&page, "/cart"), "new", "fetched before the server had done it");
+}
+
+// Web review, 13: the form said "Saving…" until the page was loaded again.
+#[test]
+fn a_call_whose_answer_breaks_off_is_answered_once_as_not_completed() {
+    let Some(site) =
+        Site::start("a_call_whose_answer_breaks_off_is_answered_once_as_not_completed")
+    else {
+        return;
+    };
+    // Its second chunk has no length: the head has arrived by then.
+    let cut = Response::ok("application/json", "2\r\n[1\r\nnone\r\n")
+        .header("transfer-encoding", "chunked");
+    site.server.set("/_fn/cut", cut);
+    site.server.set("/_fn/whole", Response::ok("application/json", "2"));
+    site.page("/", "<script>act = (fx) => fx.call(asks, 1, (it) => it)</script>", &[act(0)]);
+    let page = site.open("/");
+    page.eval("globalThis.asks = 'cut'; document.getElementById('i0-act').click()").unwrap();
+    assert!(told(&page, 1)[0]["Err"]["Transport"].is_string());
+    page.eval("globalThis.asks = 'whole'; document.getElementById('i0-act').click()").unwrap();
+    assert_eq!(told(&page, 2)[1], json!({ "Ok": 2 }), "and nothing between the two");
+}
+
+// Web review, 9: what followed it was neither done nor answered.
+#[test]
+fn an_effect_that_fails_takes_no_other_with_it() {
+    let Some(site) = Site::start("an_effect_that_fails_takes_no_other_with_it") else { return };
+    // As in Chrome on Android.
+    let refuses = "<script>
+        globalThis.Notification = class { static permission = 'granted'; constructor() { throw new TypeError('Illegal constructor'); } };
+        act = (fx) => { fx.notify('Saved', 'it is'); fx.store('kept', 7, (it) => it); };
+      </script>";
+    site.page("/", refuses, &[act(0)]);
+    let page = site.open("/");
+    click(&page, "act");
+    assert_eq!(told(&page, 1), json!([{ "Ok": null }]));
+    assert_eq!(page.eval("localStorage.kept").unwrap(), "7");
+    let said = page.console();
+    assert!(said.iter().any(|line| line.contains("the effect notify failed")), "{said:?}");
+}
+
+// Web review, 9: there a page may make no notification itself.
+#[test]
+fn a_notification_on_android_is_the_service_workers() {
+    let Some(site) = Site::start("a_notification_on_android_is_the_service_workers") else {
+        return;
+    };
+    let android = "<script>
+        globalThis.Notification = class { static permission = 'granted'; constructor() { throw new TypeError('Illegal constructor'); } };
+        const registration = { addEventListener() {}, async showNotification(...given) { globalThis.shown = given; } };
+        const worker = { register: async () => registration, addEventListener() {} };
+        Object.defineProperty(navigator, 'serviceWorker', { value: worker });
+        Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36' });
+        act = (fx) => fx.notify('Saved', 'it is');
+      </script>";
+    let can = "import('/rn.js').then((rn) => rn.caps()).then((caps) => caps.includes('notify'))";
+    site.page("/", android, &[act(0)]);
+    assert_eq!(site.open("/").eval(can).unwrap(), false, "without a worker it cannot");
+    let config = json!({ "version": "v1", "sw": "/sw.js" });
+    site.page_of(&config, "/rn.js", "/", android, &[act(0)]);
+    let page = site.open("/");
+    assert_eq!(page.eval(can).unwrap(), true);
+    click(&page, "act");
+    page.wait_until("globalThis.shown", WAIT).unwrap();
+    assert_eq!(page.eval("shown").unwrap(), json!(["Saved", { "body": "it is" }]));
+}
+
+// Web review, 9: an island whose module is yet to come left a hole that
+// ended the round.
+#[test]
+fn what_is_published_is_heard_while_an_earlier_island_still_loads() {
+    let Some(site) = Site::start("what_is_published_is_heard_while_an_earlier_island_still_loads")
+    else {
+        return;
+    };
+    let slow = format!("await new Promise((go) => {{ globalThis.arrive = go; }});\n{LOG_MODULE}");
+    site.server.set("/slow.js", Response::ok("text/javascript", slow));
+    let mut late = log(0, 0);
+    late["m"] = json!("/slow.js");
+    let both = "<script>
+        begin = (fx) => fx.subscribe('news', (it) => it);
+        act = (fx) => fx.publish('news', 'heard');
+      </script>";
+    site.page("/", both, &[late, act(1), act(2)]);
+    let page = site.browser.page().unwrap();
+    page.goto(&site.server.url("/")).unwrap();
+    page.wait_until("document.getElementById('i1-act') && document.getElementById('i2-act') && globalThis.arrive", WAIT).unwrap();
+    page.eval("document.getElementById('i1-act').click()").unwrap();
+    assert_eq!(told(&page, 2), json!(["heard", "heard"]), "by both that are there");
+    // And by one in a custom element, which has no place among them.
+    page.eval(
+        "Promise.all([import('/rn.js'), import('/act.js')]).then(([rn, act]) => \
+           rn.defineElement('act-element', act.default, {})) \
+         .then(() => { document.body.append(document.createElement('act-element')); })",
+    )
+    .unwrap();
+    assert_eq!(told(&page, 3)[2], "heard", "what was published before it came");
+    page.eval("document.getElementById('i1-act').click()").unwrap();
+    told(&page, 6);
+    page.eval("document.querySelector('act-element').remove()").unwrap();
+    page.eval("document.getElementById('i1-act').click()").unwrap();
+    told(&page, 8);
+    page.eval("arrive()").unwrap();
+    ready(&page);
+}
+
+// Web review, 9: a socket that is still connecting refuses what it is given.
+#[test]
+fn what_is_sent_on_a_connecting_socket_goes_out_once_it_is_open() {
+    let Some(site) = Site::start("what_is_sent_on_a_connecting_socket_goes_out_once_it_is_open")
+    else {
+        return;
+    };
+    let sends = "<script>
+        globalThis.sent = [];
+        globalThis.WebSocket = class extends EventTarget {
+          constructor() { super(); this.readyState = 0; globalThis.socket = this; }
+          send(text) { if (this.readyState === 0) throw new DOMException('Still in CONNECTING state', 'InvalidStateError'); sent.push(text); }
+          close() { this.closed = true; }
+        };
+        act = (fx) => { fx.socketOpen('news', '/news', (it) => it); for (const text of ['a', 'b']) fx.socketSend('news', text); };
+      </script>";
+    site.page("/", sends, &[act(0)]);
+    let page = site.open("/");
+    click(&page, "act");
+    page.wait_until("globalThis.socket", WAIT).unwrap();
+    let opened = "socket.readyState = 1; socket.dispatchEvent(new Event('open')); sent";
+    assert_eq!(page.eval(opened).unwrap(), json!(["a", "b"]));
+    // Another of its name takes its place.
+    page.eval("globalThis.first = socket; document.getElementById('i0-act').click()").unwrap();
+    page.wait_until("socket !== first && first.closed", WAIT).unwrap();
+}
+
+// Web review, 1: at a shared browser, what one person had typed was put into
+// the next one's page as they went back to it.
+#[test]
+fn what_a_page_was_left_with_goes_to_its_own_person_only() {
+    let Some(site) = Site::start("what_a_page_was_left_with_goes_to_its_own_person_only") else {
+        return;
+    };
+    // Once for all pages: one that is gone to runs no script of its own.
+    let does = "<script>
+        begin = (fx) => { if (location.pathname === '/next') fx.subscribe('draft', (it) => it); };
+        act = (fx) => fx.publish('draft', location.search);
+      </script>";
+    let signed_in = |name: &str| {
+        let config = json!({ "version": "v1", "owner": name });
+        for path in ["/", "/next"] {
+            let body = format!("<h1>{name} at {path}</h1>{does}");
+            let page = Site::response(&config, "/rn.js", path, &body, &[log(0, 0), act(1)]);
+            // As the server's pages are.
+            site.server.set(path, page.header("cache-control", "no-store"));
+        }
+    };
+    let count = "document.getElementById('i0-count').textContent";
+    let shows = |page: &Page, path: &str, name: &str| {
+        page.wait_until(
+            &format!(
+                "location.pathname === '{path}' && document.querySelector('h1')?.textContent === '{name} at {path}' \
+                 && document.getElementById('i0-count')?.textContent"
+            ),
+            WAIT,
+        )
+        .unwrap();
+    };
+    // By a page of its own, as after a form; and in the page, as by `fx.call`.
+    for whole in [true, false] {
+        signed_in("ada");
+        let page = site.open("/?ada");
+        click(&page, "add");
+        page.eval("document.getElementById('i1-act').click()").unwrap();
+        assert_eq!(gone_to(&page, "/next"), "ada at /next");
+        assert_eq!(page.eval("globalThis.told ?? []").unwrap(), json!([]), "of the page before");
+        page.eval("history.back()").unwrap();
+        shows(&page, "/", "ada");
+        page.wait_until(&format!("{count} === '1'"), WAIT).unwrap();
+
+        signed_in("bob");
+        if whole {
+            page.goto(&site.server.url("/next")).unwrap();
+            ready(&page);
+        } else {
+            assert_eq!(gone_to(&page, "/next"), "bob at /next");
+            page.eval("document.getElementById('i0-add').click()").unwrap();
+            page.wait_until(&format!("{count} === '1'"), WAIT).unwrap();
+        }
+        page.eval("history.back()").unwrap();
+        shows(&page, "/", "bob");
+        assert_eq!(page.eval(count).unwrap(), "0", "a page of its own for each: {whole}");
+        let left = page.eval("JSON.stringify(sessionStorage)").unwrap();
+        assert!(!left.as_str().unwrap().contains("ada"), "{left}");
+    }
+
+    // Signed in with no page between: the way back is the first that knows.
+    signed_in("ada");
+    let page = site.open("/");
+    click(&page, "add");
+    gone_to(&page, "/next");
+    signed_in("bob");
+    page.eval("history.back()").unwrap();
+    shows(&page, "/", "bob");
+    assert_eq!(page.eval(count).unwrap(), "0");
+}
+
+// Web review, small: a link with the page's whole address and a fragment
+// loaded the page again, and its islands began anew; and a fragment was lost
+// where the server answered with another page.
+#[test]
+fn a_link_to_a_part_of_a_page_goes_to_that_part() {
+    let Some(site) = Site::start("a_link_to_a_part_of_a_page_goes_to_that_part") else { return };
+    let link = |id: &str, to: &str| format!("<a id=\"{id}\" href=\"{to}\">go</a>");
+    let whole = link("whole", &site.server.url("/p?a=1#end"));
+    let body = format!("<h1>P</h1>{whole}{}<p id=\"end\">end</p>", link("moved", "/moved#end"));
+    site.page("/p", &body, &[log(0, 0)]);
+    site.page("/q", "<h1>Q</h1><p id=\"end\">end</p>", &[]);
+    let mut moved = Response::ok("text/plain", "").header("location", "/q");
+    moved.status = 302;
+    site.server.set("/moved", moved);
+    let page = site.open("/p?a=1");
+    click(&page, "add");
+    page.wait_until("document.getElementById('i0-count').textContent === '1'", WAIT).unwrap();
+    page.eval("document.body.dataset.same = 'yes'; document.getElementById('whole').click()")
+        .unwrap();
+    page.wait_until("location.hash === '#end'", WAIT).unwrap();
+    // A page that was fetched again would be there after one more is.
+    page.eval(
+        "fetch('/p').then((it) => it.text()).then(() => new Promise((go) => setTimeout(go, 100)))",
+    )
+    .unwrap();
+    assert_eq!(page.eval("document.body.dataset.same").unwrap(), "yes");
+    page.eval("document.getElementById('moved').click()").unwrap();
+    page.wait_until("document.querySelector('h1')?.textContent === 'Q'", WAIT).unwrap();
+    assert_eq!(page.eval("location.pathname + location.hash").unwrap(), "/q#end");
+}
+
+// Web review, small: a browser refuses a kept answer that was redirected, so
+// such a start address showed no page offline.
+#[test]
+fn a_start_address_that_redirects_is_shown_without_a_network() {
+    let Some(site) = Site::start_with(
+        "a_start_address_that_redirects_is_shown_without_a_network",
+        &["Target.getTargets", "Network.emulateNetworkConditions"],
+    ) else {
+        return;
+    };
+    let app = rustnative_web::pwa::Pwa::new("Starts");
+    site.server.set(rustnative_web::pwa::OFFLINE, Response::ok("text/html", app.offline_page()));
+    let worker = Response::ok("text/javascript", app.service_worker("one", &["/rn.js".into()]))
+        .header("service-worker-allowed", "/");
+    site.server.set(rustnative_web::pwa::SERVICE_WORKER, worker);
+    let config = json!({ "version": "one", "sw": rustnative_web::pwa::SERVICE_WORKER });
+    site.page_of(&config, "/rn.js", "/home", "<h1>home</h1>", &[]);
+    let mut moved = Response::ok("text/plain", "").header("location", "/home");
+    moved.status = 302;
+    site.server.set("/", moved);
+    let page = site.open("/home");
+    page.wait_until("navigator.serviceWorker.controller !== null", WAIT).unwrap();
+    page.set_offline_everywhere(true).unwrap();
+    page.goto(&site.server.url("/")).unwrap();
+    page.wait_until("document.querySelector('h1')?.textContent === 'home'", WAIT).unwrap();
+    page.set_offline_everywhere(false).unwrap();
+}
+
+// Web review, 16: without a value it is under way, and one of "" is at none.
+#[test]
+fn a_progress_that_loses_its_value_is_under_way() {
+    let Some(site) = Site::start("a_progress_that_loses_its_value_is_under_way") else { return };
+    site.page("/", "<main></main>", &[]);
+    let seen = site
+        .open("/")
+        .eval(
+            r#"import("/rn.js").then((rn) => {
+  const bar = (...value) => ({ t: "progress", a: [["max", "100"], ...value.map((it) => ["value", it])] });
+  let dom = rn.create(bar("40")), old = bar("40");
+  document.querySelector("main").append(dom);
+  const to = (next) => { dom = rn.patch(dom, old, next); old = next; return [dom.position, dom.hasAttribute("value")]; };
+  return [to(bar()), to(bar("70")), to(bar())];
+})"#,
+        )
+        .unwrap();
+    assert_eq!(seen, json!([[-1, false], [0.7, true], [-1, false]]));
+}
+
 // L7-F16
 #[test]
 fn a_page_whose_body_does_not_arrive_is_loaded_by_the_browser() {
@@ -1828,7 +2253,8 @@ fn a_page_whose_build_was_replaced_before_it_listened_loads_the_new_one() {
     site.server.set("/rebuild.js", listens);
     let count = "<script>sessionStorage.loads = 1 + Number(sessionStorage.loads ?? 0)</script>";
     let build = |name: &str| {
-        let config = json!({ "version": name, "dev": true });
+        // A server that was started anew may name its people anew too.
+        let config = json!({ "version": name, "dev": true, "owner": name });
         site.page_of(&config, "/rn.js", "/", &format!("<h1>{name}</h1>{count}"), &[log(0, 0)]);
     };
     // Each answer ends at once, and the page listens again after `retry`.
@@ -2614,6 +3040,69 @@ self.onmessage = ({ data }) => {
     let said = "document.getElementById('i0-said') && document.getElementById('i2-said')";
     page.wait_until(said, WAIT).unwrap();
     assert_eq!(page.eval("failures").unwrap(), json!([]));
+}
+
+// Web review, 12: a worker has neither the page's cookie nor its address, so
+// the server refused each write, and `api/add` was beside the worker's script.
+#[test]
+fn a_subtree_in_a_worker_writes_to_its_pages_own_server() {
+    let Some(site) = Site::start("a_subtree_in_a_worker_writes_to_its_pages_own_server") else {
+        return;
+    };
+    // A module written in JavaScript: a click has it write, which changes
+    // nothing of what it shows.
+    let worker = r#"import * as rn from "/rn.js";
+import wasm from "/rn-wasm.js";
+const memory = new WebAssembly.Memory({ initial: 1 });
+const at = 1024;
+const put = (value) => { const text = new TextEncoder().encode(JSON.stringify(value)); new Uint8Array(memory.buffer).set(text, at); return text.length; };
+const said = (length) => JSON.parse(new TextDecoder().decode(new Uint8Array(memory.buffer, 8192, length)));
+const tell = new BroadcastChannel("worker");
+let imports;
+const exports = {
+  memory, rn_alloc: () => 8192, rn_out: () => at, rn_deadline: () => -1, rn_pump: () => 0, rn_init: () => 1,
+  rn_dispatch(length) { if (!said(length).traits) imports.rn.rn_request(1, at, put({ kind: "fetch", method: "POST", url: "api/add", headers: [], body: "1" })); },
+  rn_complete(id, length) { tell.postMessage(said(length).body); },
+  rn_view: () => put({ rules: [], element: { t: "button", k: "add", a: [["id", "i0-add"]], c: ["Add"] } }),
+};
+WebAssembly.instantiateStreaming = async (_, given) => { imports = given; return { instance: { exports } }; };
+const real = fetch;
+self.fetch = (url, init) => {
+  if (init?.method === "POST") tell.postMessage([String(url), init.headers["x-csrf-token"] ?? null]);
+  return real(url, init);
+};
+wasm(rn).wasmWorker();"#;
+    let dev = rustnative_web::runtime::REBUILD_JS;
+    site.server.set("/w/worker.js", Response::ok("text/javascript", worker));
+    site.server.set("/w/said.wasm", Response::ok("application/wasm", ""));
+    site.server.set("/notes/api/add", Response::ok("text/plain", "added"));
+    site.server.set("/_rn/dev", Response::ok("text/event-stream", "retry: 60000\n\n"));
+    site.server.set("/rebuild.js", Response::ok("text/javascript", dev));
+    let subtree = json!({ "i": 0, "kind": "wasm", "component": "said", "m": "/w/said.wasm", "worker": "/w/worker.js", "fresh": true, "s": {} });
+    let body = "<a id=\"cart\" href=\"/cart\">go</a><script>
+        globalThis.told = [];
+        new BroadcastChannel('worker').onmessage = ({ data }) => told.push(data);
+      </script>";
+    // In a development run the cookie needs no secure origin.
+    site.page_of(&json!({ "version": "v1", "dev": true }), "/rn.js", "/notes/", body, &[subtree]);
+    let cart = |is: &str| site.page("/cart", &format!("<h1>{is}</h1>"), &[]);
+    cart("old");
+    let page = site.open("/notes/");
+    let address = site.server.url("/notes/api/add");
+    fetched_ahead(&page, "cart", 1);
+    click(&page, "add");
+    assert_eq!(told(&page, 2), json!([[address, null], "added"]));
+
+    // The page has a token since, by an answer of the server's.
+    page.eval("document.cookie = 'dev-csrf=token; Path=/'").unwrap();
+    fetched_ahead(&page, "cart", 2);
+    cart("new");
+    click(&page, "add");
+    assert_eq!(
+        told(&page, 4).as_array().unwrap()[2..],
+        [json!([address, "token"]), json!("added")]
+    );
+    assert_eq!(gone_to(&page, "/cart"), "new", "what was fetched ahead of the write is old");
 }
 
 #[test]

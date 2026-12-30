@@ -1006,6 +1006,59 @@ fn kept_island_state_belongs_to_the_person_who_kept_it() {
     assert_eq!(left, serde_json::json!(0), "Alice's kept state is gone");
 }
 
+// Web review, 1: the owner is the server's word for who is signed in, so this
+// goes by real sessions.
+#[test]
+fn a_page_gone_back_to_after_another_signed_in_begins_anew() {
+    let _alone = one_at_a_time();
+    if ran_as_a_development_run_in_safari("a_page_gone_back_to_after_another_signed_in_begins_anew")
+    {
+        return;
+    }
+    let Some(browser) = browser_or_skip("a_page_gone_back_to_after_another_signed_in_begins_anew")
+    else {
+        return;
+    };
+    let (origin, _service) = serve_signed(Arc::new(Seen::default()), Duration::ZERO);
+    let rt = rt();
+    let page = browser.page().unwrap();
+    let count = "document.getElementById('i0-count').textContent";
+    let ready = "document.documentElement?.hasAttribute('data-rn-ready') === true";
+    let back = |path: &str| {
+        page.eval("history.back()").unwrap();
+        page.wait_until(&format!("location.pathname === '{path}' && {ready}"), WAIT).unwrap();
+        // It has its own entry's place by then, and what that gave it.
+        page.wait_until("document.getElementById('i0-count') !== null", WAIT).unwrap();
+    };
+    let go = |path: &str| {
+        page.eval(&format!(
+            "(async () => {{ await (await {rt}).go('{origin}{path}'); return true; }})()"
+        ))
+        .unwrap();
+    };
+    page.goto(&format!("{origin}/sign-in/alice")).unwrap();
+    page.goto(&format!("{origin}/")).unwrap();
+    page.wait_until(ready, WAIT).unwrap();
+    page.click("#i0-add").unwrap();
+    page.wait_until(&format!("{count} === '1'"), WAIT).unwrap();
+    go("/tinted");
+    back("/");
+    page.wait_until(&format!("{count} === '1'"), WAIT).unwrap();
+
+    // Signed in by a page, with the way back over it.
+    page.goto(&format!("{origin}/sign-in/bob")).unwrap();
+    back("/");
+    assert_eq!(page.eval(count).unwrap(), "0", "Alice's is not Bob's");
+
+    // Signed in from the page itself, and back at once.
+    page.click("#i0-add").unwrap();
+    page.wait_until(&format!("{count} === '1'"), WAIT).unwrap();
+    go("/tinted");
+    page.eval("fetch('/sign-in/carol').then((answer) => answer.text())").unwrap();
+    back("/");
+    assert_eq!(page.eval(count).unwrap(), "0", "Bob's is not Carol's");
+}
+
 #[test]
 fn client_navigation_keeps_only_the_shown_pages_styles() {
     let _alone = one_at_a_time();

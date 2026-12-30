@@ -194,7 +194,14 @@ The wire format between the server and the runtime is
 - **Forms** work without JavaScript. `form(context, "sign-in", "/sign-in",
   …)` posts with the CSRF token, and the island enhances it.
 - **Links** are real `href`s. The runtime navigates without a reload,
-  prefetches, and restores scroll and state on back and forward.
+  prefetches (and drops what it fetched ahead at each write), and restores
+  scroll and state on back and forward, to the person who left them. An
+  application that signs people in without the framework's sessions or
+  bearer tokens is known by its cookies alone: any that changes, one of a
+  statistics service too, begins a page gone back to anew. To say who is
+  there, add `Sessions` and, where a middleware of yours knows the person,
+  `session.set(PRINCIPAL_KEY, &name)` (`rustnative_server::auth`), and
+  `session.clear()` as they sign out.
 
 ## Capabilities
 

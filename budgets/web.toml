@@ -39,10 +39,13 @@ route_script_kb = { max = 144.5, tolerance = 0.05 }          # 144.3
 # 143: it takes a live part out of the page of who may not see it, and keeps
 # one at its page's address when a server drains.
 # 143.5: a Live session is told where its page is and what the browser is like.
+# Since then: what a tab keeps of a page is that person's alone, a page fetched
+# ahead is not shown after a write, and an effect that fails takes no other with
+# it.
 runtime_js_kb = { max = 143.5, tolerance = 0 }               # 143.46
 # What a page with a WebAssembly subtree loads beside it (`rn-wasm.js`).
 # 10: it tells a module what the browser is like.
-runtime_wasm_js_kb = { max = 10, tolerance = 0 }             # 9.9
+runtime_wasm_js_kb = { max = 10, tolerance = 0 }             # 9.6
 # What ten unrelated routes with a heavy module add to it: nothing, since
 # each route loads only its own modules.
 unrelated_routes_script_growth_kb = { max = 0, tolerance = 0 }  # 0

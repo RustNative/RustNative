@@ -133,6 +133,7 @@ fn corpus() -> Vec<Node> {
         Node::date_picker("when", CalendarDate::new(2026, 9, 27).unwrap()),
         Node::separator("rule"),
         Node::link("more", "Read more"),
+        Node::link("off", "Read more").disabled(true),
         Node::multiline_text("notes", "one\ntwo"),
         Node::canvas(
             "chart",
@@ -1525,7 +1526,7 @@ out.persisted = Object.fromEntries(localStorage);
 const left = async (how) => {
   sessionStorage.clear();
   await how();
-  out[how.name] = [...sessionStorage].filter(([name]) => name.startsWith("rn:entry:")).map(([, value]) => JSON.parse(value).states);
+  out[how.name] = [...sessionStorage].map(([name, value]) => (name === "rn:restore" ? JSON.parse(value)[1] : JSON.parse(value)).states);
   out[`${how.name} clear`] = ![...sessionStorage.values()].join().includes("hunter2");
 };
 await left(function pagehide() { page.fire("pagehide"); });
@@ -1804,6 +1805,7 @@ const heardBy = (make) => {
   return heard;
 };
 const spec = { i: 0, component: "c", s: null };
+globalThis.location = { href: "http://site/" };
 process.stdout.write(JSON.stringify([
   heardBy((root, hear) => new rn.Island(0, { update: (_, event) => hear(event) }, null, root, { t: "root" })),
   heardBy((root, hear) => Object.assign(new wasm.WasmIsland(spec, root), { subtree: { dispatch: hear } })),
