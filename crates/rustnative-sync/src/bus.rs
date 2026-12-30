@@ -180,7 +180,8 @@ pub enum Refused {
     /// The broker holds [`BrokerLimits::max_sessions`] sessions already.
     TooManySessions,
     /// The principal holds [`BrokerLimits::max_sessions_per_principal`]
-    /// sessions already.
+    /// sessions already; or all clients that nobody authenticated together,
+    /// [`BrokerLimits::max_anonymous_sessions`].
     TooManySessionsForPrincipal,
 }
 
@@ -205,10 +206,16 @@ pub struct BrokerLimits {
     /// Sessions, online or persistent (default 10 000); a new client id
     /// past it is refused ([`Refused::TooManySessions`]).
     pub max_sessions: usize,
-    /// Sessions one principal may hold (default 100); one more is refused
-    /// ([`Refused::TooManySessionsForPrincipal`]), so one user cannot fill
-    /// every slot.
+    /// Sessions one named principal may hold (default 100); one more is
+    /// refused ([`Refused::TooManySessionsForPrincipal`]), so one user cannot
+    /// fill every slot. [`Principal::local`], the program's own buses, is no
+    /// user: only [`Self::max_sessions`] bounds it.
     pub max_sessions_per_principal: usize,
+    /// Sessions that all clients nobody authenticated ([`Principal::anonymous`])
+    /// may hold together (default 5 000); one more is refused as for a user. Any
+    /// of them can make as many, under names of its choice: keep it below
+    /// [`Self::max_sessions`], or they leave no place for users and the program.
+    pub max_anonymous_sessions: usize,
     /// How long a persistent session is kept while nobody is attached
     /// (default 7 days); then it is forgotten with its queue.
     pub session_expiry: Duration,
@@ -234,6 +241,7 @@ impl Default for BrokerLimits {
         Self {
             max_sessions: 10_000,
             max_sessions_per_principal: 100,
+            max_anonymous_sessions: 5_000,
             session_expiry: Duration::from_secs(7 * 24 * 60 * 60),
             max_queued: 1_000,
             max_delivery_wait: Duration::from_secs(5),
@@ -544,8 +552,9 @@ impl Broker {
     /// # Errors
     ///
     /// An empty client id, a client id another principal holds, or a new
-    /// session past [`BrokerLimits::max_sessions`] or
-    /// [`BrokerLimits::max_sessions_per_principal`].
+    /// session past [`BrokerLimits::max_sessions`],
+    /// [`BrokerLimits::max_sessions_per_principal`] or
+    /// [`BrokerLimits::max_anonymous_sessions`].
     pub fn attach(&self, principal: &Principal, connect: Connect) -> Result<LocalBus, Refused> {
         if connect.client_id.is_empty() {
             return Err(Refused::EmptyClientId);
@@ -561,7 +570,12 @@ impl Broker {
                 }
                 let held =
                     state.sessions.values().filter(|session| session.owner == *principal).count();
-                if held >= state.limits.max_sessions_per_principal {
+                let most = match principal.0 {
+                    Kind::Local => usize::MAX,
+                    Kind::Anonymous => state.limits.max_anonymous_sessions,
+                    Kind::Named(_) => state.limits.max_sessions_per_principal,
+                };
+                if held >= most {
                     return Err(Refused::TooManySessionsForPrincipal);
                 }
             }

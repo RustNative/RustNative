@@ -45,7 +45,7 @@
 //! refuses a listener bound beyond loopback unless
 //! [`MqttServer::insecure_plaintext_beyond_loopback`] says so. To serve
 //! over TLS, accept and wrap each connection in the application's TLS
-//! acceptor and hand the stream to [`MqttServer::serve_stream`]; the client
+//! acceptor and hand the stream to [`MqttServer::serve_stream_from`]; the client
 //! side is [`MqttClient::over`]. Give the handshake a time limit and a bound
 //! on how many run at once: this crate's begin with the stream it is handed.
 //! `tests/mqtt_tls.rs` has both sides, with rustls.
@@ -56,7 +56,7 @@
 //! [`crate::bus::BrokerLimits`]): a packet's declared length is checked
 //! against a maximum before anything is allocated, a new connection has a
 //! few seconds to send its `CONNECT`, only so many connections are served
-//! at once, a connection silent past its keep-alive (capped, so 0 does not
+//! at once, and fewer from one address that has not logged in, a connection silent past its keep-alive (capped, so 0 does not
 //! mean forever) is closed, as is one that does not take what is written
 //! to it ([`rustnative_core::listen::WriteDeadline`]: less than 4 KiB a
 //! second for 30 s of waiting), and only so many deliveries wait for acknowledgement per
@@ -82,8 +82,9 @@
 //! fails on a refused filter, and an `Acl` user connects only with its own
 //! client ids.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -114,6 +115,12 @@ pub struct MqttLimits {
     /// The most connections served at once (default 1024); one more is
     /// closed as it arrives.
     pub max_connections: usize,
+    /// The most connections from one address that have not logged in yet
+    /// (default 64); one more is closed as it arrives. So one client that
+    /// never says who it is does not hold every place. An IPv6 address counts
+    /// by its /64. It holds where the broker knows the address:
+    /// [`MqttServer::serve`] and [`MqttServer::serve_stream_from`].
+    pub max_connecting_per_address: usize,
     /// How long a new connection has to send its `CONNECT` (default 10 s).
     pub connect_timeout: Duration,
     /// The longest keep-alive the broker honours (default 5 minutes). A
@@ -133,6 +140,7 @@ impl Default for MqttLimits {
         Self {
             max_packet_size: DEFAULT_MAX_PACKET_SIZE,
             max_connections: 1024,
+            max_connecting_per_address: 64,
             connect_timeout: Duration::from_secs(10),
             max_keep_alive: Duration::from_secs(300),
             max_inflight: 64,
@@ -828,7 +836,26 @@ pub struct MqttServer {
     authority: Arc<dyn Authority>,
     limits: MqttLimits,
     slots: Arc<tokio::sync::Semaphore>,
+    connecting: Arc<Mutex<HashMap<IpAddr, usize>>>,
     plaintext_beyond_loopback: bool,
+}
+
+/// A connection that has not logged in, counted for its address until dropped.
+struct Connecting {
+    of: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    address: IpAddr,
+}
+
+impl Drop for Connecting {
+    fn drop(&mut self) {
+        let mut all = self.of.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = all.get_mut(&self.address) {
+            *count -= 1;
+            if *count == 0 {
+                all.remove(&self.address);
+            }
+        }
+    }
 }
 
 impl MqttServer {
@@ -842,6 +869,7 @@ impl MqttServer {
             authority: Arc::new(authority),
             limits,
             slots: Arc::new(tokio::sync::Semaphore::new(limits.max_connections)),
+            connecting: Arc::default(),
             plaintext_beyond_loopback: false,
         }
     }
@@ -876,27 +904,52 @@ impl MqttServer {
             ));
         }
         loop {
-            let (stream, _) = crate::listen::accept(&listener).await?;
+            let (stream, peer) = crate::listen::accept(&listener).await?;
             let server = self.clone();
-            tokio::spawn(catch_async(async move { server.serve_stream(stream).await }));
+            tokio::spawn(catch_async(async move {
+                server.serve_stream_from(stream, peer.ip()).await;
+            }));
         }
     }
 
     /// Serves one connection the application accepted, for example after
     /// its TLS handshake. Past [`MqttLimits::max_connections`] the stream
-    /// is closed at once.
+    /// is closed at once. Prefer [`MqttServer::serve_stream_from`] where the
+    /// client's address is known.
     pub async fn serve_stream<S>(&self, stream: S)
     where
         S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     {
-        let Ok(_slot) = Arc::clone(&self.slots).try_acquire_owned() else { return };
-        self.connection(stream).await;
+        self.connection(stream, None).await;
     }
 
-    async fn connection<S>(&self, stream: S)
+    /// As [`MqttServer::serve_stream`], for a client at `address`, which holds
+    /// [`MqttLimits::max_connecting_per_address`] places at most before it logs
+    /// in. Behind a proxy it is the client's address, not the proxy's.
+    pub async fn serve_stream_from<S>(&self, stream: S, address: IpAddr)
     where
         S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     {
+        let Some(connecting) = self.connecting(address) else { return };
+        self.connection(stream, Some(connecting)).await;
+    }
+
+    /// A place among those from `address` that have not logged in.
+    fn connecting(&self, address: IpAddr) -> Option<Connecting> {
+        let address = crate::live::client_bucket(address);
+        let mut all = self.connecting.lock().unwrap_or_else(PoisonError::into_inner);
+        if all.get(&address).is_some_and(|held| *held >= self.limits.max_connecting_per_address) {
+            return None;
+        }
+        *all.entry(address).or_default() += 1;
+        Some(Connecting { of: Arc::clone(&self.connecting), address })
+    }
+
+    async fn connection<S>(&self, stream: S, connecting: Option<Connecting>)
+    where
+        S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    {
+        let Ok(_slot) = Arc::clone(&self.slots).try_acquire_owned() else { return };
         let limits = self.limits;
         let (mut reader, mut writer) =
             tokio::io::split(WriteDeadline::new(stream, WRITE_WINDOW, MIN_SEND_RATE));
@@ -927,6 +980,7 @@ impl MqttServer {
                 return;
             }
         };
+        drop(connecting);
         let accepted = Packet::ConnAck { session_present: bus.session_present(), code: 0 };
         if !send(&mut writer, &accepted).await {
             bus.vanish();

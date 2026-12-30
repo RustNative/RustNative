@@ -1588,7 +1588,7 @@ fn attach_held(
 /// dual-stack socket reports as IPv6 as itself — else every IPv4 client
 /// would share `::ffff:0:0/64`. The server's rate limit buckets the same
 /// way (`rustnative_server::security::client_bucket`).
-fn client_bucket(address: IpAddr) -> IpAddr {
+pub(crate) fn client_bucket(address: IpAddr) -> IpAddr {
     match address {
         IpAddr::V4(_) => address,
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(

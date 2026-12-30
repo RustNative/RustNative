@@ -611,7 +611,7 @@ slept for example: it has to join again.
   - **Transport.** There is no TLS stack in the crate. `MqttServer::serve`
     serves plain TCP and refuses a listener beyond loopback unless
     `insecure_plaintext_beyond_loopback` is set; for TLS, the application
-    wraps each accepted connection and hands it to `serve_stream`
+    wraps each accepted connection and hands it to `serve_stream_from`
     (`MqttClient::over` on the device side).
   - **Large messages.** `MqttClient` takes packets of up to 256 KiB, or
     `MqttClientOptions::max_packet_size` (`connect_with`, `over_with`). A
@@ -621,11 +621,13 @@ slept for example: it has to join again.
     limit. A message that MQTT cannot carry at all (a topic past 65 535
     bytes) is logged and counted in `Broker::dropped`.
   - **Bounds.** `mqtt::MqttLimits`: a largest packet (refused before its
-    body is allocated), a connection cap, a deadline for CONNECT, a capped
+    body is allocated), a connection cap, a smaller one for the connections
+    of one address that have not logged in, a deadline for CONNECT, a capped
     keep-alive (0 means the cap, not forever), a write deadline, and a
     bound on unacknowledged deliveries per connection. `bus::BrokerLimits`:
-    sessions (overall and per principal, with persistent sessions expiring
-    while unused), messages buffered per session, retained topics, and
+    sessions (overall, per named principal, and for all clients that nobody
+    authenticated together, with persistent sessions expiring while unused),
+    messages buffered per session, retained topics, and
     filters per session. A publisher at `QoS` 1 or 2 is acknowledged only
     once every subscriber has the message: it waits for a slow
     subscriber's room, and a subscriber that takes nothing for

@@ -124,6 +124,57 @@ async fn a_connection_past_the_cap_is_closed() {
     first.disconnect().await;
 }
 
+// Server and sync review, 18: one client that never logged in held every place,
+// for as long as a CONNECT may take, and again.
+#[tokio::test]
+async fn an_address_has_a_share_of_the_places_before_it_logs_in() {
+    let limits = MqttLimits {
+        max_connecting_per_address: 2,
+        connect_timeout: Duration::from_secs(600),
+        ..MqttLimits::default()
+    };
+    let server = MqttServer::new(Broker::new(), Anonymous, limits);
+    let arrive = |address: &str| {
+        let (ours, theirs) = tokio::io::duplex(1024);
+        let (server, address) = (server.clone(), address.parse().unwrap());
+        (ours, tokio::spawn(async move { server.serve_stream_from(theirs, address).await }))
+    };
+    let login = |address: &str| MqttClient::over(arrive(address).0, named(address), None);
+    // Who has logged in counts no more.
+    let mut devices = Vec::new();
+    for n in 0..5 {
+        let connect = Connect { client_id: format!("device {n}"), ..named("") };
+        devices.push(MqttClient::over(arrive("192.0.2.1").0, connect, None).await.unwrap());
+    }
+    let (silent, first) = arrive("192.0.2.1");
+    let (_silent_too, _second) = arrive("::ffff:192.0.2.1");
+    tokio::task::yield_now().await;
+    assert!(login("192.0.2.1").await.is_err(), "the third of one address");
+    login("192.0.2.2").await.expect("another address has its own share");
+    drop(silent);
+    first.await.unwrap();
+    login("192.0.2.1").await.expect("a place is free again");
+    // Of IPv6, one host commonly has a whole /64.
+    let _both = (arrive("2001:db8::1"), arrive("2001:db8::2"));
+    tokio::task::yield_now().await;
+    assert!(login("2001:db8::3").await.is_err());
+    login("2001:db8:0:1::1").await.expect("another network");
+}
+
+fn named(client_id: &str) -> Connect {
+    Connect { client_id: client_id.into(), clean_session: true, will: None }
+}
+
+#[tokio::test]
+async fn a_listener_gives_each_address_its_share() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let limits = MqttLimits { max_connecting_per_address: 1, ..MqttLimits::default() };
+    tokio::spawn(MqttServer::new(Broker::new(), Anonymous, limits).serve(listener));
+    let _silent = TcpStream::connect(address).await.unwrap();
+    closed(TcpStream::connect(address).await.unwrap()).await;
+}
+
 /// A raw client: CONNECT with `keep_alive`, CONNACK read.
 async fn raw(address: std::net::SocketAddr, id: &str, keep_alive: u16) -> TcpStream {
     connected(TcpStream::connect(address).await.unwrap(), id, keep_alive).await

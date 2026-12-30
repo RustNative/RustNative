@@ -278,6 +278,33 @@ fn a_principal_holds_a_bounded_number_of_sessions_that_expire() {
     broker.attach(&user, persistent("user/2")).unwrap().disconnect();
 }
 
+// Server and sync review, 18: the 101st device of a broker without users was
+// refused, and so was the program's own 101st bus.
+#[test]
+fn who_is_no_user_is_not_held_to_a_users_share_of_sessions() {
+    let broker = Broker::with_limits(BrokerLimits {
+        max_sessions: 7,
+        max_sessions_per_principal: 1,
+        max_anonymous_sessions: 3,
+        ..BrokerLimits::default()
+    });
+    let mut held = Vec::new();
+    let mut attach = |who: Principal| {
+        let connect =
+            Connect { client_id: held.len().to_string(), clean_session: true, will: None };
+        broker.attach(&who, connect).map(|bus| held.push(bus)).err()
+    };
+    for _ in 0..3 {
+        assert_eq!(attach(Principal::anonymous()), None);
+        assert_eq!(attach(Principal::local()), None);
+    }
+    // One of them can take all of their places, and no more.
+    let one_more = attach(Principal::anonymous());
+    assert_eq!(one_more, Some(Refused::TooManySessionsForPrincipal));
+    assert_eq!(attach(Principal::named("ada")), None);
+    assert_eq!(attach(Principal::local()), Some(Refused::TooManySessions));
+}
+
 // Review 3, MQTT 3.1.1 §4.7.2: wildcards at the first level do not reach
 // `$` topics, in delivery or in `Acl` rules.
 #[tokio::test]
