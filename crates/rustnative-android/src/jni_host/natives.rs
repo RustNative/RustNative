@@ -434,8 +434,10 @@ extern "system" fn native_run_job(
 }
 
 extern "system" fn native_suite_task(_env: JNIEnv<'_>, _class: JClass<'_>) {
-    #[cfg(feature = "device-tests")]
-    super::guard("nativeSuiteTask", crate::looper::run_suite_task);
+    super::guard("nativeSuiteTask", || {
+        #[cfg(feature = "device-tests")]
+        crate::looper::run_suite_task();
+    });
 }
 
 extern "system" fn native_run_tests(

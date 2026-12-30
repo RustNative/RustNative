@@ -1549,7 +1549,7 @@ impl Driver for AndroidDriver<'_> {
         if !matches!(action, AccessibleAction::Invoke) {
             return Err(Unsupported);
         }
-        assert!(self.invoke(&self.harness.expect(key)), "`{key}` took ACTION_CLICK");
+        assert!(self.click_as_a_service(&self.harness.expect(key)), "`{key}` took ACTION_CLICK");
         Ok(())
     }
 
@@ -1562,7 +1562,7 @@ impl Driver for AndroidDriver<'_> {
             Offer::Click => self.harness.click(key),
             Offer::Text(character) => self.type_text(key, &character.to_string()),
             Offer::Invoke => {
-                self.invoke(&view);
+                self.click_as_a_service(&view);
             }
             Offer::Key(character) => {
                 let held =
@@ -1679,7 +1679,7 @@ impl AndroidDriver<'_> {
     }
 
     /// Performs a screen reader's click on `view`; whether it took it.
-    fn invoke(&self, view: &JavaRef) -> bool {
+    fn click_as_a_service(&self, view: &JavaRef) -> bool {
         const ACTION_CLICK: i32 = 16;
         let taken = crate::jni_host::call(
             view,
