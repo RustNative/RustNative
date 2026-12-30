@@ -73,7 +73,9 @@ pub struct WorkConstraints {
     /// The device is on external power.
     pub charging: bool,
     /// Run at the latest this long after it was scheduled, even if the other
-    /// constraints never hold.
+    /// constraints never hold. Give Android at least 15 minutes: from version
+    /// 15 on it may refuse less, and then nothing is scheduled and
+    /// [`WorkScheduler::schedule`] fails.
     pub max_delay: Option<Duration>,
 }
 
