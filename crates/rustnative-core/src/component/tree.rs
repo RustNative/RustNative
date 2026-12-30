@@ -3159,25 +3159,15 @@ const fn acts_on_target(event: &Event) -> bool {
 /// Whether `event` tells that a person changed the value of its target, a
 /// `role`, or asks to, which a node that is read only refuses.
 const fn changes_value(event: &Event, role: crate::semantics::AccessibilityRole) -> bool {
-    use crate::semantics::{AccessibilityRole as Role, AccessibleAction as Action};
     match event {
-        // Of anything else, a row or a tab, it is no change of its own value.
-        Event::AccessibilityAction { element: None, action: Action::Select, .. } => {
-            matches!(role, Role::RadioButton)
-        }
         Event::TextChanged { .. }
         | Event::Toggled { .. }
         | Event::ValueChanged { .. }
         | Event::SelectionChanged { .. }
         | Event::DateChanged { .. } => true,
-        Event::AccessibilityAction { element: None, action, .. } => matches!(
-            action,
-            Action::SetValue(_)
-                | Action::SetRangeValue(_)
-                | Action::Increment
-                | Action::Decrement
-                | Action::Toggle
-        ),
+        Event::AccessibilityAction { element: None, action, .. } => {
+            action.kind().changes_value(role)
+        }
         _ => false,
     }
 }

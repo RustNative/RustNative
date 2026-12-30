@@ -716,6 +716,9 @@ fn no_key_changes_a_read_only_control() {
             app.press(key, plain);
         }
     }
+    // The driver puts a letter into the field itself, before anybody hears.
+    let name = app.find(&Query::key("name")).unwrap().text.clone();
+    assert_eq!(name.unwrap_or_default(), "");
     assert_eq!(app.realized().focused(), Some(NodeId::from_key("theirs")));
     app.press(KeyCode::Space, plain);
     assert_eq!(app.find(&Query::key("heard")).unwrap().text.clone().unwrap_or_default(), "");

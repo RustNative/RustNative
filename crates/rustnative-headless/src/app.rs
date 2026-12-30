@@ -661,9 +661,7 @@ impl HeadlessApp {
         query: &Query,
         action: rustnative_core::AccessibleAction,
     ) -> Result<(), QueryError> {
-        use rustnative_core::AccessibleActionKind::{
-            Decrement, Increment, Invoke, Select, SetValue, Toggle,
-        };
+        use rustnative_core::AccessibleActionKind::Invoke;
         let node = self.reach(query)?;
         if node.disabled || node.hidden {
             return Err(not_interactable(&node, "it is disabled or hidden"));
@@ -681,7 +679,7 @@ impl HeadlessApp {
             );
             return Err(not_interactable(&node, &reason));
         }
-        if matches!(kind, Decrement | Increment | Select | SetValue | Toggle) {
+        if kind.changes_value(node.accessibility.role()) {
             changeable(&node)?;
         }
         self.dispatch(Event::AccessibilityAction { target, element: None, action });

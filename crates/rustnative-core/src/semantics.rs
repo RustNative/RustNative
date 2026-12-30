@@ -231,6 +231,20 @@ impl AccessibleActionKind {
             Self::SetValue => return None,
         })
     }
+
+    /// Whether it changes the value of a node with this `role`, which one that
+    /// is [read-only](AccessibilityInfo::read_only) refuses. To select a radio
+    /// button does; to select anything else, a row or a tab, does not.
+    #[must_use]
+    pub const fn changes_value(self, role: AccessibilityRole) -> bool {
+        match self {
+            Self::Increment | Self::Decrement | Self::Toggle | Self::SetValue => true,
+            Self::Select => matches!(role, AccessibilityRole::RadioButton),
+            Self::Invoke | Self::Expand | Self::Collapse | Self::ScrollIntoView | Self::Focus => {
+                false
+            }
+        }
+    }
 }
 
 impl AccessibleAction {

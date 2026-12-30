@@ -463,6 +463,10 @@ fn no_key_changes_a_read_only_control() {
             app.press(*pressed, KeyModifiers::default());
         }
         assert_eq!(heard(&app), vec!["key"; pressed.len()].join(" "), "{key}: {pressed:?}");
+        if key.starts_with("line") {
+            let text = app.find(&Query::key(key)).unwrap().text.clone();
+            assert_eq!(text.as_deref(), Some("ab"), "what the driver itself puts there: {key}");
+        }
     }
     for late in [false, true] {
         let mut app = held(late);
@@ -472,6 +476,27 @@ fn no_key_changes_a_read_only_control() {
         app.press(ArrowDown, KeyModifiers::default());
         assert_eq!(app.realized().focused(), Some(NodeId::from_key("kept")), "gone to");
         assert_eq!(heard(&app), "key", "and not chosen, made read-only late: {late}");
+    }
+}
+
+/// One that is read-only already is refused before anything happens: it does
+/// not take the focus either.
+#[test]
+fn a_read_only_control_is_refused_before_it_takes_the_focus() {
+    let acts: [(&str, Act); 6] = [
+        ("click", |app| app.click(&Query::key("check"))),
+        ("toggle", |app| app.toggle(&Query::key("check"))),
+        ("set_value", |app| app.set_value(&Query::key("slider"), 7)),
+        ("choose", |app| app.choose(&Query::key("select"), 1)),
+        ("set_text", |app| app.set_text(&Query::key("line"), "c")),
+        ("type_text", |app| app.type_text(&Query::key("lines"), "c")),
+    ];
+    for (name, act) in acts {
+        let mut app = held(false);
+        let before = app.realized().focused();
+        assert_eq!(refusal(act(&mut app)), "it is read-only", "{name}");
+        assert_eq!(app.realized().focused(), before, "{name} moved the focus");
+        assert_eq!(heard(&app), "", "{name}");
     }
 }
 
@@ -511,6 +536,12 @@ fn pad(key: &str, children: impl IntoIterator<Item = Node>) -> Node {
         .with_accessibility(info)
 }
 
+/// What assistive technology may select.
+fn chosen(key: &str, role: AccessibilityRole) -> Node {
+    let info = AccessibilityInfo::new(role).action(AccessibleActionKind::Select);
+    Node::column(key, []).with_accessibility(info)
+}
+
 impl Component for Pads {
     type Props = ();
     type Message = ();
@@ -543,6 +574,8 @@ impl Component for Pads {
                     LayoutStyle::new().height(SizeMode::Fixed(900)),
                 ),
                 pad("below", []),
+                read_only(chosen("row", AccessibilityRole::ListItem), true),
+                read_only(chosen("radio", AccessibilityRole::RadioButton), true),
             ],
             LayoutStyle::new().height(SizeMode::Fixed(600)),
             ColumnStyle::new().overflow(Overflow::Scroll),
@@ -600,6 +633,8 @@ fn assistive_technology_acts_only_where_a_person_may() {
         ("below", AccessibleAction::Invoke, "Invoke"),
         ("held", AccessibleAction::Invoke, "Invoke"),
         ("button", AccessibleAction::Invoke, "click"),
+        // To select a row is no change of what it holds.
+        ("row", AccessibleAction::Select, "Select"),
     ] {
         let mut app = pads();
         app.perform(&Query::key(key), action).unwrap();
@@ -610,6 +645,7 @@ fn assistive_technology_acts_only_where_a_person_may() {
         ("grouped", AccessibleAction::Invoke, "it is disabled or hidden"),
         ("held", set(), "it is read-only"),
         ("held", AccessibleAction::Toggle, "it is read-only"),
+        ("radio", AccessibleAction::Select, "it is read-only"),
         ("free", AccessibleAction::Expand, "it does not declare the action Expand"),
         ("check", AccessibleAction::Expand, "it does not declare the action Expand"),
     ] {
