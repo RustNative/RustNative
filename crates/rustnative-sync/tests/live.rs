@@ -2045,6 +2045,8 @@ async fn a_live_client_clicks_a_nested_components_button() {
 /// it is, and its window's class are on the screen.
 struct Editor {
     heard: Vec<String>,
+    /// A word that ends in く takes the editor away.
+    removed: bool,
     input: Option<rustnative_core::InputRequests>,
 }
 
@@ -2052,7 +2054,7 @@ impl Component for Editor {
     type Props = ();
     type Message = ();
     fn new((): ()) -> Self {
-        Self { heard: Vec::new(), input: None }
+        Self { heard: Vec::new(), removed: false, input: None }
     }
     fn props(&self) -> &() {
         &()
@@ -2066,16 +2068,16 @@ impl Component for Editor {
         self.input = Some(context.input());
         let window = context.env(&rustnative_core::environment::keys::SIZE_CLASS).width;
         let editor = context.container_classes("editor").map(|classes| classes.width);
-        Node::column(
-            "root",
-            [
-                Node::label("heard", self.heard.join(", ")),
-                Node::label("sizes", format!("{window:?} {editor:?}")),
-                Node::text_input("name", ""),
-                Node::column("editor", [])
-                    .with_accessibility(AccessibilityInfo::new(AccessibilityRole::TextInput)),
-            ],
-        )
+        let editor_shown = (!self.removed).then(|| {
+            Node::column("editor", [])
+                .with_accessibility(AccessibilityInfo::new(AccessibilityRole::TextInput))
+        });
+        let above = [
+            Node::label("heard", self.heard.join(", ")),
+            Node::label("sizes", format!("{window:?} {editor:?}")),
+            Node::text_input("name", ""),
+        ];
+        Node::column("root", above.into_iter().chain(editor_shown))
     }
     fn update(&mut self, event: Event) {
         use rustnative_core::Composition;
@@ -2097,9 +2099,11 @@ impl Component for Editor {
             }
             Event::Composition { composition: Composition::Started, .. } => "start".into(),
             Event::Composition { composition: Composition::Updated { text, cursor }, .. } => {
+                self.removed = text.ends_with('く');
                 format!("{text}|{cursor}")
             }
             Event::Composition { composition: Composition::Committed { .. }, .. } => "end".into(),
+            Event::Composition { composition: Composition::Cancelled, .. } => "cancelled".into(),
             _ => return,
         });
     }
@@ -2163,6 +2167,35 @@ async fn a_session_hears_the_focus_the_sizes_and_the_text_of_a_native_client() {
     client.send(&Event::FocusLost { target: editor });
     let heard = format!("{heard}, out editor");
     until("the focus leaving", || label(&client, "heard").as_deref() == Some(&*heard)).await;
+}
+
+// A session whose component took the editor away while a word was open never
+// told it that the word was over, nor that the focus had gone: what the page
+// says of a node that is not there any more is given to nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_hears_once_what_its_removed_editor_lost() {
+    let (_server, url) = editor_server().await;
+    for says in [false, true] {
+        let mut page = raw_hello(&url, json!({ "frame": "hello", "session": null })).await;
+        let composed = |composition: Value| json!({ "event": "composition", "target": "editor", "composition": composition });
+        let updated = json!({ "Updated": { "text": "かく", "cursor": 2 } });
+        send(&mut page, 1, composed(updated)).await;
+        let heard = "in editor, start, かく|2, cancelled, out editor";
+        let shown = frame_where(&mut page, |frame| frame["acknowledged"] == 1).await.unwrap();
+        assert_eq!(frame_text(&shown, "heard").as_deref(), Some(heard));
+        if says {
+            // As a page does once it has the view without the editor.
+            send(&mut page, 2, composed(json!("Cancelled"))).await;
+            let facts = json!({ "frame": "host", "viewport": [800, 600], "safe_area": [0, 0, 0, 0], "sizes": [] });
+            let facts = tokio_tungstenite::tungstenite::Message::Text(facts.to_string());
+            futures_util::SinkExt::send(&mut page, facts).await.unwrap();
+        }
+        let name = json!({ "event": "text_changed", "target": "name", "value": "Ada" });
+        send(&mut page, 3, name).await;
+        let shown = frame_where(&mut page, |frame| frame["acknowledged"] == 3).await.unwrap();
+        let heard = format!("{heard}, Ada");
+        assert_eq!(frame_text(&shown, "heard").as_deref(), Some(&*heard), "it says so: {says}");
+    }
 }
 
 // L6-F66, U41b: a session's caret requests were dropped.

@@ -348,7 +348,10 @@
 //!   every host (`Composition` states the rule): it ends in the node it
 //!   started in. When focus moves, the text being composed is committed to
 //!   that node before its `Event::FocusLost`; a node that no longer takes
-//!   text hears `Composition::Cancelled`. A non-empty
+//!   text hears `Composition::Cancelled`. Of a node that a render removed,
+//!   the component that rendered it hears `Cancelled`, if a word was open, and
+//!   `Event::FocusLost`, for any node that had the focus, a button too: no
+//!   host but a browser's client modules told it before. A non-empty
 //!   `Composition::Committed` is followed by one `Event::TextInput` of the
 //!   same text: handle one of them, not both. A backend sends what its input
 //!   method says and no `TextInput` of its own for committed text, and

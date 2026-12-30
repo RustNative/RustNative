@@ -82,7 +82,8 @@ pub enum Event {
         /// The node that gained focus.
         target: NodeId,
     },
-    /// `target` was the focused node and is no longer.
+    /// `target` was the focused node and is no longer: the focus moved, or a
+    /// render removed the node while its component stayed.
     FocusLost {
         /// The node that lost focus.
         target: NodeId,

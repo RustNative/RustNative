@@ -17,8 +17,9 @@ use proptest::prelude::*;
 use rustnative_core::accessibility::{AccessibilityInfo, AccessibilityRole};
 use rustnative_core::inspect::{Recording, RecordingPolicy};
 use rustnative_core::{
-    Application, CalendarDate, Component, ComponentTree, Composition, Control, Event, InputRequest,
-    Node, NodeId, Size, Window, WindowId,
+    Application, CalendarDate, Command, CommandId, Component, ComponentContext, ComponentTree,
+    Composition, Control, Event, InputRequest, KeyCode, KeyModifiers, MenuBar, MenuItem, Node,
+    NodeId, Size, TreeSnapshot, Window, WindowId,
 };
 
 const EDITORS: [&str; 3] = ["first", "second", "third"];
@@ -204,6 +205,8 @@ struct Model {
     text: [String; 3],
     shown: [Shown; 3],
     focused: Option<usize>,
+    /// Whether the focused editor is not there: a render took it away.
+    lost: bool,
     session: Option<(usize, String)>,
     /// The editors whose input method the host is asked to reset.
     resets: Vec<usize>,
@@ -240,11 +243,14 @@ impl Model {
                     let left = self.finish();
                     self.resets.extend(left);
                 }
+                if *next != self.focused {
+                    self.lost = next.is_some_and(|editor| self.shown[editor] == Shown::Gone);
+                }
                 self.focused = *next;
             }
             // Late: only the focused node can have a session.
             Step::Start(editor) | Step::Update(editor, _) | Step::Commit(editor, _)
-                if self.focused != Some(*editor) =>
+                if self.lost || self.focused != Some(*editor) =>
             {
                 self.resets.push(*editor);
             }
@@ -277,7 +283,10 @@ impl Model {
                 }
             }
             Step::Show(editor, shown) => {
-                self.shown[*editor] = *shown;
+                let before = std::mem::replace(&mut self.shown[*editor], *shown);
+                if self.focused == Some(*editor) && before != *shown {
+                    self.lost = *shown == Shown::Gone;
+                }
                 if session == Some(*editor) && *shown != Shown::Open {
                     self.session = None;
                     self.resets.push(*editor);
@@ -316,15 +325,7 @@ fn send(host: &mut Host, editors: &Editors, focused: Option<usize>, step: &Step)
             }
         }
         Step::Show(editor, shown) => {
-            {
-                let mut editors = editors.borrow_mut();
-                let editor = editors.entry(EDITORS[editor].to_owned()).or_default();
-                editor.shown = shown;
-                if shown == Shown::Gone {
-                    // With its node goes what it was showing.
-                    editor.preedit = None;
-                }
-            }
+            editors.borrow_mut().entry(EDITORS[editor].to_owned()).or_default().shown = shown;
             host.dispatch(Event::Click { target: NodeId::from_key("again") });
         }
     }
@@ -446,6 +447,330 @@ fn a_node_that_stops_taking_text_stops_composing() {
         ]);
         assert_eq!(editors["first"], Editor { shown, ..Editor::default() }, "{shown:?}");
     }
+}
+
+/// The container a [`Stage`]'s node is in.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    #[default]
+    Left,
+    Right,
+    Nowhere,
+}
+
+/// What a [`Stage`]'s node is.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// One that draws its own text.
+    #[default]
+    Editor,
+    Field,
+    Button,
+}
+
+const KEPT: CommandId = CommandId::new("test.kept");
+
+/// A component with one node, and a command, that shows it as `Stage` says.
+#[derive(Default, PartialEq, Eq)]
+struct Stage {
+    place: Place,
+    kind: Kind,
+    /// Shows it again as soon as it hears that it lost the focus.
+    keeps: bool,
+    heard: Vec<String>,
+}
+
+struct Keeper(Rc<RefCell<Stage>>);
+
+impl Component for Keeper {
+    type Props = Rc<RefCell<Stage>>;
+    type Message = ();
+    fn new(stage: Self::Props) -> Self {
+        Self(stage)
+    }
+    fn props(&self) -> &Self::Props {
+        &self.0
+    }
+    fn set_props(&mut self, stage: Self::Props) {
+        self.0 = stage;
+    }
+    fn view(&self) -> Node {
+        let stage = self.0.borrow();
+        let info = AccessibilityInfo::new(AccessibilityRole::TextInput);
+        let made = || match stage.kind {
+            Kind::Editor => Node::column("it", []).with_accessibility(info.clone()),
+            Kind::Field => Node::text_input("it", ""),
+            Kind::Button => Node::button("it", "It"),
+        };
+        let held = |place: Place| (stage.place == place).then(made);
+        Node::column(
+            "root",
+            [
+                Node::button("again", "Again"),
+                Node::column("left", held(Place::Left)),
+                Node::column("right", held(Place::Right)),
+            ],
+        )
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.command(Command::new(KEPT, "Kept"));
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        let mut stage = self.0.borrow_mut();
+        let said = match event {
+            Event::Composition { composition, .. } => match composition {
+                Composition::Updated { text, .. } => text,
+                step => format!("{step:?}"),
+            },
+            Event::FocusGained { .. } => "in".to_owned(),
+            Event::FocusLost { .. } => {
+                if stage.keeps {
+                    stage.place = Place::Left;
+                }
+                "out".to_owned()
+            }
+            Event::TextInput { text, .. } => format!("typed {text}"),
+            Event::KeyDown { .. } => "key".to_owned(),
+            Event::Command { .. } => "command".to_owned(),
+            _ => return,
+        };
+        stage.heard.push(said);
+    }
+}
+
+/// Shows a [`Keeper`], unless it is told not to, and has the same command.
+struct Around(Rc<RefCell<Stage>>, Rc<RefCell<bool>>);
+
+impl Component for Around {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        unreachable!("made with its stage")
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("around", [])
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.command(Command::new(KEPT, "Kept"));
+        let child = (*self.1.borrow()).then(|| {
+            context.child_with_props::<Keeper, _>("keeper", Rc::clone(&self.0), Keeper::new)
+        });
+        Node::column("around", std::iter::once(Node::button("whole", "Whole")).chain(child))
+    }
+    fn update(&mut self, event: Event) {
+        assert!(!matches!(event, Event::Composition { .. } | Event::FocusLost { .. }), "{event:?}");
+        if matches!(event, Event::Command { .. }) {
+            self.0.borrow_mut().heard.push("parent's".to_owned());
+        }
+    }
+}
+
+/// A tree with a word open in the focused node of a child component, what the
+/// child does, whether it is there, and the node.
+struct Open {
+    tree: ComponentTree,
+    stage: Rc<RefCell<Stage>>,
+    there: Rc<RefCell<bool>>,
+    it: NodeId,
+}
+
+impl Open {
+    fn new(kind: Kind) -> Self {
+        let stage = Rc::new(RefCell::new(Stage { kind, ..Stage::default() }));
+        let there = Rc::new(RefCell::new(true));
+        let tree = ComponentTree::new(Around(Rc::clone(&stage), Rc::clone(&there)));
+        let mut open = Self { tree, stage, there, it: node(0) };
+        open.it = open.find();
+        open.tree.dispatch(Event::FocusGained { target: open.it });
+        if kind == Kind::Editor {
+            open.update("に");
+        }
+        open
+    }
+
+    /// The node, by the id a host knows it by.
+    fn find(&self) -> NodeId {
+        let shown = TreeSnapshot::from_node(&self.tree.view()).unwrap();
+        let it = |id: &NodeId| id.local_key().as_deref() == Some("it");
+        shown.nodes().map(|node| node.id).find(it).unwrap()
+    }
+
+    fn step(&mut self, composition: Composition) {
+        self.tree.dispatch(Event::Composition { target: Some(self.it), composition });
+    }
+
+    fn update(&mut self, text: &str) {
+        self.step(Composition::Updated { text: text.to_owned(), cursor: 1 });
+    }
+
+    /// Renders what `change` makes of the component.
+    fn change(&mut self, change: impl FnOnce(&mut Stage)) {
+        change(&mut self.stage.borrow_mut());
+        self.tree.dispatch(Event::Click { target: NodeId::from_key("again") });
+    }
+
+    fn heard(&self) -> Vec<String> {
+        std::mem::take(&mut self.stage.borrow_mut().heard)
+    }
+}
+
+// A removed editor's component went on believing that a word was open in it,
+// and that it had the focus: on every host but a browser's client modules.
+#[test]
+fn a_component_hears_what_its_removed_node_lost_and_hears_it_once() {
+    type Say = fn(&mut Open, NodeId);
+    let again = NodeId::from_key("again");
+    // However the host says where the focus went, as it hears of the removal.
+    let says: [(&str, Say); 3] = [
+        ("lost", |open, _| _ = open.tree.dispatch(Event::FocusLost { target: open.it })),
+        ("adopted", |open, _| open.tree.adopt_focus(None)),
+        ("gained", |open, again| _ = open.tree.dispatch(Event::FocusGained { target: again })),
+    ];
+    for (how, say) in says {
+        let mut open = Open::new(Kind::Editor);
+        assert_eq!(open.heard(), ["in", "Started", "に"]);
+        open.change(|stage| stage.place = Place::Nowhere);
+        assert_eq!(open.heard(), ["Cancelled", "out"]);
+        open.step(Composition::Cancelled);
+        say(&mut open, again);
+        open.change(|_| {});
+        let told = if how == "gained" { vec!["in"] } else { vec![] };
+        assert_eq!(open.heard(), told, "{how}: told again");
+        // Shown again, it is a node without the focus.
+        open.change(|stage| stage.place = Place::Left);
+        assert_eq!(open.find(), open.it, "the same node to a host");
+        open.update("late");
+        assert!(open.heard().is_empty(), "{how}: nothing is composed without the focus");
+        open.tree.dispatch(Event::FocusGained { target: open.it });
+        open.tree.dispatch(Event::FocusLost { target: open.it });
+        assert_eq!(open.heard(), ["in", "out"], "{how}");
+    }
+
+    // A button: the focus alone.
+    let mut open = Open::new(Kind::Button);
+    open.change(|stage| stage.place = Place::Nowhere);
+    assert_eq!(open.heard(), ["in", "out"]);
+}
+
+#[test]
+fn a_node_that_moved_keeps_its_word_and_the_focus() {
+    let mut open = Open::new(Kind::Editor);
+    open.heard();
+    open.change(|stage| stage.place = Place::Right);
+    assert_eq!(open.find(), open.it);
+    open.update("にほ");
+    assert_eq!(open.heard(), ["にほ"]);
+}
+
+#[test]
+fn nobody_hears_of_a_node_that_went_with_its_component() {
+    let mut open = Open::new(Kind::Editor);
+    open.heard();
+    *open.there.borrow_mut() = false;
+    open.tree.dispatch(Event::Click { target: NodeId::from_key("whole") });
+    open.step(Composition::Cancelled);
+    open.tree.dispatch(Event::FocusLost { target: open.it });
+    assert!(open.heard().is_empty(), "its component is gone");
+}
+
+// The host sees one change, or none: what had the focus has it still.
+#[test]
+fn a_node_shown_again_at_once_is_composed_in_where_the_host_left_the_focus() {
+    let mut open = Open::new(Kind::Editor);
+    open.stage.borrow_mut().keeps = true;
+    open.heard();
+    open.change(|stage| stage.place = Place::Nowhere);
+    assert_eq!(open.heard(), ["Cancelled", "out"]);
+    assert_eq!(open.find(), open.it);
+    open.step(Composition::Cancelled);
+    assert!(open.heard().is_empty(), "the old word's end is none of a new one");
+    open.update("ほ");
+    open.step(Composition::Committed { text: "本".to_owned() });
+    assert_eq!(open.heard(), ["in", "Started", "ほ", "Committed { text: \"本\" }", "typed 本"]);
+    // Each time it is removed, and no more often.
+    open.change(|stage| stage.place = Place::Nowhere);
+    assert_eq!(open.heard(), ["out"]);
+}
+
+// So it is of what a person types without composing it, and of a key.
+#[test]
+fn a_node_shown_again_at_once_hears_that_it_has_the_focus_before_a_key_or_text() {
+    let text = |target| Event::TextInput { target, text: "a".to_owned() };
+    let key = |target| Event::KeyDown {
+        target,
+        key: KeyCode::Character('a'),
+        modifiers: KeyModifiers::default(),
+    };
+    for (kind, event, heard) in [
+        (Kind::Editor, text as fn(_) -> _, &["in", "typed a"][..]),
+        (Kind::Editor, key, &["in", "key"]),
+        (Kind::Button, key, &["in", "key"]),
+        // Its text is its own, and comes as a change.
+        (Kind::Field, text, &["in"]),
+        (Kind::Field, key, &["in", "key"]),
+    ] {
+        let mut open = Open::new(kind);
+        open.stage.borrow_mut().keeps = true;
+        open.change(|stage| stage.place = Place::Nowhere);
+        open.heard();
+        open.tree.dispatch(event(Some(open.it)));
+        assert_eq!(open.heard(), heard);
+    }
+}
+
+// The host's word that the node has the focus comes when a render has taken
+// the node away, which the host has not seen.
+#[test]
+fn a_node_that_was_gone_as_it_got_the_focus_hears_of_it_once_it_is_shown() {
+    let mut open = Open::new(Kind::Button);
+    open.stage.borrow_mut().kind = Kind::Editor;
+    open.tree.dispatch(Event::FocusLost { target: open.it });
+    open.change(|stage| stage.place = Place::Nowhere);
+    open.heard();
+    open.tree.dispatch(Event::FocusGained { target: open.it });
+    open.change(|stage| stage.place = Place::Left);
+    assert!(open.heard().is_empty(), "nothing says yet that the host has it there");
+    open.update("に");
+    assert_eq!(open.heard(), ["in", "Started", "に"]);
+    open.change(|stage| stage.place = Place::Nowhere);
+    assert_eq!(open.heard(), ["Cancelled", "out"]);
+    // Or the host says it itself, as one that reports where the focus is.
+    open.tree.dispatch(Event::FocusGained { target: open.it });
+    open.change(|stage| stage.place = Place::Left);
+    open.tree.adopt_focus(Some(open.it));
+    assert_eq!(open.heard(), ["in"]);
+}
+
+// A menu goes by where the person was working, and no event says where: its
+// command is the nearest component's that has it.
+#[test]
+fn a_menu_finds_the_command_of_a_node_shown_again_at_once() {
+    let stage = Rc::new(RefCell::new(Stage { keeps: true, ..Stage::default() }));
+    let menu = MenuBar::new([MenuItem::submenu(
+        "edit",
+        "Edit",
+        [MenuItem::command("edit-kept", "Kept", KEPT)],
+    )]);
+    let mut application = Application::new(
+        Around(Rc::clone(&stage), Rc::new(RefCell::new(true))),
+        Window::new("Kept", Size::new(300, 200)).with_menu(menu),
+    );
+    let shown = TreeSnapshot::from_node(&application.view()).unwrap();
+    let it = |id: &NodeId| id.local_key().as_deref() == Some("it");
+    let target = shown.nodes().map(|node| node.id).find(it).unwrap();
+    let item = NodeId::from_key("edit-kept");
+    let choose = Event::MenuAction { window: WindowId::PRIMARY, item };
+    application.dispatch(Event::FocusGained { target });
+    application.dispatch(choose.clone());
+    stage.borrow_mut().place = Place::Nowhere;
+    application.dispatch(Event::Click { target: NodeId::from_key("again") });
+    application.dispatch(choose);
+    assert_eq!(stage.borrow().heard, ["in", "command", "out", "command"]);
 }
 
 // One step can be several events, and a component that hears the first may

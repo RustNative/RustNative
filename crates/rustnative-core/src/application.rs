@@ -368,7 +368,7 @@ impl Application {
     /// it in UI that is there already or made anew
     /// ([`ComponentTree::adopt_focus`]).
     pub fn adopt_focus(&mut self, id: WindowId, node: Option<crate::identity::NodeId>) {
-        let Some(entry) = self.windows.get(&id) else { return };
+        let Some(entry) = self.windows.get_mut(&id) else { return };
         for event in entry.components.focus_changes(node) {
             self.dispatch_to_window(id, event);
         }

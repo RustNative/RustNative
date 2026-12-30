@@ -24,21 +24,32 @@
 //! - A session the input method did not end itself commits the text it was
 //!   composing to its own node, before that node hears it lost focus. A
 //!   node that no longer takes text (gone, disabled, hidden, read-only)
-//!   hears `Cancelled` instead, if it is still there.
+//!   hears `Cancelled` instead.
+//! - Of a node that a render removed, the component that had it hears that,
+//!   and that it lost the focus, if the component is still there: once,
+//!   whatever the host says of it later. If the node is shown again before
+//!   the host took the focus from it, the next key, text or composition step
+//!   in it says that it has it still: the component hears first that it
+//!   gained the focus. A menu goes to it before that too.
 //! - Whenever the tree ends a session on its own, the host is asked
 //!   to reset its input method ([`InputRequest::EndComposition`]).
 
 use super::ComponentTree;
 use crate::component::context::InputRequest;
 use crate::event::Event;
-use crate::identity::NodeId;
+use crate::identity::{ComponentId, NodeId};
 use crate::input::Composition;
 use crate::node::Node;
+
+/// The component a node is of, and the node's id in it.
+pub(super) type Owner = (ComponentId, NodeId);
 
 /// A composition in progress: the node it is in (`None`: the window's root),
 /// by its global id, and the text composed so far.
 pub(super) struct Composing {
     at: Option<NodeId>,
+    /// Whose node that is.
+    owner: Option<Owner>,
     text: String,
     /// Whether the node has been told that it started: not until what was
     /// open before it has ended, which may leave this node refusing text.
@@ -46,9 +57,11 @@ pub(super) struct Composing {
 }
 
 impl ComponentTree {
-    /// The node the last focus events left focused, by its global id.
-    pub(crate) const fn focused(&self) -> Option<NodeId> {
-        self.focused
+    /// The node a person is working in, by its global id: the one the last
+    /// focus events left focused, or one shown again that the host never took
+    /// the focus from.
+    pub(crate) fn focused(&self) -> Option<NodeId> {
+        self.focused.or_else(|| self.shown_again())
     }
 
     /// Tells the tree which of its nodes has the focus (`None`: none of
@@ -72,9 +85,10 @@ impl ComponentTree {
 
     /// The events that take the focus to `node`: none if it is there.
     pub(crate) fn focus_changes(
-        &self,
+        &mut self,
         node: Option<NodeId>,
     ) -> impl Iterator<Item = Event> + use<> {
+        self.lost = None;
         let before = self.focused;
         let next = node.and_then(|node| self.route(node)).map(|(_, global, _)| global);
         let next = next.filter(|&target| {
@@ -98,6 +112,9 @@ impl ComponentTree {
     }
 
     fn follow(&mut self, event: Event, first: &mut Vec<Event>) -> Option<Event> {
+        if let Some(target) = self.kept_focus(&event) {
+            first.push(Event::FocusGained { target });
+        }
         match event {
             Event::Composition { target, composition } => {
                 let at = target.map(|target| self.global(target));
@@ -169,16 +186,25 @@ impl ComponentTree {
             }
             Event::FocusLost { target } => {
                 let at = Some(self.global(target));
+                if self.lost.is_some_and(|(global, local)| at == Some(global) || at == Some(local))
+                {
+                    self.lost = None;
+                    return None;
+                }
                 self.leave_composition(|composing| composing == at, first);
                 if self.focused == at {
-                    self.focused = None;
+                    self.set_focused(None);
                 }
                 Some(event)
             }
             Event::FocusGained { target } => {
-                let at = Some(self.global(target));
-                self.leave_composition(|composing| composing != at, first);
-                self.focused = at;
+                let at = self.global(target);
+                self.leave_composition(|composing| composing != Some(at), first);
+                // One that a render took away before the host's word came has
+                // the focus once it is shown again, as one that had it before.
+                let shown = self.owner(at).is_some();
+                self.set_focused(shown.then_some(at));
+                self.lost = (!shown).then_some((at, target));
                 Some(event)
             }
             _ => Some(event),
@@ -192,7 +218,8 @@ impl ComponentTree {
         self.end_composition(first);
         let takes = self.takes_text(at);
         if takes {
-            self.composing = Some(Composing { at, text: String::new(), told: false });
+            let owner = at.and_then(|node| self.owner(node));
+            self.composing = Some(Composing { at, owner, text: String::new(), told: false });
         } else {
             self.reset_input_method(at);
         }
@@ -225,7 +252,7 @@ impl ComponentTree {
     /// one hears of the end of one whose start was not heard: a panic ended
     /// the events it was one of.
     fn end_composition(&mut self, first: &mut Vec<Event>) {
-        let Some(Composing { at: target, text, told }) = self.composing.take() else { return };
+        let Some(Composing { at: target, text, told, .. }) = self.composing.take() else { return };
         if !told {
             return;
         }
@@ -256,17 +283,72 @@ impl ComponentTree {
         })
     }
 
+    /// Ends what a render left without its node, or in one that takes no more
+    /// text: at the end of it, so the node is as it is shown.
+    pub(super) fn end_what_a_render_left(&mut self) {
+        self.end_refused_composition();
+        self.end_removed_focus();
+    }
+
+    /// Tells the component whose focused node a render removed.
+    fn end_removed_focus(&mut self) {
+        let (Some(at), Some((owner, local))) = (self.focused, self.focus_owner) else { return };
+        if self.owner(at).is_some() {
+            return;
+        }
+        self.set_focused(None);
+        self.lost = Some((at, local));
+        self.update_component(owner, &Event::FocusLost { target: local });
+        self.drain_messages();
+    }
+
+    /// The node a render removed and another showed again, if the host has
+    /// not taken the focus from it.
+    fn shown_again(&self) -> Option<NodeId> {
+        self.lost.map(|(global, _)| global).filter(|&global| self.owner(global).is_some())
+    }
+
+    /// That node, if `event` says that the person is still in it: it has the
+    /// focus from now on. The end of a word may be that of the one it had.
+    fn kept_focus(&mut self, event: &Event) -> Option<NodeId> {
+        let (Event::KeyDown { target, .. }
+        | Event::TextInput { target, .. }
+        | Event::Composition { target, .. }) = event
+        else {
+            return None;
+        };
+        if matches!(event, Event::Composition { composition: Composition::Cancelled, .. }) {
+            return None;
+        }
+        let node = self.shown_again()?;
+        if target.map(|target| self.global(target)) != Some(node) {
+            return None;
+        }
+        self.lost = None;
+        self.set_focused(Some(node));
+        Some(node)
+    }
+
+    fn set_focused(&mut self, at: Option<NodeId>) {
+        self.focused = at;
+        self.focus_owner = at.and_then(|node| self.owner(node));
+    }
+
+    /// Whose node `global` is, if it is rendered.
+    fn owner(&self, global: NodeId) -> Option<Owner> {
+        self.node_owners.get(&global).copied()
+    }
+
     /// Ends a session whose node a render removed, or left disabled, hidden
-    /// or read-only: at the end of a render, so the node is as it is shown.
-    pub(super) fn end_refused_composition(&mut self) {
-        let Some(&Composing { at, told, .. }) = self.composing.as_ref() else { return };
+    /// or read-only.
+    fn end_refused_composition(&mut self) {
+        let Some(&Composing { at, owner, told, .. }) = self.composing.as_ref() else { return };
         if self.takes_text(at) {
             return;
         }
         self.composing = None;
         self.reset_input_method(at);
-        let owner = at.filter(|_| told).and_then(|node| self.node_owners.get(&node).copied());
-        if let Some((owner, local)) = owner {
+        if let Some((owner, local)) = owner.filter(|_| told) {
             self.update_component(
                 owner,
                 &Event::Composition { target: Some(local), composition: Composition::Cancelled },

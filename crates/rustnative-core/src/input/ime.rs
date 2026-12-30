@@ -30,7 +30,9 @@
 ///   nothing had been composed.) The input method is reset, and what it
 ///   still says about that session is dropped.
 /// - A node that a render leaves disabled, hidden or read-only while it
-///   composes hears `Cancelled`.
+///   composes hears `Cancelled`. Of one that a render removes, the component
+///   that rendered it hears `Cancelled` and then
+///   [`Event::FocusLost`](crate::Event::FocusLost), if it is still there.
 /// - An input method that goes on composing after a commit (Hangul) opens
 ///   the next session with its next `Updated`.
 /// - Text committed with no session is typing: a lone

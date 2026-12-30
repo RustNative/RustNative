@@ -329,6 +329,12 @@ pub struct ComponentTree {
     unskippable: std::collections::BTreeSet<&'static str>,
     /// The node its focus events last left focused.
     focused: Option<NodeId>,
+    /// Whose node that is.
+    focus_owner: Option<composition::Owner>,
+    /// A removed node, by its global and local id, whose component heard
+    /// that it lost the focus: until the host has said so too, or where the
+    /// focus is.
+    lost: Option<(NodeId, NodeId)>,
     /// The input-method composition in progress, if there is one.
     composing: Option<composition::Composing>,
     /// The nodes a development run has said it refused input at.
@@ -463,6 +469,8 @@ impl ComponentTree {
             deferreds: HashMap::new(),
             unskippable: std::collections::BTreeSet::new(),
             focused: None,
+            focus_owner: None,
+            lost: None,
             composing: None,
             refused_at: HashSet::new(),
         };
@@ -565,7 +573,7 @@ impl ComponentTree {
             self.mark_stale_readers();
             if !force && self.dirty.is_empty() {
                 // The one thing left that can change a component.
-                self.end_refused_composition();
+                self.end_what_a_render_left();
                 if self.dirty.is_empty() {
                     break;
                 }
