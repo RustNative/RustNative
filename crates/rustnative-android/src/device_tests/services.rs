@@ -1369,6 +1369,15 @@ pub(super) fn images_decode_and_downscale(_: &Instrumentation) {
     AndroidConditions.charging().expect("asked");
 }
 
+// A camera stores a picture as its sensor lay and says how it was held, which
+// Android's decoder does not look at: a photo taken upright lay on its side.
+pub(super) fn a_photo_is_shown_as_it_was_held(_: &Instrumentation) {
+    rustnative_conformance::pictures::a_photo_is_shown_as_it_was_held(
+        |bytes| BitmapDecoder.dimensions(bytes),
+        |bytes, fit| BitmapDecoder.decode(bytes, fit),
+    );
+}
+
 // L8-F2: the codec keeps all of such a picture, whatever the subsampling.
 pub(super) fn a_large_picture_is_refused_before_its_codec_keeps_it(_: &Instrumentation) {
     rustnative_conformance::pictures::a_large_picture_is_refused_before_it_is_kept(

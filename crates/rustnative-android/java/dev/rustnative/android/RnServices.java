@@ -1117,20 +1117,48 @@ final class RnServices {
 
     // ---- Images. ----
 
-    /** The width and height {@code bytes} declare, read without decoding (-1 when unreadable). */
+    /**
+     * The width and height of the picture that {@code bytes} declare, as it is
+     * shown ({@link #orientation}), read without decoding (-1 when unreadable).
+     */
     static int[] bounds(byte[] bytes) {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
-        return new int[] {bounds.outWidth, bounds.outHeight};
+        return orientation(bytes, bounds.outMimeType) < 5
+            ? new int[] {bounds.outWidth, bounds.outHeight}
+            : new int[] {bounds.outHeight, bounds.outWidth};
+    }
+
+    /**
+     * How the camera was held (Exif's 1 to 8; from 5 on the picture lies on
+     * its side), which {@code BitmapFactory} does not look at; 1 where the
+     * picture does not say. Before Android 11 a PNG or a WebP never says:
+     * its {@code ExifInterface} reads neither. {@code BitmapFactory} does turn
+     * the kinds left out here itself (HEIF, AVIF), whose containers say it in
+     * their own way.
+     */
+    private static int orientation(byte[] bytes, String type) {
+        if (!"image/jpeg".equals(type) && !"image/png".equals(type) && !"image/webp".equals(type)) {
+            return 1;
+        }
+        int said;
+        try {
+            said = new android.media.ExifInterface(new java.io.ByteArrayInputStream(bytes))
+                .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1);
+        } catch (java.io.IOException | RuntimeException unreadable) {
+            // The picture itself may be whole.
+            return 1;
+        }
+        return said >= 1 && said <= 8 ? said : 1;
     }
 
     /**
      * Decodes {@code bytes} subsampled by {@code sample} (a power of two the
      * caller chose, so the bitmap stays within its pixel limit before it is
-     * allocated), then scaled down to fit {@code width}×{@code height}: the
-     * width, the height, then ARGB pixels; null when the bytes are not an
-     * image the platform decodes.
+     * allocated), then scaled down to fit {@code width}×{@code height} as it
+     * is shown: the width, the height, then ARGB pixels; null when the bytes
+     * are not an image the platform decodes.
      */
     static int[] decode(byte[] bytes, int sample, int width, int height) {
         BitmapFactory.Options options = new BitmapFactory.Options();
@@ -1139,6 +1167,13 @@ final class RnServices {
         Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
         if (bitmap == null) {
             return null;
+        }
+        int orientation = orientation(bytes, options.outMimeType);
+        boolean lies = orientation >= 5;
+        if (lies) {
+            int side = width;
+            width = height;
+            height = side;
         }
         if (width > 0 && height > 0 && (bitmap.getWidth() > width || bitmap.getHeight() > height)) {
             double scale = Math.min((double) width / bitmap.getWidth(), (double) height / bitmap.getHeight());
@@ -1149,9 +1184,28 @@ final class RnServices {
         int w = bitmap.getWidth();
         int h = bitmap.getHeight();
         int[] out = new int[2 + w * h];
-        out[0] = w;
-        out[1] = h;
-        bitmap.getPixels(out, 2, w, 0, 0, w, h);
+        out[0] = lies ? h : w;
+        out[1] = lies ? w : h;
+        if (orientation == 1) {
+            bitmap.getPixels(out, 2, w, 0, 0, w, h);
+            return out;
+        }
+        // Row by row to where each pixel is shown: a turned bitmap would be a
+        // second one of the same size.
+        boolean fromRight = orientation == 2 || orientation == 3 || orientation == 7 || orientation == 8;
+        boolean fromBelow = orientation == 3 || orientation == 4 || orientation == 6 || orientation == 7;
+        int right = lies ? h : 1;
+        int down = lies ? 1 : w;
+        int start = 2 + (fromRight ? (w - 1) * right : 0) + (fromBelow ? (h - 1) * down : 0);
+        right = fromRight ? -right : right;
+        down = fromBelow ? -down : down;
+        int[] row = new int[w];
+        for (int y = 0; y < h; y++) {
+            bitmap.getPixels(row, 0, w, 0, y, w, 1);
+            for (int x = 0; x < w; x++) {
+                out[start + y * down + x * right] = row[x];
+            }
+        }
         return out;
     }
 

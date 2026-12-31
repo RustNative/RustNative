@@ -402,6 +402,7 @@ const TESTS: &[(&str, Test)] = &[
     ("services::an_order_is_sent_once", services::an_order_is_sent_once),
     ("services::icu_formats_collates_and_cases", services::icu_formats_collates_and_cases),
     ("services::images_decode_and_downscale", services::images_decode_and_downscale),
+    ("services::a_photo_is_shown_as_it_was_held", services::a_photo_is_shown_as_it_was_held),
     (
         "services::a_large_picture_is_refused_before_its_codec_keeps_it",
         services::a_large_picture_is_refused_before_its_codec_keeps_it,
