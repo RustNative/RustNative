@@ -95,9 +95,9 @@ room.
 
 | Job | Wall minutes | Slots | Cap | Source |
 | --- | --- | --- | --- | --- |
-| mutants, 16 parts of 6 crates, 8 at a time | ~80 each | 8 | 120 per part, of which 100 for the mutants | estimate: a minute a mutant for the server, a quarter of one for the others |
-| their scores | ~1 | 1 | 10 | estimate |
-| **Run** | **~160** (two waves) | **8** | | inside 6 h, at every cap too |
+| mutants, 16 parts of 6 crates, 8 at a time | 1.4–81: types 1, update 8, style 16, server 20–26, i18n 45 and 81 | 8 | 120 per part, of which 100 for the mutants | measured: run 53002746541 (2026-12-31). The two parts of markup and two of style's broke off there; on a PC with 3 jobs they took 4 to 13 minutes |
+| their scores | 0.3 | 1 | 10 | measured, the same run |
+| **Run** | **81** (the longer part of i18n) | **8** | | inside 6 h, at every cap too |
 
 Mutation testing covers six crates rather than the whole workspace: the
 small crates with pure logic (types, update, i18n, markup, style) and the

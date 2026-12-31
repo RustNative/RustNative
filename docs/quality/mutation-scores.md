@@ -14,14 +14,21 @@ missed mutant in the security-critical set (the update channel, the
 server's auth, security and cache code) is a missing test; per push,
 `mutants-diff` in `ci.yml` checks the lines the push changed.
 
-| Crate | Caught | Missed | Timeout | Unviable | Run | Reviewed |
-| --- | --- | --- | --- | --- | --- | --- |
-| rustnative-types | — | — | — | — | not run yet | |
-| rustnative-update | — | — | — | — | not run yet | |
-| rustnative-i18n | — | — | — | — | not run yet | |
-| rustnative-markup | — | — | — | — | not run yet | |
-| rustnative-style | — | — | — | — | not run yet | |
-| rustnative-server (auth, security, cache) | — | — | — | — | not run yet | |
+| Crate | Caught | Missed | Timeout | Unviable | Score | Run | Reviewed |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| rustnative-types | 23 | 19 | 0 | 8 | 54.8 % | 53002746541 | 2026-12-31 |
+| rustnative-update | 172 | 14 | 6 | 24 | 92.7 % | 53002746541 | 2026-12-31 |
+| rustnative-i18n | 483 | 85 | 15 | 37 | 85.4 % | 53002746541 | 2026-12-31 |
+| rustnative-markup | 643 | 287 | 27 | 80 | 70.0 % | by hand | 2026-12-31 |
+| rustnative-style | 907 | 389 | 20 | 144 | 70.4 % | 53002746541, two of three parts by hand | 2026-12-31 |
+| rustnative-server (auth, security, cache) | 418 | 53 | 1 | 80 | 88.8 % | 53002746541 | 2026-12-31 |
+
+This was the first run, of the commit of push 3. Four of its parts, both of
+`markup` and two of the three of `style`, broke off with their runner, whose
+memory an endless mutant had filled. They were run on a PC under Linux, on the
+commit of push 4 with a limit of memory (`tools/gate/mutants.sh`). One mutant
+of `markup`'s formatter fell to a timeout by a hair there, and is one that no
+test notices. Tests for a part of what was missed have been written since.
 
 ## Mutants that stay without a test
 
