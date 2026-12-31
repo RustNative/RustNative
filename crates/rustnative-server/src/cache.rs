@@ -79,14 +79,17 @@ impl Default for ResponseCache {
 impl Fill {
     /// Stores the answer, unless it must not be shared or one of its tags
     /// was invalidated while it was made.
-    pub(crate) fn put(mut self, response: &Response) {
+    pub(crate) fn put(self, response: &Response) {
+        self.put_at(response, Instant::now());
+    }
+
+    fn put_at(mut self, response: &Response, now: Instant) {
         if !response.status().is_success()
             || response.headers().contains_key(http::header::SET_COOKIE)
             || !shareable(response)
         {
             return;
         }
-        let now = Instant::now();
         let entry = Entry {
             response: response.clone(),
             tags: self.tags.to_vec(),
@@ -298,5 +301,56 @@ mod tests {
         assert_eq!(cache.len(), 3);
         assert!(cache.get("9").is_some(), "the newest stays");
         assert!(cache.get("0").is_none(), "the one nearest expiry went first");
+        // An answer made anew takes its own place, not another's.
+        cache.fill("9".into(), &[], Duration::from_secs(60)).put(&response(None));
+        assert_eq!(cache.len(), 3);
+    }
+
+    #[test]
+    fn a_full_cache_drops_all_that_expired_before_anything_fresh() {
+        let cache = ResponseCache::with_capacity(3);
+        let now = Instant::now();
+        let put = |key: &str, seconds, at| {
+            cache.fill(key.into(), &[], Duration::from_secs(seconds)).put_at(&response(None), at);
+        };
+        put("one", 60, now);
+        put("two", 60, now);
+        put("fresh", 3600, now);
+        // At that very moment `get` gives neither of the two out any more.
+        put("new", 3600, now + Duration::from_secs(60));
+        let mut kept: Vec<_> = cache.entries().into_iter().map(|entry| entry.key).collect();
+        kept.sort();
+        assert_eq!(kept, ["fresh", "new"]);
+    }
+
+    #[test]
+    fn an_answer_with_a_cookie_or_an_error_is_not_stored() {
+        let cache = ResponseCache::new();
+        let mut with_cookie = response(None);
+        with_cookie
+            .headers_mut()
+            .insert(http::header::SET_COOKIE, http::HeaderValue::from_static("sid=ada"));
+        let mut failed = response(None);
+        *failed.status_mut() = http::StatusCode::NOT_FOUND;
+        for answer in [with_cookie, failed] {
+            cache.fill("page".into(), &[], Duration::from_secs(60)).put(&answer);
+            assert!(cache.is_empty(), "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn answers_made_at_once_are_told_apart_and_leave_nothing_behind() {
+        let cache = ResponseCache::new();
+        let notes = cache.fill("notes".into(), &["notes"], Duration::from_secs(60));
+        let users = cache.fill("users".into(), &["users"], Duration::from_secs(60));
+        let dropped = cache.fill("failed".into(), &["users"], Duration::from_secs(60));
+        cache.invalidate("notes");
+        drop(dropped);
+        notes.put(&response(None));
+        users.put(&response(None));
+        let kept: Vec<_> = cache.entries().into_iter().map(|entry| entry.key).collect();
+        assert_eq!(kept, ["users"], "the notes changed while their answer was made");
+        // Each request adds one: what stays is never given back.
+        assert!(cache.lock().making.is_empty());
     }
 }

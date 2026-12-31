@@ -544,10 +544,13 @@ impl RateLimiter {
 
     /// Takes one token for `client`; `Err` holds how long until one frees.
     pub(crate) fn take(&self, client: &str, limit: (u32, Duration)) -> Result<(), Duration> {
+        self.take_at(client, limit, Instant::now())
+    }
+
+    fn take_at(&self, client: &str, limit: (u32, Duration), now: Instant) -> Result<(), Duration> {
         let (capacity, window) = limit;
         let capacity = f64::from(capacity.max(1));
         let rate = capacity / window.as_secs_f64().max(f64::EPSILON);
-        let now = Instant::now();
         let mut guard = self.buckets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Buckets { by_client: buckets, swept, .. } = &mut *guard;
         let mut client = client;
@@ -710,6 +713,9 @@ mod tests {
         assert!(!limiter.invited("one", "b") && !limiter.invited("other", "a"));
         assert!(limiter.invited("one", "a"));
         assert!(!limiter.invited("one", "a"), "used up");
+        limiter.invite("one", "a");
+        limiter.invite("other", "b");
+        assert!(limiter.invited("one", "a") && limiter.invited("other", "b"), "both stand");
         for index in 0..=MAX_INVITED {
             limiter.invite("one", &index.to_string());
         }
@@ -741,6 +747,42 @@ mod tests {
         );
         assert!(limiter.take("busy", limit).is_err(), "nobody limited is let off");
         assert!(limiter.buckets.lock().unwrap().by_client.len() <= MAX_BUCKETS + 2);
+    }
+
+    /// A table with a bucket for every client it has room for, none with a
+    /// token left at `now`.
+    fn full(now: Instant) -> RateLimiter {
+        let limiter = RateLimiter::default();
+        let clients = (0..MAX_BUCKETS).map(|index| (format!("limited-{index}"), (0.0, now)));
+        limiter.buckets.lock().unwrap().by_client.extend(clients);
+        limiter
+    }
+
+    // L9-F54: with a full table, one that is limited is still told by its own
+    // bucket, not by the one that new clients share.
+    #[test]
+    fn a_limited_client_of_a_full_table_keeps_its_bucket() {
+        let now = Instant::now();
+        let limiter = full(now);
+        let limit = (1, Duration::from_secs(10));
+        assert_eq!(limiter.take_at("limited-7", limit, now), Err(Duration::from_secs(10)));
+        assert!(!limiter.buckets.lock().unwrap().by_client.contains_key(OVERFLOW));
+    }
+
+    // L9-F54: what a full table drops is what has refilled, that and no more.
+    #[test]
+    fn a_full_table_drops_a_bucket_once_it_has_refilled() {
+        let limit = (1, Duration::from_secs(10));
+        let start = Instant::now();
+        for (seconds, dropped) in [(5, false), (10, true)] {
+            let limiter = full(start);
+            let now = start + Duration::from_secs(seconds);
+            assert!(limiter.take_at("new", limit, now).is_ok());
+            let mut guard = limiter.buckets.lock().unwrap();
+            let left = std::mem::take(&mut guard.by_client);
+            assert_eq!(left.contains_key("limited-7"), !dropped, "after {seconds} s");
+            assert_eq!(left.contains_key("new"), dropped, "a place of its own after {seconds} s");
+        }
     }
 
     // L9-F54

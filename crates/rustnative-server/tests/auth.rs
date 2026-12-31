@@ -663,6 +663,9 @@ struct Provider {
     asked: std::sync::Mutex<Vec<String>>,
 }
 
+/// The longest token answer a client takes, in bytes.
+const LONGEST_ANSWER: usize = 256 * 1024;
+
 impl Provider {
     fn new(status: u16, answer: serde_json::Value) -> Self {
         Self { status, answer, asked: std::sync::Mutex::default() }
@@ -672,6 +675,7 @@ impl Provider {
 #[async_trait::async_trait]
 impl HttpService for Provider {
     async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ServiceError> {
+        assert_eq!(request.response_limit(), LONGEST_ANSWER);
         let body = String::from_utf8(request.body_bytes().to_vec()).unwrap();
         self.asked.lock().unwrap().push(body);
         Ok(HttpResponse::new(self.status, Vec::new(), self.answer.to_string().into_bytes()))
@@ -766,6 +770,38 @@ async fn federation_uses_pkce_and_checks_the_state() {
     let challenge =
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier));
     assert_eq!(parameter(url, "code_challenge"), Some(challenge));
+}
+
+// An application that only wants to reach the provider's files names its issuer
+// for the `iss` of the callback (RFC 9207), and is given no identity token.
+#[tokio::test]
+async fn a_client_that_does_not_ask_who_it_is_needs_no_identity() {
+    let client = OAuthClient { scopes: vec!["files".into()], sends_iss: true, ..client() };
+    for given in [
+        serde_json::json!({ "access_token": "at", "token_type": "Bearer" }),
+        // Nobody asked for it, so nobody vouches for it.
+        answer("not a token"),
+    ] {
+        let (session, url) = started(&client);
+        assert_eq!(parameter(&url, "nonce"), None);
+        let back = Callback { iss: client.issuer.clone(), ..callback(parameter(&url, "state")) };
+        let tokens = client.finish(&Provider::new(200, given), &session, &back).await.unwrap();
+        assert_eq!((tokens.access_token.expose().as_str(), tokens.identity), ("at", None));
+    }
+}
+
+#[test]
+fn a_sign_in_goes_to_the_endpoint_with_the_query_it_has() {
+    for (endpoint, begins) in [
+        ("/authorize", "/authorize?response_type="),
+        ("/authorize?", "/authorize?response_type="),
+        ("/authorize?tenant=a", "/authorize?tenant=a&response_type="),
+        ("/authorize?tenant=a&", "/authorize?tenant=a&response_type="),
+    ] {
+        let at = |path: &str| format!("https://id.example.com{path}");
+        let (_, url) = started(&OAuthClient { authorize_url: at(endpoint), ..client() });
+        assert!(url.starts_with(&at(begins)), "{url}");
+    }
 }
 
 // U46, after U36 N2: a token answer must never be quoted, and serde does.
