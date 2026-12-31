@@ -298,7 +298,7 @@ allow_bare = 0
 expect_attr = 15
 unwrap = 5
 expect = 0
-panic = 3
+panic = 4  # L7-F12: `Is::MOVED` is one that the compiler evaluates, for a client module it refuses; no program runs it
 let_ignore = 62
 raw_catch = 0
 
