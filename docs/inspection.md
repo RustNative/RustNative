@@ -106,7 +106,8 @@ rustnative inspect to-test session.json --launch "my_app::Root::new(())" --out t
 
 Output is text by default. `--json` prints the protocol's JSON. `--addr`
 takes a loopback address, since the protocol is not encrypted: forward the
-port over SSH to reach another machine.
+port over SSH to reach another machine. `inspect::request`, for a client of
+your own, refuses any other address too, before it sends the token.
 
 ## The overlay
 

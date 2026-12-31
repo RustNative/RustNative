@@ -677,6 +677,9 @@ framework's own tables from before with other columns is refused
   works as before, with `opt-level` raised too. An application that calls
   `Application::enable_inspection` itself keeps its inspector, and hands on the
   endpoint itself ([inspection.md](inspection.md)).
+- **`inspect::request` refuses an endpoint that is not on a loopback address**
+  (`InvalidInput`), where it sent the token unencrypted. Forward the port over
+  SSH ([inspection.md](inspection.md)).
 
 ## Where the rest stands
 

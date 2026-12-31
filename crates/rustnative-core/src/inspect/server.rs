@@ -200,12 +200,13 @@ fn random_bytes() -> io::Result<[u8; 16]> {
     Err(io::Error::other("this build has no random source for an inspection token"))
 }
 
-/// Refuses an `address` that other machines could reach.
+/// Refuses an `address` that other machines could reach, to listen on or to
+/// send the token to.
 pub(crate) fn loopback_only(address: SocketAddr) -> io::Result<()> {
     if address.ip().is_loopback() {
         return Ok(());
     }
-    let why = "the inspector listens on a loopback address only, because what is sent to it is \
+    let why = "the inspector is on a loopback address only, because what is sent to it is \
                not encrypted; from another machine, forward its port \
                (`ssh -L <port>:127.0.0.1:<port> <host>`)";
     Err(io::Error::new(io::ErrorKind::InvalidInput, why))
@@ -572,10 +573,13 @@ fn encode(reply: &Reply) -> String {
 ///
 /// # Errors
 ///
-/// The server cannot be reached, or its reply cannot be read or does not
-/// arrive in time.
+/// The endpoint is not on a loopback address, where no server of ours listens
+/// and the token would be sent for others to read (`InvalidInput`; nothing is
+/// sent). The server cannot be reached, or its reply cannot be read or does
+/// not arrive in time.
 pub fn request(endpoint: &Endpoint, request: &Request) -> io::Result<Reply> {
     use io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    loopback_only(endpoint.addr)?;
     match ask(endpoint, request) {
         Err(error)
             if matches!(
@@ -734,6 +738,26 @@ mod tests {
             });
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    // The token is not encrypted. `0.0.0.0` is no loopback address, and yet
+    // Linux and macOS lead it to this machine, so a listener here can say that
+    // it heard nothing.
+    #[test]
+    #[cfg_attr(miri, ignore = "it opens a TCP socket")]
+    fn the_token_is_sent_to_a_loopback_address_only() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        for host in ["0.0.0.0", "192.0.2.7", "[::ffff:127.0.0.1]"] {
+            let addr = format!("{host}:{port}").parse().unwrap();
+            let endpoint = Endpoint { addr, token: "secret".into(), pid: 0 };
+            let refused = request(&endpoint, &Request::Hello).unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{host}: {refused}");
+            assert!(refused.to_string().contains("ssh -L"), "{host}: {refused}");
+        }
+        let heard = listener.accept().unwrap_err();
+        assert_eq!(heard.kind(), io::ErrorKind::WouldBlock, "nobody connected");
     }
 
     // L9-F45: the deadline was per read, so a client that sent a byte, or
