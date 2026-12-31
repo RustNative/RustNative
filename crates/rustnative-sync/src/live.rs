@@ -729,7 +729,7 @@ pub enum ServerFrame {
         /// The node's wire key.
         target: String,
         /// The node that had the keyboard as the component asked; `null`: no
-        /// node had it.
+        /// node had it, or it has gone since.
         from: Option<String>,
     },
     /// The key combinations the session's enabled commands answer, sent
@@ -2566,12 +2566,18 @@ fn run_session<A: LiveApp>(
         }
         if sent || keyed != view {
             let now = WireKeys::named(&view, &names);
-            // A caret told while nothing was sent is under its component's
-            // number, which has a name now.
+            // What was told or asked while nothing was sent is under its
+            // component's number, which has a name now, or its node has gone.
+            let named =
+                |key: &str| Some(now.key_of(keys.node(key)?)).filter(|key| now.node(key).is_some());
             carets = std::mem::take(&mut carets)
                 .into_iter()
-                .filter_map(|(key, area)| Some((now.key_of(keys.node(&key)?), area)))
+                .filter_map(|(key, area)| Some((named(&key)?, area)))
                 .collect();
+            keyboard = keyboard.and_then(|(target, from): (String, Option<String>)| {
+                // The browser has the keyboard nowhere once that node goes.
+                Some((named(&target)?, from.and_then(|from| named(&from))))
+            });
             keys = now;
             keyed = view.clone();
         }
@@ -5218,7 +5224,7 @@ mod tests {
     }
 
     /// Its root has a button that adds an editor, and takes it away again; the
-    /// editor says where its caret is as it comes.
+    /// editor asks for the keyboard and says where its caret is as it comes.
     struct Editors(bool);
 
     impl Component for Editors {
@@ -5264,19 +5270,20 @@ mod tests {
         }
         fn set_props(&mut self, (): ()) {}
         fn view(&self) -> Node {
-            Node::label("text", "Text")
+            Node::text_input("text", "Text")
         }
         fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
             let area = rustnative_core::Rect { x: 1, y: 2, width: 3, height: 4 };
             context.input().set_caret_area("text", area);
+            context.input().focus("text");
             self.view()
         }
         fn update(&mut self, _: Event) {}
     }
 
     // L9-F4 with L7-F17: while a browser is sent nothing, no component gets a
-    // name, so the one it is shown next has its own; and a caret told in
-    // between goes by it too.
+    // name, so the one it is shown next has its own; and a caret told and the
+    // keyboard asked for in between go by it too.
     #[test]
     fn what_comes_while_a_browser_takes_nothing_has_its_name_when_it_is_sent() {
         let encoding: super::BrowserEncoding = Arc::new(|view, names, _, _| {
@@ -5317,6 +5324,99 @@ mod tests {
             _ => None,
         });
         assert_eq!(caret, Some(("/editor~text", (1, 2, 3, 4))));
+        let asked = then.iter().find_map(|frame| match frame {
+            ServerFrame::Focus { target, from } => Some((target.as_str(), from.as_deref())),
+            _ => None,
+        });
+        assert_eq!(asked, Some(("/editor~text", None)));
+    }
+
+    /// Two rows: a click asks for the keyboard at the second, the next takes
+    /// the first away, and one more the second.
+    struct Shrinking(u32);
+
+    impl Component for Shrinking {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self(0)
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::column("rows", [])
+        }
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            if self.0 == 1 {
+                context.input().focus("b");
+            }
+            let shown = [("a", 2), ("b", 3), ("go", u32::MAX)];
+            let shown = shown.into_iter().filter(|(_, until)| self.0 < *until);
+            Node::column("rows", shown.map(|(key, _)| Node::button(key, key)))
+        }
+        fn update(&mut self, event: Event) {
+            self.0 += u32::from(matches!(event, Event::Click { .. }));
+        }
+    }
+
+    impl LiveApp for Shrinking {
+        type Root = Self;
+        fn root(&self, _: Option<Value>) -> Self {
+            Self(0)
+        }
+    }
+
+    // Found in review: the keyboard was asked for from a node that went before
+    // the browser was sent anything, which then has it nowhere.
+    #[test]
+    fn the_keyboard_is_asked_for_from_what_the_browser_still_shows() {
+        for (clicks, asked) in [
+            (1, Some(("b".to_owned(), Some("a".to_owned())))),
+            (2, Some(("b".to_owned(), None))),
+            (3, None),
+        ] {
+            let encoding: super::BrowserEncoding =
+                Arc::new(|_, _, _, _| serde_json::json!({ "element": [], "rules": [] }));
+            let browser = super::Browser { encoding, options: Value::Null, images: None };
+            let (commands, inbox) = Inbox::new();
+            let (outbound, mut frames) = async_mpsc::channel(super::BATCHES);
+            std::thread::spawn(move || {
+                run_session(
+                    &Shrinking(0),
+                    Services::default(),
+                    None,
+                    &mut None,
+                    &Scheduler::new(),
+                    inbox,
+                    Begun::default(),
+                );
+            });
+            commands.send(Command::Attach(1, outbound, Some(Box::new(browser)), None)).unwrap();
+            settled(&commands);
+            let facts = HostFacts {
+                viewport: (600, 600),
+                safe_area: (0, 0, 0, 0),
+                sizes: Vec::new(),
+                focused: Some("a".into()),
+                traits: WireTraits::default(),
+            };
+            commands.send(Command::Host(facts, None)).unwrap();
+            for sequence in 1..=clicks {
+                let click = WireEvent::Click { target: "go".into() };
+                commands.send(Command::Event(Ok(click), sequence, None)).unwrap();
+                settled(&commands);
+            }
+            frames.blocking_recv().unwrap();
+            commands.send(Command::Room).unwrap();
+            let then = frames.blocking_recv().unwrap();
+            let told = then.into_iter().find_map(|frame| match frame {
+                ServerFrame::Focus { target, from } => Some((target, from)),
+                _ => None,
+            });
+            assert_eq!(told, asked, "after {clicks}");
+        }
     }
 
     // U51 third review 3: one that attached as the drain began is told.
