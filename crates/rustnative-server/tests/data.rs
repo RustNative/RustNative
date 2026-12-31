@@ -8,7 +8,8 @@
     reason = "a failed expectation in an integration test is the test failing"
 )]
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use rustnative_server::RequestScope;
 use rustnative_server::db::migrate::{Migration, Migrations};
@@ -277,9 +278,12 @@ async fn jobs_are_durable_idempotent_and_retried() {
         reason = "best-effort cleanup: the path may already be gone"
     )]
     let _ = std::fs::remove_file(&path);
+    // It stands still: on a slow machine the job that failed was due again
+    // before the queue was idle.
+    let clock = Arc::new(AtomicU64::new(1_000_000));
     {
         let db = Db::open(path.to_str().unwrap(), 1).unwrap();
-        let jobs = Jobs::new(db).unwrap().register::<Welcome>();
+        let jobs = Jobs::new(db).unwrap().with_clock(clock.clone()).register::<Welcome>();
         assert!(
             jobs.enqueue(&Welcome { email: "ada@example.com".into() }, Some("welcome:ada"))
                 .await
@@ -294,7 +298,8 @@ async fn jobs_are_durable_idempotent_and_retried() {
         // The process stops before working.
     }
     let db = Db::open(path.to_str().unwrap(), 1).unwrap();
-    let jobs = Jobs::new(db.clone()).unwrap().register::<Welcome>().register::<Flaky>();
+    let jobs = Jobs::new(db.clone()).unwrap().with_clock(clock);
+    let jobs = jobs.register::<Welcome>().register::<Flaky>();
     jobs.work_until_idle().await.unwrap();
     assert_eq!(RUNS.load(Ordering::SeqCst), 1, "survived the restart, ran once");
 

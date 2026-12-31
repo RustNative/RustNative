@@ -117,7 +117,11 @@ impl Job for Good {
 #[tokio::test]
 async fn a_panicking_job_does_not_stop_the_worker() {
     let db = Db::memory("jobs-panic", 2).unwrap();
-    let jobs = Jobs::new(db).unwrap().register::<Panics>().register::<Bombs>().register::<Good>();
+    // It stands still: on a slow machine a failed job was due again before the
+    // queue was idle.
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let jobs = Jobs::new(db).unwrap().with_clock(clock);
+    let jobs = jobs.register::<Panics>().register::<Bombs>().register::<Good>();
     jobs.enqueue(&Panics, None).await.unwrap();
     jobs.enqueue(&Bombs, None).await.unwrap();
     jobs.enqueue(&Good, None).await.unwrap();
