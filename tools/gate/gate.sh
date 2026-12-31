@@ -166,7 +166,7 @@ no_step_repeated() {
 # code of a dependency: a build script can read what its job may do. So it does
 # not build, its checkout leaves no token behind, and it puts no expression into
 # a script, where what another job found would be run. No workflow gives such a
-# right to all its jobs.
+# right to all its jobs, nor leaves their rights to the repository's setting.
 writes_build_nothing() {
     local file found=0
     for file in "$@"; do
@@ -179,11 +179,18 @@ writes_build_nothing() {
                 }
                 writes = kept = n = script = 0
             }
-            /^[ \t]*(#|$)/ { next }
-            /^jobs:/ { if (writes) say("no job asked for it"); writes = 0; jobs = 1; next }
-            jobs && /^  [A-Za-z0-9_-]+:[ \t]*$/ { flush(); job = $1; sub(/:$/, "", job); next }
+            /^---/ { flush(); job = ""; jobs = rights = 0; next } # the canary holds two
+            /^[ \t]*$/ { next }
             { match($0, /^[ \t]*(- )?/); depth = RLENGTH }
             script && depth <= script { script = 0 }
+            !script && /^[ \t]*#/ { next } # in a script it is filled in all the same
+            /^permissions:/ { rights = 1 }
+            /^jobs:/ {
+                if (writes) say("no job asked for it")
+                if (!rights) print FILENAME ": says nothing of permissions for the whole workflow"
+                writes = 0; jobs = 1; next
+            }
+            jobs && /^  [A-Za-z0-9_-]+:[ \t]*$/ { flush(); job = $1; sub(/:$/, "", job); next }
             /^[ \t]*(- )?run:/ { script = depth }
             script && /\$\{\{/ { found[++n] = "runs an expression: " $0 }
             !/^[ \t]*(- )?name:/ && /(^|[ {,])[a-z-]+:[ \t]*["\047]?write["\047]?([ \t,}]|$)|write-all/ && !script { writes = 1 }
@@ -359,7 +366,7 @@ step publishable publishable
 step pinned-actions workflows 6 pinned_actions
 step toolchains workflows 4 toolchains_agree
 step repeated workflows 5 no_step_repeated
-step write-rights workflows 7 writes_build_nothing
+step write-rights workflows 9 writes_build_nothing
 step proofs proofs
 step never-panics never_panics
 step ci-scripts ci_scripts

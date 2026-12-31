@@ -1,7 +1,8 @@
 # Planted for `writes_build_nothing` in tools/gate/gate.sh: a right for every
 # job, a job that builds with one and keeps its token, one that runs what it was
-# handed, and one whose rights are written another way. What only reads may
-# build, and what builds nothing may write.
+# handed, in a comment too, and one whose rights are written another way; then
+# a workflow that says nothing of rights. What only reads may build, and what
+# builds nothing may write.
 permissions:
   issues: write
 jobs:
@@ -20,6 +21,7 @@ jobs:
           TITLE: ${{ needs.builds.outputs.title }}
         run: |
           echo "$TITLE"
+          # ${{ needs.builds.outputs.title }}
           echo "${{ needs.builds.outputs.title }}"
       - run: gh issue create --title ${{ needs.builds.outputs.title }}
   another-way:
@@ -41,3 +43,8 @@ jobs:
         with:
           persist-credentials: false
       - run: gh release upload "$TAG" dist/*
+---
+jobs:
+  whatever-the-setting-gives:
+    steps:
+      - run: cargo test
