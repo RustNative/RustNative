@@ -85,7 +85,9 @@ type Act = fn(&mut dyn Driver) -> Result<(), Unsupported>;
 
 /// The session, by step. Sizes are whole cells of the terminal's
 /// (`rustnative_style::TUI_UNITS`). The tab strip is not used: a driver has
-/// no way to choose a tab (`OWED.md`).
+/// no way to choose a tab (`OWED.md`). Sleeping and waking are one step, as a
+/// stopped process of a terminal runs nothing in between: their order is
+/// compared, but not that a host says nothing of waking while it sleeps.
 const SCRIPT: &[(&str, Act)] = &[
     ("open", |_| Ok(())),
     ("tab to the sections", tab),
@@ -113,8 +115,10 @@ const SCRIPT: &[(&str, Act)] = &[
         Ok(())
     }),
     ("make the window large", |driver| driver.resize(Size::new(480, 608))),
-    ("suspend", |driver| driver.lifecycle(Lifecycle::Suspending)),
-    ("resume", |driver| driver.lifecycle(Lifecycle::Resuming)),
+    ("sleep and wake", |driver| {
+        driver.lifecycle(Lifecycle::Suspending)?;
+        driver.lifecycle(Lifecycle::Resuming)
+    }),
     ("close", |driver| driver.request_close().map(drop)),
 ];
 
