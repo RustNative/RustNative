@@ -68,6 +68,9 @@ jobs:
           only=()
           if [ ${{ matrix.crate }} = server ]; then
             only=(--file 'crates/rustnative-server/src/auth/**' --file crates/rustnative-server/src/security.rs --file crates/rustnative-server/src/cache.rs)
+          elif [ ${{ matrix.crate }} = types ]; then
+            # How its values are stored is built, and tested, only with it.
+            only=(--features serde)
           fi
           tools/gate/mutants.sh ${{ matrix.crate }} ${{ matrix.part }} 100 -p rustnative-${{ matrix.crate }} "${only[@]}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

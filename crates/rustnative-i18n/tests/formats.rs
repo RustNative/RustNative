@@ -210,6 +210,33 @@ fn a_locale_writes_by_its_own_customs() {
 }
 
 #[test]
+fn rows_answer_for_a_locale_as_the_table_does() {
+    let rows = ["de", "zh-Hant"].map(|tag| (tag.to_owned(), Formats::of(tag).unwrap())).into();
+    for (locale, tag) in [("de-AT", Some("de")), ("zh-TW", Some("zh-Hant")), ("fr", None)] {
+        assert_eq!(Formats::among(locale, &rows), tag.map(|tag| &rows[tag]), "{locale}");
+    }
+}
+
+// CLDR has no locale yet whose money or percentages differ in the last group.
+#[test]
+fn money_and_percentages_are_grouped_by_counts_of_their_own() {
+    let mut parts: Vec<String> =
+        Formats::of("en").unwrap().row().split('\n').map(str::to_owned).collect();
+    // Four digits in each group, and two at least before the last.
+    parts[1].push_str("|4|4|2");
+    parts[2] = parts[2].replacen("|3|3|1", "|4|4|2", 1);
+    let formats = Formats::from_row(&parts.join("\n")).unwrap();
+    for (value, number, percent, money) in [
+        (12_345.0, "12,345", "12345%", "$12345.00"),
+        (123_456_789.0, "123,456,789", "1,2345,6789%", "$1,2345,6789.00"),
+    ] {
+        assert_eq!(formats.number(value, 0), number);
+        assert_eq!(formats.percent(value), percent);
+        assert_eq!(formats.currency(value, "USD"), money);
+    }
+}
+
+#[test]
 fn a_row_that_is_none_is_refused() {
     let row = Formats::of("de").unwrap().row();
     assert!(row.len() < 1024, "{} bytes", row.len());

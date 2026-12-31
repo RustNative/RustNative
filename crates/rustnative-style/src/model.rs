@@ -839,6 +839,7 @@ mod tests {
     fn fixed_prints_without_trailing_zeros_and_rounds_half_away_from_zero() {
         assert_eq!(Fixed::from_milli(-250).to_string(), "-0.25");
         assert_eq!(Fixed::from_int(4).to_string(), "4");
+        assert_eq!(Fixed::ZERO.to_string(), "0");
         assert_eq!(round_to_i32(2.5), 3);
         assert_eq!(round_to_i32(-2.5), -3);
         assert_eq!(round_to_i32(f64::INFINITY), i32::MAX);
@@ -849,6 +850,28 @@ mod tests {
         assert_eq!(Length::Rem(Fixed::from_milli(250)).to_px(16.0, 20.0), 4);
         assert_eq!(Length::Em(Fixed::from_milli(1_500)).to_px(16.0, 20.0), 30);
         assert_eq!(Length::Rem(Fixed::ONE).to_px(16.0 * 1.25, 0.0), 20);
+    }
+
+    #[test]
+    fn a_length_is_scaled_in_its_own_unit_and_is_negative_only_below_0() {
+        for unit in [Length::Px, Length::Rem, Length::Em] {
+            let length = |milli| unit(Fixed::from_milli(milli));
+            assert_eq!(length(1_500).scaled(Fixed::from_int(-3)), length(-4_500));
+            assert!(length(-1).is_negative());
+            assert!(!length(0).is_negative() && !length(1).is_negative());
+        }
+    }
+
+    #[test]
+    fn a_shadow_is_written_layer_by_layer() {
+        let [x, y, blur, spread] = [0, 1, 3, -1].map(Fixed::from_int);
+        let layer = ShadowLayer { x, y, blur, spread, color: Color::rgb(1, 2, 3), inset: false };
+        let layers = vec![layer, ShadowLayer { inset: true, ..layer }];
+        assert_eq!(
+            StyleValue::Shadow(layers.into()).to_string(),
+            "0px 1px 3px -1px #010203, inset 0px 1px 3px -1px #010203"
+        );
+        assert_eq!(StyleValue::Shadow(Cow::Borrowed(&[])).to_string(), "none");
     }
 
     #[test]

@@ -664,6 +664,62 @@ mod tests {
     }
 
     #[test]
+    fn calc_comes_to_what_css_says() {
+        let px = |milli| StyleValue::Length(Length::Px(Fixed::from_milli(milli)));
+        for (text, value) in [
+            ("calc(3px + 2px)", px(5_000)),
+            ("calc(1px - -5px)", px(6_000)),
+            ("calc((1 + 2) * 4px)", px(12_000)),
+            ("calc(2 * 3 * 1px)", px(6_000)),
+            ("calc(6 / 3 * 1px)", px(2_000)),
+            ("calc(7px / 2)", px(3_500)),
+            ("calc(3em + 2em)", StyleValue::Length(Length::Em(Fixed::from_int(5)))),
+            // Less than nothing, by calculation: 0 where it cannot be.
+            ("calc(1px - 5px)", StyleValue::Computed(Length::Px(Fixed::from_int(-4)))),
+            ("-4px", px(-4_000)),
+        ] {
+            assert_eq!(parse_value(ValueKind::Length, text), Ok(value), "{text}");
+        }
+    }
+
+    #[test]
+    fn calc_nests_as_deep_as_it_says_and_brackets_beside_each_other_are_not_deep() {
+        let nested = |open: &str, depth: usize| {
+            let text = format!("{}1px{}", open.repeat(depth), ")".repeat(depth));
+            parse_value(ValueKind::Length, &text).is_ok()
+        };
+        assert!(nested("calc(", MAX_NESTING + 1) && !nested("calc(", MAX_NESTING + 2));
+        let beside = vec!["(1px)"; 2 * MAX_NESTING].join(" + ");
+        assert!(parse_value(ValueKind::Length, &format!("calc({beside})")).is_ok());
+    }
+
+    #[test]
+    fn a_color_mix_nests_no_deeper_on_the_side_with_a_percentage() {
+        let mix = |depth: usize| {
+            format!("{}#000{}", "color-mix(in srgb, ".repeat(depth), " 50%, #fff)".repeat(depth))
+        };
+        assert!(parse_value(ValueKind::Color, &mix(3)).is_ok());
+        assert!(parse_value(ValueKind::Color, &mix(2 * MAX_NESTING)).is_err());
+    }
+
+    #[test]
+    fn a_variable_has_a_name() {
+        for text in ["var(--)", "var(--a b)", "var(a)"] {
+            assert_eq!(var_name(text), None, "{text}");
+        }
+        assert_eq!(var_name("var( --a-1.5_b )"), Some("a-1.5_b"));
+    }
+
+    #[test]
+    fn a_weight_is_from_1_to_1000() {
+        let weight = |text| parse_value(ValueKind::Weight, text);
+        assert_eq!(weight("1000"), Ok(StyleValue::Number(Fixed::from_int(1000))));
+        for text in ["0", "0.9", "1000.5"] {
+            assert!(weight(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
     fn sizes_take_auto_and_full() {
         assert_eq!(parse_value(ValueKind::Size, "100%"), Ok(StyleValue::Keyword(Keyword::Fill)));
         assert_eq!(parse_value(ValueKind::Size, "auto"), Ok(StyleValue::Keyword(Keyword::Auto)));
@@ -689,6 +745,9 @@ mod tests {
             type_token("font-weight-bold", "700"),
             Some(StyleValue::Number(Fixed::from_int(700)))
         );
+        for name in ["spacing", "radius", "radius-md", "text-sm"] {
+            assert_eq!(token_kind(name), Some(ValueKind::Length), "{name}");
+        }
         assert_eq!(type_token("text-sm--line-height", "calc(1.25 / 0.875)"), None);
         assert_eq!(type_token("ease-in", "cubic-bezier(0.4, 0, 1, 1)"), None);
         assert!(matches!(

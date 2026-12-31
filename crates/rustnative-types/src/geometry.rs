@@ -413,6 +413,11 @@ mod tests {
     }
 
     #[test]
+    fn a_direction_says_whether_it_is_right_to_left() {
+        assert!(LayoutDirection::Rtl.is_rtl() && !LayoutDirection::Ltr.is_rtl());
+    }
+
+    #[test]
     fn what_two_rectangles_share_is_empty_where_they_do_not_meet() {
         let page = Rect::new(0, 0, 100, 50);
         assert_eq!(page.intersection(Rect::new(80, 40, 40, 40)), Rect::new(80, 40, 20, 10));

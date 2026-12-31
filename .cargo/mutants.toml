@@ -10,6 +10,13 @@ exclude_re = [
     # A package as long as its manifest says is of no wrong size, so no such
     # error has two equal numbers.
     'replace > with >= in <impl std::fmt::Display for UpdateError>::fmt',
+    # Only `cargo kani` builds the proofs.
+    '(in|replace) proofs::',
+    # The same on both sides of the boundary: a length of 0, the largest `i32`,
+    # and a hue where one sixth of the circle ends and the next begins.
+    'replace < with <= in Rect::size::extent',
+    'replace > with >= in SizeMode::px',
+    'replace < with <= in hsl_function',
 ]
 exclude_globs = ["**/tests/**", "**/device_tests/**", "examples/**", "fuzz/**"]
 timeout_multiplier = 3.0

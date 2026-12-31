@@ -275,6 +275,47 @@ mod tests {
     }
 
     #[test]
+    fn a_length_below_0_is_0_only_where_it_was_computed_and_cannot_be() {
+        let px = |value| Length::Px(Fixed::from_int(value));
+        let table = TokenTable::empty()
+            .with("gap", StyleValue::Length(px(4)))
+            .with("less", StyleValue::Length(px(-4)))
+            .with("back", StyleValue::Scaled("gap".into(), Fixed::from_int(-1)));
+        let token = |name: &'static str| StyleValue::Token(name.into());
+        for (property, value, comes_to) in [
+            (StyleProperty::PaddingTop, token("back"), 0),
+            (StyleProperty::MarginTop, token("back"), -4),
+            (StyleProperty::PaddingTop, StyleValue::Computed(px(-4)), 0),
+            (StyleProperty::PaddingTop, token("less"), -4),
+            (StyleProperty::PaddingTop, StyleValue::Scaled("gap".into(), Fixed::ONE), 4),
+        ] {
+            let resolved = table.resolve_for(property, &value);
+            assert_eq!(resolved, Some(StyleValue::Length(px(comes_to))), "{property}: {value}");
+        }
+    }
+
+    #[test]
+    fn a_number_is_scaled_and_only_0_is_a_length() {
+        let number = |milli| StyleValue::Number(Fixed::from_milli(milli));
+        let table = TokenTable::empty().with("height", number(1_500));
+        assert!(!table.is_empty() && TokenTable::empty().is_empty());
+        let twice = StyleValue::Scaled("height".into(), Fixed::from_int(2));
+        assert_eq!(table.resolve(&twice), Some(number(3_000)));
+        assert_eq!(table.length(&number(0)), Some(Length::ZERO));
+        assert_eq!(table.length(&twice), None);
+    }
+
+    #[test]
+    fn a_chain_of_sixteen_references_is_followed_and_no_longer_one() {
+        let mut table = TokenTable::empty().with("0", StyleValue::Length(Length::ZERO));
+        for at in 1..=17 {
+            table.insert(at.to_string(), StyleValue::Token((at - 1).to_string().into()));
+        }
+        let resolves = |name: &'static str| table.resolve(&StyleValue::Token(name.into()));
+        assert!(resolves("15").is_some() && resolves("16").is_none());
+    }
+
+    #[test]
     fn the_defaults_carry_the_v4_scales() {
         let table = TokenTable::defaults();
         assert_eq!(

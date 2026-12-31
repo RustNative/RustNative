@@ -369,11 +369,43 @@ mod tests {
     fn hex_rgb_and_hsl_agree() {
         assert_eq!(literal("#1e90ff"), Color::rgb(0x1e, 0x90, 0xff));
         assert_eq!(literal("#abc"), Color::rgb(0xaa, 0xbb, 0xcc));
+        assert_eq!(literal("#abc8"), Color::rgba(0xaa, 0xbb, 0xcc, 0x88));
         assert_eq!(literal("rgb(30 144 255)"), Color::rgb(0x1e, 0x90, 0xff));
         assert_eq!(literal("rgba(30, 144, 255, 0.5)"), Color::rgba(0x1e, 0x90, 0xff, 128));
         assert_eq!(literal("rgb(0 0 0 / 0.1)"), Color::rgba(0, 0, 0, 26));
         assert_eq!(literal("hsl(0 100% 50%)"), Color::rgb(255, 0, 0));
         assert_eq!(literal("hsl(120deg, 100%, 25%)"), Color::rgb(0, 128, 0));
+    }
+
+    /// One in each sixth of the circle, as Python's `colorsys` has them.
+    #[test]
+    fn hsl_goes_round_the_whole_circle() {
+        for (hue, red, green, blue) in [
+            (30, 163, 102, 41),
+            (90, 102, 163, 41),
+            (150, 41, 163, 102),
+            (210, 41, 102, 163),
+            (270, 102, 41, 163),
+            (330, 163, 41, 102),
+        ] {
+            let color = literal(&format!("hsl({hue} 60% 40%)"));
+            assert_eq!(color, Color::rgb(red, green, blue), "{hue}");
+        }
+    }
+
+    #[test]
+    fn every_channel_comes_back_from_linear_light_and_from_oklab() {
+        for value in 0..=255 {
+            let color = Color::rgb(value, 255 - value, value / 2);
+            let linear = to_linear(color);
+            assert_eq!(from_linear(linear, 1.0), color);
+            let there = linear_srgb_to_oklab(linear);
+            for (now, before) in oklab_to_linear_srgb(there).iter().zip(linear) {
+                assert!((now - before).abs() < 1e-6, "{color:?}: {now} for {before}");
+            }
+        }
+        // Middle grey, by the standard: 0.2140 of the light.
+        assert!((to_linear(Color::rgb(127, 128, 0))[1] - 0.215_86).abs() < 1e-5);
     }
 
     /// The sRGB primaries and white in Oklch (CSS Color 4's reference
@@ -401,6 +433,21 @@ mod tests {
     fn color_mix_folds_literals_and_keeps_a_faded_token() {
         assert_eq!(literal("color-mix(in srgb, #ff0000 50%, #0000ff)"), Color::rgb(128, 0, 128));
         assert_eq!(literal("color-mix(in oklab, white 100%, black)"), Color::rgb(255, 255, 255));
+        // The second's share is what the first leaves, and a colour may have
+        // spaces of its own.
+        assert_eq!(literal("color-mix(in srgb, #f00 25%, #00f)"), Color::rgb(64, 0, 191));
+        assert_eq!(
+            literal("color-mix(in srgb, rgb(255 0 0), rgb(0 0 255))"),
+            Color::rgb(128, 0, 128)
+        );
+        // By its alpha too: (64 × 25% × 255) / 207.25.
+        assert_eq!(
+            literal("color-mix(in srgb, #ff000040 25%, #00f)"),
+            Color::rgba(20, 0, 235, 207)
+        );
+        let faded = "color-mix(in oklab, var(--color-blue-500) 20%, transparent 30%)";
+        assert_eq!(parse_color(faded), Ok(ParsedColor::Faded("color-blue-500".into(), 20)));
+        assert!(parse_color("color-mix(in oklab, var(--color-blue-500) 50%, #fff)").is_err());
         assert_eq!(
             parse_color("color-mix(in oklab, var(--color-blue-500) 50%, transparent)"),
             Ok(ParsedColor::Faded("color-blue-500".into(), 50))

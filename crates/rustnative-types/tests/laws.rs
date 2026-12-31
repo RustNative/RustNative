@@ -60,6 +60,13 @@ fn scalars_are_totally_ordered() {
     assert_eq!(sorted, [-f32::MAX, -1.5, 0.0, 3.0, f32::MAX]);
 }
 
+#[test]
+fn a_scalar_made_from_a_float_is_that_float_and_another_has_another_hash() {
+    assert_eq!(Scalar::from(1.5), Scalar::new(1.5));
+    assert_eq!(Scalar::from(1.5).get().to_bits(), 1.5_f32.to_bits());
+    assert_ne!(hash_of(&Scalar::from(1.5)), hash_of(&Scalar::from(2.5)));
+}
+
 // L0-F3
 #[test]
 fn packed_colours_keep_every_byte() {
