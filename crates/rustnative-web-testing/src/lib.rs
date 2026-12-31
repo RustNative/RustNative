@@ -761,6 +761,12 @@ impl Browser {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
         }
+        // What a WebDriver server says, for one that does not start.
+        let said = profile.join("driver.log");
+        if driven.is_some() {
+            let log = std::fs::File::create(&said)?;
+            command.stdout(log.try_clone()?).stderr(log);
+        }
         let child = Reaper(Arc::new(Mutex::new(command.spawn()?)));
         // From here on, the watchdog kills the browser at its hard limit
         // whatever happens to this launch (L4.5), and any early return or
@@ -786,6 +792,10 @@ impl Browser {
                 // A browser that never answered is not left running.
                 drop(stop);
                 drop(child);
+                let error = match driven {
+                    Some(_) => webdriver::with_what_it_said(error, &said),
+                    None => error,
+                };
                 best_effort(std::fs::remove_dir_all(&profile));
                 return Err(error);
             }
@@ -2104,6 +2114,26 @@ mod tests {
     fn a_webdriver_server_is_started_with_no_switch() {
         let started = Browser::launch_with(Path::new("/nowhere/safaridriver"), &["--switch"]);
         assert!(started.err().unwrap().to_string().contains("--switch"));
+    }
+
+    // Firefox's first run in CI (31 December 2026): one test's browser did not
+    // start, "connection reset by peer", and nothing said why.
+    #[cfg(unix)]
+    #[test]
+    fn a_webdriver_server_that_does_not_start_is_quoted() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = std::env::temp_dir().join(format!("rustnative-driver-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let server = folder.join("geckodriver");
+        // It listens to nobody, so the hard limit ends the wait.
+        let script = "#!/bin/sh\necho 'on its output'\necho 'no display' >&2\n";
+        std::fs::write(&server, script).unwrap();
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = Browser::launch_with_limit(&server, &[], Some("2".into()));
+        let said = started.err().unwrap().to_string();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(said.contains("timed out waiting for the WebDriver server"), "{said}");
+        assert!(said.ends_with("the WebDriver server said:\non its output\nno display"), "{said}");
     }
 
     /// Dropping the guard that owns a spawned browser kills the process and

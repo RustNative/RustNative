@@ -83,12 +83,30 @@ pub(crate) fn command(executable: &Path) -> Result<(Command, u16)> {
     // Free now; the server binds it itself.
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?.port();
     let mut command = Command::new(executable);
-    command
-        .args(["--port", &port.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    command.args(["--port", &port.to_string()]).stdin(Stdio::null());
     Ok((command, port))
+}
+
+/// `error`, of a server that did not start, with the end of what it wrote to
+/// the file `log`.
+pub(crate) fn with_what_it_said(error: Error, log: &Path) -> Error {
+    let said = std::fs::read(log).unwrap_or_default();
+    let end = said.get(said.len().saturating_sub(4000)..).unwrap_or_default();
+    let end = String::from_utf8_lossy(end);
+    let end = end.trim();
+    if end.is_empty() {
+        return error;
+    }
+    let quoted = |error: &str| format!("{error}; the WebDriver server said:\n{end}");
+    match error {
+        Error::Io(error) => {
+            Error::Io(std::io::Error::new(error.kind(), quoted(&error.to_string())))
+        }
+        Error::Socket(error) => Error::Socket(quoted(&error)),
+        Error::Protocol(error) => Error::Protocol(quoted(&error)),
+        Error::Script(error) => Error::Script(quoted(&error)),
+        Error::Timeout(what) => Error::Timeout(quoted(&what)),
+    }
 }
 
 /// What a script answered, as `Runtime.evaluate` has it.
