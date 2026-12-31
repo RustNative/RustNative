@@ -5,9 +5,16 @@
 #   tools/gate/mutants.sh <name> <k/n> <minutes> [cargo-mutants options]
 #
 # Tests part k (from 0) of the n parts that all mutants the options choose are
-# divided into, each with the tests of its own package. Ends after the minutes
-# given, before the job's own limit does: `mutants.py` then says how many were
-# not reached. The results are in `mutants/mutants.out`.
+# divided into. Ends after the minutes given, before the job's own limit does:
+# `mutants.py` then says how many were not reached. The results are in
+# `mutants/mutants.out`.
+#
+# Each mutant meets the unit tests of its own package and those in its `tests/`,
+# not the documentation's. Where tests of another package are what notices it,
+# `--test-package` names both, and TESTS (options of `cargo test`) those to run.
+# They hold for the build too (`--cargo-arg`, not what stands after `--`): a test
+# file that nobody runs costs its build, and one that a mutant keeps from
+# building makes that mutant "unviable", which no score counts.
 #
 # No browser: a test that starts one takes longer than all others together. The
 # job takes the browsers away, and those tests skip. A mutant that they alone
@@ -26,11 +33,12 @@ unset RUSTNATIVE_BROWSER_REQUIRED
 export CARGO_INCREMENTAL=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 
 # Not through `cargo`, which would end at the signal, before its command does.
-# `--tests`: the unit tests and those in `tests/`, not the documentation's.
 # In turns: the parts end at about the same time.
+chosen=()
+for option in ${TESTS:---tests}; do chosen+=("--cargo-arg=$option"); done
 code=0
 timeout --signal=INT --kill-after=120 "${minutes}m" cargo-mutants mutants \
-    --shard "$part" --sharding round-robin --no-shuffle --output mutants "$@" -- --tests || code=$?
+    --shard "$part" --sharding round-robin --no-shuffle --output mutants "${chosen[@]}" "$@" || code=$?
 # 2 is a mutant missed, 3 one that ran out of time, 124 and 137 the end of the
 # minutes: for `mutants.py` to judge. Anything else is a run that did not work.
 case $code in

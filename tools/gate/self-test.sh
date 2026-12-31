@@ -185,8 +185,10 @@ FAKE
             GITHUB_STEP_SUMMARY="$at/run/summary" "$root/tools/gate/mutants.sh" a 0/2 100 --in-diff d 2>&1)
     }
     said="$(part '[{}]' 0)" || fail "mutants.sh: refuses a good run: $said"
-    [[ "$said" == *"limit 100m"*"--shard 0/2 "*"--in-diff d -- --tests"*"1 caught | 0 missed"*"0 not reached"* ]] ||
+    [[ "$said" == *"limit 100m"*"--shard 0/2 "*"--cargo-arg=--tests --in-diff d"*"1 caught | 0 missed"*"0 not reached"* ]] ||
         fail "mutants.sh: not the run it was asked for: $said"
+    said="$(TESTS="--lib --test b" part '[{}]' 0)" && [[ "$said" == *"--cargo-arg=--lib --cargo-arg=--test --cargo-arg=b --in-diff d"* ]] ||
+        fail "mutants.sh: not the tests it was asked for: $said"
     grep -q '^| a 0/2 | 1 caught' "$at/run/summary" || fail "mutants.sh: nothing in the summary"
     said="$(part '[{},{}]' 2)" && [[ "$said" == *"missed: src/lib.rs:2:1"* ]] || fail "mutants.sh: does not tell a miss: $said"
     part '[{},{}]' 2 "" 1 > /dev/null && fail "mutants.sh: is green over a miss"

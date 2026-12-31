@@ -1182,10 +1182,13 @@ jobs:
           - { set: server, part: 4/7 }
           - { set: server, part: 5/7 }
           - { set: server, part: 6/7 }
+          - { set: translator, part: 0/2 }
+          - { set: translator, part: 1/2 }
           - { set: rest, part: 0/1 }
     env:
       UPDATE: crates/rustnative-update
       SERVER: crates/rustnative-server/src/auth crates/rustnative-server/src/security.rs crates/rustnative-server/src/cache.rs
+      TRANSLATOR: crates/rustnative-webgen
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1211,19 +1214,29 @@ jobs:
           case ${{ matrix.set }} in
           update) paths="$UPDATE" ;;
           server) paths="$SERVER" ;;
-          rest) paths="crates $(printf ':!%s ' $UPDATE $SERVER crates/rustnative-windows crates/rustnative-android)" ;;
+          translator) paths="$TRANSLATOR" ;;
+          rest) paths="crates $(printf ':!%s ' $UPDATE $SERVER $TRANSLATOR crates/rustnative-windows crates/rustnative-android)" ;;
           esac
           tools/gate/changed.sh diff "$base" changed.diff $paths
           if [ -s changed.diff ]; then echo "CHANGED=1" >> "$GITHUB_ENV"; fi
       - name: the security-critical set (blocking)
-        if: env.CHANGED && matrix.set != 'rest'
+        if: env.CHANGED && (matrix.set == 'update' || matrix.set == 'server')
         env:
           NONE_MISSED: 1
         run: tools/gate/mutants.sh ${{ matrix.set }} ${{ matrix.part }} 100 --in-diff changed.diff
       - name: everything else that changed (report only)
-        if: env.CHANGED && matrix.set == 'rest'
+        if: env.CHANGED && (matrix.set == 'translator' || matrix.set == 'rest')
         continue-on-error: true
-        run: tools/gate/mutants.sh ${{ matrix.set }} ${{ matrix.part }} 100 --in-diff changed.diff
+        run: |
+          packages=()
+          if [ ${{ matrix.set }} = translator ]; then
+            # Whether a program means in Node what it means in Rust is asked in
+            # another package. Without it, a wrong translation is not noticed.
+            packages=(--test-package rustnative-webgen --test-package rustnative-web)
+            export TESTS="--lib --test refusals --test templates --test client_subset_generated"
+            export RUSTNATIVE_NODE_REQUIRED=1 RUSTNATIVE_SUBSET_CASES=16
+          fi
+          tools/gate/mutants.sh ${{ matrix.set }} ${{ matrix.part }} 100 --in-diff changed.diff "${packages[@]}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
