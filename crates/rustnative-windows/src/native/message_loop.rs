@@ -1265,7 +1265,7 @@ fn destroyed(hwnd: HWND, runtime: super::context::RuntimeRef) {
     drop(runtime.with(|runtime| runtime.over.take()));
     super::modal::forget(hwnd);
     runtime.with(|runtime| {
-        runtime.destroyed = true;
+        runtime.stage = super::runtime::Stage::Destroyed;
         runtime.ear = None;
         // Before Windows destroys the children with this window.
         runtime.renderer.registry.release_what_outlives_the_window();

@@ -44,7 +44,7 @@
 //!    frame that runs the message loop or a host's, so it outlives that loop.
 //! 3. Each `Runtime` is boxed and inserted into `WindowRegistry::runtimes`,
 //!    and is *never removed while the loop runs* — a window that closes is
-//!    only marked `destroyed` (see `WindowRegistry`'s type documentation
+//!    only marked so (`Stage`; see `WindowRegistry`'s type documentation
 //!    for why removing it would be a use-after-free against a caller
 //!    further up a reentrant call stack). So a `*mut Runtime` published
 //!    into `GWLP_USERDATA` at `WM_NCCREATE` stays valid for the whole loop.

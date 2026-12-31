@@ -76,7 +76,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::app::OleApartment;
 use super::message_loop::register_window_classes;
-use super::runtime::Run;
+use super::runtime::{Run, Stage};
 use super::util::{is_window, module_instance, post_quit};
 use super::win32::{best_effort, ignored_by_contract};
 use crate::Error;
@@ -244,7 +244,7 @@ impl<'a> ExternalLoop<'a> {
                 registry
                     .runtimes
                     .get(&id)
-                    .filter(|runtime| !runtime.destroyed)
+                    .filter(|runtime| runtime.stage == Stage::Open)
                     .map(|runtime| runtime.window)
             })
             .flatten()
@@ -572,6 +572,108 @@ mod tests {
             let draft = "\"written at the end\"".to_owned();
             assert_eq!(saved, Some(Ok(draft)), "{how}: what it wrote in answer is kept");
         }
+    }
+
+    /// Has the application whose primary window is `primary` close its window
+    /// `id`, and returns that, which nothing has dispatched the closing of.
+    fn closed_by_the_application(primary: HWND, id: WindowId) -> HWND {
+        let window = super::super::window_handles::get(id).expect("the window is up") as HWND;
+        super::super::context::with_runtime(primary, |runtime| {
+            assert!(runtime.with_application(|application| application.close_window(id)));
+            runtime.request_window_sync();
+        })
+        .unwrap();
+        assert!(is_window(window), "it waits for its message");
+        window
+    }
+
+    /// Whether `window` is still there once its run has ended. If it is, it
+    /// loses its way to what the run has freed, which its next message would
+    /// take.
+    fn outlived(window: HWND) -> bool {
+        let left = is_window(window);
+        if left {
+            // SAFETY: a live window of this thread; null is always valid.
+            unsafe {
+                super::super::user_data::RuntimeSlot::set(window, std::ptr::null_mut());
+            }
+        }
+        left
+    }
+
+    /// Catches: a window that the application closed just before its host
+    /// closed the application, left on the screen with a runtime that was
+    /// freed: its next message, the `WM_CLOSE` it was posted, went through
+    /// that.
+    // Found by 4aa50470, by reading.
+    #[test]
+    fn a_window_the_application_has_just_closed_goes_with_its_run() {
+        let _lock = super::super::harness::exclusive();
+        for closes in [true, false] {
+            let mut application = Application::new(Empty, Window::new("main", Size::new(200, 100)));
+            let second =
+                application.open_window(Empty, Window::new("second", Size::new(200, 100)), None);
+            let left = crate::WindowsPlatform::new()
+                .with_external(&mut application, |guest| {
+                    let window = closed_by_the_application(guest.primary().unwrap(), second);
+                    assert_eq!(guest.window(second), None, "none of the application's any more");
+                    if closes {
+                        guest.close().unwrap();
+                        assert!(!outlived(window), "the host closed the application");
+                    }
+                    window
+                })
+                .unwrap();
+            assert!(!outlived(left), "closed: {closes}");
+        }
+    }
+
+    /// The same for a dialog, which Windows has belong to the host's window.
+    #[test]
+    fn a_dialog_the_application_has_just_closed_goes_with_its_root() {
+        let host = super::super::test_support::TestWindow::new_top_level();
+        for closes in [true, false] {
+            let mut application = Application::new(Empty, Window::new("root", Size::new(200, 100)));
+            let window = Window::new("dialog", Size::new(200, 100));
+            let dialog = application.open_window(Empty, window, Some(WindowId::PRIMARY));
+            let left = crate::WindowsPlatform::new()
+                .embed(host.hwnd, &mut application, |root| {
+                    let window = closed_by_the_application(root.hwnd(), dialog);
+                    if closes {
+                        root.close().unwrap();
+                        assert!(!outlived(window), "the host closed the application");
+                    }
+                    window
+                })
+                .unwrap();
+            assert!(!outlived(left), "closed: {closes}");
+            assert!(super::super::context::window_state(host.hwnd).0, "the host's is usable");
+        }
+    }
+
+    /// Catches: a window that could not be destroyed, whose next message goes
+    /// through the runtime it no longer has.
+    #[test]
+    fn a_window_that_outlives_its_runtime_has_no_way_to_it() {
+        use super::super::user_data::RuntimeSlot;
+
+        let _lock = super::super::harness::exclusive();
+        let mut application = Application::new(Empty, Window::new("main", Size::new(200, 100)));
+        let second =
+            application.open_window(Empty, Window::new("second", Size::new(200, 100)), None);
+        crate::WindowsPlatform::new()
+            .with_external(&mut application, |guest| {
+                let window = guest.window(second).unwrap();
+                assert!(!RuntimeSlot::get(window).is_null());
+                let registry = &guest.run.as_ref().unwrap().registry;
+                drop(registry.with(|registry| registry.runtimes.remove(&second)));
+                let reaches = !RuntimeSlot::get(window).is_null();
+                assert!(outlived(window), "it is still there");
+                // (Gone before the answer is looked at: with no way left.)
+                assert!(super::super::util::destroy_window(window));
+                assert!(!reaches, "its next message finds no runtime");
+            })
+            .unwrap();
     }
 
     /// Refuses every write, as a full disk does.

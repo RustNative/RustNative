@@ -53,9 +53,9 @@ use super::runtime::Runtime;
 
 /// Typed accessor for the `*mut Runtime` stored in a **top-level window**'s
 /// `GWLP_USERDATA`. Every top-level window this crate creates has this
-/// slot set exactly once, by [`Self::set`], before any message that reads
-/// it can be dispatched — see `message_loop::window_proc`'s `WM_NCCREATE`
-/// handling, the sole call site of `Self::set`.
+/// slot set by [`Self::set`] before any message that reads it can be
+/// dispatched (`message_loop::window_proc`'s `WM_NCCREATE` handling), and
+/// emptied only by the runtime itself, dropped while its window is there.
 pub(crate) struct RuntimeSlot;
 
 impl RuntimeSlot {

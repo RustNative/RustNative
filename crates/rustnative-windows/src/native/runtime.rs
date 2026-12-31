@@ -18,12 +18,24 @@ use super::input::{self, InputState};
 use super::lifecycle::StoredPlacement;
 use super::menu::build_native_menu;
 use super::rendering::Renderer;
+use super::user_data::RuntimeSlot;
 use super::util::{destroy_window, is_window, module_instance, post, wide};
 use super::virtual_list;
 use super::win32::{best_effort, ignored_by_contract, must_succeed};
 use super::{WINDOW_CLASS_NAME, WM_FRAMEWORK_SCHEDULE};
 use crate::Error;
 use crate::error::NativeContext;
+
+/// How far a window has come to its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stage {
+    Open,
+    /// The application closed it, and it was posted a `WM_CLOSE`: it is no
+    /// window of the application's any more, and still one of Windows'.
+    Closing,
+    /// It had its `WM_DESTROY`, which alone says so.
+    Destroyed,
+}
 
 /// One top-level window's native state, plus the two upward references it
 /// needs to drive the framework: the `Application` whose view it renders,
@@ -47,7 +59,7 @@ pub(crate) struct Runtime {
     pub(crate) menu_commands: HashMap<u16, NodeId>,
     pub(crate) hovered: Option<NodeId>,
     pub(crate) pressed: Option<NodeId>,
-    pub(crate) destroyed: bool,
+    pub(crate) stage: Stage,
     /// Set while its owner tears the run down (`OwnedRegistry`): the
     /// window's destruction then ends nothing, as the run is over.
     pub(crate) tearing_down: bool,
@@ -67,6 +79,19 @@ pub(crate) struct Runtime {
     pub(crate) tray: super::surfaces::Tray,
     /// Hears for a root in a host's window what top-level windows are told.
     pub(crate) ear: Option<super::ear::Ear>,
+}
+
+/// A window that is still there, whatever failed as it should have gone,
+/// keeps no way to this: with an empty slot it answers Windows by itself.
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        let this: *mut Self = self;
+        if RuntimeSlot::get(self.window) == this {
+            // SAFETY: a live window of this crate's class, whose slot has this
+            // runtime, so one of this thread; null is always valid there.
+            unsafe { RuntimeSlot::set(self.window, std::ptr::null_mut()) };
+        }
+    }
 }
 
 impl Runtime {
@@ -416,8 +441,10 @@ pub(super) fn windows_beside(hwnd: HWND) -> Vec<HWND> {
 /// that caller still holds a reference to. Instead, closing a window
 /// posts it a `WM_CLOSE` (see `sync`) and lets its own, already-correct
 /// `WM_CLOSE`/`WM_DESTROY` handling in `window_proc` tear it down on a
-/// later, unnested turn of the message loop. Every `Runtime` — destroyed
-/// or not — is finally dropped when `run_application` returns.
+/// later, unnested turn of the message loop. Every `Runtime` is finally
+/// dropped when `run_application` returns, which first destroys every window
+/// that has not come to its `WM_DESTROY` yet, one asked to close included
+/// (`OwnedRegistry`).
 pub(crate) struct WindowRegistry {
     application: HostRef<Application>,
     pub(crate) runtimes: HashMap<WindowId, Box<Runtime>>,
@@ -484,17 +511,17 @@ impl WindowRegistry {
         let desired = self.with_application(|application| application.window_ids());
 
         for (id, runtime) in &mut self.runtimes {
-            if runtime.destroyed || desired.contains(id) {
+            if runtime.stage != Stage::Open || desired.contains(id) {
                 continue;
             }
             // Deferred: see the type-level doc comment on why this must
             // not destroy the window inline.
-            runtime.destroyed = true;
+            runtime.stage = Stage::Closing;
             let posted = post(runtime.window, WM_CLOSE);
             // Best effort rather than fatal: the only documented reason
             // this fails for a live window is the target thread's message
             // queue being full, and the window is already marked
-            // `destroyed`, so the next `sync` simply skips it. Refusing to
+            // `Closing`, so the next `sync` simply skips it. Refusing to
             // open the *other* windows in `desired` below because one
             // close request could not be queued would be a worse outcome
             // than a window that lingers a moment longer.
@@ -516,7 +543,7 @@ impl WindowRegistry {
         // timer with it.
         let next =
             self.with_application(|application| application.save_when_due(SystemClock.now()));
-        let window = self.runtimes.values().find(|runtime| !runtime.destroyed);
+        let window = self.runtimes.values().find(|runtime| runtime.stage == Stage::Open);
         let window = window.map_or(std::ptr::null_mut(), |runtime| runtime.window);
         if let Some(this) = self.this {
             self.save_timer.set(next, this, window);
@@ -565,7 +592,7 @@ impl WindowRegistry {
         let owner = modal_parent
             .and_then(|parent_id| self.runtimes.get(&parent_id))
             // One whose parent has closed opens without a parent.
-            .filter(|parent| !parent.destroyed)
+            .filter(|parent| parent.stage == Stage::Open)
             .map_or(std::ptr::null_mut(), |runtime| runtime.window);
         // The primary window of an embedded application is a child of the
         // host's window (`EmbeddedRoot`), not a top-level window.
@@ -592,7 +619,7 @@ impl WindowRegistry {
             menu_commands: HashMap::new(),
             hovered: None,
             pressed: None,
-            destroyed: false,
+            stage: Stage::Open,
             tearing_down: false,
             embedded,
             stored_placement: StoredPlacement::Known,
@@ -1002,7 +1029,7 @@ impl Drop for OwnedRegistry {
 }
 
 impl OwnedRegistry {
-    /// Destroys every window still open, delivering nothing queued for
+    /// Destroys every window that is still there, delivering nothing queued for
     /// them to the application on the way (re-review 2, finding 3): the
     /// queue is dropped first, so no queued resize renders again — and, after
     /// a failed start, panics again and ends the next run — while the
@@ -1014,7 +1041,9 @@ impl OwnedRegistry {
                 registry
                     .runtimes
                     .values_mut()
-                    .filter(|runtime| !runtime.destroyed)
+                    // Not by the handle alone, which Windows may have given
+                    // to another window since.
+                    .filter(|runtime| runtime.stage != Stage::Destroyed)
                     .map(|runtime| {
                         runtime.tearing_down = true;
                         runtime.window
@@ -1029,7 +1058,7 @@ impl OwnedRegistry {
                 best_effort(
                     destroy_window(hwnd),
                     "DestroyWindow(teardown)",
-                    "the window outlives its runtime",
+                    "the window outlives its runtime, which leaves it (`Drop`)",
                 );
             }
         }

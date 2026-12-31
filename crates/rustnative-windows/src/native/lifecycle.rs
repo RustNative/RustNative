@@ -94,7 +94,7 @@ fn tell_now(hwnd: HWND, lifecycle: Lifecycle) {
             || (),
             || {
                 with_runtime(window, |runtime| {
-                    if !runtime.destroyed {
+                    if runtime.stage == super::runtime::Stage::Open {
                         runtime.dispatch_or_quit(rustnative_core::Event::Lifecycle(lifecycle));
                     }
                 });

@@ -61,7 +61,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::message_loop::{LoopStep, handle_message, register_window_classes};
 use super::registry::NativeObject;
-use super::runtime::{OwnedRegistry, Runtime, WindowRegistry};
+use super::runtime::{OwnedRegistry, Runtime, Stage, WindowRegistry};
 use super::util::module_instance;
 use crate::Error;
 
@@ -453,7 +453,8 @@ impl NativeHarness {
 
     /// The window ids the backend still considers live.
     pub(crate) fn live_window_ids(&self) -> Vec<WindowId> {
-        self.window_ids().into_iter().filter(|id| !self.is_destroyed(*id)).collect()
+        let open = |id: &WindowId| self.stage(*id) == Some(Stage::Open);
+        self.window_ids().into_iter().filter(open).collect()
     }
 
     /// Runs `f` against one window's `Runtime`.
@@ -529,9 +530,11 @@ impl NativeHarness {
 
     /// Whether the backend has torn this window's native window down.
     pub(crate) fn is_destroyed(&self, id: WindowId) -> bool {
-        !self.registry(|registry| {
-            registry.runtimes.get(&id).is_some_and(|runtime| !runtime.destroyed)
-        })
+        self.stage(id).is_none_or(|stage| stage == Stage::Destroyed)
+    }
+
+    fn stage(&self, id: WindowId) -> Option<Stage> {
+        self.registry(|registry| registry.runtimes.get(&id).map(|runtime| runtime.stage))
     }
 
     /// The native error a window recorded, if any. This is what
