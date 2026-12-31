@@ -35,13 +35,6 @@ reason = "new (L11-F5): the terminal tests on macOS were green in their first ru
 
 [[gate]]
 workflow = "ci.yml"
-job = "targets"
-owner = "omar"
-expires = 2027-01-31
-reason = "new (gap E11): blocking after the first green run"
-
-[[gate]]
-workflow = "ci.yml"
 job = "publish-dry-run"
 owner = "omar"
 expires = 2027-01-31

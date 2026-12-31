@@ -976,7 +976,6 @@ jobs:
     name: claimed targets (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}-latest
     timeout-minutes: 45
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
