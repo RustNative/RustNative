@@ -5,8 +5,9 @@
 //! expectation written into the suite. This one does several in a row, and its
 //! expectation is what the headless backend does with the same script: what
 //! the component heard at each step, in which order, and how often it
-//! rendered. A step where a backend differs has a row in
-//! [`crate::gaps::DIFFERENCES`].
+//! rendered. What opening and closing a window lets it hear beyond that is
+//! the host's own (`Step::without_own`); any other step where a backend differs has a row
+//! in [`crate::gaps::DIFFERENCES`].
 
 use rustnative_core::{
     Component, ComponentContext, Event, KeyCode, KeyModifiers, Lifecycle, Node, Size, Window,
@@ -135,16 +136,31 @@ struct Step {
 }
 
 impl Step {
-    /// Whether `self`, seen on some host, is what `expected` says, where a
-    /// line that ends in `…` leaves open what follows.
-    fn is(&self, expected: &Self) -> bool {
-        let line = |(heard, expected): (&String, &String)| match expected.strip_suffix('…') {
-            Some(start) => heard.starts_with(start),
-            None => heard == expected,
+    /// The step without what is the host's own as a window opens and closes,
+    /// each once and with one render.
+    ///
+    /// - A host that decides the size and the place of a new window says so.
+    /// - Every host tells `Terminating` once its last window closed: some in
+    ///   answer to the close, the others where their loop ends, after the
+    ///   trace. Nothing comes after it.
+    ///
+    /// So neither the size a window opens with is compared, nor whether these
+    /// are told; what comes twice, or beside them, still is.
+    fn without_own(mut self) -> Self {
+        let own = match self.name {
+            "open" => ["WindowResized ", "WindowMoved"]
+                .iter()
+                .filter_map(|own| self.heard.iter().position(|line| line.starts_with(own)))
+                .collect(),
+            "close" if self.heard.last().is_some_and(|line| line == "Lifecycle Terminating") => {
+                vec![self.heard.len() - 1]
+            }
+            _ => Vec::new(),
         };
-        self.renders == expected.renders
-            && self.heard.len() == expected.heard.len()
-            && self.heard.iter().zip(&expected.heard).all(line)
+        self.renders = self.renders.saturating_sub(u32::try_from(own.len()).unwrap_or(u32::MAX));
+        let mut at = 0..;
+        self.heard.retain(|_| !at.next().is_some_and(|at| own.contains(&at)));
+        self
     }
 }
 
@@ -171,7 +187,8 @@ fn trace(host: &mut impl ConformanceHost) -> Result<Vec<Step>, Unsupported> {
             }
             let events = probe.events();
             let rendered = probe.renders("session");
-            steps.push(Step { name, heard: events[heard..].to_vec(), renders: rendered - renders });
+            let step = Step { name, heard: events[heard..].to_vec(), renders: rendered - renders };
+            steps.push(step.without_own());
             (heard, renders) = (events.len(), rendered);
         }
     });
@@ -195,11 +212,11 @@ fn faults(expected: &[Step], seen: &[Step], rows: &[&Difference]) -> Vec<String>
         if let Some(row) = rows.iter().find(|row| row.step == headless.name) {
             expected.heard = row.heard.iter().map(|line| (*line).to_owned()).collect();
             expected.renders = row.renders;
-            if headless.is(&expected) {
+            if expected == *headless {
                 faults.push(format!("the row for `{}` declares no difference", headless.name));
             }
         }
-        if !here.is(&expected) {
+        if *here != expected {
             faults.push(format!("expected {expected}\n     heard {here}"));
         }
     }
@@ -256,12 +273,33 @@ mod tests {
         assert!(with(expected[0].clone(), &without), "it differs no more");
         let same = row("press", &["KeyDown a", "Click a"]);
         assert!(with(expected[0].clone(), &same), "a row that says nothing");
-        let open = row("press", &["KeyDown …", "Click a"]);
-        assert!(with(expected[0].clone(), &open), "nor does one that leaves open what is equal");
         let elsewhere = row("a step that is gone", &["Click a"]);
         assert!(with(expected[0].clone(), &elsewhere), "a row for no step");
-        let any = row("press", &["Click …"]);
-        assert!(!with(press(&["Click b"], 1), &any), "what the row leaves open");
-        assert!(with(press(&["KeyDown b"], 1), &any), "and no more than that");
+    }
+
+    #[test]
+    fn what_is_a_hosts_own_is_left_out_once_and_only_at_its_step() {
+        let step = |name, heard: &[&str], renders| {
+            let heard = heard.iter().map(|line| (*line).to_owned()).collect();
+            Step { name, heard, renders }
+        };
+        let left = |name, heard: &[&str], renders| step(name, heard, renders).without_own();
+        let opened = step("open", &[], 1);
+        assert_eq!(left("open", &[], 1), opened);
+        assert_eq!(left("open", &["WindowResized 411x914"], 2), opened);
+        assert_eq!(left("open", &["WindowResized 464x569", "WindowMoved"], 3), opened);
+        let twice = left("open", &["WindowResized 800x960", "WindowResized 800x960"], 3);
+        assert_eq!(twice, step("open", &["WindowResized 800x960"], 2), "a size told twice");
+        assert_ne!(left("open", &["WindowMoved"], 3), opened, "a render of nothing");
+        assert_ne!(left("open", &["FocusGained name"], 2), opened, "what is no host's own");
+
+        let closed = step("close", &["WindowCloseRequested"], 1);
+        let ended = ["WindowCloseRequested", "Lifecycle Terminating"];
+        assert_eq!(left("close", &ended, 2), closed);
+        assert_ne!(left("close", &["WindowCloseRequested", "Lifecycle Suspending"], 2), closed);
+        let late = ["WindowCloseRequested", "Lifecycle Terminating", "KeyUp save Enter"];
+        assert_eq!(left("close", &late, 3), step("close", &late, 3), "a key after the end");
+        let resized = step("scroll", &["WindowResized 480x608"], 1);
+        assert_eq!(resized.clone().without_own(), resized, "compared at another step");
     }
 }

@@ -61,14 +61,18 @@ resizes, scrolls, sleeps, wakes and closes. After each step the component must h
 heard what it hears on headless, in the same order, and have rendered as
 often. A step where a backend differs, by design or, where the row says
 "owed", until it is mended, has a row here, which says
-what is heard there (`…` leaves open what follows) and how often it renders; the table is `rustnative_conformance::gaps::DIFFERENCES`,
+what is heard there and how often it renders; the table is `rustnative_conformance::gaps::DIFFERENCES`,
 kept equal by the same test. A row whose step no longer differs fails too.
+
+Two things are the host's own and need no row, each once and with one render:
+as the window opens, the size and the place it was given; as the last one
+closes, `Terminating`, which some hosts tell at once and the others where
+their loop ends, after the session.
 
 | Backend | Step | Heard there | Why |
 | --- | --- | --- | --- |
 | linux | tab to the name | nothing; renders: 0 | every tab of the strip is a button of its own and a stop of Tab; on the other hosts the strip is one stop (owed: OWED.md) |
 | linux | type the name | `FocusLost sections`, `FocusGained name-input`, `TextChanged name-input A`, `TextChanged name-input Al`; renders: 4 | the field gets the keyboard only now, as Tab was still among the tabs before (owed: OWED.md) |
-| windows | open | `WindowResized …`, `WindowMoved`; renders: 3 | Windows makes a window with its frame in the size that was asked for, and puts it where it likes: it tells the size of the content and the place once both are known |
 
 ## Means a read-only suite lacks
 

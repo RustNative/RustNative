@@ -138,8 +138,7 @@ pub struct Difference {
     pub backend: &'static str,
     /// The step, by its name in the script.
     pub step: &'static str,
-    /// What the component hears there, line by line; `…` at the end of one
-    /// leaves open what follows.
+    /// What the component hears there, line by line.
     pub heard: &'static [&'static str],
     /// How often it renders there.
     pub renders: u32,
@@ -169,13 +168,6 @@ pub const DIFFERENCES: &[Difference] = &[
         ],
         renders: 4,
         reason: "the field gets the keyboard only now, as Tab was still among the tabs before (owed: OWED.md)",
-    },
-    Difference {
-        backend: "windows",
-        step: "open",
-        heard: &["WindowResized …", "WindowMoved"],
-        renders: 3,
-        reason: "Windows makes a window with its frame in the size that was asked for, and puts it where it likes: it tells the size of the content and the place once both are known",
     },
 ];
 

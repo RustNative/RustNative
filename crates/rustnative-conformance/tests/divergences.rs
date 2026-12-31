@@ -175,11 +175,11 @@ fn the_page_lists_exactly_the_declared_differences() {
 fn the_differences_are_exactly_these() {
     let declared: Vec<(&str, &str)> =
         DIFFERENCES.iter().map(|row| (row.backend, row.step)).collect();
-    let pinned = [("linux", "tab to the name"), ("linux", "type the name"), ("windows", "open")];
+    let pinned = [("linux", "tab to the name"), ("linux", "type the name")];
     assert_eq!(
         declared, pinned,
         "gaps::DIFFERENCES changed: a new row is a step that people see differ, added here on \
-         purpose; at eight rows the session has to change, not the table"
+         purpose, with its reason; a plain fault is mended or owed, not declared"
     );
     for row in DIFFERENCES {
         assert!(BACKENDS.contains(&row.backend) && row.backend != "headless", "{row:?}");
