@@ -1040,6 +1040,11 @@ final class RnProbe {
         RnLostKeystore.stand(in);
     }
 
+    /** Has the controls go about it as on Android {@code sdk} (0: as on this one). */
+    static void controlsAs(int sdk) {
+        RnViews.sdk = sdk == 0 ? Build.VERSION.SDK_INT : sdk;
+    }
+
     /** Has secure storage look its key up as on Android {@code sdk} (0: as on this one). */
     static void keystoreAs(int sdk) {
         RnServices.keystoreSdk = sdk == 0 ? Build.VERSION.SDK_INT : sdk;

@@ -886,6 +886,115 @@ pub(super) fn a_button_that_goes_hands_the_focus_to_the_one_asked_for(
     }
 }
 
+/// The controls as an older Android needs them, until it goes: 0 is this one.
+struct ControlsAs;
+
+impl ControlsAs {
+    fn android(sdk: i32) -> Self {
+        on_main(move || drop(java(Class::Probe, "controlsAs", "(I)V", &[Arg::Int(sdk)])));
+        Self
+    }
+}
+
+impl Drop for ControlsAs {
+    fn drop(&mut self) {
+        crate::jni_host::best_effort(Class::Probe, "controlsAs", "(I)V", &[Arg::Int(0)]);
+    }
+}
+
+/// A slider at 5 whose component takes a new value, or never does.
+struct Dial {
+    takes: bool,
+    value: i64,
+    asked: Vec<i64>,
+}
+
+impl Component for Dial {
+    type Props = bool;
+    type Message = ();
+    fn new(takes: bool) -> Self {
+        Self { takes, value: 5, asked: Vec::new() }
+    }
+    fn props(&self) -> &bool {
+        &self.takes
+    }
+    fn set_props(&mut self, takes: bool) {
+        self.takes = takes;
+    }
+    fn view(&self) -> Node {
+        let asked = Node::label("asked", format!("{:?}", self.asked));
+        Node::column("root", [Node::slider("dial", self.value, 0, 10), asked])
+    }
+    fn render(&mut self, _: &mut ComponentContext<'_, ()>) -> Node {
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::ValueChanged { value, .. } = event {
+            self.asked.push(value);
+            if self.takes {
+                self.value = value;
+            }
+        }
+    }
+}
+
+// An arrow key has the thumb glide to the new value. Before Android 12 the
+// glide went on when the component kept the old one, and the slider showed a
+// value it had not.
+pub(super) fn a_sliders_thumb_is_where_its_value_is(instrumentation: &Instrumentation) {
+    const RIGHT: i32 = 22;
+    let _keys = (instrumentation.touch_mode(false), instrumentation.past_keyboard());
+    let shown = || {
+        let dial = view("dial");
+        let said = on_main(move || {
+            java(
+                Class::Probe,
+                "shown",
+                "(Landroid/view/View;)Ljava/lang/String;",
+                &[Arg::Obj(&dial)],
+            )
+            .string()
+            .expect("what it shows")
+        });
+        let (value, thumb) = said.split_once(" at ").expect("a value and a place");
+        (value.parse::<i64>().expect("a value"), thumb.parse::<i32>().expect("a place"))
+    };
+    for sdk in [0, 26] {
+        let _as = ControlsAs::android(sdk);
+        for takes in [false, true] {
+            on_main(move || {
+                let window = Window::new("Dial", Size::new(360, 400));
+                keep(Harness::launch(Application::new(Dial::new(takes), window)));
+                with_kept(|harness| {
+                    let dial = harness.expect("dial");
+                    java(Class::Views, "focus", "(Landroid/view/View;)V", &[Arg::Obj(&dial)]);
+                    harness.pump();
+                });
+            });
+            instrumentation.wait_idle();
+            let (value, before) = shown();
+            assert_eq!(value, 5);
+            for press in 1..=2 {
+                call(&instrumentation.0, "sendKeyDownUpSync", "(I)V", &[Arg::Int(RIGHT)])
+                    .expect("a key");
+                instrumentation.wait_idle();
+                // A glide takes 80 ms.
+                std::thread::sleep(Duration::from_millis(300));
+                let (value, thumb) = shown();
+                let case = format!("as Android {sdk}, taken: {takes}, press {press}");
+                if takes {
+                    assert_eq!(value, 5 + press, "{case}");
+                    assert!(thumb > before, "{case}: the thumb at {thumb}, before at {before}");
+                } else {
+                    assert_eq!((value, thumb), (5, before), "{case}: the slider stands");
+                }
+            }
+            let asked = on_main(|| with_kept(|harness| harness.text("asked").expect("a label")));
+            assert_eq!(asked, if takes { "[6, 7]" } else { "[6, 6]" }, "it was asked each time");
+        }
+    }
+}
+
 /// A tab bar between two buttons, and what its component hears of the focus
 /// and of a chosen tab. Keys change it: `r` its last label, `n` adds a tab
 /// at the end and `x` takes that away, `f` takes the first, and `d` disables it

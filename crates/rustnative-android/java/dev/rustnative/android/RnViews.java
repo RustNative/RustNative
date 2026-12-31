@@ -5,6 +5,7 @@ import android.app.DatePickerDialog;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Paint;
+import android.os.Build;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -41,6 +42,9 @@ import java.nio.ByteBuffer;
  */
 final class RnViews {
     private RnViews() {}
+
+    /** Android's version; the suite tries an older one's ways. */
+    static int sdk = Build.VERSION.SDK_INT;
 
     /**
      * What every realized view carries: the number of the activity it is in
@@ -153,7 +157,7 @@ final class RnViews {
                     @Override
                     public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
                         if (fromUser && RnReadOnly.is(tag)) {
-                            bar.setProgress((int) tag.value);
+                            put(bar, (int) tag.value, false);
                         } else if (fromUser) {
                             report(tag, Rn.EV_VALUE, progress, 0, null);
                         }
@@ -667,19 +671,40 @@ final class RnViews {
             SeekBar seek = (SeekBar) view;
             int low = (int) Math.max(Integer.MIN_VALUE, min);
             int high = (int) Math.min(Integer.MAX_VALUE, max);
+            boolean ranged = seek.getMin() != low || seek.getMax() != high;
             if (seek.getMin() != low) {
                 seek.setMin(low);
             }
             if (seek.getMax() != high) {
                 seek.setMax(high);
             }
-            seek.setProgress((int) Math.max(low, Math.min(high, value)));
+            put(seek, (int) Math.max(low, Math.min(high, value)), ranged);
             Tag tag = tagOf(view);
             if (tag != null) {
                 tag.value = seek.getProgress();
             }
         } else if (view instanceof RnStepper) {
             ((RnStepper) view).set(min, max, value);
+        }
+    }
+
+    /**
+     * Puts {@code bar} at {@code value}. A key or a screen reader has the
+     * thumb glide to where it wants it, and before Android 12 the glide goes
+     * on when the value is put back, and leaves the thumb where the value is
+     * not. Only another glide ends it there: one that has nowhere to go. The
+     * same goes for a value that stays in a range that is another now ({@code
+     * ranged}): a glide goes to its place in the old one.
+     */
+    private static void put(SeekBar bar, int value, boolean ranged) {
+        if (bar.getProgress() == value && !ranged) {
+            return;
+        }
+        bar.setProgress(value);
+        if (sdk < 31) {
+            // A glide to where it is already is none; so aside, and back.
+            bar.setProgress(value > bar.getMin() ? value - 1 : value + 1, true);
+            bar.setProgress(value, true);
         }
     }
 
