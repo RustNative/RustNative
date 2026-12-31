@@ -429,7 +429,11 @@ A `LocalTable<T>` is kept in memory, and in the state store if asked.
   the whole table, so the first change of a UI-thread turn is saved at once
   and the later ones together when the turn ends. A process killed before
   the turn ends loses those later ones; `flush()` saves them now. A save that
-  fails is still owed, and `flush()` returns its error.
+  fails is still owed, and `flush()` returns its error. It is tried again after
+  5 s, then after pauses that double up to 30 s, and once more when the
+  component tree is dropped. `upsert` does not say whether the row was
+  stored: call `flush()` where that matters, and on `Lifecycle::Suspending`
+  and `Lifecycle::Terminating`, after which the system may end the process.
 
 ## HTTP
 

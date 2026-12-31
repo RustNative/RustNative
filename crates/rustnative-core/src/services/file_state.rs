@@ -35,7 +35,8 @@
 //!   let a second one in.
 //! - A writer waits for it for at most two seconds, then fails, and nothing
 //!   was written. A write takes milliseconds, so this happens when a process
-//!   is stopped in the middle of one.
+//!   is stopped in the middle of one, or when the disk stalls: the writer
+//!   waited for can then be another thread of the same process.
 //! - **On a file system without locks** (some network and user-space ones
 //!   refuse `flock`) `update` is an error, and saves and removals go on
 //!   without the lock, as there is no update they could come between. One

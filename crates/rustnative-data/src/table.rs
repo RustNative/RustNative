@@ -31,8 +31,14 @@
 //! are dropped with it, which saves too.
 //!
 //! A save that fails (or panics) is reported in the framework's log and still
-//! owed: the next change or [`LocalTable::flush`], which returns the error,
-//! tries again.
+//! owed. The next change tries again, and so does [`LocalTable::flush`], which
+//! returns the error; without either it is tried again after 5 s, then after
+//! pauses that double up to 30 s, and once more when the component tree is
+//! dropped. Where the system ends the process without that (a Windows session
+//! that ends, an Android application put away and then killed), a save refused
+//! shortly before is lost: call [`LocalTable::flush`] on
+//! [`Lifecycle::Suspending`](rustnative_core::Lifecycle::Suspending) and
+//! [`Lifecycle::Terminating`](rustnative_core::Lifecycle::Terminating).
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
@@ -47,6 +53,7 @@ use rustnative_core::{Background, ComponentContext, ServiceError, StateStore, St
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::mutation::{STORE_MOST, growing};
 use crate::query::{LocalFuture, QueryError};
 use crate::stored;
 
@@ -75,6 +82,8 @@ struct Persist<T: Row> {
     background: Background,
     /// Whether the end of this turn is already awaited.
     turn: Cell<bool>,
+    /// Whether a refused save already waits to be tried again.
+    waits: Cell<bool>,
     /// The rows changed or removed since they were last saved.
     changed: RefCell<BTreeSet<String>>,
 }
@@ -127,6 +136,34 @@ impl<T: Row> Persist<T> {
             ));
         }
     }
+
+    /// The same, where a panic must not go on: while another unwinds, it
+    /// would end the process.
+    fn try_flush_contained(&self) {
+        if rustnative_core::panic::catch(true, || self.try_flush()).is_err() {
+            rustnative_core::log::error(&format!(
+                "rustnative-data: saving table {} panicked",
+                self.key
+            ));
+        }
+    }
+
+    /// Tries again until nothing is owed: the next change may never come.
+    fn try_again_later(self: &Rc<Self>) {
+        if self.changed.borrow().is_empty() || self.waits.replace(true) {
+            return;
+        }
+        let last = LastTry(Rc::clone(self));
+        self.background.spawn_local(async move {
+            let persist = &last.0;
+            let mut refused = 0;
+            while !persist.changed.borrow().is_empty() {
+                refused += 1;
+                persist.background.sleep(growing(refused).min(STORE_MOST)).await;
+                persist.try_flush_contained();
+            }
+        });
+    }
 }
 
 /// The rows of a stored table.
@@ -141,13 +178,19 @@ struct EndOfTurn<T: Row>(Rc<Persist<T>>);
 impl<T: Row> Drop for EndOfTurn<T> {
     fn drop(&mut self) {
         self.0.turn.set(false);
-        // A panic while another unwinds would end the process.
-        if rustnative_core::panic::catch(true, || self.0.try_flush()).is_err() {
-            rustnative_core::log::error(&format!(
-                "rustnative-data: saving table {} panicked",
-                self.0.key
-            ));
-        }
+        self.0.try_flush_contained();
+        self.0.try_again_later();
+    }
+}
+
+/// Saves what is still owed when dropped: when the task that tries again is
+/// dropped before it could, because its component is gone.
+struct LastTry<T: Row>(Rc<Persist<T>>);
+
+impl<T: Row> Drop for LastTry<T> {
+    fn drop(&mut self) {
+        self.0.waits.set(false);
+        self.0.try_flush_contained();
     }
 }
 
@@ -219,6 +262,7 @@ impl<T: Row> LocalTable<T> {
             key,
             background: background.clone(),
             turn: Cell::new(false),
+            waits: Cell::new(false),
             changed: RefCell::default(),
         };
         Ok(Self { rows, persist: Some(Rc::new(persist)) })
@@ -242,6 +286,12 @@ impl<T: Row> LocalTable<T> {
     }
 
     /// Inserts `row`, or replaces the row with its id.
+    ///
+    /// Queries show it at once. A persisted table has usually stored it when
+    /// this returns, or when the turn ends (see the
+    /// [module documentation](self)), but the store may have refused it, which
+    /// only the log says: it is known to be stored once [`Self::flush`] returned
+    /// `Ok`. The same holds for [`Self::upsert_all`] and [`Self::remove`].
     pub fn upsert(&self, row: T) {
         let id = row.id();
         let changed = id.clone();

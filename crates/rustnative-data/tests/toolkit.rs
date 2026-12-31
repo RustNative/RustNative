@@ -326,6 +326,8 @@ impl Drop for Bomb {
 #[derive(Default)]
 struct BrokenStore {
     inner: MemoryStateStore,
+    /// How many writes it was asked for.
+    asked: Mutex<u32>,
     refuses: Mutex<bool>,
     panics: Mutex<bool>,
     bombs: Mutex<bool>,
@@ -333,6 +335,7 @@ struct BrokenStore {
 
 impl BrokenStore {
     fn writes(&self) {
+        *self.asked.lock() += 1;
         assert!(!*self.panics.lock(), "the store panics");
         if *self.bombs.lock() {
             std::panic::panic_any(Bomb);
@@ -390,6 +393,69 @@ fn a_table_whose_save_failed_still_owes_it() {
     *store.refuses.lock() = false;
     table.flush().unwrap();
     assert_eq!(open().len(), 1);
+}
+
+/// Moves the clock on by `seconds`, one at a time.
+fn pass(executor: &ManualExecutor, tree: &mut ComponentTree, seconds: u32) {
+    for _ in 0..seconds {
+        executor.advance(Duration::from_secs(1));
+        settle(executor, tree);
+    }
+}
+
+#[test]
+fn a_table_whose_save_was_refused_is_saved_without_another_change() {
+    // Found from a red `state_store` test: a disk that stalled for some
+    // seconds refused a save, and a person's last change was never written.
+    let (executor, mut tree, background) = host();
+    let store = Arc::new(BrokenStore::default());
+    let open =
+        || LocalTable::<Message>::persisted("inbox", store.clone(), "inbox", &background).unwrap();
+    let table = open();
+    *store.refuses.lock() = true;
+    for id in 0..2 {
+        table.upsert(message(id));
+        settle(&executor, &mut tree);
+    }
+    assert_eq!(*store.asked.lock(), 4, "at each change, and as each turn ends");
+    pass(&executor, &mut tree, 60);
+    assert_eq!(*store.asked.lock(), 7, "after 5, 10 and 20 s more, once for both");
+    *store.refuses.lock() = false;
+    pass(&executor, &mut tree, 5);
+    assert_eq!((open().len(), *store.asked.lock()), (2, 8), "30 s after the last, and not 40");
+    pass(&executor, &mut tree, 300);
+    assert_eq!(*store.asked.lock(), 8, "nothing is owed after that");
+
+    *store.refuses.lock() = true;
+    table.upsert(message(2));
+    settle(&executor, &mut tree);
+    *store.refuses.lock() = false;
+    pass(&executor, &mut tree, 5);
+    assert_eq!(open().len(), 3, "a later refusal is tried again just as soon");
+}
+
+#[test]
+fn a_table_that_waits_to_save_again_does_so_as_the_application_ends() {
+    let (executor, mut tree, background) = host();
+    let store = Arc::new(BrokenStore::default());
+    let open =
+        || LocalTable::<Message>::persisted("inbox", store.clone(), "inbox", &background).unwrap();
+    let table = open();
+    *store.refuses.lock() = true;
+    table.upsert(message(1));
+    settle(&executor, &mut tree);
+    *store.refuses.lock() = false;
+    drop(tree);
+    assert_eq!(open().len(), 1);
+
+    // Refused as it ends too: that is the end of it, and not of the process.
+    *store.refuses.lock() = true;
+    let asked = *store.asked.lock();
+    table.upsert(message(2));
+    assert_eq!(*store.asked.lock() - asked, 3, "the change, its turn, and once more");
+    *store.refuses.lock() = false;
+    table.flush().unwrap();
+    assert_eq!(open().len(), 2, "it is still owed");
 }
 
 #[test]

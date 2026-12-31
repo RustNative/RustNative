@@ -458,7 +458,7 @@ const NOT_YET_MOST: Duration = Duration::from_secs(60 * 60);
 
 /// The longest delay before a store that failed is asked again: it is on this
 /// computer, and mended long before a server that is down.
-const STORE_MOST: Duration = Duration::from_secs(30);
+pub(crate) const STORE_MOST: Duration = Duration::from_secs(30);
 
 /// How long a handler may take, unless [`QueryClient::with_send_limit`] says
 /// otherwise: four requests of the default time limit.
@@ -1862,7 +1862,7 @@ fn millis(duration: Duration) -> u64 {
 
 /// The delay after `times` failures in a row: doubled for each, up to
 /// [`NOT_YET_MOST`].
-fn growing(times: u32) -> Duration {
+pub(crate) fn growing(times: u32) -> Duration {
     NOT_YET_FIRST.saturating_mul(2_u32.saturating_pow(times.saturating_sub(1))).min(NOT_YET_MOST)
 }
 
