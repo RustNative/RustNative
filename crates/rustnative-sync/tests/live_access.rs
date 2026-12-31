@@ -573,6 +573,14 @@ async fn what_was_done_last_is_sent_before_a_client_ends() {
         }
     };
     tokio::time::timeout(SOON, done).await.expect("the session goes on");
+    // It is counted no more once it is told to end, and its thread does before
+    // that what it was told first.
+    let heard = async {
+        while site.pressed.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(SOON, heard).await.expect("what was done last is lost");
     assert_eq!(site.pressed.load(Ordering::SeqCst), 1);
 }
 
