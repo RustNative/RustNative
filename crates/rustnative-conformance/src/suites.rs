@@ -16,8 +16,8 @@ mod session;
 
 pub use geometry::padding_margin_gap_and_height_place_the_nodes;
 pub use input::{
-    a_close_request_reaches_the_root, a_composition_commits_into_the_field,
-    a_disabled_or_hidden_node_takes_no_accessibility_action,
+    a_close_request_reaches_the_root, a_component_moves_the_focus_along_its_rows,
+    a_composition_commits_into_the_field, a_disabled_or_hidden_node_takes_no_accessibility_action,
     a_disabled_or_hidden_node_takes_no_input, a_drag_reports_its_movement,
     a_focus_move_commits_what_was_composed, a_lifecycle_change_reaches_the_root,
     a_paste_inserts_into_the_field, a_refused_close_keeps_the_window,
@@ -893,6 +893,7 @@ pub fn all(host: &mut impl ConformanceHost) {
     arrows_go_along_tabs_and_tools(host);
     an_arrow_key_follows_what_its_component_did(host);
     arrows_stay_among_the_rows_in_view(host);
+    a_component_moves_the_focus_along_its_rows(host);
     a_shortcut_reaches_its_command_before_the_focused_field(host);
     escape_closes_the_dialog_on_top(host);
     enter_confirms_the_dialog(host);
@@ -933,6 +934,7 @@ pub const NAMES: &[&str] = &[
     "arrows_go_along_tabs_and_tools",
     "an_arrow_key_follows_what_its_component_did",
     "arrows_stay_among_the_rows_in_view",
+    "a_component_moves_the_focus_along_its_rows",
     "a_shortcut_reaches_its_command_before_the_focused_field",
     "escape_closes_the_dialog_on_top",
     "enter_confirms_the_dialog",

@@ -8,9 +8,9 @@ use std::time::Duration;
 use rustnative_core::environment::keys;
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, AccessibleAction, ColumnStyle, Command, CommandId,
-    Component, ComponentContext, Composition, EdgeInsets, Event, InputInterest, ItemExtent,
-    KeyCode, KeyModifiers, LayoutStyle, Lifecycle, Node, Overflow, Shortcut, Size, SizeMode,
-    VirtualListStyle, VirtualRange, Window, WindowId, WindowRequests,
+    Component, ComponentContext, Composition, EdgeInsets, Event, InputInterest, InputRequests,
+    ItemExtent, KeyCode, KeyModifiers, LayoutStyle, Lifecycle, Node, Overflow, Shortcut, Size,
+    SizeMode, VirtualListStyle, VirtualRange, Window, WindowId, WindowRequests,
 };
 
 use super::{Probe, is, run, window};
@@ -47,6 +47,9 @@ pub(crate) enum Scene {
     /// A toolbar in a row and a tab list in a column, of three buttons each,
     /// between two buttons.
     Bars,
+    /// A list of three rows between two buttons, whose component moves the
+    /// focus along them itself: the current row alone takes it.
+    Moves,
     /// The window's width, read from the environment.
     Width,
     /// A node that takes pointer input.
@@ -232,6 +235,8 @@ pub(crate) struct Recorder {
     /// Answers a close request in [`Scene::Unsaved`], and opens the dialog of
     /// [`Change::Opens`] and [`Change::OpensOnFocus`].
     windows: Option<WindowRequests>,
+    /// Moves the focus in [`Scene::Moves`].
+    input: Option<InputRequests>,
     /// Whether the button was pressed, so nothing keeps the window open.
     saved: bool,
     /// The radio button chosen among several.
@@ -301,11 +306,21 @@ impl Component for Recorder {
         let chosen = match props.1 {
             Scene::Rows => "row-0",
             Scene::Bars => "tab-1",
+            Scene::Moves => "row-0",
             _ => "middle",
         };
         let chosen = chosen.to_owned();
         let range = VirtualRange::EMPTY;
-        Self { props, windows: None, saved: false, chosen, changed: false, range, open: 0 }
+        Self {
+            props,
+            windows: None,
+            input: None,
+            saved: false,
+            chosen,
+            changed: false,
+            range,
+            open: 0,
+        }
     }
     fn props(&self) -> &(Probe, Scene) {
         &self.props
@@ -421,6 +436,23 @@ impl Component for Recorder {
                     ],
                 )
             }
+            Scene::Moves => {
+                self.input = Some(context.input());
+                let row = |at: usize| {
+                    let key = format!("row-{at}");
+                    let info = AccessibilityInfo::new(AccessibilityRole::ListItem).name(&key);
+                    Node::button(&key, &key).with_accessibility(info.focusable(self.chosen == key))
+                };
+                let list = AccessibilityInfo::new(AccessibilityRole::List).name("Rows");
+                Node::column(
+                    "root",
+                    [
+                        Node::button("before", "Before"),
+                        Node::column("list", (0..3).map(row)).with_accessibility(list),
+                        Node::button("after", "After"),
+                    ],
+                )
+            }
             Scene::Width => {
                 let width = context.env(&keys::WINDOW_WIDTH);
                 probe.record(format!("width:{width}"));
@@ -463,6 +495,23 @@ impl Component for Recorder {
         if *scene == Scene::Inert {
             if let Some(heard) = heard(&event) {
                 probe.record(heard);
+            }
+            return;
+        }
+        if *scene == Scene::Moves {
+            match event {
+                Event::FocusGained { target } => probe.record(format!("to:{}", key_of(target))),
+                Event::Click { target } => probe.record(format!("click:{}", key_of(target))),
+                Event::KeyDown { key: key @ (KeyCode::ArrowDown | KeyCode::ArrowUp), .. } => {
+                    let at = self.chosen.trim_start_matches("row-").parse::<usize>().unwrap_or(0);
+                    let down = key == KeyCode::ArrowDown;
+                    let at = if down { (at + 1).min(2) } else { at.saturating_sub(1) };
+                    self.chosen = format!("row-{at}");
+                    if let Some(input) = &self.input {
+                        input.focus(&self.chosen);
+                    }
+                }
+                _ => {}
             }
             return;
         }
@@ -812,6 +861,44 @@ pub fn arrows_go_along_tabs_and_tools(host: &mut impl ConformanceHost) {
             ["chose:tab-2", "chose:tab-0", "chose:tab-2"],
             "{name}: an arrow chooses a tab, and presses no tool"
         );
+        Ok(())
+    });
+}
+
+/// A component moves the focus itself ([`rustnative_core::InputRequests::focus`]):
+/// an arrow key takes it to the row the component says and no further, told
+/// once, and Enter and Space click that row, once, and no other. The rows are
+/// one stop of Tab.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot press
+/// these keys there and the gap is not declared.
+pub fn a_component_moves_the_focus_along_its_rows(host: &mut impl ConformanceHost) {
+    use KeyCode::{ArrowDown, ArrowUp, Enter, Space, Tab};
+    let name = host.name();
+    let suite = "a_component_moves_the_focus_along_its_rows";
+    run_scene(host, suite, Scene::Moves, |driver, probe| {
+        let steps: [(KeyCode, &str, &[&str]); 9] = [
+            (Tab, "before", &["to:before"]),
+            (Tab, "row-0", &["to:row-0"]),
+            (ArrowDown, "row-1", &["to:row-1"]),
+            (ArrowDown, "row-2", &["to:row-2"]),
+            (Enter, "row-2", &["click:row-2"]),
+            (Space, "row-2", &["click:row-2"]),
+            (ArrowDown, "row-2", &[]),
+            (ArrowUp, "row-1", &["to:row-1"]),
+            (Tab, "after", &["to:after"]),
+        ];
+        let mut heard = 0;
+        for (step, (key, focused, expected)) in steps.into_iter().enumerate() {
+            driver.press(key, KeyModifiers::default())?;
+            let events = probe.events();
+            let what = format!("{name}: step {step}, {key:?}");
+            assert_eq!(events[heard..], *expected, "{what}: once, and at the row it reached");
+            assert_eq!(driver.focused()?.as_deref(), Some(focused), "{what}: where the focus is");
+            heard = events.len();
+        }
         Ok(())
     });
 }

@@ -74,6 +74,11 @@ fn arrows_go_along_tabs_and_tools() {
 }
 
 #[test]
+fn a_component_moves_the_focus_along_its_rows() {
+    suites::a_component_moves_the_focus_along_its_rows(&mut HeadlessHost);
+}
+
+#[test]
 fn enter_confirms_the_dialog() {
     suites::enter_confirms_the_dialog(&mut HeadlessHost);
 }

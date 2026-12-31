@@ -165,6 +165,26 @@ pub enum InputRequest {
         /// `node`'s own coordinates.
         area: Rect,
     },
+    /// Give `node` the keyboard, as Tab does: [`Event::FocusLost`] and
+    /// [`Event::FocusGained`] are told once, and the node is scrolled into
+    /// view. A component asks for it with [`InputRequests::focus`], and the
+    /// framework has left out what is refused there, for as much as it knows.
+    ///
+    /// The host drops it where the keyboard is no longer at `from`, as the
+    /// person has gone elsewhere since, unless it is at `node` by now; and in
+    /// a window that is not the one the person works in, which it does not
+    /// bring to the front.
+    ///
+    /// [`Event::FocusLost`]: crate::Event::FocusLost
+    /// [`Event::FocusGained`]: crate::Event::FocusGained
+    Focus {
+        /// The framework-wide identity of the node to give it to. It takes
+        /// the focus, and is neither disabled nor hidden.
+        node: NodeId,
+        /// The node that had the keyboard as the component asked (`None`:
+        /// none had).
+        from: Option<NodeId>,
+    },
 }
 
 impl InputRequest {
@@ -293,6 +313,29 @@ impl InputRequests {
     pub fn set_caret_area(&self, key: impl AsRef<str>, area: Rect) {
         let node = self.global(key.as_ref());
         self.sink.borrow_mut().push_back(InputRequest::SetCaretArea { node, area });
+    }
+
+    /// Gives this component's node `key` the keyboard, as if the person had
+    /// gone there with Tab: a code goes on to its next box, a form to its
+    /// first mistake, a list to the row an arrow key reached. It is scrolled
+    /// into view, and a screen reader hears of it as of any move of the focus.
+    ///
+    /// The node may be one that the render after this event shows. Nothing
+    /// happens if by then:
+    ///
+    /// - there is no such node in what this component renders (one of its
+    ///   parent or of a child component is none), or it is disabled, hidden or
+    ///   takes no focus ([`AccessibilityInfo::focusable`]);
+    /// - the person has gone elsewhere since this event, or a dialog is open
+    ///   over the window, or the window is not the one the person works in;
+    /// - an input method is composing in another node, whose word it would end.
+    ///
+    /// Asked several times before it is carried out, the last one counts.
+    ///
+    /// [`AccessibilityInfo::focusable`]: crate::AccessibilityInfo::focusable
+    pub fn focus(&self, key: impl AsRef<str>) {
+        let node = self.global(key.as_ref());
+        self.sink.borrow_mut().push_back(InputRequest::Focus { node, from: None });
     }
 
     /// [`Self::set_caret_area`] for a node of a tree that this component read

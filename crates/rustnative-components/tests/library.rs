@@ -23,9 +23,9 @@ use rustnative_components::{
 };
 use rustnative_core::i18n::{Date, DateStyle, InvariantLocale, LocaleService, Time};
 use rustnative_core::{
-    AccessibilityRole, AccessibilityTree, Command, CommandId, Component, ComponentContext, Event,
-    KeyCode, KeyModifiers, LiveAnnouncements, Locale, Node, NodeId, Services, Size, Store,
-    VirtualRange, Window, rsx,
+    AccessibilityRole, AccessibilityTree, Command, CommandId, Component, ComponentContext,
+    ComponentTree, Event, InputRequest, KeyCode, KeyModifiers, LiveAnnouncements, Locale, Node,
+    NodeId, Rect, Services, Size, Store, VirtualRange, Window, rsx,
 };
 use rustnative_headless::{HeadlessApp, Query};
 
@@ -1232,7 +1232,8 @@ fn a_tree_tells_which_item_was_chosen_and_where_it_is() {
     assert_eq!(file.get().as_deref(), Some("main"));
     assert_eq!(placed(&app, "node-main"), (Some(2), Some((1, 1)), Some(true)));
     assert_eq!(opened.get(), None, "only moved to");
-    press_in(&mut app, "tree", KeyCode::Enter);
+    // The keyboard is where the arrows went.
+    app.press(KeyCode::Enter, KeyModifiers::default());
     assert_eq!(opened.get().as_deref(), Some("main"));
 
     // Another click on the same file is heard too.
@@ -1260,6 +1261,150 @@ fn a_tree_goes_to_the_item_its_application_selects() {
     file.set(Some("gone".into()));
     app.settle();
     assert_eq!(file.get(), None, "there is no such item");
+}
+
+/// Which node has the focus, by its key.
+fn focused(app: &HeadlessApp) -> Option<String> {
+    let tree = app.realized();
+    tree.focused().and_then(|id| tree.get(id)?.key.clone())
+}
+
+/// The rows Tab stops at.
+fn stops(app: &HeadlessApp, prefix: &str) -> Vec<String> {
+    let tree = app.realized();
+    let keys = tree.tab_order().into_iter().filter_map(|id| tree.get(id)?.key.clone());
+    keys.filter(|key| key.starts_with(prefix)).collect()
+}
+
+#[test]
+fn the_keyboard_the_choice_and_the_one_stop_of_tab_are_the_same_row() {
+    let none = KeyModifiers::default();
+    let items = Store::new("items", (0..60).map(|item| format!("Fruit {item}")).collect());
+    let mut app = list_of(&items, vec![(0, "All".into())]);
+    let fruit = stores().fruit;
+    let check = |app: &HeadlessApp, item: usize, after: &str| {
+        let row = format!("item-{item}");
+        assert_eq!(fruit.get(), Some(item), "{after}");
+        assert_eq!(focused(app).as_ref(), Some(&row), "{after}");
+        assert_eq!(stops(app, "item-"), std::slice::from_ref(&row), "{after}");
+        let row = app.find(&Query::key(&row)).unwrap();
+        let list = app.find(&Query::key("list")).unwrap().window_rect;
+        assert_eq!(row.accessibility.selected_state(), Some(true), "{after}");
+        assert!(row.window_rect.y >= list.y, "above what shows: {after}");
+        let bottom = |rect: Rect| rect.y + rect.height;
+        assert!(bottom(row.window_rect) <= bottom(list), "below what shows: {after}");
+    };
+    assert_eq!(stops(&app, "item-"), ["item-0"], "nothing was chosen");
+    app.press(KeyCode::Tab, none);
+    assert_eq!((focused(&app).as_deref(), fruit.get()), (Some("item-0"), None), "Tab chooses none");
+    app.press(KeyCode::ArrowDown, none);
+    check(&app, 0, "the first arrow");
+    for (key, item) in [
+        (KeyCode::ArrowDown, 1),
+        (KeyCode::End, 59),
+        (KeyCode::ArrowUp, 58),
+        (KeyCode::PageUp, 48),
+        (KeyCode::Home, 0),
+        (KeyCode::PageDown, 10),
+    ] {
+        app.press(key, none);
+        check(&app, item, &format!("{key:?}"));
+    }
+    app.click(&Query::key("item-12")).unwrap();
+    check(&app, 12, "a click");
+    // A screen reader takes the focus to a row, which is the current one then.
+    let target = app.find(&Query::key("item-14")).unwrap().id;
+    app.dispatch(Event::FocusLost { target: app.realized().focused().unwrap() });
+    app.dispatch(Event::FocusGained { target });
+    assert_eq!((fruit.get(), stops(&app, "item-")), (Some(14), vec!["item-14".into()]));
+    app.click(&Query::key("item-14")).unwrap();
+    // The application's own choice takes the keyboard along, from a row.
+    fruit.set(Some(40));
+    app.settle();
+    check(&app, 40, "the application's own");
+}
+
+#[test]
+fn a_choice_of_the_application_takes_no_keyboard_that_is_elsewhere() {
+    let mut app = launch();
+    app.click(&Query::key("input")).unwrap();
+    let before = focused(&app);
+    assert!(before.is_some());
+    stores().file.set(Some("main".into()));
+    stores().fruit.set(Some(1));
+    app.settle();
+    assert_eq!(focused(&app), before);
+}
+
+/// The keyboard's key goes to the row that has the focus, as on every host, and
+/// is told before the row is clicked by it.
+#[test]
+fn enter_opens_the_item_of_a_tree_that_the_arrows_reached_and_no_other() {
+    let mut app = launch();
+    let Stores { file, opened, .. } = stores();
+    let none = KeyModifiers::default();
+    app.click(&Query::key("node-src")).unwrap();
+    app.press(KeyCode::ArrowDown, none);
+    assert_eq!(file.get().as_deref(), Some("main"));
+    let before = opened.version();
+    app.press(KeyCode::Enter, none);
+    assert_eq!(opened.get().as_deref(), Some("main"), "what Enter opened");
+    assert_eq!(opened.version(), before + 1, "opened once");
+    assert_eq!(file.get().as_deref(), Some("main"), "what is selected after Enter");
+    assert!(app.find(&Query::key("node-main")).is_ok(), "the folder clicked first is still open");
+}
+
+#[test]
+fn enter_and_space_leave_the_selection_of_a_list_where_the_arrows_put_it() {
+    let items = Store::new("items", vec!["Apple".to_owned(), "Banana".into(), "Cherry".into()]);
+    for key in [KeyCode::Enter, KeyCode::Space] {
+        let mut app = list_of(&items, vec![]);
+        app.click(&Query::key("item-0")).unwrap();
+        app.press(KeyCode::ArrowDown, KeyModifiers::default());
+        app.press(KeyCode::ArrowDown, KeyModifiers::default());
+        assert_eq!(stores().fruit.get(), Some(2));
+        let before = stores().fruit.version();
+        app.press(key, KeyModifiers::default());
+        assert_eq!(stores().fruit.get(), Some(2), "{key:?}");
+        assert_eq!(stores().fruit.version(), before + 1, "chosen once by {key:?}");
+    }
+}
+
+/// A host far away tells of the focus late: of a row that the person has left
+/// with the next arrow by then.
+#[test]
+fn news_of_the_focus_that_comes_late_does_not_take_the_choice_back() {
+    let selected = Store::new("late", Some(0));
+    let items = (0..5).map(|item| format!("Fruit {item}")).collect();
+    let props = ListViewProps { items, selected: selected.clone(), ..Default::default() };
+    let mut tree = ComponentTree::new(ListView::new(props));
+    let row = |item: usize| NodeId::from_key(&format!("item-{item}"));
+    let down = |at| Event::KeyDown {
+        target: Some(row(at)),
+        key: KeyCode::ArrowDown,
+        modifiers: KeyModifiers::default(),
+    };
+    let asked = |tree: &mut ComponentTree| match tree.take_input_requests()[..] {
+        [InputRequest::Focus { node, .. }] => Some(node),
+        _ => None,
+    };
+    let range = VirtualRange { first: 0, last_exclusive: 5 };
+    tree.dispatch(Event::VisibleRangeChanged { target: NodeId::from_key("list"), range });
+    tree.dispatch(Event::FocusGained { target: row(0) });
+    // Two arrows, before the host tells of the first.
+    for next in [1, 2] {
+        tree.dispatch(down(0));
+        assert_eq!((selected.get(), asked(&mut tree)), (Some(next), Some(row(next))));
+    }
+    for at in [1, 2] {
+        tree.dispatch(Event::FocusLost { target: row(at - 1) });
+        tree.dispatch(Event::FocusGained { target: row(at) });
+        assert_eq!(selected.get(), Some(2), "told of row {at}");
+    }
+    // What nobody asked for is the person's own way.
+    tree.dispatch(Event::FocusLost { target: row(2) });
+    tree.dispatch(Event::FocusGained { target: row(4) });
+    assert_eq!(selected.get(), Some(4));
 }
 
 fn navigation(width: u32) -> HeadlessApp {

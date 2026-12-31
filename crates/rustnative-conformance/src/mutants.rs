@@ -130,6 +130,9 @@ pub enum Mutation {
     ShortcutToField,
     /// Escape goes to the focused node, never to a command's shortcut.
     EscapeToNode,
+    /// Enter clicks what has the focus twice: a component answers the key, and
+    /// the host clicks what it was pressed on.
+    EnterClicksTwice,
     /// Enter at a check box checks it, as GTK's own does.
     EnterChecks,
     /// The arrow keys go nowhere among the buttons of a bar.
@@ -299,6 +302,12 @@ pub const ALL: &[Case] = &[
         suites::arrows_stay_among_the_rows_in_view,
         || MutantHost::new(Mutation::ArrowsIgnoreWhatShows),
         "Tab and the arrows keep to the rows in view",
+    ),
+    (
+        "a_component_moves_the_focus_along_its_rows",
+        suites::a_component_moves_the_focus_along_its_rows,
+        || MutantHost::new(Mutation::EnterClicksTwice),
+        "once, and at the row it reached",
     ),
     (
         "a_shortcut_reaches_its_command_before_the_focused_field",
@@ -738,6 +747,14 @@ impl Driver for MutantDriver {
                 Ok(())
             }
             Mutation::ArrowsStay if key != KeyCode::Tab => Ok(()),
+            Mutation::EnterClicksTwice if key == KeyCode::Enter => {
+                let target = self.inner.0.realized().focused();
+                self.inner.press(key, modifiers)?;
+                if let Some(target) = target {
+                    self.inner.0.dispatch(Event::Click { target });
+                }
+                Ok(())
+            }
             Mutation::EnterChecks
                 if key == KeyCode::Enter && self.inner.focused()?.as_deref() == Some("all") =>
             {

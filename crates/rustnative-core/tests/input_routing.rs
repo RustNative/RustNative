@@ -13,9 +13,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use rustnative_core::{
-    Application, Component, ComponentContext, DragData, DropEffect, Event, InputInterest,
-    InputRequest, InputRequests, Node, NodeId, Point, PointerButton, PointerEvent, PointerKind,
-    Rect, Size, TreeSnapshot, Window, WindowId,
+    AccessibilityInfo, AccessibilityRole, Application, Component, ComponentContext, ComponentTree,
+    Composition, DragData, DropEffect, Event, InputInterest, InputRequest, InputRequests, KeyCode,
+    KeyModifiers, Node, NodeId, Point, PointerButton, PointerEvent, PointerKind, Rect, Size,
+    TreeSnapshot, Window, WindowId,
 };
 
 type Log = Rc<RefCell<Vec<String>>>;
@@ -308,4 +309,128 @@ fn a_peer_is_told_the_last_caret_of_the_nodes_it_has_and_no_other_request() {
     let keys = WireKeys::of(&Node::column("other", []));
     InputRequest::caret_areas(Vec::new(), &keys, &mut carets);
     assert!(carets.is_empty(), "its node is gone");
+}
+
+/// Three buttons, a field that composes its own text, a disabled and a hidden
+/// button, and a label; and beside them a child of its own. It asks for the
+/// focus as its message says.
+struct Desk {
+    input: Option<InputRequests>,
+    inner: bool,
+}
+
+impl Component for Desk {
+    type Props = bool;
+    type Message = ();
+    fn new(inner: bool) -> Self {
+        Self { input: None, inner }
+    }
+    fn props(&self) -> &bool {
+        &self.inner
+    }
+    fn set_props(&mut self, inner: bool) {
+        self.inner = inner;
+    }
+    fn view(&self) -> Node {
+        let editor = AccessibilityInfo::new(AccessibilityRole::TextInput).focusable(true);
+        let name = |key: &str| if self.inner { format!("inner-{key}") } else { key.to_owned() };
+        Node::column(
+            name("desk"),
+            [
+                Node::button(name("a"), "A"),
+                Node::button(name("b"), "B"),
+                Node::button(name("off"), "Off").disabled(true),
+                Node::column(name("away-in"), [Node::button(name("away"), "Away")]).hidden(true),
+                Node::label(name("label"), "Label"),
+                Node::column(name("editor"), []).with_accessibility(editor),
+            ],
+        )
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.input = Some(context.input());
+        if self.inner {
+            return self.view();
+        }
+        Node::column("both", [self.view(), context.child_with_props("inner", true, Desk::new)])
+    }
+    fn update(&mut self, event: Event) {
+        // A key names where to go, one letter for each node.
+        let Event::KeyDown { key: KeyCode::Character(letter), .. } = event else {
+            return;
+        };
+        let input = self.input.as_ref().expect("render ran before any event");
+        for key in match letter {
+            'a' => vec!["a"],
+            'b' => vec!["b"],
+            't' => vec!["a", "b"],
+            'o' => vec!["off"],
+            'w' => vec!["away"],
+            'l' => vec!["label"],
+            'i' => vec!["inner-a"],
+            _ => vec!["nowhere"],
+        } {
+            input.focus(key);
+        }
+    }
+}
+
+#[test]
+fn a_component_asks_for_the_focus_of_its_own_nodes_that_take_it() {
+    let desk = || ComponentTree::new(Desk::new(false));
+    let key = |tree: &mut ComponentTree, at: Option<&str>, letter: char| {
+        let target = at.map(NodeId::from_key);
+        let (key, modifiers) = (KeyCode::Character(letter), KeyModifiers::default());
+        tree.dispatch(Event::KeyDown { target, key, modifiers });
+    };
+    let to = |node: &str, from: Option<&str>| InputRequest::Focus {
+        node: NodeId::from_key(node),
+        from: from.map(NodeId::from_key),
+    };
+    let focus = |tree: &mut ComponentTree, node: &str| {
+        tree.dispatch(Event::FocusGained { target: NodeId::from_key(node) });
+    };
+
+    let mut tree = desk();
+    tree.take_input_requests();
+    key(&mut tree, None, 'b');
+    assert_eq!(tree.take_input_requests(), [to("b", None)]);
+    assert_eq!(tree.take_input_requests(), [], "taken once");
+    focus(&mut tree, "a");
+    key(&mut tree, Some("a"), 't');
+    assert_eq!(tree.take_input_requests(), [to("b", Some("a"))], "the last one counts");
+    key(&mut tree, Some("a"), 'a');
+    assert_eq!(tree.take_input_requests(), [], "it is there");
+    for (letter, what) in
+        [('o', "disabled"), ('w', "hidden"), ('l', "takes none"), ('i', "a child's"), ('n', "none")]
+    {
+        key(&mut tree, Some("a"), letter);
+        assert_eq!(tree.take_input_requests(), [], "{what}");
+    }
+
+    // The person was faster than the host.
+    key(&mut tree, Some("a"), 'b');
+    tree.dispatch(Event::FocusLost { target: NodeId::from_key("a") });
+    focus(&mut tree, "editor");
+    assert_eq!(tree.take_input_requests(), [], "the person has gone elsewhere");
+
+    // A word is open in the editor.
+    let composing =
+        |composition| Event::Composition { target: Some(NodeId::from_key("editor")), composition };
+    tree.dispatch(composing(Composition::Started));
+    key(&mut tree, Some("editor"), 'b');
+    assert_eq!(tree.take_input_requests(), [], "it would end the word");
+    tree.dispatch(composing(Composition::Committed { text: "é".into() }));
+    key(&mut tree, Some("editor"), 'b');
+    assert_eq!(tree.take_input_requests(), [to("b", Some("editor"))]);
+}
+
+#[test]
+fn no_component_behind_a_dialog_gets_the_focus() {
+    let mut app = Application::new(Desk::new(false), Window::new("Desk", Size::new(300, 200)));
+    let window = WindowId::PRIMARY;
+    app.take_input_requests(window);
+    let (key, modifiers) = (KeyCode::Character('b'), KeyModifiers::default());
+    app.open_window(Desk::new(true), Window::new("Over", Size::new(100, 100)), Some(window));
+    app.dispatch_to_window(window, Event::KeyDown { target: None, key, modifiers });
+    assert_eq!(app.take_input_requests(window), []);
 }

@@ -1785,6 +1785,9 @@ pub rustnative_core::component::InputRequest::CapturePointer::node: rustnative_c
 pub rustnative_core::component::InputRequest::CapturePointer::pointer_id: u32
 pub rustnative_core::component::InputRequest::EndComposition
 pub rustnative_core::component::InputRequest::EndComposition::node: core::option::Option<rustnative_core::identity::NodeId>
+pub rustnative_core::component::InputRequest::Focus
+pub rustnative_core::component::InputRequest::Focus::from: core::option::Option<rustnative_core::identity::NodeId>
+pub rustnative_core::component::InputRequest::Focus::node: rustnative_core::identity::NodeId
 pub rustnative_core::component::InputRequest::ReleasePointer
 pub rustnative_core::component::InputRequest::ReleasePointer::node: rustnative_core::identity::NodeId
 pub rustnative_core::component::InputRequest::ReleasePointer::pointer_id: u32
@@ -2144,6 +2147,7 @@ impl core::panic::unwind_safe::UnwindSafe for rustnative_core::component::bounda
 pub struct rustnative_core::component::InputRequests
 impl rustnative_core::InputRequests
 pub fn rustnative_core::InputRequests::capture_pointer(&self, impl core::convert::AsRef<str>, u32)
+pub fn rustnative_core::InputRequests::focus(&self, impl core::convert::AsRef<str>)
 pub fn rustnative_core::InputRequests::release_pointer(&self, impl core::convert::AsRef<str>, u32)
 pub fn rustnative_core::InputRequests::set_arrived_caret_area(&self, &str, rustnative_types::geometry::Rect)
 pub fn rustnative_core::InputRequests::set_caret_area(&self, impl core::convert::AsRef<str>, rustnative_types::geometry::Rect)
@@ -8589,6 +8593,7 @@ pub fn rustnative_core::TreeSnapshot::nodes(&self) -> impl core::iter::traits::i
 pub fn rustnative_core::TreeSnapshot::ordered_nodes(&self) -> alloc::vec::Vec<&rustnative_core::TreeNode>
 pub fn rustnative_core::TreeSnapshot::root(&self) -> core::option::Option<&rustnative_core::TreeNode>
 impl rustnative_core::TreeSnapshot
+pub fn rustnative_core::TreeSnapshot::goes_along_rows(&self, rustnative_core::identity::NodeId, rustnative_core::KeyCode, rustnative_core::KeyModifiers) -> bool
 pub fn rustnative_core::TreeSnapshot::is_in_group(&self, rustnative_core::identity::NodeId) -> bool
 pub fn rustnative_core::TreeSnapshot::next_focus(&self, &rustnative_core::FocusPlace, bool, impl core::ops::function::Fn(&rustnative_core::TreeNode) -> bool, impl core::ops::function::Fn(&rustnative_core::TreeNode) -> bool) -> core::option::Option<rustnative_core::identity::NodeId>
 pub fn rustnative_core::TreeSnapshot::next_in_group(&self, rustnative_core::identity::NodeId, rustnative_core::KeyCode, rustnative_core::KeyModifiers, rustnative_types::geometry::LayoutDirection, impl core::ops::function::Fn(&rustnative_core::TreeNode) -> bool, impl core::ops::function::Fn(&rustnative_core::TreeNode) -> bool) -> core::option::Option<(rustnative_core::identity::NodeId, core::option::Option<rustnative_core::event::Event>)>
@@ -12442,6 +12447,9 @@ pub rustnative_core::InputRequest::CapturePointer::node: rustnative_core::identi
 pub rustnative_core::InputRequest::CapturePointer::pointer_id: u32
 pub rustnative_core::InputRequest::EndComposition
 pub rustnative_core::InputRequest::EndComposition::node: core::option::Option<rustnative_core::identity::NodeId>
+pub rustnative_core::InputRequest::Focus
+pub rustnative_core::InputRequest::Focus::from: core::option::Option<rustnative_core::identity::NodeId>
+pub rustnative_core::InputRequest::Focus::node: rustnative_core::identity::NodeId
 pub rustnative_core::InputRequest::ReleasePointer
 pub rustnative_core::InputRequest::ReleasePointer::node: rustnative_core::identity::NodeId
 pub rustnative_core::InputRequest::ReleasePointer::pointer_id: u32
@@ -15695,6 +15703,7 @@ impl core::panic::unwind_safe::UnwindSafe for rustnative_core::input::InputInter
 pub struct rustnative_core::InputRequests
 impl rustnative_core::InputRequests
 pub fn rustnative_core::InputRequests::capture_pointer(&self, impl core::convert::AsRef<str>, u32)
+pub fn rustnative_core::InputRequests::focus(&self, impl core::convert::AsRef<str>)
 pub fn rustnative_core::InputRequests::release_pointer(&self, impl core::convert::AsRef<str>, u32)
 pub fn rustnative_core::InputRequests::set_arrived_caret_area(&self, &str, rustnative_types::geometry::Rect)
 pub fn rustnative_core::InputRequests::set_caret_area(&self, impl core::convert::AsRef<str>, rustnative_types::geometry::Rect)
@@ -17999,6 +18008,7 @@ pub fn rustnative_core::TreeSnapshot::nodes(&self) -> impl core::iter::traits::i
 pub fn rustnative_core::TreeSnapshot::ordered_nodes(&self) -> alloc::vec::Vec<&rustnative_core::TreeNode>
 pub fn rustnative_core::TreeSnapshot::root(&self) -> core::option::Option<&rustnative_core::TreeNode>
 impl rustnative_core::TreeSnapshot
+pub fn rustnative_core::TreeSnapshot::goes_along_rows(&self, rustnative_core::identity::NodeId, rustnative_core::KeyCode, rustnative_core::KeyModifiers) -> bool
 pub fn rustnative_core::TreeSnapshot::is_in_group(&self, rustnative_core::identity::NodeId) -> bool
 pub fn rustnative_core::TreeSnapshot::next_focus(&self, &rustnative_core::FocusPlace, bool, impl core::ops::function::Fn(&rustnative_core::TreeNode) -> bool, impl core::ops::function::Fn(&rustnative_core::TreeNode) -> bool) -> core::option::Option<rustnative_core::identity::NodeId>
 pub fn rustnative_core::TreeSnapshot::next_in_group(&self, rustnative_core::identity::NodeId, rustnative_core::KeyCode, rustnative_core::KeyModifiers, rustnative_types::geometry::LayoutDirection, impl core::ops::function::Fn(&rustnative_core::TreeNode) -> bool, impl core::ops::function::Fn(&rustnative_core::TreeNode) -> bool) -> core::option::Option<(rustnative_core::identity::NodeId, core::option::Option<rustnative_core::event::Event>)>

@@ -27,6 +27,7 @@ use rustnative_core::{
 
 use crate::behaviour::{ListSelection, Outcome, TreeItem, TreeNav};
 use crate::idioms::{IDIOMS, Idioms, STRINGS, Strings, fill};
+use crate::keyboard::Keyboard;
 
 /// Whether the layout `context` renders in goes from right to left.
 fn is_rtl<M: Send + 'static>(context: &mut ComponentContext<'_, M>) -> bool {
@@ -912,7 +913,8 @@ impl Default for ListViewProps {
 }
 
 /// A virtualized, sectioned list with keyboard selection
-/// ([`ListSelection`]): only the visible rows exist.
+/// ([`ListSelection`]): only the visible rows exist, and the current one,
+/// which alone takes the focus.
 #[derive(Debug)]
 pub struct ListView {
     props: ListViewProps,
@@ -921,6 +923,7 @@ pub struct ListView {
     /// Headers and items in order, rebuilt only when the props change.
     rows: Vec<ListRow>,
     rtl: bool,
+    keyboard: Keyboard<usize>,
 }
 
 /// One row of a sectioned list: a header or an item.
@@ -931,6 +934,33 @@ enum ListRow {
 }
 
 impl ListView {
+    /// Goes to where the selection is, whoever made it.
+    fn follow(&mut self) {
+        let selected = self.props.selected.get();
+        if self.behaviour.selected().first().copied() != selected {
+            self.behaviour.select(selected);
+        }
+    }
+
+    /// The row of the item an arrow key goes on from.
+    fn current(&self) -> Option<usize> {
+        let current = self.behaviour.focused();
+        // After its own index come only the headers above it.
+        (current..self.rows.len()).find(|row| self.rows[*row] == ListRow::Item(current))
+    }
+
+    /// The item of the row `target` is, if that is built: matching those
+    /// keeps an event O(visible), not O(items) (L8-F15).
+    fn item_of(&self, target: rustnative_core::NodeId) -> Option<usize> {
+        let built = self.range.indices().chain(self.current());
+        built
+            .filter_map(|row| match self.rows.get(row)? {
+                ListRow::Item(index) => Some(*index),
+                ListRow::Header(_) => None,
+            })
+            .find(|index| target.is_key(&format!("item-{index}")))
+    }
+
     fn rows(props: &ListViewProps) -> Vec<ListRow> {
         let mut rows = Vec::with_capacity(props.items.len() + props.sections.len());
         let mut sections = props.sections.iter().enumerate().peekable();
@@ -952,7 +982,8 @@ impl Component for ListView {
     fn new(props: ListViewProps) -> Self {
         let behaviour = ListSelection::single(props.items.len());
         let rows = Self::rows(&props);
-        Self { props, behaviour, range: VirtualRange::EMPTY, rows, rtl: false }
+        let keyboard = Keyboard::default();
+        Self { props, behaviour, range: VirtualRange::EMPTY, rows, rtl: false, keyboard }
     }
     fn props(&self) -> &ListViewProps {
         &self.props
@@ -968,12 +999,11 @@ impl Component for ListView {
     fn update(&mut self, event: Event) {
         match event {
             Event::VisibleRangeChanged { range, .. } => self.range = range,
+            // The row that has the keyboard is clicked by these.
+            Event::KeyDown { key: KeyCode::Enter | KeyCode::Space, .. } => {}
             Event::KeyDown { key, modifiers, .. } => {
-                // From where the selection is, whoever made it.
-                let selected = self.props.selected.get();
-                if self.behaviour.selected().first().copied() != selected {
-                    self.behaviour.select(selected);
-                }
+                self.follow();
+                self.keyboard.goes_along();
                 let held = modifiers.ctrl || modifiers.alt || modifiers.meta;
                 let outcome = match key {
                     KeyCode::Character(letter) if !held => {
@@ -986,27 +1016,36 @@ impl Component for ListView {
                 }
             }
             Event::Click { target } => {
-                // Only the rows on screen can be clicked: matching those keeps
-                // a click O(visible), not O(items) (L8-F15).
-                if let Some(index) = self
-                    .range
-                    .indices()
-                    .filter_map(|row| match self.rows.get(row)? {
-                        ListRow::Item(index) => Some(*index),
-                        ListRow::Header(_) => None,
-                    })
-                    .find(|index| target.is_key(&format!("item-{index}")))
-                {
+                if let Some(index) = self.item_of(target) {
+                    self.keyboard.goes_along();
                     self.behaviour.click(index, rustnative_core::KeyModifiers::default());
                     self.props.selected.set(Some(index));
                 }
             }
+            Event::FocusGained { target } => {
+                self.follow();
+                if let Some(index) = self.item_of(target)
+                    && self.keyboard.came(&index, &self.behaviour.focused())
+                {
+                    self.behaviour.focus(index);
+                    if self.props.selected.read(Option::is_some) {
+                        self.props.selected.set(Some(index));
+                    }
+                }
+            }
+            Event::FocusLost { .. } => self.keyboard.left(),
             _ => {}
         }
     }
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         let selected = context.select(&self.props.selected, |selected| *selected);
         self.rtl = is_rtl(context);
+        self.follow();
+        let current = self.current();
+        if current.is_some() {
+            let index = self.behaviour.focused();
+            self.keyboard.follow(&context.input(), index, || format!("item-{index}"));
+        }
         // The application would read the index of an item that is gone. A list
         // without items may be one whose items are still to come.
         let items = self.props.items.len();
@@ -1019,7 +1058,13 @@ impl Component for ListView {
         });
         let rows = &self.rows;
         let count = u32::try_from(items).unwrap_or(u32::MAX);
-        let visible = self.range.indices().filter_map(|row| {
+        // The current row is there also out of sight, as Tab goes to it, and
+        // the keyboard with an arrow.
+        let (first, end) = (self.range.first, self.range.last_exclusive);
+        let above = current.filter(|row| *row < first);
+        let below = current.filter(|row| *row >= end.max(first));
+        let built = above.into_iter().chain(self.range.indices()).chain(below);
+        let visible = built.filter_map(|row| {
             let node = match rows.get(row)? {
                 ListRow::Header(section) => Node::label(
                     format!("section-{section}"),
@@ -1036,7 +1081,7 @@ impl Component for ListView {
                                 .name(self.props.items[*item].clone())
                                 .selected(selected == Some(*item))
                                 .position_in_set(u32::try_from(item + 1).unwrap_or(0), count)
-                                .focusable(true),
+                                .focusable(current == Some(row)),
                         )
                 }
             };
@@ -1044,9 +1089,7 @@ impl Component for ListView {
         });
         list("list", rows.len(), ItemExtent::Fixed(28), 10, self.props.height, visible)
             .with_accessibility(
-                AccessibilityInfo::new(AccessibilityRole::List)
-                    .name(self.props.label.clone())
-                    .focusable(true),
+                AccessibilityInfo::new(AccessibilityRole::List).name(self.props.label.clone()),
             )
     }
 }
@@ -1415,8 +1458,9 @@ pub struct TreeViewProps {
     /// reached, `None` before that and when it is gone. Written by the
     /// application, it moves the tree there and opens what the item is in.
     pub selected: Store<Option<String>>,
-    /// The id of the item last activated: by Enter, or by a click on one
-    /// without children. The same item again is another write
+    /// The id of the item last activated, by a click, Enter or Space on one
+    /// without children: they open or close one that has some. The same item
+    /// again is another write
     /// ([`Store::version`]). An application opens the item, and may set it
     /// back to `None`.
     pub activated: Store<Option<String>>,
@@ -1433,12 +1477,14 @@ impl Default for TreeViewProps {
     }
 }
 
-/// A tree with keyboard navigation ([`TreeNav`]), each visible item a row.
+/// A tree with keyboard navigation ([`TreeNav`]), each visible item a row, of
+/// which the current one alone takes the focus.
 #[derive(Debug)]
 pub struct TreeView {
     props: TreeViewProps,
     nav: TreeNav,
     rtl: bool,
+    keyboard: Keyboard<String>,
 }
 
 impl TreeView {
@@ -1448,6 +1494,22 @@ impl TreeView {
         if let Some(id) = selected.filter(|id| self.nav.focused() != Some(id.as_str())) {
             self.nav.focus(&id);
         }
+    }
+
+    /// The item an arrow key goes on from, of those that are `visible`.
+    fn current<'a>(&'a self, visible: &[(&'a TreeItem, usize)]) -> Option<&'a str> {
+        let shown = |id: &&str| visible.iter().any(|(item, _)| item.id == *id);
+        let first = visible.first().map(|(item, _)| item.id.as_str());
+        self.nav.focused().filter(shown).or(first)
+    }
+
+    /// The item of the row `target` is. Only shown rows are matched, so an
+    /// event interns only keys that were rendered; finding them is still
+    /// O(items) (L8-F15).
+    fn item_of(&self, target: rustnative_core::NodeId) -> Option<String> {
+        let visible = self.nav.visible().into_iter();
+        let mut rows = visible.filter(|(item, _)| target.is_key(&format!("node-{}", item.id)));
+        rows.next().map(|(item, _)| item.id.clone())
     }
 
     /// Tells the application what `outcome` came to.
@@ -1470,7 +1532,7 @@ impl Component for TreeView {
     type Message = ();
     fn new(props: TreeViewProps) -> Self {
         let nav = TreeNav::new(props.items.clone());
-        Self { props, nav, rtl: false }
+        Self { props, nav, rtl: false, keyboard: Keyboard::default() }
     }
     fn props(&self) -> &TreeViewProps {
         &self.props
@@ -1490,6 +1552,7 @@ impl Component for TreeView {
             .filter_map(|item| item.parent.as_deref())
             .collect::<BTreeSet<_>>();
         let visible = self.nav.visible();
+        let current = self.current(&visible);
         // An item's siblings show whenever it does.
         let mut siblings = HashMap::<Option<&str>, u32>::new();
         let places = visible
@@ -1518,7 +1581,7 @@ impl Component for TreeView {
                 .selected(selected.as_deref() == Some(item.id.as_str()))
                 .level(u32::try_from(depth + 1).unwrap_or(u32::MAX))
                 .position_in_set(place, siblings[&item.parent.as_deref()])
-                .focusable(true);
+                .focusable(current == Some(item.id.as_str()));
             if has_children {
                 info = info.expanded(expanded.contains(&item.id));
             }
@@ -1526,15 +1589,16 @@ impl Component for TreeView {
                 .with_accessibility(info)
         });
         Node::column("tree", rows.collect::<Vec<_>>()).with_accessibility(
-            AccessibilityInfo::new(AccessibilityRole::Tree)
-                .name(self.props.label.clone())
-                .focusable(true),
+            AccessibilityInfo::new(AccessibilityRole::Tree).name(self.props.label.clone()),
         )
     }
     fn update(&mut self, event: Event) {
         match event {
+            // The row that has the keyboard is clicked by these.
+            Event::KeyDown { key: KeyCode::Enter | KeyCode::Space, .. } => {}
             Event::KeyDown { key, .. } => {
                 self.follow();
+                self.keyboard.goes_along();
                 let arrow = matches!(key, KeyCode::ArrowDown | KeyCode::ArrowUp);
                 // The first arrow selects where the focus is, as in a list.
                 let outcome = if arrow && self.props.selected.read(Option::is_none) {
@@ -1545,19 +1609,25 @@ impl Component for TreeView {
                 self.tell(outcome);
             }
             Event::Click { target } => {
-                // Only shown rows are matched, so a click interns only keys
-                // that were rendered; finding them is still O(items) (L8-F15).
-                if let Some(id) = self
-                    .nav
-                    .visible()
-                    .into_iter()
-                    .find(|(item, _)| target.is_key(&format!("node-{}", item.id)))
-                    .map(|(item, _)| item.id.clone())
-                {
+                if let Some(id) = self.item_of(target) {
+                    self.keyboard.goes_along();
                     let outcome = self.nav.click(&id);
                     self.tell(outcome);
                 }
             }
+            Event::FocusGained { target } => {
+                self.follow();
+                if let Some(id) = self.item_of(target) {
+                    let current = self.nav.focused().unwrap_or_default().to_owned();
+                    if self.keyboard.came(&id, &current) {
+                        self.nav.focus(&id);
+                        if self.props.selected.read(Option::is_some) {
+                            self.props.selected.set(Some(id));
+                        }
+                    }
+                }
+            }
+            Event::FocusLost { .. } => self.keyboard.left(),
             _ => {}
         }
     }
@@ -1576,6 +1646,9 @@ impl Component for TreeView {
             }
             Box::new(|| {})
         });
+        if let Some(id) = self.current(&self.nav.visible()).map(str::to_owned) {
+            self.keyboard.follow(&context.input(), id.clone(), || format!("node-{id}"));
+        }
         self.view()
     }
 }

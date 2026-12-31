@@ -5,6 +5,10 @@
 //! browser and in GTK: Tab stops at one of them, and the arrow keys go from
 //! one to the next and choose it. So are the tabs a tab list holds itself, and
 //! the buttons a toolbar does, which the arrow keys choose nothing among.
+//!
+//! A component makes the rows of its own list or tree one stop too: it lets
+//! the current row alone take the focus, and moves it there itself
+//! ([`crate::InputRequests::focus`], [`TreeSnapshot::goes_along_rows`]).
 
 use super::snapshot::{TreeNode, TreeSnapshot};
 use crate::control::Control;
@@ -277,6 +281,57 @@ impl TreeSnapshot {
     #[must_use]
     pub fn is_in_group(&self, id: NodeId) -> bool {
         self.group(id).is_some()
+    }
+
+    /// Whether `key`, pressed on `focused` without a modifier, is one with
+    /// which its component goes along the rows of a list or a tree: an arrow
+    /// key, Home or End, and in a list Page Up or Page Down, on the one row that
+    /// takes the focus there of several ([`InputRequests::focus`]). A host whose own way
+    /// is to move the focus or to scroll by it leaves it to the component, and
+    /// tells it before anything else.
+    ///
+    /// [`InputRequests::focus`]: crate::InputRequests::focus
+    ///
+    /// ```
+    /// use rustnative_core::{AccessibilityInfo, AccessibilityRole, KeyCode, KeyModifiers, Node, NodeId, TreeSnapshot};
+    ///
+    /// // single-syntax: the example is about a snapshot's rows, not about writing a tree.
+    /// let row = |key: &str, current| {
+    ///     let info = AccessibilityInfo::new(AccessibilityRole::ListItem).focusable(current);
+    ///     Node::button(key, key).with_accessibility(info)
+    /// };
+    /// let list = Node::column("list", [row("a", true), row("b", false)])
+    ///     .with_accessibility(AccessibilityInfo::new(AccessibilityRole::List));
+    /// let snapshot = TreeSnapshot::from_node(&list)?;
+    /// let goes = |key| snapshot.goes_along_rows(NodeId::from_key("a"), key, KeyModifiers::default());
+    /// assert!(goes(KeyCode::ArrowDown) && !goes(KeyCode::Enter));
+    /// # Ok::<(), rustnative_core::TreeError>(())
+    /// ```
+    #[must_use]
+    pub fn goes_along_rows(&self, focused: NodeId, key: KeyCode, modifiers: KeyModifiers) -> bool {
+        use KeyCode::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Home, PageDown, PageUp};
+        let role = |id: NodeId| self.get(id).map(|node| node.accessibility.role());
+        let row = role(focused);
+        let list = self.get(focused).and_then(|node| node.parent);
+        let along = matches!(key, ArrowDown | ArrowLeft | ArrowRight | ArrowUp | End | Home);
+        let of = match row {
+            Some(AccessibilityRole::ListItem) if along || matches!(key, PageDown | PageUp) => {
+                AccessibilityRole::List
+            }
+            // A tree has no pages of its own: the host scrolls it.
+            Some(AccessibilityRole::TreeItem) if along => AccessibilityRole::Tree,
+            _ => return false,
+        };
+        let Some(list) = list.filter(|list| role(*list) == Some(of)) else { return false };
+        if modifiers != KeyModifiers::default() {
+            return false;
+        }
+        let mut others = self
+            .shown(list)
+            .filter(|id| *id != focused && role(*id) == row)
+            .filter_map(|id| self.get(id))
+            .peekable();
+        others.peek().is_some() && others.all(|node| !node.accessibility.is_focusable())
     }
 
     /// The container that holds the group `id` is one of, and what kind.

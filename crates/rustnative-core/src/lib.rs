@@ -467,6 +467,14 @@
 //! what `ComponentTree::take_input_requests` answers:
 //! [`InputRequest::caret_areas`] keeps what the peer is to be told of it.
 //!
+//! # Migration note (2026-12, a component moves the focus)
+//!
+//! [`InputRequests::focus`] gives a node of the component's own the keyboard. A
+//! backend carries [`InputRequest::Focus`] out as a person's Tab, after the
+//! render that the same event led to, and leaves it if the focus is not at
+//! `from` any more. It gives a key that [`TreeSnapshot::goes_along_rows`]
+//! names to the component before it moves the focus or scrolls by it itself.
+//!
 //! # Migration notes (2026-12, `U51c`)
 //!
 //! - **`IntrinsicMeasurer::measure_control`** takes the width the control may

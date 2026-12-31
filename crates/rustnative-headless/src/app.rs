@@ -88,6 +88,10 @@ pub struct HeadlessApp {
     measurer: HeadlessMeasurer,
     trees: HashMap<WindowId, HeadlessTree>,
     input_requests: Vec<(WindowId, InputRequest)>,
+    /// Where a component wants the focus, in which window, and where it was.
+    focus_request: Option<(WindowId, NodeId, Option<NodeId>)>,
+    /// How many of these are being carried out, one because of the other.
+    focus_answers: u8,
     animation_requests: Vec<(WindowId, AnimationRequest)>,
     animators: HashMap<WindowId, Animator>,
     /// When the next frame is due, while anything animates.
@@ -164,6 +168,8 @@ impl HeadlessApp {
             measurer: HeadlessMeasurer::new(),
             trees: HashMap::new(),
             input_requests: Vec::new(),
+            focus_request: None,
+            focus_answers: 0,
             animation_requests: Vec::new(),
             animators: HashMap::new(),
             next_frame: None,
@@ -1546,6 +1552,24 @@ impl HeadlessApp {
         // Again: a new range or size may be what sets components off.
         self.assert_rendered();
         self.schedule_flush();
+        self.answer_focus_request();
+    }
+
+    /// Moves the focus where a component asked for it
+    /// ([`InputRequest::Focus`]), as every host does once it has rendered.
+    fn answer_focus_request(&mut self) {
+        let Some((window, node, from)) = self.focus_request.take() else { return };
+        // The person does not work in another window, nor behind a dialog.
+        if window != self.window || self.reachable().is_err() || self.realized().focused() != from {
+            return;
+        }
+        self.focus_answers += 1;
+        assert!(
+            self.focus_answers <= 8,
+            "the application did not settle: components moved the focus on 8 times as they got it"
+        );
+        self.move_focus(Some(node), false);
+        self.focus_answers -= 1;
     }
 
     /// Panics if a window's components were left waiting to render.
@@ -1565,7 +1589,11 @@ impl HeadlessApp {
     fn collect_requests(&mut self) {
         for id in self.app.window_ids() {
             for request in self.app.take_input_requests(id) {
-                self.input_requests.push((id, request));
+                if let InputRequest::Focus { node, from } = request {
+                    self.focus_request = Some((id, node, from));
+                } else {
+                    self.input_requests.push((id, request));
+                }
             }
             for request in self.app.take_animation_requests(id) {
                 self.animators.entry(id).or_default().requests.push(request.clone());

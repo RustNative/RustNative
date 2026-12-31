@@ -64,6 +64,7 @@ pub(crate) fn apply_requests(runtime: &mut Runtime, requests: Vec<InputRequest>)
             InputRequest::SetDropEffect(effect) => runtime.input.drag.effect = effect,
             InputRequest::EndComposition { node } => ime::end_composition(runtime, node),
             InputRequest::SetCaretArea { node, area } => ime::set_caret_area(runtime, node, area),
+            InputRequest::Focus { node, from } => focus::give(runtime, node, from),
             other => pointer::apply_request(runtime, other),
         }
     }

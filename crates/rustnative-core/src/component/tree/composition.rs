@@ -100,6 +100,23 @@ impl ComponentTree {
         lost.into_iter().chain(gained)
     }
 
+    /// The request that gives `node` the keyboard ([`InputRequest::Focus`]),
+    /// if it may have it now and has it not.
+    pub(super) fn focus_request(&self, node: NodeId) -> Option<InputRequest> {
+        let elsewhere = self.composing.as_ref().is_some_and(|word| word.at != Some(node));
+        let from = self.focused();
+        let takes = self.node(node).is_some_and(|node| node.accessibility().is_focusable())
+            && !self.is_inert(node);
+        (takes && !elsewhere && from != Some(node)).then_some(InputRequest::Focus { node, from })
+    }
+
+    /// The person went elsewhere before the host took what a component asked
+    /// for the focus: that is over.
+    fn forget_focus_request(&self) {
+        let mut requests = self.input_requests.borrow_mut();
+        requests.retain(|request| !matches!(request, InputRequest::Focus { .. }));
+    }
+
     /// The events `event` stands for, in order: what
     /// [`Self::deliver_event`] is then given. Every event goes through
     /// here, once.
@@ -194,6 +211,7 @@ impl ComponentTree {
                 (!self.is_text_control(at)).then_some(event)
             }
             Event::FocusLost { target } => {
+                self.forget_focus_request();
                 let at = Some(self.global(target));
                 if self.lost.is_some_and(|(global, local)| at == Some(global) || at == Some(local))
                 {
@@ -209,6 +227,7 @@ impl ComponentTree {
                 Some(event)
             }
             Event::FocusGained { target } => {
+                self.forget_focus_request();
                 let at = self.global(target);
                 self.leave_composition(|composing| composing != Some(at), first);
                 // One that a render took away before the host's word came has

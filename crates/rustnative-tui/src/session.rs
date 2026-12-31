@@ -235,6 +235,8 @@ pub struct Session<T: Terminal> {
     channel: Arc<Channel>,
     press: Option<Press>,
     pointer_capture: Option<(NodeId, u32)>,
+    /// Where a component wants the focus, in which window, and where it was.
+    focus_request: Option<(WindowId, NodeId, Option<NodeId>)>,
     pastes: Vec<(WindowId, NodeId, Arc<Read>)>,
     stats: SessionStats,
     /// How often a pump changed what the application shows.
@@ -338,6 +340,7 @@ impl<T: Terminal> Session<T> {
             channel,
             press: None,
             pointer_capture: None,
+            focus_request: None,
             pastes: Vec::new(),
             stats: SessionStats::default(),
             changes: 0,
@@ -1020,7 +1023,7 @@ impl<T: Terminal> Session<T> {
         {
             self.contained(Self::sync_windows);
         }
-        self.contained(Self::collect_requests);
+        self.answer_requests();
         self.answer_quit();
     }
 
@@ -1033,6 +1036,25 @@ impl<T: Terminal> Session<T> {
         }
         if self.app.take_quit_request() {
             self.contained(|session| session.close(WindowId::PRIMARY));
+        }
+    }
+
+    /// Does what components asked the host for since the last time.
+    fn answer_requests(&mut self) {
+        self.contained(Self::collect_requests);
+        let Some((window, node, from)) = self.focus_request.take() else { return };
+        // The person does not work in another window; and what they go to is
+        // among what the component shows now, not in the last frame.
+        let there = |session: &Self| session.top() == Some((window, from));
+        if there(self)
+            && matches!(
+                self.contained_in(window, |session| session.realize_and_animate(window)),
+                Some(Ok(()))
+            )
+            && there(self)
+            && self.models.get(&window).is_some_and(|model| model.is_shown(node))
+        {
+            self.move_focus(window, Some(node), false);
         }
     }
 
@@ -1050,6 +1072,9 @@ impl<T: Terminal> Session<T> {
                     rustnative_core::InputRequest::SetCaretArea { node, area } => {
                         let model = self.models.entry(id).or_default();
                         self.dirty |= model.set_caret_area(node, area);
+                    }
+                    rustnative_core::InputRequest::Focus { node, from } => {
+                        self.focus_request = Some((id, node, from));
                     }
                     _ => {}
                 }
@@ -1252,7 +1277,7 @@ impl<T: Terminal> Session<T> {
         // after the next event. A frame that failed waits for that event,
         // or one that asks and fails each time would never rest.
         if !self.failed {
-            self.contained(Self::collect_requests);
+            self.answer_requests();
         }
         // It can ask for the end too.
         self.answer_quit();

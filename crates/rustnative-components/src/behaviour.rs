@@ -144,6 +144,15 @@ impl ListSelection {
         self.anchor = self.focused;
     }
 
+    /// Focuses `index`, as the keyboard came to it some other way, and leaves
+    /// the selection. An index past the end changes nothing.
+    pub fn focus(&mut self, index: usize) {
+        if index < self.count {
+            self.focused = index;
+            self.anchor = index;
+        }
+    }
+
     /// Goes to the next item after the focus that begins with `letter`, whose
     /// labels are `labels`, and selects it where one item can be chosen.
     pub fn typed(&mut self, letter: char, labels: &[impl AsRef<str>]) -> Outcome {

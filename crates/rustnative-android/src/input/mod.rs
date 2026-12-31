@@ -229,6 +229,21 @@ mod platform {
                     } else {
                         Event::KeyUp { target, key, modifiers }
                     };
+                    // The component goes along its rows itself. Android would
+                    // move the focus before it heard of the key.
+                    let snapshot = registry
+                        .windows
+                        .get(&window)
+                        .and_then(|runtime| runtime.renderer.as_ref())
+                        .map(|renderer| &renderer.snapshot);
+                    if frame.action == 0
+                        && snapshot.zip(target).is_some_and(|(snapshot, target)| {
+                            snapshot.goes_along_rows(target, key, modifiers)
+                        })
+                    {
+                        registry.dispatch(window, event)?;
+                        return Ok(true);
+                    }
                     post(Work::Event(window, event));
                 }
             }

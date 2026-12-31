@@ -787,6 +787,27 @@ mod platform {
                 InputRequest::EndComposition { node } => {
                     super::super::platform::end_composition(registry, window, node)?;
                 }
+                InputRequest::Focus { node, from } => {
+                    let (Some(renderer), Some(root)) =
+                        (runtime.renderer.as_ref(), runtime.root.as_ref())
+                    else {
+                        continue;
+                    };
+                    // Android is asked who has it: the person may have gone
+                    // elsewhere since. A view that a touch may not give the
+                    // focus keeps it from being moved.
+                    if renderer.focused(root)? == from
+                        && let Some(view) = renderer.view(node)
+                    {
+                        let view = [Arg::Obj(view)];
+                        crate::jni_host::call_static(
+                            Class::Views,
+                            "focus",
+                            "(Landroid/view/View;)V",
+                            &view,
+                        )?;
+                    }
+                }
                 InputRequest::SetCaretArea { node, area } => {
                     let density = runtime.density;
                     let view = runtime.renderer.as_ref().and_then(|renderer| renderer.view(node));

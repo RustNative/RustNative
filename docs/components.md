@@ -111,12 +111,37 @@ tree's item and moves on in a grid, the tabs, and a date. The library's
 components pass the environment's `LAYOUT_DIRECTION`. A `Chart` draws its
 categories from left to right in every layout, and its arrows follow the plot.
 
+## The keyboard in a list and a tree
+
+A `ListView` and a `TreeView` have one current row. The arrow keys, Home, End
+and a letter go from it, a click makes the clicked row the current one, and the
+keyboard is always at it: Tab stops there and at no other row, it is scrolled
+into view, and it is what a screen reader reads. Enter and Space do what a click
+on it does, once. A component hears `Event::KeyDown` for them before the row's
+`Event::Click`, and must not answer both.
+
+A list or a tree of your own does the same: only the current row is
+`focusable(true)`, and an arrow key moves the keyboard with it.
+
+```rust
+let info = AccessibilityInfo::new(AccessibilityRole::ListItem);
+Node::button(format!("row-{index}"), name).with_accessibility(info.focusable(index == self.current));
+// in `render`, after an arrow key moved `self.current`:
+context.input().focus(format!("row-{}", self.current));
+```
+
+`InputRequests::focus` moves the keyboard to a node of the same component, for a
+code that goes on to its next box and a form that goes to its first mistake too.
+Its documentation says when nothing happens: it never takes the keyboard from
+where the person has gone in the meantime.
+
 ## Choosing in a tree
 
 `TreeView` writes two stores. `selected` is the id of the item the arrows or a
 click last reached; set it, and the tree goes there and opens what the item is
-in. `activated` is the id of the item chosen by Enter, or by a click on an item
-without children, and an application opens that one:
+in. `activated` is the id of the item without children chosen by a click, Enter
+or Space, and an application opens that one. On an item with children these open
+or close it, and `activated` stays:
 
 ```rust
 let opened = self.opened.clone();
@@ -416,6 +441,11 @@ renders every script (`TextProfile::full()`).
   arrow key arrives at the first point, where it went past it.
 - `ListSelection::key`, `TreeNav::key`, `GridNav::key`, and `DateEntry::key`
   take `rtl: bool` last, as `TabsBehaviour::key` does.
+- Enter and Space on a row of a `ListView` or a `TreeView` are its click, and
+  nothing more: on an item of a tree with children, Enter opens or closes it and
+  no longer writes `activated`. Only the current row is a stop of Tab, and the
+  list or the tree itself is none: a test that gives the focus to `list` or
+  `tree` gives it to the row (`item-0`, `node-<id>`).
 
 ## Further reading
 

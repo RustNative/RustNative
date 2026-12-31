@@ -734,7 +734,10 @@ impl WindowRegistry {
     /// An arrow key on a radio button, a tab or a tool: tells the component of
     /// the key, then focuses the next one beside it, and chooses it if that is
     /// what the focus does there
-    /// ([`rustnative_core::TreeSnapshot::next_in_group`]). Whether the key was
+    /// ([`rustnative_core::TreeSnapshot::next_in_group`]). On a row that its
+    /// component goes on from
+    /// ([`rustnative_core::TreeSnapshot::goes_along_rows`]) it tells the
+    /// component alone. Whether the key was
     /// one.
     pub(crate) fn group_key(
         &mut self,
@@ -743,6 +746,15 @@ impl WindowRegistry {
         modifiers: KeyModifiers,
     ) -> Result<bool, crate::Error> {
         let Some(pressed_on) = self.focused_node(window) else { return Ok(false) };
+        // The component goes along its rows itself. GTK would move the focus,
+        // or scroll, before it heard of the key.
+        let rows = self.windows.get(&window).is_some_and(|runtime| {
+            runtime.renderer.snapshot.goes_along_rows(pressed_on, key, modifiers)
+        });
+        if rows {
+            self.key(window, key, modifiers, true)?;
+            return Ok(true);
+        }
         if !self.goes_in_group(window, pressed_on, key, modifiers) {
             return Ok(false);
         }
@@ -954,6 +966,7 @@ impl WindowRegistry {
     pub(crate) fn apply_input_requests(&mut self, window: WindowId) {
         let requests = self.with_application(|application| application.take_input_requests(window));
         let Some(runtime) = self.windows.get_mut(&window) else { return };
+        let mut focus = None;
         for request in requests {
             match request {
                 InputRequest::SetDropEffect(effect) => runtime.input.drop_effect = effect,
@@ -968,10 +981,32 @@ impl WindowRegistry {
                         runtime.input.carets.insert(node, area);
                     }
                 }
+                InputRequest::Focus { node, from } => focus = Some((node, from)),
                 other => pointer::apply_request(runtime, other),
             }
         }
         place_caret(runtime);
+        if let Some((node, from)) = focus {
+            self.give_focus(window, node, from);
+        }
+    }
+
+    /// Gives `node` the keyboard, as a component asked when it was at `from`
+    /// ([`InputRequest::Focus`]), unless the person has gone elsewhere since.
+    /// The component is told as of any move of the focus. A window that is
+    /// not active stays where it is: GTK keeps the focus for when it is.
+    fn give_focus(&self, window: WindowId, node: NodeId, from: Option<NodeId>) {
+        if self.focused_node(window) != from {
+            return;
+        }
+        let runtime = self.windows.get(&window);
+        let widget = runtime.and_then(|runtime| runtime.renderer.widget(node));
+        if let Some(widget) = widget.filter(|widget| widget.grab_focus())
+            && let Some(toplevel) = widget.root().and_downcast::<gtk::Window>()
+        {
+            // As GTK does when a key moves it.
+            GtkWindowExt::set_focus_visible(&toplevel, true);
+        }
     }
 
     fn clipboard_shortcut(

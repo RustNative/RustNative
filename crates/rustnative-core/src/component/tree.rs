@@ -2532,12 +2532,22 @@ impl ComponentTree {
         self.window_commands.borrow_mut().drain(..).collect()
     }
 
-    /// Drains the pointer-capture and drag-feedback requests components
-    /// queued through [`crate::InputRequests`] since the last call, in the
-    /// order they were made. A platform backend calls this after every
-    /// dispatch.
+    /// Drains the requests components queued through
+    /// [`crate::InputRequests`] since the last call, in the order they were
+    /// made, but that for the focus last, and of several the last one. A
+    /// platform backend calls this after every dispatch.
     pub fn take_input_requests(&mut self) -> Vec<InputRequest> {
-        self.input_requests.borrow_mut().drain(..).collect()
+        let mut requests = self.input_requests.borrow_mut().drain(..).collect::<Vec<_>>();
+        let mut focus = None;
+        requests.retain(|request| match request {
+            InputRequest::Focus { node, .. } => {
+                focus = Some(*node);
+                false
+            }
+            _ => true,
+        });
+        requests.extend(focus.and_then(|node| self.focus_request(node)));
+        requests
     }
 
     pub(crate) fn input_requests(&self) -> &Rc<RefCell<VecDeque<InputRequest>>> {

@@ -131,6 +131,28 @@ pub(crate) fn press_button(
     true
 }
 
+/// Gives `node` the keyboard, as a component asked
+/// ([`rustnative_core::InputRequest::Focus`]) when it was at `from`: once
+/// nothing holds the state, as the focus that asks may still be on its way to
+/// the component. Not if the person is elsewhere by then, in this window or in
+/// another, which a `SetFocus` here would take them from.
+pub(crate) fn give(runtime: &Runtime, node: NodeId, from: Option<NodeId>) {
+    with_runtime_when_free("give_focus", runtime.window, move |runtime| {
+        let snapshot = &runtime.renderer.snapshot;
+        // A container that takes no focus has it from the system, once the
+        // node that had it is gone.
+        let at = focused_node(runtime)
+            .filter(|at| snapshot.get(*at).is_some_and(|node| node.accessibility.is_focusable()));
+        if root_window(focused_window()) == runtime.window
+            && at == from
+            && takes_keys(snapshot, node)
+        {
+            focus_by_key(runtime, node);
+            sync_focus(runtime);
+        }
+    });
+}
+
 /// Gives `id` the keyboard, for a key that was pressed.
 fn focus_by_key(runtime: &Runtime, id: NodeId) {
     if let Some(object) = runtime.renderer.registry.get(id) {

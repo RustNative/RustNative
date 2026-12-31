@@ -322,6 +322,15 @@ The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
 - **A disabled link has no `href`** on the web. It says `aria-disabled` and goes
   nowhere, with script or without.
 - **What a parent sets on a child's output lasts** until the parent renders again:
+- **The keyboard is at the current row of a `ListView` or a `TreeView`.** Tab stops
+  there alone, and no more at the list and at each row; an arrow key takes the
+  focus along, so its component hears `FocusLost` and `FocusGained`.
+- **Enter and Space in a `ListView` or a `TreeView`** are a click on that row. On an
+  item of a tree with children, Enter opens or closes it, and no longer writes
+  `activated`. Before, Enter was answered twice: for the item the arrows had
+  reached, and for the row that was clicked last. A list of your own whose rows
+  are buttons has the same fault if it answers Enter in `KeyDown` too
+  ([components.md](components.md), "The keyboard in a list and a tree").
   `context.child::<PayForm>("pay").disabled(self.sending)`. Before, the child's
   next render took it away. Who relied on that renders again and sets something
   else.
@@ -409,6 +418,8 @@ What stops code in these parts, and what changes behaviour in a part of its own.
   gone. `Idioms` and `IDIOMS` are `rustnative_core`'s.
 - `TreeSnapshot::next_radio` is `next_in_group`. `environment::keys::ALL` has 15
   names.
+- The rows of `ListView` and `TreeView` are the stops of Tab, `list` and `tree` are
+  not: a test gives the focus to a row.
 
 The rest: [components.md](components.md), "Migration notes".
 
@@ -675,7 +686,11 @@ framework's own tables from before with other columns is refused
 
 - `rustnative-conformance` has new driver methods, each `Unsupported` unless written,
   and new suites: write the methods or name a gap for each suite. `Mutation` has
-  `ClickTwice`.
+  `ClickTwice` and `EnterClicksTwice`.
+- `InputRequest` has `Focus`: a component asks for the keyboard at a node of its own.
+  A backend without it leaves the keyboard of a `ListView` and a `TreeView` where it
+  was, so write it (`InputRequests::focus`, and the notes in `rustnative_core`'s crate
+  documentation).
 - `RenderCause` has `Child`.
 - `ServiceError` has a `kind`. A service of your own whose part of the platform is
   missing answers `ServiceError::unavailable`.

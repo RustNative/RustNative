@@ -435,3 +435,44 @@ fn arrows_go_along_a_bar_and_choose_among_tabs() {
         }
     }
 }
+
+/// Three rows, of which `stops` take the focus, in a list or a tree.
+fn chosen_rows(list: AccessibilityRole, row: AccessibilityRole, stops: &[usize]) -> TreeSnapshot {
+    let rows = (0..3).map(|index| {
+        let info = AccessibilityInfo::new(row).focusable(stops.contains(&index));
+        Node::button(format!("r{index}"), "x").with_accessibility(info)
+    });
+    let rows = Node::column("rows", rows.collect::<Vec<_>>());
+    TreeSnapshot::from_node(&rows.with_accessibility(AccessibilityInfo::new(list))).unwrap()
+}
+
+#[test]
+fn a_component_goes_along_the_rows_of_which_one_takes_the_focus() {
+    use AccessibilityRole::{List, ListItem, Tree, TreeItem};
+    let along = |rows: &TreeSnapshot, key, modifiers| {
+        rows.goes_along_rows(NodeId::from_key("r1"), key, modifiers)
+    };
+    let none = KeyModifiers::default();
+    let list = chosen_rows(List, ListItem, &[1]);
+    let tree = chosen_rows(Tree, TreeItem, &[1]);
+    for key in [KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::Home, KeyCode::End] {
+        assert!(along(&list, key, none) && along(&tree, key, none), "{key:?}");
+        assert!(!along(&list, key, KeyModifiers { ctrl: true, ..none }), "Ctrl and {key:?}");
+        // Each row is a stop: the host goes from one to the next itself.
+        assert!(
+            !along(&chosen_rows(List, ListItem, &[0, 1, 2]), key, none),
+            "{key:?}, all of them stops"
+        );
+        assert!(
+            !along(&chosen_rows(List, TreeItem, &[1]), key, none),
+            "{key:?}, not rows of a list"
+        );
+    }
+    // A tree has no page of its own, so its container is scrolled by one.
+    for key in [KeyCode::PageUp, KeyCode::PageDown] {
+        assert!(along(&list, key, none) && !along(&tree, key, none), "{key:?}");
+    }
+    for key in [KeyCode::Enter, KeyCode::Space, KeyCode::Tab] {
+        assert!(!along(&list, key, none) && !along(&tree, key, none), "{key:?}");
+    }
+}

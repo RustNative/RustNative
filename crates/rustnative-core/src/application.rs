@@ -781,13 +781,19 @@ impl Application {
         changed
     }
 
-    /// Drains window `id`'s pending [`crate::InputRequest`]s (pointer
-    /// capture and drag feedback), or returns nothing if it is not open.
+    /// Drains window `id`'s pending [`crate::InputRequest`]s, or returns
+    /// nothing if it is not open. None is for the focus while a dialog is open
+    /// over the window ([`Self::has_dialog`]).
     pub fn take_input_requests(&mut self, id: WindowId) -> Vec<crate::InputRequest> {
-        self.windows
+        let mut requests = self
+            .windows
             .get_mut(&id)
             .map(|entry| entry.components.take_input_requests())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if self.has_dialog(id) {
+            requests.retain(|request| !matches!(request, crate::InputRequest::Focus { .. }));
+        }
+        requests
     }
 
     /// Drains window `id`'s pending [`crate::AnimationRequest`]s, or

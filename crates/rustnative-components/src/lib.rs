@@ -22,6 +22,7 @@
 pub mod behaviour;
 pub mod chart;
 pub mod idioms;
+mod keyboard;
 pub mod widgets;
 
 pub use chart::{Chart, ChartKind, ChartProps, Series};

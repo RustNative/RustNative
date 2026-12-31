@@ -126,6 +126,7 @@ impl core::panic::unwind_safe::UnwindSafe for rustnative_components::behaviour::
 pub struct rustnative_components::behaviour::ListSelection
 impl rustnative_components::behaviour::ListSelection
 pub fn rustnative_components::behaviour::ListSelection::click(&mut self, usize, rustnative_core::input::keyboard::KeyModifiers) -> rustnative_components::behaviour::Outcome
+pub fn rustnative_components::behaviour::ListSelection::focus(&mut self, usize)
 pub fn rustnative_components::behaviour::ListSelection::focused(&self) -> usize
 pub fn rustnative_components::behaviour::ListSelection::key(&mut self, rustnative_core::input::keyboard::KeyCode, rustnative_core::input::keyboard::KeyModifiers, bool) -> rustnative_components::behaviour::Outcome
 pub fn rustnative_components::behaviour::ListSelection::multiple(usize) -> Self

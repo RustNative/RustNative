@@ -364,6 +364,7 @@ pub rustnative_conformance::mutants::Mutation::CommitPreedit
 pub rustnative_conformance::mutants::Mutation::DragShort
 pub rustnative_conformance::mutants::Mutation::EditableOnceGiven
 pub rustnative_conformance::mutants::Mutation::EnterChecks
+pub rustnative_conformance::mutants::Mutation::EnterClicksTwice
 pub rustnative_conformance::mutants::Mutation::EscapeToNode
 pub rustnative_conformance::mutants::Mutation::HoverParent
 pub rustnative_conformance::mutants::Mutation::InertFallsThrough
@@ -790,6 +791,7 @@ impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::suites
 impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::suites::ProbeState
 pub const rustnative_conformance::suites::NAMES: &[&str]
 pub fn rustnative_conformance::suites::a_close_request_reaches_the_root(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::a_component_moves_the_focus_along_its_rows(&mut impl rustnative_conformance::host::ConformanceHost)
 pub fn rustnative_conformance::suites::a_composition_commits_into_the_field(&mut impl rustnative_conformance::host::ConformanceHost)
 pub fn rustnative_conformance::suites::a_disabled_or_hidden_node_takes_no_accessibility_action(&mut impl rustnative_conformance::host::ConformanceHost)
 pub fn rustnative_conformance::suites::a_disabled_or_hidden_node_takes_no_input(&mut impl rustnative_conformance::host::ConformanceHost)
