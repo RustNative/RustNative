@@ -97,9 +97,8 @@ pub struct Module {
     pub aliases: HashSet<String>,
     /// The type of the message its component's `update` takes.
     pub message: Ty,
-    /// Whether one of its `move` closures writes to what it took with it: a
-    /// copy of that closure counts by itself (L7-F12).
-    pub counts: bool,
+    /// What its closures do with what they took.
+    pub took: crate::changes::Took,
     /// Its functions that are seen to change nothing but what they are given.
     pub harmless: crate::changes::Harmless,
 }
@@ -132,7 +131,7 @@ impl Module {
     /// A copy of the value that `js` reads. `rn.clone` leaves a function as
     /// it is; where one may count, its copy is another function.
     pub fn own(&self, js: &str) -> String {
-        format!("{}({js})", if self.counts { "$own" } else { "rn.clone" })
+        format!("{}({js})", if self.took.counts { "$own" } else { "rn.clone" })
     }
 
     /// Whether `name` is a type this module declares.
@@ -152,7 +151,7 @@ impl Module {
         match ty {
             Ty::Opaque(_) => true,
             // Only the copy of one that counts is another.
-            Ty::Fn(..) => self.counts,
+            Ty::Fn(..) => self.took.counts,
             Ty::Adt(name) => {
                 self.structs.get(name).is_some_and(|def| def.copy)
                     || self.enums.get(name).is_some_and(|def| def.copy)
@@ -1098,7 +1097,7 @@ fn collect(module: &syn::ItemMod, errors: &mut Vec<syn::Error>) -> Module {
         }
     }
     out.harmless = crate::changes::harmless(&out, items);
-    out.counts = crate::changes::counts(&out, items);
+    out.took = crate::changes::took(&out, items);
     out
 }
 
@@ -1487,7 +1486,7 @@ pub fn translate_module(module: &mut syn::ItemMod) -> Result<Translation, Vec<sy
     );
     out.open("export default function (rn, fns) {", None);
     out.line("\"use strict\";", None);
-    if info.counts {
+    if info.took.counts {
         // A function that counts says how it is copied, with its count.
         out.line(
             "const $own = ($v) => typeof $v === \"function\" ? ($v.$copy ? $v.$copy() : $v) : Array.isArray($v) ? $v.map($own) : $v !== null && typeof $v === \"object\" && Object.getPrototypeOf($v) === Object.prototype ? Object.fromEntries(Object.entries($v).map(([$k, $item]) => [$k, $own($item)])) : $v;",

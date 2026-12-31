@@ -2925,7 +2925,7 @@ impl Cx<'_> {
                 self.cloned(span, &format!("`.{method}()`"), &element)?;
                 if element.is_primitive() {
                     all.finish(it, iter(element))
-                } else if self.module.counts {
+                } else if self.module.took.counts {
                     all.finish(format!("{it}.map($own)"), iter(element))
                 } else {
                     all.finish(format!("{it}.cloned()"), iter(element))
@@ -3678,7 +3678,7 @@ impl Cx<'_> {
 
 /// Methods that read their receiver by reference and give nothing that can
 /// be written through: a constant they are called on needs no copy.
-const ONLY_READ: &[&str] = &[
+pub const ONLY_READ: &[&str] = &[
     "clone", "contains", "eq", "first", "get", "is_empty", "is_none", "is_some", "iter", "join",
     "last", "len", "ne", "to_vec",
 ];

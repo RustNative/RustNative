@@ -1802,6 +1802,8 @@ fn only_a_module_whose_closures_count_pays_for_their_copies() {
         quote! { let mut n = 0; let _all = vec![move || { n += 1; n }]; },
         quote! { let mut n = 0; assert!((move || { n += 1; n })() == 1); },
         quote! { let mut n = 0; let f = move || { let mut g = || n += 1; g(); n }; let _g = f; },
+        quote! { let v = vec![1]; let f = move || { let mut w = v; w.push(1); w.len() }; f(); },
+        quote! { let v = vec![1]; let f = move || { println!("{}", { let mut w = v; w.push(1); w.len() }); }; f(); },
     ] {
         assert!(copies(counts.clone()), "{counts}");
     }
@@ -1810,6 +1812,8 @@ fn only_a_module_whose_closures_count_pays_for_their_copies() {
         quote! { let n = self.count; let f = move |x: i32| x + n; self.count = f(1); },
         quote! { let f = move |x: i32| { let mut n = x; n += 1; n }; self.count = f(1); },
         quote! { let v = vec![1]; let f = move || v.iter().map(|x| x + 1).sum::<i32>(); self.count = f(); },
+        quote! { let v = vec![1]; let f = || { let mut w = v; w.push(1); w.len() }; f(); },
+        quote! { let n = 1; let f = move |x: i32| if x > n { Some(x) } else { None }; self.count = f(2).unwrap_or(0); },
     ] {
         assert!(!copies(none.clone()), "{none}");
     }

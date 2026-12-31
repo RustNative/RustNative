@@ -229,7 +229,9 @@ borrows. The translation keeps Rust's meaning:
 - A `move` closure that counts in what it took with it (`let p = move || { n
   += 1; n };`) is `Copy` when all it took is, and each copy counts by itself:
   after `let q = p;`, and where `p` is handed to a function twice. `&mut p`
-  is no copy, and counts in `p`.
+  is no copy, and counts in `p`. A `clone()` of a closure is refused in a module
+  where one without `move` gives away what it took (`let mut w = v;`): write
+  `move` before it, and each has its own.
 
 `update`, `message` and `init` take the state as a `&mut self`; the
 generated module returns the state after each call, so replacing all of it

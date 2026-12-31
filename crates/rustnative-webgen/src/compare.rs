@@ -134,6 +134,18 @@ impl Written {
     }
 }
 
+/// Whether a value of type `ty` is a function, or holds one that may be a
+/// closure: what a type of the module holds is a `fn`, which took nothing.
+fn holds_fn(ty: &Ty) -> bool {
+    match ty {
+        Ty::Fn(..) => true,
+        Ty::Vec(inner) | Ty::Array(inner) | Ty::Opt(inner) | Ty::Iter(inner, _) => holds_fn(inner),
+        Ty::Tuple(items) => items.iter().any(holds_fn),
+        Ty::Res(ok, err) => holds_fn(ok) || holds_fn(err),
+        _ => false,
+    }
+}
+
 /// Whether a type of the module stands in `a` where another type stands in
 /// `b`, or the other way round. A type that is not known is no other one.
 pub fn apart(a: &Ty, b: &Ty) -> bool {
@@ -196,6 +208,11 @@ impl Cx<'_> {
     /// Refuses `what`, which clones a `ty`, if a type of the module in it
     /// does not derive `Clone`.
     pub(crate) fn cloned(&mut self, span: Span, what: &str, ty: &Ty) -> R<()> {
+        if self.module.took.gives && holds_fn(ty) {
+            let why = "a closure of this module may give away what it took (`let mut w = v;`), and its \
+                       clone would share that in the browser; write `move` before it, and each has its own";
+            return self.fail(span, &format!("{what} of a function"), why);
+        }
         self.derives(span, what, ty, "Clone")
     }
 

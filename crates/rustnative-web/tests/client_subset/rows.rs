@@ -357,6 +357,13 @@ pub const ROWS: &[&str] = &[
     "let mut n = 0; let mut p = move || { n += 1; n }; let mut q = move || p() * 10; q(); say!(q()); say!(p());",
     "let mut n = 0; let p = move |x: &i32| { n += 1; *x + n > 3 }; let v = vec![1,1,1,1]; say!(v.iter().position(p) == Some(2)); say!(v.iter().filter(|x| p.clone()(x)).count()); say!(v.iter().any(p)); say!(v.iter().all(p));",
     "let mut n = 0; let p = move |x: i32| { n += x; n }; say!(Some(1).map_or(0, p)); say!(Some(1).and_then(|x| Some(x).map(p)).unwrap_or(0)); say!(vec![1,2,3].into_iter().map(p).sum::<i32>()); say!(vec![1,2].into_iter().flat_map(|x| vec![x]).map(p).max().unwrap_or(0));",
+    "let v = vec![1,2]; let a = move |x: i32| v.len() as i32 + v[0] + x; let b = a.clone(); say!(a(1)); say!(b(2)); say!(Some(1).map(b.clone()).unwrap_or(0));",
+    "let v = vec![1]; let a = move || { let mut w = v; w.push(1); w.len() }; let b = a.clone(); say!(a()); say!(b());",
+    "let v = vec![vec![1]]; let a = move || v.into_iter().map(|mut w| { w.push(1); w.len() }).sum::<usize>(); let b = a.clone(); say!(a()); say!(b());",
+    "let v = Some(vec![1]); let a = move || { if let Some(mut w) = v { w.push(1); w.len() } else { 0 } }; let b = a.clone(); say!(a()); say!(b());",
+    "let v = vec![1]; for f in vec![move || { let mut w = v; w.push(1); w.len() }; 2] { say!(f()); }",
+    "let v = Some(vec![1]); let a = move || { let mut w = v.unwrap_or_default(); w.push(1); w.len() }; let b = a.clone(); say!(a()); say!(b());",
+    "let v = vec![1]; let a = move || { let mut o = Vec::new(); o.push(v); o[0].push(1); o[0].len() }; let b = a.clone(); say!(a()); say!(b());",
 ];
 
 /// Programs with items of their own (the first), methods of `T` (the
@@ -1097,6 +1104,41 @@ pub const ROWS_WITH: &[[&str; 3]] = &[
         "struct Q { a: i32 } impl Q { fn default() -> Q { Q { a: 4 } } }",
         "",
         "say!(Q::default().a);",
+    ],
+    [
+        "fn more(mut w: Vec<i32>) -> usize { w.push(1); w.len() }",
+        "",
+        "let v = vec![1]; let a = move || more(v); let b = a.clone(); say!(a()); say!(b());",
+    ],
+    [
+        "#[derive(Clone)] struct Bag { v: Vec<i32> } impl Bag { fn to_more(self) -> usize { let mut w = self.v; w.push(1); w.len() } }",
+        "",
+        "let q = Bag { v: vec![1] }; let a = move || q.to_more(); let b = a.clone(); say!(a()); say!(b());",
+    ],
+    [
+        "#[derive(Clone)] struct Bag { v: Vec<i32> }",
+        "",
+        "let q = Bag { v: vec![1] }; let a = move || { let mut w = q.v; w.push(1); w.len() }; let b = a.clone(); say!(a()); say!(b());",
+    ],
+    [
+        "#[derive(Clone)] struct Tail { n: i32 } impl Tail { fn to_more(&self, mut w: Vec<i32>) -> usize { w.push(self.n); w.len() } }",
+        "",
+        "let q = Tail { n: 1 }; let v = vec![1]; let a = move || q.to_more(v); let b = a.clone(); say!(a()); say!(b());",
+    ],
+    [
+        "fn items() -> Vec<i32> { vec![1] }",
+        "",
+        "let items = items(); let a = move || { let mut w = items; w.push(1); w.len() }; let b = a.clone(); say!(a()); say!(b());",
+    ],
+    [
+        "#[derive(Clone)] struct Bag { v: Vec<i32> } impl Bag { fn to_more(self) -> usize { let mut w = self.v; w.push(1); w.len() } }",
+        "",
+        "let q = Bag { v: vec![1] }; let a = move || Bag::to_more(q); let b = a.clone(); say!(a()); say!(b());",
+    ],
+    [
+        "",
+        "",
+        "let v = Box::new(vec![1]); let a = move || { let mut w = *v; w.push(1); w.len() }; let b = a.clone(); say!(a()); say!(b());",
     ],
 ];
 
@@ -1951,6 +1993,22 @@ pub const REFUSED: &[(&str, [&str; 3])] = &[
             "macro_rules! own { () => { impl Q { fn clone(&self) -> Q { Q { a: 9 } } } } } own!(); #[derive(Clone)] struct Q { a: i32 }",
             "",
             "say!(Q { a: 1 }.clone().a);",
+        ],
+    ),
+    (
+        "`.clone()` of a function",
+        [
+            "",
+            "",
+            "let v = vec![1]; let a = || { let mut w = v; w.push(1); w.len() }; let b = a.clone(); say!(a()); say!(b());",
+        ],
+    ),
+    (
+        "`vec![value; count]` of a function",
+        [
+            "",
+            "",
+            "let v = vec![1]; let mut n = 0; for f in vec![|| { let mut w = v; w.push(1); w.len() }; 2] { n = f(); } say!(n);",
         ],
     ),
 ];

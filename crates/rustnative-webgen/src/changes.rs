@@ -286,6 +286,8 @@ struct Changes<'a, 'b> {
     found: Option<String>,
     /// Whether it may write to a variable that is not its own.
     wrote: bool,
+    /// Whether it may give away a variable that is not its own.
+    gave: bool,
 }
 
 impl Changes<'_, '_> {
@@ -324,6 +326,23 @@ impl Changes<'_, '_> {
             | syn::Expr::Reference(_)
             | syn::Expr::Struct(_) => {}
             _ => self.found(UNNAMED),
+        }
+    }
+
+    /// `value` is taken as it is, and may be written to by its next owner.
+    fn given(&mut self, value: &syn::Expr) {
+        match bare(value) {
+            syn::Expr::Field(field) => self.given(&field.base),
+            // Out of a `Box`.
+            syn::Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Deref(_)) => {
+                self.given(&unary.expr);
+            }
+            // A function's name counts too: a variable can have the same.
+            syn::Expr::Path(path) => {
+                let name = path.path.get_ident().map(unraw);
+                self.gave |= name.is_some_and(|name| name != "None" && self.own(&name).is_none());
+            }
+            _ => {}
         }
     }
 
@@ -445,6 +464,7 @@ impl Changes<'_, '_> {
         params: Option<&[Ty]>,
     ) {
         for (index, arg) in args.into_iter().enumerate() {
+            self.given(arg);
             match params.and_then(|params| params.get(index)) {
                 Some(param) if !holds_mut(param) => self.read(arg),
                 _ => self.visit_expr(arg),
@@ -472,6 +492,9 @@ impl Changes<'_, '_> {
         if let Some((Some(receiver), _)) = &known
             && let Some(this) = args.next()
         {
+            if *receiver == Receiver::Value {
+                self.given(this);
+            }
             if *receiver == Receiver::Mut { self.visit_expr(this) } else { self.read(this) }
         }
         self.arguments(args, known.as_ref().map(|(_, params)| params.as_slice()));
@@ -531,6 +554,15 @@ impl Changes<'_, '_> {
         {
             self.written(&call.receiver);
         }
+        let lends = |name: &str| {
+            WRITING.contains(&name)
+                || crate::methods::ONLY_READ.contains(&name)
+                || ["as_", "to_", "trim", "chars"].iter().any(|it| name.starts_with(it))
+        };
+        let taken = |(_, sig): &(_, &FnSig)| sig.receiver == Some(Receiver::Value);
+        if built_in && !lends(&name) || own.iter().any(taken) {
+            self.given(&call.receiver);
+        }
         // `into_iter` of a `&mut` lends each item to be written.
         if built_in && name == "into_iter" {
             self.visit_expr(&call.receiver);
@@ -545,6 +577,7 @@ impl Changes<'_, '_> {
         let values = call.args.len().saturating_sub(functions);
         let looks = !built_in || !known || LOOKING.contains(&name.as_str());
         for (index, arg) in call.args.iter().enumerate() {
+            self.given(arg);
             let lent = |(_, sig): &(_, &FnSig)| sig.params.get(index).is_none_or(holds_mut);
             if index >= values {
                 self.function(arg);
@@ -594,9 +627,18 @@ fn holds_mut(ty: &Ty) -> bool {
 impl<'ast> Visit<'ast> for Changes<'_, '_> {
     fn visit_expr(&mut self, expr: &'ast syn::Expr) {
         match expr {
-            syn::Expr::Path(path) => self.named(path, false),
-            syn::Expr::Field(_) | syn::Expr::Index(_) => self.read(expr),
-            syn::Expr::Unary(unary) => self.read(&unary.expr),
+            syn::Expr::Path(path) => {
+                self.given(expr);
+                self.named(path, false);
+            }
+            syn::Expr::Field(_) | syn::Expr::Index(_) => {
+                self.given(expr);
+                self.read(expr);
+            }
+            syn::Expr::Unary(unary) => {
+                self.given(expr);
+                self.read(&unary.expr);
+            }
             syn::Expr::Reference(reference) => {
                 if reference.mutability.is_some() {
                     self.written(&reference.expr);
@@ -768,7 +810,7 @@ impl<'ast> Visit<'ast> for Changes<'_, '_> {
             }
             _ => {
                 self.found(format!("{name}!"));
-                Ok(())
+                values(tokens, true).map(|values| values.iter().for_each(|it| self.read(it)))
             }
         };
         if whole.is_err() {
@@ -859,6 +901,7 @@ pub(crate) fn harmless(module: &Module, items: &[syn::Item]) -> Harmless {
                 own,
                 found: None,
                 wrote: false,
+                gave: false,
             };
             for input in &sig.inputs {
                 if let syn::FnArg::Typed(typed) = input {
@@ -877,56 +920,77 @@ pub(crate) fn harmless(module: &Module, items: &[syn::Item]) -> Harmless {
     }
 }
 
-/// Whether a `move` closure among `items` may write to what it took with it.
-pub(crate) fn counts(module: &Module, items: &[syn::Item]) -> bool {
-    struct Closures<'a>(&'a Module, bool);
+/// What the closures of a module do with what they took.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Took {
+    /// A `move` closure may write to it, or give it away to be written: a copy
+    /// of that closure has one of its own (L7-F12).
+    pub counts: bool,
+    /// A closure without `move` may give it away (`let mut w = v;`): the
+    /// browser's reads the variable itself, and so would its clone.
+    pub gives: bool,
+}
+
+pub(crate) fn took(module: &Module, items: &[syn::Item]) -> Took {
+    struct Closures<'a>(&'a Module, Took);
     impl<'ast> Visit<'ast> for Closures<'_> {
         fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
-            if closure.capture.is_some() {
-                let harmless = &self.0.harmless;
-                let own = Vec::new();
-                let mut changes = Changes {
-                    module: self.0,
-                    harmless,
-                    cx: None,
-                    self_ty: None,
-                    own,
-                    found: None,
-                    wrote: false,
-                };
-                changes.visit_expr_closure(closure);
-                self.1 |= changes.wrote;
-            }
+            let mut changes = Changes {
+                module: self.0,
+                harmless: &self.0.harmless,
+                cx: None,
+                self_ty: None,
+                own: Vec::new(),
+                found: None,
+                wrote: false,
+                gave: false,
+            };
+            changes.visit_expr_closure(closure);
+            let moves = closure.capture.is_some();
+            self.1.counts |= moves && (changes.wrote || changes.gave);
+            self.1.gives |= !moves && changes.gave;
             syn::visit::visit_expr_closure(self, closure);
         }
 
         // Any macro may have one in its arguments, whatever it makes of them.
         fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-            self.1 |= in_tokens(self.0, mac.tokens.clone());
+            self.tokens(mac.tokens.clone());
         }
     }
-    fn in_tokens(module: &Module, tokens: TokenStream) -> bool {
-        let tokens: Vec<TokenTree> = tokens.into_iter().collect();
-        tokens.iter().enumerate().any(|(at, token)| match token {
-            TokenTree::Group(group) => in_tokens(module, group.stream()),
-            TokenTree::Ident(word) if word == "move" => {
-                let rest = tokens[at..].iter().cloned().collect();
-                let closure = |input: syn::parse::ParseStream<'_>| {
-                    let closure: syn::ExprClosure = input.parse()?;
-                    input.parse::<TokenStream>()?;
-                    Ok(closure)
-                };
-                let mut closures = Closures(module, false);
-                match syn::parse::Parser::parse2(closure, rest) {
-                    Ok(closure) => closures.visit_expr_closure(&closure),
-                    Err(_) => closures.1 = true,
+    impl Closures<'_> {
+        fn tokens(&mut self, tokens: TokenStream) {
+            let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+            let mut after = false;
+            for (at, token) in tokens.iter().enumerate() {
+                let takes = matches!(token, TokenTree::Ident(word) if word == "move");
+                // The arguments of a `move` closure, which was read whole.
+                if std::mem::replace(&mut after, takes) && !takes {
+                    continue;
                 }
-                closures.1
+                match token {
+                    TokenTree::Group(group) => self.tokens(group.stream()),
+                    TokenTree::Punct(sign) if sign.as_char() != '|' => {}
+                    TokenTree::Ident(_) if !takes => {}
+                    TokenTree::Literal(_) => {}
+                    _ => {
+                        let rest = tokens[at..].iter().cloned().collect();
+                        let closure = |input: syn::parse::ParseStream<'_>| {
+                            let closure: syn::ExprClosure = input.parse()?;
+                            input.parse::<TokenStream>()?;
+                            Ok(closure)
+                        };
+                        match syn::parse::Parser::parse2(closure, rest) {
+                            Ok(closure) => self.visit_expr_closure(&closure),
+                            Err(_) if takes => self.1 = Took { counts: true, gives: true },
+                            // The other `|` of its arguments, or an "or".
+                            Err(_) => {}
+                        }
+                    }
+                }
             }
-            _ => false,
-        })
+        }
     }
-    let mut closures = Closures(module, false);
+    let mut closures = Closures(module, Took::default());
     for item in items {
         closures.visit_item(item);
     }
@@ -943,6 +1007,7 @@ impl Cx<'_> {
             own: Vec::new(),
             found: None,
             wrote: false,
+            gave: false,
         }
     }
 

@@ -429,7 +429,7 @@ impl Cx<'_> {
             self.meet(expect, &value.ty);
         }
         if value.mutref.is_some()
-            && self.module.counts
+            && self.module.took.counts
             && matches!(value.ty, Ty::Fn(..))
             && !matches!(expect, Some(Ty::Mut(_)))
         {
@@ -1871,13 +1871,13 @@ impl Cx<'_> {
             }
             copies.push(match binding.ty {
                 ty if ty.is_primitive() => binding.js.clone(),
-                Ty::Fn(..) if !self.module.counts => binding.js.clone(),
+                Ty::Fn(..) if !self.module.took.counts => binding.js.clone(),
                 _ => self.module.own(&binding.js),
             });
             names.push(binding.js);
         }
         let (names, copies) = (names, copies.join(", "));
-        if self.module.counts {
+        if self.module.took.counts {
             // A copy starts from what this one has come to.
             let again: Vec<String> = names.iter().map(|name| self.module.own(name)).collect();
             let (names, again) = (names.join(", "), again.join(", "));
