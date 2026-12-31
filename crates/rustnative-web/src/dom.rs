@@ -689,54 +689,119 @@ impl<'a> Realizer<'a> {
             .filter(|_| self.island.is_none())
             .and_then(|owner| self.marks.islands.get(&owner).map(|index| (owner, *index)));
         if let Some((owner, index)) = island {
-            let scope = std::mem::replace(&mut self.scope, format!("i{index}-"));
-            self.island = Some(owner);
-            // The browser realizes the island by itself: what it is in here
-            // groups nothing in it.
-            let container = self.container.take();
-            let mut element = self.kind(node, flow);
-            self.container = container;
-            self.island = None;
-            self.scope = scope;
-            element.set("data-rn-i", index.to_string());
-            if self.marks.client_only {
-                // The browser renders it; the element holds its place.
-                element.children.clear();
-                element.set("data-rn-fresh", "");
-            }
-            self.flows.push((index, flow, above));
-            return element;
+            return self.placed_island(node, flow, above, owner, index);
         }
-        let form = match self.marks.notes.get(&node.id()) {
-            Some(Note::Form(action)) => Some(action.clone()),
-            _ => None,
-        };
-        let outer = self.form.clone();
-        if form.is_some() {
-            let owner = node.id().owner().unwrap_or(ComponentId::ROOT);
-            self.form = Some(self.marks.paths.get(&owner).cloned().unwrap_or_default());
+        if let Some(Note::Form(action)) = self.marks.notes.get(&node.id()) {
+            let action = action.clone();
+            return self.placed_form(node, flow, action.as_str());
         }
+        self.kind(node, flow)
+    }
+
+    /// [`Self::placed`] for the root of the island `owner`, the page's
+    /// `index`th.
+    fn placed_island(
+        &mut self,
+        node: &Node,
+        flow: Flow,
+        above: bool,
+        owner: ComponentId,
+        index: usize,
+    ) -> Element {
+        let scope = std::mem::replace(&mut self.scope, format!("i{index}-"));
+        self.island = Some(owner);
+        // The browser realizes the island by itself: what it is in here
+        // groups nothing in it.
+        let container = self.container.take();
         let mut element = self.kind(node, flow);
-        if let Some(action) = form {
-            self.form = outer;
-            element.children.splice(0..0, self.held.drain(..).map(Child::Element));
-            self.check_fields(&element);
-            // A form that posts without JavaScript: the request-forgery
-            // token rides along as a field.
-            element.tag = "form".into();
-            element.set("method", "post");
-            element.set("action", action.as_str());
-            let token = Element::new("input")
-                .attr("type", "hidden")
-                .attr("name", "_csrf")
-                .attr("value", self.marks.csrf.clone());
-            element.children.insert(0, Child::Element(token));
+        self.container = container;
+        self.island = None;
+        self.scope = scope;
+        element.set("data-rn-i", index.to_string());
+        if self.marks.client_only {
+            // The browser renders it; the element holds its place.
+            element.children.clear();
+            element.set("data-rn-fresh", "");
         }
+        self.flows.push((index, flow, above));
         element
     }
 
-    #[allow(clippy::too_many_lines, reason = "one arm per node kind, the mapping table itself")]
+    /// [`Self::placed`] for a form that posts to `action`.
+    fn placed_form(&mut self, node: &Node, flow: Flow, action: &str) -> Element {
+        let owner = node.id().owner().unwrap_or(ComponentId::ROOT);
+        let path = self.marks.paths.get(&owner).cloned().unwrap_or_default();
+        let outer = self.form.replace(path);
+        let mut element = self.kind(node, flow);
+        self.form = outer;
+        element.children.splice(0..0, self.held.drain(..).map(Child::Element));
+        self.check_fields(&element);
+        // A form that posts without JavaScript: the request-forgery
+        // token rides along as a field.
+        element.tag = "form".into();
+        element.set("method", "post");
+        element.set("action", action);
+        let token = Element::new("input")
+            .attr("type", "hidden")
+            .attr("name", "_csrf")
+            .attr("value", self.marks.csrf.clone());
+        element.children.insert(0, Child::Element(token));
+        element
+    }
+
+    /// The element for `node` alone: what is around it is [`Self::placed`]'s.
+    ///
+    /// A tree is realized by one call in another for each of its levels, up to
+    /// [`Node::MAX_DEPTH`], on threads with 2 MiB of stack. An unoptimized
+    /// build keeps room for all a function ever holds, so those that call
+    /// themselves ([`Self::element`], `placed`, this one, [`Self::children`])
+    /// hold little, and what makes an element of its parts is in others.
     fn kind(&mut self, node: &Node, flow: Flow) -> Element {
+        let (children, inner) = match node {
+            Node::Column(column) => (column.children(), column_inner(node)),
+            Node::Row(row) => {
+                (row.children(), Flow::Row(node.row_style().unwrap_or_default().align_items))
+            }
+            _ => return self.leaf(node, flow),
+        };
+        let items = self.children(node, children, inner);
+        self.around(node, children, items, flow)
+    }
+
+    /// The element of the column, row or grid `node` around `items`, those of
+    /// its `children`.
+    fn around(
+        &mut self,
+        node: &Node,
+        children: &Children,
+        items: Vec<Element>,
+        flow: Flow,
+    ) -> Element {
+        if let Node::Column(column) = node {
+            if let Some(grid) = column.grid() {
+                let mut element = Element::new("div");
+                for item in items {
+                    element = element.child(item);
+                }
+                return self.decorate(
+                    element,
+                    node,
+                    flow,
+                    "rn-grid",
+                    Container::Grid(grid),
+                    AccessibilityRole::None,
+                    None,
+                );
+            }
+            let container = Container::column(node.column_style().unwrap_or_default());
+            return self.linear(node, children, items, flow, container, "rn-col");
+        }
+        let container = Container::row(node.row_style().unwrap_or_default());
+        self.linear(node, children, items, flow, container, "rn-row")
+    }
+
+    #[allow(clippy::too_many_lines, reason = "one arm per node kind, the mapping table itself")]
+    fn leaf(&mut self, node: &Node, flow: Flow) -> Element {
         let text = |value: &str| value.to_owned();
         match node {
             Node::Label(label) => {
@@ -851,46 +916,7 @@ impl<'a> Realizer<'a> {
                     None,
                 )
             }
-            Node::Column(column) => {
-                if let Some(grid) = column.grid() {
-                    let mut element = Element::new("div");
-                    for child in
-                        self.children(node, column.children(), Flow::Grid(grid.columns.len()))
-                    {
-                        element = element.child(child);
-                    }
-                    self.decorate(
-                        element,
-                        node,
-                        flow,
-                        "rn-grid",
-                        Container::Grid(grid),
-                        AccessibilityRole::None,
-                        None,
-                    )
-                } else {
-                    let style = node.column_style().unwrap_or_default();
-                    self.linear(
-                        node,
-                        column.children(),
-                        flow,
-                        Flow::Column(style.align_items),
-                        Container::column(style),
-                        "rn-col",
-                    )
-                }
-            }
-            Node::Row(row) => {
-                let style = node.row_style().unwrap_or_default();
-                self.linear(
-                    node,
-                    row.children(),
-                    flow,
-                    Flow::Row(style.align_items),
-                    Container::row(style),
-                    "rn-row",
-                )
-            }
+            Node::Column(_) | Node::Row(_) => unreachable!("`kind` realizes what has children"),
         }
     }
 
@@ -898,8 +924,8 @@ impl<'a> Realizer<'a> {
         &mut self,
         node: &Node,
         children: &Children,
+        mut items: Vec<Element>,
         flow: Flow,
-        inner: Flow,
         container: Container<'_>,
         kind: &str,
     ) -> Element {
@@ -919,12 +945,8 @@ impl<'a> Realizer<'a> {
             element = element.flag("open", true);
         }
         let virtual_list = node.virtualization();
-        let mut items: Vec<Element> = Vec::new();
-        for mut item in self.children(node, children, inner) {
-            if list {
-                item = as_list_item(item);
-            }
-            items.push(item);
+        if list {
+            items = items.into_iter().map(as_list_item).collect();
         }
         let kind =
             if virtual_list.is_some() { format!("{kind} rn-vlist") } else { kind.to_owned() };
@@ -1599,6 +1621,14 @@ fn as_list_item(mut item: Element) -> Element {
     let mut wrapper = Element::new("li").attr("class", "rn").child(item);
     wrapper.key = key;
     wrapper
+}
+
+/// The flow the children of `node`, a column or a grid, are laid out in.
+fn column_inner(node: &Node) -> Flow {
+    node.grid_style().map_or_else(
+        || Flow::Column(node.column_style().unwrap_or_default().align_items),
+        |grid| Flow::Grid(grid.columns.len()),
+    )
 }
 
 /// The flow a column's children are laid out in, for a caller realizing
