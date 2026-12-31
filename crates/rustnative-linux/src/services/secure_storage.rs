@@ -10,6 +10,21 @@
 //! of the same name in another, such as a default of before; `delete` removes
 //! both.
 //!
+//! # What cannot be seen
+//!
+//! `get` answers `None`, and `delete` that it is done, only when no keyring is
+//! left that may hold the secret unseen. GNOME Keyring and KWallet find an item
+//! in a locked keyring too, as the specification has it. KeePassXC looks only
+//! into databases that are unlocked, and shows no item of the others. So where
+//! nothing is found, or something was deleted, each locked collection that
+//! shows no items at all is unlocked, the default one or not, and looked into.
+//! If the person declines, or one stays locked, the answer is an error. It is
+//! one too, after the five seconds below, when a service asks the person before
+//! it answers the search, as KeePassXC does with every database locked: once
+//! they have unlocked it, the next call finds the secret. A service without any
+//! collection has no keyring: `Unavailable`. A secret that is found is taken
+//! without asking what a locked keyring may hold.
+//!
 //! Traits, stated: `hardware_backed` is false — the keyring is encrypted
 //! with the person's login password, not a TPM; `biometric_gating` is
 //! false — no Secret Service gates a read on a fingerprint;
@@ -49,6 +64,7 @@ const SERVICE_INTERFACE: &str = "org.freedesktop.Secret.Service";
 const COLLECTION_INTERFACE: &str = "org.freedesktop.Secret.Collection";
 const ITEM_INTERFACE: &str = "org.freedesktop.Secret.Item";
 const PROMPT_INTERFACE: &str = "org.freedesktop.Secret.Prompt";
+const PROPERTIES_INTERFACE: &str = "org.freedesktop.DBus.Properties";
 /// The service's own answer that something is locked.
 const IS_LOCKED: &str = "org.freedesktop.Secret.Error.IsLocked";
 /// How long the first call may take: a keyring that has not opened a session
@@ -370,7 +386,8 @@ impl Session {
         Ok(collection)
     }
 
-    /// The items matching `attributes`.
+    /// The items matching `attributes`, but for those in a keyring that is
+    /// [`Self::unseen`].
     fn search(&self, attributes: &HashMap<String, String>) -> Result<Items, ServiceError> {
         let reply = self.call(
             SERVICE_PATH,
@@ -379,10 +396,69 @@ impl Session {
             &(attributes,).to_variant(),
             "search",
         )?;
-        Ok((
-            reply.child_value(0).get().unwrap_or_default(),
-            reply.child_value(1).get().unwrap_or_default(),
-        ))
+        let items = |at| {
+            let items = reply.try_child_get(at).ok().flatten();
+            items.ok_or_else(|| error("search", "an unexpected answer"))
+        };
+        Ok((items(0)?, items(1)?))
+    }
+
+    /// The property `name` of `object`.
+    fn property<T: glib::variant::FromVariant>(
+        &self,
+        object: &str,
+        interface: &str,
+        name: &str,
+    ) -> Result<T, ServiceError> {
+        let what = "say which keyrings are locked";
+        let arguments = (interface, name).to_variant();
+        let reply = self.call(object, PROPERTIES_INTERFACE, "Get", &arguments, what)?;
+        let value = reply.try_child_get::<glib::Variant>(0).ok().flatten();
+        value
+            .and_then(|value| value.get())
+            .ok_or_else(|| error(what, format!("an unexpected answer for `{name}`")))
+    }
+
+    /// The keyrings that may hold an item the service does not find: they are
+    /// locked, and show none. One that shows its items while it is locked has
+    /// them searched too.
+    fn unseen(&self) -> Result<Vec<glib::variant::ObjectPath>, ServiceError> {
+        let collections: Vec<glib::variant::ObjectPath> =
+            self.property(SERVICE_PATH, SERVICE_INTERFACE, "Collections")?;
+        if collections.is_empty() {
+            return Err(absent("search", "it has no keyring"));
+        }
+        let mut unseen = Vec::new();
+        for collection in collections {
+            if self.is_unseen(collection.as_str())? {
+                unseen.push(collection);
+            }
+        }
+        Ok(unseen)
+    }
+
+    fn is_unseen(&self, collection: &str) -> Result<bool, ServiceError> {
+        if !self.property(collection, COLLECTION_INTERFACE, "Locked")? {
+            return Ok(false);
+        }
+        let items: Vec<glib::variant::ObjectPath> =
+            self.property(collection, COLLECTION_INTERFACE, "Items")?;
+        Ok(items.is_empty())
+    }
+
+    /// Unlocks what is [`Self::unseen`]: whether there was any, and so may be
+    /// more to find now.
+    fn reveal(&self) -> Result<bool, ServiceError> {
+        let unseen = self.unseen()?;
+        if unseen.is_empty() {
+            return Ok(false);
+        }
+        self.unlock(unseen)?;
+        if self.unseen()?.is_empty() {
+            Ok(true)
+        } else {
+            Err(error("search", "a keyring stays locked, and may hold the secret"))
+        }
     }
 
     /// Whether an item matching `attributes` is in `collection`.
@@ -507,7 +583,12 @@ impl SecureStorage for LinuxSecureStorage {
 
     fn get(&self, name: &str) -> Result<Option<Vec<u8>>, ServiceError> {
         let session = Session::open(self.service)?;
-        let Some(item) = session.newest(session.search(&self.attributes(name))?)? else {
+        let attributes = self.attributes(name);
+        let mut items = session.search(&attributes)?;
+        if items.0.is_empty() && items.1.is_empty() && session.reveal()? {
+            items = session.search(&attributes)?;
+        }
+        let Some(item) = session.newest(items)? else {
             return Ok(None);
         };
         let reply = session.call(
@@ -526,20 +607,25 @@ impl SecureStorage for LinuxSecureStorage {
 
     fn delete(&self, name: &str) -> Result<(), ServiceError> {
         let session = Session::open(self.service)?;
-        for item in session.unlocked(session.search(&self.attributes(name))?)? {
-            let (_, prompt) = session.ask_for(
-                prompt_at(0),
-                item.as_str(),
-                ITEM_INTERFACE,
-                "Delete",
-                &().to_variant(),
-                "delete the secret",
-            )?;
-            if !session.prompt(prompt)? {
-                return Err(error("delete the secret", "the person declined"));
+        // What is found goes first, whatever the person says to the hidden ones.
+        loop {
+            for item in session.unlocked(session.search(&self.attributes(name))?)? {
+                let (_, prompt) = session.ask_for(
+                    prompt_at(0),
+                    item.as_str(),
+                    ITEM_INTERFACE,
+                    "Delete",
+                    &().to_variant(),
+                    "delete the secret",
+                )?;
+                if !session.prompt(prompt)? {
+                    return Err(error("delete the secret", "the person declined"));
+                }
+            }
+            if !session.reveal()? {
+                return Ok(());
             }
         }
-        Ok(())
     }
 }
 
@@ -729,6 +815,20 @@ mod tests {
         name: &str,
         handler: crate::desktop::fake_bus::Handler,
     ) -> crate::desktop::fake_bus::FakeService {
+        secret_service_by_path(
+            name,
+            &std::sync::Arc::new(move |_: &str, method: &str, given: &glib::Variant| {
+                handler(method, given)
+            }),
+        )
+    }
+
+    fn secret_service_by_path(
+        name: &str,
+        answers: &std::sync::Arc<
+            impl Fn(&str, &str, &glib::Variant) -> Result<glib::Variant, String> + Send + Sync + 'static,
+        >,
+    ) -> crate::desktop::fake_bus::FakeService {
         let service = r#"<node><interface name="org.freedesktop.Secret.Service">
             <method name="OpenSession"><arg type="s" direction="in"/><arg type="v" direction="in"/>
               <arg type="v" direction="out"/><arg type="o" direction="out"/></method>
@@ -752,6 +852,11 @@ mod tests {
         let item = r#"<node><interface name="org.freedesktop.Secret.Item">
             <method name="GetSecret"><arg type="o" direction="in"/>
               <arg type="(oayays)" direction="out"/></method>
+            <method name="Delete"><arg type="o" direction="out"/></method>
+            </interface></node>"#;
+        let properties = r#"<node><interface name="org.freedesktop.DBus.Properties">
+            <method name="Get"><arg type="s" direction="in"/><arg type="s" direction="in"/>
+              <arg type="v" direction="out"/></method>
             </interface></node>"#;
         let objects = [
             (SERVICE_PATH, service),
@@ -760,16 +865,23 @@ mod tests {
             ("/collection", collection),
             (NEW, item),
             (OLD, item),
+            (SERVICE_PATH, properties),
+            ("/collection", properties),
+            ("/collection_old", properties),
         ];
         crate::desktop::fake_bus::FakeService::start(
             name,
             objects
                 .into_iter()
-                .zip(std::iter::repeat_n(handler, objects.len()))
-                .map(|((path, xml), handler)| crate::desktop::fake_bus::Object {
-                    path: path.to_owned(),
-                    xml: xml.to_owned(),
-                    handler,
+                .map(|(path, xml)| {
+                    let answers = std::sync::Arc::clone(answers);
+                    crate::desktop::fake_bus::Object {
+                        path: path.to_owned(),
+                        xml: xml.to_owned(),
+                        handler: std::sync::Arc::new(move |method, given| {
+                            answers(path, method, given)
+                        }),
+                    }
                 })
                 .collect(),
         )
@@ -948,6 +1060,266 @@ mod tests {
         let keyring = holding("dev.rustnative.NoAnswer", (&[OLD, NEW], &[]), Err("failed"));
         assert!(keyring.store.get("token").is_err());
         assert!(keyring.service.calls_to("GetSecret").is_empty());
+    }
+
+    /// A person's keyring that may hold the secret looked for.
+    #[derive(Clone, Copy)]
+    struct Shut {
+        path: &'static str,
+        locked: bool,
+        /// Whether it keeps its items to itself while it is locked.
+        hides: bool,
+        /// The item with the secret.
+        holds: Option<&'static str>,
+        /// Whether it has an item of another name.
+        other: bool,
+    }
+
+    impl Shut {
+        const DEFAULT: Self =
+            Self { path: "/collection", locked: true, hides: true, holds: None, other: true };
+        const OTHER: Self = Self { path: "/collection_old", ..Self::DEFAULT };
+
+        const fn holding(self, item: &'static str) -> Self {
+            Self { holds: Some(item), ..self }
+        }
+
+        const fn unlocked(self) -> Self {
+            Self { locked: false, ..self }
+        }
+
+        const fn showing(self) -> Self {
+            Self { hides: false, ..self }
+        }
+    }
+
+    /// What `Unlock` does.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Unlocks {
+        AtOnce,
+        AsksFirst,
+        Nothing,
+    }
+
+    /// Keyrings that open and lose items as they are told to.
+    struct Shutting {
+        keyrings: std::sync::Arc<std::sync::Mutex<Vec<Shut>>>,
+        service: crate::desktop::fake_bus::FakeService,
+        store: LinuxSecureStorage,
+    }
+
+    fn shutting(name: &'static str, keyrings: &[Shut], unlocks: Unlocks) -> Shutting {
+        let keyrings = std::sync::Arc::new(std::sync::Mutex::new(keyrings.to_vec()));
+        let kept = std::sync::Arc::clone(&keyrings);
+        let paths = |items: &mut dyn Iterator<Item = String>| -> Vec<_> {
+            items.map(|item| path_of(&item)).collect()
+        };
+        let answers = move |path: &str, method: &str, given: &glib::Variant| {
+            let mut keyrings = kept.lock().map_err(|_| "a test that panicked")?;
+            let found = |locked| {
+                let searched = |ring: &&Shut| ring.locked == locked && !(ring.locked && ring.hides);
+                let found = keyrings.iter().filter(searched).filter_map(|ring| ring.holds);
+                paths(&mut found.map(str::to_owned))
+            };
+            Ok(match method {
+                "OpenSession" => ("".to_variant(), path_of("/session")).to_variant(),
+                "ReadAlias" => (path_of("/collection"),).to_variant(),
+                "SearchItems" => (found(false), found(true)).to_variant(),
+                "Unlock" => {
+                    let asks = if unlocks == Unlocks::AsksFirst { "/prompt" } else { "/" };
+                    if unlocks == Unlocks::AtOnce {
+                        open(&mut keyrings);
+                    }
+                    (paths(&mut std::iter::empty()), path_of(asks)).to_variant()
+                }
+                "Delete" => {
+                    for ring in keyrings.iter_mut().filter(|ring| ring.holds == Some(path)) {
+                        ring.holds = None;
+                    }
+                    (path_of("/"),).to_variant()
+                }
+                "GetSecret" => {
+                    let secret = path.as_bytes().to_vec();
+                    let secret: Secret = (path_of("/session"), Vec::new(), secret, String::new());
+                    (secret,).to_variant()
+                }
+                "Get" => {
+                    let ring = keyrings.iter().find(|ring| ring.path == path);
+                    let value = match (given.child_value(1).str(), ring) {
+                        (Some("Collections"), _) => {
+                            paths(&mut keyrings.iter().map(|ring| ring.path.to_owned()))
+                                .to_variant()
+                        }
+                        (Some("Locked"), Some(ring)) => ring.locked.to_variant(),
+                        (Some("Items"), Some(ring)) if ring.locked && ring.hides => {
+                            paths(&mut std::iter::empty()).to_variant()
+                        }
+                        (Some("Items"), Some(ring)) => {
+                            let other = ring.other.then(|| format!("{path}/other"));
+                            let all = ring.holds.map(str::to_owned).into_iter().chain(other);
+                            paths(&mut { all }).to_variant()
+                        }
+                        _ => return Err("no such property".to_owned()),
+                    };
+                    (value,).to_variant()
+                }
+                _ => ().to_variant(),
+            })
+        };
+        let service = secret_service_by_path(name, &std::sync::Arc::new(answers));
+        let store = LinuxSecureStorage { app: "com.example.Tests".to_owned(), service: name };
+        Shutting { keyrings, service, store }
+    }
+
+    fn open(keyrings: &mut [Shut]) {
+        for keyring in keyrings {
+            keyring.locked = false;
+        }
+    }
+
+    impl Shutting {
+        fn hold(&self) -> Vec<&'static str> {
+            let keyrings = self.keyrings.lock().expect("no test that panicked");
+            keyrings.iter().filter_map(|keyring| keyring.holds).collect()
+        }
+
+        /// What `ask` answers when the person takes `after` over the keyring's
+        /// question, and then unlocks it or `declines`.
+        fn answered<T: Send>(
+            &self,
+            after: Duration,
+            declines: bool,
+            ask: impl FnOnce(&LinuxSecureStorage) -> T + Send,
+        ) -> T {
+            // Not on this thread, which may be the one that GTK is on.
+            std::thread::scope(|scope| {
+                let asking = scope.spawn(|| ask(&self.store));
+                let until = Instant::now() + Duration::from_secs(5);
+                while self.service.calls_to("Prompt").is_empty() {
+                    assert!(Instant::now() < until, "{}: nobody is asked", self.store.service);
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                std::thread::sleep(after);
+                if !declines {
+                    open(&mut self.keyrings.lock().expect("no test that panicked"));
+                }
+                let answer = (declines, path_of("/").to_variant()).to_variant();
+                self.service.emit("/prompt", PROMPT_INTERFACE, "Completed", answer);
+                asking.join().expect("it ends")
+            })
+        }
+    }
+
+    // KeePassXC finds nothing in a database that is locked: `None` was the
+    // answer, and an application stored a new key over the one it had.
+    #[test]
+    fn a_secret_in_a_locked_keyring_is_not_said_to_be_missing() {
+        let (default, other) = (Shut::DEFAULT, Shut::OTHER);
+        // (name, the keyrings, the item read, how often one is unlocked)
+        let cases: [(_, &[Shut], _, _); 7] = [
+            ("dev.rustnative.HidesIt", &[default.holding(NEW)], Some(NEW), 1),
+            (
+                "dev.rustnative.OtherHidesIt",
+                &[default.unlocked(), other.holding(OLD)],
+                Some(OLD),
+                1,
+            ),
+            // Nothing is asked for what is there, or is known not to be.
+            ("dev.rustnative.OpenHasIt", &[default.unlocked().holding(NEW), other], Some(NEW), 0),
+            ("dev.rustnative.OpenHasNone", &[default.unlocked()], None, 0),
+            ("dev.rustnative.ShowsNone", &[default.showing(), other.showing()], None, 0),
+            ("dev.rustnative.HidesNone", &[default, other], None, 1),
+            ("dev.rustnative.ShowsNothing", &[Shut { other: false, ..default.showing() }], None, 1),
+        ];
+        for (name, keyrings, wanted, unlocked) in cases {
+            let keyring = shutting(name, keyrings, Unlocks::AtOnce);
+            let read = keyring.store.get("token").expect(name);
+            assert_eq!(read.as_deref(), wanted.map(str::as_bytes), "{name}");
+            assert_eq!(keyring.service.calls_to("Unlock").len(), unlocked, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_keyring_that_stays_locked_is_an_error_and_never_an_absent_secret() {
+        let hidden = [Shut::DEFAULT.holding(NEW)];
+        let keyring = shutting("dev.rustnative.StaysLocked", &hidden, Unlocks::Nothing);
+        let refused = keyring.store.get("token").expect_err("it is locked");
+        assert!(refused.to_string().contains("stays locked"), "{refused}");
+        assert_eq!(refused.kind(), ServiceErrorKind::Other, "there is a keyring");
+        assert!(keyring.store.delete("token").is_err(), "said to be deleted, and there");
+        assert_eq!(keyring.hold(), [NEW]);
+
+        let keyring = shutting("dev.rustnative.Declined", &hidden, Unlocks::AsksFirst);
+        let read = keyring.answered(Duration::ZERO, true, |store| store.get("token"));
+        assert!(read.expect_err("the person declined").to_string().contains("declined"));
+
+        // Whoever takes longer than all calls may together has their answer
+        // waited for.
+        let keyring = shutting("dev.rustnative.SlowTyping", &hidden, Unlocks::AsksFirst);
+        let slow = OPERATION_LIMIT + Duration::from_millis(500);
+        let read = keyring.answered(slow, false, |store| store.get("token"));
+        assert_eq!(read.expect("unlocked").as_deref(), Some(NEW.as_bytes()));
+
+        let keyring = shutting("dev.rustnative.NoKeyrings", &[], Unlocks::Nothing);
+        for answer in [keyring.store.get("token").map(drop), keyring.store.delete("token")] {
+            let refused = answer.expect_err("there is no keyring");
+            assert_eq!(refused.kind(), ServiceErrorKind::Unavailable, "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_locked_keyring_that_shows_no_items_does_not_hold_the_gtk_thread() {
+        crate::gtk::testing::on_gtk(|| {
+            let hidden = [Shut::DEFAULT.holding(NEW)];
+            let keyring = shutting("dev.rustnative.HidesFromGtk", &hidden, Unlocks::AsksFirst);
+            for answer in [keyring.store.get("token").map(drop), keyring.store.delete("token")] {
+                let refused = answer.expect_err("the keyring is locked");
+                assert!(refused.to_string().contains("from a task"), "{refused}");
+            }
+            assert!(keyring.service.calls_to("Prompt").is_empty(), "nobody was asked");
+        });
+    }
+
+    // One in a locked keyring stayed, and was read again once that was open.
+    #[test]
+    fn a_deleted_secret_is_gone_from_the_locked_keyrings_too() {
+        let both = [Shut::DEFAULT.unlocked().holding(NEW), Shut::OTHER.holding(OLD)];
+        let keyring = shutting("dev.rustnative.DeletesBoth", &both, Unlocks::AtOnce);
+        keyring.store.delete("token").expect("deleted");
+        assert!(keyring.hold().is_empty(), "{:?}", keyring.hold());
+
+        let keyring = shutting("dev.rustnative.DeletesOne", &both, Unlocks::AsksFirst);
+        let deleted = keyring.answered(Duration::ZERO, true, |store| store.delete("token"));
+        assert!(deleted.is_err(), "one is left");
+        assert_eq!(keyring.hold(), [OLD], "the one that could be deleted is");
+    }
+
+    // It was taken for "nothing found", and so for "no secret" and "deleted".
+    #[test]
+    fn a_search_answered_with_something_else_is_an_error() {
+        let service = r#"<node><interface name="org.freedesktop.Secret.Service">
+            <method name="OpenSession"><arg type="s" direction="in"/><arg type="v" direction="in"/>
+              <arg type="v" direction="out"/><arg type="o" direction="out"/></method>
+            <method name="SearchItems"><arg type="a{ss}" direction="in"/>
+              <arg type="as" direction="out"/><arg type="as" direction="out"/></method>
+            </interface></node>"#;
+        let name = "dev.rustnative.OddSearch";
+        let object = crate::desktop::fake_bus::Object {
+            path: SERVICE_PATH.to_owned(),
+            xml: service.to_owned(),
+            handler: std::sync::Arc::new(|method, _| {
+                Ok(match method {
+                    "OpenSession" => ("".to_variant(), path_of("/session")).to_variant(),
+                    _ => (vec![NEW], vec![OLD]).to_variant(),
+                })
+            }),
+        };
+        let _service = crate::desktop::fake_bus::FakeService::start(name, vec![object]);
+        let store = LinuxSecureStorage { app: "com.example.Tests".to_owned(), service: name };
+        for answer in [store.get("token").map(drop), store.delete("token")] {
+            let refused = answer.expect_err("not an answer");
+            assert!(refused.to_string().contains("search: an unexpected answer"), "{refused}");
+        }
     }
 
     // Review A4: the calls share one limit, on whichever thread they are made.
