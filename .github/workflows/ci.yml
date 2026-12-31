@@ -354,7 +354,11 @@ jobs:
         run: |
           tools/linux-session.sh xvfb bash -euo pipefail -c '
             /usr/libexec/dconf-service &
+            # A setting made before the service is on the bus is lost, and
+            # gsettings ends with 0 all the same: so wait, and read it back.
+            gdbus wait --session --timeout 30 ca.desrt.dconf
             gsettings set org.freedesktop.ibus.engine.hangul initial-input-mode hangul
+            [[ "$(gsettings get org.freedesktop.ibus.engine.hangul initial-input-mode)" == *hangul* ]]
             ibus-daemon --daemonize --replace --xim --panel disable
             for _ in $(seq 1 100); do ibus engine hangul && break; sleep 0.2; done
             [[ "$(ibus engine)" == hangul ]]
