@@ -466,12 +466,10 @@ jobs:
   android-min-sdk:
     # Plan task 6.6: the device suite on the oldest Android the backend
     # supports (`minSdk` 26), where a call newer than that ends the process.
-    # Non-blocking (`tools/ratchets/quarantine.toml`) until its first runs
-    # say which tests need a newer Android or TalkBack, which this image
-    # does not carry.
+    # Tests that need a newer Android, or TalkBack, which this image does not
+    # carry, are skipped here by name.
     name: Android backend (emulator, API 26)
     runs-on: ubuntu-latest
-    continue-on-error: true
     timeout-minutes: 75
     env:
       RUSTNATIVE_ANDROID_API: "26"
