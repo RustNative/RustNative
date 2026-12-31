@@ -180,6 +180,17 @@ final class RnProbe {
         return job == null ? -1 : job.getMaxExecutionDelayMillis();
     }
 
+    /**
+     * How many bytes Android 8.0's {@code ExifInterface} is given of a
+     * picture of {@code length} bytes. It asks in this way, and goes on only
+     * when it is given all 5000.
+     */
+    static int exifGiven(int length) throws java.io.IOException {
+        byte[] asked = new byte[5000];
+        return new java.io.BufferedInputStream(RnServices.exif(new byte[length]), asked.length)
+            .read(asked);
+    }
+
     /** Whether two taps, each a surface and an action, share a pending intent. */
     static boolean sharePending(String surface, String action, String other, String otherAction) {
         return RnSurfaceActivity.pending(RnServices.context(), surface, action)

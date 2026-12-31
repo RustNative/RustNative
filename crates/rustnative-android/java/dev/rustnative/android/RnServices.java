@@ -1144,13 +1144,24 @@ final class RnServices {
         }
         int said;
         try {
-            said = new android.media.ExifInterface(new java.io.ByteArrayInputStream(bytes))
+            said = new android.media.ExifInterface(exif(bytes))
                 .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1);
         } catch (java.io.IOException | RuntimeException unreadable) {
             // The picture itself may be whole.
             return 1;
         }
         return said >= 1 && said <= 8 ? said : 1;
+    }
+
+    /**
+     * The picture {@code bytes} for {@code ExifInterface}. Android 8.0's asks
+     * for 5000 bytes at once to see what kind of picture it is, and says
+     * nothing of one that is shorter: zeros follow it here. No version reads
+     * them after a whole picture, which says itself where it ends.
+     */
+    static java.io.InputStream exif(byte[] bytes) {
+        return new java.io.ByteArrayInputStream(
+            bytes.length < 5000 ? java.util.Arrays.copyOf(bytes, 5000) : bytes);
     }
 
     /**

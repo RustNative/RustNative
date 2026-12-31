@@ -1378,6 +1378,15 @@ pub(super) fn a_photo_is_shown_as_it_was_held(_: &Instrumentation) {
     );
 }
 
+// Android 8.0 reads how the camera was held only in a picture of 5000 bytes or
+// more.
+pub(super) fn a_small_photo_is_read_by_android_8_too(_: &Instrumentation) {
+    for length in [180, 4_999, 5_000, 5_001] {
+        let given = java(Class::Probe, "exifGiven", "(I)I", &[Arg::Int(length)]).int();
+        assert_eq!(given, 5_000, "a picture of {length} bytes");
+    }
+}
+
 // L8-F2: the codec keeps all of such a picture, whatever the subsampling.
 pub(super) fn a_large_picture_is_refused_before_its_codec_keeps_it(_: &Instrumentation) {
     rustnative_conformance::pictures::a_large_picture_is_refused_before_it_is_kept(
