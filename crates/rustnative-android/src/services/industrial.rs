@@ -25,10 +25,10 @@ pub struct AndroidPrinting;
 
 impl PrintService for AndroidPrinting {
     /// Android does not list printers to applications: its print UI finds
-    /// them through the installed print services. The list is empty, and
-    /// `job.printer` is not consulted.
-    fn printers(&self) -> Vec<String> {
-        Vec::new()
+    /// them through the installed print services. So this is always an
+    /// error, and `job.printer` is not consulted.
+    fn printers(&self) -> Result<Vec<String>, ServiceError> {
+        Err(ServiceError::unavailable("Android lists no printers to an application"))
     }
 
     fn print(&self, job: &PrintJob) -> Result<(), ServiceError> {
@@ -105,8 +105,8 @@ const NO_SERIAL: &str = "Android gives applications no serial ports: a USB seria
 pub struct AndroidSerial;
 
 impl SerialService for AndroidSerial {
-    fn ports(&self) -> Vec<String> {
-        Vec::new()
+    fn ports(&self) -> Result<Vec<String>, ServiceError> {
+        Err(ServiceError::unavailable(NO_SERIAL))
     }
 
     fn open(

@@ -1,7 +1,7 @@
 //! The data layer's host contracts: the device's conditions for constrained
 //! work, and image decoding for the image loader.
 
-use rustnative_core::{AppError, ImageData};
+use rustnative_core::{AppError, ImageData, ServiceError};
 use rustnative_data::image::{check_whole, subsample};
 use rustnative_data::{Conditions, ImageDecoder, ImageLoader, fitted};
 
@@ -14,12 +14,12 @@ use crate::jni_host::{Arg, Class, Ret};
 pub struct AndroidConditions;
 
 impl Conditions for AndroidConditions {
-    fn network(&self) -> bool {
-        java(Class::Services, "network", "()Z", &[]).is_ok_and(Ret::bool)
+    fn network(&self) -> Result<bool, ServiceError> {
+        java(Class::Services, "network", "()Z", &[]).map(Ret::bool)
     }
 
-    fn charging(&self) -> bool {
-        java(Class::Services, "charging", "()Z", &[]).is_ok_and(Ret::bool)
+    fn charging(&self) -> Result<bool, ServiceError> {
+        java(Class::Services, "charging", "()Z", &[]).map(Ret::bool)
     }
 }
 

@@ -62,7 +62,10 @@ public class RnJobService extends JobService {
     /** Whether job {@code id} is waiting to run (tests read it). */
     static boolean pending(int id) {
         JobScheduler scheduler = RnServices.context().getSystemService(JobScheduler.class);
-        return scheduler != null && scheduler.getPendingJob(id) != null;
+        if (scheduler == null) {
+            throw new IllegalStateException("no job scheduler");
+        }
+        return scheduler.getPendingJob(id) != null;
     }
 
     /** The last run of each job that has not ended yet, by the job's id. */

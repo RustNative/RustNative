@@ -1100,7 +1100,7 @@ final class RnServices {
     static boolean network() {
         ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
         if (manager == null) {
-            return false;
+            throw new IllegalStateException("no connectivity service");
         }
         NetworkCapabilities capabilities = manager.getNetworkCapabilities(manager.getActiveNetwork());
         return capabilities != null
@@ -1109,7 +1109,10 @@ final class RnServices {
 
     static boolean charging() {
         BatteryManager battery = context.getSystemService(BatteryManager.class);
-        return battery != null && battery.isCharging();
+        if (battery == null) {
+            throw new IllegalStateException("no battery service");
+        }
+        return battery.isCharging();
     }
 
     // ---- Images. ----

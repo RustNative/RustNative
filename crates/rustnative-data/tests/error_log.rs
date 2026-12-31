@@ -7,14 +7,19 @@
 )]
 
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use rustnative_core::{
     Background, Component, ComponentContext, ComponentTree, Event, MemoryStateStore, Node,
-    StateStore,
+    ServiceError, StateStore,
 };
 use rustnative_data::mutation::OFFLINE_QUEUE_KEY;
-use rustnative_data::{ConflictPolicy, LocalTable, MachineState, QueryClient, Row, StateMachine};
+use rustnative_data::{
+    BackgroundWork, Conditions, ConflictPolicy, Constraints, LocalTable, MachineState, QueryClient,
+    Row, StateMachine,
+};
 use serde::{Deserialize, Serialize};
 
 fn write(line: &str) {
@@ -155,4 +160,57 @@ fn a_debug_build_is_told_what_is_wrong_with_a_machine_it_makes() {
     told(&[]);
     machine.send(&"Paused");
     told(&["went from Busy to Paused, which its transitions() does not declare"]);
+}
+
+/// A device whose power nobody can read while `unknown`, and which counts how
+/// often it is asked for its network.
+struct Device {
+    unknown: AtomicBool,
+    network_asked: Mutex<u32>,
+}
+
+impl Conditions for Device {
+    fn network(&self) -> Result<bool, ServiceError> {
+        *self.network_asked.lock().unwrap() += 1;
+        Ok(true)
+    }
+    fn charging(&self) -> Result<bool, ServiceError> {
+        if self.unknown.load(Ordering::Relaxed) {
+            return Err(ServiceError::new("the battery does not answer"));
+        }
+        Ok(true)
+    }
+}
+
+// Seen while the open traits were gone through: "cannot say" was told as "no
+// power", so a job waited for ever and nobody learned why.
+#[test]
+fn a_job_waits_for_what_the_host_cannot_say_and_the_log_says_so_once() {
+    rustnative_core::log::set_error_log(write);
+    let _tree = ComponentTree::new(Host);
+    let background = BACKGROUND.take().unwrap();
+    let device = Arc::new(Device { unknown: true.into(), network_asked: Mutex::new(0) });
+    let work =
+        BackgroundWork::new(&background, Arc::clone(&device) as _, Duration::from_secs(3600));
+    work.check();
+    assert_eq!(LINES.take(), [""; 0], "nothing waits for the power");
+    let charging = Constraints { charging: true, ..Constraints::default() };
+    work.schedule("backup", charging, || async {});
+    work.schedule("free", Constraints::default(), || async {});
+    let now = Constraints { max_delay: Some(Duration::ZERO), ..charging };
+    work.schedule("late", now, || async {});
+    work.check();
+    assert_eq!((work.started(), work.waiting()), (vec!["free".into(), "late".into()], 1));
+    let lines = LINES.take();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("external power"), "{lines:?}");
+    assert!(lines[0].contains("the battery does not answer"), "{lines:?}");
+
+    device.unknown.store(false, Ordering::Relaxed);
+    work.check();
+    assert_eq!(work.waiting(), 0, "it runs once there is an answer");
+    device.unknown.store(true, Ordering::Relaxed);
+    work.schedule("backup", charging, || async {});
+    assert_eq!(LINES.take().len(), 1, "and it is said again when it fails again");
+    assert_eq!(*device.network_asked.lock().unwrap(), 0, "no job needs the network");
 }

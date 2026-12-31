@@ -145,7 +145,7 @@ fn sheets(
 }
 
 impl PrintService for WindowsPrinting {
-    fn printers(&self) -> Vec<String> {
+    fn printers(&self) -> Result<Vec<String>, ServiceError> {
         let flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
         let (mut needed, mut count) = (0u32, 0u32);
         // SAFETY: a size query with no buffer.
@@ -174,13 +174,13 @@ impl PrintService for WindowsPrinting {
             )
         } != 0;
         if !ok {
-            return Vec::new();
+            return Err(error("EnumPrintersW"));
         }
         let infos = buffer.as_ptr().cast::<PRINTER_INFO_4W>();
-        (0..usize::try_from(count).unwrap_or(0))
+        Ok((0..usize::try_from(count).unwrap_or(0))
             // SAFETY: the spooler wrote `count` records at the buffer's start.
             .map(|index| from_wide(unsafe { (*infos.add(index)).pPrinterName }))
-            .collect()
+            .collect())
     }
 
     fn print(&self, job: &PrintJob) -> Result<(), ServiceError> {
@@ -274,16 +274,16 @@ impl SerialPort for Port {
 }
 
 impl SerialService for WindowsSerial {
-    fn ports(&self) -> Vec<String> {
+    fn ports(&self) -> Result<Vec<String>, ServiceError> {
         // A port that opens is present; COM1–COM32 covers ordinary machines.
-        (1..=32)
+        Ok((1..=32)
             .map(|number| format!("COM{number}"))
             .filter(|name| {
                 // One that is refused is another program's, and present.
                 open_port(name, false)
                     .map_or_else(|error| error.raw_os_error() == Some(5), |_| true)
             })
-            .collect()
+            .collect())
     }
 
     fn open(

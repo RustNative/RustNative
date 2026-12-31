@@ -117,7 +117,7 @@ fn text_layout(context: &gtk::PrintContext) -> pango::Layout {
 }
 
 impl PrintService for LinuxPrinting {
-    fn printers(&self) -> Vec<String> {
+    fn printers(&self) -> Result<Vec<String>, ServiceError> {
         on_gtk_blocking(|| {
             let names = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let found = std::sync::Arc::clone(&names);
@@ -143,7 +143,6 @@ impl PrintService for LinuxPrinting {
                 &mut *names.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
             ))
         })
-        .unwrap_or_default()
     }
 
     fn print(&self, job: &PrintJob) -> Result<(), ServiceError> {
@@ -293,14 +292,14 @@ fn configure(file: &std::fs::File, settings: SerialSettings) -> Result<(), Servi
 }
 
 impl SerialService for LinuxSerial {
-    fn ports(&self) -> Vec<String> {
+    fn ports(&self) -> Result<Vec<String>, ServiceError> {
         // A tty with a device behind it is a real port (`ttyS0`, `ttyUSB0`,
         // `ttyACM0`); virtual consoles and pseudo-terminals have none. A
         // legacy `ttyS*` the kernel lists without hardware is filtered by
         // its UART type.
-        let Ok(entries) = std::fs::read_dir("/sys/class/tty") else {
-            return Vec::new();
-        };
+        let entries = std::fs::read_dir("/sys/class/tty").map_err(|error| {
+            ServiceError::new(format!("list /sys/class/tty: {error}")).with_source(error)
+        })?;
         let mut ports: Vec<String> = entries
             .flatten()
             .filter(|entry| entry.path().join("device").exists())
@@ -311,7 +310,7 @@ impl SerialService for LinuxSerial {
             .map(|entry| format!("/dev/{}", entry.file_name().to_string_lossy()))
             .collect();
         ports.sort();
-        ports
+        Ok(ports)
     }
 
     fn open(
@@ -373,7 +372,9 @@ mod tests {
                 .open(&follower, SerialSettings { baud: 1234, ..SerialSettings::default() })
                 .is_err()
         );
-        assert!(LinuxSerial.ports().iter().all(|port| port.starts_with("/dev/tty")));
+        assert!(
+            LinuxSerial.ports().expect("listed").iter().all(|port| port.starts_with("/dev/tty"))
+        );
     }
 
     #[test]
@@ -401,7 +402,7 @@ mod tests {
             // The page tree is compressed; an embedded font shows the text
             // was drawn.
             assert!(String::from_utf8_lossy(&pdf).contains("/Type /Font"), "text was drawn");
-            let _ = LinuxPrinting.printers();
+            LinuxPrinting.printers().expect("listed");
         });
     }
 

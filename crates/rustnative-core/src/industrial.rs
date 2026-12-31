@@ -23,8 +23,12 @@ pub struct PrintJob {
 
 /// Printing.
 pub trait PrintService: Send + Sync {
-    /// The installed printers.
-    fn printers(&self) -> Vec<String>;
+    /// The installed printers; none is an answer, too.
+    ///
+    /// # Errors
+    ///
+    /// They could not be listed, which says nothing of whether there are any.
+    fn printers(&self) -> Result<Vec<String>, ServiceError>;
 
     /// Prints `job`.
     ///
@@ -72,8 +76,12 @@ pub trait SerialPort: Send {
 
 /// Serial ports.
 pub trait SerialService: Send + Sync {
-    /// The ports present (`COM3`).
-    fn ports(&self) -> Vec<String>;
+    /// The ports present (`COM3`); none is an answer, too.
+    ///
+    /// # Errors
+    ///
+    /// They could not be listed, which says nothing of whether there are any.
+    fn ports(&self) -> Result<Vec<String>, ServiceError>;
 
     /// Opens `port` with `settings`.
     ///

@@ -13,14 +13,14 @@
 //! or run while the application does not, goes to the host's scheduler,
 //! `rustnative_core::services::WorkScheduler`, which names jobs instead.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustnative_core::{Background, TaskHandle};
+use rustnative_core::{Background, ServiceError, TaskHandle};
 
 use crate::query::LocalFuture;
 
@@ -28,12 +28,23 @@ use crate::query::LocalFuture;
 /// shared with the host schedulers (`rustnative_core::services::WorkScheduler`).
 pub use rustnative_core::services::WorkConstraints as Constraints;
 
-/// The host's answers about the device.
+/// The host's answers about the device. [`BackgroundWork`] asks for what a
+/// waiting job needs, at each of its checks and on its own thread.
 pub trait Conditions: Send + Sync {
     /// Whether the network is reachable.
-    fn network(&self) -> bool;
+    ///
+    /// # Errors
+    ///
+    /// The host cannot say. A job that needs the network waits then, as it
+    /// does without one, and the log says why.
+    fn network(&self) -> Result<bool, ServiceError>;
     /// Whether the device is on external power.
-    fn charging(&self) -> bool;
+    ///
+    /// # Errors
+    ///
+    /// The host cannot say. A job that needs the power waits then, as it
+    /// does without it, and the log says why.
+    fn charging(&self) -> Result<bool, ServiceError>;
 }
 
 /// Conditions that are whatever they are set to — for tests and hosts
@@ -63,11 +74,11 @@ impl FixedConditions {
 }
 
 impl Conditions for FixedConditions {
-    fn network(&self) -> bool {
-        self.network.load(std::sync::atomic::Ordering::Relaxed)
+    fn network(&self) -> Result<bool, ServiceError> {
+        Ok(self.network.load(std::sync::atomic::Ordering::Relaxed))
     }
-    fn charging(&self) -> bool {
-        self.charging.load(std::sync::atomic::Ordering::Relaxed)
+    fn charging(&self) -> Result<bool, ServiceError> {
+        Ok(self.charging.load(std::sync::atomic::Ordering::Relaxed))
     }
 }
 
@@ -91,6 +102,9 @@ pub struct BackgroundWork {
     waiting: Rc<RefCell<Vec<Waiting>>>,
     ran: Rc<RefCell<VecDeque<String>>>,
     poller: RefCell<Option<TaskHandle>>,
+    /// Whether the log has said that the network, or the power, cannot be
+    /// asked for: once until it can be again.
+    said: [Cell<bool>; 2],
 }
 
 impl fmt::Debug for BackgroundWork {
@@ -117,6 +131,7 @@ impl BackgroundWork {
             waiting: Rc::new(RefCell::new(Vec::new())),
             ran: Rc::new(RefCell::new(VecDeque::new())),
             poller: RefCell::new(None),
+            said: [Cell::new(false), Cell::new(false)],
         });
         let weak = Rc::downgrade(&work);
         let sleeper = background.clone();
@@ -152,8 +167,13 @@ impl BackgroundWork {
     /// Runs every job whose constraints hold now.
     pub fn check(&self) {
         let now = self.background.now();
-        let network = self.conditions.network();
-        let charging = self.conditions.charging();
+        let needed = |needs: fn(&Constraints) -> bool| {
+            self.waiting.borrow().iter().any(|job| needs(&job.constraints))
+        };
+        let network = needed(|constraints| constraints.network)
+            && self.holds(0, "the network", self.conditions.network());
+        let charging = needed(|constraints| constraints.charging)
+            && self.holds(1, "external power", self.conditions.charging());
         let ready = {
             let mut waiting = self.waiting.borrow_mut();
             let (ready, rest): (Vec<_>, Vec<_>) = waiting.drain(..).partition(|job| {
@@ -173,6 +193,21 @@ impl BackgroundWork {
             drop(ran);
             self.background.spawn_local((job.job)());
         }
+    }
+
+    /// Whether `answer` says that `what` is there; one that is no answer is
+    /// logged, once until there is an answer again.
+    fn holds(&self, said: usize, what: &str, answer: Result<bool, ServiceError>) -> bool {
+        let before = self.said[said].replace(answer.is_err());
+        answer.unwrap_or_else(|error| {
+            if !before {
+                rustnative_core::log::error(&format!(
+                    "rustnative-data: the host cannot say whether there is {what}, so the jobs \
+                     that need it wait: {error}"
+                ));
+            }
+            false
+        })
     }
 
     /// The names of the latest jobs started (at most

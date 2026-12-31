@@ -600,7 +600,10 @@ pub(super) fn http_honours_the_platform_policy_and_pins(_: &Instrumentation) {
     let error =
         block_on(pinned.execute(HttpRequest::get("http://example.com/"))).expect_err("pinned");
     assert!(error.to_string().contains("pinned"), "{error}");
-    assert!(AndroidConditions.network(), "this suite runs on a device with a network");
+    assert!(
+        AndroidConditions.network().expect("asked"),
+        "this suite runs on a device with a network"
+    );
     {
         let response =
             block_on(AndroidHttp::new().execute(HttpRequest::get("https://example.com/")))
@@ -1363,7 +1366,7 @@ pub(super) fn images_decode_and_downscale(_: &Instrumentation) {
     let whole = BitmapDecoder.decode(&bmp(), None).expect("decoded");
     assert_eq!((whole.width(), whole.height()), (4, 2));
     assert!(BitmapDecoder.decode(b"not an image", None).is_err());
-    let _ = AndroidConditions.charging();
+    AndroidConditions.charging().expect("asked");
 }
 
 // L8-F2: the codec keeps all of such a picture, whatever the subsampling.

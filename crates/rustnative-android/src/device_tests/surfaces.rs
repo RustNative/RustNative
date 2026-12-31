@@ -549,12 +549,12 @@ pub(super) fn a_constrained_job_runs_through_job_scheduler(instrumentation: &Ins
     });
     AndroidWork::schedule("suite", Constraints { network: true, charging: false, max_delay: None })
         .expect("scheduled");
-    assert!(AndroidWork::is_pending("suite"), "the job waits for its constraints");
+    assert!(AndroidWork::is_pending("suite").expect("asked"), "the job waits for its constraints");
     // Forced, as `adb shell cmd jobscheduler run -f` does: the scheduler
     // starts `RnJobService`, which runs the registered handler.
     instrumentation.shell(&format!("cmd jobscheduler run -f {} {}", package(), job_id("suite")));
     wait("the job to run", || RAN.load(Ordering::SeqCst));
-    wait("the job to finish", || !AndroidWork::is_pending("suite"));
+    wait("the job to finish", || !AndroidWork::is_pending("suite").expect("asked"));
 }
 
 /// The runs of [`a_stopped_job_ends_before_it_runs_again`]: those begun,
@@ -605,7 +605,7 @@ pub(super) fn a_stopped_job_ends_before_it_runs_again(instrumentation: &Instrume
     wait("both to end", || WORKING.load(Ordering::SeqCst) == 0);
     assert_eq!(STOPPED.load(Ordering::SeqCst), 1, "the first run heard that it is stopped");
     assert_eq!(MOST.load(Ordering::SeqCst), 1, "one run at a time");
-    wait("the job to finish", || !AndroidWork::is_pending("suite.long"));
+    wait("the job to finish", || !AndroidWork::is_pending("suite.long").expect("asked"));
 }
 
 pub(super) fn a_job_that_panics_is_tried_again(instrumentation: &Instrumentation) {
@@ -624,7 +624,7 @@ pub(super) fn a_job_that_panics_is_tried_again(instrumentation: &Instrumentation
         instrumentation.shell(&run_command("suite.panics"));
         TRIED.load(Ordering::SeqCst) == 2
     });
-    wait("the job to finish", || !AndroidWork::is_pending("suite.panics"));
+    wait("the job to finish", || !AndroidWork::is_pending("suite.panics").expect("asked"));
 }
 
 // What Android keeps of the job, and not what it was asked.
@@ -644,7 +644,7 @@ pub(super) fn a_job_waits_no_longer_than_it_was_told(_: &Instrumentation) {
         Ok(delay) => assert_eq!(delay, 60_000, "a minute"),
         Err(refused) => {
             assert!(refused.to_string().contains("deadline"), "{refused}");
-            assert!(!AndroidWork::is_pending("late"), "it was refused");
+            assert!(!AndroidWork::is_pending("late").expect("asked"), "it was refused");
         }
     }
 }

@@ -416,8 +416,8 @@ impl rustnative_core::services::WorkScheduler for Forgotten {
     fn cancel(&self, _name: &str) -> Result<(), ServiceError> {
         Ok(())
     }
-    fn is_pending(&self, _name: &str) -> bool {
-        false
+    fn is_pending(&self, _name: &str) -> Result<bool, ServiceError> {
+        Ok(false)
     }
 }
 

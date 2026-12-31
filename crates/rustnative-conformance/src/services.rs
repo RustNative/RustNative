@@ -350,9 +350,9 @@ pub fn work<H: ServiceHost>(host: &H) -> Outcome {
     let Some(work) = services.work() else { return Outcome::Unsupported };
     let name = "rustnative.conformance.sync";
     ok(work.schedule(name, WorkConstraints::default()), "schedule");
-    assert!(work.is_pending(name), "scheduled work is pending");
+    assert!(ok(work.is_pending(name), "is_pending"), "scheduled work is pending");
     ok(work.cancel(name), "cancel");
-    assert!(!work.is_pending(name), "cancelled work is not");
+    assert!(!ok(work.is_pending(name), "is_pending"), "cancelled work is not");
     ok(work.cancel(name), "cancelling work that is not pending");
     Outcome::Passed
 }
@@ -666,8 +666,8 @@ impl WorkScheduler for MemoryWork {
         Ok(())
     }
 
-    fn is_pending(&self, name: &str) -> bool {
-        self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(name)
+    fn is_pending(&self, name: &str) -> Result<bool, ServiceError> {
+        Ok(self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(name))
     }
 }
 

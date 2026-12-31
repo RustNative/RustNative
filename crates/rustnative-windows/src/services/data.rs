@@ -24,18 +24,26 @@ use crate::ffi::Apartment;
 pub struct WindowsConditions;
 
 impl Conditions for WindowsConditions {
-    fn network(&self) -> bool {
+    fn network(&self) -> Result<bool, ServiceError> {
         let mut flags = 0;
         // SAFETY: WinINet writes the connection flags into `flags`.
-        unsafe { InternetGetConnectedState(&raw mut flags, 0) != 0 }
+        Ok(unsafe { InternetGetConnectedState(&raw mut flags, 0) != 0 })
     }
 
-    fn charging(&self) -> bool {
+    fn charging(&self) -> Result<bool, ServiceError> {
         let mut status = SYSTEM_POWER_STATUS::default();
         // SAFETY: Windows fills the structure given.
-        let ok = unsafe { GetSystemPowerStatus(&raw mut status) } != 0;
+        if unsafe { GetSystemPowerStatus(&raw mut status) } == 0 {
+            let error = std::io::Error::last_os_error();
+            let what = format!("GetSystemPowerStatus: {error}");
+            return Err(ServiceError::new(what).with_source(error));
+        }
         // A desktop without a battery reports AC line status 1 as well.
-        ok && status.ACLineStatus == 1
+        match status.ACLineStatus {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(ServiceError::new("Windows does not know whether there is external power")),
+        }
     }
 }
 

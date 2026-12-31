@@ -104,7 +104,11 @@ pub trait WorkScheduler: Send + Sync {
     fn cancel(&self, name: &str) -> Result<(), ServiceError>;
 
     /// Whether job `name` is waiting to run.
-    fn is_pending(&self, name: &str) -> bool;
+    ///
+    /// # Errors
+    ///
+    /// The host's scheduler could not be asked. The job may be waiting.
+    fn is_pending(&self, name: &str) -> Result<bool, ServiceError>;
 }
 
 /// Reading and writing the documents a file dialog chose

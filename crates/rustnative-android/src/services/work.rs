@@ -109,10 +109,13 @@ impl AndroidWork {
     }
 
     /// Whether job `name` is waiting to run.
-    #[must_use]
-    pub fn is_pending(name: &str) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// Android's scheduler could not be asked.
+    pub fn is_pending(name: &str) -> Result<bool, ServiceError> {
         java(Class::Jobs, "pending", "(I)Z", &[Arg::Int(job_id(name))])
-            .is_ok_and(crate::jni_host::Ret::bool)
+            .map(crate::jni_host::Ret::bool)
     }
 }
 
@@ -127,7 +130,7 @@ impl rustnative_core::services::WorkScheduler for AndroidWork {
         Self::cancel(name)
     }
 
-    fn is_pending(&self, name: &str) -> bool {
+    fn is_pending(&self, name: &str) -> Result<bool, ServiceError> {
         Self::is_pending(name)
     }
 }

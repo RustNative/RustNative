@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gtk::gdk_pixbuf;
 use gtk::gio;
 use gtk::prelude::*;
-use rustnative_core::{AppError, ImageData};
+use rustnative_core::{AppError, ImageData, ServiceError};
 use rustnative_data::{Conditions, ImageDecoder, ImageLoader, fitted};
 
 use crate::desktop::picture::{Header, embedded, header, pixels};
@@ -19,11 +19,11 @@ use crate::desktop::picture::{Header, embedded, header, pixels};
 pub struct LinuxConditions;
 
 impl Conditions for LinuxConditions {
-    fn network(&self) -> bool {
-        gio::NetworkMonitor::default().is_network_available()
+    fn network(&self) -> Result<bool, ServiceError> {
+        Ok(gio::NetworkMonitor::default().is_network_available())
     }
 
-    fn charging(&self) -> bool {
+    fn charging(&self) -> Result<bool, ServiceError> {
         // UPower's `OnBattery`; without UPower, what the kernel says of the
         // batteries. A machine with none (a desktop, a container) is on
         // external power, as Windows reports a desktop.
@@ -44,23 +44,33 @@ impl Conditions for LinuxConditions {
             });
         let on_battery = reply
             .and_then(|reply| reply.child_value(0).as_variant())
-            .and_then(|value| value.get::<bool>())
-            .unwrap_or_else(|| discharging(std::path::Path::new("/sys/class/power_supply")));
-        !on_battery
+            .and_then(|value| value.get::<bool>());
+        let on_battery = match on_battery {
+            Some(on_battery) => on_battery,
+            None => discharging(std::path::Path::new("/sys/class/power_supply"))?,
+        };
+        Ok(!on_battery)
     }
 }
 
 /// Whether a battery that powers the machine is discharging, by the kernel's
-/// list of power supplies in `directory`.
-fn discharging(directory: &std::path::Path) -> bool {
-    let Ok(supplies) = std::fs::read_dir(directory) else { return false };
-    supplies.filter_map(Result::ok).any(|supply| {
+/// list of power supplies in `directory`: a machine without the list has none.
+fn discharging(directory: &std::path::Path) -> Result<bool, ServiceError> {
+    let supplies = match std::fs::read_dir(directory) {
+        Ok(supplies) => supplies,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            let what = format!("list {}: {error}", directory.display());
+            return Err(ServiceError::new(what).with_source(error));
+        }
+    };
+    Ok(supplies.filter_map(Result::ok).any(|supply| {
         let says = |file: &str, what: &str| {
             std::fs::read_to_string(supply.path().join(file)).is_ok_and(|text| text.trim() == what)
         };
         // A mouse's or a headset's battery has the scope `Device`.
         says("type", "Battery") && !says("scope", "Device") && says("status", "Discharging")
-    })
+    }))
 }
 
 /// Decodes PNG, JPEG, GIF, BMP, TIFF, ICO and SVG images with gdk-pixbuf's
@@ -489,15 +499,15 @@ mod tests {
                 std::fs::write(directory.join(file), format!("{text}\n")).expect("a file");
             }
         };
-        assert!(!discharging(&root), "no batteries at all");
+        assert!(!discharging(&root).expect("listed"), "no batteries at all");
         supply("AC", &[("type", "Mains")]);
         let mouse = [("type", "Battery"), ("scope", "Device"), ("status", "Discharging")];
         supply("hid", &mouse);
-        assert!(!discharging(&root), "a mouse does not power the machine");
+        assert!(!discharging(&root).expect("listed"), "a mouse does not power the machine");
         supply("BAT0", &[("type", "Battery"), ("status", "Discharging")]);
-        assert!(discharging(&root));
+        assert!(discharging(&root).expect("listed"));
         supply("BAT0", &[("status", "Charging")]);
-        assert!(!discharging(&root));
+        assert!(!discharging(&root).expect("listed"));
         std::fs::remove_dir_all(&root).expect("cleaned up");
     }
 

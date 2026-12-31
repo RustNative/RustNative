@@ -223,7 +223,7 @@ fn an_isolated_worker_talks_over_its_channel_and_cannot_write_the_users_files() 
 fn printers_are_listed_and_print_to_a_file_where_a_document_writer_exists() {
     use rustnative_core::industrial::{PrintJob, PrintService};
     let printing = rustnative_windows::WindowsPrinting;
-    let printers = printing.printers();
+    let printers = printing.printers().unwrap();
     let Some(writer) = printers.iter().find(|name| name.contains("XPS Document Writer")) else {
         eprintln!("no XPS Document Writer on this machine: printing to a file is not checked");
         return;
@@ -245,5 +245,5 @@ fn a_missing_serial_port_is_an_error_not_a_hang() {
     use rustnative_core::industrial::{SerialService, SerialSettings};
     let serial = rustnative_windows::WindowsSerial;
     assert!(serial.open("COM255", SerialSettings::default()).is_err());
-    assert!(!serial.ports().contains(&"COM255".to_owned()));
+    assert!(!serial.ports().unwrap().contains(&"COM255".to_owned()));
 }
