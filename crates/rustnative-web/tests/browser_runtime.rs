@@ -201,7 +201,8 @@ fn a_key_an_input_method_is_composing_with_is_not_the_islands() {
 fn a_held_enter_or_space_presses_once_in_a_browser() {
     let Some(site) = Site::start_with(
         "a_held_enter_or_space_presses_once_in_a_browser",
-        &["Input.dispatchKeyEvent"],
+        // A WebDriver server is given each press whole: it holds no key.
+        &["Input.dispatchKeyEvent with autoRepeat"],
     ) else {
         return;
     };

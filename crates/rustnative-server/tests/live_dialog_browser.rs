@@ -634,7 +634,8 @@ fn a_key_that_closed_a_list_in_a_live_dialog_and_is_held_on_answers_nothing_in_a
     const ALT: u8 = 1;
     let Some(browser) = browser_with_or_skip(
         "a_key_that_closed_a_list_in_a_live_dialog_and_is_held_on_answers_nothing_in_a_browser",
-        &["Input.dispatchKeyEvent"],
+        // A WebDriver server is given each press whole: it holds no key.
+        &["Input.dispatchKeyEvent with autoRepeat"],
     ) else {
         return;
     };
