@@ -596,6 +596,7 @@ process.stdout.write(JSON.stringify(errors));
     assert_eq!(rustnative_web::runtime::RUNTIME_JS.matches("JSON.parse(").count(), 1);
     assert_eq!(rustnative_web::runtime::RUNTIME_LIVE_JS.matches("JSON.parse(").count(), 0);
     assert_eq!(rustnative_web::runtime::RUNTIME_WASM_JS.matches("JSON.parse(").count(), 0);
+    assert_eq!(rustnative_web::runtime::RUNTIME_INSPECT_JS.matches("JSON.parse(").count(), 0);
 }
 
 // The review of the letter that comes late, 3: a frame that threw as it was
@@ -931,9 +932,10 @@ seen.precached = await ask({ url: "/_rn/img/logo.webp", destination: "image" });
 process.stdout.write(JSON.stringify(seen));
 "#;
     let lasts = "public, max-age=31536000, immutable";
-    let names: [fn(&str) -> String; 3] = [
+    let names: [fn(&str) -> String; 4] = [
         rustnative_web::runtime::runtime_url,
         rustnative_web::runtime::runtime_wasm_url,
+        rustnative_web::runtime::runtime_inspect_url,
         rustnative_web::runtime::worker_url,
     ];
     let module = format!("/_rn/{}", rustnative_web::wasm::module_file("app", b"module"));

@@ -278,7 +278,10 @@ rollback are in `docs/web/deploy.md`. The security model is
 - **Inspection.** `(await import(runtime)).inspect("realized")` answers the
   inspection protocol's questions for the page — its elements and their
   rectangles, the element census, and this browser's capabilities against
-  the Web's tables — for any DevTools-protocol client.
+  the Web's tables — for any DevTools-protocol client. It works in
+  production too. What answers is a file of its own (`rn-inspect.js`), which
+  no page loads until it is asked; if it cannot be loaded, the call fails and
+  the page goes on.
 
 ## Testing
 

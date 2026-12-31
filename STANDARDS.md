@@ -2261,9 +2261,9 @@ and newline.
   default, reflection only behind a capability probe, Javadoc on every
   class, the narrowest catch (MEM-7). Enforcement: `javac -Xlint:all
   -Werror` and a broad-catch rule in the Android job **[Owed]**.
-- **JavaScript** (`rn.js`, `rn-live.js`, `rn-wasm.js`, `sw.js`): ES modules, `"use strict"`, no
-  dependencies, no `eval`, `new Function`, `innerHTML`, or
-  `document.write` (none today). Behaviour is held equal to Rust by
+- **JavaScript** (`rn.js`, `rn-live.js`, `rn-wasm.js`, `rn-inspect.js`,
+  `sw.js`): ES modules, `"use strict"`, no dependencies, no `eval`,
+  `new Function`, `innerHTML`, or `document.write` (none today). Behaviour is held equal to Rust by
   `rustnative-web/tests/runtime.rs`. All pass TypeScript's strict check
   (`src/runtime/jsconfig.json` and `jsconfig.sw.json`), where what crossed
   as JSON is `any`. Enforcement: a forbidden-API scan **[Owed]**, equality

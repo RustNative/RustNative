@@ -238,6 +238,16 @@ fn rt() -> String {
     format!("import('{}')", rustnative_web::runtime::runtime_url("/_rn/"))
 }
 
+/// The runtime, its part for live subtrees, and the one that answers a tool's
+/// questions, which no page loads by itself.
+const PARTS: [&str; 3] = ["rn", "rn-live", "rn-inspect"];
+
+/// Whether `page` loaded that `part` of the runtime.
+fn loaded(page: &rustnative_web_testing::Page, part: &str) -> bool {
+    let files = "performance.getEntriesByType('resource')";
+    page.eval(&format!("{files}.some((it) => it.name.includes('/{part}.'))")).unwrap() == true
+}
+
 /// A computed style property of the element whose id ends in `key`.
 fn computed(page: &rustnative_web_testing::Page, key: &str, property: &str) -> String {
     page.eval(&format!(
@@ -302,11 +312,18 @@ fn the_web_column_of_the_checklist_in_a_browser() {
 
     // Row 26: the page answers the inspection protocol: the backend, its
     // realized elements with their rectangles, the element census, and its
-    // capability and style tables.
+    // capability and style tables. The page did not load what answers: the
+    // first question does.
+    assert_eq!(PARTS.map(|part| loaded(&page, part)), [true, false, false]);
     let ask = |request: &str| {
         page.eval(&format!("(async () => (await {}).inspect('{request}'))()", rt())).unwrap()
     };
     assert_eq!(ask("hello")["backend"], "web");
+    assert_eq!(PARTS.map(|part| loaded(&page, part)), [true, false, true]);
+    assert_eq!(
+        ask("elsewhere"),
+        json!({ "error": "the browser runtime does not answer `elsewhere`" })
+    );
     let realized = ask("realized");
     let grab = realized
         .as_array()
@@ -420,6 +437,9 @@ fn the_browsers_safe_area_is_the_sessions() {
     .unwrap();
     page.emulate(None, Some(844)).unwrap();
     shows("0 59 21 47");
+
+    // Nor does a page with a live subtree load what answers a tool (row 26).
+    assert_eq!(PARTS.map(|part| loaded(&page, part)), [true, true, false]);
 }
 
 /// Rows 11 and 21: a length in `rem` is that of the text size the person set

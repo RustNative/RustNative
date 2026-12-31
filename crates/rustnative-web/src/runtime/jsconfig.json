@@ -10,5 +10,5 @@
     "lib": ["esnext", "dom", "dom.iterable"],
     "types": []
   },
-  "files": ["rn.js", "rn-live.js", "rn-wasm.js", "rebuild.js", "globals.d.ts"]
+  "files": ["rn.js", "rn-live.js", "rn-wasm.js", "rn-inspect.js", "rebuild.js", "globals.d.ts"]
 }

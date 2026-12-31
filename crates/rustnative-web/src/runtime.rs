@@ -23,6 +23,11 @@ pub const RUNTIME_LIVE_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/rn-liv
 /// which it loads from beside itself where a page has one.
 pub const RUNTIME_WASM_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/rn-wasm.js"));
 
+/// `rn-inspect.js`, as shipped: the runtime's part that answers the inspection
+/// protocol, which it loads from beside itself when it is first asked. No page
+/// loads it by itself.
+pub const RUNTIME_INSPECT_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/rn-inspect.js"));
+
 /// `sw.js`, the service worker (`crate::pwa`), shipped as `rn.js` is,
 /// before its build's values are written in.
 pub const SW_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/sw.js"));
@@ -33,7 +38,8 @@ pub const SW_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/sw.js"));
 pub fn hash() -> &'static str {
     static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     HASH.get_or_init(|| {
-        crate::hash::class_name("", &[RUNTIME_JS, RUNTIME_LIVE_JS, RUNTIME_WASM_JS].concat())
+        let parts = [RUNTIME_JS, RUNTIME_LIVE_JS, RUNTIME_WASM_JS, RUNTIME_INSPECT_JS];
+        crate::hash::class_name("", &parts.concat())
     })
 }
 
@@ -57,6 +63,13 @@ pub fn runtime_live_url(base: &str) -> String {
 #[must_use]
 pub fn runtime_wasm_url(base: &str) -> String {
     format!("{base}rn-wasm.{}.js", hash())
+}
+
+/// The URL below `base` of the runtime's part that answers the inspection
+/// protocol ([`RUNTIME_INSPECT_JS`]), found by its name as well.
+#[must_use]
+pub fn runtime_inspect_url(base: &str) -> String {
+    format!("{base}rn-inspect.{}.js", hash())
 }
 
 /// The Web Worker script a worker-run WebAssembly subtree starts: it imports

@@ -113,6 +113,11 @@ fn a_custom_element_on_a_plain_page() {
     page.wait_until(&format!("{value} === '21'"), WAIT).unwrap();
     assert_eq!(page.eval("before.state.count").unwrap(), 20, "the one that is over heard nothing");
 
+    // A tool's question loads its part of the runtime from the same files.
+    let runtime = rustnative_web::runtime::runtime_url("/_rn/");
+    let hello = format!("import('{runtime}').then((rn) => rn.inspect('hello'))");
+    assert_eq!(page.eval(&hello).unwrap()["backend"], "web");
+
     // Its rules applied, through the object model the policy allows.
     assert_eq!(
         page.eval(

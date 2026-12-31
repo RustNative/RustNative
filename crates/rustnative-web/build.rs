@@ -17,7 +17,7 @@ use std::path::Path;
 
 fn main() -> Result<()> {
     let out = std::env::var_os("OUT_DIR").ok_or_else(|| Error::other("no OUT_DIR"))?;
-    for name in ["rn.js", "rn-live.js", "rn-wasm.js", "rebuild.js", "sw.js"] {
+    for name in ["rn.js", "rn-live.js", "rn-wasm.js", "rn-inspect.js", "rebuild.js", "sw.js"] {
         let source = format!("src/runtime/{name}");
         println!("cargo:rerun-if-changed={source}");
         let text = std::fs::read_to_string(&source)?;

@@ -156,7 +156,7 @@ found many groups later has no single change to point at.
 | `runtime_js_kb` | The browser runtime alone (`rn.js` as shipped, without comments, indentation and types), which every page with an island shares. |
 | `runtime_live_js_kb` | The runtime's part for live subtrees (`rn-live.js` as shipped), which a page with one loads beside it; `route_script_kb` counts both on such a route. |
 | `runtime_wasm_js_kb` | The runtime's part for WebAssembly subtrees (`rn-wasm.js` as shipped), which a page with one loads beside it; `route_script_kb` counts both on such a route. |
-| `runtime_all_js_kb` | All parts of the runtime together, which a page with a live and a WebAssembly subtree loads: what goes from one part to another is counted here all the same. |
+| `runtime_all_js_kb` | All parts of the runtime together, which a page with a live and a WebAssembly subtree loads: what goes from one part to another is counted here all the same. Not counted: `rn-inspect.js`, which answers a tool's questions and is loaded by the first one; that no page loads it by itself is tested. |
 | `unrelated_routes_script_growth_kb` | What ten unrelated routes, each with a heavy module, add to it (0: each route loads only its own modules). |
 | `startup_ms` | Navigation to the islands being ready, on CPU x4, 150 ms latency, 1.6 Mb/s. |
 | `lcp_ms` | Largest contentful paint on that profile. |

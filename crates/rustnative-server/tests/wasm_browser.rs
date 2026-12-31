@@ -467,6 +467,15 @@ fn webassembly_subtrees_in_a_browser() {
         })
         .collect();
     let [js, wasm, worker] = [&pages[0], &pages[1], &pages[2]];
+    // None loads what answers a tool's questions.
+    let part = |name| {
+        let loaded = "performance.getEntriesByType('resource')";
+        format!("{loaded}.some((entry) => entry.name.includes('/{name}.'))")
+    };
+    for page in &pages {
+        assert_eq!(page.eval(&part("rn")).unwrap(), true);
+        assert_eq!(page.eval(&part("rn-inspect")).unwrap(), false);
+    }
     assert_eq!(js.eval(fetched_wasm).unwrap(), false, "the JavaScript page loads no module");
     assert_eq!(wasm.eval(fetched_wasm).unwrap(), true);
     assert_eq!(

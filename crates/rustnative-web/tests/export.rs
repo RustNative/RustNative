@@ -746,6 +746,12 @@ fn an_exported_site_works_from_a_static_host() {
     page.click("#i0-bump").unwrap();
     page.wait_until("document.getElementById('i0-total').textContent === 'Tally: 3'", WAIT)
         .unwrap();
+    // A tool can ask the page: the file it loads for that is in the export.
+    let realized =
+        "import(document.querySelector('script[src]').src).then((rn) => rn.inspect('realized'))";
+    let realized = page.eval(realized).unwrap();
+    let tally = realized.as_array().unwrap().iter().find(|object| object["handle"] == "i0-tally");
+    assert_eq!(tally.expect("the island's row")["key"], "tally");
     // The stylesheet applied: the row is a flex row.
     assert_eq!(
         page.eval("getComputedStyle(document.getElementById('i0-tally')).display").unwrap(),
@@ -841,7 +847,7 @@ fn an_exported_site_has_and_counts_the_runtimes_part_for_webassembly_subtrees() 
     assert_eq!((bytes.as_slice(), report.routes[0].wasm_bytes), (&b"module"[..], 6));
     assert!(html.contains(&module), "the page names the module of its own build: {html}");
     assert!(!headers.contains("/_rn/w/"), "it is kept as every other script is: {headers}");
-    for url in [url, module] {
+    for url in [url, module, rustnative_web::runtime::runtime_inspect_url("/_rn/")] {
         assert!(worker.contains(&url), "{url} is there without a connection: {worker}");
     }
 }

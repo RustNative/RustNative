@@ -3070,6 +3070,64 @@ self.onmessage = ({ data }) => {
     assert_eq!(page.eval("failures").unwrap(), json!([]));
 }
 
+// What answers a tool's questions is loaded by the first one. Where it cannot
+// be (no connection, or a server of another build by now), who asked is told,
+// and the page knows nothing of it.
+#[test]
+fn a_question_that_cannot_be_answered_fails_and_leaves_the_page_alone() {
+    let test = "a_question_that_cannot_be_answered_fails_and_leaves_the_page_alone";
+    let Some(site) = Site::start(test) else { return };
+    site.page("/p", "", &[log(0, 0)]);
+    let page = site.open("/p");
+    let ask = |request: &Value| {
+        let asked = format!("import('/rn.js').then((rn) => rn.inspect({request}))");
+        page.eval(&format!("{asked}.catch((error) => ({{ failed: error instanceof Error }}))"))
+            .unwrap()
+    };
+    page.eval(
+        "globalThis.told = []; \
+         for (const type of ['rn:failure', 'rn:mismatch']) document.addEventListener(type, () => told.push(type)); \
+         for (const type of ['error', 'unhandledrejection']) addEventListener(type, () => told.push(type)); \
+         globalThis.before = document.documentElement.outerHTML; null",
+    )
+    .unwrap();
+    assert_eq!(ask(&json!("hello")), json!({ "failed": true }), "the server has no such file");
+    assert_eq!(page.eval("told").unwrap(), json!([]));
+    assert_eq!(page.eval("before === document.documentElement.outerHTML").unwrap(), true);
+    page.eval("document.getElementById('i0-add').click()").unwrap();
+    page.wait_until("document.getElementById('i0-count').textContent === '1'", WAIT).unwrap();
+
+    // Where it is there, each question in both forms, of the shipped files.
+    let part = rustnative_web::runtime::RUNTIME_INSPECT_JS;
+    site.server.set("/rn-inspect.js", Response::ok("text/javascript", part));
+    let table = rustnative_web::answers::inspection_table();
+    let config = json!({ "version": "v1", "assets": "/" });
+    site.server.set("/inspect.json", Response::ok("application/json", table.to_string()));
+    site.page_of(&config, "/rn.js", "/q", "", &[log(0, 0)]);
+    page.goto(&site.server.url("/q")).unwrap();
+    ready(&page);
+    let hello = json!({ "version": 1, "backend": "web", "windows": [0] });
+    assert_eq!(ask(&json!("hello")), hello);
+    assert_eq!(ask(&json!({ "request": "hello" })), hello);
+    let realized = ask(&json!("realized"));
+    let count = realized.as_array().unwrap().iter().find(|it| it["handle"] == "i0-count").unwrap();
+    assert_eq!((&count["node"], &count["key"]), (&json!("count"), &json!("count")));
+    assert_eq!(count["rect"].as_array().unwrap().len(), 4);
+    let lifetimes = ask(&json!("lifetimes"));
+    assert_eq!(lifetimes["live"], realized.as_array().unwrap().len());
+    assert!(lifetimes["created"].as_u64() >= lifetimes["live"].as_u64(), "{lifetimes}");
+    let capabilities = ask(&json!("capabilities"));
+    let known =
+        ["advertised", "refused"].map(|field| capabilities[field].as_array().unwrap().len());
+    assert_eq!(known.iter().sum::<usize>(), table["all"].as_array().unwrap().len());
+    assert_eq!(capabilities["style"], table["style"]);
+    for unknown in [json!("elsewhere"), json!({ "request": "elsewhere" })] {
+        let said = "the browser runtime does not answer `elsewhere`";
+        assert_eq!(ask(&unknown), json!({ "error": said }));
+    }
+    assert_eq!(ask(&Value::Null)["error"], "the browser runtime does not answer `null`");
+}
+
 /// A live island, and the script that is its server ([`FAKE_SESSION`]).
 fn held(index: usize) -> (Value, String) {
     let fake = format!("<script>{}</script>", FAKE_SESSION.replace("ELEMENT", "null"));

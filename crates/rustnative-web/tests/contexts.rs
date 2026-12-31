@@ -579,6 +579,7 @@ fn no_script_is_evaluated_from_text() {
         ("rn.js", rustnative_web::runtime::RUNTIME_JS),
         ("rn-live.js", rustnative_web::runtime::RUNTIME_LIVE_JS),
         ("rn-wasm.js", rustnative_web::runtime::RUNTIME_WASM_JS),
+        ("rn-inspect.js", rustnative_web::runtime::RUNTIME_INSPECT_JS),
         ("sw.js", rustnative_web::runtime::SW_JS),
         ("worker", worker.as_str()),
         ("client module", module),

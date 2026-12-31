@@ -43,15 +43,16 @@ route_script_kb = { max = 134.5, tolerance = 0.05 }          # 134.5
 # ahead is not shown after a write, and an effect that fails takes no other with
 # it.
 # 134: its part for live subtrees is a file of its own.
-runtime_js_kb = { max = 134, tolerance = 0 }                 # 133.8
+runtime_js_kb = { max = 134, tolerance = 0 }                 # 132.4
 # What a page with a live subtree loads beside it (`rn-live.js`).
 runtime_live_js_kb = { max = 14.5, tolerance = 0 }           # 14.3
 # What a page with a WebAssembly subtree loads beside it (`rn-wasm.js`).
 # 10: it tells a module what the browser is like.
 runtime_wasm_js_kb = { max = 10, tolerance = 0 }             # 9.7
 # All of them, which a page with both kinds of subtree loads: a change that
-# moves code from one to another gains nothing here.
-runtime_all_js_kb = { max = 158, tolerance = 0 }             # 157.8
+# moves code from one to another gains nothing here. `rn-inspect.js` is not
+# among them: no page loads it, only a tool that asks one.
+runtime_all_js_kb = { max = 158, tolerance = 0 }             # 156.4
 # What ten unrelated routes with a heavy module add to it: nothing, since
 # each route loads only its own modules.
 unrelated_routes_script_growth_kb = { max = 0, tolerance = 0 }  # 0

@@ -16,6 +16,7 @@
 //
 // What only some pages need is in files beside it, which they name: `rn-live.js`
 // for subtrees held on the server, `rn-wasm.js` for WebAssembly ones.
+// `rn-inspect.js` answers a tool's questions, and is loaded by the first one.
 //
 // Nothing here runs at import: the page's bootstrap calls `start()`.
 
@@ -2072,7 +2073,7 @@ const PROPERTIES = { value: "value", checked: "checked", selected: "selected", o
 /// for the inspection protocol's lifetimes (`inspect`). The server's markup
 /// an island adopts is counted when the page starts.
 /** @type {Record<string, any>} */
-const census = { created: 0 };
+export const census = { created: 0 };
 
 /// Creates the DOM for an element.
 /** @param {any} element @param {boolean} [svg] */
@@ -4594,56 +4595,13 @@ export function applyTokens(tokens) {
   for (const [name, value] of Object.entries(tokens)) style.setProperty(`--${name}`, String(value));
 }
 
-/// Answers the inspection protocol (Milestone 44) for this page, in the
-/// shapes a native backend's inspection server replies with: `hello`,
-/// `realized` (each framework element, its tag, and its rectangle in its
-/// parent's), `lifetimes` (the element census), and `capabilities` (what
-/// this browser offers, against the Web's capability and style tables).
-/// Any DevTools-protocol client reaches it by evaluating
-/// `(await import(runtime)).inspect("realized")`.
-/** @param {any} request */
-export async function inspect(request) {
-  const kind = isText(request) ? request : request && request.request;
-  const elements = () => islands.filter(Boolean).flatMap((island) =>
-    [...document.querySelectorAll(`[id^="${island.scope}"]`)].map((element) => [island, element]));
-  switch (kind) {
-    case "hello":
-      return { version: 1, backend: "web", windows: [0] };
-    case "realized":
-      return elements().map(([island, element]) => {
-        const box = rectOf(element);
-        const parent = element.parentElement ? rectOf(element.parentElement) : { left: 0, top: 0 };
-        const key = element.id.slice(island.scope.length);
-        return {
-          node: key,
-          key,
-          host_type: `<${element.localName}>`,
-          handle: element.id,
-          rect: [box.left - parent.left, box.top - parent.top, box.width, box.height].map(Math.round),
-        };
-      });
-    case "lifetimes": {
-      const live = elements().length;
-      return { created: maxOf(census.created, live), destroyed: maxOf(0, census.created - live), live, recent: [] };
-    }
-    case "capabilities": {
-      const table = decoded(await (await fetch(`${config.assets}inspect.json`)).text());
-      const effects = await caps();
-      const advertised = new Set(table.document);
-      for (const [effect, name] of table.effects) if (effects.includes(effect)) advertised.add(name);
-      return {
-        backend: "web",
-        advertised: [...advertised].sort(),
-        refused: table.all.filter((/** @type {string} */ name) => !advertised.has(name)).map((/** @type {unknown} */ what) => ({ what, why: "this browser does not offer it, or the web backend does not realize it" })),
-        style: table.style,
-        units: table.units,
-        services: [],
-      };
-    }
-    default:
-      return { error: `the browser runtime does not answer \`${kind}\`` };
-  }
-}
+/// Answers the inspection protocol (Milestone 44) for this page. Any
+/// DevTools-protocol client reaches it by evaluating
+/// `(await import(runtime)).inspect("realized")`. What answers is a part that
+/// no page loads until it is asked (`rn-inspect.js`); if it cannot be loaded,
+/// the call fails and the page goes on.
+/** @param {any} request @returns {Promise<any>} */
+export const inspect = async (request) => (await part("inspect")).inspect(request);
 
 export function metrics() {
   return { ...vitals };

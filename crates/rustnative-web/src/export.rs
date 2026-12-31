@@ -274,6 +274,10 @@ impl Site {
             &crate::runtime::runtime_wasm_url("/_rn/"),
             crate::runtime::RUNTIME_WASM_JS.as_bytes().to_vec(),
         )?;
+        files.add(
+            &crate::runtime::runtime_inspect_url("/_rn/"),
+            crate::runtime::RUNTIME_INSPECT_JS.as_bytes().to_vec(),
+        )?;
         files
             .add(&crate::runtime::worker_url("/_rn/"), crate::runtime::worker_js().into_bytes())?;
         for (file, bytes) in modules {

@@ -13,12 +13,15 @@
 
 use std::process::Command;
 
-use rustnative_web::runtime::{REBUILD_JS, RUNTIME_JS, RUNTIME_LIVE_JS, RUNTIME_WASM_JS, SW_JS};
+use rustnative_web::runtime::{
+    REBUILD_JS, RUNTIME_INSPECT_JS, RUNTIME_JS, RUNTIME_LIVE_JS, RUNTIME_WASM_JS, SW_JS,
+};
 
 const RN_SOURCE: &str = include_str!("../src/runtime/rn.js");
 const REBUILD_SOURCE: &str = include_str!("../src/runtime/rebuild.js");
 const LIVE_SOURCE: &str = include_str!("../src/runtime/rn-live.js");
 const WASM_SOURCE: &str = include_str!("../src/runtime/rn-wasm.js");
+const INSPECT_SOURCE: &str = include_str!("../src/runtime/rn-inspect.js");
 const SW_SOURCE: &str = include_str!("../src/runtime/sw.js");
 
 #[rustnative_web::client]
@@ -48,6 +51,7 @@ fn only_comments_types_and_indentation_are_dropped() {
         (REBUILD_SOURCE, REBUILD_JS),
         (LIVE_SOURCE, RUNTIME_LIVE_JS),
         (WASM_SOURCE, RUNTIME_WASM_JS),
+        (INSPECT_SOURCE, RUNTIME_INSPECT_JS),
         (SW_SOURCE, SW_JS),
     ] {
         assert!(shipped.len() < source.len());
@@ -91,6 +95,8 @@ fn the_shipped_runtime_parses_and_exports_what_the_source_does() {
         ("live-shipped.mjs", RUNTIME_LIVE_JS),
         ("wasm-source.mjs", WASM_SOURCE),
         ("wasm-shipped.mjs", RUNTIME_WASM_JS),
+        ("inspect-source.mjs", INSPECT_SOURCE),
+        ("inspect-shipped.mjs", RUNTIME_INSPECT_JS),
         ("sw-source.js", SW_SOURCE),
         ("sw-shipped.js", SW_JS),
     ] {
@@ -105,7 +111,7 @@ const both = (name) => Promise.all([import(`./${name}source.mjs`), import(`./${n
 const shape = (m) => Object.keys(m).sort().map((k) => `${k}:${typeof m[k]}:${m[k]?.length}`).join("\n");
 const all = await Promise.all(["", "rebuild-"].map(both));
 // Called with the runtime, a part gives what it has.
-for (const name of ["live-", "wasm-"]) all.push((await both(name)).map((part, at) => part.default(all[0][at])));
+for (const name of ["live-", "wasm-", "inspect-"]) all.push((await both(name)).map((part, at) => part.default(all[0][at])));
 // Of a class, what each of its instances has.
 all.push(all[2].map(({ prototype }) => Object.fromEntries(Object.getOwnPropertyNames(prototype).map((name) => [name, prototype[name]]))));
 const said = all.map(([a, b]) =>
@@ -121,26 +127,29 @@ process.stdout.write(said.join());
     let _ = std::fs::remove_dir_all(&directory);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(stdout, "same,same,same,same,same");
+    assert_eq!(stdout, "same,same,same,same,same,same");
 }
 
 // Each part finds the others by the hash in its own name: with one that only
 // some of them made, a page of an earlier build would take a later part.
 #[test]
 fn the_parts_of_the_runtime_are_named_by_what_all_of_them_hold() {
-    use rustnative_web::runtime::{hash, runtime_live_url, runtime_url, runtime_wasm_url};
-    let all = [RUNTIME_JS, RUNTIME_LIVE_JS, RUNTIME_WASM_JS].concat();
+    use rustnative_web::runtime::{
+        hash, runtime_inspect_url, runtime_live_url, runtime_url, runtime_wasm_url,
+    };
+    let all = [RUNTIME_JS, RUNTIME_LIVE_JS, RUNTIME_WASM_JS, RUNTIME_INSPECT_JS].concat();
     let hash = hash();
     assert_eq!(hash, rustnative_web::hash::class_name("", &all));
     assert_eq!(
-        [runtime_url("/"), runtime_live_url("/"), runtime_wasm_url("/")],
-        ["rn", "rn-live", "rn-wasm"].map(|part| format!("/{part}.{hash}.js"))
+        [runtime_url("/"), runtime_live_url("/"), runtime_wasm_url("/"), runtime_inspect_url("/")],
+        ["rn", "rn-live", "rn-wasm", "rn-inspect"].map(|part| format!("/{part}.{hash}.js"))
     );
 }
 
 /// `runtime_js_kb` (`budgets/web.toml`) counts the runtime,
 /// `runtime_live_js_kb` and `runtime_wasm_js_kb` what a page with a live or a
-/// WebAssembly subtree loads beside it, `runtime_all_js_kb` all of them, and
+/// WebAssembly subtree loads beside it, `runtime_all_js_kb` all of them (not
+/// `rn-inspect.js`, which no page loads until a tool asks), and
 /// `route_script_kb` the runtime and the home route's island module, as
 /// `examples/web-bench` measures it in a browser: the runtime and the smallest
 /// island module must fit under its `max`.

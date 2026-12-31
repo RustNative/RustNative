@@ -114,12 +114,17 @@ impl CustomElement {
     }
 
     /// Every file a host serves for it, by path: its script, the runtime,
-    /// and the component's module.
+    /// what the runtime loads if a tool inspects the page, and the component's
+    /// module.
     #[must_use]
     pub fn files(&self) -> Vec<(String, Vec<u8>)> {
         vec![
             (format!("/_rn/e/{}.js", self.tag), self.script().into_bytes()),
             (crate::runtime::runtime_url("/_rn/"), crate::runtime::RUNTIME_JS.as_bytes().to_vec()),
+            (
+                crate::runtime::runtime_inspect_url("/_rn/"),
+                crate::runtime::RUNTIME_INSPECT_JS.as_bytes().to_vec(),
+            ),
             (self.module.url("/_rn/"), self.module.js.as_bytes().to_vec()),
         ]
     }

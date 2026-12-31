@@ -1133,8 +1133,11 @@ fn only_a_page_with_a_webassembly_subtree_asks_for_the_runtimes_part_for_one() {
     let preload = format!("<link rel=\"modulepreload\" href=\"{part}\">");
     let html = render(Page::new::<InTheBrowser>(head(), ()), &cx("/")).html;
     assert_eq!(html.matches(&preload).count(), 1, "{html}");
+    // No page asks for the part that answers a tool's questions.
+    let inspect = rustnative_web::runtime::runtime_inspect_url("/_rn/");
+    assert!(!html.contains(&inspect), "{html}");
     let html = render(Page::new::<WithIsland>(head(), 0), &cx("/")).html;
-    assert!(!html.contains(&part), "{html}");
+    assert!(!html.contains(&part) && !html.contains(&inspect), "{html}");
 }
 
 in_steps!(LiveLater, [1], |at, context| {
