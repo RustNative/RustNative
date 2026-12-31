@@ -91,11 +91,20 @@ pub(crate) struct PointerFrame {
     pub(crate) time: i64,
 }
 
+/// Where Android put the focus as a view that had it went, was hidden or was
+/// disabled: outside touch mode at the first view that takes it. No person
+/// went there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Fell(pub(crate) Option<NodeId>);
+
 /// One window's input state.
 #[derive(Debug, Default)]
 pub(crate) struct InputState {
     /// The node with input focus.
     pub(crate) focused: Option<NodeId>,
+    /// Where a render left the focus that it took from a node, until the
+    /// components are told.
+    pub(crate) fell: Option<Fell>,
     /// The keys a shortcut took that are still down, by Android's codes.
     pub(crate) taken: Vec<i32>,
     /// Whether the press of Tab that is down was told as a key (`keys::steps`).

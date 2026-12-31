@@ -319,7 +319,7 @@ mod platform {
 
     use super::{Capture, Raw};
     use crate::Error;
-    use crate::input::PointerFrame;
+    use crate::input::{Fell, PointerFrame};
     use crate::jni_host::{Arg, Class, call_static};
     use crate::registry::WindowRegistry;
 
@@ -794,9 +794,11 @@ mod platform {
                         continue;
                     };
                     // Android is asked who has it: the person may have gone
-                    // elsewhere since. A view that a touch may not give the
-                    // focus keeps it from being moved.
-                    if renderer.focused(root)? == from
+                    // elsewhere since, but not where a render left it. A view
+                    // that a touch may not give the focus keeps it from being
+                    // moved.
+                    let at = renderer.focused(root)?;
+                    if (at == from || runtime.input.fell == Some(Fell(at)))
                         && let Some(view) = renderer.view(node)
                     {
                         let view = [Arg::Obj(view)];

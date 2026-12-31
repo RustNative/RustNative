@@ -489,6 +489,83 @@ pub(super) fn tab_stops_at_the_current_row_and_all_can_be_pressed(
     seen_is("!row-2 !row-1");
 }
 
+/// Three buttons, and what its component hears of the focus. Keys pressed at
+/// `one` take it away (`g`), hide it (`h`) or disable it (`d`), and ask for the
+/// focus at `two`; `b` has it back, and asks for it there.
+struct Gone {
+    way: char,
+    input: Option<InputRequests>,
+    seen: Vec<String>,
+}
+
+impl Component for Gone {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { way: 'b', input: None, seen: Vec::new() }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let one = Node::button("one", "One").hidden(self.way == 'h').disabled(self.way == 'd');
+        let mut nodes = vec![Node::button("before", "Before")];
+        nodes.extend((self.way != 'g').then_some(one));
+        nodes.push(Node::button("two", "Two"));
+        nodes.push(Node::label("seen", self.seen.join(" ")));
+        Node::column("root", nodes)
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.input = Some(context.input());
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::FocusGained { target } => {
+                self.seen.push(format!("+{}", target.local_key().unwrap_or_default()));
+            }
+            Event::KeyDown { key: rustnative_core::KeyCode::Character(key), .. } => {
+                self.way = key;
+                if let Some(input) = &self.input {
+                    input.focus(if key == 'b' { "one" } else { "two" });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+// Android gives the focus of a view that goes to the first that takes it, which
+// was taken for the person: what the component asked for was dropped.
+pub(super) fn a_button_that_goes_hands_the_focus_to_the_one_asked_for(
+    instrumentation: &Instrumentation,
+) {
+    /// `KeyEvent.KEYCODE_A`, which the alphabet follows.
+    const A: i32 = 29;
+    let _keys = (instrumentation.touch_mode(false), instrumentation.past_keyboard());
+    on_main(|| {
+        let window = Window::new("Gone", Size::new(360, 400));
+        keep(Harness::launch(Application::new(Gone::new(()), window)));
+    });
+    instrumentation.wait_idle();
+    instrumentation.tab(0);
+    instrumentation.tab(0);
+    let mut wanted = "+before +one".to_owned();
+    for (key, to) in [('g', "two"), ('b', "one"), ('h', "two"), ('b', "one"), ('d', "two")] {
+        let code = A + i32::from(u8::try_from(key).expect("a letter") - b'a');
+        call(&instrumentation.0, "sendKeyDownUpSync", "(I)V", &[Arg::Int(code)]).expect("a key");
+        wanted = format!("{wanted} +{to}");
+        let shown = wanted.clone();
+        instrumentation.wait_for(&wanted, Duration::from_secs(5), move || {
+            with_kept(|harness| {
+                harness.pump();
+                harness.text("seen").as_deref() == Some(shown.as_str())
+            })
+        });
+    }
+}
+
 /// A tab bar between two buttons, and what its component hears of the focus
 /// and of a chosen tab. Keys change it: `r` its last label, `n` adds a tab
 /// at the end and `x` takes that away, `f` takes the first, and `d` disables it

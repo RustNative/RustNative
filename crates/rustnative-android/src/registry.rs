@@ -593,6 +593,7 @@ impl WindowRegistry {
         };
         let now = renderer.focused(root)?;
         let before = std::mem::replace(&mut runtime.input.focused, now);
+        runtime.input.fell = None;
         if before == now {
             return Ok(());
         }
@@ -782,6 +783,7 @@ impl WindowRegistry {
             return Ok(false);
         };
         let mut told = false;
+        let had = renderer.focused(root)?;
         let realized = renderer.render(tree, theme, direction, root, size, |tree, views| {
             let tell = |event| told |= tell(application, window, event);
             crate::surface::withdraw(activity, tree, |tag| views.node_for_tag(tag), density, tell)
@@ -794,6 +796,9 @@ impl WindowRegistry {
         // it. Nobody heard: said in a later turn, so that a component whose
         // answer moves the focus again, for ever, leaves input its turns.
         let focused = renderer.focused(root)?;
+        if focused != had {
+            runtime.input.fell = Some(crate::input::Fell(focused));
+        }
         if focused != runtime.input.focused {
             post_later(Work::FocusMoved(window));
         }

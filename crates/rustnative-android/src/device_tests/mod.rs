@@ -474,6 +474,10 @@ const TESTS: &[(&str, Test)] = &[
         input::tab_stops_at_the_current_row_and_all_can_be_pressed,
     ),
     (
+        "input::a_button_that_goes_hands_the_focus_to_the_one_asked_for",
+        input::a_button_that_goes_hands_the_focus_to_the_one_asked_for,
+    ),
+    (
         "input::a_tab_bar_is_one_stop_and_the_arrows_go_along_it",
         input::a_tab_bar_is_one_stop_and_the_arrows_go_along_it,
     ),
