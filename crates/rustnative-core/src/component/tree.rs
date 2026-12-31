@@ -622,7 +622,7 @@ impl ComponentTree {
             self.update_visibility_of(&rendered);
             let (above, parents, paths) = (&self.above, &self.parents, &self.paths);
             self.commands.order_by(self.placed_again.drain(..), |owner| {
-                place_of(owner, above, parents, paths)
+                place_of(owner, above.get(&owner), parents, paths)
             });
             self.resolve_styles();
             self.commit_effects();
@@ -1688,13 +1688,13 @@ impl ComponentTree {
 
     /// Whether `component` is, or is in, the dialog at `dialog`.
     fn is_in(&self, component: ComponentId, dialog: Option<&[usize]>) -> bool {
-        let place = self.above.get(&component).zip(dialog);
+        let place = self.above_of(component).zip(dialog);
         place.is_some_and(|(place, dialog)| place.path.starts_with(dialog))
     }
 
     /// Whether `component` is that dialog itself.
     fn is_at(&self, component: ComponentId, dialog: Option<&[usize]>) -> bool {
-        let place = self.above.get(&component).zip(dialog);
+        let place = self.above_of(component).zip(dialog);
         place.is_some_and(|(place, dialog)| place.path == dialog)
     }
 
@@ -1750,7 +1750,7 @@ impl ComponentTree {
     fn shortcut_binders(&self) -> Vec<ComponentId> {
         let mut binders = self.commands.binders().collect::<Vec<_>>();
         binders.sort_by_cached_key(|owner| {
-            (place_of(*owner, &self.above, &self.parents, &self.paths), *owner)
+            (place_of(*owner, self.above_of(*owner), &self.parents, &self.paths), *owner)
         });
         binders
     }
@@ -3697,16 +3697,16 @@ fn enter_of(view: &Node, id: NodeId) -> Option<bool> {
     }
 }
 
-/// Where `owner` sits in the window, for tree order (see
+/// Where `owner`, recorded at `above`, sits in the window, for tree order (see
 /// [`crate::command::Place`]).
 fn place_of(
     owner: ComponentId,
-    above: &HashMap<ComponentId, Above>,
+    above: Option<&Above>,
     parents: &HashMap<ComponentId, ComponentId>,
     paths: &HashMap<ComponentId, String>,
 ) -> crate::command::Place {
     let depth = std::iter::successors(Some(owner), |id| parents.get(id).copied()).count();
-    match above.get(&owner) {
+    match above {
         Some(place) => (false, place.path.clone(), depth, String::new()),
         None => (true, Vec::new(), depth, paths.get(&owner).cloned().unwrap_or_default()),
     }

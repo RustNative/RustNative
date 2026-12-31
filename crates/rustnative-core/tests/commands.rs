@@ -1178,6 +1178,145 @@ fn what_a_dialog_was_given_to_show_takes_a_key_before_it() {
     }
 }
 
+/// A component without a node of its own: what it gives is another's output.
+#[derive(Clone, PartialEq)]
+enum Wrap {
+    /// Gives [`UPPER`] Escape, around a dialog it was handed.
+    Handed(Node),
+    /// The same, around a dialog that it makes.
+    Makes,
+    /// Takes Escape itself, around the next that it makes.
+    Takes,
+    /// A field, which has a node of its own.
+    Field,
+}
+
+struct Wrapper(Wrap);
+
+thread_local! {
+    static WRAPPER_HEARD: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+impl Component for Wrapper {
+    type Props = Wrap;
+    type Message = ();
+    fn new(wrap: Wrap) -> Self {
+        Self(wrap)
+    }
+    fn props(&self) -> &Wrap {
+        &self.0
+    }
+    fn set_props(&mut self, wrap: Wrap) {
+        self.0 = wrap;
+    }
+    fn view(&self) -> Node {
+        Node::column("none", [])
+    }
+    fn update(&mut self, _: Event) {
+        WRAPPER_HEARD.set(WRAPPER_HEARD.get() + 1);
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let leaves = |given| (Leaves, given);
+        match &self.0 {
+            Wrap::Handed(dialog) => {
+                context.bind_shortcut(UPPER, ESCAPE);
+                dialog.clone()
+            }
+            Wrap::Makes => {
+                context.bind_shortcut(UPPER, ESCAPE);
+                context.child_with_props::<Layered, _>("made", leaves(Vec::new()), Layered::new)
+            }
+            Wrap::Takes => {
+                context.command(Command::new(DELETE, "Leave").shortcut(ESCAPE));
+                context.child_with_props::<Self, _>("field", Wrap::Field, Self::new)
+            }
+            Wrap::Field => Node::text_input("why", ""),
+        }
+    }
+}
+
+/// A page with a key of its own and a dialog, in or around a [`Wrapper`].
+struct Wrapped(&'static str, String);
+
+impl Component for Wrapped {
+    type Props = &'static str;
+    type Message = ();
+    fn new(how: &'static str) -> Self {
+        Self(how, String::new())
+    }
+    fn props(&self) -> &&'static str {
+        &self.0
+    }
+    fn set_props(&mut self, how: &'static str) {
+        self.0 = how;
+    }
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::Command { id } = event {
+            self.1.push_str(id.name());
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.command(Command::new(CLOSE, "Close the page").shortcut(ESCAPE));
+        context.command(Command::new(UPPER, "Close the dialog"));
+        let mut wrapper =
+            |wrap| context.child_with_props::<Wrapper, _>("wrapper", wrap, Wrapper::new);
+        let dialog = match self.0 {
+            "makes" => wrapper(Wrap::Makes),
+            "takes" => {
+                let given = vec![wrapper(Wrap::Takes)];
+                let props = (Gives(UPPER), given);
+                context.child_with_props::<Layered, _>("dialog", props, Layered::new)
+            }
+            _ => {
+                let props = (Leaves, Vec::new());
+                let dialog = context.child_with_props::<Layered, _>("dialog", props, Layered::new);
+                context.child_with_props::<Wrapper, _>(
+                    "wrapper",
+                    Wrap::Handed(dialog),
+                    Wrapper::new,
+                )
+            }
+        };
+        let own = [Node::label("heard", self.1.clone()), Node::text_input("name", "")];
+        Node::column("page", own.into_iter().chain([dialog]))
+    }
+}
+
+// Asked by the author of `core-parent-set`: a component that gives another's
+// output as its own has no place recorded, and so was in no dialog.
+#[test]
+fn a_component_without_a_node_of_its_own_is_where_its_output_is() {
+    let mut wrong = Vec::new();
+    for (how, at, wanted) in [
+        ("handed", None, "test.upper"),
+        ("handed", Some("name"), "test.upper"),
+        ("handed", Some("in"), "test.upper"),
+        ("makes", None, "test.upper"),
+        ("makes", Some("name"), "test.upper"),
+        ("makes", Some("in"), "test.upper"),
+        ("takes", None, "test.upper"),
+        ("takes", Some("in"), "test.upper"),
+        ("takes", Some("why"), "the wrapper"),
+    ] {
+        WRAPPER_HEARD.set(0);
+        let mut application = Application::new(Wrapped::new(how), window());
+        let focused = at.map(|key| in_each_pane(&application, key)[0]);
+        let none = KeyModifiers::default();
+        application.handle_shortcut(WindowId::PRIMARY, KeyCode::Escape, none, focused);
+        let mut heard = copies(&application)[0].clone();
+        if WRAPPER_HEARD.get() > 0 {
+            heard.push_str("the wrapper");
+        }
+        if heard != wanted {
+            wrong.push(format!("{how}, the focus in {at:?}: {heard:?} and not {wanted:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 const YES: CommandId = CommandId::new("test.yes");
 const NO: CommandId = CommandId::new("test.no");
 
