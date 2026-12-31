@@ -44,8 +44,11 @@ plain `cargo update`: some ask for each other at exactly one version, so
   which are on by default and what the others add and take away. CI's
   `public-api` job regenerates both
   on every push to master and every pull request, and fails when they
-  differ from the committed files, so every API change is a reviewed diff;
+  differ from the committed files, so an API change is a reviewed diff;
   a breaking one also needs its version bump and its row in the table (below).
+  Which feature a part needs is said no closer than that. One that moves behind
+  a feature that is on by default changes neither file, and is missed by who
+  turns the defaults off; so look for that in the change itself.
 - **Sealing.** `docs/api/sealing-audit.md` lists every public enum that is
   not `#[non_exhaustive]` and every public trait that is not sealed, each
   with a decision; `tools/ratchets/sealing.py` fails on a new one with no
