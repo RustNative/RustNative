@@ -128,7 +128,7 @@ is served over `https`). A part of its page's route has the page's own address w
 | `watch` | server | `keys`: the nodes whose size a component reads, by element id without the scope. The browser tells their sizes in `host` |
 | `shortcuts` | server | `keys` (each a key and its modifiers: what the session's enabled commands answer; the browser keeps these from its own defaults and sends them as `key_down`), `given` (those of them that a dialog gives a command; absent when there are none). Sent when they change |
 | `focus` | server | `target`, `from`: a component asks for the keyboard at `target`. The browser moves it there if it is still at `from` (`null`: at no node of the page) and no word is being composed. Sent once, after the frame that shows the node |
-| `drain` | server | `to`, `after_ms`, `sealed`, `acknowledged`, `refused` (as in `acknowledged`): this instance is going away. A part of a page (`_rn_live` in its address) takes only the server from `to`; an empty `to` is the same address |
+| `drain` | server | `to`, `after_ms`, `sealed`, `acknowledged`, `refused` (as in `acknowledged`): this instance is going away. A page stays at its own origin: it takes the path and the query of a `to` that has its host and port, and nothing of any other, and a part of a page (`_rn_live` in its address) stays where it is. An empty `to` is the same address |
 
 A `host` frame has the `viewport`, the `safe_area`, the `sizes` of the watched
 nodes, the node `focused`, and `traits`: what the person's system is set to and

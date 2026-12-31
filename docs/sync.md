@@ -454,6 +454,17 @@ let client = LiveConnect::to("wss://live.example.com")
   all the same and the error log says so: until the next seal, the client's
   own lacks them. An event numbered 2^31 or higher closes its connection; no
   client counts that far.
+- **What was done offline** is sent once the client is back in the same session,
+  and only then. If the server answers with a new session, none of it is sent, and
+  the person is not told. The session is the same within the grace period on the
+  instance that has it. After a restart, or on another instance, it is the same
+  where all of these hold: every instance seals with one key
+  (`seal_snapshots`), the root's `inspect` gives its state, the seal that the
+  client has is not older than `lifetime`, and the same person asks for the same
+  page ("Whose session"). With `seal_snapshots_once` also: no other instance has
+  used the seal up, and the database can be read. A seal is made when the state changes
+  and with the answer to an event, and not while nothing happens: so `lifetime` has
+  to be longer than the time without either and the time away together.
 - **What a seal costs.** Each answer to an event has a new one, though the
   event changed nothing, since the seal names the event. It holds the whole
   state: a third more than its JSON, plus some 270 bytes, and one use of the
@@ -500,10 +511,16 @@ let client = LiveConnect::to("wss://live.example.com")
   which still has the event, tries again.
 - **Deployment draining.** `LiveServer::drain(new_url, pause)` sends each
   client its sealed state and the new address. The clients move to the new
-  instance (which must share the key) without losing state. A live part of a
-  page (`LiveProps::here`) takes only the server from `new_url`, and stays at its
-  page's address there. An empty `new_url` is the address each client has: the
-  one to use behind a load balancer that knows which instances are left.
+  instance (which must share the key) without losing state. The server must have
+  been given that address: `LiveServer::instances(["wss://live-2.example.com"])`,
+  or `drain` gives an error that names it and drains nothing. An empty `new_url`
+  is the address each client has: the one to use behind a load balancer that
+  knows which instances are left.
+  **A page stays at its own origin**: it takes the path from a `new_url` with its
+  host and port, where its session begins anew, as it is of its address; and for
+  any other it asks again where it was. A live part of a page (`LiveProps::here`)
+  stays at its page's address. So pages move with their sessions by the load
+  balancer alone.
   **A native client must know the new address beforehand**:
   `LiveConnect::instances(["wss://live-2.example.com"])`. Only there, and at its
   first address, it presents its session and its secret and says who the person

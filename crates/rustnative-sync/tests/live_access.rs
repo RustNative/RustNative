@@ -613,7 +613,9 @@ async fn a_drain_leaves_a_live_part_at_its_page() {
     shows("pressed 0").await;
     client.send(&Event::Click { target: NodeId::from_key("press") });
     shows("pressed 1").await;
-    first.live.drain(&format!("ws://{}/live", second.address), Duration::ZERO);
+    let there = format!("ws://{}/live", second.address);
+    first.live.instances([there.clone()]).unwrap();
+    first.live.drain(&there, Duration::ZERO).unwrap();
     let there = async {
         while second.begun.load(Ordering::SeqCst) == 0 || !client.is_connected() {
             tokio::time::sleep(Duration::from_millis(5)).await;

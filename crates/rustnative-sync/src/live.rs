@@ -76,8 +76,8 @@ use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role};
 
 mod dial;
 
-pub use dial::{LiveConnect, LiveError};
-use dial::{Socket, Target, Unreached};
+pub use dial::{DrainError, LiveConnect, LiveError};
+use dial::{Socket, Target, Unreached, among};
 
 /// The version of the Live wire this build speaks: of [`ClientFrame`],
 /// [`ServerFrame`] and what they carry, the wire tree ([`WireNode`]) too.
@@ -2190,6 +2190,8 @@ pub struct LiveServer<A: LiveApp> {
     grace: Duration,
     draining: AtomicBool,
     drain_to: Mutex<String>,
+    /// Where it may drain to ([`Self::instances`]).
+    instances: Mutex<Vec<String>>,
     /// The number the next attaching connection gets.
     next: AtomicU64,
     /// How state is sealed for a client to carry (none: it is not).
@@ -2688,6 +2690,7 @@ impl<A: LiveApp> LiveServer<A> {
             grace,
             draining: AtomicBool::new(false),
             drain_to: Mutex::new(String::new()),
+            instances: Mutex::default(),
             next: AtomicU64::new(1),
             seal: Mutex::new(None),
             floors: Mutex::new(HashMap::new()),
@@ -3549,19 +3552,49 @@ impl<A: LiveApp> LiveServer<A> {
         }
     }
 
+    /// The addresses of the deployment's instances, which [`drain`](Self::drain)
+    /// may send clients to: `ws://` or `wss://`, the host and the port. Say it
+    /// at the start, with the list its native clients have
+    /// ([`LiveConnect::instances`]); it takes the place of the one before.
+    ///
+    /// # Errors
+    ///
+    /// One of them is no such address. The list stays as it was.
+    pub fn instances<I: Into<String>>(
+        &self,
+        addresses: impl IntoIterator<Item = I>,
+    ) -> Result<(), DrainError> {
+        let addresses: Vec<String> = addresses.into_iter().map(Into::into).collect();
+        for address in &addresses {
+            among(address, &addresses)?;
+        }
+        *self.instances.lock().unwrap_or_else(PoisonError::into_inner) = addresses;
+        Ok(())
+    }
+
     /// Drains the instance for a deploy: every session is sent its state
     /// and told to reconnect to `to` after `after`, and stops; new
-    /// connections are sent there too. Of `to` a live part of a page
-    /// ([`LiveRoute::live`]) takes the server alone, and stays at its page's
-    /// address there. An empty `to` is the address a client has, as where a
-    /// load balancer knows which instances are left.
+    /// connections are sent there too. An empty `to` is the address a client
+    /// has, as where a load balancer knows which instances are left. Any other
+    /// is one of the [`instances`](Self::instances), at whatever path.
     ///
-    /// Write it with `ws://` or `wss://`: a page also takes `https://`, but a
-    /// [`LiveClient`] gives up there ([`LiveClient::failed`]), as it does at a
-    /// `ws://` address if it came by `wss://`, or if that is another machine
-    /// than its own. A `LiveClient` takes its session, and who the person is,
-    /// only to addresses that its application named
-    /// ([`LiveConnect::instances`]): a page is held to that by nobody.
+    /// A page stays at its own origin, wherever that leads: of a `to` with its
+    /// host and port it takes the path and the query, where its session begins
+    /// anew, as it is of its address ([`LiveServer::mount`]): name the path, or
+    /// it asks at `/`. For any other `to` it asks again where it was. A live
+    /// part of a page ([`LiveRoute::live`]) stays at its page's address. To
+    /// move pages to another instance with their sessions, let what is in front
+    /// of them do it.
+    ///
+    /// A [`LiveClient`] takes its session, and who the person is, only to
+    /// addresses that its application named ([`LiveConnect::instances`]). It
+    /// gives up ([`LiveClient::failed`]) at a `ws://` address if it came by
+    /// `wss://`, or if that is another machine than its own.
+    ///
+    /// # Errors
+    ///
+    /// `to` is not among the instances. Nothing is drained then: the server
+    /// goes on.
     ///
     /// With `seal_snapshots_once` each session whose client did something then
     /// writes one record, in the queue of the database's writers. Of
@@ -3570,7 +3603,10 @@ impl<A: LiveApp> LiveServer<A> {
     /// opens, once. Meanwhile the application's own `Db::blocking_writer` calls may
     /// meet their limit. Nothing waits for these records: give the process
     /// some seconds before it exits.
-    pub fn drain(&self, to: &str, after: Duration) {
+    pub fn drain(&self, to: &str, after: Duration) -> Result<(), DrainError> {
+        if !to.is_empty() {
+            among(to, &self.instances.lock().unwrap_or_else(PoisonError::into_inner))?;
+        }
         // Where to go first: whoever finds the instance draining says it.
         to.clone_into(&mut self.drain_to.lock().unwrap_or_else(PoisonError::into_inner));
         self.draining.store(true, Ordering::SeqCst);
@@ -3582,6 +3618,7 @@ impl<A: LiveApp> LiveServer<A> {
             )]
             let _ = handle.commands.send(Command::Drain(to.to_owned(), after_ms));
         }
+        Ok(())
     }
 
     /// The state of session `id`, as a snapshot.
@@ -5465,7 +5502,8 @@ mod tests {
         let (outbound, mut frames) = async_mpsc::channel(super::BATCHES);
         let arrival = arrival(1, outbound);
         server.start_session(None, None, arrival, Services::default()).await.unwrap();
-        server.drain("ws://new", std::time::Duration::ZERO);
+        server.instances(["ws://new"]).unwrap();
+        server.drain("ws://new", std::time::Duration::ZERO).unwrap();
         let mut told = None;
         while let Some(batch) = frames.recv().await {
             for frame in batch {
@@ -5509,7 +5547,8 @@ mod tests {
                 assert!(!hello.is_finished(), "it ended before it had its number");
                 std::thread::yield_now();
             }
-            server.drain("ws://new", std::time::Duration::ZERO);
+            server.instances(["ws://new"]).unwrap();
+            server.drain("ws://new", std::time::Duration::ZERO).unwrap();
             drop(encoding);
             hello.join().unwrap()
         });

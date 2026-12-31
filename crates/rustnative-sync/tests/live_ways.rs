@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use rustnative_core::{Component, Event, Node, NodeId};
-use rustnative_sync::live::{LiveApp, LiveClient, LiveConnect, LiveError, LiveServer};
+use rustnative_sync::live::{DrainError, LiveApp, LiveClient, LiveConnect, LiveError, LiveServer};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -406,7 +406,10 @@ async fn what_is_shown_before_a_welcome_gets_no_click_and_loses_none() {
     let client = LiveConnect::to(&first).instances([second.clone()]).connect().unwrap();
     until("the notes", &client, || sees(&client, "0 deleted, 0 kept")).await;
     let session = client.session();
-    old.drain(&format!("ws://127.0.0.1:{port}"), Duration::ZERO);
+    // Its operator took it for one of theirs.
+    let wrong = format!("ws://127.0.0.1:{port}");
+    old.instances([wrong.clone()]).unwrap();
+    old.drain(&wrong, Duration::ZERO).unwrap();
 
     let mut visit = visit(&between).await;
     assert_eq!(visit.hello["session"], Value::Null);
@@ -442,6 +445,102 @@ async fn what_is_shown_before_a_welcome_gets_no_click_and_loses_none() {
     assert_eq!(client.session(), session, "the session moved with its state");
     assert_eq!((client.undelivered(), client.watched()), (0, Vec::new()));
     assert_ne!(client.snapshot(), Some(json!("its own")));
+}
+
+// The mistake is seen by who makes it, and not by those who are sent away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_drains_only_to_an_address_that_it_was_given() {
+    let ((old, first), (new, second)) = (notes().await, notes().await);
+    let client = LiveConnect::to(&first).instances([second.clone()]).connect().unwrap();
+    until("the notes", &client, || sees(&client, "0 deleted, 0 kept")).await;
+    client.send(&click("keep"));
+    until("the click", &client, || sees(&client, "1 kept")).await;
+
+    let error = old.drain(&second, Duration::ZERO).unwrap_err();
+    assert!(matches!(&error, DrainError::Unnamed { origin } if *origin == second), "{error}");
+    assert!(error.to_string().contains("LiveServer::instances"), "{error}");
+    old.instances([second.clone()]).unwrap();
+    for nonsense in [
+        "https://127.0.0.1:1",
+        "/live",
+        "ws://ada:s3cret@127.0.0.1:1",
+        " ",
+        "ws://127.0.0.1:99999",
+        "ws://127.0.0.1:0",
+        "ws://127.0.0.1:abc",
+    ] {
+        assert_eq!(old.instances([nonsense]), Err(DrainError::Address), "{nonsense}");
+        let error = old.drain(nonsense, Duration::ZERO).unwrap_err();
+        assert_eq!(error, DrainError::Address, "{nonsense}");
+        assert!(!error.to_string().contains("s3cret"), "{error}");
+    }
+    // Another port is another server.
+    let other = old.drain("ws://127.0.0.1:1", Duration::ZERO);
+    assert_eq!(other, Err(DrainError::Unnamed { origin: "ws://127.0.0.1:1".to_owned() }));
+    // Nobody was sent away by any of these.
+    client.send(&click("keep"));
+    until("another click", &client, || sees(&client, "2 kept")).await;
+    assert_eq!((old.sessions(), new.sessions()), (1, 0));
+
+    // The list was not changed by one that is none, and the path is free.
+    old.drain(&format!("{second}/at/any/path"), Duration::ZERO).unwrap();
+    client.send(&click("keep"));
+    until("a click on the other", &client, || sees(&client, "3 kept")).await;
+    assert_eq!((old.sessions(), new.sessions()), (0, 1));
+    // Where they are is always a way.
+    assert_eq!(new.drain("", Duration::ZERO), Ok(()));
+}
+
+/// An instance at `port` that seals for `lifetime`, if it has the key; and what
+/// serves it.
+async fn notes_at(
+    port: u16,
+    lifetime: Option<Duration>,
+) -> (Arc<LiveServer<NotesApp>>, tokio::task::JoinHandle<()>, u16) {
+    let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = LiveServer::new(NotesApp, Duration::from_secs(30));
+    if let Some(lifetime) = lifetime {
+        let key = rustnative_server::config::Secret::new([7; 32]);
+        server.seal_snapshots(rustnative_server::auth::session::Sealer::new(&key), lifetime);
+    }
+    let task = tokio::spawn({
+        let server = Arc::clone(&server);
+        async move { server.serve(listener).await }
+    });
+    (server, task, port)
+}
+
+// What docs/sync.md says of a restart: what was done offline is sent to the
+// session it was done in, where that goes on from its seal, and to no other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_was_done_offline_goes_on_after_a_restart_only_with_the_session() {
+    let minutes = Duration::from_secs(120);
+    // The last: the seal is no longer good when it is needed.
+    for (lifetime, goes_on) in [(Some(minutes), true), (None, false), (Some(Duration::ZERO), false)]
+    {
+        let (before, task, port) = notes_at(0, lifetime).await;
+        let client = LiveClient::connect(&format!("ws://127.0.0.1:{port}")).unwrap();
+        until("the notes", &client, || sees(&client, "0 deleted, 0 kept")).await;
+        client.send(&click("keep"));
+        until("the click", &client, || sees(&client, "0 deleted, 1 kept")).await;
+        let session = client.session();
+        task.abort();
+        drop(task.await);
+        before.drop_connections();
+        client.send(&click("keep"));
+        client.send(&click("delete"));
+
+        let (_after, ..) = notes_at(port, lifetime).await;
+        let there = if goes_on { "1 deleted, 2 kept" } else { "0 deleted, 0 kept" };
+        until("the notes after it", &client, || sees(&client, there)).await;
+        assert_eq!(client.session() == session, goes_on, "{lifetime:?}");
+        // And nothing of it comes later.
+        client.send(&click("keep"));
+        let then = if goes_on { "1 deleted, 3 kept" } else { "0 deleted, 1 kept" };
+        until("one more click", &client, || sees(&client, then)).await;
+        assert_eq!(client.refused(), 0, "{lifetime:?}: nobody is told");
+    }
 }
 
 // The session before was gone, and what it showed is on the screen until the

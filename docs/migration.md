@@ -581,8 +581,15 @@ The message prints the line to write ([web/client-subset.md](web/client-subset.m
 - A client of another make that closes with code 1000 ends its session. A native
   client takes `401` and `403` alone as a final no, and asks again after any other
   answer.
-- `LiveServer::drain(to, …)`: write `to` with `ws://` or `wss://`. A live part that
-  is mounted with a page stays at its page's address.
+- `LiveServer::drain(to, …)` gives a `Result`, and goes only to an address that the
+  server was given: `live.instances(["wss://live-2.example.com"])?` at the start, then
+  `live.drain("wss://live-2.example.com", pause)?`. An empty `to` always works. Write
+  an address with `ws://` or `wss://`.
+- **Does a page of yours go to another address when its server drains?** It does not
+  any more: a page stays at its own scheme, host and port, and takes only the path from
+  `to`. No server of ours let a page of another address in. At another path its session
+  begins anew: only pages that come back to the same address keep theirs through a
+  deploy. Move them with the load balancer in front of them, and drain with an empty `to`.
 - `LiveClient::connect` and `connect_as` give a `Result`. To a server on another
   machine write `wss://` and give the stream, or say that plain text is meant:
 

@@ -113,8 +113,9 @@ export default (rn) => {
       });
     }
 
-    /// Connects again, later each time since a server last had this.
-    retry() { this.later(() => this.connect(), minOf(5000, 100 * 2 ** minOf(this.retries++, 6))); }
+    /// Connects again after `wait`, or else later each time since a server last
+    /// had this.
+    retry(wait = minOf(5000, 100 * 2 ** minOf(this.retries++, 6))) { this.later(() => this.connect(), wait); }
 
     /// The server has done what the client did up to `sequence`: there is room
     /// for what waited. Of those in `refused` nothing came, and nothing on the
@@ -199,7 +200,8 @@ export default (rn) => {
             this.unacknowledged = [];
             this.waiting.clear();
             this.moves = [];
-            this.owed = true;
+            // What is shown is that one's until this one has sent its own.
+            this.owed = this.old = true;
           }
           this.session = frame.session;
           this.welcomed = true;
@@ -246,6 +248,7 @@ export default (rn) => {
           this.snapshot = frame.snapshot ?? null;
           applySheet({ entries: () => frame.rules || [] });
           this.shown = frame.element;
+          this.old = false;
           this.masked ||= hasSecret(this.shown);
           this.show();
           this.frames++;
@@ -278,16 +281,17 @@ export default (rn) => {
         case "drain":
           // The session and secret stay: the sealed state opens only with them.
           this.acknowledge(frame);
-          if (frame.to) {
-            // A part of a page stays at its page's address there.
-            const { searchParams, pathname, search } = local(this.spec.url);
-            this.spec.url = searchParams.has("_rn_live") ? local(frame.to).origin + pathname + search : frame.to;
-          }
+          // They, and what is shown, are for the page's own server: it goes to
+          // no other, by the scheme it has. A part of a page stays at its
+          // page's address.
+          const to = local(frame.to);
+          to.protocol = local(this.spec.url).protocol;
+          if (to.host !== location.host) this.welcomed = false;
+          else if (frame.to && !/_rn_live=/.test(this.spec.url)) this.spec.url = to;
           this.socket?.close();
           this.socket = null;
           // One that never had this only sends it on, perhaps in a circle.
-          if (this.welcomed) this.later(() => this.connect(), frame.after_ms || 0); else this.retry();
-          this.welcomed = false;
+          this.retry(this.welcomed ? frame.after_ms : undefined);
           break;
       }
     }
@@ -420,6 +424,9 @@ export default (rn) => {
     /** @param {any} event */
     send(event) {
       if (this.ended) return;
+      // Done on the screen of a session that is over: it is not the next one's.
+      // But what a list shows (from its `first` on) that one has to know.
+      if (this.old && event.first == null) return this.refuse(event);
       // The whole new value of a control: one right after another for the
       // same control replaces it in the resend queue, which so stays short.
       const whole = event.event === "visible_range_changed" || VALUES.includes(event.event);

@@ -2699,10 +2699,32 @@ fn a_live_page_resends_to_its_own_session_only_and_keeps_a_bounded_queue() {
     reconnect("two");
     assert_eq!(sent(), 0, "a payment is not made in another session");
 
+    // Until that one has shown something, the screen is the first one's, and
+    // what is done there is done in neither. The page hears of each, also when
+    // the connection is lost before the first frame, and when it is back.
+    page.eval(
+        "globalThis.refused = []; globalThis.field = document.getElementById('i0-name'); \
+         globalThis.was = field.value; \
+         document.addEventListener('rn:live-refused', ({ detail }) => refused.push(detail.target)); \
+         document.getElementById('i0-pay').click(); \
+         sockets.at(-1).readyState = 3; \
+         document.getElementById('i0-pay').click(); \
+         field.value = 'Ada'; field.dispatchEvent(new Event('input', { bubbles: true }));",
+    )
+    .unwrap();
+    reconnect("two");
+    click(&page, "pay");
+    assert_eq!(page.eval("refused").unwrap(), json!(["pay", "pay", "name", "pay"]));
+    assert_eq!(sent(), 0);
+    page.eval("tree(0, null)").unwrap();
+    assert_eq!(page.eval("field.value === was").unwrap(), true, "it shows what the session has");
+    click(&page, "pay");
+    assert_eq!((sent(), page.eval("refused.length").unwrap()), (1, json!(4)));
+    page.eval("tree(sockets.at(-1).sent.at(-1).sequence, null)").unwrap();
+
     // Offline, a text is its last value, and the rest is bounded.
     page.eval(
         "sockets.at(-1).readyState = 3; \
-         const field = document.getElementById('i0-name'); \
          for (const value of ['A', 'Ad', 'Ada']) { \
            field.value = value; field.dispatchEvent(new Event('input', { bubbles: true })); \
          } \

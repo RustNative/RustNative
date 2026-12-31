@@ -772,7 +772,8 @@ const does = {
   caret: (island, frame) => [island.carets.get(frame.target), frame.area],
   focus: (island, frame) => [island.went, [frame.target, frame.from]],
   shortcuts: (island, frame) => [island.shortcuts, island.given ?? null, frame.keys, frame.given ?? null],
-  drain: (island, frame) => [island.sealed, island.spec.url, frame.sealed, frame.to || "/live"],
+  // Its address is another server's, so it stays where it is.
+  drain: (island, frame) => [island.sealed, island.spec.url, frame.sealed, "/live"],
 };
 const unread = [];
 for (const frame of server) {
@@ -790,13 +791,19 @@ for (const frame of server) {
   same(`${frame.frame} refuses`, told.includes("rn:live-refused"), Boolean(frame.refused?.includes(frame.acknowledged)));
 }
 
-// Where a drain sends it: a part of a page stays its page's, on that server.
+// Where a drain sends it: to another path of its own server, and for one that
+// is elsewhere it asks again where it was. A part of a page stays its page's.
 const page = "/app/salaries?year=26&_rn_live=table";
-for (const [url, to, at] of [
-  ["/live", "wss://b.example/new", "wss://b.example/new"],
-  [page, "wss://b.example/new", `wss://b.example${page}`],
-  [page, "https://b.example", `wss://b.example${page}`],
-  [page, "", `wss://example.test${page}`],
+for (const [url, to, path, waits] of [
+  ["/live", "wss://example.test/new?of=2", "/new?of=2", 7],
+  ["/live", "ws://example.test/new", "/new", 7],
+  ["/live", "/new", "/new", 7],
+  ["/live", "", "/live", 7],
+  ["/live", "wss://b.example/new", "/live", 100],
+  ["/live", "wss://example.test:8443/new", "/live", 100],
+  [page, "wss://b.example/new", page, 100],
+  [page, "https://example.test/new", page, 7],
+  [page, "", page, 7],
 ]) {
   const island = make();
   island.spec = { ...island.spec, url };
@@ -805,10 +812,58 @@ for (const [url, to, at] of [
   island.connect();
   island.welcomed = true;
   island.receive({ frame: "drain", to, after_ms: 7, acknowledged: 0 });
-  same("the way of a drain", socket.url, at);
+  same("the way of a drain", socket.url, `wss://example.test${path}`);
   // And one that only sends it on is asked less and less.
   while (pauses.length < 4) island.receive({ frame: "drain", to, after_ms: 0, acknowledged: 0 });
-  same("the pauses of drains", pauses, [7, 100, 200, 400]);
+  same("the pauses of drains", pauses, waits === 7 ? [7, 100, 200, 400] : [100, 200, 400, 800]);
+}
+
+// The scheme an application wrote is kept, on a page without encryption too: the
+// session's secret would go in the clear.
+globalThis.location = new URL("http://example.test/");
+for (const [url, asked] of [
+  ["/live", "ws://example.test/live"],
+  ["wss://example.test/live", "wss://example.test/live"],
+  ["wss://other.test/live", "wss://other.test/live"],
+]) {
+  const island = make();
+  island.spec = { ...island.spec, url };
+  island.connect();
+  same("the scheme of an address", socket.url, asked);
+}
+
+// After a drain, too.
+{
+  const island = make();
+  island.spec = { ...island.spec, url: "wss://example.test/live" };
+  island.later = (run) => run();
+  island.connect();
+  island.receive({ frame: "drain", to: "wss://example.test/new", after_ms: 0, acknowledged: 0 });
+  same("the scheme after a drain", socket.url, "wss://example.test/new");
+}
+
+// What is done on the screen of a session that is over, before the next one has
+// sent its own, is done to neither, and the page says so.
+{
+  const island = make();
+  island.connect();
+  const welcome = (session) => island.receive({ frame: "welcome", session, secret: "k" });
+  const click = () => island.send({ event: "click", target: "pay" });
+  welcome("one");
+  click();
+  same("a click in the first session", island.unacknowledged.length, 1);
+  welcome("two");
+  told.length = 0;
+  click();
+  same("a click before the next has shown", [island.unacknowledged.length, told.join()], [0, "rn:live-refused"]);
+  // What a list shows nobody did, and it is told once: the next one needs it.
+  island.send({ event: "visible_range_changed", target: "list", first: 0, last_exclusive: 5 });
+  same("a list before the next has shown", [island.unacknowledged.length, told.join()], [1, "rn:live-refused"]);
+  island.unacknowledged = [];
+  island.edit = () => {};
+  island.receive(server.find((frame) => frame.frame === "dom"));
+  click();
+  same("a click once it has", island.unacknowledged.length, 1);
 }
 process.stdout.write(JSON.stringify([wrong, [...new Set(unread)], seen.size]));
 "#;
@@ -3424,6 +3479,11 @@ for (const modern of [true, false]) {
   live.socket = socket;
   live.receive({ frame: "welcome", session: "another", secret: "t" });
   sent();
+  // Until its first frame the screen is the other session's.
+  document.dispatchEvent = live.show = () => {};
+  ime.type("lost");
+  live.receive({ frame: "dom", element: { t: "div" }, acknowledged: 0 });
+  said.other = sent();
   ime.replace(1, "H");
   // The session has no command for the first, which changes the text instead.
   // Nor for a Mac's Ctrl+H, which is one. Ctrl+D deletes what is after the
@@ -3460,6 +3520,7 @@ process.stdout.write(JSON.stringify(out));
         "known": ["focus editor"],
         "connected": [text(3, "e"), "focus null", "focus editor", text(4, "f")],
         "lost": [text(4, "f"), text(5, "gh")],
+        "other": [],
         "edited": [
             "6 Backspace", text(7, "H"), "8 Backspace", "9 Backspace", text(10, "x\ny"),
         ],

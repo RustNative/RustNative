@@ -101,6 +101,57 @@ impl std::fmt::Display for LiveError {
     }
 }
 
+/// Why a [`LiveServer`](super::LiveServer) does not drain to an address
+/// ([`LiveServer::drain`](super::LiveServer::drain)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DrainError {
+    /// It is not an address of a Live server: `ws://` or `wss://`, and a host
+    /// that every program reads alike (no `user@`).
+    Address,
+    /// It is none of the deployment's
+    /// ([`LiveServer::instances`](super::LiveServer::instances)).
+    Unnamed {
+        /// The address: its scheme, host and port.
+        origin: String,
+    },
+}
+
+impl std::fmt::Display for DrainError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            // Not which: an address may carry a secret.
+            Self::Address => f.write_str(
+                "the address of a live server's instance is `ws://` or `wss://` and a host, \
+                 without `user@`",
+            ),
+            Self::Unnamed { origin } => write!(
+                f,
+                "{origin} is not among the live server's instances, so no client is sent there; \
+                 if it is one of yours, name it in LiveServer::instances"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for DrainError {}
+
+/// The scheme, the host and the port of `address`, if it is a Live server's.
+fn live(address: &str) -> Option<(String, String, String)> {
+    origin(address).filter(|(scheme, _, port)| {
+        matches!(&**scheme, "ws" | "wss") && port.parse::<u16>().is_ok_and(|port| port != 0)
+    })
+}
+
+/// Whether `address` leads to one of `instances`.
+pub(super) fn among(address: &str, instances: &[String]) -> Result<(), DrainError> {
+    let (scheme, host, port) = live(address).ok_or(DrainError::Address)?;
+    if instances.iter().any(|instance| same_origin(instance, address)) {
+        return Ok(());
+    }
+    Err(DrainError::Unnamed { origin: format!("{scheme}://{host}:{port}") })
+}
+
 impl std::error::Error for LiveError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
@@ -235,8 +286,7 @@ impl LiveConnect {
     /// was sent then. That the server is not there is no error: the client
     /// tries again.
     pub fn connect(self) -> Result<LiveClient, LiveError> {
-        let live = |(scheme, ..): (String, String, String)| matches!(&*scheme, "ws" | "wss");
-        if !self.instances.iter().all(|address| origin(address).is_some_and(live)) {
+        if !self.instances.iter().all(|address| live(address).is_some()) {
             return Err(LiveError::Address);
         }
         let target = self.target(&self.url)?;

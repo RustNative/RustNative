@@ -207,7 +207,8 @@ async fn a_screen_survives_a_reconnect_and_a_deploy() {
     assert_eq!(old.sessions(), 1);
 
     // A deploy: the old instance drains to the new one.
-    old.drain(&new_url, Duration::from_millis(20));
+    old.instances([new_url.clone()]).unwrap();
+    old.drain(&new_url, Duration::from_millis(20)).unwrap();
     until("the move", || new.sessions() == 1 && client.is_connected()).await;
     assert_eq!(client.session().unwrap(), session, "the same session, moved");
     until("the state on the new instance", || {
@@ -1300,7 +1301,8 @@ async fn a_seal_opens_until_the_first_event_and_nowhere_after_it() {
     let (socket_gone, count, same) = resumed_at(&url, &welcome, &two).await;
     assert_eq!((count.as_str(), &same), ("Count 2", &two), "it has no other to give");
     drop(socket_gone);
-    gone.drain("ws://elsewhere", Duration::ZERO);
+    gone.instances(["ws://elsewhere"]).unwrap();
+    gone.drain("ws://elsewhere", Duration::ZERO).unwrap();
 
     let (_second, second) = server_on(&db, grace).await;
     let (mut slower, count, _) = resumed_at(&second, &welcome, &two).await;
@@ -1398,7 +1400,8 @@ async fn a_session_that_ended_leaves_no_older_seal_to_open() {
     let two = click_to(&mut socket, 2, &mut sequence).await;
     let expired = "INSERT INTO _live_seals VALUES ('expired', 1, 1)";
     db.blocking_writer().unwrap().execute_batch(expired).unwrap();
-    old.drain("ws://elsewhere", Duration::ZERO);
+    old.instances(["ws://elsewhere"]).unwrap();
+    old.drain("ws://elsewhere", Duration::ZERO).unwrap();
     let session = welcome["session"].as_str().unwrap();
     let last = format!("SELECT count(*) FROM _live_seals WHERE session = '{session}'");
     until("the last seal on record", || number(&db, &last) > 0).await;

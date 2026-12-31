@@ -265,7 +265,8 @@ impl Client {
             self.trees += 1;
             self.checks(&log_of(&tree).unwrap(), at);
         }
-        (frame["frame"] == "drain").then(|| frame["to"].as_str().unwrap().parse().unwrap())
+        (frame["frame"] == "drain")
+            .then(|| frame["to"].as_str().unwrap().strip_prefix("ws://").unwrap().parse().unwrap())
     }
 
     /// The invariant above, for a state with `log`.
@@ -374,7 +375,9 @@ async fn run(seed: u64, db: Option<Db>) {
             19 if random.below(4) == 0 => {
                 let which = random.below(3);
                 let old = std::mem::replace(&mut on[which], instance(db.as_ref()));
-                old.server.drain(&which.to_string(), Duration::ZERO);
+                let to = format!("ws://{which}");
+                old.server.instances([to.clone()]).unwrap();
+                old.server.drain(&to, Duration::ZERO).unwrap();
             }
             _ => {}
         }

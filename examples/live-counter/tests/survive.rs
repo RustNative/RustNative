@@ -66,7 +66,8 @@ fn the_count_survives_a_reconnect_and_a_deploy() {
     app.click(&Query::key("increment")).unwrap();
     settle_until(&mut app, "a click after reconnecting", |app| text(app, "count") == "Count 3");
 
-    old.drain(&new_url, Duration::from_millis(20));
+    old.instances([new_url.clone()]).unwrap();
+    old.drain(&new_url, Duration::from_millis(20)).unwrap();
     settle_until(&mut app, "the deploy", |_| new.sessions() == 1);
     settle_until(&mut app, "the state on the new instance", |app| text(app, "count") == "Count 3");
     app.click(&Query::key("decrement")).unwrap();

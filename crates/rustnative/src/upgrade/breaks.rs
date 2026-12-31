@@ -509,7 +509,12 @@ pub const PARTS: &[Part] = &[
                 &[Beside(".now(", "LiveClient")],
                 "a view of your own hands on `Seen::carets` and `Seen::focus`",
             ),
-            find(&[Beside(".drain(", "LiveServer")], "write the address with `ws://` or `wss://`"),
+            find(
+                &[Beside(".drain(", "LiveServer")],
+                "it gives a `Result`, and goes only to an address that `LiveServer::instances` \
+                 names, written with `ws://` or `wss://`; a page stays at its own scheme, host \
+                 and port",
+            ),
             ask("a native client goes on after a drain to another address only if that is in its \
                  `.instances`"),
             ask("the names of live parts are ASCII letters, digits, `-` and `_`"),
