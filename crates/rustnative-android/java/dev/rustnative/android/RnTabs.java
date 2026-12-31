@@ -10,15 +10,22 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.util.ArrayList;
+
 /**
  * A tab bar: a row of tabs, one selected, each reported as a tab to
  * accessibility services. Content switching is the framework's (every tab's
  * content stays mounted and hidden unless selected), so this view only
  * shows and reports the selection.
+ *
+ * <p>A tab takes the focus, and the bar is the node that is told of it. Tab
+ * stops here once, at {@link #stop}; the arrow keys go along the tabs.
  */
 final class RnTabs extends LinearLayout {
     private final RnViews.Tag tag;
     private int selected = -1;
+    /** Whether the focus goes from one tab to another. */
+    private boolean within;
 
     RnTabs(Context context, RnViews.Tag tag) {
         super(context);
@@ -44,6 +51,32 @@ final class RnTabs extends LinearLayout {
             tab.setSelected(on);
             tab.setTypeface(null, on ? Typeface.BOLD : Typeface.NORMAL);
         }
+    }
+
+    /** Where Tab stops: the tab with the focus, else the selected one. */
+    View stop() {
+        View focused = getFocusedChild();
+        View chosen = focused != null ? focused : getChildAt(selected);
+        return chosen != null ? chosen : getChildAt(0);
+    }
+
+    @Override
+    public void addFocusables(ArrayList<View> views, int direction, int mode) {
+        if (direction == FOCUS_FORWARD || direction == FOCUS_BACKWARD) {
+            View stop = stop();
+            if (stop != null) {
+                stop.addFocusables(views, direction, mode);
+            }
+        } else {
+            super.addFocusables(views, direction, mode);
+        }
+    }
+
+    @Override
+    public void requestChildFocus(View child, View focused) {
+        within = getFocusedChild() != null;
+        super.requestChildFocus(child, focused);
+        within = false;
     }
 
     private TextView tab(String label, final int index) {
@@ -77,6 +110,14 @@ final class RnTabs extends LinearLayout {
                 new int[][] {new int[] {android.R.attr.state_selected}, new int[0]},
                 new int[] {accent.data, normal}));
         }
+        tab.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean focused) {
+                if (!within) {
+                    RnViews.report(tag, focused ? Rn.EV_FOCUS : Rn.EV_BLUR, 0, 0, null);
+                }
+            }
+        });
         tab.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {

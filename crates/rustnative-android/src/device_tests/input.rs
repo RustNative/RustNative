@@ -392,6 +392,137 @@ pub(super) fn tab_follows_the_tree_and_not_the_screen(instrumentation: &Instrume
     assert_eq!(order, ["a1", "a2", "b1", "b2", "a1"].map(Some));
 }
 
+/// A tab bar between two buttons, and what its component hears of the focus
+/// and of a chosen tab.
+struct Strip {
+    chosen: usize,
+    seen: Vec<String>,
+}
+
+impl Component for Strip {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { chosen: 1, seen: Vec::new() }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let tabs = ["One", "Two", "Three"];
+        Node::column(
+            "root",
+            [
+                Node::button("before", "Before"),
+                Node::tab_bar("tabs", tabs, self.chosen, LayoutStyle::new()),
+                Node::button("after", "After"),
+                Node::label("seen", self.seen.join(", ")),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        let name = |node: NodeId| node.local_key().unwrap_or_default();
+        match event {
+            Event::FocusGained { target } => self.seen.push(format!("+{}", name(target))),
+            Event::FocusLost { target } => self.seen.push(format!("-{}", name(target))),
+            Event::TabSelected { index, .. } => {
+                self.chosen = index;
+                self.seen.push(format!("tab {index}"));
+            }
+            _ => {}
+        }
+    }
+}
+
+// Every tab was a stop of Tab, and the component never heard that its tab bar
+// had the focus.
+pub(super) fn a_tab_bar_is_one_stop_and_the_arrows_go_along_it(instrumentation: &Instrumentation) {
+    const LEFT: i32 = 21;
+    const RIGHT: i32 = 22;
+    const SHIFT: i32 = 0x1;
+    let _keys = (instrumentation.touch_mode(false), instrumentation.past_keyboard());
+    on_main(|| {
+        let window = Window::new("Strip", Size::new(360, 400));
+        keep(Harness::launch(Application::new(Strip::new(()), window)));
+        with_kept(|harness| {
+            let before = harness.expect("before");
+            java(Class::Views, "focus", "(Landroid/view/View;)V", &[Arg::Obj(&before)]);
+            harness.pump();
+        });
+    });
+    instrumentation.wait_idle();
+    let press = |code: i32| {
+        call(&instrumentation.0, "sendKeyDownUpSync", "(I)V", &[Arg::Int(code)]).expect("a key");
+        instrumentation.wait_idle();
+    };
+    // Another application's screen around the tree searches by these.
+    let found = |direction: i32| {
+        on_main(move || {
+            let root = with_kept(Harness::root).expect("the root");
+            let list = [Arg::Int(direction)];
+            let found = call(&root, "getFocusables", "(I)Ljava/util/ArrayList;", &list)
+                .ok()
+                .and_then(Ret::obj)
+                .expect("a list");
+            call(&found, "size", "()I", &[]).expect("a size").int()
+        })
+    };
+    assert_eq!([2, 1, 17, 66].map(found), [3, 3, 5, 5], "forward, backward, left, right");
+    // The tab with the focus, and what was heard since the last look.
+    let told = std::cell::Cell::new(seen().len());
+    let now = || {
+        let tab = on_main(|| {
+            with_kept(|harness| {
+                let bar = harness.expect("tabs");
+                (0..3).find(|index| {
+                    let args = [Arg::Int(*index)];
+                    call(&bar, "getChildAt", "(I)Landroid/view/View;", &args)
+                        .ok()
+                        .and_then(Ret::obj)
+                        .is_some_and(|tab| call(&tab, "isFocused", "()Z", &[]).is_ok_and(Ret::bool))
+                })
+            })
+        });
+        let seen = seen();
+        let heard = seen
+            .get(told.replace(seen.len())..)
+            .unwrap_or_default()
+            .trim_start_matches(", ")
+            .to_owned();
+        (tab, heard)
+    };
+    let heard = |tab: Option<i32>, heard: &str| (tab, heard.to_owned());
+    instrumentation.tab(0);
+    assert_eq!(now(), heard(Some(1), "-before, +tabs"), "at the selected tab");
+    press(RIGHT);
+    assert_eq!(now(), heard(Some(2), ""), "along the bar");
+    press(LEFT);
+    press(LEFT);
+    assert_eq!(now(), heard(Some(0), ""), "and back to its first");
+    press(ENTER);
+    assert_eq!(now(), heard(Some(0), "tab 0"), "a key chooses it");
+    press(RIGHT);
+    assert_eq!(now(), heard(Some(1), ""));
+    instrumentation.tab(0);
+    assert_eq!(now(), heard(None, "-tabs, +after"), "out of it");
+    instrumentation.tab(SHIFT);
+    assert_eq!(now(), heard(Some(0), "-after, +tabs"), "back to the selected tab");
+    press(RIGHT);
+    assert_eq!(now(), heard(Some(1), ""));
+    instrumentation.tab(SHIFT);
+    assert_eq!(now(), heard(None, "-tabs, +before"), "out at the other end");
+    // The application gives the focus to the bar.
+    on_main(|| {
+        with_kept(|harness| {
+            let bar = harness.expect("tabs");
+            java(Class::Views, "focus", "(Landroid/view/View;)V", &[Arg::Obj(&bar)]);
+            harness.pump();
+        });
+    });
+    assert_eq!(now(), heard(Some(0), "-before, +tabs"), "the selected tab has it");
+}
+
 pub(super) fn system_back_is_the_back_command_while_it_is_enabled(
     instrumentation: &Instrumentation,
 ) {

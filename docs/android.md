@@ -85,7 +85,7 @@ store brings back what was flushed (see Lifecycle).
 | Label | `TextView` |
 | Button | `Button` |
 | Text input, password, multi-line | `EditText` with the matching input type |
-| Tab bar | `RnTabs`: a row of selectable tabs with the tab-list role |
+| Tab bar | `RnTabs`: a row of selectable tabs with the tab-list role; one stop of Tab, and the arrow keys go along it without choosing |
 | Check box, toggle, radio | `CheckBox`, `Switch`, `RadioButton` |
 | Slider | `SeekBar` |
 | Progress | `ProgressBar` (horizontal; indeterminate while unknown) |

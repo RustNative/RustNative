@@ -803,12 +803,20 @@ final class RnViews {
      */
     static int focusedTag(View root) {
         View focused = root.findFocus();
+        if (focused != null && focused.getParent() instanceof RnTabs) {
+            focused = (View) focused.getParent();
+        }
         Tag tag = focused == null ? null : tagOf(focused);
         return tag == null || tag.kind == Rn.SCROLL ? -1 : tag.tag;
     }
 
     /** Gives {@code view} input focus. */
     static void focus(View view) {
+        View stop = view instanceof RnTabs ? ((RnTabs) view).stop() : null;
+        if (stop != null) {
+            stop.requestFocus();
+            return;
+        }
         if (!view.isFocusable()) {
             view.setFocusable(true);
         }

@@ -460,6 +460,10 @@ const TESTS: &[(&str, Test)] = &[
     ("realization::laying_out_the_same_tree_again_calls_no_view", realization::laying_out_the_same_tree_again_calls_no_view),
     ("realization::a_list_of_ten_thousand_items_is_handed_over", realization::a_list_of_ten_thousand_items_is_handed_over),
     ("input::tab_follows_the_tree_and_not_the_screen", input::tab_follows_the_tree_and_not_the_screen),
+    (
+        "input::a_tab_bar_is_one_stop_and_the_arrows_go_along_it",
+        input::a_tab_bar_is_one_stop_and_the_arrows_go_along_it,
+    ),
     ("graphics::a_media_file_is_ready_to_play_in_a_video_view", graphics::a_media_file_is_ready_to_play_in_a_video_view),
     ("graphics::a_camera_goes_with_its_preview", graphics::a_camera_goes_with_its_preview),
     ("graphics::nothing_moves_as_a_window_opens", graphics::nothing_moves_as_a_window_opens),

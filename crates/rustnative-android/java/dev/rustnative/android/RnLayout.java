@@ -284,6 +284,13 @@ public class RnLayout extends ViewGroup {
         if (view.getVisibility() != VISIBLE) {
             return;
         }
+        if (view instanceof RnTabs) {
+            View tab = ((RnTabs) view).stop();
+            if (tab != null) {
+                addStops(tab, stops);
+            }
+            return;
+        }
         boolean stop = view.isFocusable() && view.isEnabled() && view.getWidth() > 0
             && view.getHeight() > 0;
         int descendants = view instanceof ViewGroup
