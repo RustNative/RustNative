@@ -32,8 +32,9 @@ ENDS = ("caught", "missed", "timeout", "unviable")
 # disk itself tells nothing afterwards: cargo-mutants has removed its copy.
 BROKE = re.compile(r"No space left on device|ld terminated with signal|[/`]rustc[ `].*\(signal: 9\b")
 
-# What a test program says that asked for more memory than it gets.
-FULL = re.compile(r"memory allocation of \d+ bytes failed|Cannot allocate memory")
+# What a test program says that asked for more memory than it gets. Not the end of
+# the first: threads that run out at once write into each other's lines.
+FULL = re.compile(r"memory allocation of \d|Cannot allocate memory")
 
 
 def judge(name, directories, least=None, none_missed=False, parts=None):
@@ -126,7 +127,7 @@ def self_test():
             (directory / "log").mkdir()
             (directory / "log/a.log").write_text(f"before\n{said}\nafter\n", encoding="utf-8")
             assert judge("canary", [directory])[1] != broken, said
-    for said in ("memory allocation of 4294967296 bytes failed", "Os { code: 12, message: \"Cannot allocate memory\" }"):
+    for said in ("memory allocation of 1memory allocation of 12 bytes", "Os { code: 12, message: \"Cannot allocate memory\" }"):
         with tempfile.TemporaryDirectory() as folder:
             directory = part(pathlib.Path(folder) / "a", 2, caught=2)
             (directory / "log").mkdir()
