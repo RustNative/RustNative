@@ -250,6 +250,9 @@ after another, and nothing says that it is held: at a button each is a press
 it. Only a terminal that reports event types says so, which the session does not
 ask for: Enter would then be a key code of its own, also in the shell that a
 killed application leaves behind. Disable what sends or deletes while it runs.
+So let the application guard what is dangerous to confirm: with a `Dialog` that
+is `destructive`, which no Enter confirms unless its button has the focus, or
+with a word to type.
 
 | Terminal | Keys with modifiers | Kitty protocol | Mouse | Bracketed paste | Focus |
 |---|---|---|---|---|---|
