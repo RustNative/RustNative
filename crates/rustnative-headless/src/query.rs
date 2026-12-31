@@ -165,6 +165,7 @@ impl fmt::Display for Query {
 
 /// Why a query, or an interaction through one, failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum QueryError {
     /// Nothing matched.
     NotFound {
