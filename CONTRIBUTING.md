@@ -140,6 +140,11 @@ Each backend is verified on its own host:
   private X server). CI's Linux jobs set both for what they install. On
   Windows `RUSTNATIVE_COMPILERS_REQUIRED` does it for MSVC and the .NET
   Framework's C# compiler, which compile the interop bindings.
+- The signing tests (`rustnative-cli`, on Windows) make signing keys and
+  certificate stores in the profile of whoever runs them, and remove them
+  again. So they are ignored, and refuse to run unless
+  `RUSTNATIVE_SIGNING_TESTS` is `1`. CI sets it; set it yourself only on a
+  machine that is thrown away.
 
 `cargo test --workspace` on a Linux machine without a display excludes the
 GTK backend's own tests (`--exclude rustnative-linux`); run them through

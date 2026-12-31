@@ -1,7 +1,9 @@
 //! The signing tests that only Windows can run. They make keys and
 //! certificate stores among those of the person who runs them.
 //!
-//! So each does its work in a process of its own, and [`Cleaner`], which is
+//! So they run only where [`MAY`] says that they may, which is CI, on a machine
+//! that is thrown away; elsewhere they are ignored, or fail before they make
+//! anything. And each does its work in a process of its own, and [`Cleaner`], which is
 //! there before that process is, takes away what it left, however it ended.
 //! Every name is chosen before, and nothing with another name is touched. Two
 //! things it cannot do: clean when its own process is killed, and find the key
@@ -12,12 +14,13 @@ use std::ffi::OsStr;
 
 use super::*;
 
+/// Set to `1` where the tests may make keys and stores.
+const MAY: &str = "RUSTNATIVE_SIGNING_TESTS";
 /// What [`Names`] are made of. Set in the process that does the work, with
 /// what follows; the tests' own process has none of it.
 const NUMBER: &str = "RUSTNATIVE_TEST_SIGN_NUMBER";
 /// The password of the certificates made here, and one that is not. Short:
-/// with `Path`'s value, some 1800 characters, the export failed, and nothing
-/// else is known that could have been why.
+/// Windows makes no `.pfx` with one of more than 255 characters.
 const PASSWORD: &str = "RUSTNATIVE_TEST_SIGN_PASSWORD";
 const WRONG: &str = "RUSTNATIVE_TEST_SIGN_WRONG";
 /// Set where the work is to stop half way.
@@ -93,7 +96,7 @@ impl Cleaner {
         match output {
             Ok(output) => {
                 let said = String::from_utf8_lossy(&output.stdout);
-                lines.extend(said.lines().map(str::to_owned));
+                lines.extend(once(&said));
                 if !output.status.success() {
                     let why = String::from_utf8_lossy(&output.stderr);
                     lines.push(format!("STAYS: perhaps some of {stores} and {keys:?}, {why}"));
@@ -160,6 +163,18 @@ foreach ($name in $env:RN_TEST_KEYS -split ';') {
 exit 0
 "#;
 
+/// The lines of `said`, each once: a key of the older kind is found in both
+/// ways, and named twice.
+fn once(said: &str) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for line in said.lines() {
+        if !lines.iter().any(|before| before == line) {
+            lines.push(line.to_owned());
+        }
+    }
+    lines
+}
+
 impl Drop for Cleaner {
     fn drop(&mut self) {
         for line in self.clean() {
@@ -193,11 +208,19 @@ fn alone() -> std::sync::MutexGuard<'static, ()> {
 /// Runs `test` in a process of its own: whether it passed there, and what
 /// it left.
 fn apart(test: &str, stops: bool) -> (bool, Vec<String>) {
+    let may = std::env::var(MAY).is_ok_and(|may| may == "1");
+    assert!(
+        may,
+        "{MAY} is not 1: the signing tests make signing keys and certificate stores in the \
+         profile of whoever runs them, and remove them again. Set it on a machine that is \
+         thrown away."
+    );
     let _one = alone();
     let mut cleaner = Cleaner::new();
     let mut worker = Command::new(std::env::current_exe().unwrap());
     worker
         .args(["--exact", &format!("package::sign::windows_tests::{test}"), "--nocapture"])
+        .arg("--include-ignored")
         .env(NUMBER, format!("{}-{}", cleaner.names.process, cleaner.names.time))
         .envs([(PASSWORD, "made for one test"), (WRONG, "another")])
         .stdout(std::process::Stdio::piped())
@@ -353,6 +376,14 @@ fn nobody() -> TemporaryStore {
     TemporaryStore { name: "none".to_owned(), thumbprint: String::new(), closed: true }
 }
 
+// Seen in the first run that got so far (b0e16281): three lines for two keys.
+#[test]
+fn a_thing_that_is_found_in_two_ways_is_named_once() {
+    let said =
+        "removed the key a\r\nremoved the key b\r\nremoved the key b\r\nSTAYS: the key b, c\r\n";
+    assert_eq!(once(said), ["removed the key a", "removed the key b", "STAYS: the key b, c"]);
+}
+
 // To be run before the others where they never ran: it does what they begin
 // with, reads the scripts they and the signing run, and looks for things to
 // clean that nobody made; but it keeps no key, makes no store and writes no
@@ -394,6 +425,7 @@ foreach ($one in $key, $other) {
 // key, of either kind Windows has, stands for the one of a certificate
 // the person has installed and exported.
 #[test]
+#[ignore = "makes keys and stores among the person's own; CI runs it"]
 fn a_signing_never_removes_a_key_that_was_there_before() {
     let Some(names) = Names::told() else {
         return passes("a_signing_never_removes_a_key_that_was_there_before");
@@ -444,6 +476,7 @@ fn a_signing_never_removes_a_key_that_was_there_before() {
 
 // L10-F5, with a certificate made here.
 #[test]
+#[ignore = "makes keys and stores among the person's own; CI runs it"]
 fn a_protected_certificate_signs_and_leaves_no_key_behind() {
     let toolchain = crate::toolchain::windows_sdk::WindowsToolchain::detect();
     let found = toolchain.tool("signtool").and_then(|tool| tool.path.clone());
@@ -514,6 +547,7 @@ fn a_protected_certificate_signs_and_leaves_no_key_behind() {
 // The first run on Windows (415d6a35) stopped in both tests above, and left a
 // key and a folder among the person's.
 #[test]
+#[ignore = "makes keys and stores among the person's own; CI runs it"]
 fn what_a_stopped_test_made_is_removed() {
     let stopped = |test: &str, made: [(&str, usize); 2]| {
         let (passed, left) = apart(test, true);

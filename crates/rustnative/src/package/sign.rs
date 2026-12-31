@@ -246,6 +246,18 @@ fn refusal(printed: &str) -> Option<String> {
     }
 }
 
+/// What is added to Windows' own words, "An internal error occurred.", where
+/// it does not open a certificate whose password is longer than it exports one
+/// with: 255 characters did and 256 did not (Windows 11, 31 December 2026).
+fn of_a_long_password(password: &str) -> &'static str {
+    if password.encode_utf16().count() > 255 {
+        "\nIts password has more than 255 characters, and Windows takes no longer ones when it makes \
+         such a file: give the certificate a shorter one."
+    } else {
+        ""
+    }
+}
+
 /// What the stores made here are called, before the process's number.
 const STORES: &str = "rustnative-signing-";
 
@@ -297,7 +309,10 @@ impl TemporaryStore {
             printed.len() == 40 && printed.bytes().all(|byte| byte.is_ascii_hexdigit());
         if !output.status.success() || !is_thumbprint {
             let said = String::from_utf8_lossy(&output.stderr);
-            let why = refusal(&printed).unwrap_or_else(|| said.trim().to_owned());
+            let why = refusal(&printed).unwrap_or_else(|| {
+                let password = std::env::var_os(password_env).unwrap_or_default();
+                format!("{}{}", said.trim(), of_a_long_password(&password.to_string_lossy()))
+            });
             return Err(Error::Failed(format!("could not use {}: {why}", certificate.display())));
         }
         store.thumbprint = printed;
@@ -573,6 +588,14 @@ mod tests {
             timestamp: None,
         };
         assert!(check(&signing).is_err());
+    }
+
+    #[test]
+    fn a_password_longer_than_windows_takes_is_named_as_the_reason() {
+        assert_eq!(of_a_long_password(&"a".repeat(255)), "");
+        assert!(of_a_long_password(&"a".repeat(256)).contains("more than 255 characters"));
+        // As Windows counts them.
+        assert_ne!(of_a_long_password(&"\u{1f511}".repeat(128)), "");
     }
 
     #[test]
