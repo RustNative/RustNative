@@ -103,6 +103,7 @@ impl TraceFrame {
 
 /// One argument.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Arg {
     /// An integer.
     Int(u64),
@@ -121,6 +122,7 @@ impl fmt::Display for Arg {
 
 /// A stream that does not decode.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CompactError {
     /// A frame of another version of the table: the two were built from
     /// different ones.

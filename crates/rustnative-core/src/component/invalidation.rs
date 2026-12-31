@@ -12,6 +12,7 @@ use crate::identity::ComponentId;
 
 /// What caused one component to render.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum RenderCause {
     /// It was just created.
     Initial,

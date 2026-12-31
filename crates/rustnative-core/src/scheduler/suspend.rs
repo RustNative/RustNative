@@ -43,6 +43,7 @@ use crate::lock::{Lock, call_out};
 /// What happens to a task while its scope is suspended; see the [module
 /// documentation](crate::scheduler::suspend).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum SuspendRule {
     /// It runs on and its result is delivered.
     #[default]
@@ -56,6 +57,7 @@ pub enum SuspendRule {
 /// How urgently a message must be delivered; see the [module
 /// documentation](crate::scheduler::suspend).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Hash)]
+#[non_exhaustive]
 pub enum Priority {
     /// Input feedback: delivered before anything else.
     Immediate,

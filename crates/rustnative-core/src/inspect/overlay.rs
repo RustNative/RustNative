@@ -17,6 +17,7 @@ use crate::style::Color;
 /// What the overlay draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum OverlayMode {
     /// Every node's rectangle, labelled with its key.
     Layout,

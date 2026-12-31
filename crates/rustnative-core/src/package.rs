@@ -110,6 +110,7 @@ impl PackageManifest {
 
 /// Why a package was not installed.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PackageError {
     /// It has no code for this backend.
     Backend {

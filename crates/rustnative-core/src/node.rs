@@ -2112,6 +2112,7 @@ impl Button {
 /// What fills a [`Surface`] node: pixels the application renders, or a
 /// native object the application supplies.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum SurfaceContent {
     /// The framework creates a bare native surface; the application renders
     /// into it ([`Node::native_surface`]).

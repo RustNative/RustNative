@@ -36,6 +36,7 @@ pub enum GesturePolicy {
 
 /// A conflict between a framework gesture and a host behaviour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum GestureConflict {
     /// A pan on a node inside a scrolling container.
     ScrollVsPan,

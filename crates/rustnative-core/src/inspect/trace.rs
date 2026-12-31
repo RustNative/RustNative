@@ -60,6 +60,7 @@ pub struct PassInfo {
 /// What one trace entry records.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum TraceKind {
     /// An event dispatched to a window.
     Event {

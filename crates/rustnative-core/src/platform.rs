@@ -88,6 +88,7 @@ pub trait Platform {
 /// In a backend, `?` on its own error says the run failed
 /// ([`Self::Failed`]): a refusal is always said on purpose, by
 /// [`Self::refused`].
+#[non_exhaustive]
 pub enum RunError<E> {
     /// The start was refused before anything was done with the application,
     /// which another platform may run.

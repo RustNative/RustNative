@@ -25,6 +25,7 @@ use crate::reconcile::TreeSnapshot;
 
 /// A relationship kind, for [`AccessibilityTree::resolve`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Relation {
     /// The node whose text labels this one.
     LabelledBy,

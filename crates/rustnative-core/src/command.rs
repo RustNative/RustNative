@@ -193,6 +193,7 @@ pub mod standard {
 /// renders it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum KeyNames {
     /// `Ctrl+Alt+Shift+Win+S`.
     Windows,

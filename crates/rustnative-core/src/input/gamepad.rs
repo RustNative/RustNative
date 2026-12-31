@@ -17,6 +17,7 @@ use super::Scalar;
 /// labels (Xbox "A" / `PlayStation` "Cross" / Nintendo "B" are all
 /// [`Self::South`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum GamepadButton {
     /// Bottom face button.
     South,
@@ -50,6 +51,7 @@ pub enum GamepadButton {
 
 /// A controller axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum GamepadAxis {
     /// Left stick horizontal, `-1.0` (left) to `1.0` (right).
     LeftX,

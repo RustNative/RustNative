@@ -27,6 +27,7 @@ use crate::lock::Lock;
 /// A phase of starting up, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum StartupPhase {
     /// The process was created.
     ProcessStart,

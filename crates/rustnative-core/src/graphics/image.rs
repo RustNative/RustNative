@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 /// Why an [`ImageData`] could not be built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ImageError {
     /// The pixel buffer is not `width * height * 4` bytes long.
     WrongLength {

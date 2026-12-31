@@ -116,6 +116,7 @@ impl Future for Acquire<'_> {
 /// What happens when supervised work fails; see the [module
 /// documentation](crate::scheduler::supervise).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum SupervisionPolicy {
     /// Contain the failure and stop. A boundary shows its fallback until it
     /// is retried by hand; a task reports its failure as its result.

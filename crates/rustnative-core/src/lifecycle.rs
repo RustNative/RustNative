@@ -56,6 +56,7 @@ impl WindowLifecycle {
 
 /// How a window is currently presented on screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum WindowPresentation {
     /// Displayed at its normal size and position.
     #[default]

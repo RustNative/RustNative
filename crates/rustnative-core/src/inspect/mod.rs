@@ -332,6 +332,7 @@ pub struct LayoutExplanation {
 /// (`C18-2`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "level", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Origin {
     /// A utility class.
     Class {

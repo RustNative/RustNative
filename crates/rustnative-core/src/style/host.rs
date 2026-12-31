@@ -13,6 +13,7 @@ use crate::style::Color;
 
 /// A color the host defines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum HostRole {
     /// The person's accent color.
     Accent,

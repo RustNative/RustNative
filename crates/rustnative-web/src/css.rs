@@ -59,6 +59,7 @@ pub use rustnative_style::web::{
 /// How a node's parent lays it out: which axis is the main one, and the
 /// alignment the parent gives children that do not choose their own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Flow {
     /// A column: height is the main axis.
     Column(Alignment),
@@ -110,6 +111,7 @@ impl Flow {
 
 /// A container's own layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Container<'a> {
     /// Not a container.
     None,
@@ -519,7 +521,9 @@ const fn state_style(
         rustnative_core::ControlState::Hovered => style.hovered.as_ref(),
         rustnative_core::ControlState::Focused => style.focused.as_ref(),
         rustnative_core::ControlState::Pressed => style.pressed.as_ref(),
-        _ => style.disabled.as_ref(),
+        rustnative_core::ControlState::Disabled => style.disabled.as_ref(),
+        // The rule without a state has it.
+        rustnative_core::ControlState::Normal => None,
     }
 }
 
@@ -596,6 +600,7 @@ pub fn theme_css(theme: &Theme) -> String {
 
 /// What a node is, for the display its `display:` declarations restore.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Display {
     /// A column or a row.
     Flex,
@@ -710,6 +715,7 @@ pub fn node_rules(
 
 /// Which layer a rule belongs to; see the module documentation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum Layer {
     /// `l…`.
     Layout,

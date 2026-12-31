@@ -19,6 +19,7 @@ enum Segment {
 
 /// Why a route pattern could not be parsed.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RouteError {
     /// A `*rest` segment appeared before the end of the pattern.
     RestNotLast(String),

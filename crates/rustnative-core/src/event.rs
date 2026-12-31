@@ -585,6 +585,7 @@ pub enum BackPhase {
 
 /// The screen edge a back gesture came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BackEdge {
     /// The left edge.
     Left,

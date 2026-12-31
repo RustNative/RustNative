@@ -12,6 +12,7 @@ use crate::input::Scalar;
 
 /// How an animation moves between its endpoints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Easing {
     /// Constant speed.
     Linear,

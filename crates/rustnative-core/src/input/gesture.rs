@@ -37,6 +37,7 @@ pub enum GesturePhase {
 
 /// A recognized gesture, in the target node's local coordinates.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Gesture {
     /// A short press and release without significant movement.
     Tap {

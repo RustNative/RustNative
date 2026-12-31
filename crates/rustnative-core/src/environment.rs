@@ -247,6 +247,7 @@ pub enum ColorScheme {
 
 /// The host's contrast setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum Contrast {
     /// Ordinary contrast.
     #[default]
@@ -258,6 +259,7 @@ pub enum Contrast {
 /// A coarse width or height class (`C22`): what an adaptive layout decides
 /// by, rather than by device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+#[non_exhaustive]
 pub enum SizeClass {
     /// Narrower (or shorter) than 600 logical pixels: a phone held upright.
     Compact,
@@ -302,6 +304,7 @@ impl SizeClasses {
 /// A named minimum width, as the utility vocabulary's responsive variants
 /// (`sm:`, `md:`, …) use it. The values are Tailwind CSS v4's defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum Breakpoint {
     /// 640 logical pixels.
     Sm,
@@ -340,6 +343,7 @@ impl Breakpoint {
 
 /// How a foldable (or any multi-panel) device is held (`C22`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Posture {
     /// One flat surface — every host without a hinge.
     #[default]
@@ -359,6 +363,7 @@ pub enum Posture {
 
 /// Whether the window has the display to itself.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
 pub enum WindowMode {
     /// A normal window, or a full-screen app.
     #[default]
@@ -575,6 +580,7 @@ pub mod keys {
 
 /// The precision of the host's primary pointer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum PointerPrecision {
     /// A mouse, trackpad, or pen.
     #[default]

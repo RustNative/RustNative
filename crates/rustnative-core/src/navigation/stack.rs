@@ -46,6 +46,7 @@ impl<R> NavigationEntry<R> {
 
 /// A request to change a [`NavigationStack`], as sent by a [`Navigator`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NavigationCommand<R> {
     /// Shows `route` on top of the current screen.
     Push(R),

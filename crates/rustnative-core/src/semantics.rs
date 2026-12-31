@@ -132,6 +132,7 @@ pub enum LiveRegion {
 /// An operation a node *supports*, declared so assistive technology can
 /// offer it. See [`AccessibleAction`] for an invocation of one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum AccessibleActionKind {
     /// Activate it (press a button, follow a link).
     Invoke,
@@ -163,6 +164,7 @@ pub enum AccessibleActionKind {
 /// "pressing" a custom control is a request the component decides how to
 /// honor, not a synthesized click.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AccessibleAction {
     /// See [`AccessibleActionKind::Invoke`].
     Invoke,

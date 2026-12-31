@@ -32,6 +32,7 @@ pub enum Permission {
 
 /// Where a permission stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum PermissionState {
     /// The person has not been asked; requesting will ask them.
     NotAsked,

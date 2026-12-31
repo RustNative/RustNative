@@ -105,6 +105,7 @@ pub enum MotionPreference {
 
 /// What an explicit animation does when motion is reduced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum ReducedMotion {
     /// Jump straight to the end: the outcome without the movement. The
     /// right default — most animation is decoration over a state change
@@ -130,6 +131,7 @@ pub enum Repeat {
 
 /// What a finished animation leaves behind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum Fill {
     /// The property returns to its resting value — what layout, the theme,
     /// or the node declares. The CSS default, and the safe one: an
@@ -363,6 +365,7 @@ impl AnimationId {
 
 /// Who started an animation, so it can be cancelled when they go away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum AnimationOwner {
     /// A component; the animation ends when it unmounts.
     Component(ComponentId),
