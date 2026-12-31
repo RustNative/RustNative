@@ -8,10 +8,12 @@
     reason = "a failed expectation is the test failing"
 )]
 
-use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 
 use rustnative_conformance::services::{self, FakeServices, Outcome, SUITES, ServiceHost};
-use rustnative_core::{ServiceError, Services, StateChange, StorageService};
+use rustnative_core::services::FileStateStore;
+use rustnative_core::{ServiceError, Services, StateChange, StateStore, StorageService};
 
 fn scratch(name: &str) -> std::path::PathBuf {
     let directory = std::env::temp_dir()
@@ -285,6 +287,93 @@ fn the_state_store_suite_catches_an_update_that_is_two_steps() {
         services.with_state_store(Arc::new(TwoSteps(rustnative_core::MemoryStateStore::new())))
     });
     catches(services::state_store, &host, "a state store whose update loads and then saves");
+}
+
+/// A state store in files that does `once` before the first update that comes
+/// from another thread than the one that made it: from the suite's writers.
+struct BesideWriters {
+    files: FileStateStore,
+    suite: std::thread::ThreadId,
+    once: Mutex<Option<Once>>,
+    refused: Sender<ServiceError>,
+}
+
+type Once = Box<dyn FnOnce() -> Result<(), ServiceError> + Send>;
+
+impl BesideWriters {
+    /// The store, and what it refused.
+    fn new(files: FileStateStore, once: Once) -> (Self, Receiver<ServiceError>) {
+        let (refused, refusals) = channel();
+        let once = Mutex::new(Some(once));
+        (Self { files, suite: std::thread::current().id(), once, refused }, refusals)
+    }
+}
+
+impl StateStore for BesideWriters {
+    fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        self.files.load(key)
+    }
+    fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
+        self.files.save(key, value)
+    }
+    fn remove(&self, key: &str) -> Result<(), ServiceError> {
+        self.files.remove(key)
+    }
+    fn update(
+        &self,
+        key: &str,
+        change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+    ) -> Result<(), ServiceError> {
+        if std::thread::current().id() != self.suite {
+            let once = self.once.lock().unwrap().take();
+            once.map_or(Ok(()), |once| once())?;
+        }
+        self.files.update(key, change).inspect_err(|error| {
+            // Nobody listens for a second one.
+            self.refused.send(error.clone()).ok();
+        })
+    }
+}
+
+// Under load on Windows a writer of the suite was refused, as the store
+// promises after two seconds, and the suite took it for a broken promise.
+#[test]
+fn the_state_store_suite_waits_for_a_writer_that_holds_the_store_for_long() {
+    let folder = scratch("held");
+    let files = FileStateStore::in_directory(&folder).unwrap();
+    // A store of its own, as of another process.
+    let fifth = FileStateStore::in_directory(&folder).unwrap();
+    let (tell, told) = channel::<Receiver<ServiceError>>();
+    let (has_it, begun) = channel();
+    let hold = move || {
+        std::thread::spawn(move || {
+            let refusals = told.recv().unwrap();
+            // Until one of the others has waited in vain.
+            let mut hold = |_: Option<&[u8]>| {
+                has_it.send(()).unwrap();
+                refusals.recv().unwrap();
+                StateChange::Keep
+            };
+            // Until it has its turn between the others.
+            while fifth.update("the fifth writer's", &mut hold).is_err() {}
+        });
+        begun.recv().unwrap();
+        Ok(())
+    };
+    let (store, refusals) = BesideWriters::new(files, Box::new(hold));
+    tell.send(refusals).unwrap();
+    let host = broken("held-host", |services| services.with_state_store(Arc::new(store)));
+    assert_eq!(services::state_store(&host), Outcome::Passed);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn the_state_store_suite_catches_an_update_that_fails_once() {
+    let files = FileStateStore::in_directory(scratch("fails-once")).unwrap();
+    let full = || Err(ServiceError::new("the disk is full; nothing was written"));
+    let (store, _) = BesideWriters::new(files, Box::new(full));
+    let host = broken("fails-once-host", |services| services.with_state_store(Arc::new(store)));
+    catches(services::state_store, &host, "a state store whose update fails once");
 }
 
 /// Documents that are written once.

@@ -219,6 +219,29 @@ pub fn state_store<H: ServiceHost>(host: &H) -> Outcome {
     Outcome::Passed
 }
 
+/// What a store of the core's says when it gave up waiting for its turn.
+const HELD: &str = "another writer kept the state store locked for 2 s; nothing was written";
+
+/// An update beside other writers. On a busy machine one of them can hold the
+/// store for longer than it lets the next one wait. That refusal is a promise
+/// kept, not broken, so the update is made again, as an application would, for
+/// half a minute. It wrote nothing, or the count of the updates is too high.
+fn update_in_turn(
+    store: &dyn StateStore,
+    key: &str,
+    change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+) -> Result<(), ServiceError> {
+    let began = std::time::Instant::now();
+    loop {
+        match store.update(key, change) {
+            Err(error)
+                if error.to_string() == HELD
+                    && began.elapsed() < std::time::Duration::from_secs(30) => {}
+            outcome => return outcome,
+        }
+    }
+}
+
 fn state_store_updates(store: &Arc<dyn StateStore>) {
     let key = "rustnative.conformance.update";
     ok(store.remove(key), "remove");
@@ -247,7 +270,7 @@ fn state_store_updates(store: &Arc<dyn StateStore>) {
         let store = Arc::clone(store);
         std::thread::spawn(move || {
             for _ in 0..25 {
-                let outcome = store.update(key, &mut |stored| {
+                let outcome = update_in_turn(store.as_ref(), key, &mut |stored| {
                     let text = stored.map(String::from_utf8_lossy).unwrap_or_default();
                     let count = text.parse::<u32>().unwrap_or_default();
                     std::thread::yield_now();
