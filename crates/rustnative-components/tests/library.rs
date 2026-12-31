@@ -495,6 +495,8 @@ struct Shelf {
     /// Whether the page declares what the dialog confirms with Enter.
     keyed: bool,
     query: Store<String>,
+    /// What closes the palette.
+    dismiss: Option<CommandId>,
 }
 
 const CLOSE: CommandId = CommandId::new("test.close-palette");
@@ -504,7 +506,8 @@ impl Component for Shelf {
     type Props = ();
     type Message = ();
     fn new((): ()) -> Self {
-        Self { searched: false, keyed: false, query: Store::new("shelf", String::new()) }
+        let query = Store::new("shelf", String::new());
+        Self { searched: false, keyed: false, query, dismiss: Some(CLOSE) }
     }
     fn props(&self) -> &() {
         &()
@@ -540,7 +543,7 @@ impl Component for Shelf {
             let props = CommandPaletteProps {
                 commands: vec![(LEAVE, "Leave".into()), (SAVE, "Save document".into())],
                 query: self.query.clone(),
-                dismiss: Some(CLOSE),
+                dismiss: self.dismiss,
             };
             context.child_with_props::<CommandPalette, _>("palette", props, CommandPalette::new)
         });
@@ -550,14 +553,23 @@ impl Component for Shelf {
 }
 
 /// A [`Shelf`] with the focus in `at`, or nowhere.
-fn shelf([searched, keyed]: [bool; 2], query: &str, at: Option<&str>) -> HeadlessApp {
+fn shelf(flags: [bool; 2], query: &str, at: Option<&str>) -> HeadlessApp {
+    shelf_closed_by(Some(CLOSE), flags, query, at)
+}
+
+fn shelf_closed_by(
+    dismiss: Option<CommandId>,
+    [searched, keyed]: [bool; 2],
+    query: &str,
+    at: Option<&str>,
+) -> HeadlessApp {
     INVOKED.with(|invoked| invoked.borrow_mut().clear());
     let query = Store::new("shelf", query.to_owned());
     let mut app = HeadlessApp::launch_with(
         Window::new("Shelf", Size::new(400, 600)),
         Services::default(),
         with_roles(rustnative_core::Theme::default()),
-        move || Shelf { searched, keyed, query: query.clone() },
+        move || Shelf { searched, keyed, query: query.clone(), dismiss },
     );
     if let Some(at) = at {
         tab_to(&mut app, at);
@@ -604,6 +616,21 @@ fn a_palette_over_a_dialog_has_enter_and_escape_to_itself() {
             // With the palette gone, the next one is the dialog's.
             app.press(KeyCode::Escape, none);
             assert_eq!(invoked().last(), Some(&CANCEL), "{typed:?} at {at:?}");
+        }
+    }
+}
+
+// Found in review: Escape ran the page's own command, which the palette offers.
+#[test]
+fn escape_does_nothing_in_a_palette_that_nothing_closes() {
+    let none = KeyModifiers::default();
+    for dismiss in [None, Some(CommandId::new("test.nobodys"))] {
+        for typed in ["", "leave", "zz"] {
+            for at in [None, Some("name"), Some("query"), Some("cancel")] {
+                let mut app = shelf_closed_by(dismiss, [true, false], typed, at);
+                app.press(KeyCode::Escape, none);
+                assert_eq!(invoked(), [], "{dismiss:?}, {typed:?} at {at:?}");
+            }
         }
     }
 }

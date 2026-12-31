@@ -186,7 +186,7 @@ have fewer destinations.
 (`palette_matches`) and invokes the one chosen (`C20-3`). Once something is
 typed, Enter invokes the first that is found and can be used. Escape invokes the
 command that you give as `dismiss`: declare it where you show the palette, and
-take the palette out of the view there.
+take the palette out of the view there. Without one Escape does nothing.
 
 ## Grids: typed layout data a container owns
 
