@@ -5,7 +5,8 @@
 # installs, and that job's nightly toolchain in `RUSTUP_TOOLCHAIN` (rustdoc's
 # JSON output is nightly-only). The job runs it and fails when the result
 # differs from the committed files. The Windows and Android backends are
-# described for their own targets, where their API is.
+# described for their own targets, where their API is. Each crate is described
+# with its default features only: Task 1.12 in OWED.md.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 mkdir -p docs/api/crates
