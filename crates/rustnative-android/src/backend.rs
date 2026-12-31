@@ -29,7 +29,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use rustnative_core::{Application, Event, PanicAction, PanicReport, WindowId};
+use rustnative_core::{Application, Event, Lifecycle, PanicAction, PanicReport, WindowId};
 
 use crate::Error;
 use crate::input::{KeyFrame, PointerFrame};
@@ -233,9 +233,37 @@ impl Backend {
             self.error.borrow_mut().get_or_insert(error);
         }
         if !self.finished.replace(true) {
+            // Work that is running has the application: it is told after it.
+            if !self.busy.get() {
+                self.tell_end();
+            }
             // The application is over: its activities go with it.
             if let Ok(registry) = self.registry.try_borrow() {
                 registry.finish_activities();
+            }
+        }
+    }
+
+    /// Tells the application that it ends, if it was not told, and has its
+    /// state written: one that fails loses no more than one that is closed.
+    /// It may fail at that too, with nothing left to end: after a panic that
+    /// ended the run, which is the crash, one more is only noted.
+    fn tell_end(&self) {
+        let crashed = matches!(*self.error.borrow(), Some(Error::ComponentPanicked { .. }));
+        let told = rustnative_core::panic::guarded("the end of the application", crashed, || {
+            self.enter(|registry| registry.lifecycle(Lifecycle::Terminating))
+        });
+        match told {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                rustnative_core::log::error(&format!("at the application's end: {error}"));
+            }
+            Err(panicked) => {
+                self.busy.set(false);
+                rustnative_core::log::error(&format!(
+                    "at the application's end: {}",
+                    panicked.message
+                ));
             }
         }
     }
@@ -303,7 +331,7 @@ impl Backend {
     ) -> Option<R> {
         let contains = self.contains_panics_in(window);
         let outcome = rustnative_core::panic::guarded("looper work", contains, || self.enter(f));
-        match outcome {
+        let value = match outcome {
             Ok(Ok((flow, value))) => {
                 if flow == Flow::Finished {
                     self.finish(None);
@@ -319,7 +347,16 @@ impl Backend {
                 self.panicked(window, panicked.message);
                 None
             }
+        };
+        if self.finished.get() {
+            // It ended inside that work, which had the application.
+            self.tell_end();
+        } else if self.registry.borrow().ended {
+            // It was told that it ends, and failed at that: whatever the
+            // policy keeps running, this is over.
+            self.finish(None);
         }
+        value
     }
 
     /// Whether the panic policy keeps the application running after a

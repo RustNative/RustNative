@@ -4,7 +4,7 @@
 
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, Application, CalendarDate, ColumnStyle, Component,
-    ComponentContext, Cursor, DrawList, Event, ImageData, InputInterest, LayoutStyle, Node,
+    ComponentContext, Cursor, DrawList, Event, ImageData, InputInterest, LayoutStyle, Node, NodeId,
     NodeKind, Overflow, Rect, Size, SizeMode, VirtualElement, Window, WindowId, WindowRequests,
 };
 
@@ -585,6 +585,107 @@ pub(super) fn a_panicking_handler_ends_the_application_not_the_process(_: &Instr
     });
 }
 
+/// What [`Draft`] heard of the application's end.
+static ENDED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// A persisted number, whose component fails at a button, and at the end too
+/// if it is told to.
+struct Draft {
+    fails_at_the_end: bool,
+    number: Option<rustnative_core::Persisted<u32>>,
+}
+
+impl Draft {
+    fn add(&self, more: u32) {
+        self.number.as_ref().expect("rendered").update(|number| *number += more);
+    }
+}
+
+impl Component for Draft {
+    type Props = bool;
+    type Message = ();
+    fn new(fails_at_the_end: bool) -> Self {
+        Self { fails_at_the_end, number: None }
+    }
+    fn props(&self) -> &bool {
+        &self.fails_at_the_end
+    }
+    fn set_props(&mut self, fails: bool) {
+        self.fails_at_the_end = fails;
+    }
+    fn view(&self) -> Node {
+        Node::label("number", "")
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let number = context.persisted("number", 0_u32);
+        let shown = number.get();
+        self.number = Some(number);
+        Node::column(
+            "root",
+            [
+                Node::label("number", shown.to_string()),
+                Node::button("add", "Add"),
+                Node::button("boom", "Boom"),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::Click { target } if target == NodeId::from_key("add") => self.add(1),
+            Event::Click { .. } => panic!("a deliberate panic in a handler"),
+            Event::Lifecycle(step) => {
+                ENDED.lock().unwrap().push(format!("{step:?}"));
+                // As a component that keeps a draft until the end.
+                self.add(10);
+                assert!(!self.fails_at_the_end, "a deliberate panic at the end");
+            }
+            _ => {}
+        }
+    }
+}
+
+// A run that failed told nobody that it ended and saved nothing, so what was
+// changed since the last timed save was lost; Windows and GTK do both.
+pub(super) fn a_run_that_fails_is_told_so_and_saves(_: &Instrumentation) {
+    use rustnative_core::{PanicPolicy, Services};
+    let run = |policy: PanicPolicy, fails: bool| {
+        on_main(move || {
+            let directory = crate::services::cache_dir().expect("a directory").join("failed-run");
+            // Not there the first time.
+            drop(std::fs::remove_dir_all(&directory));
+            let launch = |fails| {
+                let store = crate::FileStateStore::in_directory(&directory).expect("a store");
+                let mut application = Application::with_services(
+                    Draft::new(fails),
+                    Window::new("Draft", Size::new(200, 200)),
+                    Services::default().with_state_store(std::sync::Arc::new(store)),
+                );
+                application.set_panic_policy(policy);
+                Harness::launch(application)
+            };
+            ENDED.lock().unwrap().clear();
+            let harness = launch(fails);
+            harness.click("add");
+            harness.click("boom");
+            harness.pump();
+            let (ended, error) = harness.ended();
+            assert!(ended && error.is_some_and(|error| error.contains("in a handler")));
+            // Its activity's own end, which comes after.
+            let activity = harness.with_registry(|all| all.windows[&WindowId::PRIMARY].activity_id);
+            crate::backend::lifecycle(activity, crate::protocol::LC_DESTROY_FINISHING, 0);
+            harness.pump();
+            let heard = std::mem::take(&mut *ENDED.lock().unwrap());
+            drop(harness);
+            (heard, launch(false).text("number"))
+        })
+    };
+    let told = (vec!["Terminating".to_owned()], Some("11".to_owned()));
+    assert_eq!(run(PanicPolicy::Terminate, false), told);
+    // The first window cannot be closed for it, so the application ends.
+    assert_eq!(run(PanicPolicy::CloseWindow, false), told);
+    assert_eq!(run(PanicPolicy::Terminate, true), told, "what fails at the end is saved as well");
+}
+
 // L3-F6. Capture stays on for the rest of the process, and keeps the tree of
 // each render for its reports, so this test is the suite's last.
 pub(super) fn a_panic_in_a_callback_leaves_one_bounded_report(_: &Instrumentation) {
@@ -643,6 +744,22 @@ pub(super) fn a_panic_in_a_callback_leaves_one_bounded_report(_: &Instrumentatio
     let message = &reports[0].message;
     assert!(message.contains("a deliberate panic in a handler"), "what happened: {message}");
     assert!(reports[0].dump.is_none(), "Android writes no dump: {:#?}", reports[0]);
+
+    // One that panics at its end too has crashed once. What came second is a
+    // contained panic, of which one was reported within the interval already.
+    let before = ids();
+    let (ended, error) = on_main(|| {
+        let mut application =
+            Application::new(Draft::new(true), Window::new("Draft", Size::new(200, 200)));
+        application.set_panic_policy(PanicPolicy::Terminate);
+        let harness = Harness::launch(application);
+        harness.click("boom");
+        harness.ended()
+    });
+    assert!(ended && error.is_some_and(|error| error.contains("in a handler")));
+    let reports = new_since(&before);
+    assert_eq!(reports.len(), 1, "{reports:#?}");
+    assert!(!reports[0].contained && reports[0].message.contains("in a handler"), "{reports:#?}");
 }
 
 pub(super) fn the_inspector_reads_the_realized_views_over_its_socket(_: &Instrumentation) {

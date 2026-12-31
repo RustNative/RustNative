@@ -161,6 +161,8 @@ pub(crate) struct WindowRegistry {
     pub(crate) idle_asked: Arc<AtomicBool>,
     /// Whether visible-range changes are being reported.
     reporting_ranges: bool,
+    /// The application was told that it ends, which is said once.
+    pub(crate) ended: bool,
     /// What the backend waits for, by token.
     pub(crate) timers: crate::timers::Timers,
 }
@@ -174,6 +176,7 @@ impl WindowRegistry {
             capabilities: rustnative_core::PlatformCapabilities::default(),
             idle_asked: Arc::new(AtomicBool::new(false)),
             reporting_ranges: false,
+            ended: false,
             timers: crate::timers::Timers::new(),
         }
     }
@@ -1085,6 +1088,9 @@ impl WindowRegistry {
 
     /// Delivers a lifecycle event (state is flushed first by the core).
     pub(crate) fn lifecycle(&mut self, lifecycle: Lifecycle) -> Result<(), Error> {
+        if lifecycle == Lifecycle::Terminating && std::mem::replace(&mut self.ended, true) {
+            return Ok(());
+        }
         let flushed = self.with_application(|application| application.lifecycle(lifecycle));
         if let Err(error) = flushed {
             rustnative_core::log::error(&format!("state was not flushed: {error}"));

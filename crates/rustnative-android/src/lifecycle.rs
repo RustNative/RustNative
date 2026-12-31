@@ -10,6 +10,7 @@
 //! | its `onStart` after a stop | `WindowLifecycle::Foregrounded` to that window |
 //! | `onSaveInstanceState` | state flushed (the process may be killed next) |
 //! | primary `onDestroy`, finishing | state flushed, `Lifecycle::Terminating`; the application ends |
+//! | the run fails (`Backend::finish`) | the same, before its activities finish |
 //! | another window's `onDestroy`, finishing | the window closes (`Application::close_window`) |
 //! | `onDestroy`, not finishing (recreation) | the window's views go; the window, its components, and their state stay for the next activity |
 //! | `onConfigurationChanged` | host traits re-read and the window relaid out (no recreation: the manifest handles every change in place) |

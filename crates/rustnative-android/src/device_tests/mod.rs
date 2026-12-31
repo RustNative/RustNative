@@ -464,6 +464,7 @@ const TESTS: &[(&str, Test)] = &[
         "conformance::a_panicking_handler_ends_the_application_not_the_process",
         conformance::a_panicking_handler_ends_the_application_not_the_process,
     ),
+    ("conformance::a_run_that_fails_is_told_so_and_saves", conformance::a_run_that_fails_is_told_so_and_saves),
     (
         "conformance::the_inspector_reads_the_realized_views_over_its_socket",
         conformance::the_inspector_reads_the_realized_views_over_its_socket,
