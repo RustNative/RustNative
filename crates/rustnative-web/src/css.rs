@@ -1074,6 +1074,35 @@ mod tests {
         assert_eq!(css(Alignment::Stretch), stretched);
     }
 
+    /// A style with a background of its own for each state.
+    fn of_each_state() -> ComponentStyle {
+        let style = |red| VisualStyle::new().background(rustnative_core::Color::rgb(red, 0, 0));
+        ComponentStyle {
+            normal: style(1),
+            hovered: Some(style(2)),
+            focused: Some(style(3)),
+            pressed: Some(style(4)),
+            disabled: Some(style(5)),
+        }
+    }
+
+    #[test]
+    fn each_state_of_a_themes_style_has_its_rule() {
+        let css = theme_css(&Theme::default().with_text_input(of_each_state()));
+        for (state, red) in [
+            ("", 1),
+            (":hover", 2),
+            (":focus", 3),
+            (":active", 4),
+            (":is(:disabled,[aria-disabled=true])", 5),
+        ] {
+            let color = visual_declarations(
+                &VisualStyle::new().background(rustnative_core::Color::rgb(red, 0, 0)),
+            );
+            assert!(css.contains(&format!(".rn-input{state}{{{color}}}")), "{state}: {css}");
+        }
+    }
+
     #[test]
     fn a_sheet_names_equal_rules_once_and_defines_their_tokens() {
         let mut sheet = StyleSheet::new();
