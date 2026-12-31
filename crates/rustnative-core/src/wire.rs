@@ -6,12 +6,12 @@
 //!
 //! What travels: every node kind's content (text, values, tabs, controls,
 //! a foreign kind), keys, layout, container style, grids and virtual
-//! lists, the accessibility role, name, description, focusability, and whether
-//! the control is read-only, input interest, and the disabled, hidden, opacity, item index, command,
-//! cursor, and shared-identity modifiers. What does not: a canvas's draw
-//! list (a drawing is the client's to make), and compiled style — the
-//! client's own theme styles what the server sends, as it styles
-//! everything else.
+//! lists, the accessibility role, name, description, focusability, and
+//! whether the control is read-only, input interest, and the disabled,
+//! hidden, opacity, item index, command, cursor, and shared-identity
+//! modifiers. What does not: a canvas's draw list (a drawing is the
+//! client's to make), and compiled style — the client's own theme styles
+//! what the server sends, as it styles everything else.
 //!
 //! A tree on the wire is at most [`WireNode::MAX_DEPTH`] levels deep, fewer
 //! than one on a screen may be ([`Node::MAX_DEPTH`]): its reader stops at 128
