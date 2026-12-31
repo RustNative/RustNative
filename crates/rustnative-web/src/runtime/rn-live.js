@@ -89,6 +89,8 @@ export default (rn) => {
 
     connect() {
       if (this.ended) return;
+      // What was not acknowledged would be sent again, as whoever is there.
+      if (config.told) { config.told.then(() => this.connect()); return; }
       const url = local(this.spec.url);
       url.protocol = url.protocol.replace("http", "ws");
       const socket = new WebSocket(url);

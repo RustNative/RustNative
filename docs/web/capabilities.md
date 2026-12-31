@@ -142,6 +142,28 @@ microtask, however many events arrived in it; effects run after the patch.
   `rustnative_server::deferred`: with neither the framework's sessions nor
   its bearer tokens it is a digest of the cookies, so a page gone back to
   begins anew whenever a cookie has changed.
+- A browser may also keep a page whole when it is left, and show it again
+  with no script run. Such a page is its person's alone. It is kept covered:
+  not seen, not read out, with no key, press or focus in it. When it is shown
+  the runtime asks the server whose the address is now (a `HEAD` past every
+  cache), and only the same owner uncovers it, as it was. Anything else loads
+  it anew: another person or nobody, a redirect, an answer without
+  `x-rn-owner`, a route that knows no `HEAD`, no network, or no answer within
+  two seconds. A slow line's answer takes less than that, and nobody looks at
+  an empty page for longer than loading it takes. Until the answer is there
+  the page's effects, its live sessions and what goes through its `fetch`
+  wait, and they are dropped if it is not its person's.
+  - It costs one round trip, in which the page is blank. The server runs the
+    route's loader for a `HEAD` as for a `GET`: a loader that counts or
+    writes does so once more.
+  - A page that an application marks `private` is asked about in the same way.
+    One that names no owner (a static export's) is nobody's, and is shown at
+    once.
+  - Not covered: a page without the runtime (no island, no installed
+    application). A rendered page is `no-store`, but some browsers keep one
+    all the same. Not held back: the requests of a WebAssembly
+    subtree in a worker, and those a script of your own makes by other means
+    than the page's `fetch`, or by a `fetch` it had put aside.
 - A page of another build is loaded whole, so a new page never runs in an
   old runtime. Every page says its build, islands or not (`data-rn-build` on
   `<html>`): the server's `ServerApp::version`, or a hash of an export's

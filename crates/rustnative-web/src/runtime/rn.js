@@ -27,6 +27,17 @@ const { abs, floor, fround, imul, max: maxOf, min: minOf, tan, trunc } = Math;
 const byId = (id) => document.getElementById(id);
 /** @param {Element} element */
 const rectOf = (element) => element.getBoundingClientRect();
+/** @param {string} selector @returns {NodeListOf<any>} */
+const all = (selector) => document.querySelectorAll(selector);
+/// Has `run` hear every `type` event of the document.
+/** @param {string} type @param {(event: any) => void} run @param {any} [how] */
+const hear = (type, run, how) => document.addEventListener(type, run, how);
+/// What has the focus, in whichever shadow.
+function focusedNow() {
+  let at = document.activeElement;
+  while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+  return at;
+}
 /// Whether the browser has the global `name`.
 /** @param {string} name */
 const has = (name) => name in globalThis;
@@ -1915,7 +1926,7 @@ function standing(list) {
 /// the page has it.
 /** @param {string} scope @param {boolean} [put] */
 function putBack(scope, put) {
-  for (const list of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(`[data-vlist][id^="${scope}"]`))) {
+  for (const list of /** @type {NodeListOf<HTMLElement>} */ (all(`[data-vlist][id^="${scope}"]`))) {
     owed.lists[list.id] ??= [0];
     const [to, stood] = owed.lists[list.id] = standing(list);
     if (put && (to || stood != null)) { putAt(list, to); scrolledTo(list); }
@@ -2502,8 +2513,7 @@ const hiddenField = (shadow) => {
     // key itself (Safari's engine goes back a page for a Backspace).
     if (type === "keydown") {
       field.settle();
-      let at = document.activeElement;
-      while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+      const at = focusedNow();
       const told = new KeyboardEvent(type, /** @type {any} */ (event));
       told.preventDefault();
       Object.defineProperties(told, { defaultPrevented: { get: () => event.defaultPrevented }, preventDefault: { value: () => event.preventDefault() } });
@@ -2610,7 +2620,7 @@ const shadowOf = (element) => {
     const shadow = element.attachShadow({ mode: "open", delegatesFocus: true });
     shadow.append(hiddenField(shadow), document.createElement("slot"));
     for (const type of ["focusin", "focusout"]) element.getRootNode().addEventListener(type, gate, true);
-    for (const type of ["beforeinput", "compositionstart", "compositionend"]) document.addEventListener(type, refuse, true);
+    for (const type of ["beforeinput", "compositionstart", "compositionend"]) hear(type, refuse, true);
   }
   return element.shadowRoot;
 };
@@ -3653,6 +3663,7 @@ export async function callServer(path, input) {
 /** @param {Island} island @param {string} kind @param {any[]} args */
 export function perform(island, kind, args) {
   if (island.ended) return;
+  if (config.told) { config.told.then(() => perform(island, kind, args)); return; }
   /** @param {unknown} message */
   const reply = (message) => island.deliver(message);
   switch (kind) {
@@ -4026,7 +4037,7 @@ export function setNavigate(handler) { navigate = handler; }
 
 // A person can change a read-only tick, slider or select all the same: it shows
 // what it was given again before the page sees it, or any island hears of it.
-if (has("document")) for (const type of ["click", "input", "change"]) document.addEventListener(type, (/** @type {any} */ event) => {
+if (has("document")) for (const type of ["click", "input", "change"]) hear(type, (/** @type {any} */ event) => {
   const at = event.target;
   if (!at.matches?.("select[aria-readonly=true],input:is([aria-readonly=true],[type=radio][aria-disabled=true])")) return;
   if (type === "click") { if (ticks(at.type)) event.preventDefault(); return; }
@@ -4085,7 +4096,7 @@ export async function start(restored = null) {
   const roots = (declared.islands || []).map((/** @type {any} */ spec) => document.querySelector(`[data-rn-i="${spec.i}"]`));
   Object.assign(config, declared.config || {});
   for (const { m } of declared.islands || []) if (m) modules.set(moduleName(m), m);
-  census.created += document.querySelectorAll("[data-rn-i] [id], [data-rn-i][id]").length;
+  census.created += all("[data-rn-i] [id], [data-rn-i][id]").length;
   // Generated modules receive this runtime's own namespace.
   const runtime = await import(import.meta.url);
   navigation();
@@ -4194,13 +4205,63 @@ function entry() {
   // An island whose state may hold a password starts again, as does one
   // that keeps none (`WasmIsland`).
   islands.forEach((island, index) => { if (island instanceof Island && !island.masked) states[index] = island.kept(); });
-  for (const list of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-vlist][id]"))) lists[list.id] = standing(list);
+  for (const list of /** @type {NodeListOf<HTMLElement>} */ (all("[data-vlist][id]"))) lists[list.id] = standing(list);
   return { states, lists, scroll: [scrollX, scrollY] };
 }
 
 function saveEntry() {
   // May fail: storage refused.
   try { if (current) sessionStorage.setItem(keptAs("entry", current), json(entry())); } catch {}
+}
+
+// A browser may keep a page whole as it is left (`persisted`), and show it
+// again with no script run: whoever signed in since would see it. The server
+// alone knows who is there: a page without this runtime may have signed them
+// in, and no script reads the session's cookie. So the page is stored
+// covered, and stays so until the server has named its own person again;
+// anything else, no answer among it, loads it anew. That is a new document,
+// which asks nothing: it cannot go on for ever.
+/** @type {any} */
+let stays;
+/** @type {any} */
+let focused;
+
+/// Nobody sees the page, no key and no screen reader finds anything in it. It
+/// keeps its size, and with it where it is scrolled.
+function cover() {
+  focused ??= focusedNow();
+  adoptCss("[data-rn-away],[data-rn-away] *{visibility:hidden!important;transition:none!important}[data-rn-away]{opacity:0!important}");
+  mark("data-rn-away");
+}
+
+/// Asks whose the page is now. Until that is told nothing of the page is sent:
+/// it would go as whoever is there.
+const ask = () => { config.told ??= whose(); };
+
+/// Is over once the page is its person's again, and never if it is not.
+async function whose() {
+  const { fetch } = globalThis, { owner } = config, left = stays;
+  clearTimeout(stays);
+  cover();
+  globalThis.fetch = async (...request) => { await config.told; return fetch(...request); };
+  try {
+    // Another tab's page may have named somebody else. Two seconds: a slow
+    // line's answer takes less, and nobody is to look at an empty page for
+    // longer than loading it takes.
+    const { headers } = /** @type {any} */ ((localStorage.getItem("rn:here")?.split(" ")[1] ?? owner) === owner && await fetch(location.href, { method: "HEAD", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(2000) }));
+    // Left again meanwhile, it may be somebody else who is back.
+    if (stays === left && headers.get("x-rn-owner") === owner) {
+      document.documentElement.removeAttribute("data-rn-away");
+      focused?.focus({ preventScroll: true });
+      globalThis.fetch = fetch;
+      focused = stays = config.told = null;
+      return;
+    }
+  // May fail: somebody else, storage refused, no network, no answer in time, a
+  // redirect.
+  } catch {}
+  location.reload();
+  await new Promise(() => {});
 }
 
 /// The page is left: what it started is over.
@@ -4344,7 +4405,7 @@ export async function go(url, push = true) {
   // The first page's own styles (the framework's, `data-rn`) leave with
   // it; each later page's are adopted in place of the one before. Styles
   // other code inserted stay.
-  document.querySelectorAll("style[data-rn]").forEach((style) => style.remove());
+  all("style[data-rn]").forEach((style) => style.remove());
   adoptPageCss([...next.querySelectorAll("style")].map((style) => style.textContent));
   // A stylesheet the next page links (a static export's): linked here too,
   // once.
@@ -4417,7 +4478,7 @@ function watchLinks() {
   observer = new IntersectionObserver((entries) => {
     for (const entry of entries) if (entry.isIntersecting) { prefetch(entry.target); observer.unobserve(entry.target); }
   });
-  for (const link of document.querySelectorAll("a[href]")) if (!/** @type {any} */ (link.getAttribute("href")).startsWith("#")) observer.observe(link);
+  for (const link of all("a[href]")) if (!/** @type {any} */ (link.getAttribute("href")).startsWith("#")) observer.observe(link);
 }
 
 /// Installs navigation once: links and `fx.navigate` stay in the page,
@@ -4430,7 +4491,7 @@ function navigation() {
   current = history.state.rn;
   shown = address();
   setNavigate((/** @type {string} */ url) => { go(url, true); });
-  document.addEventListener("click", (event) => {
+  hear("click", (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const link = /** @type {any} */ (event.target).closest?.("a[href]") ?? null;
     if (!link || link.target || link.hasAttribute("download")) return;
@@ -4442,16 +4503,16 @@ function navigation() {
     event.preventDefault();
     go(url.href, true);
   });
-  window.addEventListener("popstate", (event) => {
+  addEventListener("popstate", (event) => {
     // An entry this runtime did not make (a fragment's) is the page on
     // screen if it has its address, and otherwise a page to go to (L7-F27).
     if (!event.state?.rn && address() === shown) history.replaceState({ ...event.state, rn: current }, "");
     if (history.state?.rn !== current || address() !== shown) go(location.href, false);
     else journeys++;
   });
-  document.addEventListener("pointerover", (event) => { prefetch(/** @type {any} */ (event.target).closest?.("a[href]")); });
-  document.addEventListener("rn:ready", watchLinks);
-  document.addEventListener("scroll", ({ target }) => saw(target), { capture: true, passive: true });
+  hear("pointerover", (event) => { prefetch(/** @type {any} */ (event.target).closest?.("a[href]")); });
+  hear("rn:ready", watchLinks);
+  hear("scroll", ({ target }) => saw(target), { capture: true, passive: true });
   // The head's listener has noted what scrolled up to now. It stays, and is
   // to put nothing in the map first: `saw` forgets what is gone as it adds.
   /** @type {any} */ (globalThis).rnScrolled = { set() {} };
@@ -4468,10 +4529,22 @@ function navigation() {
     let at = document;
     while (at = (at.shadowRoot ?? at).activeElement) at.dispatchEvent(new Event("rn:size", { bubbles: true }));
   };
-  window.addEventListener("resize", settle);
+  addEventListener("resize", settle);
   globalThis.matchMedia?.("(prefers-color-scheme: dark)").addEventListener("change", settle);
-  window.addEventListener("pagehide", saveEntry);
-  document.addEventListener("visibilitychange", () => {
+  // First of all listeners: what is covered hears of no key and no press, nor
+  // that it lost the focus, which it has again after; and asks nobody whether
+  // it may be left.
+  for (const type of "keydown keyup click pointerdown blur focus focusout focusin change beforeunload".split(" ")) addEventListener(type, (event) => { if (config.told) event.stopImmediatePropagation(); }, true);
+  addEventListener("pagehide", ({ persisted }) => {
+    saveEntry();
+    // A page that names no owner is nobody's. One that is still there after a
+    // second was not left.
+    if (persisted && config.owner) { cover(); stays = setTimeout(ask, 1000); }
+  });
+  addEventListener("pageshow", ({ persisted }) => { if (persisted && config.owner) ask(); });
+  hear("visibilitychange", () => {
+    // It comes before `pageshow`, and what an island does as it hears of it.
+    if (stays && !document.hidden) ask();
     const value = document.hidden ? "Suspending" : "Resuming";
     for (const island of islands) {
       // A page that is hidden may not run again.
@@ -4579,7 +4652,7 @@ if (has("PerformanceObserver") && has("document")) {
   observe("largest-contentful-paint", (/** @type {any} */ entry) => { vitals.lcp = entry.renderTime || entry.loadTime || entry.startTime; });
   observe("layout-shift", (/** @type {any} */ entry) => { if (!entry.hadRecentInput) vitals.cls += entry.value; });
   observe("event", (/** @type {any} */ entry) => { if (entry.interactionId) vitals.inp = maxOf(vitals.inp ?? 0, entry.duration); }, { durationThreshold: 16 });
-  document.addEventListener("rn:ready", () => { vitals.ready ??= performance.now(); });
+  hear("rn:ready", () => { vitals.ready ??= performance.now(); });
 }
 
 /// The page's user-centric metrics so far: largest contentful paint,
@@ -4661,7 +4734,7 @@ function serviceWorker() {
     if (type === "rn:stale-calls" || type === "rn:unknown-calls") tell(type, { url, body });
   });
   const replay = () => { worker.controller?.postMessage("rn:replay"); };
-  window.addEventListener("online", replay);
+  addEventListener("online", replay);
   if (navigator.onLine) replay();
 }
 
@@ -4688,6 +4761,6 @@ export function applyUpdate() {
 
 if (has("document") && byId("rn-data")) {
   owe(history.state?.rn, decoded(byId("rn-data").textContent), !byId("rn-kept") && Date.now() - performance.now());
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", () => { start(); });
+  if (document.readyState === "loading") hear("DOMContentLoaded", () => { start(); });
   else start();
 }

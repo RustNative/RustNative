@@ -371,6 +371,41 @@ fn a_number_is_sent_once_it_is_in_its_range() {
     page.wait_until("of('number').value === '15'", WAIT).unwrap();
 }
 
+// A page that is shown again from memory is of whoever was there. Until the
+// server says that they still are, its session does not go on: it would send
+// again, as whoever is there now, what was not acknowledged.
+#[test]
+fn a_session_of_a_page_shown_again_goes_on_once_its_person_is_known() {
+    let name = "a_session_of_a_page_shown_again_goes_on_once_its_person_is_known";
+    let Some(browser) = browser_or_skip(name) else { return };
+    let (address, _start) = serve();
+    let page = browser.page().unwrap();
+    page.goto(&format!("{address}words")).unwrap();
+    page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+    let runtime = rustnative_web::runtime::runtime_url("/_rn/");
+    let begun = page
+        .eval(&format!(
+            "(async () => {{ const {{ islands }} = await import('{runtime}'); \
+               const real = fetch, Socket = WebSocket; globalThis.begun = 0; \
+               globalThis.fetch = (url, init) => init?.method === 'HEAD' \
+                 ? new Promise((go) => {{ globalThis.answer = go; }}) \
+                   .then(() => real(url, {{ ...init, signal: undefined }})) : real(url, init); \
+               globalThis.WebSocket = class extends Socket {{ \
+                 constructor(url) {{ super(url); begun++; }} }}; \
+               for (const type of ['pagehide', 'pageshow']) \
+                 dispatchEvent(new PageTransitionEvent(type, {{ persisted: true }})); \
+               islands[0].socket?.close(); islands[0].connect(); return begun; }})()"
+        ))
+        .unwrap();
+    assert_eq!(begun, 0, "it does not go on before the answer");
+    page.eval("(answer(), true)").unwrap();
+    page.wait_until("begun > 0", WAIT).unwrap();
+    page.eval("document.querySelector('[id$=\"done\"]').click()").unwrap();
+    let answered = "document.querySelector('[id$=\"done\"]').textContent === '1'";
+    let waited = page.wait_until(answered, WAIT);
+    assert!(waited.is_ok(), "{:?}", page.console());
+}
+
 // OWED (web-hosts) and plan Task 3.6: a session knew neither its page's
 // language nor the person's browser. Its first frame is the server's markup;
 // then it hears the rest, and each change.

@@ -1184,6 +1184,8 @@ fn serve_signed(seen: Arc<Seen>, hold: Duration) -> (String, AppService) {
         .route("/sign-in/:name", get(sign_in).public())
         .route("/kept", get(kept).public())
         .route("/tinted", get(tinted).public())
+        .route("/sign-out", get(sign_out).public())
+        .route("/moved", get(|| async { Redirect::see_other("/") }).public())
         .route("/visited", get(home).public())
         .function::<sender::Record>(
             server_fn_with::<sender::Record, Session, _, _>(move |count: i32, session: Session| {
@@ -1744,7 +1746,8 @@ fn a_page_gone_back_to_after_another_signed_in_begins_anew() {
     let ready = "document.documentElement?.hasAttribute('data-rn-ready') === true";
     let back = |path: &str| {
         page.back().unwrap();
-        page.wait_until(&format!("location.pathname === '{path}' && {ready}"), WAIT).unwrap();
+        page.wait_until(&format!("location.pathname === '{path}' && {ready} && {SHOWN}"), WAIT)
+            .unwrap();
         // It has its own entry's place by then, and what that gave it.
         page.wait_until("document.getElementById('i0-count') !== null", WAIT).unwrap();
     };
@@ -1783,6 +1786,229 @@ fn a_page_gone_back_to_after_another_signed_in_begins_anew() {
     back("/");
     page.wait_until("globalThis.came === true", WAIT).unwrap();
     assert_eq!(page.eval(count).unwrap(), "0", "Bob's is not Carol's");
+}
+
+/// Whether the page is one that a person sees.
+const SHOWN: &str = "!document.documentElement.hasAttribute('data-rn-away')";
+
+// Group 5 in Safari: a browser keeps a page whole and shows it again with no
+// script run, to whoever has signed in since. Each browser does so by rules of
+// its own, so the page is told here what it is told then.
+#[test]
+fn a_page_shown_again_from_memory_is_covered_until_it_is_its_persons() {
+    let _alone = one_at_a_time();
+    let name = "a_page_shown_again_from_memory_is_covered_until_it_is_its_persons";
+    if ran_as_a_development_run_in_safari(name) {
+        return;
+    }
+    let Some(browser) = browser_or_skip(name) else { return };
+    let seen = Arc::new(Seen::default());
+    let (origin, _service) = serve_signed(Arc::clone(&seen), Duration::ZERO);
+    let sent = || seen.attempts.load(Ordering::SeqCst);
+    let page = browser.page().unwrap();
+    let count = "document.getElementById('i0-count').textContent";
+    let ready = "document.documentElement?.hasAttribute('data-rn-ready') === true";
+    let came = "(dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })), true)";
+    let left = "(dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })), true)";
+    // Alice's page with a counter at 1 and the focus on its button. Its
+    // question who is there is answered as `how` says.
+    let begin = |how: &str| {
+        page.goto(&format!("{origin}/sign-in/alice")).unwrap();
+        page.goto(&format!("{origin}/")).unwrap();
+        page.wait_until(ready, WAIT).unwrap();
+        page.eval(&format!(
+            "(async () => {{ globalThis.rn = await {}; globalThis.old = true; \
+               globalThis.asked = []; const real = fetch; \
+               globalThis.fetch = (url, init) => {{ \
+                 if (init?.method !== 'HEAD') return real(url, init); \
+                 asked.push([new URL(url).pathname, init.cache, init.redirect]); \
+                 return ({how})(url, init, real); }}; \
+               document.getElementById('i0-add').click(); \
+               document.getElementById('i0-add').focus(); return true; }})()",
+            rt()
+        ))
+        .unwrap();
+        page.wait_until(&format!("{count} === '1'"), WAIT).unwrap();
+    };
+    let held = "(url, init, real) => new Promise((go) => { globalThis.answer = go; })\
+                .then(() => real(url, { ...init, signal: undefined }))";
+    let answered = "(url, init, real) => real(url, init)";
+    // What a person could see, reach or hear read out, and what has the focus.
+    let reached = "[...document.querySelectorAll('html,html *')].filter((at) => \
+                   getComputedStyle(at).visibility !== 'hidden').length + \
+                   Number(getComputedStyle(document.documentElement).opacity)";
+    let anew = |why: &str| {
+        let waited = page.wait_until(&format!("!globalThis.old && {ready} && {SHOWN}"), WAIT);
+        assert!(waited.is_ok(), "{why}: {:?} {:?}", waited, page.console());
+    };
+
+    // The same person: covered from when it was left, with nothing sent and
+    // nothing heard, and then as it was. What the page had sent before is
+    // answered all the same, and is not sent again.
+    begin(held);
+    let first = sent();
+    page.eval(
+        "(globalThis.mine = fetch, \
+          rn.callServer('record', 6).then(() => { globalThis.earlier = true; }), true)",
+    )
+    .unwrap();
+    page.eval(left).unwrap();
+    assert_eq!(page.eval(reached).unwrap(), 0, "it is kept covered");
+    page.eval(came).unwrap();
+    page.wait_until("globalThis.earlier === true", WAIT).unwrap();
+    let before = sent();
+    assert_eq!(before, first + 1);
+    page.eval(
+        "(globalThis.heard = [], globalThis.sockets = 0, \
+          globalThis.WebSocket = class { constructor() { sockets++; } close() {} }, \
+          ['keydown', 'click', 'beforeunload'].forEach((type) => \
+            addEventListener(type, () => heard.push(type), true)), \
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true })), \
+          document.getElementById('i0-add').click(), dispatchEvent(new Event('beforeunload')), \
+          rn.callServer('record', 7).then(() => { globalThis.called = true; }), \
+          rn.perform(rn.islands[0], 'socketOpen', ['one', '/socket', () => null]), true)",
+    )
+    .unwrap();
+    // Any of it would have come before the answer to this.
+    page.eval("new Promise((done) => requestAnimationFrame(() => setTimeout(done)))").unwrap();
+    assert_eq!(page.eval(reached).unwrap(), 0, "it stays covered until the answer");
+    let told = page.eval("[heard, sockets, asked]").unwrap();
+    assert_eq!(told, serde_json::json!([[], 0, [["/", "no-store", "error"]]]));
+    assert_eq!(sent(), before, "nothing is sent before the answer");
+    page.eval("(answer(), true)").unwrap();
+    page.wait_until(&format!("{SHOWN} && globalThis.called === true && sockets === 1"), WAIT)
+        .unwrap();
+    assert_eq!(sent(), before + 1, "what waited is sent, once");
+    assert_eq!(page.eval("fetch === mine").unwrap(), true, "the page has its own `fetch` again");
+    let now = format!("[old, {count}, document.activeElement.id, asked.length]");
+    assert_eq!(page.eval(&now).unwrap(), serde_json::json!([true, "1", "i0-add", 1]));
+    page.click("#i0-add").unwrap();
+    page.wait_until(&format!("{count} === '2'"), WAIT).unwrap();
+
+    // It is seen before it is told that it is shown: that is enough to ask. An
+    // answer from before it was left once more says nothing of who is there.
+    begin("() => new Promise((go) => { globalThis.answer = go; })");
+    page.eval(left).unwrap();
+    let seen_again = "(document.dispatchEvent(new Event('visibilitychange')), asked.length)";
+    assert_eq!(page.eval(seen_again).unwrap(), 1);
+    page.eval(came).unwrap();
+    page.eval(left).unwrap();
+    page.eval(came).unwrap();
+    page.eval(
+        "(answer(new Response('', { headers: { 'x-rn-owner': rn.config.owner } })), asked.length)",
+    )
+    .unwrap();
+    anew("left again");
+    assert_eq!(page.eval(count).unwrap(), "0");
+
+    // Somebody else, or nobody, by a page that says nothing to the browser.
+    for who in ["/sign-in/bob", "/sign-out"] {
+        begin(held);
+        page.eval(&format!("fetch('{who}').then((answer) => answer.text())")).unwrap();
+        page.eval(left).unwrap();
+        page.eval(came).unwrap();
+        let before = sent();
+        page.eval("(rn.callServer('record', 7), answer(), true)").unwrap();
+        anew(who);
+        assert_eq!(page.eval(count).unwrap(), "0", "{who}: Alice's is not theirs");
+        assert_eq!(sent(), before, "{who}: nothing of hers is sent as theirs");
+    }
+
+    // Another tab has said who came: nobody is asked.
+    begin("() => Promise.reject(new Error('asked'))");
+    page.eval(
+        "(localStorage['rn:here'] = '1 bob', \
+          addEventListener('pagehide', () => { sessionStorage.asked = asked.length; }))",
+    )
+    .unwrap();
+    page.eval(left).unwrap();
+    page.eval(came).unwrap();
+    anew("another tab");
+    assert_eq!(page.eval("sessionStorage.asked").unwrap(), "0");
+
+    // No word of who is there is not a good one.
+    let late = "(url, { signal }) => new Promise((_, no) => \
+                signal.addEventListener('abort', () => no(signal.reason)))";
+    for (why, how) in [
+        ("no answer in time", late),
+        ("no network", "() => Promise.reject(new TypeError('no network'))"),
+        ("a redirect", "(url, init, real) => real('/moved', init)"),
+        ("an answer that names nobody", "async () => new Response('')"),
+        ("no HEAD", "async () => new Response('', { status: 405 })"),
+    ] {
+        begin(how);
+        page.eval(left).unwrap();
+        page.eval(came).unwrap();
+        anew(why);
+    }
+    begin(answered);
+    page.eval("(Storage.prototype.getItem = () => { throw new Error('refused'); }, true)").unwrap();
+    page.eval(left).unwrap();
+    page.eval(came).unwrap();
+    anew("storage refused");
+
+    // One that is told it is left and is not, is not left covered.
+    begin(answered);
+    page.eval(left).unwrap();
+    page.wait_until(&format!("asked.length === 1 && {SHOWN}"), WAIT).unwrap();
+    assert_eq!(page.eval(&now).unwrap(), serde_json::json!([true, "1", "i0-add", 1]));
+
+    // A page that names no owner is nobody's.
+    begin(answered);
+    page.eval("(rn.config.owner = null, true)").unwrap();
+    page.eval(left).unwrap();
+    assert_eq!(page.eval(SHOWN).unwrap(), true);
+    page.eval(came).unwrap();
+    assert_eq!(
+        page.eval(&format!("[{SHOWN}, asked.length]")).unwrap(),
+        serde_json::json!([true, 0])
+    );
+}
+
+// Without a network nobody can say whose a page is that is shown again. In its
+// place comes what any page is without one: the copy the worker kept for this
+// person, begun anew, or with no worker the browser's own page.
+#[test]
+fn a_page_shown_again_without_a_network_is_loaded_anew_too() {
+    let _alone = one_at_a_time();
+    let Some(browser) = browser_with_or_skip(
+        "a_page_shown_again_without_a_network_is_loaded_anew_too",
+        &["Target.getTargets", "Network.emulateNetworkConditions"],
+    ) else {
+        return;
+    };
+    let (origin, _service) = serve_signed(Arc::new(Seen::default()), Duration::ZERO);
+    let page = browser.page().unwrap();
+    for worker in [true, false] {
+        page.goto(&format!("{origin}/sign-in/alice")).unwrap();
+        page.goto(&format!("{origin}/")).unwrap();
+        page.wait_until("navigator.serviceWorker.controller !== null", WAIT).unwrap();
+        page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+        page.click("#i0-add").unwrap();
+        page.wait_until("document.getElementById('i0-count').textContent === '1'", WAIT).unwrap();
+        page.eval("(globalThis.old = true)").unwrap();
+        page.set_offline_everywhere(true).unwrap();
+        if !worker {
+            page.eval("navigator.serviceWorker.getRegistration().then((it) => it.unregister())")
+                .unwrap();
+        }
+        page.eval(
+            "(['pagehide', 'pageshow'].forEach((type) => \
+               dispatchEvent(new PageTransitionEvent(type, { persisted: true }))), true)",
+        )
+        .unwrap();
+        page.wait_until("!globalThis.old && document.readyState === 'complete'", WAIT).unwrap();
+        let shown = page
+            .eval(
+                "[document.getElementById('i0-count')?.textContent, \
+                  getComputedStyle(document.body).visibility, \
+                  document.body.innerText.trim() !== '']",
+            )
+            .unwrap();
+        let count = worker.then_some("0");
+        assert_eq!(shown, serde_json::json!([count, "visible", true]));
+        page.set_offline_everywhere(false).unwrap();
+    }
 }
 
 #[test]
