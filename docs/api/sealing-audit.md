@@ -291,9 +291,7 @@ supertrait, then remove its row (`--update`).
 | `rustnative_types::geometry::LayoutDirection` | enum | exhaustive | closed: one or the other, there is no third |
 | `rustnative_types::geometry::Overflow` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |
 | `rustnative_types::geometry::SizeMode` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |
-| `rustnative_update::Decision` | enum | pending |  |
-| `rustnative_update::PayloadKind` | enum | pending |  |
-| `rustnative_update::UpdateError` | enum | pending |  |
+| `rustnative_update::PayloadKind` | enum | exhaustive | matched in full by our own crates: the updater decides by it where a payload goes |
 | `rustnative_web::ClientLogic` | trait | pending |  |
 | `rustnative_web::client::ClientLogic` | trait | pending |  |
 | `rustnative_web::client::Navigate` | trait | pending |  |

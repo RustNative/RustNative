@@ -478,6 +478,7 @@ fn compatible_numbers(compatible: &str) -> Result<Vec<u64>, UpdateError> {
 
 /// Why an update was not taken or applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum UpdateError {
     /// The manifest's signature is not a trusted, unretired key's (or a
     /// key to trust is not a key).
@@ -674,6 +675,7 @@ fn newest_in(versions: &Path) -> Result<Option<Version>, UpdateError> {
 
 /// What to do about a manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Decision {
     /// The version offered is the one installed.
     UpToDate,
