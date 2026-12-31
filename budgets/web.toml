@@ -70,7 +70,8 @@ startup_ms = { max = 2500, tolerance = 0.5 }                 # 1880
 lcp_ms = { max = 1500, tolerance = 0.5 }                     # 916
 # Cumulative layout shift: framework-controlled content reserves its size.
 cls = { max = 0, tolerance = 0 }                             # 0
-# A click's interaction to next paint, throttled.
+# A click's interaction to next paint, throttled. Not measured in CI: it is
+# 0.000 there (`OWED.md`), so this holds only on Windows and a Mac.
 inp_ms = { max = 200, tolerance = 0.5 }                      # 32
 # The page's live JavaScript heap after the island ran and a collection.
 js_heap_mb = { max = 2, tolerance = 0.25 }                  # 0.8

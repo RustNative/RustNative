@@ -1,18 +1,38 @@
 # Budget files
 
-`PLAN.md` Milestone 42. There is one file per shipped target:
-`windows.toml`, `linux.toml` (measured on a Linux desktop session —
-`rustnative bench --target linux`; CI's runners have no compositor or GPU to
-measure GTK on, so it is run on the reference machine), `headless.toml`,
-`web.toml` (measured by
-`examples/web-bench` in headless Edge on a throttled profile), and
-`serverless.toml` (measured by `rustnative bench` itself, running
-`examples/web-notes` under its emulators), and `tui.toml` (the terminal
-backend, measured by `examples/tui-bench` on its synthetic terminal). `rustnative bench --target <target>`
-measures the target and compares the results with its file. With `--check`,
-the command fails when a measurement is over budget, just as a failing test
-fails the build. CI runs it on every push to master and every pull request
-(`.github/workflows/ci.yml`, job `budgets`).
+`PLAN.md` Milestone 42. There is one file per shipped target, and `core.toml`
+for the shared core. `rustnative bench --target <target>` measures the target
+and compares the results with its file. With `--check`, the command fails when a
+measurement is over budget, just as a failing test fails the build.
+
+## Who measures a limit
+
+Each row is a job of `.github/workflows/ci.yml`, which runs on every push to
+master and every pull request.
+
+| File | Measured by | CI's job |
+|---|---|---|
+| `windows.toml` | `examples/bench-app`; the four keys of build time by `--build-times` | `budgets (windows)` |
+| `linux.toml` | the same, in a session under Xvfb without a GPU | `budgets (linux)` |
+| `headless.toml` | `examples/bench-app`, on one core | `budgets (headless)` |
+| `tui.toml` | `examples/tui-bench` on its synthetic terminal | `budgets (tui)` on Linux, on one core, and `budgets (tui-windows)` |
+| `web.toml` | `examples/web-bench` in a headless Chromium on a throttled profile | `budgets (web)`, on Linux |
+| `serverless.toml` | `rustnative bench` itself, with `examples/web-notes` under its emulators | `budgets (serverless)`, on Windows; `budgets (serverless-linux)` holds no limit, only that the memory is found |
+| `android.toml` | `examples/hello-label` on a device | `android`, on an x86-64 emulator |
+| `core.toml` | what each key names: `tools/gate/instructions.py`, or a test | `instructions`, and the tests |
+
+These limits hold nothing in CI, and their files say so:
+
+- `frame_time_p50_ms`, `frame_time_p99_ms` and `frame_time_max_ms` of
+  `windows.toml` and `linux.toml`: a runner's display paces nothing. They are
+  held only where somebody runs the command on a machine with a display.
+- `inp_ms` of `web.toml`: it is 0 on the system that CI measures it on.
+
+A limit is of one of two kinds. A size, a memory, or a count is today's figure
+and about 5 %, so that it finds growth. A time carries the noise of a shared
+runner in its `tolerance`, up to twice its `max`; those of 16 ms (a click, a
+keystroke) and 250 ms (a filter's result) are what a person notices and not
+today's figure, which is far below. They do not find growth.
 
 ```toml
 schema = 2
@@ -58,14 +78,15 @@ Each run writes `target/budget-report.json`.
 All scenarios run from `examples/bench-app`, built in release. A key's value
 is the median over the scenario's repeated runs. `--low-end` pins the
 scenarios to one core (on Windows through `SetProcessAffinityMask`; CI runs
-the headless ones under `taskset -c 0`).
+the headless and the terminal's under `taskset -c 0`).
 
-### Startup (Windows)
+### Startup (Windows, Linux)
 
 The startup phases come from the `rustnative_core::perf` phase model
-(`C62`). Each is measured from the process's creation time
-(`GetProcessTimes`). The screen is a form: a heading, a counter, and forty
-labelled text fields, 125 native controls in all.
+(`C62`). Each is measured from the process's creation. The screen is a form: a heading, a counter, and forty
+labelled text fields, 125 native controls in all. `android.toml` has the same
+keys, of `examples/hello-label`; its `cold_start_ms` is what `am start -W`
+reports.
 
 | Key | Meaning |
 |---|---|
@@ -76,13 +97,13 @@ labelled text fields, 125 native controls in all.
 | `resident_memory_mb` | the working set once interactive |
 | `artifact_size_kb` | `examples/reference-app`, release and stripped: an application as it ships |
 
-### Frames and input (Windows)
+### Frames and input (Windows, Linux)
 
 | Key | Meaning |
 |---|---|
 | `frame_time_p50_ms`, `frame_time_p99_ms`, `frame_time_max_ms` | intervals between animation frames while a 900 ms size transition runs repeatedly, over 3.2 s |
-| `input_latency_ms`, `input_latency_max_ms` | a `BM_CLICK` posted to the real button window, timed until the change it causes is realized on the native controls (median and worst of 31) |
-| `filter_input_latency_ms`, `filter_input_latency_max_ms`, `filter_results_ms` | keystrokes posted to the edit control of `examples/filter-demo` (200 000 rows), each timed until its echo is realized while the filter runs behind it (median and worst of 12), and the time from the last keystroke until its result is shown |
+| `input_latency_ms`, `input_latency_max_ms` | a click on the real button (on Windows a `BM_CLICK` posted to its window), timed until the change it causes is realized on the native controls (median and worst of 31) |
+| `filter_input_latency_ms`, `filter_input_latency_max_ms`, `filter_results_ms` | keystrokes typed into the native text field of `examples/filter-demo` (200 000 rows), each timed until its echo is realized while the filter runs behind it (median and worst of 12), and the time from the last keystroke until its result is shown |
 
 ### Headless
 
@@ -109,7 +130,7 @@ are the backend's and no terminal emulator's rendering is in them.
 | `resident_memory_mb` | the process's resident set with the screen alive (working set on Windows, `VmRSS` on Linux) |
 | `artifact_size_kb` | `examples/tui-demo`, release and stripped |
 
-### Shared core and compile steps (both targets)
+### Shared core and compile steps (Windows, Linux, headless)
 
 | Key | Meaning |
 |---|---|
@@ -119,21 +140,19 @@ are the backend's and no terminal emulator's rendering is in them.
 | `rsx_compile_ms_per_kloc` | lowering about a thousand lines of `.rsx` with `rustnative_markup::compile`: the markup's build-time cost |
 | `class_resolve_us` | resolving a nine-class string against the default vocabulary: the style spelling's build-time cost |
 
-### Build time (`--build-times`)
+### Build time (`--build-times`: Windows, Linux)
 
 | Key | Meaning |
 |---|---|
 | `build_time_clean_s` | `cargo build -p hello-label` in an empty target folder |
 | `build_time_incremental_s` | the same after the application's main file is saved again |
+| `dev_loop_restart_ms` | `rustnative dev --once` on `examples/hello-label`: a save, the rebuild, the restart, and the state restored |
+| `first_run_s` | `rustnative new`, `cd`, `rustnative run`, to the application interactive, its dependencies built already |
 
 ## Owed with their backends
 
-These keys are declared by the plan but have no file yet. Each belongs to a
-target that does not exist yet:
+These keys are declared by the plan but have no file yet:
 
-- **Web**: per-route client payload, largest content paint, interaction
-  responsiveness, and layout shift (`C42-4`).
-- **Edge**: per-request cold start and CPU time per route.
 - **Server**: container image size.
 - **Embedded**: RAM, flash, and boot-to-first-frame (`C83-2`).
 - **Devices**: the low-end device matrix.

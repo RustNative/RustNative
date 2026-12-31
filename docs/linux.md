@@ -237,7 +237,7 @@ restored, and `rustnative preview` opens the preview catalogue
 ## Performance
 
 `budgets/linux.toml` holds the Linux budgets, measured with `rustnative bench
---target linux` on a desktop session (startup, frame times, input latency,
+--target linux` on a desktop session, and in CI under Xvfb (startup, build times, frame times, input latency,
 memory, the shared core). Layout measures text and controls through GTK and
 remembers each answer until the fonts or theme change, so a change that
 moves nothing re-measures nothing.

@@ -23,5 +23,6 @@ frame_time_full_max_ms = { max = 30, tolerance = 1.5 }    # 7.0 / 4.7
 # The resident set with the screen alive.
 resident_memory_mb = { max = 16, tolerance = 0.5 }        # 8.4 / 7.2
 # `examples/tui-demo`, stripped: the terminal backend and the core.
-# Provisional: not measured yet. The harness, not stripped, was 3004 / 4154.
-artifact_size_kb = { max = 5000, tolerance = 0.2 }
+# One limit for both systems, so it is the larger one's. Until 2026-12-31 it was
+# 5000 and 20 %, with nothing measured.
+artifact_size_kb = { max = 4700, tolerance = 0.05 }       # 4670 / 4596

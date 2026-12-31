@@ -593,7 +593,8 @@ jobs:
     # measurement over its budget (beyond its declared noise) fails the
     # build like a failing test; the report is kept either way.
     # A hosted runner's virtual display paces nothing, so the display-paced
-    # keys are reported, not enforced, there (`--unpaced-display`); the
+    # keys are reported, not enforced, there (`--unpaced-display`): no job
+    # holds those three (`budgets/SCHEMA.md`, "Who measures a limit"). The
     # Android budgets run on the emulator in the `android` job.
     name: budgets (${{ matrix.target }})
     strategy:
@@ -608,7 +609,7 @@ jobs:
             bench: taskset -c 0 cargo run --release -p rustnative-cli -- bench --target headless --check --low-end
           - target: linux
             os: ubuntu-latest
-            bench: tools/linux-session.sh xvfb cargo run --release -p rustnative-cli -- bench --target linux --check --unpaced-display
+            bench: tools/linux-session.sh xvfb cargo run --release -p rustnative-cli -- bench --target linux --check --build-times --unpaced-display
           - target: tui
             os: ubuntu-latest
             bench: taskset -c 0 cargo run --release -p rustnative-cli -- bench --target tui --check --low-end

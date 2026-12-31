@@ -11,7 +11,8 @@ launch_ms = { max = 6, tolerance = 1.0 }                  # 2.5–4
 input_latency_ms = { max = 4, tolerance = 1.0 }           # 1.6–2.5
 # A keystroke into the filter over 200 000 rows (Milestone 54): the event
 # and the render it causes, the filter not waited for.
-filter_input_latency_ms = { max = 4, tolerance = 1.0 }    # 0.08
+# Until 2026-12-31 the limit was 4: a hundred times slower would have passed.
+filter_input_latency_ms = { max = 0.1, tolerance = 1.0 }  # 0.08; 0.03 in CI
 # The resident set with the bench screen and the 200 000-row filter alive.
 resident_memory_mb = { max = 32, tolerance = 0.25 }       # 23.8
 

@@ -1321,4 +1321,53 @@ mod tests {
         }
         assert!(read >= 8, "{read}");
     }
+
+    // Second pass, T2: the build times of Linux had limits that nobody
+    // measured.
+    #[test]
+    fn every_limit_is_measured_in_ci_or_its_file_says_that_it_is_not() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+        let ci = read(".github/workflows/ci.yml");
+        let schema = read("budgets/SCHEMA.md");
+        for target in <BenchTarget as clap::ValueEnum>::value_variants() {
+            let name = target.name();
+            let text = read(&format!("budgets/{name}.toml"));
+            let budgets = BudgetFile::read(&text).unwrap().budget;
+            let asked = format!("bench --target {name} ");
+            let job = ci
+                .lines()
+                .find(|line| line.contains(&asked) && line.contains(" --check"))
+                .unwrap_or_else(|| panic!("no job checks budgets/{name}.toml"));
+            for (key, budget) in &budgets {
+                if let Some(why) = &budget.optional {
+                    let option = why.strip_prefix("only with ").unwrap_or_else(|| {
+                        panic!("{name}, {key}: \"{why}\" names no option of `bench`")
+                    });
+                    assert!(job.contains(option), "{name}, {key}: CI's job is without {option}");
+                }
+                let held = !(budget.display_paced && job.contains("--unpaced-display"));
+                assert!(
+                    held || (text.contains("# Not measured in CI")
+                        && schema.contains(&format!("`{key}`"))),
+                    "{name}, {key}: no job holds it, and nothing says so"
+                );
+            }
+        }
+        // Not a target of `bench`: each key is read by name where it is held.
+        let holders = [
+            "tools/gate/instructions.py",
+            "crates/rustnative-core/src/reconcile/diff.rs",
+            "crates/rustnative-core/src/reconcile/incremental.rs",
+            "crates/rustnative-core/tests/property_tests.rs",
+            "crates/rustnative-core/tests/view_memory.rs",
+            "crates/rustnative-markup/tests/expansion_cost.rs",
+            "crates/rustnative-observe/tests/tracing_off.rs",
+        ]
+        .map(read);
+        for key in BudgetFile::read(&read("budgets/core.toml")).unwrap().budget.keys() {
+            let quoted = format!("\"{key}\"");
+            assert!(holders.iter().any(|text| text.contains(&quoted)), "nobody reads {key}");
+        }
+    }
 }
