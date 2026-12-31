@@ -22,8 +22,9 @@ as a whole, `doc`, `msrv` and `deny` one by one, and `gate-android.sh` the
 same way. The `repeated` step fails when a workflow writes one of those
 commands out again.
 
-CI runs for each push to master and for each pull request, not for a branch
-without one: start it there by hand (Actions, CI, Run workflow).
+CI runs for each push to master and for each pull request that has no conflict
+with master. It does not run for a branch without a pull request: start it
+there by hand (Actions, CI, Run workflow).
 
 It runs from Git Bash on Windows and from any Linux shell, prints one line
 per step, and keeps each step's full output in `target/gate/`. On Linux the
@@ -197,7 +198,8 @@ To release:
    heading named after the tag (`## v0.1.0`); `STANDARDS.md`, RLS-2, lists
    what they cover. Push. The first release also turns on `semver-checks`
    (`docs/policy/stability.md`).
-2. Tag that commit, once it is on master, `v<version>` and push the tag.
+2. Tag that commit, once it is on master and CI is green on it, `v<version>`
+   and push the tag.
    `release.yml` builds the CLI, repeats the publish dry run, and makes the
    GitHub release with those notes.
 3. Once that run is green, start `release.yml` by hand on master (Actions,

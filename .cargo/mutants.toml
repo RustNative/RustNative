@@ -1,4 +1,4 @@
-# cargo-mutants (plan Task 1.8): CI's `mutants-diff` (per push, the lines a
-# commit changed) and `mutants-weekly` (whole crates, `nightly.yml`).
+# cargo-mutants (plan Task 1.8): CI's `mutants-diff` (per push, the lines
+# the push changed) and `mutants-weekly` (whole crates, `nightly.yml`).
 exclude_globs = ["**/tests/**", "**/device_tests/**", "examples/**", "fuzz/**"]
 timeout_multiplier = 3.0

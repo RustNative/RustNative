@@ -9,7 +9,7 @@ fail the job under 90 % (plan Tasks 1.8 and 4.2). This
 table is copied from a reviewed run by hand: no bot commits to master. A
 missed mutant in the security-critical set (the update channel, the
 server's auth, security and cache code) is a missing test; per push,
-`mutants-diff` in `ci.yml` checks the lines a commit changed.
+`mutants-diff` in `ci.yml` checks the lines the push changed.
 
 | Crate | Caught | Missed | Timeout | Unviable | Run | Reviewed |
 | --- | --- | --- | --- | --- | --- | --- |

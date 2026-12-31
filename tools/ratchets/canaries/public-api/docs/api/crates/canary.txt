@@ -7,6 +7,7 @@ pub canary::NewChoice::A
 pub trait canary::Implemented
 pub trait canary::Closed: canary::private::Sealed
 pub trait canary::NewHook: core::marker::Send + 'static
+pub unsafe trait canary::NewPromise
 pub fn canary::parse(text: &str) -> core::result::Result<canary::Decided, alloc::string::String>
 pub fn canary::load(text: &str) -> core::result::Result<(), alloc::string::String>
 pub fn canary::typed(text: &str) -> core::result::Result<(), canary::Error>

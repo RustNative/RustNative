@@ -34,7 +34,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 SNAPSHOTS = "docs/api/crates"
 AUDIT = "docs/api/sealing-audit.md"
-ITEM = re.compile(r"^(?P<attrs>(?:#\[[^\]]*\]\s*)*)pub (?P<kind>enum|trait) (?P<path>\w+(?:::\w+)*)(?P<rest>.*)$")
+ITEM = re.compile(r"^(?P<attrs>(?:#\[[^\]]*\]\s*)*)pub (?:unsafe )?(?P<kind>enum|trait) (?P<path>\w+(?:::\w+)*)(?P<rest>.*)$")
 RESULT = re.compile(r"\bResult<")
 
 
@@ -166,6 +166,7 @@ def self_test():
     expected = [
         "unsealed enum `canary::NewChoice`",
         "unsealed trait `canary::NewHook`",
+        "unsealed trait `canary::NewPromise`",
         "`canary::GoneSince` is no longer unsealed",
         "canary: 2 public signatures return Result<_, String>, none may",
     ]

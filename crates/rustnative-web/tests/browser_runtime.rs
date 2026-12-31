@@ -1148,14 +1148,15 @@ fn a_page_fetched_ahead_on_one_page_is_not_shown_from_another() {
     assert_eq!(page.eval("document.querySelector('h1').textContent").unwrap(), "new");
 }
 
-/// Holds back a page's timers of half a minute, as long as a page fetched
-/// ahead is kept: `elapse(millis)` runs those that are due that long after they
-/// were set. No others, since a driver may keep its own in the page: Safari's
-/// keeps the time limit of each script there.
+/// Holds back the timers that end a page fetched ahead: `elapse(millis)` runs
+/// those that are due that long after they were set. No others, whatever their
+/// delay, since a driver may keep its own in the page: Safari's keeps the time
+/// limit of each script there, which is half a minute too by WebDriver's
+/// default.
 const HELD_TIMERS: &str = "(() => {
   const real = window.setTimeout.bind(window);
   let held = [];
-  window.setTimeout = (run, delay = 0, ...given) => (delay !== 30000 ? real(run, delay, ...given) : -held.push([run, delay]));
+  window.setTimeout = (run, delay = 0, ...given) => (/\\bprefetched\\b/.test(run) ? -held.push([run, delay]) : real(run, delay, ...given));
   window.elapse = (millis) => {
     const due = held.filter(([, delay]) => delay <= millis);
     held = held.filter(([, delay]) => delay > millis);
@@ -1171,7 +1172,11 @@ fn a_page_fetched_ahead_is_not_shown_once_half_a_minute_is_over() {
     else {
         return;
     };
-    let page = format!("<script>{HELD_TIMERS}</script><h1>P</h1><a href=\"/q\">go</a>");
+    // With a time limit in the page, as Safari's driver keeps one.
+    let page = format!(
+        "<script>{HELD_TIMERS} setTimeout(() => {{ globalThis.stopped = true; }}, 30000);</script>\
+         <h1>P</h1><a href=\"/q\">go</a>"
+    );
     site.page("/p", &page, &[]);
     let shown_after = |millis: u32| {
         site.page("/q", "<h1>old</h1>", &[]);
@@ -1180,6 +1185,7 @@ fn a_page_fetched_ahead_is_not_shown_once_half_a_minute_is_over() {
         page.wait_until(fetched, WAIT).unwrap();
         site.page("/q", "<h1>new</h1>", &[]);
         page.eval(&format!("elapse({millis})")).unwrap();
+        assert_eq!(page.eval("globalThis.stopped").unwrap(), Value::Null, "the driver's own");
         page.eval("import('/rn.js').then((rn) => rn.go('/q'))").unwrap();
         page.eval("document.querySelector('h1').textContent").unwrap()
     };

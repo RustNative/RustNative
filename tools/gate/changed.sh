@@ -4,11 +4,10 @@
 #
 #   tools/gate/changed.sh base
 #       prints the commit it starts from. BASE_SHA is the one GitHub names:
-#       a pull request's base, or what the branch was before the push. A
-#       branch's first push, a forced one and a run by hand have none that
-#       leads to HEAD: then the commit where the branch left master, and on
-#       master itself, or without such a commit, the empty tree: everything
-#       changed.
+#       a pull request's base, or what master was before the push. A forced
+#       push and a run by hand have none that leads to HEAD: then the commit
+#       where the branch left master, and on master itself, or without such a
+#       commit, the empty tree: everything changed.
 #   tools/gate/changed.sh diff <base> <file> <path>...
 #       writes to <file> what changed at the paths (`:!path` leaves one
 #       out), and says so where that is nothing.

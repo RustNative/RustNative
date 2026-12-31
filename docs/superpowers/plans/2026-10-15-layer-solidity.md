@@ -1061,7 +1061,7 @@ All four realize the core's tree on a host. They share one indicator set (L6.0, 
 > [!NOTE]
 > ## How the boxes were ticked (2026-12-31)
 >
-> By reading: a box is ticked where the code and its test are in the tree and say what the step says. **CI has not run on this work yet**, so no tick means that a job was green. What needs a run of CI, a device or a person is owed, and [`OWED.md`](layer-solidity/OWED.md) names it. A step that only says "commit" is ticked with the steps it belongs to.
+> By reading: a box is ticked where the code and its test are in the tree and say what the step says. **CI ran on this work for the first time on that day**, after the boxes were ticked, so no tick means that a job was green. What needs a run of CI, a device or a person is owed, and [`OWED.md`](layer-solidity/OWED.md) names it. A step that only says "commit" is ticked with the steps it belongs to.
 >
 > **Three boxes stay open:**
 > - Task 1.12, step 2: CI's `public-api` job made the first snapshots and was red, as none were committed. It has still to be green with them.
@@ -1092,7 +1092,7 @@ All four realize the core's tree on a host. They share one indicator set (L6.0, 
 > | 2.2 | 1 | Ten minutes for each target were run by hand; the hour is the nightly job's | first nightly run |
 > | 2.2 | 4 | A real browser is the oracle and not `cssparser`, because of its licence (`crates/rustnative-web/tests/differential.rs`) | — |
 > | 2.3 | 2 | 160 levels and not 256, which did not fit a stack of 2 MiB (`crates/rustnative-markup/src/parse.rs`) | — |
-> | 2.4 | 1, 2 | `tools/ratchets/string_errors.py`, with a limit of 0, runs in the lint gate | the snapshots' half, with Task 1.12 |
+> | 2.4 | 1, 2 | `tools/ratchets/string_errors.py`, with a limit of 0, runs in the lint gate; `sealing.py` finds none in the first snapshots | a green run of `public-api` |
 > | 3.4 | 3 | `claim` was made private at once, without a release in which it is deprecated | — |
 > | 3.5 | 1 | An ordering that no loom model can turn red has none; `scheduler/models.rs` says what does its work | — |
 > | 3.6 | 2 | The terminal's test of its keys runs on Unix alone (`crates/rustnative-tui/tests/host_traits.rs`) | the terminal on Windows |
