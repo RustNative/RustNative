@@ -495,18 +495,22 @@ pub fn fixed3(value: f32) -> String {
     fixed.to_string()
 }
 
-/// The theme's defaults for a node kind, as the rules of its kind class.
-fn component_rules(selector: &str, style: &ComponentStyle) -> String {
+/// The theme's defaults for a node kind, as the rules of what it is drawn as.
+/// Each of `selectors` has a state for itself: in `a,b:hover` it is only `b`'s.
+fn component_rules(selectors: &[&str], style: &ComponentStyle) -> String {
+    let in_state = |pseudo: &str| {
+        selectors.iter().map(|one| format!("{one}{pseudo}")).collect::<Vec<_>>().join(",")
+    };
     let mut rules = String::new();
     let normal = visual_declarations(&style.normal);
     if !normal.is_empty() {
-        let _ = write!(rules, "{selector}{{{normal}}}");
+        let _ = write!(rules, "{}{{{normal}}}", in_state(""));
     }
     for (state, pseudo) in STATE_SELECTORS {
         if let Some(state_style) = state_style(style, state) {
             let declarations = visual_declarations(state_style);
             if !declarations.is_empty() {
-                let _ = write!(rules, "{selector}{pseudo}{{{declarations}}}");
+                let _ = write!(rules, "{}{{{declarations}}}", in_state(pseudo));
             }
         }
     }
@@ -588,11 +592,14 @@ dialog.rn{position:static;border:0;padding:0}\
 #[must_use]
 pub fn theme_css(theme: &Theme) -> String {
     let mut out = String::new();
-    out.push_str(&component_rules(".rn-label", theme.label()));
-    out.push_str(&component_rules(".rn-button,.rn-control,.rn-tabs button", theme.button()));
-    out.push_str(&component_rules(".rn-input", theme.text_input()));
+    out.push_str(&component_rules(&[".rn-label"], theme.label()));
     out.push_str(&component_rules(
-        ".rn-col,.rn-row,.rn-grid,.rn-canvas,.rn-surface",
+        &[".rn-button", ".rn-control", ".rn-tabs button"],
+        theme.button(),
+    ));
+    out.push_str(&component_rules(&[".rn-input"], theme.text_input()));
+    out.push_str(&component_rules(
+        &[".rn-col", ".rn-row", ".rn-grid", ".rn-canvas", ".rn-surface"],
         theme.container(),
     ));
     out
@@ -879,7 +886,7 @@ impl StyleSheet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustnative_core::{Constraints, GridPlacement, classes};
+    use rustnative_core::{Constraints, GridPlacement, Node, classes};
 
     // L7-F17
     #[test]
@@ -1101,6 +1108,65 @@ mod tests {
             );
             assert!(css.contains(&format!(".rn-input{state}{{{color}}}")), "{state}: {css}");
         }
+    }
+
+    /// The selector lists of `css` whose parts do not all ask for the same
+    /// states: `a,b:hover` is every `a`, and a `b` the pointer is over.
+    fn lists_with_a_state_of_one_part(css: &str) -> Vec<&str> {
+        let states = |part: &str| {
+            [":hover", ":focus-visible", ":focus", ":active", ":disabled"].map(|s| part.contains(s))
+        };
+        css.split(['{', '}', ';'])
+            .filter(|list| !list.starts_with('@'))
+            .filter(|list| {
+                let mut depth = 0;
+                let mut parts = list.split(|c: char| {
+                    depth += i32::from(c == '(') - i32::from(c == ')');
+                    c == ',' && depth == 0
+                });
+                let first = states(parts.next().unwrap_or_default());
+                parts.any(|part| states(part) != first)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_state_belongs_to_each_selector_of_a_list() {
+        let theme = Theme::default()
+            .with_label(of_each_state())
+            .with_button(of_each_state())
+            .with_text_input(of_each_state())
+            .with_container(of_each_state());
+        // Each of the four kinds has each state's rule.
+        let themed = theme_css(&theme);
+        for (_, pseudo) in STATE_SELECTORS {
+            assert_eq!(themed.matches(&format!("{pseudo}{{")).count(), 4, "{pseudo}: {themed}");
+        }
+        assert!(themed.contains(".rn-button:hover,.rn-control:hover,.rn-tabs button:hover{"));
+
+        let mut sheet = StyleSheet::new();
+        let declared = classes!(
+            "p-4 hover:rounded-sm focus:rounded-md focus-visible:rounded-lg active:rounded-xl \
+             disabled:rounded-2xl rtl:hover:rounded-3xl md:dark:disabled:rounded-full"
+        );
+        sheet.add(Layer::Declarations, &declaration_rules(declared).expect("rules"));
+        let node = STATE_SELECTORS.iter().fold(Node::label("l", "Text"), |node, (state, _)| {
+            node.with_state_style(*state, of_each_state().normal)
+        });
+        sheet.add(Layer::Visual, &state_rules(node.state_styles()));
+        // A size or a display takes no state: `classes!` refuses `hover:hidden`.
+        let set = classes!("hidden md:block");
+        let (layout, column) = (LayoutStyle::new(), Flow::Column(Alignment::Stretch));
+        let rules = node_rules(&layout, column, &[set], Display::Element).expect("rules");
+        sheet.add(Layer::Node, &rules);
+        // The page's whole style sheet: base, theme and the four layers.
+        let css = sheet.css(&theme);
+        assert_eq!(css.matches(":hover{").count(), 4 + 2 + 1, "{css}");
+        assert_eq!(lists_with_a_state_of_one_part(&css), Vec::<&str>::new());
+        assert_eq!(
+            lists_with_a_state_of_one_part("a,b:hover{x:y}a:hover,b:hover{x:y}"),
+            ["a,b:hover"]
+        );
     }
 
     #[test]

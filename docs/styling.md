@@ -74,6 +74,9 @@ decides it
 A typed state style against a class for another state is the backend's choice
 too: the Web lets the class win, also where a button that is pressed or
 disabled is hovered. Write both states the same way where that matters.
+On the Web a container is hovered and pressed while the pointer is on anything
+in it, as CSS has it; Windows and the terminal paint only the node the pointer
+is on itself.
 
 ## Three ranges
 
