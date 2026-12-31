@@ -5,8 +5,9 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
+use crate::defaults::TOKENS;
 use crate::model::{Fixed, Length, StyleProperty, StyleValue};
-use crate::vocabulary::{Vocabulary, faded};
+use crate::vocabulary::faded;
 
 /// Named token values. Cloning one is cheap (the map is shared until
 /// written), so every window's theme can carry the same table.
@@ -25,7 +26,12 @@ pub struct TokenTable {
     tokens: Arc<BTreeMap<Cow<'static, str>, StyleValue>>,
 }
 
-static DEFAULTS: LazyLock<TokenTable> = LazyLock::new(|| Vocabulary::defaults().token_table());
+// From the table in `defaults.rs`, not from the style file: an application
+// reads no CSS as it starts. On the edge every request is such a start.
+static DEFAULTS: LazyLock<TokenTable> = LazyLock::new(|| {
+    let tokens = TOKENS.iter().map(|(name, value)| (Cow::Borrowed(*name), value.clone()));
+    TokenTable { tokens: Arc::new(tokens.collect()) }
+});
 
 impl TokenTable {
     /// No tokens.
@@ -170,7 +176,85 @@ pub(crate) fn resolve_with<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Color;
+    use crate::model::{Color, ShadowLayer};
+    use crate::vocabulary::Vocabulary;
+
+    /// The text of `defaults.rs` for the vendored theme.
+    fn generated() -> String {
+        fn milli(value: Fixed) -> String {
+            grouped(value.milli())
+        }
+        fn grouped(value: i32) -> String {
+            let (before, last) = (value / 1_000, value % 1_000);
+            if before == 0 {
+                return last.to_string();
+            }
+            format!("{}_{:03}", grouped(before), last.abs())
+        }
+        fn color(color: Color) -> String {
+            let Color { red, green, blue, alpha } = color;
+            format!("{red}, {green}, {blue}, {alpha}")
+        }
+        fn length(length: Length) -> String {
+            match length {
+                Length::Px(value) => format!("px({})", milli(value)),
+                Length::Rem(value) => format!("rem({})", milli(value)),
+                Length::Em(value) => format!("em({})", milli(value)),
+            }
+        }
+        fn layer(layer: &ShadowLayer) -> String {
+            let ShadowLayer { x, y, blur, spread, color: shade, inset } = layer;
+            let lengths = [x, y, blur, spread].map(|value| milli(*value)).join(", ");
+            format!("layer([{lengths}], Color::rgba({}), {inset})", color(*shade))
+        }
+        let table = Vocabulary::defaults().token_table();
+        let lines: Vec<_> = table
+            .iter()
+            .map(|(name, value)| {
+                let value = match value {
+                    StyleValue::Color(value) => format!("color({})", color(*value)),
+                    StyleValue::Length(value) => format!("StyleValue::Length({})", length(*value)),
+                    StyleValue::Computed(value) => {
+                        format!("StyleValue::Computed({})", length(*value))
+                    }
+                    StyleValue::Number(value) => format!("number({})", milli(*value)),
+                    StyleValue::Family(family) => {
+                        format!("StyleValue::Family(Cow::Borrowed({family:?}))")
+                    }
+                    StyleValue::Shadow(layers) => {
+                        let layers: Vec<_> = layers.iter().map(layer).collect();
+                        format!("StyleValue::Shadow(Cow::Borrowed(&[{}]))", layers.join(", "))
+                    }
+                    other => panic!("`--{name}`: write {other:?} here and in `defaults.rs`"),
+                };
+                format!("    ({name:?}, {value}),")
+            })
+            .collect();
+        let (before, _) = include_str!("defaults.rs").split_once("&[\n").unwrap();
+        format!("{before}&[\n{}\n];\n", lines.join("\n"))
+    }
+
+    #[test]
+    fn the_defaults_are_the_vendored_themes() {
+        // Both without the two sides: they are 50 kB of text.
+        assert!(
+            TokenTable::defaults() == Vocabulary::defaults().token_table()
+                && include_str!("defaults.rs") == generated(),
+            "`defaults.rs` is not what the vendored theme gives: write it anew with \
+             `cargo test -p rustnative-style -- --ignored write_the_defaults`"
+        );
+    }
+
+    #[test]
+    #[ignore = "writes `defaults.rs` anew when the vendored theme is another"]
+    fn write_the_defaults() {
+        let text = generated();
+        // CI runs the ignored tests too: it finds nothing to write.
+        if include_str!("defaults.rs") != text {
+            let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/defaults.rs");
+            std::fs::write(file, text).unwrap();
+        }
+    }
 
     #[test]
     fn references_chain_and_cycles_stop() {

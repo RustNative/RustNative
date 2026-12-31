@@ -18,5 +18,7 @@ replace them.
 
 **Updating the pin** is deliberate: replace the file, update the version in
 its name, this section, and `DEFAULT_THEME` in `src/vocabulary.rs`, and run
-`cargo test -p rustnative-style`, whose palette tests compare converted
+`cargo test -p rustnative-style -- --ignored write_the_defaults`, which
+writes `src/defaults.rs`, the values an application has, from the file. Then
+run `cargo test -p rustnative-style`, whose palette tests compare converted
 colours against the published values.
