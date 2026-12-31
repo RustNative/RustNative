@@ -486,8 +486,9 @@ toolchain.
 | Ubuntu 24.04 (WSL), tmux; over SSH | `tools/tui-session.sh` (see `BUILD_STATUS.md` for the run) |
 | the synthetic terminal | every other test, the same on every machine |
 
-**macOS: not yet verified.** The Unix half (`term/unix.rs`: termios,
-`TIOCGWINSZ`, the self-pipe, job control) is written for macOS too and builds
-against `libc`'s macOS definitions, but it has not run on a Mac: Terminal.app
-(256 colours), iTerm2, and the macOS `script`-based pty tests are owed when a
-Mac is available (`PLAN.md` 2.13). Until then macOS is not called supported.
+**macOS: verified by its tests, not yet in its terminals.** The Unix half
+(`term/unix.rs`: termios, `TIOCGWINSZ`, the self-pipe, job control) runs on
+macOS too: CI runs the backend's tests there, those on a real pty under
+`script` among them, all but the one over SSH. A look at it in Terminal.app
+(256 colours) and iTerm2 is owed (`PLAN.md` 2.13). Until then macOS is not
+called supported.

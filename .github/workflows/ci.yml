@@ -884,9 +884,9 @@ jobs:
           path: fuzz/artifacts/${{ matrix.target }}
 
   apple-tui-tests:
-    # The terminal backend's tests on a Mac, which `docs/tui.md` says are
-    # owed: the unit tests, then the real-terminal ones under macOS's
-    # `script` (BSD syntax). Quarantined until its first green runs (L11-F5).
+    # The terminal backend's tests on a Mac: the unit tests, then the
+    # real-terminal ones under macOS's `script` (BSD syntax). Quarantined
+    # until it has been green a few times (L11-F5).
     name: terminal backend tests (macOS)
     runs-on: macos-latest
     timeout-minutes: 30

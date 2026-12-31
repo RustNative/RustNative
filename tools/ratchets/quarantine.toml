@@ -38,7 +38,7 @@ workflow = "ci.yml"
 job = "apple-tui-tests"
 owner = "omar"
 expires = 2027-01-31
-reason = "new (L11-F5): the terminal tests on macOS have never run; blocking after the first green runs"
+reason = "new (L11-F5): the terminal tests on macOS were green in their first run (52991045952); blocking after a few more"
 
 [[gate]]
 workflow = "ci.yml"
