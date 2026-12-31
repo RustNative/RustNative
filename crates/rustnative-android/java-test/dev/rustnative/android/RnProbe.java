@@ -1040,6 +1040,36 @@ final class RnProbe {
         RnLostKeystore.stand(in);
     }
 
+    /** The view of a node, and the parts of it that Android gives the focus themselves. */
+    private static List<View> parts(View view) {
+        List<View> parts = new java.util.ArrayList<>();
+        parts.add(view);
+        if (view instanceof RnTabs || view instanceof RnStepper) {
+            for (int i = 0; i < ((android.view.ViewGroup) view).getChildCount(); i++) {
+                parts.add(((android.view.ViewGroup) view).getChildAt(i));
+            }
+        }
+        return parts;
+    }
+
+    /** How each part of {@code view} takes the focus: by a tap too, by keys, or not. */
+    static String focusable(View view) {
+        StringBuilder said = new StringBuilder();
+        for (View part : parts(view)) {
+            said.append(part.isFocusableInTouchMode() ? 't' : part.isFocusable() ? 'k' : '-');
+        }
+        return said.toString();
+    }
+
+    /** Whether any part of {@code view} takes the focus it is given. */
+    static boolean takesFocus(View view) {
+        boolean takes = false;
+        for (View part : parts(view)) {
+            takes |= part.requestFocus();
+        }
+        return takes;
+    }
+
     /** Has the controls go about it as on Android {@code sdk} (0: as on this one). */
     static void controlsAs(int sdk) {
         RnViews.sdk = sdk == 0 ? Build.VERSION.SDK_INT : sdk;

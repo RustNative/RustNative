@@ -1232,6 +1232,155 @@ pub(super) fn a_disabled_tab_bar_takes_nothing_with_new_labels_too(
     assert_eq!(used(4), (4, 12), "enabled again: each way chooses each");
 }
 
+/// Every control that takes the focus, after a button; the key `d` disables
+/// all but the button, or enables them, and fills the list that is empty. The
+/// last four are only read: two always, and two while they are disabled.
+struct Kinds {
+    disabled: bool,
+    filled: bool,
+}
+
+const KINDS: [&str; 18] = [
+    "button",
+    "field",
+    "notes",
+    "check",
+    "switch",
+    "radio",
+    "slider",
+    "select",
+    "list",
+    "empty",
+    "date",
+    "spinner",
+    "link",
+    "tabs",
+    "read",
+    "counted",
+    "field-then",
+    "spinner-then",
+];
+
+impl Component for Kinds {
+    /// Whether they are disabled at first.
+    type Props = bool;
+    type Message = ();
+    fn new(disabled: bool) -> Self {
+        Self { disabled, filled: false }
+    }
+    fn props(&self) -> &bool {
+        &self.disabled
+    }
+    fn set_props(&mut self, _: bool) {}
+    fn view(&self) -> Node {
+        let options = ["One", "Two"];
+        let date = rustnative_core::CalendarDate::new(2026, 10, 6).unwrap_or_default();
+        let read = |control: Node, only: bool| {
+            let role = AccessibilityRole::TextInput;
+            control.with_accessibility(AccessibilityInfo::new(role).read_only(only))
+        };
+        let controls = vec![
+            Node::button("button", "Button"),
+            Node::text_input("field", "typed"),
+            Node::multiline_text("notes", "typed"),
+            Node::checkbox("check", "Check", false),
+            Node::toggle("switch", "Switch", false),
+            Node::radio("radio", "Radio", false),
+            Node::slider("slider", 5, 0, 10),
+            Node::select("select", options, Some(0)),
+            Node::list_box("list", options, Some(0)),
+            Node::list_box("empty", options.into_iter().filter(|_| self.filled), None),
+            Node::date_picker("date", date),
+            Node::spinner("spinner", 5, 0, 10),
+            Node::link("link", "Link"),
+            Node::tab_bar("tabs", options, 0, LayoutStyle::new()),
+            read(Node::text_input("read", "typed"), true),
+            read(Node::spinner("counted", 5, 0, 10), true),
+            read(Node::text_input("field-then", "typed"), self.disabled),
+            read(Node::spinner("spinner-then", 5, 0, 10), self.disabled),
+        ];
+        let controls = controls.into_iter().map(|control| control.disabled(self.disabled));
+        Node::column("root", [Node::button("before", "Before")].into_iter().chain(controls))
+    }
+    fn render(&mut self, _: &mut ComponentContext<'_, ()>) -> Node {
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        let d = rustnative_core::KeyCode::Character('d');
+        if matches!(event, Event::KeyDown { key, .. } if key == d) {
+            self.filled |= self.disabled;
+            self.disabled = !self.disabled;
+        }
+    }
+}
+
+// Before Android 9 an arrow key gave a disabled control the focus, and Enter
+// used it.
+pub(super) fn a_disabled_control_takes_no_focus(instrumentation: &Instrumentation) {
+    const DOWN: i32 = 20;
+    let _keys = (instrumentation.touch_mode(false), instrumentation.past_keyboard());
+    let asked = |method: &'static str, key: &'static str| {
+        let view = view(key);
+        on_main(move || {
+            let returns = if method == "takesFocus" { "Z" } else { "Ljava/lang/String;" };
+            let descriptor = format!("(Landroid/view/View;){returns}");
+            java(Class::Probe, method, &descriptor, &[Arg::Obj(&view)])
+        })
+    };
+    let how = || KINDS.map(|key| asked("focusable", key).string().expect("how it takes it"));
+    let focus_before = || {
+        let before = view("before");
+        on_main(move || {
+            java(Class::Views, "focus", "(Landroid/view/View;)V", &[Arg::Obj(&before)]);
+            with_kept(Harness::pump);
+        });
+        instrumentation.wait_idle();
+    };
+    let has = || on_main(|| with_kept(|harness| focused(harness).and_then(NodeId::local_key)));
+    let launch = |disabled: bool| {
+        on_main(move || {
+            let window = Window::new("Kinds", Size::new(360, 1_000));
+            keep(Harness::launch(Application::new(Kinds::new(disabled), window)));
+        });
+        instrumentation.wait_idle();
+        focus_before();
+    };
+    for sdk in [0, 26] {
+        let _as = ControlsAs::android(sdk);
+        launch(false);
+        let mut enabled = how();
+        assert!(KINDS.iter().zip(&enabled).all(|(key, how)| *key == "empty" || how != "-"));
+        // It has rows later, as the list beside it.
+        let list = enabled[8].clone();
+        enabled[9] = list;
+        for first in ["enabled", "disabled"] {
+            let case = format!("as Android {sdk}, {first} at first");
+            if first == "disabled" {
+                launch(true);
+            } else {
+                letter(instrumentation, b'd');
+            }
+            if sdk == 26 {
+                // What keeps an arrow key and the start of a window from it there.
+                let none = enabled.clone().map(|how| "-".repeat(how.len()));
+                assert_eq!(how(), none, "{case}: none of them says it takes the focus");
+            }
+            for key in KINDS {
+                assert!(!asked("takesFocus", key).bool(), "{case}: {key} is disabled");
+            }
+            call(&instrumentation.0, "sendKeyDownUpSync", "(I)V", &[Arg::Int(DOWN)])
+                .expect("a key");
+            instrumentation.wait_idle();
+            assert_eq!(has().as_deref(), Some("before"), "{case}: an arrow key stays");
+            letter(instrumentation, b'd');
+            assert_eq!(how(), enabled, "{case}: enabled again");
+            for key in KINDS {
+                assert!(asked("takesFocus", key).bool(), "{case}: {key} is enabled");
+            }
+        }
+    }
+}
+
 pub(super) fn system_back_is_the_back_command_while_it_is_enabled(
     instrumentation: &Instrumentation,
 ) {

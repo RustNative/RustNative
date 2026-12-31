@@ -495,6 +495,7 @@ const TESTS: &[(&str, Test)] = &[
         "input::a_disabled_tab_bar_takes_nothing_with_new_labels_too",
         input::a_disabled_tab_bar_takes_nothing_with_new_labels_too,
     ),
+    ("input::a_disabled_control_takes_no_focus", input::a_disabled_control_takes_no_focus),
     ("input::a_sliders_thumb_is_where_its_value_is", input::a_sliders_thumb_is_where_its_value_is),
     ("graphics::a_media_file_is_ready_to_play_in_a_video_view", graphics::a_media_file_is_ready_to_play_in_a_video_view),
     ("graphics::a_camera_goes_with_its_preview", graphics::a_camera_goes_with_its_preview),

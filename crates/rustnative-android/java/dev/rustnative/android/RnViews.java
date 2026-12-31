@@ -32,6 +32,8 @@ import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 import java.nio.ByteBuffer;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 /**
  * Creates the platform widget each node kind is realized as, wires its
@@ -791,16 +793,59 @@ final class RnViews {
 
     static void setEnabled(View view, boolean enabled) {
         if (view.isEnabled() != enabled) {
-            view.setEnabled(enabled);
+            enable(view, enabled);
             if (view instanceof ViewGroup && !(view instanceof RnLayout)) {
                 ViewGroup group = (ViewGroup) view;
                 for (int i = 0; i < group.getChildCount(); i++) {
-                    group.getChildAt(i).setEnabled(enabled);
+                    enable(group.getChildAt(i), enabled);
                 }
                 if (view instanceof RnStepper) {
                     ((RnStepper) view).refresh();
                 }
             }
+        }
+    }
+
+    /**
+     * What took the focus and is disabled, before Android 9: how it took it
+     * ({@link View#getFocusable}), and whether by a tap too. Main thread.
+     */
+    private static final Map<View, int[]> DISABLED = new WeakHashMap<>();
+
+    /**
+     * Enables or disables {@code view}. From Android 9 on a disabled view
+     * takes no focus, and loses what it had. Before, an arrow key or a screen
+     * reader gives it the focus as any other, and Enter then uses it: there it
+     * is one that takes none until it is enabled again.
+     */
+    static void enable(View view, boolean enabled) {
+        view.setEnabled(enabled);
+        if (enabled) {
+            int[] took = DISABLED.remove(view);
+            if (took != null) {
+                view.setFocusable(took[0]);
+                if (took[1] != 0) {
+                    view.setFocusableInTouchMode(true);
+                }
+            }
+        } else if (sdk < 28 && !DISABLED.containsKey(view)) {
+            // A list says it takes none while it has no rows.
+            boolean list = view instanceof AdapterView;
+            boolean touch = view instanceof ListView || view.isFocusableInTouchMode();
+            DISABLED.put(view, new int[] {
+                list ? View.FOCUSABLE : view.getFocusable(), touch ? 1 : 0});
+            refuse(view);
+        }
+    }
+
+    /**
+     * Has {@code view} take no focus while it is disabled where it would
+     * ({@link #enable}): said again after what makes a field take it, as a new
+     * input type or a text that may be selected does.
+     */
+    static void refuse(View view) {
+        if (DISABLED.containsKey(view)) {
+            view.setFocusable(false);
         }
     }
 
@@ -842,7 +887,7 @@ final class RnViews {
             stop.requestFocus();
             return;
         }
-        if (!view.isFocusable()) {
+        if (!view.isFocusable() && !DISABLED.containsKey(view)) {
             view.setFocusable(true);
         }
         view.requestFocus();
@@ -853,6 +898,10 @@ final class RnViews {
      * when it takes {@code text}, by a tap too ({@link RnInput#touched}).
      */
     static void setFocusable(View view, boolean focusable, boolean text) {
+        if (DISABLED.containsKey(view)) {
+            // Asked again when it is enabled, which comes first.
+            return;
+        }
         boolean touch = focusable && text;
         if (view instanceof RnCanvasView && !touch && !view.isFocusableInTouchMode()) {
             // Not a text target, before or now: as it was.

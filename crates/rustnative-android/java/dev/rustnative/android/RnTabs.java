@@ -50,7 +50,7 @@ final class RnTabs extends LinearLayout {
             TextView tab = (TextView) getChildAt(i);
             if (tab == null) {
                 tab = tab(labels[i], i);
-                tab.setEnabled(isEnabled());
+                RnViews.enable(tab, isEnabled());
                 addView(tab, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
             } else if (!labels[i].equals(tab.getText().toString())) {
                 tab.setText(labels[i]);

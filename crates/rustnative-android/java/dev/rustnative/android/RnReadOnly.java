@@ -174,6 +174,7 @@ final class RnReadOnly {
             }
             setInputType(edit, tag.inputType);
         }
+        RnViews.refuse(edit);
         edit.setFilters(filters.toArray(new InputFilter[0]));
         if (view instanceof RnStepper) {
             ((RnStepper) view).refresh();
@@ -208,6 +209,7 @@ final class RnReadOnly {
             tag.inputType = type;
             hold(edit);
         }
+        RnViews.refuse(edit);
     }
 
     /** Takes from {@code edit} what makes it one to type in. */

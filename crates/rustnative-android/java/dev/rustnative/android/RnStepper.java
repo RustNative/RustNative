@@ -124,8 +124,8 @@ final class RnStepper extends LinearLayout {
     /** Lets the buttons be pressed that would change the value. */
     void refresh() {
         boolean free = isEnabled() && !RnReadOnly.is(tag);
-        down.setEnabled(free && tag.value > tag.min);
-        up.setEnabled(free && tag.value < tag.max);
+        RnViews.enable(down, free && tag.value > tag.min);
+        RnViews.enable(up, free && tag.value < tag.max);
     }
 
     private void step(int by) {
