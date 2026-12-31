@@ -220,6 +220,12 @@ borrows. The translation keeps Rust's meaning:
   borrow to a `&mut` variable. Bind it with `let` in each branch instead.
 - `match`ing through a `&mut` (`match self { State::A { n } => *n += 1 }`)
   binds places in it.
+- One copy is shared where Rust has two: a `move` closure that counts in what
+  it took with it (`let p = move || { n += 1; n };`) is `Copy` when
+  all it took is, and after `let q = p;`, or `p` handed to a function twice,
+  each copy of it counts by itself in Rust and both count together in the
+  browser. Nothing refuses it. Call the closure by one name, or leave out
+  `move`, so that it counts in the variable outside.
 
 `update`, `message` and `init` take the state as a `&mut self`; the
 generated module returns the state after each call, so replacing all of it
