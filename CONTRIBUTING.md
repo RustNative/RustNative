@@ -152,8 +152,8 @@ Each backend is verified on its own host:
 - What runs in Node.js (above all `rustnative-web`, and the table of formats
   in `rustnative-i18n`) runs with the version CI's runners have as well as
   with a newer one, before a push: `RUSTNATIVE_NODE` names a Node other than the
-  one on `PATH`. CI has 24, and 26 is not the same: two tests that were green
-  with 26 failed with 24.
+  one on `PATH`. CI has 24.24.0, and 26 is not the same: two tests that were
+  green with 26 failed there.
 - The signing tests (`rustnative-cli`, on Windows) make signing keys and
   certificate stores in the profile of whoever runs them, and remove them
   again. So they are ignored, and refuse to run unless
