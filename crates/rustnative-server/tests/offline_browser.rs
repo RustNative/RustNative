@@ -28,7 +28,7 @@ use rustnative_server::auth::{Authentication, PRINCIPAL_KEY, Policy};
 use rustnative_server::config::Secret;
 use rustnative_server::functions::{server_fn, server_fn_with};
 use rustnative_server::{
-    AppService, Path, Redirect, RequestContext, ServerApp, ServerError, get, post,
+    AppService, Path, Redirect, RequestContext, Security, ServerApp, ServerError, get, post,
 };
 use rustnative_web::live::{Live, LiveProps};
 use rustnative_web::pwa::Pwa;
@@ -1213,6 +1213,9 @@ fn serve_signed(seen: Arc<Seen>, hold: Duration) -> (String, AppService) {
         .pwa(Pwa::new("Offline test").short_name("Offline").precache("/tinted"))
         // A build version, so a call of another build is refused (`409`).
         .version("build-1")
+        // A test loads more pages in a minute than a person: Safari came to the
+        // limit, and was shown "Too many requests" for the page.
+        .security(Security { rate_limit: None, ..Security::default() })
         .into_service();
     let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
     let port = listener.local_addr().unwrap().port();
