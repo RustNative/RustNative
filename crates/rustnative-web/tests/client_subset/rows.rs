@@ -1022,6 +1022,18 @@ pub const ROWS_WITH: &[[&str; 3]] = &[
         "",
         "let q = Q { a: 0 - 1 }; let mut v = vec![3,1,2]; v.sort_by_key(|x| q.map(*x)); say!(v[0]);",
     ],
+    // Rust reads the place after its indexes, and one of them puts another
+    // list there by a `&mut` that was made before.
+    [
+        "fn anew(one: Option<&mut [i32; 2]>) -> usize { if let Some(it) = one { *it = [9, 8]; } 0 }",
+        "",
+        "let mut g = [[1,2],[3,4]]; let one = g.first_mut(); say!(g[0][anew(one)]);",
+    ],
+    [
+        "",
+        "",
+        "let mut g = [[1,2],[3,4]]; let all = g.iter_mut().enumerate(); say!(g[0][{ for (i, it) in all { *it = [i as i32 + 9, 8]; } 0 }]);",
+    ],
 ];
 
 /// Programs the browser would run otherwise than Rust, and does not run: what

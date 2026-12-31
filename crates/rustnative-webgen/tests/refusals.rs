@@ -1710,3 +1710,68 @@ fn what_a_refusal_says_to_write_is_accepted() {
         let _name: String = "a".into();
     }]);
 }
+
+/// By ways that only the look into a sort's function tells apart: what it calls
+/// and hands on, and under whose name.
+#[test]
+fn a_sort_function_is_refused_for_what_it_writes_and_for_nothing_else() {
+    let sorted = |sort: &proc_macro2::TokenStream| {
+        module_refusals(quote! {
+            pub struct Kept { n: i32 }
+            impl Kept {
+                fn twice(x: i32) -> i32 { x * 2 }
+                fn count(&mut self) -> i32 { self.n += 1; self.n }
+                fn most(&self, of: &Vec<i32>) -> i32 { of[0] + self.n }
+            }
+            fn twice(x: i32) -> i32 { x * 2 }
+            fn twice_of(x: &i32) -> i32 { *x * 2 }
+            fn total(of: &Vec<i32>) -> i32 { of.iter().sum() }
+            pub fn sorted(
+                kept: &mut Kept, r: &mut Vec<i32>, o: &mut Option<i32>,
+                p: fn(i32) -> i32, p0: fn() -> i32, v: &mut Vec<i32>,
+            ) {
+                v.sort_by_key(#sort);
+            }
+        })
+    };
+    for (sort, name) in [
+        (quote! { |x| { (&mut *r).push(*x); *x } }, "r"),
+        (quote! { |x| { r.insert(0, *x); *x } }, "r"),
+        (quote! { |x| o.replace(*x).unwrap_or(0) }, "o"),
+        // The closure's own function, not the module's of that name.
+        (quote! { |x| { let total = |of: &mut Vec<i32>| of.push(1); total(r); *x } }, "r"),
+        (quote! { |x| Kept::count(kept) + *x }, "kept"),
+        // Who hands a function in may count in it.
+        (quote! { |x| Some(*x).map_or_else(p0, |y| y) }, "p0"),
+        (quote! { |x| { let f = p; f(*x) } }, "f"),
+    ] {
+        let errors = sorted(&sort);
+        let what = format!("something outside itself (`{name}`)");
+        assert!(errors.iter().any(|it| it.contains(&what)), "{sort}: {errors:?}");
+    }
+    for sort in [
+        quote! { |x| { let mut own = vec![*x]; own[0] += 1; own[0] } },
+        quote! { |x| { let mut own = *x; own = own + 1; own } },
+        quote! { |x| { let own = &mut (*x, 1); own.0 += 1; own.0 } },
+        quote! { |x| { let own = &mut [*x, 1]; own[0] += 1; own[0] } },
+        quote! { |x| { let f = twice; let g = Kept::twice; f(*x) + g(*x) } },
+        quote! { &twice_of },
+        quote! { |x| i64::from(*x) },
+        quote! { |x| { let own = Kept { n: *x }; own.most(r) } },
+        quote! { |x| format!("{a}{x}", a = 9) },
+    ] {
+        let errors = sorted(&sort);
+        assert!(errors.is_empty(), "{sort}: {errors:?}");
+    }
+    // In a method, a variable is not taken for a `Self`, whose `push` reads.
+    let errors = module_refusals(quote! {
+        pub struct Kept { n: i32 }
+        impl Kept {
+            fn push(&self, x: i32) -> i32 { x + self.n }
+            pub fn sorted(&self, r: &mut Vec<i32>, v: &mut Vec<i32>) {
+                v.sort_by_key(|x| { r.push(*x); *x });
+            }
+        }
+    });
+    assert!(errors.iter().any(|it| it.contains("something outside itself (`r`)")), "{errors:?}");
+}

@@ -469,7 +469,7 @@ fn parts(answer: &[u8]) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
     use std::path::Path;
     use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex};
@@ -541,6 +541,9 @@ mod tests {
                         500,
                         json!({ "error": "javascript error", "message": "SyntaxError: missing )" }),
                     )
+                } else if body["args"][0] == "closed.gone()" {
+                    let message = "TypeError: closed.gone is not a function";
+                    (500, json!({ "error": "javascript error", "message": message }))
                 } else if path.ends_with("/execute/async") && body["args"][0] == "a = 1; a" {
                     // No expression, on a page whose policy forbids `eval`.
                     if body["script"].as_str().unwrap().contains("eval") {
@@ -597,6 +600,20 @@ mod tests {
         std::fs::write(&log, format!("a warning: 1\n{line}\n")).unwrap();
         assert_eq!(driver.join().unwrap().unwrap(), port);
         std::fs::remove_file(&log).unwrap();
+    }
+
+    #[test]
+    fn a_driver_that_does_not_listen_is_not_asked() {
+        // The near end of a connection: nobody listens there, and as long as it
+        // is open nobody else gets that port.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let taken = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let connected = Driver::connect(port, Path::new(""), "firefox", &AtomicBool::new(true));
+        assert!(
+            matches!(connected, Err(crate::Error::Timeout(_))),
+            "waited for until the time is up"
+        );
     }
 
     #[test]
@@ -712,6 +729,12 @@ mod tests {
         let (answer, _) = scripts("closed = 1; closed");
         let answer = said(answer);
         assert!(answer.starts_with("the script is no single expression"), "{answer}");
+        // Any other error is told as what it is.
+        let (answer, asked) = scripts("closed.gone()");
+        let error = answer.unwrap_err().to_string();
+        assert!(error.contains("closed.gone is not a function"), "{error}");
+        assert!(!error.contains(crate::NAVIGATED), "{error}");
+        assert_eq!(asked.len(), 2);
         // No module of its own passes for the page's.
         let (answer, asked) = scripts("import('/closed.js')");
         assert!(said(answer).starts_with("in Firefox `import()` needs"));
