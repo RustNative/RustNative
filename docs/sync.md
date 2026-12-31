@@ -764,7 +764,10 @@ slept for example: it has to join again.
     turns the user name and password in `CONNECT` into a `Principal` and
     decides what that principal may publish and subscribe to. `mqtt::Acl` is
     a table of users with topic-filter rules; `mqtt::Anonymous` admits
-    anyone and is for loopback. A client id belongs to the principal whose
+    anyone and is for loopback. An authority that cannot find out (its
+    database is down) answers an error, not "no": a login is refused with
+    return code 3, "server unavailable", a message or a subscription ends
+    the connection, and the log says why, once a minute at most. A client id belongs to the principal whose
     session it is, so another principal cannot resume or wipe it. A
     reconnect under the same client id closes the older connection, which
     can no longer change the session or publish its will.
@@ -773,7 +776,9 @@ slept for example: it has to join again.
       filter it may no longer have is taken from the session then, with the
       messages that waited for it and for no other one: they are never
       delivered. They are counted in `Broker::dropped`, and the log has a line.
-      The client is not told, as MQTT has no word for it.
+      The client is not told, as MQTT has no word for it. Where the
+      authority cannot say, the session loses nothing: the client is refused
+      with code 3 and finds everything when it comes again.
     - **A connection that is open keeps its filters until it ends**, whatever
       the `Authority` says meanwhile. To take a right away at once, end the
       connection: `broker.attach(&principal, connect)` with the client's own

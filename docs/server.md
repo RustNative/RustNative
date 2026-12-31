@@ -116,6 +116,7 @@ both say in `x-rn-first-status` how the first one left:
 | a handler that panicked or ran out of time | `409` | `interrupted` |
 | a handler that answered `5xx`, `408`, `425` or `429` | the write runs again | none: it is a new answer |
 | still running | `409` with `Retry-After`, not marked | none: there is no first answer yet |
+| any, while the store of the keys cannot be asked | `503` with `Retry-After`, not marked, and nothing runs; the first attempt of a write gets it too | none: nobody knows |
 
 A body is not kept when it is streamed, larger than 64 KiB, or dropped for the
 store's budget. The text of these `409`s is for people. A client decides by
@@ -146,6 +147,9 @@ says `500`, they are still signed in, and sign out again with a new key.
 - A `DeferredStore` of your own must let the claim of a process that died
   lapse, as `interrupted`, or a client waits behind it for as long as the key
   is kept. `MemoryStore` dies with its process.
+- When such a store is down, it answers an error and never `Claim::Run`, which
+  could make a payment twice. An error of `settle` is logged; the client has its
+  answer all the same.
 
 What a handler did to its session before it panicked or ran out of time is
 dropped. What `before` middleware did is kept, on refusals too, so the
@@ -181,7 +185,7 @@ each protection and the test that holds it.
 | `Passkeys` | WebAuthn registration and sign-in, ES256 with `none` attestation (`C52-2`). A challenge is for one session, one ceremony, and one person, once. Store each credential's id as unique, and refuse a registration whose id is stored already: the application holds them, so `register` cannot check it |
 | `OAuthClient` | Authorization code with PKCE, over the core `HttpService`; with the `openid` scope, who signed in, verified (`Tokens::identity`). `start` keeps what `finish` checks in the session. Public clients only: it sends no client secret. With several providers, give each its own `redirect_uri` and callback route, unless every one of them has `sends_iss`; this is not checked |
 | `Authentication::<P>` | Finds the principal from the session or a token |
-| `Policy<P>` | A named rule that routes and the admin surface require |
+| `Policy<P>` | A named rule that routes and the admin surface require. `Ok(false)` is a `403`. An error, when who may do it could not be found out, is the request's answer; the handler does not run. Give a `5xx`, which is logged: a `4xx` is a refusal, and a queued write's last answer |
 
 ## Data
 
@@ -369,6 +373,7 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
   it has ended.
 - `EndedSessions`: an error of `has_ended` is the answer to the request, on
   public routes too, and the cookie stays. It is not taken as nobody being signed in.
+  The same goes for an error of a `Revocation`, whose answer is always `503`.
   `end` is async, and an answer that ends a session waits for it: a store of
   your own needs `#[async_trait::async_trait]` and `async fn end` (`L9-F40`).
 - A write repeated with its `Idempotency-Key` gets `409` instead of the first

@@ -334,6 +334,11 @@ mod tests {
             ("const A: [&str; 2] = [\"http://localhost:80\", \"http://127.0.0.1:80/\"];", 0),
             ("const A: &str = \"http://www.w3.org/2000/svg\";", 0),
             ("impl<T: Clone> rustnative_core::Platform for Mine<T> {}", 1),
+            ("impl<U> Policy<U> for Admins {}", 1),
+            ("impl auth::Policy<User> for Admins {}", 1),
+            ("impl<D> ChallengeStore for Sql<D> {}", 1),
+            ("impl rustnative_sync::mqtt::Authority for Mine {}", 1),
+            ("impl Authority for Mine {}", 0),
             ("fn f() { slot.take() } struct A(Application);", 0),
             ("fn f() -> Node { rsx! { <Column key=\"c\" margin={EdgeInsets::all(4)} /> } }", 1),
         ] {

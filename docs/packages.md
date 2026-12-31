@@ -128,7 +128,9 @@ into the project's `src/kits/`, on the server application model
     from the command line: `rustnative db grant-admin <database> <name>`.
 - **admin**: the generated admin surface over the database, for
   administrators only. The policy reads the database on every request,
-  so a grant or a demotion counts at once. It builds on `auth`.
+  so a grant or a demotion counts at once. When the database cannot be
+  read nobody gets in, and the answer is a `500`, not a `403`. It builds
+  on `auth`.
 - **commerce**: a catalogue, and a checkout that validates each receipt
   on the server before recording the entitlement. It sells through the
   portable `CommerceService`, starting on `FakeStore`. Checkout and

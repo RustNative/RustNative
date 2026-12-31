@@ -159,6 +159,48 @@ pub const PARTS: &[Part] = &[
         ],
     },
     Part {
+        heading: "An answer that says that there is none",
+        breaks: &[
+            find(
+                &[
+                    Code("Policy<…> for"),
+                    Code("ChallengeStore for"),
+                    Code("DeferredStore for"),
+                    Code("DeploymentAdapter for"),
+                    Beside("Authority for", "rustnative_sync"),
+                    Code("PrintService for"),
+                    Code("SerialService for"),
+                    Code("WorkScheduler for"),
+                    Beside("Conditions for", "rustnative_data"),
+                ],
+                "its answers are `Result`s: put each in `Ok`, and give an error, not a \"no\", \
+                 where it could not be found out",
+            ),
+            find(
+                &[Code("with_revocation("), Code("edge::serve"), Code("edge::answer")],
+                "the function it is given answers a `Result`, and an error where it could not \
+                 find out",
+            ),
+            find(
+                &[
+                    Code(".start_registration("),
+                    Code(".start_sign_in("),
+                    Code(".printers("),
+                    Beside(".ports(", "SerialService"),
+                    Beside(".is_pending(", "WorkScheduler"),
+                    Code("AndroidWork::is_pending"),
+                    Beside(".status(", "DeploymentAdapter"),
+                ],
+                "it answers a `Result`: pass its error on with `?`",
+            ),
+            find(
+                &[Code("PasskeyError(")],
+                "it is `PasskeyError::Refused(`; `PasskeyError::Store` is no wrong passkey: answer \
+                 the error it holds",
+            ),
+        ],
+    },
+    Part {
         heading: "What is not public any more",
         breaks: &[
             find(

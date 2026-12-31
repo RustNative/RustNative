@@ -358,7 +358,8 @@ documents.ask("doc-1", Edit::Append(who, words)).await?;
 - **Who may ask on the edge.** `edge::serve::<A>(prefix, authorize)`
   passes every message through `authorize(actor_id, authorization)`
   first, with the request's `Authorization` header; a refused request is
-  `403` and reaches no actor. The id is decoded once from the path
+  `403` and reaches no actor. An error of `authorize`, when it could not find
+  out, is `503`: the message reaches no actor either, and may be sent again. The id is decoded once from the path
   (`docs/web/deploy.md`), and it is the one the storage and the alarm use.
 - **A message sent to the edge again runs once if it has a key**: the header
   `idempotency-key`, which an `Endpoint` called by a mutation's handler

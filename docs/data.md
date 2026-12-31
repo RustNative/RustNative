@@ -612,6 +612,8 @@ the network: write `localhost`.
   external power, or `max_delay` after it was scheduled, whichever comes first.
   - On Windows, `WindowsConditions` answers with `GetSystemPowerStatus`
     and `WinINet`.
+  - When the host cannot say whether there is a network or power, a job that
+    needs it waits, until `max_delay` if it has one, and the log says so once.
   - A desktop application has no scheduler outside its process, so jobs
     run while it runs.
 

@@ -90,6 +90,11 @@ may reach two of them. `DatabaseEnded` keeps ended sessions in SQLite, which
 serves several instances only where they share the database's file. For the
 others, and on the edge, implement the store's trait (`EndedSessions`,
 `DeferredStore`, `ChallengeStore`) over a service that all instances reach.
+Each of their methods can answer an error: give it when that service cannot be
+reached, in place of a "no". Nobody is signed in and no write runs then, and the
+log says why. `DeferredStore` and `ChallengeStore` have no async methods yet;
+their documentation says how to wait for a network in one. Give what waits a time limit
+of its own, for anybody may cause such a question.
 
 ### Host limits as capabilities (`W-SL-2`)
 

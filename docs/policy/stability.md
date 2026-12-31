@@ -68,6 +68,10 @@ plain `cargo update`: some ask for each other at exactly one version, so
   default. It gets no new associated type and no new supertrait, as neither
   can have a default. `ClientLogic` is the exception: `#[client]` writes its
   implementations, so it grows together with the macro.
+- **A method of such a trait that asks something outside of it answers a
+  `Result`,** and "I could not find out" is its error, never a "no", an empty
+  list or `None`. That cannot be added later either. Who asks refuses then,
+  and logs it.
 - **A trait that only its own crate implements, and that nobody else has a use
   for implementing, is sealed:** it has a supertrait `Sealed` in a private
   module. A trait that our backends implement is open, as each of them is a

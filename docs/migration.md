@@ -197,6 +197,53 @@ implement them any more:
 - server: `Handler`; write an `async fn` of extractors, as before
 - sync: `Channel`, `Presence`; use `LocalHub`, as before
 
+### An answer that says that there is none
+
+These answered "none" or "no" also when they could not find out. They answer a
+`Result` now. Where you call one, handle the error or pass it on with `?`. Where you
+implement one, wrap the answer in `Ok`, and give the error where your store or your
+system failed, in place of a "no":
+
+| Crate | What | The error |
+|---|---|---|
+| server | `Policy::allows` | `ServerError`; the request answers it, and its handler does not run |
+| server | `ChallengeStore::issue` and `take` | `ServerError` |
+| server | `Passkeys::start_registration` and `start_sign_in` | `PasskeyError::Store` |
+| server | `DeferredStore::claim` and `settle` | `ServerError`; a write whose claim fails does not run and gets a `503` |
+| server | `DeploymentAdapter::status` | `DeployError` |
+| server | the function of `Sessions::with_revocation` (`session::Revocation`) | `ServerError`; the request gets a `503`, and the session and its cookie stay |
+| durable | the function of `edge::serve` and `edge::answer` (`edge::Authorize`) | `AppError`; the message reaches no actor and gets a `503` |
+| sync | `mqtt::Authority::authenticate`, `may_publish` and `may_subscribe` | `AppError`; nobody gets in and nothing goes through, and a session that could not be resumed keeps its filters and messages |
+| core | `PrintService::printers`, `SerialService::ports`, `WorkScheduler::is_pending` | `ServiceError`; Android, which lists neither printers nor ports, says so |
+| data | `Conditions::network` and `charging` | `ServiceError`; a job that needs it waits, as at a "no" |
+
+```rust
+// before
+impl Policy<User> for Admins {
+    const NAME: &'static str = "admins";
+    fn allows(user: &User, _: &RequestContext) -> bool {
+        user.admin
+    }
+}
+
+// after
+impl Policy<User> for Admins {
+    const NAME: &'static str = "admins";
+    fn allows(user: &User, _: &RequestContext) -> Result<bool, ServerError> {
+        Ok(user.admin)
+    }
+}
+```
+
+`PasskeyError` is an enum, and `#[non_exhaustive]`. What was `PasskeyError(reason)`
+is `PasskeyError::Refused(reason)`. `PasskeyError::Store(error)` says that the store of
+the challenges could not be asked: answer that `error`, and not that the passkey is
+wrong.
+
+A project that copied the admin kit has a policy of its own in `src/kits/admin.rs`. Let
+it return the database's error (`rustnative generate kit admin` shows how), where it
+wrote it to the log and said `false`.
+
 ### What is not public any more
 
 These were public without a reason. Nothing in the guides, the templates or the
