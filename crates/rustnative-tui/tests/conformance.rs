@@ -77,6 +77,19 @@ impl Driver for TuiDriver {
         Ok(())
     }
 
+    fn open_list(&mut self, key: &str) -> Result<(), Unsupported> {
+        self.go_to(key);
+        self.plain(KeyCode::Space);
+        Ok(())
+    }
+
+    // Its last entry stands nowhere else on the screen.
+    fn list_is_open(&self, key: &str) -> Result<bool, Unsupported> {
+        let node = self.0.node(key).unwrap_or_else(|| panic!("no `{key}` is shown"));
+        let Some(Control::Select { options, .. }) = node.control else { return Err(Unsupported) };
+        Ok(options.last().is_some_and(|last| self.boxed(last).is_some()))
+    }
+
     // As a terminal tells it that says that a key repeats (the kitty
     // protocol's event types): most send the press again (docs/tui.md).
     fn hold(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Result<(), Unsupported> {

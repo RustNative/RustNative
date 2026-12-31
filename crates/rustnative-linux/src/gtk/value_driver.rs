@@ -137,6 +137,19 @@ impl LinuxDriver<'_> {
         Ok(())
     }
 
+    /// Opens the list of the drop-down `key`.
+    pub(super) fn opens_list(&self, key: &str) {
+        let widget = self.caret_in(key);
+        self.keys(&["space"]);
+        self.rows(&widget);
+    }
+
+    /// Whether the list of the drop-down `key` is open.
+    pub(super) fn shows_list(&self, key: &str) -> bool {
+        let all = within(&self.harness.expect(key));
+        all.iter().any(|widget| widget.is::<gtk::Popover>() && widget.is_mapped())
+    }
+
     /// The rows of the open drop-down list `widget`.
     fn rows(&self, widget: &gtk::Widget) -> Vec<gtk::Widget> {
         let rows = || {

@@ -195,6 +195,9 @@ pub(crate) fn attach(
         move |controller, keyval, keycode, modifier| {
             let time = controller.current_event_time();
             let repeated = DOWN.with(|down| down.borrow_mut().pressed(keycode, time));
+            if hears(keycode, Some(id), repeated) {
+                return glib::Propagation::Stop;
+            }
             // The input method's own, as on Windows and in a browser: Escape
             // ends what is being composed, not the dialog it is composed in.
             if answer(id, |registry| Ok(registry.composes(id))) == Some(true) {
@@ -252,26 +255,17 @@ pub(crate) fn attach(
             glib::Propagation::Proceed
         }
     ));
-    let display = WidgetExt::display(window);
     keys.connect_key_released(crate::gtk::callbacks::callback!(
         "key released",
         Some(id),
         || (),
         move |controller, keyval, keycode, modifier| {
             DOWN.with(|down| down.borrow_mut().released(keycode));
-            let group = controller
-                .current_event()
-                .and_then(|event| event.downcast::<gtk::gdk::KeyEvent>().ok())
-                .map_or(0, |event| event.layout());
-            let key = keys::key_code(keyval, keys::unshifted(&display, keycode, group));
-            if key != KeyCode::Tab {
-                post(Work::Key {
-                    window: id,
-                    key,
-                    modifiers: keys::modifiers(modifier),
-                    stroke: Stroke::Released,
-                });
+            // Pressed in what was open over the window until then.
+            if HEARD.with_borrow_mut(|heard| heard.remove(&keycode)) != Some(Some(id)) {
+                return;
             }
+            released(controller, id, (keyval, keycode, modifier));
         }
     ));
     window.add_controller(keys.clone());
@@ -302,7 +296,10 @@ pub(crate) fn attach(
             "connect_focus_widget_notify",
             None,
             || (),
-            move |_| post(Work::FocusChanged(id))
+            move |window| {
+                hear_opened(window);
+                post(Work::FocusChanged(id));
+            }
         ));
     } else {
         // One toplevel is listened to at a time: a host may move the
@@ -322,7 +319,10 @@ pub(crate) fn attach(
                             "connect_focus_widget_notify",
                             None,
                             || (),
-                            move |_| post(Work::FocusChanged(id))
+                            move |window| {
+                                hear_opened(window);
+                                post(Work::FocusChanged(id));
+                            }
                         ));
                     heard.replace(Some((toplevel, handler)));
                 }
@@ -469,6 +469,99 @@ fn takes_text(snapshot: &TreeSnapshot, node: Option<NodeId>) -> bool {
 thread_local! {
     /// Of every window: the Enter that opens a dialog's window is held on there.
     static DOWN: RefCell<KeyDown> = const { RefCell::new(KeyDown(None)) };
+}
+
+thread_local! {
+    /// Who heard each key that is down pressed last: a window, or something
+    /// open over one ([`hear_opened`]).
+    static HEARD: RefCell<HashMap<u32, Option<WindowId>>> = RefCell::default();
+}
+
+/// Notes that `by` hears a press of `key`. Returns whether it is to leave it
+/// alone: the key closed a list, a calendar or a menu, and is held on.
+fn hears(key: u32, by: Option<WindowId>, repeated: bool) -> bool {
+    HEARD.with_borrow_mut(|heard| match heard.get(&key) {
+        Some(None) if repeated => by.is_some(),
+        // It opened the list, and is the window's until it is let go.
+        Some(Some(_)) if repeated && by.is_none() => false,
+        _ => {
+            heard.insert(key, by);
+            false
+        }
+    })
+}
+
+/// Tells `window` that the key it heard pressed, a `keyval` of the key
+/// `keycode`, was let go, as `controller` hears.
+fn released(
+    controller: &gtk::EventControllerKey,
+    window: WindowId,
+    (keyval, keycode, modifier): (gtk::gdk::Key, u32, gtk::gdk::ModifierType),
+) {
+    let Some(widget) = controller.widget() else { return };
+    let group = controller
+        .current_event()
+        .and_then(|event| event.downcast::<gtk::gdk::KeyEvent>().ok())
+        .map_or(0, |event| event.layout());
+    let unshifted = keys::unshifted(&WidgetExt::display(&widget), keycode, group);
+    let key = keys::key_code(keyval, unshifted);
+    if key != KeyCode::Tab {
+        let modifiers = keys::modifiers(modifier);
+        post(Work::Key { window, key, modifiers, stroke: Stroke::Released });
+    }
+}
+
+/// The name of the controller of [`hear_opened`].
+const OPENED: &str = "rustnative-opened";
+
+/// Listens to the keys of what is open over `window` and has its keyboard: a
+/// drop-down's list, a calendar, a menu. GTK gives them to that alone, so the
+/// window would take a key that closed it and is held on for a new press, and
+/// would hear the release of one it never heard pressed.
+fn hear_opened(window: &gtk::Window) {
+    let focus = gtk::prelude::GtkWindowExt::focus(window);
+    let popover = focus.and_then(|focus| focus.ancestor(gtk::Popover::static_type()));
+    // One that does not take the keyboard for itself leaves it to the window.
+    let Some(popover) = popover.and_downcast::<gtk::Popover>().filter(gtk::Popover::is_autohide)
+    else {
+        return;
+    };
+    let controllers = popover.observe_controllers();
+    let listened = controllers.into_iter().flatten().any(|controller| {
+        controller
+            .downcast::<gtk::EventController>()
+            .is_ok_and(|controller| controller.name().as_deref() == Some(OPENED))
+    });
+    if listened {
+        return;
+    }
+    let keys = gtk::EventControllerKey::new();
+    keys.set_name(Some(OPENED));
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(crate::gtk::callbacks::callback!(
+        "key pressed in what is open",
+        None,
+        || glib::Propagation::Proceed,
+        move |controller, _, keycode, _| {
+            let time = controller.current_event_time();
+            let repeated = DOWN.with(|down| down.borrow_mut().pressed(keycode, time));
+            hears(keycode, None, repeated);
+            glib::Propagation::Proceed
+        }
+    ));
+    keys.connect_key_released(crate::gtk::callbacks::callback!(
+        "key released in what is open",
+        None,
+        || (),
+        |controller, keyval, keycode, modifier| {
+            DOWN.with(|down| down.borrow_mut().released(keycode));
+            // Pressed in the window, it opened this.
+            if let Some(Some(window)) = HEARD.with_borrow_mut(|heard| heard.remove(&keycode)) {
+                released(controller, window, (keyval, keycode, modifier));
+            }
+        }
+    ));
+    popover.add_controller(keys);
 }
 
 /// The key pressed last, and when, in milliseconds, until it is released. GTK

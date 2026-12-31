@@ -40,6 +40,7 @@ methods").
 | --- | --- | --- | --- |
 | android | `a_composition_commits_into_the_field` | platform | an Android keyboard composes every word it types, and the field reports each step as its text (`TextWatcher`): holding the change back until the commit would keep live text from the component |
 | android | `an_arrow_key_follows_what_its_component_did` | platform | Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`) |
+| android | `an_open_list_takes_the_keys_before_its_dialog` | unwritten | Android's driver runs on the main thread, and an open list is a window of its own that comes up only when that thread is free: it needs a driver that sends its keys from the instrumentation's thread |
 | android | `arrows_choose_among_radio_buttons` | platform | Android moves the focus itself, by place and without choosing, among radio buttons as among any views (its own `RadioGroup` does too), and chooses with Enter or a tap |
 | android | `arrows_go_along_tabs_and_tools` | platform | Android moves the focus itself, by place and without choosing, among the buttons of a bar as among any views, each a stop of Tab (`arrows_choose_among_radio_buttons`) |
 | android | `arrows_stay_among_the_rows_in_view` | platform | Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`) |
@@ -142,6 +143,10 @@ What the suites accept from more than one backend, and why:
   without a pointer on GTK, Windows and Android, so only headless
   (`a_click_scrolls_nothing`) and the terminal (`a_press_scrolls_nothing`)
   have a test of it, their own. That is owed work, with a line in OWED.md.
+- **A drop-down's list on GTK opens with the focus on its first entry**,
+  whichever is chosen, so Down goes on from the first; on Windows and in the
+  terminal it goes on from the chosen one. It is `GtkDropDown`'s own way (seen in
+  4.22.4, in a program without this framework too), with a line in OWED.md.
 - **One control on Windows is seen as far as 32 767 device pixels down it.**
   Windows keeps the place of a window in 16 bits. A container of any length is
   shown wherever it is scrolled to, but a single label, field, drawing or image

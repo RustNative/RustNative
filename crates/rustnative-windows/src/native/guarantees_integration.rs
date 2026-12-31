@@ -24,8 +24,8 @@ use windows_sys::Win32::UI::Input::Ime::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyboardState, IsWindowEnabled, SetActiveWindow, SetFocus, SetKeyboardState,
-    VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE,
-    VK_TAB, VK_UP,
+    VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F4, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT,
+    VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowRect, IsWindowVisible, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND,
@@ -34,12 +34,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_NULL, WM_PASTE, WM_POWERBROADCAST,
 };
 
+use super::context::root_window;
 use super::dpi;
 use super::harness::{NativeHarness, station_name};
+use super::input::read_only::is_open;
 use super::input_integration::client_point;
 use super::registry::NativeObject;
 use super::uia_integration::{element, with_client};
-use super::util::focus_window;
+use super::util::{focus_window, focused_window};
 use super::value_driver;
 
 /// The native harness as a conformance host.
@@ -324,13 +326,30 @@ impl Driver for WindowsDriver<'_> {
         }
         // SAFETY: as above; affects only this thread's view of the keyboard.
         unsafe { SetKeyboardState(held.as_ptr()) };
+        // As Windows does it: to what has the keyboard, if that is in the window.
+        // Not the same for both, where the press took it elsewhere.
         let window = self.harness.hwnd(WindowId::PRIMARY);
-        self.harness.post(window, WM_KEYDOWN, usize::from(virtual_key), 0);
-        self.harness.post(window, WM_KEYUP, usize::from(virtual_key), 0xC000_0001);
+        for (message, flags) in [(WM_KEYDOWN, 0), (WM_KEYUP, 0xC000_0001)] {
+            let at = focused_window();
+            let at = if root_window(at) == window { at } else { window };
+            self.harness.post(at, message, usize::from(virtual_key), flags);
+        }
         self.harness.pump();
         // SAFETY: restores the state saved above.
         unsafe { SetKeyboardState(saved.as_ptr()) };
         Ok(())
+    }
+
+    fn open_list(&mut self, key: &str) -> Result<(), Unsupported> {
+        let list = self.harness.expect_control(WindowId::PRIMARY, key);
+        focus_window(list);
+        self.harness.post(list, WM_KEYDOWN, usize::from(VK_F4), 0);
+        self.harness.post(list, WM_KEYUP, usize::from(VK_F4), 0xC000_0001);
+        Ok(())
+    }
+
+    fn list_is_open(&self, key: &str) -> Result<bool, Unsupported> {
+        Ok(is_open(self.harness.expect_control(WindowId::PRIMARY, key)))
     }
 
     fn focused(&self) -> Result<Option<String>, Unsupported> {

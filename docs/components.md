@@ -68,6 +68,11 @@ confirms is disabled, Enter does nothing, in the dialog or under it. In a
 WebAssembly subtree no command's key works yet, nor do Enter and Escape in a
 `Dialog`: there its buttons answer it.
 
+A key pressed while a drop-down's list, a calendar or a field's own menu is open
+is that one's alone, on Windows, GTK, Android and in a terminal: Escape closes the list and not the dialog
+under it, Enter chooses from it and confirms nothing. The component hears what was
+chosen, and no key.
+
 The buttons of a `Toolbar`, the tabs of a `TabView` and the destinations of an
 `AdaptiveNavigation` are one stop of Tab each, and the arrow keys go along them:
 a tab or a destination is chosen as the focus comes to it, a tool is not. So is

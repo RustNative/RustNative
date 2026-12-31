@@ -89,6 +89,11 @@ fn enter_confirms_what_destroys_at_its_button_alone() {
 }
 
 #[test]
+fn an_open_list_takes_the_keys_before_its_dialog() {
+    suites::an_open_list_takes_the_keys_before_its_dialog(&mut HeadlessHost);
+}
+
+#[test]
 fn a_held_enter_or_space_acts_once() {
     suites::a_held_enter_or_space_acts_once(&mut HeadlessHost);
 }

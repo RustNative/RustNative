@@ -47,6 +47,8 @@ pub(crate) enum Scene {
     /// [`Scene::Naming`], where confirming destroys something and the page
     /// declares that command with Enter.
     Destroying,
+    /// [`Scene::Naming`] with a drop-down in the dialog ([`Choosing`]).
+    Choosing,
     /// A toolbar in a row and a tab list in a column, of three buttons each,
     /// between two buttons.
     Bars,
@@ -239,6 +241,49 @@ impl Component for Naming {
     }
 }
 
+/// A dialog in the window with a drop-down and two buttons, which are the keys
+/// Enter and Escape. It records what it hears.
+struct Choosing(Probe, usize);
+
+impl Component for Choosing {
+    type Props = Probe;
+    type Message = ();
+    fn new(probe: Probe) -> Self {
+        Self(probe, 0)
+    }
+    fn props(&self) -> &Probe {
+        &self.0
+    }
+    fn set_props(&mut self, probe: Probe) {
+        self.0 = probe;
+    }
+    fn view(&self) -> Node {
+        let [confirm, cancel] = NAME;
+        let info = AccessibilityInfo::new(AccessibilityRole::Dialog).name("Choose one");
+        let asked = [
+            Node::select("fruit", ["Apple", "Pear", "Plum"], Some(self.1)),
+            Node::button("no", "No").with_command(cancel),
+            Node::button("yes", "Yes").with_command(confirm),
+        ];
+        Node::column("choosing", asked).with_accessibility(info)
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::SelectionChanged { index: Some(index), .. } => {
+                self.1 = index;
+                self.0.record(format!("chose:{index}"));
+            }
+            Event::KeyDown { key, .. } => self.0.record(format!("key:{key:?}")),
+            _ => {}
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.bind_shortcut(NAME[0], Shortcut::ENTER);
+        context.bind_shortcut(NAME[1], Shortcut::new(KeyCode::Escape, KeyModifiers::default()));
+        self.view()
+    }
+}
+
 /// How many radio buttons [`Scene::Rows`] has, and how high each is: three
 /// show at a time.
 const ROWS: usize = 100;
@@ -422,6 +467,15 @@ impl Component for Recorder {
                 context.command(cancel);
                 let naming = context.child_with_props::<Naming, _>("naming", destroys, Naming::new);
                 Node::column("root", [Node::button("before", "Before"), naming])
+            }
+            Scene::Choosing => {
+                for command in NAME {
+                    context.command(Command::new(command, "Answer"));
+                }
+                let probe = probe.clone();
+                let choosing =
+                    context.child_with_props::<Choosing, _>("choosing", probe, Choosing::new);
+                Node::column("root", [Node::button("before", "Before"), choosing])
             }
             Scene::Bars => {
                 let buttons = |name: &str, role| {
@@ -1079,6 +1133,45 @@ pub fn enter_confirms_what_destroys_at_its_button_alone(host: &mut impl Conforma
         }
         Ok(())
     });
+}
+
+/// A key pressed while a drop-down's list is open is the list's alone: Escape
+/// closes it and Enter chooses from it, and neither answers the dialog that it
+/// is in, nor is told to the component. The next Escape is the dialog's.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot open a
+/// list there and the gap is not declared.
+pub fn an_open_list_takes_the_keys_before_its_dialog(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    run_scene(
+        host,
+        "an_open_list_takes_the_keys_before_its_dialog",
+        Scene::Choosing,
+        |driver, probe| {
+            let [_, cancel] = NAME.map(CommandId::name);
+            let plain = KeyModifiers::default();
+            driver.open_list("fruit")?;
+            assert!(driver.list_is_open("fruit")?, "{name}: the list opens");
+            let before = probe.events().len();
+            driver.press(KeyCode::Escape, plain)?;
+            let heard = || probe.events().split_off(before);
+            assert_eq!(heard(), [""; 0], "{name}: what Escape did with the list open");
+            assert!(!driver.list_is_open("fruit")?, "{name}: Escape closes the list");
+            driver.press(KeyCode::Escape, plain)?;
+            assert_eq!(heard(), [cancel], "{name}: the next Escape is the dialog's");
+
+            driver.open_list("fruit")?;
+            let before = probe.events().len();
+            driver.press(KeyCode::ArrowDown, plain)?;
+            driver.press(KeyCode::Enter, plain)?;
+            let heard = probe.events().split_off(before);
+            assert_eq!(heard, ["chose:1"], "{name}: what Enter did with the list open");
+            assert!(!driver.list_is_open("fruit")?, "{name}: Enter closes the list");
+            Ok(())
+        },
+    );
 }
 
 /// Enter or Space that is held down acts once, at a button, a check box and as

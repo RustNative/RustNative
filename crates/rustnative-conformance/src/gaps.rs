@@ -56,6 +56,12 @@ pub const GAPS: &[Gap] = &[
     },
     Gap {
         backend: "android",
+        suite: "an_open_list_takes_the_keys_before_its_dialog",
+        kind: Kind::Unwritten,
+        reason: "Android's driver runs on the main thread, and an open list is a window of its own that comes up only when that thread is free: it needs a driver that sends its keys from the instrumentation's thread",
+    },
+    Gap {
+        backend: "android",
         suite: "arrows_choose_among_radio_buttons",
         kind: Kind::Platform,
         reason: "Android moves the focus itself, by place and without choosing, among radio buttons as among any views (its own `RadioGroup` does too), and chooses with Enter or a tap",

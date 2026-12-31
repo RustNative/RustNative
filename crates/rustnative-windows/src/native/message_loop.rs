@@ -229,7 +229,7 @@ pub(crate) fn handle_for_host(message: &MSG) -> Result<bool, Error> {
 /// scrollable container becomes a viewport transform — and forwarding those
 /// on would let the native control act on them a second time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MessageFlow {
+pub(crate) enum MessageFlow {
     /// Hand the message to Win32 as usual.
     Dispatch,
     /// The pre-dispatch step fully handled it; skip native dispatch.
@@ -289,7 +289,8 @@ fn pre_dispatch(runtime: &mut Runtime, message: &MSG) -> MessageFlow {
         _ => {}
     }
 
-    let flow = match message.message {
+    let taken = if is_key { input::opened::takes(runtime, message) } else { None };
+    let flow = taken.unwrap_or_else(|| match message.message {
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => wheel(runtime, message),
         WM_KEYDOWN | WM_SYSKEYDOWN => key_down(runtime, message),
         WM_KEYUP | WM_SYSKEYUP => {
@@ -301,7 +302,7 @@ fn pre_dispatch(runtime: &mut Runtime, message: &MSG) -> MessageFlow {
             MessageFlow::Dispatch
         }
         _ => MessageFlow::Dispatch,
-    };
+    });
     if flow == MessageFlow::Dispatch && input::read_only::refuses(runtime, message) {
         return MessageFlow::Consumed;
     }

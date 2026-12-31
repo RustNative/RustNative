@@ -105,6 +105,24 @@ pub trait Driver {
     fn press(&mut self, _key: KeyCode, _modifiers: KeyModifiers) -> Result<(), Unsupported> {
         Err(Unsupported)
     }
+    /// Gives the drop-down whose key is `key` the keyboard and opens its list
+    /// with a key, as a person does.
+    ///
+    /// # Errors
+    ///
+    /// The driver cannot open a list, or press a key in one, on its host.
+    fn open_list(&mut self, _key: &str) -> Result<(), Unsupported> {
+        Err(Unsupported)
+    }
+    /// Whether the list of the drop-down whose key is `key` is open, read from
+    /// the host.
+    ///
+    /// # Errors
+    ///
+    /// The driver cannot read that on its host.
+    fn list_is_open(&self, _key: &str) -> Result<bool, Unsupported> {
+        Err(Unsupported)
+    }
     /// Presses `key` with `modifiers`, keeps it down until the host has
     /// repeated the press three times, and releases it.
     ///
@@ -320,8 +338,10 @@ pub trait ConformanceHost {
 pub struct HeadlessHost;
 
 /// The headless application behind [`HeadlessHost`]'s driver; the mutant
-/// hosts ([`crate::mutants`]) wrap it.
-pub(crate) struct HeadlessDriver(pub(crate) HeadlessApp);
+/// hosts ([`crate::mutants`]) wrap it. A headless drop-down has no list to
+/// open, so the driver holds which one a person has open, and the entry they
+/// are at.
+pub(crate) struct HeadlessDriver(pub(crate) HeadlessApp, pub(crate) Option<(String, usize)>);
 
 fn or_panic<T, E: std::fmt::Display>(what: &str, result: Result<T, E>) -> T {
     result.unwrap_or_else(|error| panic!("{what}: {error}"))
@@ -444,8 +464,33 @@ impl Driver for HeadlessDriver {
     }
 
     fn press(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Result<(), Unsupported> {
-        self.0.press(key, modifiers);
+        let Some((list, at)) = &mut self.1 else {
+            self.0.press(key, modifiers);
+            return Ok(());
+        };
+        match key {
+            KeyCode::ArrowDown => *at += 1,
+            KeyCode::Escape => self.1 = None,
+            KeyCode::Enter => {
+                let chosen = self.0.choose(&Query::key(&*list), *at);
+                or_panic(&format!("choose in `{list}`"), chosen);
+                self.1 = None;
+            }
+            _ => {}
+        }
         Ok(())
+    }
+
+    fn open_list(&mut self, key: &str) -> Result<(), Unsupported> {
+        let Some(Control::Select { selected, .. }) = &self.realized(key).control else {
+            return Err(Unsupported);
+        };
+        self.1 = Some((key.to_owned(), selected.unwrap_or(0)));
+        Ok(())
+    }
+
+    fn list_is_open(&self, key: &str) -> Result<bool, Unsupported> {
+        Ok(self.1.as_ref().is_some_and(|(list, _)| list == key))
     }
 
     fn hold(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Result<(), Unsupported> {
@@ -617,7 +662,7 @@ impl ConformanceHost for HeadlessHost {
         C: Component,
         F: Fn() -> C + 'static,
     {
-        let mut driver = HeadlessDriver(HeadlessApp::launch(window, root));
+        let mut driver = HeadlessDriver(HeadlessApp::launch(window, root), None);
         script(&mut driver);
     }
 }

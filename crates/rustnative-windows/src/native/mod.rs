@@ -64,6 +64,8 @@ pub(crate) mod modal;
 mod modal_integration;
 #[cfg(test)]
 mod navigation_integration;
+#[cfg(test)]
+mod open_list_integration;
 mod ownership;
 #[cfg(test)]
 mod preview_integration;

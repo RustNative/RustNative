@@ -42,7 +42,7 @@ struct LinuxHost;
 
 pub(super) struct LinuxDriver<'a> {
     pub(super) harness: &'a Harness,
-    logind: Option<&'a FakeService>,
+    pub(super) logind: Option<&'a FakeService>,
 }
 
 impl Driver for LinuxDriver<'_> {
@@ -172,6 +172,15 @@ impl Driver for LinuxDriver<'_> {
         xdotool(&["key", &chord]);
         self.settle();
         Ok(())
+    }
+
+    fn open_list(&mut self, key: &str) -> Result<(), Unsupported> {
+        self.opens_list(key);
+        Ok(())
+    }
+
+    fn list_is_open(&self, key: &str) -> Result<bool, Unsupported> {
+        Ok(self.shows_list(key))
     }
 
     fn focused(&self) -> Result<Option<String>, Unsupported> {

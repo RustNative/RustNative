@@ -16,6 +16,7 @@ mod focus;
 pub(crate) mod gamepad;
 pub(crate) mod ime;
 mod keys;
+pub(crate) mod opened;
 pub(crate) mod pointer;
 pub(crate) mod read_only;
 

@@ -43,6 +43,8 @@ mod menu_integration;
 #[cfg(test)]
 mod number_integration;
 #[cfg(test)]
+mod open_list_integration;
+#[cfg(test)]
 mod radio_integration;
 #[cfg(test)]
 mod read_only_integration;

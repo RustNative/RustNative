@@ -446,6 +446,10 @@ The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
 - **On Windows, a field of several lines** gives and takes `\n`, where what was
   typed came with `\r\n`. Drop a replacement of your own. Text that was stored
   with `\r\n` is shown right.
+- **A key pressed while a list, a calendar or a menu is open** is that one's alone.
+  On Windows it ran commands and dialogs' keys as well, and the component heard it;
+  on GTK the component heard its release. Listen to what was chosen
+  (`Event::SelectionChanged`, `Event::DateChanged`).
 
 ### Windows and the application's end
 

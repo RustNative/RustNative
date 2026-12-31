@@ -41,6 +41,8 @@ pub enum Action {
     Advance,
     /// [`Driver::press`].
     Press,
+    /// [`Driver::open_list`].
+    OpenList,
     /// [`Driver::hold`].
     Hold,
     /// [`Driver::resize`].
@@ -77,6 +79,7 @@ pub const ACTIONS: &[Action] = &[
     Action::Scroll,
     Action::Advance,
     Action::Press,
+    Action::OpenList,
     Action::Hold,
     Action::Resize,
     Action::Lifecycle,
@@ -133,6 +136,8 @@ pub enum Mutation {
     ShortcutToField,
     /// Escape goes to the focused node, never to a command's shortcut.
     EscapeToNode,
+    /// A key pressed in an open list goes to the window under it as well.
+    ListKeysFallThrough,
     /// Enter clicks what has the focus twice: a component answers the key, and
     /// the host clicks what it was pressed on.
     EnterClicksTwice,
@@ -340,6 +345,12 @@ pub const ALL: &[Case] = &[
         suites::enter_confirms_what_destroys_at_its_button_alone,
         || MutantHost::new(Mutation::EnterClicksTwice),
         "what Enter did at",
+    ),
+    (
+        "an_open_list_takes_the_keys_before_its_dialog",
+        suites::an_open_list_takes_the_keys_before_its_dialog,
+        || MutantHost::new(Mutation::ListKeysFallThrough),
+        "what Escape did with the list open",
     ),
     (
         "a_held_enter_or_space_acts_once",
@@ -772,6 +783,11 @@ impl Driver for MutantDriver {
                 self.inner.0.dispatch(Event::key_down(target, key, modifiers));
                 Ok(())
             }
+            Mutation::ListKeysFallThrough if self.inner.1.is_some() => {
+                self.inner.press(key, modifiers)?;
+                self.inner.0.press(key, modifiers);
+                Ok(())
+            }
             Mutation::ArrowsStay if key != KeyCode::Tab => Ok(()),
             Mutation::EnterClicksTwice if key == KeyCode::Enter => {
                 let target = self.inner.0.realized().focused();
@@ -791,6 +807,17 @@ impl Driver for MutantDriver {
             }
             _ => self.inner.press(key, modifiers),
         }
+    }
+
+    fn open_list(&mut self, key: &str) -> Result<(), Unsupported> {
+        if self.skips(Action::OpenList) {
+            return Ok(());
+        }
+        self.inner.open_list(key)
+    }
+
+    fn list_is_open(&self, key: &str) -> Result<bool, Unsupported> {
+        self.inner.list_is_open(key)
     }
 
     fn hold(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Result<(), Unsupported> {
@@ -1043,7 +1070,7 @@ impl ConformanceHost for MutantHost {
             changed: Vec::new(),
             made: BTreeMap::new(),
             given: false,
-            inner: HeadlessDriver(app),
+            inner: HeadlessDriver(app, None),
             faults,
             mutation: self.mutation,
             drawn: RefCell::default(),
