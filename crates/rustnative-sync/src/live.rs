@@ -3892,17 +3892,21 @@ impl<A: LiveApp> LiveServer<A> {
     ///
     /// What a person had begun in a session goes on here to its end, for the
     /// grace period at most. And each connection stays until its client has heard
-    /// where to go and closed it, for ten seconds at most, however long `after`
-    /// is: who has heard waits by themselves.
+    /// where to go and closed it, for ten seconds at most once that is sent,
+    /// however long `after` is: who has heard waits by themselves.
     ///
     /// An application the server is mounted on waits for both when it is told to
     /// shut down (`AppService::serve`), within `Security::shutdown_grace`: that
     /// may be right after this, if its runtime goes on until `serve` returns. **On
     /// a listener of its own, let the process go on until
-    /// [`sessions`](Self::sessions) is 0.** A process that ends sooner can leave a
-    /// client without its new seal and the address. It tries again where it was,
-    /// with the seal it had, and if nothing has happened for longer than that is
-    /// good, the session's state is lost.
+    /// [`sessions`](Self::sessions) is 0, for a minute at most.** What was queued
+    /// for a client goes first, and one that does not read holds that up for 30 s;
+    /// one that reads slowly can take longer than the minute, and so can what a
+    /// person had begun.
+    ///
+    /// A process that ends sooner can leave a client without its new seal and the
+    /// address. It tries again where it was, with the seal it had, and if nothing
+    /// has happened for longer than that is good, the session's state is lost.
     ///
     /// # Errors
     ///

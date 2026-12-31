@@ -570,13 +570,16 @@ let client = LiveConnect::to("wss://live.example.com")
   What a person had begun goes on in the old instance ("What was begun when
   somebody leaves"), and what it changes in the component does not reach the new
   one. And each connection stays until its client has heard where to go and closed
-  it, for ten seconds at most, however long the pause is: who has heard waits by
-  themselves.
+  it, for ten seconds at most once that is sent, however long the pause is: who has
+  heard waits by themselves.
   An application the server is mounted on waits for both as it shuts down, so tell
   it to right after `drain`, and keep its runtime until `serve` has returned. It
   waits for `Security::shutdown_grace` at most: leave that at ten seconds or more.
-  **With a listener of its own, keep the process until `LiveServer::sessions` is
-  0.** A process that ends sooner can leave a client without its new seal and the
+  **With a listener of its own, keep the process until `LiveServer::sessions` is 0,
+  for a minute at most.** What was queued for a client goes first, and one that does
+  not read holds that up for 30 s; one that reads slowly can take longer than the
+  minute, and so can what a person had begun.
+  A process that ends sooner can leave a client without its new seal and the
   address. It tries again where it was, with the seal it had, and if nothing has
   happened for longer than `lifetime`, the session's state is lost.
 - **Render mode per subtree.** `Subtree` has four modes:
