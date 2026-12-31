@@ -784,6 +784,25 @@ fn secret(rows: u32) -> Harness {
 // L6-F28, L6-F34: a masked field is Android's own password field, and
 // showing what it holds keeps the view (its focus, caret, and keyboard).
 pub(super) fn a_masked_field_shows_and_tells_no_text(instrumentation: &Instrumentation) {
+    // A service is told of a change up to 100 ms after it, and reads what was
+    // there before until then. Nothing it reads on the way may have the text
+    // of a field that is `masked`.
+    let read_until = |shown: &str, masked: bool| {
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            instrumentation.wait_idle();
+            let tree = instrumentation.dump_accessibility();
+            assert!(
+                !masked || !tree.contains("hunter2"),
+                "a screen reader is not told the password:\n{tree}"
+            );
+            if tree.contains(shown) {
+                return tree;
+            }
+            assert!(std::time::Instant::now() < until, "a service reads {shown:?}:\n{tree}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
     let identity = |harness: &Harness| {
         java(
             Class::Probe,
@@ -799,9 +818,8 @@ pub(super) fn a_masked_field_shows_and_tells_no_text(instrumentation: &Instrumen
         super::harness::keep(harness);
         before
     });
-    instrumentation.wait_idle();
-    let tree = instrumentation.dump_accessibility();
-    assert!(!tree.contains("hunter2"), "a screen reader is not told the password:\n{tree}");
+    // By its id: some devices draw the text of a button in capitals.
+    let tree = read_until("\tshow\t", true);
     let password = |tree: &str| {
         tree.lines().any(|line| line.split('\t').nth(5).is_some_and(|flags| flags.contains('p')))
     };
@@ -813,9 +831,8 @@ pub(super) fn a_masked_field_shows_and_tells_no_text(instrumentation: &Instrumen
         })
     });
     assert_eq!(before, after, "the same view, shown in place");
-    instrumentation.wait_idle();
-    let tree = instrumentation.dump_accessibility();
-    assert!(tree.contains("hunter2") && !password(&tree), "shown:\n{tree}");
+    let tree = read_until("\thunter2\t", false);
+    assert!(!password(&tree), "shown:\n{tree}");
 }
 
 // L6-F43: laying out what has not changed tells no view anything, so its
