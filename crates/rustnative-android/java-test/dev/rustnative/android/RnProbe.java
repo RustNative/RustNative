@@ -1303,6 +1303,19 @@ final class RnProbe {
         }
     }
 
+    private static android.app.Dialog cover;
+
+    /** Takes the focus from {@code activity}'s window, which stays in sight, or gives it back. */
+    static void cover(Activity activity, boolean covered) {
+        if (covered) {
+            cover = new android.app.Dialog(activity);
+            cover.show();
+        } else if (cover != null) {
+            cover.dismiss();
+            cover = null;
+        }
+    }
+
     /** Opens an empty activity of the suite's, in a task of its own. */
     static void openBeside(Activity activity) {
         activity.startActivity(new Intent().setClassName(activity, "android.app.Activity")

@@ -1659,21 +1659,48 @@ pub(super) fn a_page_whose_process_is_gone_comes_back(instrumentation: &Instrume
         || instrumentation.wait_for("the page's title", Duration::from_secs(20), is_titled);
     let asked = tick("<title>Still here</title><p>Page");
     titled();
+    let cover = |covered: bool| {
+        on_main(move || {
+            let args = [Arg::Obj(&super::harness::test_activity()), Arg::Bool(covered)];
+            java(Class::Probe, "cover", "(Landroid/app/Activity;Z)V", &args);
+        });
+        instrumentation.wait_for("the focus to move", Duration::from_secs(10), move || {
+            let activity = super::harness::test_activity();
+            let focused = call(&activity, "hasWindowFocus", "()Z", &[]);
+            focused.is_ok_and(crate::jni_host::Ret::bool) != covered
+        });
+    };
+    // One that is alive stays as it is, with what was typed in it.
+    cover(true);
+    cover(false);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1, "loaded anew for nothing");
     end(false);
     until_asked(&asked, 2);
     titled();
     // One that crashes in sight is not asked for again at once.
-    end(true);
-    let again = std::sync::Arc::clone(&asked);
-    instrumentation.wait_for("the page to crash", Duration::from_secs(30), move || {
-        !is_titled() || again.load(std::sync::atomic::Ordering::SeqCst) != 2
-    });
-    std::thread::sleep(Duration::from_secs(3));
-    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2, "it would crash for ever");
+    let crash = |times: u32| {
+        end(true);
+        let again = std::sync::Arc::clone(&asked);
+        instrumentation.wait_for("the page to crash", Duration::from_secs(30), move || {
+            !is_titled() || again.load(std::sync::atomic::Ordering::SeqCst) != times
+        });
+        std::thread::sleep(Duration::from_secs(3));
+        let now = asked.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(now, times, "it would crash for ever");
+    };
+    crash(2);
     instrumentation.shell("input keyevent KEYCODE_HOME");
     std::thread::sleep(Duration::from_secs(1));
     instrumentation.bring_to_front();
     until_asked(&asked, 3);
+    titled();
+    // Android hides a window a while after the person left it: one who is
+    // back before that took only the focus away.
+    crash(3);
+    cover(true);
+    cover(false);
+    until_asked(&asked, 4);
     titled();
 }
 

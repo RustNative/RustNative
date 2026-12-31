@@ -104,6 +104,15 @@ final class RnHost {
             }
         }
 
+        /** Who comes back at once finds a window that was never hidden. */
+        @Override
+        public void onWindowFocusChanged(boolean focused) {
+            super.onWindowFocusChanged(focused);
+            if (focused && web == null && isAttachedToWindow()) {
+                load();
+            }
+        }
+
         @Override
         protected void onDetachedFromWindow() {
             super.onDetachedFromWindow();
