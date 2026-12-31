@@ -660,6 +660,80 @@ mod handed {
         assert_eq!(format!("{:?}", tree.view()), narrow, "below it again");
     }
 
+    /// Reads the scheme, and fails once with a dark one; its child has a class
+    /// for the dark scheme and reads nothing.
+    struct Moody {
+        failed: bool,
+    }
+    struct Dark;
+
+    impl Component for Moody {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self { failed: false }
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            unreachable!()
+        }
+        fn update(&mut self, _event: Event) {}
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            let dark =
+                context.env(&crate::environment::keys::COLOR_SCHEME) == crate::ColorScheme::Dark;
+            assert!(!dark || std::mem::replace(&mut self.failed, true), "no dark picture yet");
+            Node::column("moody", [context.child::<Dark>("dark")])
+        }
+    }
+
+    impl Component for Dark {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::label("dark", "dark").with_class(crate::classes!("dark:font-semibold"))
+        }
+        fn update(&mut self, _event: Event) {}
+    }
+
+    // Second pass 2: what did not render kept the light style, and setting the
+    // same scheme again changed nothing.
+    #[test]
+    fn a_scheme_that_comes_while_a_component_fails_is_in_the_next_view() {
+        let set = |tree: &mut ComponentTree| {
+            tree.set_environment(&crate::environment::keys::COLOR_SCHEME, crate::ColorScheme::Dark);
+        };
+        let shown = |tree: &ComponentTree| tree.view().child_nodes()[0].clone();
+        let mut right = ComponentTree::new(Moody { failed: true });
+        let light = shown(&right);
+        set(&mut right);
+        assert_ne!(shown(&right), light, "the class says something");
+
+        let mut tree = ComponentTree::new(Moody { failed: false });
+        let failing = std::panic::AssertUnwindSafe(|| set(&mut tree));
+        assert!(std::panic::catch_unwind(failing).is_err());
+        // The render that the next event ends in; `render` does all of it again.
+        assert!(tree.render_pass(false).is_ok());
+        assert_eq!(shown(&tree), shown(&right));
+
+        // The same for a window opened with the application's environment.
+        let mut opened = ComponentTree::new(Moody { failed: false });
+        let environment = right.environment.clone();
+        let failing = std::panic::AssertUnwindSafe(|| opened.inherit_environment(&environment));
+        assert!(std::panic::catch_unwind(failing).is_err());
+        assert!(opened.render_pass(false).is_ok());
+        assert_eq!(shown(&opened), shown(&right));
+    }
+
     /// A button styled from a breakpoint on until it is clicked, beside a
     /// child styled from the same breakpoint until the second click.
     struct Narrowing {

@@ -1186,16 +1186,20 @@ impl ComponentTree {
         let width = self.env_at(None, &crate::environment::keys::WINDOW_WIDTH);
         self.env_version += 1;
         if self.environment.set(key, value, self.env_version) {
+            // Only a key a declaration resolves against changes a style,
+            // and a width only past a breakpoint some style uses: anything
+            // else costs the components that read it, not every style
+            // (L3-F30).
+            let restyles = self.restyles(key.name(), width);
+            if restyles {
+                self.outdate_styles();
+            }
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "a render error is kept in `last_render_error`, which the host reads after the pass"
             )]
             let _ = self.render_pass(false);
-            // Only a key a declaration resolves against changes a style,
-            // and a width only past a breakpoint some style uses: anything
-            // else costs the components that read it, not every style
-            // (L3-F30).
-            if self.restyles(key.name(), width) {
+            if restyles {
                 self.reresolve_styles();
             }
         }
@@ -1285,15 +1289,20 @@ impl ComponentTree {
         }
     }
 
-    /// Re-resolves the last render's output after an environment change
-    /// that re-rendered nothing (a scheme switch with no component reading
-    /// the scheme still changes every `dark:` class). Every component's
-    /// resolved output is stale: an event, not a render.
+    /// Makes every component's resolved output stale. Before the render that an
+    /// environment change asks for, not after it: a panic may end that render,
+    /// and the next one then resolves what did not render, too.
+    const fn outdate_styles(&mut self) {
+        self.style_rev += 1;
+    }
+
+    /// Resolves the last render's output again where it is stale, after an
+    /// environment change that may have re-rendered nothing (a scheme switch
+    /// with no component reading the scheme still changes every `dark:` class).
     fn reresolve_styles(&mut self) {
         if self.declaring.is_empty() {
             return;
         }
-        self.style_rev += 1;
         self.root_view = self
             .components
             .get(&ComponentId::ROOT)
@@ -1477,6 +1486,9 @@ impl ComponentTree {
             restyles |= STYLE_KEYS.contains(name);
         }
         if changed {
+            if restyles {
+                self.outdate_styles();
+            }
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "a render error is kept in `last_render_error`, which the host reads after the pass"
