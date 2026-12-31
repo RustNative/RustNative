@@ -229,7 +229,7 @@ supertrait, then remove its row (`--update`).
 | `rustnative_durable::workflow::Workflow` | trait | pending |  |
 | `rustnative_durable::workflow::WorkflowEngine` | trait | pending |  |
 | `rustnative_durable::workflow::WorkflowError` | enum | pending |  |
-| `rustnative_i18n::PluralCategory` | enum | pending |  |
+| `rustnative_i18n::PluralCategory` | enum | exhaustive | closed by CLDR: its six categories |
 | `rustnative_interop::idl::Receiver` | enum | pending |  |
 | `rustnative_interop::idl::Threading` | enum | pending |  |
 | `rustnative_interop::idl::Type` | enum | pending |  |
