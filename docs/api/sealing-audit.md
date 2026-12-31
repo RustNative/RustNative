@@ -230,10 +230,6 @@ supertrait, then remove its row (`--update`).
 | `rustnative_durable::workflow::WorkflowEngine` | trait | pending |  |
 | `rustnative_durable::workflow::WorkflowError` | enum | pending |  |
 | `rustnative_i18n::PluralCategory` | enum | exhaustive | closed by CLDR: its six categories |
-| `rustnative_interop::idl::Receiver` | enum | pending |  |
-| `rustnative_interop::idl::Threading` | enum | pending |  |
-| `rustnative_interop::idl::Type` | enum | pending |  |
-| `rustnative_interop::runtime::Affinity` | enum | pending |  |
 | `rustnative_linux::DisplayServer` | enum | pending |  |
 | `rustnative_linux::MapperMode` | enum | pending |  |
 | `rustnative_linux::MapperTarget` | enum | pending |  |

@@ -41,6 +41,7 @@ pub mod status {
 
 /// Which threads may call a method.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Affinity {
     /// Only the thread that created the instance.
     Owner,

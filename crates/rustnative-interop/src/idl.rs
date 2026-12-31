@@ -73,6 +73,7 @@ impl std::error::Error for IdlError {}
 
 /// A value type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Type {
     /// `bool`.
     Bool,
@@ -121,6 +122,7 @@ impl Type {
 
 /// Which threads may call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum Threading {
     /// Only the thread that created the instance.
     #[default]
@@ -140,6 +142,7 @@ pub struct Param {
 
 /// How a method receives the instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Receiver {
     /// `&self`.
     Shared,
