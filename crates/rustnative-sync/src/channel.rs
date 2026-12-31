@@ -16,7 +16,10 @@ use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
 /// Publish and subscribe on named topics.
-pub trait Channel: Send + Sync {
+///
+/// Sealed: [`LocalHub`] has it. A hub over a network would have to say that it
+/// could not send, and to wait.
+pub trait Channel: sealed::Sealed + Send + Sync {
     /// Sends `message` to everyone subscribed to `topic`; how many received it.
     fn publish(&self, topic: &str, message: Value) -> usize;
     /// Subscribes to `topic`.
@@ -24,7 +27,9 @@ pub trait Channel: Send + Sync {
 }
 
 /// Who is on a topic.
-pub trait Presence: Send + Sync {
+///
+/// Sealed, as [`Channel`] is.
+pub trait Presence: sealed::Sealed + Send + Sync {
     /// `member` joins `topic` with `meta`.
     fn join(&self, topic: &str, member: &str, meta: Value);
     /// `member` is still there. One that was dropped is not brought back: it
@@ -35,6 +40,11 @@ pub trait Presence: Send + Sync {
     fn leave(&self, topic: &str, member: &str);
     /// The members present now, with their metadata.
     fn members(&self, topic: &str) -> BTreeMap<String, Value>;
+}
+
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for super::LocalHub {}
 }
 
 /// Each topic's members: their metadata and when they were last seen.

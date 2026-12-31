@@ -225,15 +225,11 @@ supertrait, then remove its row (`--update`).
 | `rustnative_style::model::StyleValue` | enum | exhaustive | matched in full by our own crates: the test that no value breaks out of its style sheet lists each, and the compiler tells it of a new one |
 | `rustnative_style::model::ValueKind` | enum | exhaustive | matched in full by our own crates: the resolver judges by it which declarations hold, and one left out would silently never hold |
 | `rustnative_style::web::SizeValue` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |
-| `rustnative_sync::Channel` | trait | open | a link, store or transport an application may bring its own of |
 | `rustnative_sync::Crdt` | trait | open | an application's own code implements it |
 | `rustnative_sync::Operation` | enum | exhaustive | closed: reading or writing; a rule with a fallback arm would allow an operation it never judged |
-| `rustnative_sync::Presence` | trait | open | a link, store or transport an application may bring its own of |
 | `rustnative_sync::Record` | trait | open | an application's own code implements it |
 | `rustnative_sync::SyncTransport` | trait | open | a link, store or transport an application may bring its own of |
 | `rustnative_sync::bus::QoS` | enum | exhaustive | closed by MQTT: 0, 1 and 2 |
-| `rustnative_sync::channel::Channel` | trait | open | a link, store or transport an application may bring its own of |
-| `rustnative_sync::channel::Presence` | trait | open | a link, store or transport an application may bring its own of |
 | `rustnative_sync::crdt::Crdt` | trait | open | an application's own code implements it |
 | `rustnative_sync::device::Actuate` | trait | open | an application's own code implements it |
 | `rustnative_sync::device::DeviceModel` | trait | open | an application's own code implements it |

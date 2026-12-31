@@ -655,7 +655,8 @@ let client = LiveConnect::to("wss://live.example.com")
 
 `Channel` (publish and subscribe) and `Presence` (join, heartbeat, leave,
 and members) are service contracts. `LocalHub` implements both in
-process. A member whose heartbeats stop is dropped after the timeout.
+process, and nothing else can: the traits are sealed. A member whose
+heartbeats stop is dropped after the timeout.
 Whenever a topic's members change, by a join, a leave, or a member that went
 silent, `LocalHub` publishes all of them on the channel `presence:<topic>`.
 It notices the silent ones by a task on the tokio runtime `join` was called

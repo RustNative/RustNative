@@ -187,6 +187,7 @@ implement them any more:
 - core: `IntoChildren`, `LocalExecutor`
 - data: `FieldValue`
 - server: `Handler`; write an `async fn` of extractors, as before
+- sync: `Channel`, `Presence`; use `LocalHub`, as before
 - tui: `term::Terminal`
 - web: the traits of `client::rt`
 
