@@ -1081,7 +1081,7 @@ impl Vocabulary {
             token
         } else if color == "transparent" {
             StyleValue::Color(Color::rgba(0, 0, 0, 0))
-        } else if matches!(color, "current" | "inherit") {
+        } else if is_cascade_word(color) {
             return Err(format!(
                 "`{utility}` depends on the cascade, which the style model does not have"
             ));
@@ -1120,6 +1120,11 @@ pub fn faded(color: Color, percent: u8) -> Color {
     // Rounded half up, as the colour functions round alpha.
     let alpha = (u16::from(color.alpha) * u16::from(percent.min(100)) + 50) / 100;
     Color::rgba(color.red, color.green, color.blue, u8::try_from(alpha).unwrap_or(u8::MAX))
+}
+
+/// Whether a colour's name is CSS's word for what the cascade would give.
+fn is_cascade_word(color: &str) -> bool {
+    matches!(color, "current" | "inherit")
 }
 
 /// Whether `border-<value>` asks for a width.
@@ -1299,10 +1304,8 @@ fn known_classes(vocabulary: &Vocabulary) -> Vec<String> {
         "overflow-hidden",
         "overflow-scroll",
         "overflow-visible",
-        "rounded",
         "rounded-full",
         "rounded-none",
-        "shadow",
         "shadow-none",
         "items-center",
         "items-start",
@@ -1319,23 +1322,40 @@ fn known_classes(vocabulary: &Vocabulary) -> Vec<String> {
     ]
     .map(str::to_owned)
     .to_vec();
+    // A theme can do without these three tokens, and then without their classes.
+    let has = |name, property| vocabulary.check_token(name, property).is_ok();
+    if has("radius", StyleProperty::BorderRadius) {
+        known.push("rounded".to_owned());
+    }
+    if has("shadow", StyleProperty::Shadow) {
+        known.push("shadow".to_owned());
+    }
+    let scale = has("spacing", StyleProperty::PaddingTop);
     for prefix in [
         "p", "px", "py", "pt", "pb", "ps", "pe", "m", "mx", "my", "mt", "mb", "ms", "me", "gap",
         "w", "h", "size", "min-w", "min-h", "max-w", "max-h",
     ] {
-        known.push(format!("{prefix}-4"));
+        if scale {
+            known.push(format!("{prefix}-4"));
+        }
     }
     for name in vocabulary.tokens.keys() {
         // Not every token of a namespace has a value the property takes:
         // `--text-sm--line-height` is no font size.
         let mut token = |property, class: String| {
-            if vocabulary.check_token(name, property).is_ok() {
+            if has(name, property) {
                 known.push(class);
             }
         };
         if let Some(color) = name.strip_prefix("color-") {
+            if is_cascade_word(color) {
+                continue;
+            }
             token(StyleProperty::Background, format!("bg-{color}"));
-            token(StyleProperty::Foreground, format!("text-{color}"));
+            // A size of the same name goes before the colour.
+            if !vocabulary.tokens.contains_key(&format!("text-{color}")) {
+                token(StyleProperty::Foreground, format!("text-{color}"));
+            }
             if !is_border_width(color) && !is_border_side(color) {
                 token(StyleProperty::BorderColor, format!("border-{color}"));
             }

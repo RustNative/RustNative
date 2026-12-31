@@ -253,11 +253,24 @@ fn what_can_be_written_is_listed() {
 #[test]
 fn every_class_that_is_listed_resolves() {
     // A border has no width and no sides, whatever a project's colours are called.
-    let source = "@theme { --color-2: #010203; --color-t: #010203; --color-x-1: #010203; }";
-    for vocabulary in [Vocabulary::defaults(), Vocabulary::with_style_file(source).unwrap()] {
-        let listed = vocabulary.class_names();
+    let borders = "@theme { --color-2: #010203; --color-t: #010203; --color-x-1: #010203; }";
+    // Two words that are no colour here, and one that is a size's too.
+    let words = "@theme { --color-current: #010203; --color-inherit: #010203; \
+                 --color-sm: #010203; --color-shadow-lg: #010203; }";
+    // A theme with nothing of the default's, not even the scale of spacing.
+    let own = "@theme { --*: initial; --color-ink: #010203; }";
+    for source in ["", borders, words, own] {
+        let vocabulary = Vocabulary::with_style_file(source).unwrap();
+        let mut listed = vocabulary.class_names();
+        for class in ["w-full", "rounded-full", "shadow-none"] {
+            assert!(listed.iter().any(|name| name == class), "{source}: {class}");
+        }
         let refused = listed.iter().filter(|class| vocabulary.resolve_classes(class).is_err());
         assert_eq!(refused.collect::<Vec<_>>(), Vec::<&String>::new());
+        let all = listed.len();
+        listed.sort_unstable();
+        listed.dedup();
+        assert_eq!(listed.len(), all, "{source}: one is listed twice");
     }
     assert!(!refused("text-shadow-lgg").contains("`text-shadow-lg`"));
 }
