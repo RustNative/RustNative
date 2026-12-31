@@ -131,6 +131,7 @@ pub enum MouseButton {
 
 /// What the mouse did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum MouseKind {
     /// A button went down.
     Down(MouseButton),
@@ -160,6 +161,7 @@ pub struct Mouse {
 
 /// A terminal's answer to a question the backend asked it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Reply {
     /// Primary device attributes (DA1): the terminal's conformance level
     /// and features (`4` sixel, `22` colour, `52` clipboard …).
@@ -182,6 +184,7 @@ pub enum Reply {
 
 /// One decoded input.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum InputEvent {
     /// A key.
     Key(Key),

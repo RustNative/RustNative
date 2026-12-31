@@ -369,6 +369,7 @@ fn notification_id() -> String {
 
 /// How URLs are opened from here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum UrlOpener {
     /// `ShellExecuteW` (Windows): the URL's registered handler, with no
     /// command interpreter in between.

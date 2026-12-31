@@ -36,6 +36,7 @@ pub const PROBED_MODES: [u16; 5] = [1003, 1004, 1006, 2004, 2026];
 
 /// Which sequence posts a notification on this terminal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum NotificationProtocol {
     /// `OSC 9 ; text` (iTerm2, Ghostty, `WezTerm`).
     Osc9,
@@ -47,6 +48,7 @@ pub enum NotificationProtocol {
 
 /// Whether OSC 52 reaches the system clipboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ClipboardSupport {
     /// It does not, or it is not known to.
     None,

@@ -36,6 +36,7 @@ pub(crate) const fn system_locale() -> Option<rustnative_core::Locale> {
 
 /// Something the host told the process, other than input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Signal {
     /// Asked to end politely (`SIGTERM`, `SIGINT` from outside, `SIGQUIT`,
     /// Ctrl+Break, logoff, shutdown).
@@ -87,6 +88,7 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 /// Something a session pushes onto a stack the terminal keeps, shared with
 /// whatever ran before it: only what was pushed may be popped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Pushed {
     /// The window title (xterm's title stack).
     Title,

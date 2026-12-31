@@ -269,19 +269,9 @@ supertrait, then remove its row (`--update`).
 | `rustnative_sync::replica::Operation` | enum | exhaustive | closed: reading or writing; a rule with a fallback arm would allow an operation it never judged |
 | `rustnative_sync::replica::Record` | trait | pending |  |
 | `rustnative_sync::replica::SyncTransport` | trait | pending |  |
-| `rustnative_tui::ColorDepth` | enum | pending |  |
-| `rustnative_tui::color::ColorDepth` | enum | pending |  |
-| `rustnative_tui::color::TermColor` | enum | pending |  |
-| `rustnative_tui::decode::InputEvent` | enum | pending |  |
-| `rustnative_tui::decode::KeyKind` | enum | pending |  |
-| `rustnative_tui::decode::MouseButton` | enum | pending |  |
-| `rustnative_tui::decode::MouseKind` | enum | pending |  |
-| `rustnative_tui::decode::Reply` | enum | pending |  |
-| `rustnative_tui::probe::ClipboardSupport` | enum | pending |  |
-| `rustnative_tui::probe::NotificationProtocol` | enum | pending |  |
-| `rustnative_tui::services::UrlOpener` | enum | pending |  |
-| `rustnative_tui::term::Pushed` | enum | pending |  |
-| `rustnative_tui::term::Signal` | enum | pending |  |
+| `rustnative_tui::color::TermColor` | enum | exhaustive | closed by what terminals can be told: none, 16, 256, or red, green and blue |
+| `rustnative_tui::decode::KeyKind` | enum | exhaustive | closed by the keyboard protocol: press, repeat, release |
+| `rustnative_tui::decode::MouseButton` | enum | exhaustive | closed: `Other` has the number of every button without a name |
 | `rustnative_tui::term::Terminal` | trait | pending |  |
 | `rustnative_types::Alignment` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |
 | `rustnative_types::LayoutDirection` | enum | exhaustive | closed: one or the other, there is no third |

@@ -33,6 +33,7 @@ use rustnative_core::Color;
 
 /// How many colours the terminal draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum ColorDepth {
     /// No colour: the terminal's own foreground and background only.
     None,
