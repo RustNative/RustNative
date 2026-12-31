@@ -1,5 +1,7 @@
 # Layer-solidity evidence loop: handover (stopped after iteration 5, 2026-10-21)
 
+> **This page is history.** It says how the search for findings stood on 2026-10-21. The work it led to is done since: `FIXED.md` has what was mended, `OWED.md` what still needs a device, a run of CI or a person, and Part D of the plan its steps, ticked.
+
 > [!IMPORTANT]
 > **Before acting on any finding, read the "⚠ READ BEFORE ACTING ON ANY FINDING: patch or redesign" block at the top of [`../2026-10-15-layer-solidity.md`](../2026-10-15-layer-solidity.md). It is binding.** The codebase needs targeted redesigns, not a ground-up rearchitecture and not only patches. **Any part may be redesigned when that block's criteria hold; its six named areas are examples, not a limit.** Never downgrade a redesign to a patch to keep a diff small.
 

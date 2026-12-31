@@ -105,7 +105,8 @@ must not share the Windows build's target directory.
   tables only once it exists, and update the status in the same commit.
 
 What CI's long-running jobs cost, and what to cut first when they cost too
-much: `docs/quality/ci-budget.md`.
+much: `docs/quality/ci-budget.md`. Which limits were chosen by judgment, and when
+each is looked at again: `docs/quality/bounds-review.md`.
 
 Each backend is verified on its own host:
 

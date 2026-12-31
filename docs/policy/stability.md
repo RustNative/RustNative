@@ -90,6 +90,9 @@ A breaking change without a codemod is a release blocker, unless no
 rewrite is possible. In that case the release notes say so, and `upgrade`
 reports every affected position.
 
+What to change by hand for 0.1.0, with the code before and after:
+[migration.md](../migration.md).
+
 | Release | Change | Codemod |
 |---|---|---|
 | 0.1.0 | `EdgeInsets`' physical `left`/`right` became logical `start`/`end` (Milestone 39) | Rewrites struct literals and plain field access. Reports patterns and field access on values of unknown type. |

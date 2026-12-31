@@ -7,7 +7,14 @@ made, its notes collect under "Unreleased".
 
 ## Unreleased
 
-Nothing has been released yet.
+Nothing has been released yet. Who wrote an application against an earlier
+state of the repository finds what to change, with the code before and after,
+in `docs/migration.md`. Every application meets the first three:
 
+- `Platform::run` takes the application itself: `run(application)` in place of
+  `run(&mut application)`. The codemod for it is not written yet.
+- A padding, a gap and a bound are `u32`, and a margin is a `Margin`, which may
+  be negative.
+- Errors have types. No public function answers with a `String` for an error.
 - The minimum supported Rust version is 1.91 (it was 1.85): a project made by
   `rustnative new` declares it, and `rustnative doctor` checks it.

@@ -150,24 +150,33 @@ failures, not just panics); the report format and its reader are
 - a backtrace, symbolicated in process where symbols are available;
 - the application version and the operating system;
 - **the UI tree as it stood**: the last tree the failing thread viewed, as
-  wire JSON, its texts and keys replaced. Capture keeps the view itself, so
+  wire JSON, as its structure alone. Every text is replaced and every key
+  hashed. Numbers stay, and a key somebody can guess (`contact-` and an
+  address) can be checked against its hash. Capture keeps the view itself, so
   a render costs the same with it on, and turns it into JSON only for a
   report. It is missing (`null`, and `crash show` says so) when that thread
   had viewed none or the view could not be read safely at that moment;
   nothing is waited for;
-- on Windows, a minidump beside it.
+- on Windows, a minidump beside it, unless an error boundary contained the
+  panic.
 
 Where reports go, and what each host adds:
 
 | Host | Directory | Beyond a panic |
 |---|---|---|
-| Windows | `%LOCALAPPDATA%\<id>\crashes\` | a minidump per report, and a report for an unhandled structured exception |
+| Windows | `%LOCALAPPDATA%\<id>\crashes\` | a minidump per report, except for a panic an error boundary contained; and a report for an unhandled structured exception |
 | Linux | `$XDG_STATE_HOME/<id>/crashes/` (`~/.local/state/…`) | none: a fatal signal is not caught |
 | Android | the package's `getFilesDir()/crashes/` | none: a native signal or an ANR is Android's own report (Play Console) |
 
 `rustnative crash list` and `rustnative crash show <id>` read the reports.
 Reports stay on the machine. Sending them is the application's choice,
 under the same consent.
+
+The tree carries no text, but two other parts can carry what a person typed.
+One is the message, which is the panic's own text: `unwrap()` on an error that
+quotes its input repeats that input. The other is the minidump, which holds the
+stacks of the process's threads. Keep typed text out of panic messages, and
+treat a minidump as personal data before you send it.
 
 ## Grants
 

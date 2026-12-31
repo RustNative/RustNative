@@ -264,7 +264,11 @@ pacman package with `gpg --detach-sign`, as a repository requires.
 Every package carries the desktop entry (`Exec=<name> %u`, the URL schemes
 it handles, `StartupWMClass=<app id>`), the AppStream metadata software
 centres show, and the icon in the hicolor theme. The archives are
-reproducible (`SOURCE_DATE_EPOCH`).
+reproducible (`SOURCE_DATE_EPOCH`): two builds of the same program and files
+give the same bytes. That holds for the packages `rustnative` writes itself,
+which are `.deb`, `.rpm`, pacman, `.tar.gz` and, for Windows, `.zip`. The
+AppImage, MSIX, APK and AAB are made by other programs (`appimagetool`,
+`makeappx`, the Android tools), so nothing is promised of their bytes.
 
 ## Embedding
 

@@ -42,7 +42,7 @@
 
 Every file's status (`unread`/`skimmed`/`read`) is in [`layer-solidity/ledger.md`](layer-solidity/ledger.md). Where this document and a findings file disagree, the findings file is newer and wins.
 
-**Tech Stack:** Rust 2024 (MSRV 1.91, CI on latest stable), cargo workspace of 29 crates and 31 examples; GitHub Actions (`.github/workflows/ci.yml`); clippy (pedantic + cargo + chosen restriction lints), cargo-deny, cargo-audit; to add: cargo-fuzz (libFuzzer), proptest (already in 3 crates), Miri, ASan/TSan (nightly, Linux), cargo-llvm-cov, cargo-mutants, cargo-semver-checks, cargo-public-api, cargo-hack, loom where a lock-free/sync primitive exists.
+**Tech Stack:** Rust 2024 (MSRV 1.91, CI on latest stable), cargo workspace of 30 crates and 31 examples; GitHub Actions (`.github/workflows/ci.yml`); clippy (pedantic + cargo + chosen restriction lints), cargo-deny, cargo-audit; to add: cargo-fuzz (libFuzzer), proptest (already in 3 crates), Miri, ASan/TSan (nightly, Linux), cargo-llvm-cov, cargo-mutants, cargo-semver-checks, cargo-public-api, cargo-hack, loom where a lock-free/sync primitive exists.
 
 **Spec:** the user request of 2026-10-15 (ten questions per layer, quoted in Part A), plus the project's own definitions this plan makes mechanical: `PLAN.md` §9 (cross-cutting quality), Milestone 41 (guarantees), 42 (budgets), 45 (test infrastructure), **65 (engineering discipline — currently unimplemented: `docs/ecosystem-analysis/parity-matrix.md:358-359` records C129 "Absent", C130 "Partial … no flakiness detection, coverage gate, fuzzing, or sanitizers")**; `docs/guarantees.md`; `docs/conformance/new-backend-checklist.md`; the 2026-10-12 review (`rustnative-tools/review-1012/REPORT.md`, `findings.md`, `todo.md`).
 
@@ -134,7 +134,7 @@ A measurement is "reliable enough" when it is **M4 or better** and its false-pos
 
 # Part B — Universal indicators (every layer)
 
-These hold for all 29 crates. Each layer in Part C inherits them; its section only adds what is specific. For each: **why** (Q3), **bound** (Q4), **instrument + grade** (Q5), **enforcement today → target** (Q6), **why this method** (Q7).
+These hold for all 30 crates. Each layer in Part C inherits them; its section only adds what is specific. For each: **why** (Q3), **bound** (Q4), **instrument + grade** (Q5), **enforcement today → target** (Q6), **why this method** (Q7).
 
 ### U1. Builds everywhere it claims to
 
@@ -1058,6 +1058,53 @@ All four realize the core's tree on a host. They share one indicator set (L6.0, 
 
 # Part D — Tasks
 
+> [!NOTE]
+> ## How the boxes were ticked (2026-12-31)
+>
+> By reading: a box is ticked where the code and its test are in the tree and say what the step says. **CI has not run on this work yet**, so no tick means that a job was green. What needs a run of CI, a device or a person is owed, and [`OWED.md`](layer-solidity/OWED.md) names it. A step that only says "commit" is ticked with the steps it belongs to.
+>
+> **Five boxes stay open.** All wait for CI:
+> - Task 1.12, four of its steps: the public API's snapshots and the sealing audit. CI's `public-api` job makes the first ones, which are then committed by hand, and the audit is seeded from them. This is the first run of CI and not a step before the push. `docs/api/framework.json` is current, and a test holds it to that.
+> - Task 1.14, step 4: Miri and ThreadSanitizer block only after green runs, and they have not run.
+>
+> **These steps were done otherwise than they are written.** They are ticked, and what differs is this:
+>
+> | Task | Step | What was done | Still owed |
+> |---|---|---|---|
+> | 0.1 | 2 | A session is known by its id and a secret, both random and of 128 bits, and is not bound to the session cookie. Decided: `docs/sync.md` | — |
+> | 0.9 | 2 | The formatter carries comments now. The refusal is kept behind it | — |
+> | 1.1 | 1, 3, 4 | `tools/gate/features.py` checks no feature, each one, each two and all of them, in place of `cargo hack`. The CI job `features` blocks | first run |
+> | 1.3 | 3 | With `--profile bench`, because the release profile has no overflow checks (`Cargo.toml`) | the run on Linux |
+> | 1.4 | 3 | On stable, without AddressSanitizer (`tools/fuzz-stable.sh`) | the run on nightly |
+> | 1.4 | 4 | Both jobs are written | first runs, then blocking |
+> | 1.5 | 1 | For the Ubuntu test job only (`ci.yml`) | — |
+> | 1.6 | 3 | Weekly and not nightly (`docs/quality/ci-budget.md`) | first run |
+> | 1.7 | 5 | Five hours on Ubuntu and not six, as a hosted job ends at six (`soak.yml`) | first run, and the limit |
+> | 1.8 | 1, 3 | Both jobs are written | first runs, then blocking |
+> | 1.8 | 4 | Six crates and not all (`docs/quality/ci-budget.md`) | first run and the scores |
+> | 1.11 | 1 | `libc` and `rustix` are allowed in the core on Unix alone (`architecture.rs`) | — |
+> | 1.11 | 3 | A list that may only shrink, in place of an ignored test. It is empty (`tools/ratchets/core-layering.txt`) | — |
+> | 1.13 | 3 | `deny.toml` has more exceptions than the three named, each with its reason | — |
+> | 1.13 | 5 | All parts of `release.yml` are written | a run on a tag |
+> | 1.14 | 1 | What Miri cannot run is marked so, with the reason | first run |
+> | 1.14 | 2, 3, 5 | The jobs are written (`nightly.yml`) | first runs |
+> | 2.2 | 1 | Ten minutes for each target were run by hand; the hour is the nightly job's | first nightly run |
+> | 2.2 | 4 | A real browser is the oracle and not `cssparser`, because of its licence (`crates/rustnative-web/tests/differential.rs`) | — |
+> | 2.3 | 2 | 160 levels and not 256, which did not fit a stack of 2 MiB (`crates/rustnative-markup/src/parse.rs`) | — |
+> | 2.4 | 1, 2 | `tools/ratchets/string_errors.py`, with a limit of 0, runs in the lint gate | the snapshots' half, with Task 1.12 |
+> | 3.4 | 3 | `claim` was made private at once, without a release in which it is deprecated | — |
+> | 4.2 | 3 | The bar of 90 % is in the weekly job | first run |
+> | 4.4 | 1 | The C# goes to the .NET Framework's compiler, not to `dotnet` | runs with clang and `dotnet` |
+> | 5.2 | 1 | In Node and not in a browser (`client_subset_generated.rs`) | the nightly run |
+> | 6.1 | 2 | On Android an exception is left only where no backend can apply its own policy (`jni_host/mod.rs`) | — |
+> | 6.4 | 1 | The script and the weekly job are written; there is no baseline yet | first run |
+> | 6.6 | 1 | `tools/android-device-test.sh` turns CheckJNI on and stops if that was not taken | first run in CI |
+> | 8.3 | 2 | The scan does not block yet (`tools/gate/zap.py`) | first run, then blocking |
+> | 9.2 | 1 | All tools are called | first verdicts, and a trusted certificate for `signtool` |
+> | 9.2 | 2 | For the packages `rustnative` writes itself. Decided at the step | — |
+> | 9.4 | 1 | One run that names every crate, as a crate alone fails until those it needs are published (`tools/release/publish.py`) | first run, then blocking |
+> | 9.4 | 2 | `SECURITY.md` names private reporting as the only way | the user turns it on at GitHub |
+
 Ten waves. **Wave 0 fixes the confirmed P0/P1 defects**, each with its reproducing test. **Wave 1 builds the instruments** (no indicator can be enforced before it is measured); waves 2–9 walk the layers bottom-up. Inside a wave, tasks touching disjoint crates can run in parallel; across waves, order is mandatory. Every task: lands non-blocking (CI `continue-on-error: true` or a ratchet at the *current* value), proves itself green on CI for one push, then flips to blocking in the same task's last commit.
 
 **Common verification for every task** (run before each commit; from `RESUME.md` "How to work here"):
@@ -1082,15 +1129,15 @@ These were found and, where marked ✅, reproduced during the loop. They come be
 
 **Files:** `crates/rustnative-sync/src/live.rs`; tests in `crates/rustnative-sync/tests/live.rs`.
 
-- [ ] Write failing tests that mirror `scratchpad/verify7`:
+- [x] Write failing tests that mirror `scratchpad/verify7`:
   - (a) a second client resuming another client's session id gets a fresh session;
   - (b) `Hello { snapshot: <forged JSON> }` is refused;
   - (c) a `Click` at a disabled or hidden node never reaches `update`.
-- [ ] Session ids: 128-bit `getrandom` tokens, bound to the principal that created the session (the `__Host-session` id when one exists, otherwise a per-connection secret returned in `Welcome` and required on resume).
-- [ ] Snapshots: seal with AES-256-GCM (reuse `rustnative_server::auth::session` sealing), carrying session id and expiry. `Drain` carries sealed snapshots only.
-- [ ] Event authorization: check the target against the last tree sent, and that it is enabled and visible, before `dispatch`.
-- [ ] Per-client caps on sessions and frames (L9.4).
-- [ ] Run `cargo test -p rustnative-sync`. Expect all pass, including the three new tests. Commit.
+- [x] Session ids: 128-bit `getrandom` tokens, bound to the principal that created the session (the `__Host-session` id when one exists, otherwise a per-connection secret returned in `Welcome` and required on resume).
+- [x] Snapshots: seal with AES-256-GCM (reuse `rustnative_server::auth::session` sealing), carrying session id and expiry. `Drain` carries sealed snapshots only.
+- [x] Event authorization: check the target against the last tree sent, and that it is enabled and visible, before `dispatch`.
+- [x] Per-client caps on sessions and frames (L9.4).
+- [x] Run `cargo test -p rustnative-sync`. Expect all pass, including the three new tests. Commit.
 
 ### Task 0.2: Diff blindness, and the instrument that hid it (L3-F1 ✅, L4-F1; U21)
 
@@ -1099,10 +1146,10 @@ These were found and, where marked ✅, reproduced during the loop. They come be
 - `crates/rustnative-headless/src/*` (apply ops)
 - a new `crates/rustnative-core/tests/diff_completeness.rs`
 
-- [ ] Write the failing test first. For each `TreeNode` field, changing only that field yields ≥ 1 `Update` op. Today it fails for `control`, `grid`, `cursor`, `foreign`, and `shared_id`.
-- [ ] Make `node_changed` destructure `TreeNode` exhaustively (`let TreeNode { id: _, kind, … } = a;`), so a new field is a compile error until it is classified.
-- [ ] Headless applies `TreeOp`s to its object tree, with a debug shadow rebuilt from the snapshot and compared after each settle (L4.1).
-- [ ] Run `cargo test -p rustnative-core -p rustnative-headless -p rustnative-conformance`, then the Windows `native_controls` tests (select options, checkbox with an overridden name, foreign-kind swap read back from the native control). Commit.
+- [x] Write the failing test first. For each `TreeNode` field, changing only that field yields ≥ 1 `Update` op. Today it fails for `control`, `grid`, `cursor`, `foreign`, and `shared_id`.
+- [x] Make `node_changed` destructure `TreeNode` exhaustively (`let TreeNode { id: _, kind, … } = a;`), so a new field is a compile error until it is classified.
+- [x] Headless applies `TreeOp`s to its object tree, with a debug shadow rebuilt from the snapshot and compared after each settle (L4.1).
+- [x] Run `cargo test -p rustnative-core -p rustnative-headless -p rustnative-conformance`, then the Windows `native_controls` tests (select options, checkbox with an overridden name, foreign-kind swap read back from the native control). Commit.
 
 ### Task 0.3: Panics that are contained must stay contained (L6-F1 ✅, L6-F2, L3-F2 ✅, L3-F3, L3-F6; U23)
 
@@ -1111,13 +1158,13 @@ These were found and, where marked ✅, reproduced during the loop. They come be
 - `crates/rustnative-core/src/component/tree.rs` (`render_component`: entry restore on unwind)
 - `crates/rustnative-core/src/crash.rs`
 
-- [ ] Write the failing tests:
+- [x] Write the failing tests:
   - a pty test where a `ReportAndContinue` panic is followed by a keypress that is delivered in raw mode (the verify6 assertion: console mode unchanged);
   - a core test where the tree renders again after a contained render panic.
-- [ ] The TUI hook restores only when the panic will end the process. The session decides this from the policy and sets a flag before `catch_unwind` returns.
-- [ ] `render_component` puts the entry back on unwind (a drop guard), so L3-F2 cannot happen.
-- [ ] Crash reports: write only for uncontained panics, or mark contained ones non-fatal, with rate-limiting and a bounded directory.
-- [ ] Run `cargo test -p rustnative-core -p rustnative-tui` and `tools/tui-session.sh tests`. Commit.
+- [x] The TUI hook restores only when the panic will end the process. The session decides this from the policy and sets a flag before `catch_unwind` returns.
+- [x] `render_component` puts the entry back on unwind (a drop guard), so L3-F2 cannot happen.
+- [x] Crash reports: write only for uncontained panics, or mark contained ones non-fatal, with rate-limiting and a bounded directory.
+- [x] Run `cargo test -p rustnative-core -p rustnative-tui` and `tools/tui-session.sh tests`. Commit.
 
 ### Task 0.4: State written at exit is saved (L3-F4, confirmed in Windows/GTK/Android by L6; L4-F2; U20)
 
@@ -1128,19 +1175,19 @@ These were found and, where marked ✅, reproduced during the loop. They come be
 - `crates/rustnative-android/src/lifecycle.rs`
 - `crates/rustnative-headless` (honest kill)
 
-- [ ] Write the failing test: a component that writes `Persisted` in `update(Lifecycle(Terminating))` finds it in the store after `lifecycle()` returns. Today that holds in the TUI only.
-- [ ] `lifecycle()` flushes before delivery and again after. `notify` (Windows) flushes after dispatch.
-- [ ] Headless `kill_and_restore` stops destructors from running (`mem::forget`, or a child process).
-- [ ] Commit.
+- [x] Write the failing test: a component that writes `Persisted` in `update(Lifecycle(Terminating))` finds it in the store after `lifecycle()` returns. Today that holds in the TUI only.
+- [x] `lifecycle()` flushes before delivery and again after. `notify` (Windows) flushes after dispatch.
+- [x] Headless `kill_and_restore` stops destructors from running (`mem::forget`, or a child process).
+- [x] Commit.
 
 ### Task 0.5: Persisted-state load errors never destroy data (L3-F17, L3-F18; U20, U25)
 
 **Files:** `crates/rustnative-core/src/persistence/persisted.rs`, `services/file_state.rs`.
 
-- [ ] Write the failing test: a store whose `load` fails once, then `set` + `flush`. The file must still hold the original bytes.
-- [ ] `StateCache` keeps `Unknown` (not `None`) after a load error, refuses to overwrite `Unknown` keys, and retries the load.
-- [ ] Corrupt or undeserializable values are moved to `quarantine/` and reported.
-- [ ] Commit.
+- [x] Write the failing test: a store whose `load` fails once, then `set` + `flush`. The file must still hold the original bytes.
+- [x] `StateCache` keeps `Unknown` (not `None`) after a load error, refuses to overwrite `Unknown` keys, and retries the load.
+- [x] Corrupt or undeserializable values are moved to `quarantine/` and reported.
+- [x] Commit.
 
 ### Task 0.6: URL, CSS, and header contexts (L7-F1, L7-F2, L6-F5, L9-F5; U26)
 
@@ -1150,13 +1197,13 @@ These were found and, where marked ✅, reproduced during the loop. They come be
 - `crates/rustnative-core` (`HttpRequest` validation)
 - `crates/rustnative-server/src/security.rs` (`Cookie`)
 
-- [ ] Write the failing tests:
+- [x] Write the failing tests:
   - `link(…, "javascript:alert(1)")` renders `href="#"` (and `rn.js` does the same under Node);
   - a font family `a, b; } * {` leaves the stylesheet's rule count unchanged;
   - a header value with CR/LF is refused by `HttpRequest`;
   - a cookie value with `;` is refused.
-- [ ] Add a `SafeUrl` type for `href`/`action`, a CSS `<family-name>` serializer, and header and cookie validation at construction.
-- [ ] Commit.
+- [x] Add a `SafeUrl` type for `href`/`action`, a CSS `<family-name>` serializer, and header and cookie validation at construction.
+- [x] Commit.
 
 ### Task 0.7: Unbounded work from data (L5-F12 ✅, L5-F13, L6-F4, L3-F26, L3-F8 ✅; U22)
 
@@ -1166,42 +1213,42 @@ These were found and, where marked ✅, reproduced during the loop. They come be
 - `crates/rustnative-core/src/layout/grid.rs` (placement clamp)
 - `crates/rustnative-core/src/reconcile/snapshot.rs` and the recursive walkers (depth limit returns `RenderError::TooDeep`)
 
-- [ ] Write the failing tests:
+- [x] Write the failing tests:
   - rasterize a 10⁹ px ellipse, path, and stroke-rect on 80×24 in under 1 ms;
   - a paste with no end marker followed by a key, where the key is delivered within 1 s;
   - `GridPlacement { row: 1e9 }` fails fast;
   - a depth-10 000 tree on a 1 MiB thread returns `TooDeep`.
-- [ ] Fix each; commit per crate.
+- [x] Fix each; commit per crate.
 
 ### Task 0.8: The updater (L5-F5, L5-F6, L5-F7, L6-F7; U20, U25)
 
 **Files:** `crates/rustnative-update/src/lib.rs`, `crates/rustnative-windows/src/update.rs`.
 
-- [ ] Write the failing tests:
+- [x] Write the failing tests:
   - `v2.0.0`, `1.2.x`, `01.0.0`, and a 21-digit part are all `BadManifest`;
   - a model `current` read error is an error, not `"0"`;
   - `version = "..\\x"` cannot leave `versions/`.
-- [ ] Strict SemVer parser; `write_atomically` uses fsync and a unique temp name; `stage` validates the version as a single path component.
-- [ ] Commit.
+- [x] Strict SemVer parser; `write_atomically` uses fsync and a unique temp name; `stage` validates the version as a single path component.
+- [x] Commit.
 
 ### Task 0.9: `rustnative fmt` keeps comments and line endings (L10-F1, L2 formatter ✅; U25)
 
 **Files:** `crates/rustnative-markup/src/format.rs` (comment trivia), `crates/rustnative/src/{cli.rs,markup.rs}`.
 
-- [ ] Write the failing test: formatting a file with comments in markup preserves every comment token, and a CRLF file stays CRLF.
-- [ ] Until the formatter carries trivia, `fmt` refuses (with an error naming the line) any call site whose token stream contains a comment the formatter would drop.
-- [ ] Writes are atomic.
-- [ ] Commit.
+- [x] Write the failing test: formatting a file with comments in markup preserves every comment token, and a CRLF file stays CRLF.
+- [x] Until the formatter carries trivia, `fmt` refuses (with an error naming the line) any call site whose token stream contains a comment the formatter would drop.
+- [x] Writes are atomic.
+- [x] Commit.
 
 ### Task 0.10: Crash reports are private (L3-F5, L6-F6; U27)
 
 **Files:** `crates/rustnative-core/src/{crash.rs,application.rs}`.
 
-- [ ] Write the failing tests:
+- [x] Write the failing tests:
   - a marker typed into a `TextInput` never appears in a report;
   - with no `LOCALAPPDATA`/`XDG_STATE_HOME`/`HOME`, crash capture is disabled rather than writing to `temp_dir`;
   - an id containing `..` or a separator is refused.
-- [ ] Commit.
+- [x] Commit.
 
 Tasks 0.11–0.24 were added by the evidence loop and are listed under E.7 ("Wave 0 additions"). They follow the same red-test-first procedure.
 
@@ -1211,7 +1258,7 @@ Tasks 0.11–0.24 were added by the evidence loop and are listed under E.7 ("Wav
 
 **Files:** Modify `.github/workflows/ci.yml` (new job `features`).
 
-- [ ] **Step 1: Run locally to learn the current state**
+- [x] **Step 1: Run locally to learn the current state**
 
 ```bash
 cargo install cargo-hack --locked
@@ -1220,7 +1267,7 @@ cargo hack check --workspace --feature-powerset --depth 2 --no-dev-deps --exclud
 
 Expected: a list of failing combinations (or none). Record each failure as a sub-step fix in this task (one commit per crate).
 
-- [ ] **Step 2: Add the job, non-blocking**
+- [x] **Step 2: Add the job, non-blocking**
 
 ```yaml
   features:
@@ -1238,9 +1285,9 @@ Expected: a list of failing combinations (or none). Record each failure as a sub
 
 (SHA placeholders are filled by Task 1.13, which pins every action; until then use the same tags as the rest of `ci.yml`.)
 
-- [ ] **Step 3: Fix each failing combination** — one commit per crate; the usual fix is a missing `#[cfg(feature = ...)]` on an import or a feature that must enable another in `Cargo.toml` `[features]`.
-- [ ] **Step 4: Make blocking** — delete `continue-on-error`. Add the Windows leg (`runs-on: windows-latest`, `-p rustnative-windows`) the same way.
-- [ ] **Step 5: Commit** `CI: check every feature combination to depth 2`.
+- [x] **Step 3: Fix each failing combination** — one commit per crate; the usual fix is a missing `#[cfg(feature = ...)]` on an import or a feature that must enable another in `Cargo.toml` `[features]`.
+- [x] **Step 4: Make blocking** — delete `continue-on-error`. Add the Windows leg (`runs-on: windows-latest`, `-p rustnative-windows`) the same way.
+- [x] **Step 5: Commit** `CI: check every feature combination to depth 2`.
 
 ### Task 1.2: One ratchet script for counted patterns (U2, U3, U4, U5)
 
@@ -1248,7 +1295,7 @@ Expected: a list of failing combinations (or none). Record each failure as a sub
 
 **Interfaces:** Produces `python3 -I tools/ratchets/count.py [--update]` — exit 1 when any count exceeds its ratchet, prints `crate pattern current ratchet`; `--update` lowers ratchets to current values (never raises). Later tasks lower values only through `--update`.
 
-- [ ] **Step 1: Write the script** — one script, patterns declared in the TOML, test-code excluded by path and by skipping everything after a line matching `^#\[cfg\(test\)\]` at column 0:
+- [x] **Step 1: Write the script** — one script, patterns declared in the TOML, test-code excluded by path and by skipping everything after a line matching `^#\[cfg\(test\)\]` at column 0:
 
 ```python
 #!/usr/bin/env python3
@@ -1304,18 +1351,18 @@ if __name__ == "__main__":
     main()
 ```
 
-- [ ] **Step 2: Seed `ratchets.toml` at today's counts** — patterns: `unsafe = '\bunsafe\b'`, `allow = '#\[allow\('`, `expect_attr = '#\[expect\('`, `unwrap = '\.unwrap\(\)'`, `expect = '\.expect\('`, `panic = '\b(panic|unreachable|todo|unimplemented)!'`, `let_ignore = 'let _ ='`. Run once with every limit at 99999 and `--update` to write the real values.
-- [ ] **Step 3: Self-test** — add a temporary `.unwrap()` in `crates/rustnative-types/src/lib.rs`, run, expect `RISE … unwrap 1 > 0` and exit 1; remove it.
-- [ ] **Step 4: CI** — in job `lint`, add `- run: python3 -I tools/ratchets/count.py`.
-- [ ] **Step 5: Lints** — add to `[workspace.lints.clippy]`: `allow_attributes_without_reason = "warn"`, `let_underscore_must_use = "warn"`. Fix what `-D warnings` reports (expect a large first diff: do it crate by crate, one commit each; convert `#[allow(x)]` → `#[expect(x, reason = "…")]`).
-- [ ] **Step 6: Commit** `Ratchets: counted unsafe, allows, panics, and ignored results per crate`.
+- [x] **Step 2: Seed `ratchets.toml` at today's counts** — patterns: `unsafe = '\bunsafe\b'`, `allow = '#\[allow\('`, `expect_attr = '#\[expect\('`, `unwrap = '\.unwrap\(\)'`, `expect = '\.expect\('`, `panic = '\b(panic|unreachable|todo|unimplemented)!'`, `let_ignore = 'let _ ='`. Run once with every limit at 99999 and `--update` to write the real values.
+- [x] **Step 3: Self-test** — add a temporary `.unwrap()` in `crates/rustnative-types/src/lib.rs`, run, expect `RISE … unwrap 1 > 0` and exit 1; remove it.
+- [x] **Step 4: CI** — in job `lint`, add `- run: python3 -I tools/ratchets/count.py`.
+- [x] **Step 5: Lints** — add to `[workspace.lints.clippy]`: `allow_attributes_without_reason = "warn"`, `let_underscore_must_use = "warn"`. Fix what `-D warnings` reports (expect a large first diff: do it crate by crate, one commit each; convert `#[allow(x)]` → `#[expect(x, reason = "…")]`).
+- [x] **Step 6: Commit** `Ratchets: counted unsafe, allows, panics, and ignored results per crate`.
 
 ### Task 1.3: `forbid(unsafe_code)` where unsafe is unused; overflow checks in test builds (U3, U5)
 
 **Files:** `src/lib.rs` of `rustnative-types`, `-style`, `-markup`, `-macros`, `-i18n`, `-components`, `-conformance`, `-data`, `-drawlist`, `-durable`, `-headless`, `-host`, `-observe`, `-server-macros`, `-sync`, `-update`, `-web-macros`, `-web-testing` (each 0 `unsafe` in `src/`); `Cargo.toml` `[profile.test]`/`[profile.bench]`.
 
-- [ ] **Step 1:** add `#![forbid(unsafe_code)]` to each listed `lib.rs`; build; any failure means the count was wrong — move that crate to the allow-list instead.
-- [ ] **Step 2:** add to `Cargo.toml`:
+- [x] **Step 1:** add `#![forbid(unsafe_code)]` to each listed `lib.rs`; build; any failure means the count was wrong — move that crate to the allow-list instead.
+- [x] **Step 2:** add to `Cargo.toml`:
 
 ```toml
 [profile.test]
@@ -1325,8 +1372,8 @@ overflow-checks = true
 ```
 
 (`dev` already has them; this makes `cargo test --release` and benches find wrapping arithmetic too.) Decision recorded in the `arithmetic_side_effects` comment in `Cargo.toml`.
-- [ ] **Step 3:** run `cargo test --workspace --release` once on Windows and once in WSL; every new overflow panic is a real bug → fix with `saturating_*`/`checked_*` and a test.
-- [ ] **Step 4: Commit** `Forbid unsafe code in the 18 crates that use none; overflow checks in test and bench builds`.
+- [x] **Step 3:** run `cargo test --workspace --release` once on Windows and once in WSL; every new overflow panic is a real bug → fix with `saturating_*`/`checked_*` and a test.
+- [x] **Step 4: Commit** `Forbid unsafe code in the 18 crates that use none; overflow checks in test and bench builds`.
 
 ### Task 1.4: Fuzzing infrastructure (U6, U16)
 
@@ -1334,7 +1381,7 @@ overflow-checks = true
 
 **Interfaces:** Produces one target per trust-boundary reader; later waves add targets by adding a file and a `[[bin]]` entry. Initial targets (all exist as public fns today): `style_sheet` (`rustnative_style::sheet::parse`), `style_value` (`parse_value` for each `ValueKind`), `style_color`, `style_shadow`, `i18n_catalogue` (`rustnative_i18n::parse`), `interop_idl` (`rustnative_interop::idl::parse_idl` — check visibility; if private, add a `#[doc(hidden)] pub fn fuzz_parse` behind a `fuzzing` cfg), `tui_decode` (`rustnative_tui::decode::Decoder::feed`), `mqtt_packet` (`rustnative_sync::mqtt::…::decode`), `inspect_compact` (`rustnative_core::inspect::compact::decode`), `update_manifest` (the verifier entry), `markup` (`rustnative_markup::parse_markup` over `syn::parse_str::<proc_macro2::TokenStream>`).
 
-- [ ] **Step 1: Skeleton target** (`fuzz/fuzz_targets/style_sheet.rs`):
+- [x] **Step 1: Skeleton target** (`fuzz/fuzz_targets/style_sheet.rs`):
 
 ```rust
 #![no_main]
@@ -1367,29 +1414,29 @@ fuzz_target!(|input: (Vec<u8>, usize)| {
 
 (Adjust constructor names to the real API when writing; `InputEvent` must be `PartialEq + Debug` — add the derive if missing.)
 
-- [ ] **Step 2: Seeds** — copy every `.css`, `.ftl`, `.ril`, `.rsx` file in the repo into the matching corpus; for `tui_decode`, the escape sequences from `crates/rustnative-tui/tests`.
-- [ ] **Step 3: Run each target 10 min locally (WSL)**: `cargo +nightly fuzz run style_sheet -- -max_total_time=600 -max_len=65536`. Every crash → minimize (`cargo fuzz tmin`), add the input as a regression `#[test]` in the owning crate, fix, commit per crash.
-- [ ] **Step 4: CI** — `fuzz-smoke` (per push, blocking after one green week): matrix over targets, `-max_total_time=60`. `fuzz-nightly` (schedule `cron: '0 2 * * *'`): `-max_total_time=3600` per target, corpus cached with `actions/cache` keyed by target, crash artifacts uploaded.
-- [ ] **Step 5: Commit** `Fuzzing: targets for every parser and decoder, smoke per push, an hour nightly`.
+- [x] **Step 2: Seeds** — copy every `.css`, `.ftl`, `.ril`, `.rsx` file in the repo into the matching corpus; for `tui_decode`, the escape sequences from `crates/rustnative-tui/tests`.
+- [x] **Step 3: Run each target 10 min locally (WSL)**: `cargo +nightly fuzz run style_sheet -- -max_total_time=600 -max_len=65536`. Every crash → minimize (`cargo fuzz tmin`), add the input as a regression `#[test]` in the owning crate, fix, commit per crash.
+- [x] **Step 4: CI** — `fuzz-smoke` (per push, blocking after one green week): matrix over targets, `-max_total_time=60`. `fuzz-nightly` (schedule `cron: '0 2 * * *'`): `-max_total_time=3600` per target, corpus cached with `actions/cache` keyed by target, crash artifacts uploaded.
+- [x] **Step 5: Commit** `Fuzzing: targets for every parser and decoder, smoke per push, an hour nightly`.
 
 ### Task 1.5: Property-test depth (U6)
 
 **Files:** `.github/workflows/ci.yml` (env), existing property test files.
 
-- [ ] **Step 1:** set `PROPTEST_CASES: 1024` in the workflow `env` block (beside `RUSTFLAGS`).
-- [ ] **Step 2:** add a nightly job running `cargo test --workspace --release -- proptest` filtered tests with `PROPTEST_CASES=100000` (tests must be named or moduled so a filter selects them: put them under a `property` module in each file).
-- [ ] **Step 3:** ensure `*.proptest-regressions` files are committed (one exists: `crates/rustnative-core/tests/property_tests.proptest-regressions`) and not gitignored.
-- [ ] **Step 4: Commit** `Property tests: 1 024 cases per push, 100 000 nightly`.
+- [x] **Step 1:** set `PROPTEST_CASES: 1024` in the workflow `env` block (beside `RUSTFLAGS`).
+- [x] **Step 2:** add a nightly job running `cargo test --workspace --release -- proptest` filtered tests with `PROPTEST_CASES=100000` (tests must be named or moduled so a filter selects them: put them under a `property` module in each file).
+- [x] **Step 3:** ensure `*.proptest-regressions` files are committed (one exists: `crates/rustnative-core/tests/property_tests.proptest-regressions`) and not gitignored.
+- [x] **Step 4: Commit** `Property tests: 1 024 cases per push, 100 000 nightly`.
 
 ### Task 1.6: Flake detection and quarantine (U7)
 
 **Files:** Create `tools/ratchets/quarantine.toml`, `tools/ratchets/quarantine.py`; modify `.github/workflows/ci.yml` (job `flake-nightly`); `.config/nextest.toml`.
 
-- [ ] **Step 1:** `quarantine.toml` format: `[[test]] name = "crate::path::test" owner = "omar" expires = 2026-11-15 reason = "…"`; `quarantine.py` fails when any entry's `expires` is past (blocking in `lint`) and prints `--skip` flags for nextest.
-- [ ] **Step 2:** `.config/nextest.toml` with a `ci` profile: `retries = 0`, `fail-fast = false`, JUnit output `target/nextest/ci/junit.xml`.
-- [ ] **Step 3:** `flake-nightly`: matrix over OS (ubuntu, windows), runs `cargo nextest run --workspace --profile ci` 20 times in a loop (each iteration `--test-threads=1` on odd runs, `--test-threads=64` on even runs), uploads JUnit files, and a tiny script aggregates per-test pass counts; any test < 20/20 opens/updates an issue via `gh issue create --label flaky` (needs `issues: write` permission on that job only).
-- [ ] **Step 4:** grep gate in `lint`: `grep -rnE 'thread::sleep|Instant::now\(\)|SystemTime::now\(\)' crates/*/tests` compared against an allow-list file `tools/ratchets/wallclock-allow.txt` (seed with today's hits; ratchet down).
-- [ ] **Step 5: Commit** `Flake detection: twenty repeated runs nightly, quarantine with owners and expiry`.
+- [x] **Step 1:** `quarantine.toml` format: `[[test]] name = "crate::path::test" owner = "omar" expires = 2026-11-15 reason = "…"`; `quarantine.py` fails when any entry's `expires` is past (blocking in `lint`) and prints `--skip` flags for nextest.
+- [x] **Step 2:** `.config/nextest.toml` with a `ci` profile: `retries = 0`, `fail-fast = false`, JUnit output `target/nextest/ci/junit.xml`.
+- [x] **Step 3:** `flake-nightly`: matrix over OS (ubuntu, windows), runs `cargo nextest run --workspace --profile ci` 20 times in a loop (each iteration `--test-threads=1` on odd runs, `--test-threads=64` on even runs), uploads JUnit files, and a tiny script aggregates per-test pass counts; any test < 20/20 opens/updates an issue via `gh issue create --label flaky` (needs `issues: write` permission on that job only).
+- [x] **Step 4:** grep gate in `lint`: `grep -rnE 'thread::sleep|Instant::now\(\)|SystemTime::now\(\)' crates/*/tests` compared against an allow-list file `tools/ratchets/wallclock-allow.txt` (seed with today's hits; ratchet down).
+- [x] **Step 5: Commit** `Flake detection: twenty repeated runs nightly, quarantine with owners and expiry`.
 
 ### Task 1.7: Soak harness (U8)
 
@@ -1397,22 +1444,22 @@ fuzz_target!(|input: (Vec<u8>, usize)| {
 
 **Interfaces:** Consumes `bench.rs`'s memory sampler (extended in Task 9.1 to Linux `VmRSS`/`VmHWM`). Produces `rustnative soak --scenario {server,live,sync,durable,tui,headless} --hours <f64> --max-slope-pct-per-hour <f64>` exit 1 on breach, CSV of samples.
 
-- [ ] **Step 1:** sampler: every 10 s record RSS, handle/fd count (`/proc/self/fd` count on Linux; `GetProcessHandleCount` on Windows), thread count.
-- [ ] **Step 2:** slope = least-squares fit of RSS over the last 80 % of samples (skip warm-up), as % of the mean per hour.
-- [ ] **Step 3:** scenarios: `server` drives `examples/server-demo` with a fixed request mix (keep-alive, form posts, page renders with distinct query strings to stress the cache bound); `live` opens/closes Live sessions at 10/s up to `max_sessions`; `sync` merges random ops between 3 in-process replicas; `durable` runs workflows to completion in a loop; `tui` drives `examples/tui-demo` on the synthetic terminal; `headless` mounts/unmounts the reference app.
-- [ ] **Step 4: Unit test** the slope function on synthetic data (flat → ~0; linear growth → expected value).
-- [ ] **Step 5:** `soak-weekly` (cron Sunday) runs each scenario 6 h on ubuntu, 1 h on windows; blocking for release tags only (a release workflow step checks the latest soak run's status).
-- [ ] **Step 6: Commit** `Soak: memory, handle, and thread slopes over hours for every long-running scenario`.
+- [x] **Step 1:** sampler: every 10 s record RSS, handle/fd count (`/proc/self/fd` count on Linux; `GetProcessHandleCount` on Windows), thread count.
+- [x] **Step 2:** slope = least-squares fit of RSS over the last 80 % of samples (skip warm-up), as % of the mean per hour.
+- [x] **Step 3:** scenarios: `server` drives `examples/server-demo` with a fixed request mix (keep-alive, form posts, page renders with distinct query strings to stress the cache bound); `live` opens/closes Live sessions at 10/s up to `max_sessions`; `sync` merges random ops between 3 in-process replicas; `durable` runs workflows to completion in a loop; `tui` drives `examples/tui-demo` on the synthetic terminal; `headless` mounts/unmounts the reference app.
+- [x] **Step 4: Unit test** the slope function on synthetic data (flat → ~0; linear growth → expected value).
+- [x] **Step 5:** `soak-weekly` (cron Sunday) runs each scenario 6 h on ubuntu, 1 h on windows; blocking for release tags only (a release workflow step checks the latest soak run's status).
+- [x] **Step 6: Commit** `Soak: memory, handle, and thread slopes over hours for every long-running scenario`.
 
 ### Task 1.8: Coverage and mutation testing (U6)
 
 **Files:** `.github/workflows/ci.yml` (jobs `coverage`, `mutants-diff`, `mutants-weekly`), `.cargo/mutants.toml`.
 
-- [ ] **Step 1:** `coverage` (per push, ubuntu): `cargo llvm-cov --workspace --exclude rustnative-windows --exclude rustnative-android --lcov --output-path lcov.info`; changed-line coverage via `diff-cover lcov.info --compare-branch=origin/master~1 --fail-under=80` (direct-to-master workflow: compare with the previous master commit). Non-blocking for two weeks, then blocking.
-- [ ] **Step 2:** `.cargo/mutants.toml`: `exclude_globs = ["**/tests/**", "**/device_tests/**", "examples/**"]`, `timeout_multiplier = 3`.
-- [ ] **Step 3:** `mutants-diff` (per push): `git diff HEAD~1 > d.diff && cargo mutants --in-diff d.diff -p <changed crates> --no-shuffle`; blocking for paths under `crates/rustnative-update/`, `crates/rustnative-server/src/auth/`, `crates/rustnative-server/src/security.rs`, `crates/rustnative-server/src/cache.rs`; report-only elsewhere.
-- [ ] **Step 4:** `mutants-weekly`: whole-crate runs, one matrix leg per crate (excluding windows/android/linux GUI crates on ubuntu), results uploaded; the per-crate score table is appended to `docs/quality/mutation-scores.md` by a scheduled commit-free artifact (no bot commits to master — the file is updated by hand when reviewing).
-- [ ] **Step 5: Commit** `Coverage on changed lines and mutation testing on the security-critical set`.
+- [x] **Step 1:** `coverage` (per push, ubuntu): `cargo llvm-cov --workspace --exclude rustnative-windows --exclude rustnative-android --lcov --output-path lcov.info`; changed-line coverage via `diff-cover lcov.info --compare-branch=origin/master~1 --fail-under=80` (direct-to-master workflow: compare with the previous master commit). Non-blocking for two weeks, then blocking.
+- [x] **Step 2:** `.cargo/mutants.toml`: `exclude_globs = ["**/tests/**", "**/device_tests/**", "examples/**"]`, `timeout_multiplier = 3`.
+- [x] **Step 3:** `mutants-diff` (per push): `git diff HEAD~1 > d.diff && cargo mutants --in-diff d.diff -p <changed crates> --no-shuffle`; blocking for paths under `crates/rustnative-update/`, `crates/rustnative-server/src/auth/`, `crates/rustnative-server/src/security.rs`, `crates/rustnative-server/src/cache.rs`; report-only elsewhere.
+- [x] **Step 4:** `mutants-weekly`: whole-crate runs, one matrix leg per crate (excluding windows/android/linux GUI crates on ubuntu), results uploaded; the per-crate score table is appended to `docs/quality/mutation-scores.md` by a scheduled commit-free artifact (no bot commits to master — the file is updated by hand when reviewing).
+- [x] **Step 5: Commit** `Coverage on changed lines and mutation testing on the security-critical set`.
 
 ### Task 1.9: Persisted and wire format fixtures (U11c)
 
@@ -1420,26 +1467,26 @@ fuzz_target!(|input: (Vec<u8>, usize)| {
 
 Formats to inventory (from the survey): persisted component state (`rustnative-core/src/persistence`), `FileStateStore` (core engine), inspection wire (`core/src/wire.rs`, `inspect/compact.rs`), crash report (`core/src/crash.rs`), update manifest (`rustnative-update`), offline mutation queue and migrations (`rustnative-data`), sync replica/device payloads (`rustnative-sync/src/device.rs` `Versioned<T>`), Live wire (`sync/src/live.rs`), durable workflow log and actor state (`rustnative-durable`), server session cookie (`server/src/auth/session.rs`), budgets TOML schema (`budgets/SCHEMA.md`), `rustnative.toml` (`crates/rustnative/src/config.rs`), `.ril`, `framework.json`.
 
-- [ ] **Step 1:** for each format, check whether it carries a version; if not, record "unversioned" in `docs/formats.md` and create a follow-up task in the owning layer's wave (versioning is a format change and must be its own commit with a migration).
-- [ ] **Step 2:** for each versioned format, write today's representative value to `tests/fixtures/<format>/v<current>.<ext>` and a test `fixture_v<current>_still_loads` that decodes it and asserts key fields.
-- [ ] **Step 3:** add to `CONTRIBUTING.md`: "changing a format = new version + new fixture; old fixtures are never edited".
-- [ ] **Step 4: Commit** `Formats: an inventory, a version per format, and a fixture per version`.
+- [x] **Step 1:** for each format, check whether it carries a version; if not, record "unversioned" in `docs/formats.md` and create a follow-up task in the owning layer's wave (versioning is a format change and must be its own commit with a migration).
+- [x] **Step 2:** for each versioned format, write today's representative value to `tests/fixtures/<format>/v<current>.<ext>` and a test `fixture_v<current>_still_loads` that decodes it and asserts key fields.
+- [x] **Step 3:** add to `CONTRIBUTING.md`: "changing a format = new version + new fixture; old fixtures are never edited".
+- [x] **Step 4: Commit** `Formats: an inventory, a version per format, and a fixture per version`.
 
 ### Task 1.10: The claims checker (U12, U18)
 
 **Files:** Create `tools/ratchets/claims.py`, `docs/status.toml`; modify CI `lint`.
 
-- [ ] **Step 1:** parse `docs/guarantees.md` and `docs/conformance/new-backend-checklist.md` for backtick spans matching `path::fn_name` or `file.rs::fn_name` or bare `fn_name` in test columns; for each, assert `fn <name>` exists in the named file (or anywhere under `crates/*/tests`, `crates/*/src` for bare names). Print unresolved references; exit 1.
-- [ ] **Step 2:** checklist completeness per backend column → compare with `docs/status.toml` (`[backends.windows] state = "complete" checklist_percent = …`); a backend whose state is `complete` with any `—` cell fails.
-- [ ] **Step 3:** README/BUILD_STATUS: a test that the backend list in README's "Current status" equals `docs/status.toml`'s keys with state ≠ `planned` (simple string presence check per backend name).
-- [ ] **Step 4:** run; fix every unresolved reference (docs commit) before making it blocking.
-- [ ] **Step 5: Commit** `Claims: every named test exists, and status follows the checklist`.
+- [x] **Step 1:** parse `docs/guarantees.md` and `docs/conformance/new-backend-checklist.md` for backtick spans matching `path::fn_name` or `file.rs::fn_name` or bare `fn_name` in test columns; for each, assert `fn <name>` exists in the named file (or anywhere under `crates/*/tests`, `crates/*/src` for bare names). Print unresolved references; exit 1.
+- [x] **Step 2:** checklist completeness per backend column → compare with `docs/status.toml` (`[backends.windows] state = "complete" checklist_percent = …`); a backend whose state is `complete` with any `—` cell fails.
+- [x] **Step 3:** README/BUILD_STATUS: a test that the backend list in README's "Current status" equals `docs/status.toml`'s keys with state ≠ `planned` (simple string presence check per backend name).
+- [x] **Step 4:** run; fix every unresolved reference (docs commit) before making it blocking.
+- [x] **Step 5: Commit** `Claims: every named test exists, and status follows the checklist`.
 
 ### Task 1.11: Architecture tests (U13)
 
 **Files:** Create `crates/rustnative-conformance/tests/architecture.rs` (conformance already depends on the workspace; uses `std::process::Command` for `cargo metadata` and plain file reads — no new deps).
 
-- [ ] **Step 1: Crate graph test**
+- [x] **Step 1: Crate graph test**
 
 ```rust
 //! Section 2's invariants as tests (`PLAN.md` Milestone 65, C129). Each
@@ -1489,11 +1536,11 @@ fn no_backend_depends_on_another_backend() {
 
 (`serde_json` is already in the workspace lockfile; add it to conformance's `[dev-dependencies]` if absent.)
 
-- [ ] **Step 2: Core purity (source)** — a test reading every `crates/rustnative-core/src/**/*.rs` and asserting no line contains `cfg(target_os`, `cfg(windows`, `cfg(unix`, `cfg(target_family`.
-- [ ] **Step 3: Core module layering** — encode the module-map order from `crates/rustnative-core/src/lib.rs:100-129` as a list; for each module file, collect `use crate::<m>` / `crate::<m>::` references; fail when a module references one listed *above* it (higher), except `platform → application` (documented exception). Run it: expect violations — record each as either a real layering bug (fix in wave 3) or a documentation error in the module map (fix the doc). Start non-blocking via `#[ignore]` + a nightly `--ignored` run; un-ignore when clean.
-- [ ] **Step 4: Backend ownership modules** — per backend, list the modules allowed to name the host binding crate (`windows_sys::`, `gtk4::`/`gtk::`, `jni::`, `libc::`); test that no other module does. Seed the allow-lists with today's reality (they are probably broad) and record narrowing as wave-6 work.
-- [ ] **Step 5: Examples name no backend** — grep `examples/*/src/**/*.rs` for `rustnative_windows::|rustnative_linux::|rustnative_android::` with an allow-list for adoption examples (`adoption-*`, `gdi-font-diagnostic`, `android-device-tests`).
-- [ ] **Step 6: Commit** `Architecture: section 2's boundaries as tests`.
+- [x] **Step 2: Core purity (source)** — a test reading every `crates/rustnative-core/src/**/*.rs` and asserting no line contains `cfg(target_os`, `cfg(windows`, `cfg(unix`, `cfg(target_family`.
+- [x] **Step 3: Core module layering** — encode the module-map order from `crates/rustnative-core/src/lib.rs:100-129` as a list; for each module file, collect `use crate::<m>` / `crate::<m>::` references; fail when a module references one listed *above* it (higher), except `platform → application` (documented exception). Run it: expect violations — record each as either a real layering bug (fix in wave 3) or a documentation error in the module map (fix the doc). Start non-blocking via `#[ignore]` + a nightly `--ignored` run; un-ignore when clean.
+- [x] **Step 4: Backend ownership modules** — per backend, list the modules allowed to name the host binding crate (`windows_sys::`, `gtk4::`/`gtk::`, `jni::`, `libc::`); test that no other module does. Seed the allow-lists with today's reality (they are probably broad) and record narrowing as wave-6 work.
+- [x] **Step 5: Examples name no backend** — grep `examples/*/src/**/*.rs` for `rustnative_windows::|rustnative_linux::|rustnative_android::` with an allow-list for adoption examples (`adoption-*`, `gdi-font-diagnostic`, `android-device-tests`).
+- [x] **Step 6: Commit** `Architecture: section 2's boundaries as tests`.
 
 ### Task 1.12: Public API snapshots and sealing audit (U11)
 
@@ -1501,7 +1548,7 @@ fn no_backend_depends_on_another_backend() {
 
 - [ ] **Step 1:** `cargo install cargo-public-api --locked`; for each published crate: `cargo +nightly public-api -p <crate> --simplified > docs/api/crates/<crate>.txt`.
 - [ ] **Step 2:** CI `public-api`: regenerate and `git diff --exit-code docs/api/crates`; the failure message says "public API changed: regenerate with … and bump the version if breaking".
-- [ ] **Step 3:** `cargo semver-checks` job, enabled after the first `v0.1.0` tag (until then the snapshot diff is the gate). Record the activation in `docs/stability.md` (exists? if not, part of M52).
+- [x] **Step 3:** `cargo semver-checks` job, enabled after the first `v0.1.0` tag (until then the snapshot diff is the gate). Record the activation in `docs/stability.md` (exists? if not, part of M52).
 - [ ] **Step 4:** `sealing.py`: from the snapshot text, list `pub enum` lines not preceded by `#[non_exhaustive]` and `pub trait` lines not marked sealed (convention: a `Sealed` supertrait from a private module); output as a review list in `docs/api/sealing-audit.md`; decisions are made per item (some enums are deliberately exhaustive — e.g. `PointerPhase`); the script then gates *new* unsealed items only (ratchet by name list).
 - [ ] **Step 5: Commit** `Public API: per-crate snapshots diffed in CI, and the sealing audit`.
 
@@ -1509,33 +1556,33 @@ fn no_backend_depends_on_another_backend() {
 
 **Files:** `.github/workflows/ci.yml`, `.github/dependabot.yml`, `rust-toolchain.toml`, `deny.toml`, new `.github/workflows/release.yml`.
 
-- [ ] **Step 1:** pin every `uses:` to a full commit SHA with the tag as a trailing comment (`pinact run` does it mechanically); add a `lint` step: `! grep -nE 'uses: [^@]+@v?[0-9]+(\.[0-9]+)*\s*$' .github/workflows/*.yml` (fails on tag-only pins).
-- [ ] **Step 2:** `rust-toolchain.toml`: `channel = "1.99.0"` (the CI-current stable at the time of the task — check `rustc +stable --version` first); keep a `latest-stable` CI job, `continue-on-error: true`, as the early-warning lane.
-- [ ] **Step 3:** `deny.toml` `multiple-versions = "deny"` with `skip = [...]` for the three already in `clippy.toml`'s `allowed-duplicate-crates` (`syn`, `jni-sys`, `windows-sys`), each with a reason.
-- [ ] **Step 4:** `dependabot.yml`: `github-actions` and `cargo` weekly, grouped.
-- [ ] **Step 5:** `release.yml` (on tag `v*`): build CLI for Windows/Linux, `cargo cyclonedx` SBOM, `actions/attest-build-provenance`, upload; a `reproducible` job builds the Linux CLI twice (different checkout paths, `SOURCE_DATE_EPOCH` from the tag commit, `RUSTFLAGS=--remap-path-prefix=$PWD=.`) and compares SHA-256; mismatch → `diffoscope` report artifact, job fails.
-- [ ] **Step 6: Commit** one per step.
+- [x] **Step 1:** pin every `uses:` to a full commit SHA with the tag as a trailing comment (`pinact run` does it mechanically); add a `lint` step: `! grep -nE 'uses: [^@]+@v?[0-9]+(\.[0-9]+)*\s*$' .github/workflows/*.yml` (fails on tag-only pins).
+- [x] **Step 2:** `rust-toolchain.toml`: `channel = "1.99.0"` (the CI-current stable at the time of the task — check `rustc +stable --version` first); keep a `latest-stable` CI job, `continue-on-error: true`, as the early-warning lane.
+- [x] **Step 3:** `deny.toml` `multiple-versions = "deny"` with `skip = [...]` for the three already in `clippy.toml`'s `allowed-duplicate-crates` (`syn`, `jni-sys`, `windows-sys`), each with a reason.
+- [x] **Step 4:** `dependabot.yml`: `github-actions` and `cargo` weekly, grouped.
+- [x] **Step 5:** `release.yml` (on tag `v*`): build CLI for Windows/Linux, `cargo cyclonedx` SBOM, `actions/attest-build-provenance`, upload; a `reproducible` job builds the Linux CLI twice (different checkout paths, `SOURCE_DATE_EPOCH` from the tag commit, `RUSTFLAGS=--remap-path-prefix=$PWD=.`) and compares SHA-256; mismatch → `diffoscope` report artifact, job fails.
+- [x] **Step 6: Commit** one per step.
 
 ### Task 1.14: Miri and sanitizers (U5, U9)
 
 **Files:** `.github/workflows/ci.yml` (job `unsafe-nightly`), `tools/sanitizers/glib.supp`.
 
-- [ ] **Step 1: Miri** — `cargo +nightly miri test -p rustnative-core -p rustnative-interop -p rustnative-types` (types/core have pure-Rust tests; interop's runtime tests must avoid real FFI — gate those with `#[cfg_attr(miri, ignore)]`). Record which tests Miri cannot run and why.
-- [ ] **Step 2: ASan** — `RUSTFLAGS="-Zsanitizer=address" ASAN_OPTIONS=detect_leaks=1 cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu -p rustnative-tui -p rustnative-interop`, then `-p rustnative-linux` under `tools/linux-session.sh xvfb` with `LSAN_OPTIONS=suppressions=tools/sanitizers/glib.supp`.
-- [ ] **Step 3: TSan** — same with `-Zsanitizer=thread` over `-p rustnative-core -p rustnative-server -p rustnative-sync -p rustnative-observe` (the crates with locks).
+- [x] **Step 1: Miri** — `cargo +nightly miri test -p rustnative-core -p rustnative-interop -p rustnative-types` (types/core have pure-Rust tests; interop's runtime tests must avoid real FFI — gate those with `#[cfg_attr(miri, ignore)]`). Record which tests Miri cannot run and why.
+- [x] **Step 2: ASan** — `RUSTFLAGS="-Zsanitizer=address" ASAN_OPTIONS=detect_leaks=1 cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu -p rustnative-tui -p rustnative-interop`, then `-p rustnative-linux` under `tools/linux-session.sh xvfb` with `LSAN_OPTIONS=suppressions=tools/sanitizers/glib.supp`.
+- [x] **Step 3: TSan** — same with `-Zsanitizer=thread` over `-p rustnative-core -p rustnative-server -p rustnative-sync -p rustnative-observe` (the crates with locks).
 - [ ] **Step 4:** all non-blocking for one week, then blocking for Miri and TSan on core; ASan on Linux GTK stays non-blocking until suppressions stabilise (decision recorded in the job comment).
-- [ ] **Step 5: Windows Application Verifier** — a PowerShell step on `windows-latest`: `appverif /verify target\debug\deps\rustnative_windows-*.exe /faults` is too broad; use `appverif -enable Handles Heaps Locks -for <test exe>` then run the integration test binary; parse `appverif -export log`. Non-blocking (E2) until a clean baseline exists.
-- [ ] **Step 6: Commit** `Unsafe checked by tools: Miri, ASan, TSan nightly; Application Verifier on Windows`.
+- [x] **Step 5: Windows Application Verifier** — a PowerShell step on `windows-latest`: `appverif /verify target\debug\deps\rustnative_windows-*.exe /faults` is too broad; use `appverif -enable Handles Heaps Locks -for <test exe>` then run the integration test binary; parse `appverif -export log`. Non-blocking (E2) until a clean baseline exists.
+- [x] **Step 6: Commit** `Unsafe checked by tools: Miri, ASan, TSan nightly; Application Verifier on Windows`.
 
 ### Task 1.15: The gate lives in the repository (L11.1)
 
 **Files:** Create `tools/gate/gate.ps1`, `tools/gate/gate.sh`, `tools/gate/pre-push`; modify `CONTRIBUTING.md`.
 
-- [ ] **Step 1:** port the logic of `rustnative-tools/gate.sh`, `gate-linux.sh`, `gate-android.sh`, `t.ps1` into `tools/gate/` (read each first; drop machine-specific paths — use `$PSScriptRoot`/`$(dirname "$0")`).
-- [ ] **Step 2:** `pre-push` hook (opt-in via `git config core.hooksPath tools/gate/hooks`): fmt check + clippy + `python3 -I tools/ratchets/count.py` + tests of crates changed since `@{u}`.
-- [ ] **Step 3:** CI jobs call the same scripts where they duplicate them (start with `lint`).
-- [ ] **Step 4:** `CONTRIBUTING.md`: list the Linux and Android gates (review finding), the hook, and the ratchets.
-- [ ] **Step 5: Commit** `The gate in the repository: one definition for contributors and CI`.
+- [x] **Step 1:** port the logic of `rustnative-tools/gate.sh`, `gate-linux.sh`, `gate-android.sh`, `t.ps1` into `tools/gate/` (read each first; drop machine-specific paths — use `$PSScriptRoot`/`$(dirname "$0")`).
+- [x] **Step 2:** `pre-push` hook (opt-in via `git config core.hooksPath tools/gate/hooks`): fmt check + clippy + `python3 -I tools/ratchets/count.py` + tests of crates changed since `@{u}`.
+- [x] **Step 3:** CI jobs call the same scripts where they duplicate them (start with `lint`).
+- [x] **Step 4:** `CONTRIBUTING.md`: list the Linux and Android gates (review finding), the hook, and the ratchets.
+- [x] **Step 5: Commit** `The gate in the repository: one definition for contributors and CI`.
 
 ## Wave 2 — L0–L2
 
@@ -1543,7 +1590,7 @@ fn no_backend_depends_on_another_backend() {
 
 **Files:** Create `crates/rustnative-types/tests/laws.rs`; maybe modify `crates/rustnative-types/src/scalar.rs:19-21`.
 
-- [ ] **Step 1: Exhaustive test for `Scalar::new`** (runs every `f32` bit pattern; ~4·10⁹ iterations — `#[ignore]` by default, run in the nightly job with `--release --ignored`):
+- [x] **Step 1: Exhaustive test for `Scalar::new`** (runs every `f32` bit pattern; ~4·10⁹ iterations — `#[ignore]` by default, run in the nightly job with `--release --ignored`):
 
 ```rust
 #[test]
@@ -1564,8 +1611,8 @@ fn infinities_are_not_scalars() {
 }
 ```
 
-- [ ] **Step 2: Run** `cargo test -p rustnative-types --test laws infinities_are_not_scalars`. Expected today: **FAIL** (the constructor admits ±∞). If it passes, delete the defect note in L0/Q3 and keep the test.
-- [ ] **Step 3: Fix (separate commit)** — choose and document: map ±∞ to `±f32::MAX` (keeps sign, stays finite). Minimal change:
+- [x] **Step 2: Run** `cargo test -p rustnative-types --test laws infinities_are_not_scalars`. Expected today: **FAIL** (the constructor admits ±∞). If it passes, delete the defect note in L0/Q3 and keep the test.
+- [x] **Step 3: Fix (separate commit)** — choose and document: map ±∞ to `±f32::MAX` (keeps sign, stays finite). Minimal change:
 
 ```rust
 pub fn new(value: f32) -> Self {
@@ -1578,26 +1625,26 @@ pub fn new(value: f32) -> Self {
 ```
 
 and update the doc comment to state the mapping.
-- [ ] **Step 4: Law suites** — proptest `Eq`/`Hash` consistency and `Ord` totality for every type in `geometry.rs`, `color.rs`, `scalar.rs`, with special values forced via `prop_oneof!`.
-- [ ] **Step 5:** check whether the crate uses `alloc`; if not, add a CI build `--no-default-features` without `alloc` as the L0.6 proof.
-- [ ] **Step 6: Commit** `Types: every value-type law tested, the finite scalar made finite`.
+- [x] **Step 4: Law suites** — proptest `Eq`/`Hash` consistency and `Ord` totality for every type in `geometry.rs`, `color.rs`, `scalar.rs`, with special values forced via `prop_oneof!`.
+- [x] **Step 5:** check whether the crate uses `alloc`; if not, add a CI build `--no-default-features` without `alloc` as the L0.6 proof.
+- [x] **Step 6: Commit** `Types: every value-type law tested, the finite scalar made finite`.
 
 ### Task 2.2: Style parser fuzzing, determinism, and a differential oracle (L1)
 
 **Files:** fuzz targets from Task 1.4; create `crates/rustnative-style/tests/{equivalence_count.rs,determinism.rs,differential.rs}`; `crates/rustnative-style/Cargo.toml` (`[dev-dependencies] cssparser = "…"` or `lightningcss`).
 
-- [ ] **Step 1:** run the four style fuzz targets for 1 h each; fix every crash with a regression test.
-- [ ] **Step 2:** determinism test — parse and render the largest sheet twice with two fresh `HashMap` seeds (two separate parse calls already use separate `RandomState`s) and assert byte-identical generated CSS / resolved output.
-- [ ] **Step 3:** equivalence count — assert the conformance style-equivalence suite covers `vocabulary::ALL.len()` properties (expose the count if needed).
-- [ ] **Step 4:** differential — for generated declaration strings in the Web-facing subset, if both `cssparser` and `rustnative_style::value::parse_value` accept, the parsed numeric values agree.
-- [ ] **Step 5:** `clippy.toml` cannot scope `disallowed-types` per module; instead add `#![deny(clippy::disallowed_types)]` + a crate-level `clippy.toml`? — not supported per crate either. **Use the determinism test as the enforcement** (E4) and note E5 as infeasible with current clippy.
-- [ ] **Step 6: Commit** per step.
+- [x] **Step 1:** run the four style fuzz targets for 1 h each; fix every crash with a regression test.
+- [x] **Step 2:** determinism test — parse and render the largest sheet twice with two fresh `HashMap` seeds (two separate parse calls already use separate `RandomState`s) and assert byte-identical generated CSS / resolved output.
+- [x] **Step 3:** equivalence count — assert the conformance style-equivalence suite covers `vocabulary::ALL.len()` properties (expose the count if needed).
+- [x] **Step 4:** differential — for generated declaration strings in the Web-facing subset, if both `cssparser` and `rustnative_style::value::parse_value` accept, the parsed numeric values agree.
+- [x] **Step 5:** `clippy.toml` cannot scope `disallowed-types` per module; instead add `#![deny(clippy::disallowed_types)]` + a crate-level `clippy.toml`? — not supported per crate either. **Use the determinism test as the enforcement** (E4) and note E5 as infeasible with current clippy.
+- [x] **Step 6: Commit** per step.
 
 ### Task 2.3: Markup, i18n, interop parsers: depth limits, formatter laws, hygiene, CLDR (L2, Review Focus 1)
 
 **Files:** `crates/rustnative-markup/src/parse.rs`, `crates/rustnative-markup/src/format.rs` tests, `crates/rustnative-conformance/tests/hygiene/`, `crates/rustnative-i18n/tests/cldr.rs` + `tests/fixtures/cldr-plurals.xml`, `crates/rustnative-interop/src/idl.rs`.
 
-- [ ] **Step 1: Failing depth test** (markup):
+- [x] **Step 1: Failing depth test** (markup):
 
 ```rust
 #[test]
@@ -1611,28 +1658,28 @@ fn deep_nesting_is_an_error_not_a_stack_overflow() {
 ```
 
 Run in a thread with a 2 MiB stack (`std::thread::Builder::new().stack_size(2 << 20)`) so the test fails by overflow today rather than passing by luck on an 8 MiB main stack.
-- [ ] **Step 2: Implement** a depth counter threaded through `parse_element`/`parse_child` (`MAX_DEPTH = 256`), error with the span of the 257th opening tag. Same for the i18n parser (placeables/selectors nest) and the IDL parser.
-- [ ] **Step 3: Formatter laws** — proptest: for generated markup ASTs, `format(format(x)) == format(x)` and `parse(format(x)) == parse(x)` (AST equality modulo spans); plus every `.rsx` in the repo.
-- [ ] **Step 4: Hygiene fixture** — a test crate under `crates/rustnative-conformance/tests/hygiene/` (a trybuild *pass* case) that defines `struct Node; struct Option; mod std {}` and uses `rsx!`; must compile.
-- [ ] **Step 5: CLDR** — vendor CLDR's `plurals.xml` (license Unicode-3.0, already allowed in `deny.toml`) for the shipped locales; test every sample `@integer`/`@decimal` against `plural.rs`. If `plural.rs` is hand-written, add a follow-up in this task: generate the rules from the vendored XML at build time.
-- [ ] **Step 6: Commit** per step.
+- [x] **Step 2: Implement** a depth counter threaded through `parse_element`/`parse_child` (`MAX_DEPTH = 256`), error with the span of the 257th opening tag. Same for the i18n parser (placeables/selectors nest) and the IDL parser.
+- [x] **Step 3: Formatter laws** — proptest: for generated markup ASTs, `format(format(x)) == format(x)` and `parse(format(x)) == parse(x)` (AST equality modulo spans); plus every `.rsx` in the repo.
+- [x] **Step 4: Hygiene fixture** — a test crate under `crates/rustnative-conformance/tests/hygiene/` (a trybuild *pass* case) that defines `struct Node; struct Option; mod std {}` and uses `rsx!`; must compile.
+- [x] **Step 5: CLDR** — vendor CLDR's `plurals.xml` (license Unicode-3.0, already allowed in `deny.toml`) for the shipped locales; test every sample `@integer`/`@decimal` against `plural.rs`. If `plural.rs` is hand-written, add a follow-up in this task: generate the rules from the vendored XML at build time.
+- [x] **Step 6: Commit** per step.
 
 ### Task 2.4: Typed errors in public signatures (U15)
 
 **Files:** `crates/rustnative-style/src/{color.rs,value.rs}`, `crates/rustnative-sync/src/{device.rs,mqtt.rs}`, `crates/rustnative-server/src/{jobs.rs,db/schema.rs}`.
 
-- [ ] **Step 1:** replace `Result<_, String>` with a per-module error enum implementing `Error + Display`, carrying the offending text span/offset. Breaking change → regenerate `docs/api/crates/*.txt` (Task 1.12) in the same commit; update callers.
-- [ ] **Step 2:** ratchet: a `lint` step greps `docs/api/crates/*.txt` for `Result<.*, alloc::string::String>`; must be 0 after this task.
-- [ ] **Step 3: Commit** one per crate.
+- [x] **Step 1:** replace `Result<_, String>` with a per-module error enum implementing `Error + Display`, carrying the offending text span/offset. Breaking change → regenerate `docs/api/crates/*.txt` (Task 1.12) in the same commit; update callers.
+- [x] **Step 2:** ratchet: a `lint` step greps `docs/api/crates/*.txt` for `Result<.*, alloc::string::String>`; must be 0 after this task.
+- [x] **Step 3: Commit** one per crate.
 
 ### Task 2.6: Build-script determinism and rebuild triggers (L2.9, L2.10)
 
 **Files:** `crates/rustnative-build/tests/determinism.rs`.
 
-- [ ] **Step 1:** test: run each generator (icon, manifest, rc, android, styles, messages) twice into two temp dirs; compare bytes.
-- [ ] **Step 2:** test: each generator's emitted `cargo:rerun-if-changed=` lines cover every input file it read (wrap file reads in the build helpers with a recorder in test builds, compare sets).
-- [ ] **Step 3:** validate outputs: decode generated ICO/PNG with the `image` crate (dev-dep — check whether already in the lockfile), parse generated XML with `roxmltree` (dev-dep).
-- [ ] **Step 4: Commit** `Build scripts: deterministic outputs, complete rebuild triggers, valid files`.
+- [x] **Step 1:** test: run each generator (icon, manifest, rc, android, styles, messages) twice into two temp dirs; compare bytes.
+- [x] **Step 2:** test: each generator's emitted `cargo:rerun-if-changed=` lines cover every input file it read (wrap file reads in the build helpers with a recorder in test builds, compare sets).
+- [x] **Step 3:** validate outputs: decode generated ICO/PNG with the `image` crate (dev-dep — check whether already in the lockfile), parse generated XML with `roxmltree` (dev-dep).
+- [x] **Step 4: Commit** `Build scripts: deterministic outputs, complete rebuild triggers, valid files`.
 
 ## Wave 3 — L3 core and L4 instruments
 
@@ -1640,12 +1687,12 @@ Run in a thread with a 2 MiB stack (`std::thread::Builder::new().stack_size(2 <<
 
 **Files:** `crates/rustnative-core/tests/property_tests.rs`, `crates/rustnative-core/benches/core_benchmarks.rs`, `budgets/core.toml` (new).
 
-- [ ] **Step 1:** property: a keyed reorder of children yields only move operations for surviving keys (no remove+insert of a surviving key). Run; if the diff has no move operation type, this is a design gap → record and decide (moves matter for focus/IME preservation on native hosts).
-- [ ] **Step 2:** duplicate sibling keys → deterministic outcome + debug diagnostic naming both (test both builds via `cfg(debug_assertions)`).
-- [ ] **Step 3:** model-based oracle: naive diff (remove all, insert all) produces the same *resulting tree* as the real diff, for 1 024 generated tree pairs.
-- [ ] **Step 4:** complexity: benchmark diff at 10⁴ and 10⁵ keyed children with one change; instruction count via `valgrind --tool=callgrind` on Linux (`tools/gate/instructions.py`); `budgets/core.toml` keys `diff_1e4_instructions`, `diff_ratio_1e5_1e4 = { max = 12 }`.
-- [ ] **Step 5:** interner growth test: 10 000 identical renders of a page in a server-shaped loop → `NodeId::interned_keys()` unchanged after the first.
-- [ ] **Step 6: Commit** per step.
+- [x] **Step 1:** property: a keyed reorder of children yields only move operations for surviving keys (no remove+insert of a surviving key). Run; if the diff has no move operation type, this is a design gap → record and decide (moves matter for focus/IME preservation on native hosts).
+- [x] **Step 2:** duplicate sibling keys → deterministic outcome + debug diagnostic naming both (test both builds via `cfg(debug_assertions)`).
+- [x] **Step 3:** model-based oracle: naive diff (remove all, insert all) produces the same *resulting tree* as the real diff, for 1 024 generated tree pairs.
+- [x] **Step 4:** complexity: benchmark diff at 10⁴ and 10⁵ keyed children with one change; instruction count via `valgrind --tool=callgrind` on Linux (`tools/gate/instructions.py`); `budgets/core.toml` keys `diff_1e4_instructions`, `diff_ratio_1e5_1e4 = { max = 12 }`.
+- [x] **Step 5:** interner growth test: 10 000 identical renders of a page in a server-shaped loop → `NodeId::interned_keys()` unchanged after the first.
+- [x] **Step 6: Commit** per step.
 
 ### Task 3.2: Re-entrancy fuzzer for the component tree (L3.2.4, L6a.3)
 
@@ -1653,27 +1700,27 @@ Run in a thread with a 2 MiB stack (`std::thread::Builder::new().stack_size(2 <<
 
 **Interfaces:** Produces `enum Op { Dispatch(u8), Mount(u8), Unmount(u8), SetProps(u8), Spawn(u8), Flush }` and a `Scripted` test component whose `update` executes a `Vec<Op>` given in its props, against the real `Application`/`ComponentTree` API.
 
-- [ ] **Step 1:** write the component and a proptest over `Vec<Vec<Op>>` (a script per component in a small tree); the property: no panic (`std::panic::catch_unwind` around the whole run must return `Ok`), and the render log is identical across two runs (L3.0.3).
-- [ ] **Step 2:** run with 10 000 cases; each failure → minimized `Vec<Op>` checked in as a named regression test, fix by queueing the re-entrant operation (the batching contract already defines when queued work runs).
-- [ ] **Step 3:** effect cleanup property (L3.2.6): each effect's cleanup runs exactly once (count via `Rc<Cell<u32>>`), including when its component panics.
-- [ ] **Step 4: Commit** per fix.
+- [x] **Step 1:** write the component and a proptest over `Vec<Vec<Op>>` (a script per component in a small tree); the property: no panic (`std::panic::catch_unwind` around the whole run must return `Ok`), and the render log is identical across two runs (L3.0.3).
+- [x] **Step 2:** run with 10 000 cases; each failure → minimized `Vec<Op>` checked in as a named regression test, fix by queueing the re-entrant operation (the batching contract already defines when queued work runs).
+- [x] **Step 3:** effect cleanup property (L3.2.6): each effect's cleanup runs exactly once (count via `Rc<Cell<u32>>`), including when its component panics.
+- [x] **Step 4: Commit** per fix.
 
 ### Task 3.3: Layout properties with an incremental-vs-full oracle (L3.3)
 
 **Files:** `crates/rustnative-core/tests/property_tests.rs` (layout section).
 
-- [ ] **Step 1:** monotonicity (wider ⇒ wrapped text height non-increasing), idempotence, RTL mirror equality, incremental = full (apply a random edit, relayout incrementally, compare with a fresh layout of the edited tree).
-- [ ] **Step 2:** saturation: sizes `0`, `u32::MAX`, `i32::MAX` in every constraint; depth 10⁴ → documented limit error or iterative success, in a 2 MiB-stack thread.
-- [ ] **Step 3:** cost: 10³ vs 10⁴ nodes instruction ratio ≤ 12 (budget key).
-- [ ] **Step 4:** check `docs/` for a CSS-flex semantics claim; if claimed, add a `taffy` differential for the flex subset (dev-dep).
-- [ ] **Step 5: Commit** per property.
+- [x] **Step 1:** monotonicity (wider ⇒ wrapped text height non-increasing), idempotence, RTL mirror equality, incremental = full (apply a random edit, relayout incrementally, compare with a fresh layout of the edited tree).
+- [x] **Step 2:** saturation: sizes `0`, `u32::MAX`, `i32::MAX` in every constraint; depth 10⁴ → documented limit error or iterative success, in a 2 MiB-stack thread.
+- [x] **Step 3:** cost: 10³ vs 10⁴ nodes instruction ratio ≤ 12 (budget key).
+- [x] **Step 4:** check `docs/` for a CSS-flex semantics claim; if claimed, add a `taffy` differential for the flex subset (dev-dep).
+- [x] **Step 5: Commit** per property.
 
 ### Task 3.4: Unforgeable UI-thread proof (L3.4.2, Review Focus 5)
 
 **Files:** `crates/rustnative-core/src/affinity.rs`, callers in each backend (`grep -rn "UiThread::claim" crates`).
 
-- [ ] **Step 1: Decide** — option A: `UiThread::claim` becomes `pub(crate)`, and `Application` hands out the proof (`Application::ui_thread(&self) -> &UiThread`, claimed at construction on the constructing thread). `Application` is `!Send`, so the proof can then only ever be observed on its home thread. Option B: a global `OnceLock<ThreadId>` per process (breaks multi-application tests — reject). **Recommend A**; backends construct and run the application on the thread that runs their message loop. List every caller first: `grep -rn "UiThread::claim" crates examples`.
-- [ ] **Step 2: Failing tests (for design A)** — a trybuild compile-fail case `crates/rustnative-conformance/tests/ui/claim_is_private.rs`:
+- [x] **Step 1: Decide** — option A: `UiThread::claim` becomes `pub(crate)`, and `Application` hands out the proof (`Application::ui_thread(&self) -> &UiThread`, claimed at construction on the constructing thread). `Application` is `!Send`, so the proof can then only ever be observed on its home thread. Option B: a global `OnceLock<ThreadId>` per process (breaks multi-application tests — reject). **Recommend A**; backends construct and run the application on the thread that runs their message loop. List every caller first: `grep -rn "UiThread::claim" crates examples`.
+- [x] **Step 2: Failing tests (for design A)** — a trybuild compile-fail case `crates/rustnative-conformance/tests/ui/claim_is_private.rs`:
 
 ```rust
 fn main() {
@@ -1695,68 +1742,68 @@ fn the_application_issues_the_proof_for_the_thread_it_was_built_on() {
 ```
 
 (`Probe` is the minimal test component already used in that file, or the `Greeter` from `crates/rustnative-core/src/lib.rs:21-52`.) Run both: compile-fail passes today only if `claim` is already private (it is not), runtime test fails to compile (`ui_thread` missing).
-- [ ] **Step 3:** implement A; deprecate the public `claim` for one release (`#[deprecated]`), then remove (public API snapshot shows it).
-- [ ] **Step 4: Commit** `Affinity: the UI-thread proof is issued by the application, once`.
+- [x] **Step 3:** implement A; deprecate the public `claim` for one release (`#[deprecated]`), then remove (public API snapshot shows it).
+- [x] **Step 4: Commit** `Affinity: the UI-thread proof is issued by the application, once`.
 
 ### Task 3.5: Scheduler leaks, timer order, fairness, loom (L3.4)
 
 **Files:** `crates/rustnative-core/src/scheduler/{executor.rs,host.rs,mod.rs}`, `crates/rustnative-core/tests/local_tasks.rs`.
 
-- [ ] **Step 1:** audit `scheduler/` for atomics/orderings and custom wakers: `grep -n "Ordering::\|AtomicU\|AtomicBool\|RawWaker" crates/rustnative-core/src/scheduler`. For each non-`SeqCst` ordering or `RawWaker`, write a loom test (`[dev-dependencies] loom`, `#[cfg(loom)]` paths).
-- [ ] **Step 2:** debug counter of live tasks; test: after all scopes close, 0.
-- [ ] **Step 3:** timer properties with `ManualClock`: random deadlines incl. equal and past → fire in (deadline, insertion) order, exactly once.
-- [ ] **Step 4:** fairness: a task that never yields cannot block a timer beyond the cooperative budget (if no budget exists, record as a design decision: document "a task that never awaits blocks the UI thread" and add a debug watchdog warning after N ms — M54 responsiveness may already have one: check `component/tree/responsiveness.rs`).
-- [ ] **Step 5: Commit** per step.
+- [x] **Step 1:** audit `scheduler/` for atomics/orderings and custom wakers: `grep -n "Ordering::\|AtomicU\|AtomicBool\|RawWaker" crates/rustnative-core/src/scheduler`. For each non-`SeqCst` ordering or `RawWaker`, write a loom test (`[dev-dependencies] loom`, `#[cfg(loom)]` paths).
+- [x] **Step 2:** debug counter of live tasks; test: after all scopes close, 0.
+- [x] **Step 3:** timer properties with `ManualClock`: random deadlines incl. equal and past → fire in (deadline, insertion) order, exactly once.
+- [x] **Step 4:** fairness: a task that never yields cannot block a timer beyond the cooperative budget (if no budget exists, record as a design decision: document "a task that never awaits blocks the UI thread" and add a debug watchdog warning after N ms — M54 responsiveness may already have one: check `component/tree/responsiveness.rs`).
+- [x] **Step 5: Commit** per step.
 
 ### Task 3.6: One channel per host trait (L3.5.2)
 
 **Files:** `crates/rustnative-core/src/environment.rs` (expose `keys::ALL` if absent), each backend's `host_traits.rs` (tests only in this task).
 
-- [ ] **Step 1:** test in core: every key in `keys::ALL` has exactly one documented feeder method on `Application` or is a pure environment key; the reduced-motion double channel (review finding 6) stays unified (regression test exists? if not, add: `set_motion_preference` updates `keys::REDUCED_MOTION`).
-- [ ] **Step 2:** per backend, a test listing the keys its `host_traits` feeds and asserting each is actually set on a real window (headless for headless; the Windows/Linux/Android/TUI integration harnesses).
-- [ ] **Step 3: Commit** `Environment: every host trait on one channel, fed by every backend that claims it`.
+- [x] **Step 1:** test in core: every key in `keys::ALL` has exactly one documented feeder method on `Application` or is a pure environment key; the reduced-motion double channel (review finding 6) stays unified (regression test exists? if not, add: `set_motion_preference` updates `keys::REDUCED_MOTION`).
+- [x] **Step 2:** per backend, a test listing the keys its `host_traits` feeds and asserting each is actually set on a real window (headless for headless; the Windows/Linux/Android/TUI integration harnesses).
+- [x] **Step 3: Commit** `Environment: every host trait on one channel, fed by every backend that claims it`.
 
 ### Task 3.7: Frame clock on the model; reduced motion; IME (L3.6)
 
 **Files:** `crates/rustnative-headless/src/app.rs`, `crates/rustnative-conformance/src/suites.rs`.
 
-- [ ] **Step 1:** headless frame clock driven by `ManualClock`; conformance suite `animation_frames_render_nothing` moves from Windows-only to the suite (fills the `—` in `docs/guarantees.md`).
-- [ ] **Step 2:** suite case: reduced motion → every running animation reaches its end state in ≤ 1 frame.
-- [ ] **Step 3:** property: IME sequences interleaved with focus loss leave the text equal to the committed text.
-- [ ] **Step 4: Commit** per step.
+- [x] **Step 1:** headless frame clock driven by `ManualClock`; conformance suite `animation_frames_render_nothing` moves from Windows-only to the suite (fills the `—` in `docs/guarantees.md`).
+- [x] **Step 2:** suite case: reduced motion → every running animation reaches its end state in ≤ 1 frame.
+- [x] **Step 3:** property: IME sequences interleaved with focus loss leave the text equal to the committed text.
+- [x] **Step 4: Commit** per step.
 
 ### Task 3.8: Every example is an accessibility test (L3.7, L8.1)
 
 **Files:** Create `crates/rustnative-conformance/tests/a11y_lint.rs`.
 
-- [ ] **Step 1:** for each example with a portable root component (`reference-app`, `gallery`, `filter-demo`, `data-demo`, `i18n-demo`, `kits`, `notes-shared`, `collab-notes`), mount in headless, walk the accessibility tree: every focusable/interactive node has a role and non-empty accessible name; every image has a name or is marked decorative; live regions present where `aria-live` equivalents are declared.
-- [ ] **Step 2:** for `rustnative-components`, mount each component in each state (disabled, error, loading, empty, focused) and run the same lint.
-- [ ] **Step 3:** live-region rate limit test (L3.7.4).
-- [ ] **Step 4: Commit** `Accessibility lint over every example and every component state`.
+- [x] **Step 1:** for each example with a portable root component (`reference-app`, `gallery`, `filter-demo`, `data-demo`, `i18n-demo`, `kits`, `notes-shared`, `collab-notes`), mount in headless, walk the accessibility tree: every focusable/interactive node has a role and non-empty accessible name; every image has a name or is marked decorative; live regions present where `aria-live` equivalents are declared.
+- [x] **Step 2:** for `rustnative-components`, mount each component in each state (disabled, error, loading, empty, focused) and run the same lint.
+- [x] **Step 3:** live-region rate limit test (L3.7.4).
+- [x] **Step 4: Commit** `Accessibility lint over every example and every component state`.
 
 ### Task 3.9: Persistence: versions and crash consistency (L3.8)
 
 **Files:** `crates/rustnative-core/src/persistence/*`, the core `FileStateStore` engine, `crates/rustnative-core/tests/state_resilience.rs`.
 
-- [ ] **Step 1: Truncation harness** — write a record, then for every byte offset `k` in `0..len` simulate a crash by writing only `k` bytes of the *new* record's temp file and not renaming; and separately, renaming a truncated temp (to model a non-atomic filesystem) — assert load returns old or new, never error/corrupt. If the engine writes in place, this test fails → implement temp + `fsync` + rename (+ directory fsync on Unix; `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` on Windows).
-- [ ] **Step 2:** version field + fixture (Task 1.9 convention).
-- [ ] **Step 3: Commit** per step.
+- [x] **Step 1: Truncation harness** — write a record, then for every byte offset `k` in `0..len` simulate a crash by writing only `k` bytes of the *new* record's temp file and not renaming; and separately, renaming a truncated temp (to model a non-atomic filesystem) — assert load returns old or new, never error/corrupt. If the engine writes in place, this test fails → implement temp + `fsync` + rename (+ directory fsync on Unix; `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` on Windows).
+- [x] **Step 2:** version field + fixture (Task 1.9 convention).
+- [x] **Step 3: Commit** per step.
 
 ### Task 3.10: Service contract suites; `Application` typestate (L3.9)
 
 **Files:** Create `crates/rustnative-conformance/src/services.rs` (a `ServiceHost` trait + suites), `crates/rustnative-conformance/tests/services_fake.rs`; modify `crates/rustnative-core/src/application.rs` (typestate for `take()`).
 
-- [ ] **Step 1:** suites per service contract in `rustnative-core/src/services/mod.rs` (HTTP, storage, clipboard, secure storage, notifications, share, work, documents): same inputs → same observable result or `Unsupported`. Run against the core fakes first.
-- [ ] **Step 2:** each backend runs the suites against its real services in wave 6 (Task 6.2).
-- [ ] **Step 3:** `Application::take()` — replace the panicking husk with a consuming API (`fn into_parts(self) -> (…)`) or a typestate (`Application<Running>` / `Application<Taken>`) per `docs/conformance/typestate.md`; Android is the caller (`grep -rn "\.take()" crates/rustnative-android/src`).
-- [ ] **Step 4: Commit** per step.
+- [x] **Step 1:** suites per service contract in `rustnative-core/src/services/mod.rs` (HTTP, storage, clipboard, secure storage, notifications, share, work, documents): same inputs → same observable result or `Unsupported`. Run against the core fakes first.
+- [x] **Step 2:** each backend runs the suites against its real services in wave 6 (Task 6.2).
+- [x] **Step 3:** `Application::take()` — replace the panicking husk with a consuming API (`fn into_parts(self) -> (…)`) or a typestate (`Application<Running>` / `Application<Taken>`) per `docs/conformance/typestate.md`; Android is the caller (`grep -rn "\.take()" crates/rustnative-android/src`).
+- [x] **Step 4: Commit** per step.
 
 ### Task 3.11: Measuring the instruments: headless gaps and mutant hosts (L4)
 
 **Files:** `crates/rustnative-headless/src/{app.rs,platform.rs,services.rs}`, `crates/rustnative-conformance/tests/mutant_hosts.rs`.
 
-- [ ] **Step 1:** headless drives `Control::MultilineText` (`type_text`/`set_text` accept it); headless records `SurfaceCommand` and `InputRequest` with query methods (`todo.md` "Remaining").
-- [ ] **Step 2:** for each suite fn in `src/suites.rs`, a mutant `ConformanceHost` wrapper that breaks exactly the property the suite checks (e.g. renders everything on every event; never cancels tasks; leaks one object per mount) — the suite must fail against it:
+- [x] **Step 1:** headless drives `Control::MultilineText` (`type_text`/`set_text` accept it); headless records `SurfaceCommand` and `InputRequest` with query methods (`todo.md` "Remaining").
+- [x] **Step 2:** for each suite fn in `src/suites.rs`, a mutant `ConformanceHost` wrapper that breaks exactly the property the suite checks (e.g. renders everything on every event; never cancels tasks; leaks one object per mount) — the suite must fail against it:
 
 ```rust
 #[test]
@@ -1768,49 +1815,49 @@ fn every_suite_fails_against_the_host_that_breaks_it() {
 }
 ```
 
-- [ ] **Step 3:** test that synthetic input through hit-testing and direct dispatch produce identical render logs (L4.2).
-- [ ] **Step 4:** web-testing: hard timeout and browser-version reporting (L4.5).
-- [ ] **Step 5: Commit** per step.
+- [x] **Step 3:** test that synthetic input through hit-testing and direct dispatch produce identical render logs (L4.2).
+- [x] **Step 4:** web-testing: hard timeout and browser-version reporting (L4.5).
+- [x] **Step 5: Commit** per step.
 
 ### Task 3.12: Inspection protocol round-trip, wire fuzzing, crash-hook chaining (L3.10)
 
 **Files:** `crates/rustnative-core/tests/inspection.rs`, fuzz targets `inspect_compact` and a new `wire_decode`.
 
-- [ ] **Step 1:** proptest round-trip over generated protocol messages (derive `proptest::arbitrary::Arbitrary` in a test-only helper module, not on the public types).
-- [ ] **Step 2:** remote inspection requires a token; test the refusal.
-- [ ] **Step 3:** child-process test: a worker-thread panic produces exactly one crash report and the previously installed hook still runs (marker file written by the previous hook).
-- [ ] **Step 4: Commit** per step.
+- [x] **Step 1:** proptest round-trip over generated protocol messages (derive `proptest::arbitrary::Arbitrary` in a test-only helper module, not on the public types).
+- [x] **Step 2:** remote inspection requires a token; test the refusal.
+- [x] **Step 3:** child-process test: a worker-thread panic produces exactly one crash report and the previously installed hook still runs (marker file written by the previous hook).
+- [x] **Step 4: Commit** per step.
 
 ## Wave 4 — L5 shared platform groups
 
 ### Task 4.1: Draw-list damage oracle (L5a)
 
 **Files:** `crates/rustnative-drawlist/tests/damage_oracle.rs`.
-- [ ] proptest: random sequences of draw-list updates; grid after incremental (damage-only) repaint == grid after full repaint. Fuzz target `drawlist_raster` (serialized draw list → raster). Convert the 13 `#[allow]`s to `#[expect(reason)]`. Commit per item.
+- [x] proptest: random sequences of draw-list updates; grid after incremental (damage-only) repaint == grid after full repaint. Fuzz target `drawlist_raster` (serialized draw list → raster). Convert the 13 `#[allow]`s to `#[expect(reason)]`. Commit per item.
 
 ### Task 4.2: Update channel: rollback, rotation, size, SemVer oracle (L5b)
 
 **Files:** `crates/rustnative-update/src/lib.rs`, `crates/rustnative-update/tests/{refusals.rs,semver_oracle.rs,bucketing.rs}`; format change ⇒ new fixture version (Task 1.9).
 
-- [ ] **Step 1: Failing tests** — `a_signed_older_version_is_refused` (installed 1.2.0, manifest 1.1.0 validly signed → refused with `UpdateError::Downgrade`); `a_manifest_signed_by_a_retired_key_is_refused_after_its_retirement`; `a_download_longer_than_the_signed_size_is_stopped`.
-- [ ] **Step 2: Implement** — decision API takes the installed version; trusted keys become a list with `not_after`; manifest gains `size: u64` (signed); the downloader in each host (`rustnative-windows/src/update.rs`, `rustnative-android/src/update.rs`) stops at `size` and verifies SHA-256. New manifest field = format version bump; old-format fixture keeps loading (field optional for old versions? **No** — a size-less manifest from a new publisher must be refused; old installed clients reading new manifests ignore the field by design, `src/lib.rs:15-18`).
-- [ ] **Step 3:** SemVer property test vs `semver` crate (dev-dep); bucketing χ² test; refusal test per error variant; mutants ≥ 90 % (Task 1.8 gate).
-- [ ] **Step 4:** document the TUF comparison and the remaining gap (threshold signatures) in `docs/deploy/update-rules.md`.
-- [ ] **Step 5: Commit** per step.
+- [x] **Step 1: Failing tests** — `a_signed_older_version_is_refused` (installed 1.2.0, manifest 1.1.0 validly signed → refused with `UpdateError::Downgrade`); `a_manifest_signed_by_a_retired_key_is_refused_after_its_retirement`; `a_download_longer_than_the_signed_size_is_stopped`.
+- [x] **Step 2: Implement** — decision API takes the installed version; trusted keys become a list with `not_after`; manifest gains `size: u64` (signed); the downloader in each host (`rustnative-windows/src/update.rs`, `rustnative-android/src/update.rs`) stops at `size` and verifies SHA-256. New manifest field = format version bump; old-format fixture keeps loading (field optional for old versions? **No** — a size-less manifest from a new publisher must be refused; old installed clients reading new manifests ignore the field by design, `src/lib.rs:15-18`).
+- [x] **Step 3:** SemVer property test vs `semver` crate (dev-dep); bucketing χ² test; refusal test per error variant; mutants ≥ 90 % (Task 1.8 gate).
+- [x] **Step 4:** document the TUF comparison and the remaining gap (threshold signatures) in `docs/deploy/update-rules.md`.
+- [x] **Step 5: Commit** per step.
 
 ### Task 4.3: Host selection on unsupported targets (L5c)
 
 **Files:** `crates/rustnative-host/src/lib.rs`, `.github/workflows/ci.yml` (`apple` job).
-- [ ] Determine how `rustnative-host` currently compiles on macOS/iOS (the `apple` job checks it). Decide: compile error naming the target **or** an explicit headless/terminal fallback that is documented and returns a typed error at `run`. Recommend: `compile_error!` for GUI targets without a backend, unless the app opts into `features = ["headless-fallback"]`. Test with `cargo check --target aarch64-apple-darwin` expecting failure (a `trybuild`-like script step). `services()` kind-set test (L5c.2). Commit.
+- [x] Determine how `rustnative-host` currently compiles on macOS/iOS (the `apple` job checks it). Decide: compile error naming the target **or** an explicit headless/terminal fallback that is documented and returns a typed error at `run`. Recommend: `compile_error!` for GUI targets without a backend, unless the app opts into `features = ["headless-fallback"]`. Test with `cargo check --target aarch64-apple-darwin` expecting failure (a `trybuild`-like script step). `services()` kind-set test (L5c.2). Commit.
 
 ### Task 4.4: Interop ABI: generated code compiles strict, handles are generation-checked, panics stay inside (L5d)
 
 **Files:** `crates/rustnative-interop/tests/{kitchen_sink.ril,generated_c.rs,generated_cs.rs,abi_misuse.c}`, `crates/rustnative-interop/src/runtime.rs`.
-- [ ] Kitchen-sink IDL; compile generated C with gcc/clang (`-Wall -Wextra -Werror -std=c11 -fsanitize=address,undefined`) in the Linux CI job and MSVC `/W4 /WX` on Windows; C# with `dotnet build -warnaserror` where `dotnet` exists (skip-with-message otherwise).
-- [ ] A C program performing double-destroy / use-after-destroy / wrong-thread calls receives error codes; ASan clean.
-- [ ] Verify the third `extern` in `runtime.rs` is unwind-guarded (2 `catch_unwind` for 3 `extern`s).
-- [ ] Snapshot the generated C header (`tests/snapshots/kitchen_sink.h`), diffed.
-- [ ] Commit per step.
+- [x] Kitchen-sink IDL; compile generated C with gcc/clang (`-Wall -Wextra -Werror -std=c11 -fsanitize=address,undefined`) in the Linux CI job and MSVC `/W4 /WX` on Windows; C# with `dotnet build -warnaserror` where `dotnet` exists (skip-with-message otherwise).
+- [x] A C program performing double-destroy / use-after-destroy / wrong-thread calls receives error codes; ASan clean.
+- [x] Verify the third `extern` in `runtime.rs` is unwind-guarded (2 `catch_unwind` for 3 `extern`s).
+- [x] Snapshot the generated C header (`tests/snapshots/kitchen_sink.h`), diffed.
+- [x] Commit per step.
 
 ## Wave 5 — L7 Web
 
@@ -1818,7 +1865,7 @@ fn every_suite_fails_against_the_host_that_breaks_it() {
 
 **Files:** `crates/rustnative-web/src/html.rs`, `crates/rustnative-web/src/dom.rs:771-776`, `crates/rustnative-server/src/response.rs:144` (delete, use the web one — server already depends on `rustnative-web`), `crates/rustnative-web/tests/xss_oracle.rs`, `crates/rustnative-web/Cargo.toml` (`[dev-dependencies] html5ever`/`scraper`).
 
-- [ ] **Step 1: Failing test** — a `Link` whose address is `javascript:alert(1)` renders `href="#"` (or no link) and a debug diagnostic:
+- [x] **Step 1: Failing test** — a `Link` whose address is `javascript:alert(1)` renders `href="#"` (or no link) and a debug diagnostic:
 
 ```rust
 #[test]
@@ -1828,31 +1875,31 @@ fn a_javascript_address_never_becomes_a_link() {
 }
 ```
 
-- [ ] **Step 2:** `SafeUrl::parse(&str) -> Option<SafeUrl>` allowing `http`, `https`, `mailto`, `tel`, and scheme-less relative URLs (reject leading whitespace/control characters before the scheme — browsers strip them); `marks.links` stores `SafeUrl`.
-- [ ] **Step 3:** delete the server's duplicate `escape_into`; route through `rustnative_web::html::escape_into`.
-- [ ] **Step 4:** XSS oracle proptest: arbitrary strings (incl. `<`, `"`, `'`, backticks, `</script>`, `]]>`, U+2028, NUL) into every text/attribute-bearing node kind; parse output with html5ever; assert the element/attribute set equals the one rendered from a placeholder string. Fuzz target `web_render` with the same oracle.
-- [ ] **Step 5:** test: every rendered page carries the strict nonce CSP header (no `unsafe-inline`, no `unsafe-eval`); grep gate: no `eval(`/`new Function(` in `rn.js`, `sw.js`, webgen output.
-- [ ] **Step 6: Commit** per step.
+- [x] **Step 2:** `SafeUrl::parse(&str) -> Option<SafeUrl>` allowing `http`, `https`, `mailto`, `tel`, and scheme-less relative URLs (reject leading whitespace/control characters before the scheme — browsers strip them); `marks.links` stores `SafeUrl`.
+- [x] **Step 3:** delete the server's duplicate `escape_into`; route through `rustnative_web::html::escape_into`.
+- [x] **Step 4:** XSS oracle proptest: arbitrary strings (incl. `<`, `"`, `'`, backticks, `</script>`, `]]>`, U+2028, NUL) into every text/attribute-bearing node kind; parse output with html5ever; assert the element/attribute set equals the one rendered from a placeholder string. Fuzz target `web_render` with the same oracle.
+- [x] **Step 5:** test: every rendered page carries the strict nonce CSP header (no `unsafe-inline`, no `unsafe-eval`); grep gate: no `eval(`/`new Function(` in `rn.js`, `sw.js`, webgen output.
+- [x] **Step 6: Commit** per step.
 
 ### Task 5.2: Client-subset differential at scale (L7.3, L7.4)
 
 **Files:** `crates/rustnative-web/tests/client_subset_generated.rs`, `crates/rustnative-webgen/tests/refusals.rs`.
-- [ ] proptest generator of subset programs (integer ops at `i32`/`i64` boundaries incl. > 2⁵³, division/remainder by zero and of negatives, string length/indexing with non-ASCII, nested control flow); run each in Rust and as generated JS in the headless browser; outputs (incl. failure kind) equal. 10 000 cases nightly, 256 per push.
-- [ ] refusal test per unhandled `syn::Expr`/`syn::Stmt`/`syn::Pat` variant (enumerate).
-- [ ] Commit per step.
+- [x] proptest generator of subset programs (integer ops at `i32`/`i64` boundaries incl. > 2⁵³, division/remainder by zero and of negatives, string length/indexing with non-ASCII, nested control flow); run each in Rust and as generated JS in the headless browser; outputs (incl. failure kind) equal. 10 000 cases nightly, 256 per push.
+- [x] refusal test per unhandled `syn::Expr`/`syn::Stmt`/`syn::Pat` variant (enumerate).
+- [x] Commit per step.
 
 ### Task 5.3: `rn.js` type-checked; Firefox and Safari in CI (L7.5, L7.6)
 
 **Files:** `crates/rustnative-web/src/runtime/rn.js` (JSDoc annotations), `crates/rustnative-web/src/runtime/jsconfig.json`, `crates/rustnative-web-testing/src/lib.rs` (WebDriver BiDi for Firefox), `.github/workflows/ci.yml`.
-- [ ] `npx -y typescript@5 tsc -p crates/rustnative-web/src/runtime --noEmit` with `checkJs`, `strict`; annotate until 0 errors (one commit per section of the file); CI step in `lint` (Node is preinstalled on runners).
-- [ ] Firefox leg on ubuntu (`geckodriver`/BiDi); Safari leg on the `apple` job (`safaridriver --enable` requires a one-time `sudo`; available on GitHub macOS runners). Non-blocking → blocking after two green weeks.
-- [ ] Budget key `runtime_js_kb` in `budgets/web.toml` if absent.
-- [ ] Commit per step.
+- [x] `npx -y typescript@5 tsc -p crates/rustnative-web/src/runtime --noEmit` with `checkJs`, `strict`; annotate until 0 errors (one commit per section of the file); CI step in `lint` (Node is preinstalled on runners).
+- [x] Firefox leg on ubuntu (`geckodriver`/BiDi); Safari leg on the `apple` job (`safaridriver --enable` requires a one-time `sudo`; available on GitHub macOS runners). Non-blocking → blocking after two green weeks.
+- [x] Budget key `runtime_js_kb` in `budgets/web.toml` if absent.
+- [x] Commit per step.
 
 ### Task 5.4: Web checklist rows (L7.8; continues `RESUME.md` item 2)
 
 **Files:** `crates/rustnative-web/tests/*`, `crates/rustnative-server/tests/*_browser.rs`, `docs/conformance/new-backend-checklist.md`.
-- [ ] One test per `—` row (2, 4, 6, 8–16, 19, 22–26 minus M67's 23–25): safe areas, `touch-action` gesture arbitration, ownership, escape hatch, panic/teardown, typed environment, commands, adaptive layout, mappers, surfaces, group decision, cursors, runtime token switching, inspection protocol in `rn.js`. Fill each cell in the same commit as its test. The claims checker (Task 1.10) then enforces it.
+- [x] One test per `—` row (2, 4, 6, 8–16, 19, 22–26 minus M67's 23–25): safe areas, `touch-action` gesture arbitration, ownership, escape hatch, panic/teardown, typed environment, commands, adaptive layout, mappers, surfaces, group decision, cursors, runtime token switching, inspection protocol in `rn.js`. Fill each cell in the same commit as its test. The claims checker (Task 1.10) then enforces it.
 
 ## Wave 6 — L6 native backends
 
@@ -1860,149 +1907,149 @@ fn a_javascript_address_never_becomes_a_link() {
 
 **Files:** Create `crates/rustnative-core/src/ffi_guard.rs` (portable: `pub fn guarded<R>(name: &'static str, fallback: R, f: impl FnOnce() -> R + UnwindSafe) -> R` — catches the unwind, routes the payload to the panic policy (`panic.rs`) and crash capture, returns `fallback`); each backend's callback sites (51 `extern` fns: list with `grep -rn 'extern "\(C\|system\)" fn' crates/*/src`); create `crates/rustnative-conformance/tests/ffi_entries.rs`.
 
-- [ ] **Step 1: Source test (failing)** — for each `extern "C"|"system" fn` in non-test sources of windows/linux/android/tui/web/interop, assert the body's first statement calls `guarded(` (or the crate's existing equivalent — Android `jni_host/mod.rs` and Windows `message_loop.rs` already have `catch_unwind` helpers: reuse those names, list them in the test).
-- [ ] **Step 2:** wrap every unguarded callback; window procedures return `DefWindowProcW(...)` as fallback; JNI natives return the type's zero and leave a pending Java exception describing the panic; signal handlers must stay async-signal-safe — **do not** wrap them in `catch_unwind` (allocation); instead assert they contain no panicking calls (they should only set an atomic and write restore bytes — `rustnative-tui/src/guard.rs` model) and list them as an allow-listed exception in the test with that reason.
-- [ ] **Step 3:** a test per backend triggering a panic inside a callback (e.g. a component panicking during a `WM_PAINT`-driven render) and asserting the process survives per policy and one crash report exists.
-- [ ] **Step 4: Commit** one per backend.
+- [x] **Step 1: Source test (failing)** — for each `extern "C"|"system" fn` in non-test sources of windows/linux/android/tui/web/interop, assert the body's first statement calls `guarded(` (or the crate's existing equivalent — Android `jni_host/mod.rs` and Windows `message_loop.rs` already have `catch_unwind` helpers: reuse those names, list them in the test).
+- [x] **Step 2:** wrap every unguarded callback; window procedures return `DefWindowProcW(...)` as fallback; JNI natives return the type's zero and leave a pending Java exception describing the panic; signal handlers must stay async-signal-safe — **do not** wrap them in `catch_unwind` (allocation); instead assert they contain no panicking calls (they should only set an atomic and write restore bytes — `rustnative-tui/src/guard.rs` model) and list them as an allow-listed exception in the test with that reason.
+- [x] **Step 3:** a test per backend triggering a panic inside a callback (e.g. a component panicking during a `WM_PAINT`-driven render) and asserting the process survives per policy and one crash report exists.
+- [x] **Step 4: Commit** one per backend.
 
 ### Task 6.2: Capability truth, service suites, and style readback per backend (L6.0.2, L3.9.2, L1.2)
 
 **Files:** per backend: `capabilities.rs`/`platform.rs` tests; run `rustnative_conformance::services` suites; capability-table readback test modelled on `native::style_integration::the_windows_capability_table_is_what_the_backend_applies` for Linux, Android, Web, TUI.
-- [ ] For each backend: `realized()` vs a `capability → test` map in the test file (both directions). Fix under/over-advertising.
-- [ ] Commit per backend.
+- [x] For each backend: `realized()` vs a `capability → test` map in the test file (both directions). Fix under/over-advertising.
+- [x] Commit per backend.
 
 ### Task 6.3: Native-object baselines beyond GDI (L6.0.3)
 
 **Files:** `crates/rustnative-windows/src/native/guarantees_integration.rs` (add `GetProcessHandleCount`), `crates/rustnative-linux/src/gtk/guarantees.rs` (GObject instance counts via `GOBJECT_DEBUG=instance-count` + fd count), `crates/rustnative-android/src/device_tests/conformance.rs` (JNI global-ref count via CheckJNI dump, View count), `crates/rustnative-tui/tests` (fd count, termios restored).
-- [ ] 100 mount/unmount cycles, warm-up 10, delta 0. Commit per backend.
+- [x] 100 mount/unmount cycles, warm-up 10, delta 0. Commit per backend.
 
 ### Task 6.4: Windows specifics (L6a)
 
-- [ ] Application Verifier baseline (Task 1.14 step 5) → fix each report.
-- [ ] Re-entrancy stress test (nested `SendMessage` during dispatch) — the Windows instance of Task 3.2.
-- [ ] DPI matrix test at 100–250 % via per-thread DPI awareness simulation; mixed-DPI move owed to the reference machine (record).
-- [ ] COM init/uninit pairing test per thread that initializes COM.
-- [ ] Visual-golden metric documented (ΔE + % pixels) in `tests/goldens/README.md`.
-- [ ] `unsafe` ratchet reduction: identify the top 5 files by `unsafe` count and move raw calls behind safe wrappers in the ownership module; lower the ratchet.
-- [ ] Commit per item.
+- [x] Application Verifier baseline (Task 1.14 step 5) → fix each report.
+- [x] Re-entrancy stress test (nested `SendMessage` during dispatch) — the Windows instance of Task 3.2.
+- [x] DPI matrix test at 100–250 % via per-thread DPI awareness simulation; mixed-DPI move owed to the reference machine (record).
+- [x] COM init/uninit pairing test per thread that initializes COM.
+- [x] Visual-golden metric documented (ΔE + % pixels) in `tests/goldens/README.md`.
+- [x] `unsafe` ratchet reduction: identify the top 5 files by `unsafe` count and move raw calls behind safe wrappers in the ownership module; lower the ratchet.
+- [x] Commit per item.
 
 ### Task 6.5: Linux specifics (L6b)
 
-- [ ] Main-context debug assertion in the ownership module(s).
-- [ ] Wayland leg (`weston --backend=headless-backend.so` + `WAYLAND_DISPLAY`) in `linux-backend` CI job.
-- [ ] Real `xdg-desktop-portal` leg (one job) beside the fake bus.
-- [ ] Secure storage without a keyring: `Unavailable` within 5 s (test with no `gnome-keyring` running).
-- [ ] Single-instance peer check (same UID) — test with a socket from another UID if the CI container allows (`sudo -u nobody`), else record as owed.
-- [ ] Commit per item.
+- [x] Main-context debug assertion in the ownership module(s).
+- [x] Wayland leg (`weston --backend=headless-backend.so` + `WAYLAND_DISPLAY`) in `linux-backend` CI job.
+- [x] Real `xdg-desktop-portal` leg (one job) beside the fake bus.
+- [x] Secure storage without a keyring: `Unavailable` within 5 s (test with no `gnome-keyring` running).
+- [x] Single-instance peer check (same UID) — test with a socket from another UID if the CI container allows (`sudo -u nobody`), else record as owed.
+- [x] Commit per item.
 
 ### Task 6.6: Android specifics (L6c)
 
-- [ ] CheckJNI on for the emulator device suite (`adb shell setprop debug.checkjni 1` before launch in `tools/android-device-test.sh`); fix every abort.
-- [ ] Local-reference frames around every loop that creates local refs (audit `jni_host/` and services); test with a 10 000-item list realization under CheckJNI.
-- [ ] minSdk emulator leg in CI; physical device run recorded as owed until done.
-- [ ] Verify capability advertising (review finding 5) via Task 6.2.
-- [ ] Commit per item.
+- [x] CheckJNI on for the emulator device suite (`adb shell setprop debug.checkjni 1` before launch in `tools/android-device-test.sh`); fix every abort.
+- [x] Local-reference frames around every loop that creates local refs (audit `jni_host/` and services); test with a 10 000-item list realization under CheckJNI.
+- [x] minSdk emulator leg in CI; physical device run recorded as owed until done.
+- [x] Verify capability advertising (review finding 5) via Task 6.2.
+- [x] Commit per item.
 
 ### Task 6.7: Terminal specifics (L6d)
 
-- [ ] Split-invariance fuzz (Task 1.4 target) → fix.
-- [ ] Width table staleness (regenerate and diff) and `unicode-width` differential with documented exceptions.
-- [ ] Emulator differential against `vte` (dev-dep) for every sequence the encoder emits.
-- [ ] Stalled-pty test: output buffer ≤ 2 frames.
-- [ ] Commit per item.
+- [x] Split-invariance fuzz (Task 1.4 target) → fix.
+- [x] Width table staleness (regenerate and diff) and `unicode-width` differential with documented exceptions.
+- [x] Emulator differential against `vte` (dev-dep) for every sequence the encoder emits.
+- [x] Stalled-pty test: output buffer ≤ 2 frames.
+- [x] Commit per item.
 
 ## Wave 7 — L8 application layer
 
 ### Task 7.1: Model-based tests for the query cache and the offline queue (L8.4, L8.5, L8.11)
 
 **Files:** `crates/rustnative-data/tests/{query_model.rs,offline_model.rs}`.
-- [ ] Reference model: a `BTreeMap<Key, (value, fetched_at, observers)>` with the documented rules; random op sequences (fetch, complete(ok/err), invalidate(prefix), observe, unobserve, advance clock) applied to both; assert monotonic freshness, ≤ 1 in-flight per key, retention collection, cancelled observers never render.
-- [ ] Offline queue: crash at every point between persist/send/ack (truncation harness from Task 3.9) → no loss, idempotency key reused, server-side dedup test in `rustnative-server`.
-- [ ] Commit per step.
+- [x] Reference model: a `BTreeMap<Key, (value, fetched_at, observers)>` with the documented rules; random op sequences (fetch, complete(ok/err), invalidate(prefix), observe, unobserve, advance clock) applied to both; assert monotonic freshness, ≤ 1 in-flight per key, retention collection, cancelled observers never render.
+- [x] Offline queue: crash at every point between persist/send/ack (truncation harness from Task 3.9) → no loss, idempotency key reused, server-side dedup test in `rustnative-server`.
+- [x] Commit per step.
 
 ### Task 7.2: Migrations matrix, state-machine validation, forms parity (L8.6–L8.8)
 
-- [ ] Fixture per schema version; apply all migrations from each; compare final schema.
-- [ ] `machine.rs`: construction reports unreachable states/dead transitions (failing test first).
-- [ ] Forms: one rule definition evaluated client (generated JS) and server (Rust) on generated inputs — differential (reuses Task 5.2's harness).
-- [ ] Commit per step.
+- [x] Fixture per schema version; apply all migrations from each; compare final schema.
+- [x] `machine.rs`: construction reports unreachable states/dead transitions (failing test first).
+- [x] Forms: one rule definition evaluated client (generated JS) and server (Rust) on generated inputs — differential (reuses Task 5.2's harness).
+- [x] Commit per step.
 
 ## Wave 8 — L9 server and distributed
 
 ### Task 8.1: Secure defaults as one asserted set; review findings as named regressions (L9a.1, L9a.2, L9a.7)
 
 **Files:** `crates/rustnative-server/tests/secure_defaults.rs`.
-- [ ] One test: default app response headers and cookie attributes equal the documented set (exact list).
-- [ ] One named test per review finding 13–16 + P2 server items (`finding_13_cache_never_replays_a_nonce`, …) — some exist under other names: find them (`grep -rn "nonce\|no-store\|forwarded\|challenge" crates/rustnative-server/tests`) and rename or reference them in a comment table at the top of the file.
-- [ ] Commit.
+- [x] One test: default app response headers and cookie attributes equal the documented set (exact list).
+- [x] One named test per review finding 13–16 + P2 server items (`finding_13_cache_never_replays_a_nonce`, …) — some exist under other names: find them (`grep -rn "nonce\|no-store\|forwarded\|challenge" crates/rustnative-server/tests`) and rename or reference them in a comment table at the top of the file.
+- [x] Commit.
 
 ### Task 8.2: Server parsers fuzzed; timeouts; crypto parameters; constant time (L9a.3, L9a.4)
 
-- [ ] Fuzz targets: form body, cookies, multipart (if present), query string, `X-Forwarded-For` parsing, `traceparent`, passkey CBOR/COSE (`auth/passkey.rs`), session cookie decode.
-- [ ] Per-request read timeout test (slow body).
-- [ ] Test asserting argon2 params ≥ m=19456 KiB, t=2, p=1.
-- [ ] Grep gate: `==` on token/CSRF/MAC byte slices → replace with constant-time comparison (`subtle` is likely already in the tree via `aes-gcm`; verify in `Cargo.lock`, else implement a 5-line constant-time eq).
-- [ ] `Secret<T>` newtype (no `Debug`/`Display`, zeroize on drop) for keys and tokens if none exists.
-- [ ] Commit per step.
+- [x] Fuzz targets: form body, cookies, multipart (if present), query string, `X-Forwarded-For` parsing, `traceparent`, passkey CBOR/COSE (`auth/passkey.rs`), session cookie decode.
+- [x] Per-request read timeout test (slow body).
+- [x] Test asserting argon2 params ≥ m=19456 KiB, t=2, p=1.
+- [x] Grep gate: `==` on token/CSRF/MAC byte slices → replace with constant-time comparison (`subtle` is likely already in the tree via `aes-gcm`; verify in `Cargo.lock`, else implement a 5-line constant-time eq).
+- [x] `Secret<T>` newtype (no `Debug`/`Display`, zeroize on drop) for keys and tokens if none exists.
+- [x] Commit per step.
 
 ### Task 8.3: Deploy exports run; ZAP baseline (L9a.6, L9a.9)
 
 **Files:** `.github/workflows/ci.yml` (job `deploy-exports`, ubuntu with Docker).
-- [ ] Export `examples/server-demo` to Compose; `docker compose up -d`; `curl /healthz`; write via a form; `docker compose restart`; read back; `kubeconform` the Kubernetes export; `systemd-analyze verify` the unit.
-- [ ] `zaproxy/zap-stable` baseline scan against the running Compose app; fail on medium+.
-- [ ] Commit.
+- [x] Export `examples/server-demo` to Compose; `docker compose up -d`; `curl /healthz`; write via a form; `docker compose restart`; read back; `kubeconform` the Kubernetes export; `systemd-analyze verify` the unit.
+- [x] `zaproxy/zap-stable` baseline scan against the running Compose app; fail on medium+.
+- [x] Commit.
 
 ### Task 8.4: Sync convergence under perturbation; HLC; Live; MQTT (L9b)
 
-- [ ] proptest: 3–5 replicas, random ops, random delivery schedule with reorder/duplicate/delay → identical final states.
-- [ ] HLC property with an injected clock that jumps backwards.
-- [ ] Live: `max_sessions` refusal test; per-session memory bound in the soak (`live` scenario); `WireEvent` fixture + fuzz.
-- [ ] MQTT fuzz; varint length ≤ 4; packet size limit test.
-- [ ] Commit per step.
+- [x] proptest: 3–5 replicas, random ops, random delivery schedule with reorder/duplicate/delay → identical final states.
+- [x] HLC property with an injected clock that jumps backwards.
+- [x] Live: `max_sessions` refusal test; per-session memory bound in the soak (`live` scenario); `WireEvent` fixture + fuzz.
+- [x] MQTT fuzz; varint length ≤ 4; packet size limit test.
+- [x] Commit per step.
 
 ### Task 8.5: Durable replay from every crash point; log versioning; supervision limits; actor mailboxes (L9c)
 
-- [ ] Small workflow op language + generator; crash after every step; replay; same result and side-effect sequence.
-- [ ] Log fixture per version; compaction bound in the `durable` soak scenario.
-- [ ] Crash-loop escalation test; bounded mailbox overflow-policy test.
-- [ ] Commit per step.
+- [x] Small workflow op language + generator; crash after every step; replay; same result and side-effect sequence.
+- [x] Log fixture per version; compaction bound in the `durable` soak scenario.
+- [x] Crash-loop escalation test; bounded mailbox overflow-policy test.
+- [x] Commit per step.
 
 ### Task 8.6: Observe: consent per exporter, PII allow-list, overhead (L9d)
 
-- [ ] Fake transport that panics if called, per exporter, consent off.
-- [ ] Default span attributes contain no UI text / form values (test with a page containing a marker string).
-- [ ] Instruction-count overhead ≤ 1 % with tracing disabled (budget key).
-- [ ] Commit per step.
+- [x] Fake transport that panics if called, per exporter, consent off.
+- [x] Default span attributes contain no UI text / form values (test with a page containing a marker string).
+- [x] Instruction-count overhead ≤ 1 % with tracing disabled (budget key).
+- [x] Commit per step.
 
 ## Wave 9 — L10 tooling and L11 release
 
 ### Task 9.1: Budgets measured where they apply (U10, L10.10; continues `RESUME.md` item 1)
 
 **Files:** `crates/rustnative/src/bench.rs`, `budgets/*.toml`.
-- [ ] Linux memory: read `VmHWM` from `/proc/<pid>/status` for the child (find by `/proc/*/comm`, truncated to 15 chars, e.g. `web-notes-lambd`) while alive.
-- [ ] `MISS` (unmeasured key not `optional`) fails `--check`.
-- [ ] Shipping-shaped app for `artifact_size_kb` (a release build of `examples/reference-app`, stripped) instead of the bench harness.
-- [ ] Commit per step.
+- [x] Linux memory: read `VmHWM` from `/proc/<pid>/status` for the child (find by `/proc/*/comm`, truncated to 15 chars, e.g. `web-notes-lambd`) while alive.
+- [x] `MISS` (unmeasured key not `optional`) fails `--check`.
+- [x] Shipping-shaped app for `artifact_size_kb` (a release build of `examples/reference-app`, stripped) instead of the bench harness.
+- [x] Commit per step.
 
 ### Task 9.2: Packages validated by the platforms' own tools; reproducible; writers round-trip (L10.1–L10.3)
 
-- [ ] CI: `lintian` (deb), `rpmlint` (rpm), `namcap` (pacman, arch container), `appstreamcli validate`, `apksigner verify` + `aapt2 dump badging` (android job), `signtool verify /pa` + `makeappx unpack` (windows job).
-- [ ] Two builds → identical bytes per format (`SOURCE_DATE_EPOCH`, sorted entries, fixed modes/uids).
-- [ ] proptest round-trip of zip/rpm/pacman writers vs independent readers (`zip` crate, `rpm` crate or `rpm2cpio | cpio -t`, `bsdtar -tvf`).
-- [ ] Commit per step.
+- [x] CI: `lintian` (deb), `rpmlint` (rpm), `namcap` (pacman, arch container), `appstreamcli validate`, `apksigner verify` + `aapt2 dump badging` (android job), `signtool verify /pa` + `makeappx unpack` (windows job).
+- [x] Two builds → identical bytes per format (`SOURCE_DATE_EPOCH`, sorted entries, fixed modes/uids). **Decided (2026-12-27):** the promise holds for the packages `rustnative` writes itself: `.deb`, `.rpm`, pacman, `.tar.gz` and `.zip`. The AppImage, MSIX, APK and AAB are made by other programs (`appimagetool`, `makeappx`, the Android tools), so nothing is promised of their bytes and no test compares them.
+- [x] proptest round-trip of zip/rpm/pacman writers vs independent readers (`zip` crate, `rpm` crate or `rpm2cpio | cpio -t`, `bsdtar -tvf`).
+- [x] Commit per step.
 
 ### Task 9.3: CLI input hardening; LSP fuzzing; emulator contract fixtures (L10.4, L10.7, L10.8, L10.11)
 
-- [ ] `rustnative create ../../x` refused (test); temp+rename for every artifact write; Ctrl+C test (spawn, kill mid-package, assert no file at final path).
-- [ ] Fuzz `config.rs` parsing; fuzz LSP handlers with generated documents; p95 latency test on a 5 000-line `.rsx`.
-- [ ] Lambda/WAGI emulator request/response fixtures from the providers' published examples.
-- [ ] Commit per step.
+- [x] `rustnative create ../../x` refused (test); temp+rename for every artifact write; Ctrl+C test (spawn, kill mid-package, assert no file at final path).
+- [x] Fuzz `config.rs` parsing; fuzz LSP handlers with generated documents; p95 latency test on a 5 000-line `.rsx`.
+- [x] Lambda/WAGI emulator request/response fixtures from the providers' published examples.
+- [x] Commit per step.
 
 ### Task 9.4: Release pipeline dry-run on every push; security policy (L11.5–L11.7)
 
-- [ ] `cargo publish --dry-run` per crate in dependency order (script derives order from `cargo metadata`); `cargo package --list` reviewed for stray files (a test asserting no `target/`, `*.log`, `*.stackdump` in any package list; `*.stackdump` is already gitignored).
-- [ ] `SECURITY.md`: GitHub private vulnerability reporting as the channel (user enables it in repository settings — **user action**).
-- [ ] Commit per step.
+- [x] `cargo publish --dry-run` per crate in dependency order (script derives order from `cargo metadata`); `cargo package --list` reviewed for stray files (a test asserting no `target/`, `*.log`, `*.stackdump` in any package list; `*.stackdump` is already gitignored).
+- [x] `SECURITY.md`: GitHub private vulnerability reporting as the channel (user enables it in repository settings — **user action**).
+- [x] Commit per step.
 
 ---
 
@@ -2056,7 +2103,7 @@ Pass one was written layer by layer. Pass two re-asked Q1–Q10 across layers, l
 Indicators still below the highest feasible rung after pass one, and the move:
 
 - **U4 (ignored results) E4 → E5:** introduce `#[must_use = "…"]` on every backend's result/handle types *and* make `best_effort` the only function that accepts a `Result` and returns `()` in backend crates — then `let _ =` stands out in review as the only way around it. Already in U4; promoted to a Task 6.x step per backend (6.4–6.7 each gain "convert the remaining `let _ =` on host results").
-- **L3.2.4 (re-entrancy) E4 → E5 candidate:** after Task 3.2 reports, if failures cluster around `RefCell` in `component/tree.rs`, replace with a phase-typed API (`&mut Tree<Idle>` vs `&Tree<Rendering>`) for the internal paths. Decision point recorded in Task 3.2.
+- **L3.2.4 (re-entrancy) E4 → E5 candidate:** after Task 3.2 reports, if failures cluster around `RefCell` in `component/tree.rs`, replace with a phase-typed API (`&mut Tree<Idle>` vs `&Tree<Rendering>`) for the internal paths. Decision point recorded in Task 3.2. **Decided (2026-12-27): not now.** The fuzzer of Task 3.2 (`crates/rustnative-core/tests/reentrancy.rs`) found one defect, and it was not a `RefCell` borrowed twice: a boundary that had not rendered itself contained nothing. The failures do not cluster where a phase type would help, so the tree keeps its queues. Decide again when that test, a fuzz target or a crash report shows a second borrow in `component/tree.rs`.
 - **L5b (update) E4 → E5:** `UpdateDecision::new(installed: Version, manifest: VerifiedManifest)` where `VerifiedManifest` is only constructible by the verifier — the "verify before use" order becomes unrepresentable to get wrong. Added to Task 4.2 step 2.
 - **L7.1 (URLs) — already E5** via `SafeUrl`.
 - **U13 (architecture) E4 → partial E5:** dependency direction for the core is enforced by Cargo itself once backends are never listed in core's `Cargo.toml`; the test exists to stop an edit, and that is the ceiling — Cargo has no "forbidden dependency" field. Accepted.
@@ -2084,7 +2131,7 @@ What remains between this plan's target rungs and the theoretical limit, per lay
 | L5d | Formal ABI spec + per-language conformance suites | When library-only mode is advertised as stable |
 | L6 | Screen-reader passes, multi-monitor DPI, physical devices, real GPUs | **Owed to people/hardware** (2.13) — scheduled, never assumed |
 | L7 | Verified client-subset compiler | No; differential at scale is the practical limit |
-| L9 | Third-party penetration test; per-deployment threat models | **Before any public release** (pre-1.0 requirement) |
+| L9 | Third-party penetration test; per-deployment threat models | **Before any public release** (pre-1.0 requirement); owed, in `OWED.md` |
 | L10 | Store submission dry-runs (Microsoft Store, Play) | When accounts exist |
 | L11 | Hermetic builds (Nix/Bazel) | No; reproducibility check covers the verifiable part |
 
@@ -2332,7 +2379,7 @@ The method is also periodic. **Re-run Part A's ten questions for a layer when:**
 
 ## E.8 Where the loop stopped (2026-10-21)
 
-The loop was stopped on request after iteration 5, before condition (b) held. This section is the summary of every iteration; Appendix 4 lists every finding.
+The loop was stopped on request after iteration 5, before condition (b) held. This section is the summary of every iteration; Appendix 4 lists every finding. The status in the table of P0 and P1 findings below is that of 2026-12-31; the rest of the section says how it stood when the loop stopped.
 
 | Iteration | Method | New P0 | New P1 | New P2 | New P3 | New universal indicators |
 |---|---|---|---|---|---|---|
@@ -2352,54 +2399,54 @@ The loop was stopped on request after iteration 5, before condition (b) held. Th
 
 | ID | Sev | Iter | Status | Finding |
 |---|---|---|---|---|
-| L3-F1 | P0 | 1 | ✅ open | The diff cannot see several node fields, so native objects go stale. |
-| L9-F1 | P0 | 1 | ✅ open | Live sessions can be hijacked by guessing their id. |
-| L9-F2 | P0 | 1 | ✅ open | The resume snapshot is client-supplied and trusted. |
-| L0-F1 | P1 | 1 | open | `Scalar` claims to be "a finite `f32`" but `Scalar::new` passes `±∞` through. Any consumer relying on finiteness (division, interpolation, layout rounding) can |
-| L1-F1 | P1 | 1 | open | Breakpoint precedence differs between the Web and every native backend. |
-| L1-F2 | P1 | 1 | open | `rtl:`/`ltr:` precedence differs too. |
-| L10-F1 | P1 | 1 | open | `rustnative fmt` deletes the user's comments and rewrites files non-atomically. |
-| L10-F6 | P1 | 2 | open | The generated sign-up makes the first account to register an administrator. |
-| L10-F9 | P1 | 3 | ✅ open | `rustnative db rollback <db> --to <name>` with a name that is not applied reverses every migration and exits 0. |
-| L11-F1 | P1 | 1 | open | No dynamic-analysis job. |
-| L2-F1 | P1 | 1 | ✅ open | `.rsx` compiler panics |
-| L2-F13 | P1 | 1 | ✅ open | Unlisted languages silently get English plural rules |
-| L2-F2 | P1 | 1 | ✅ open | `pub mod child;` in a `.rsx` file produces invalid Rust |
-| L2-F3 | P1 | 1 | ✅ open | `rustnative fmt` deletes comments inside markup. |
-| L3-F17 | P1 | 1 | open | A transient read error destroys saved state. |
+| L3-F1 | P0 | 1 | ✅ fixed | The diff cannot see several node fields, so native objects go stale. |
+| L9-F1 | P0 | 1 | ✅ fixed | Live sessions can be hijacked by guessing their id. |
+| L9-F2 | P0 | 1 | ✅ fixed | The resume snapshot is client-supplied and trusted. |
+| L0-F1 | P1 | 1 | fixed | `Scalar` claims to be "a finite `f32`" but `Scalar::new` passes `±∞` through. Any consumer relying on finiteness (division, interpolation, layout rounding) can |
+| L1-F1 | P1 | 1 | fixed | Breakpoint precedence differs between the Web and every native backend. |
+| L1-F2 | P1 | 1 | fixed | `rtl:`/`ltr:` precedence differs too. |
+| L10-F1 | P1 | 1 | fixed | `rustnative fmt` deletes the user's comments and rewrites files non-atomically. |
+| L10-F6 | P1 | 2 | fixed | The generated sign-up makes the first account to register an administrator. |
+| L10-F9 | P1 | 3 | ✅ fixed | `rustnative db rollback <db> --to <name>` with a name that is not applied reverses every migration and exits 0. |
+| L11-F1 | P1 | 1 | fixed | No dynamic-analysis job. |
+| L2-F1 | P1 | 1 | ✅ fixed | `.rsx` compiler panics |
+| L2-F13 | P1 | 1 | ✅ fixed | Unlisted languages silently get English plural rules |
+| L2-F2 | P1 | 1 | ✅ fixed | `pub mod child;` in a `.rsx` file produces invalid Rust |
+| L2-F3 | P1 | 1 | ✅ fixed | `rustnative fmt` deletes comments inside markup. |
+| L3-F17 | P1 | 1 | fixed | A transient read error destroys saved state. |
 | L3-F19 | P1 | 1 | fixed (268034b) | The inspector's token is written to a shared temp directory |
-| L3-F2 | P1 | 1 | ✅ open | After an uncontained render panic, the tree is permanently broken. |
-| L3-F3 | P1 | 1 | open | Containment gaps. |
-| L3-F30 | P1 | 1 | open | Every render pays O(whole tree), measured. |
-| L3-F33 | P1 | 1 | open | Wire keys address any component |
-| L3-F37 | P1 | 1 | open | `FileDocuments::write` is not atomic |
-| L3-F4 | P1 | 1 | open | State written in reaction to `Lifecycle::Terminating`/`Suspending` is never flushed by `lifecycle()` |
-| L3-F5 | P1 | 1 | open | Crash reports contain the whole UI tree with every text-input value |
-| L3-RP7 | P1 | 5 | ✅ open | Fixed sizes are left out of main-axis space sharing and out of a container's natural size, so "fixed sidebar or header plus fill content" overflows on every backend. |
-| L4-F1 | P1 | 1 | open | Headless rebuilds its realized tree from the full snapshot, not by applying diff ops. |
-| L4-F2 | P1 | 1 | open | `terminate_and_relaunch` / `kill_and_restore` drop the app gracefully |
-| L5-F12 | P1 | 1 | ✅ open | Ellipse and path fills iterate over their whole bounds before clipping. |
-| L5-F5 | P1 | 1 | open | Version parsing accepts garbage silently, which feeds downgrade and freeze decisions. |
-| L6-F1 | P1 | 1 | ✅ open | A *caught* panic hands the terminal back while the app keeps running. |
-| L6-F12 | P1 | 2 | open | Whether a panic is survivable depends on the input device. |
+| L3-F2 | P1 | 1 | ✅ fixed | After an uncontained render panic, the tree is permanently broken. |
+| L3-F3 | P1 | 1 | fixed | Containment gaps. |
+| L3-F30 | P1 | 1 | fixed | Every render pays O(whole tree), measured. |
+| L3-F33 | P1 | 1 | fixed | Wire keys address any component |
+| L3-F37 | P1 | 1 | fixed | `FileDocuments::write` is not atomic |
+| L3-F4 | P1 | 1 | fixed | State written in reaction to `Lifecycle::Terminating`/`Suspending` is never flushed by `lifecycle()` |
+| L3-F5 | P1 | 1 | fixed | Crash reports contain the whole UI tree with every text-input value |
+| L3-RP7 | P1 | 5 | ✅ fixed | Fixed sizes are left out of main-axis space sharing and out of a container's natural size, so "fixed sidebar or header plus fill content" overflows on every backend. |
+| L4-F1 | P1 | 1 | fixed | Headless rebuilds its realized tree from the full snapshot, not by applying diff ops. |
+| L4-F2 | P1 | 1 | fixed | `terminate_and_relaunch` / `kill_and_restore` drop the app gracefully |
+| L5-F12 | P1 | 1 | ✅ fixed | Ellipse and path fills iterate over their whole bounds before clipping. |
+| L5-F5 | P1 | 1 | fixed | Version parsing accepts garbage silently, which feeds downgrade and freeze decisions. |
+| L6-F1 | P1 | 1 | ✅ fixed | A *caught* panic hands the terminal back while the app keeps running. |
+| L6-F12 | P1 | 2 | fixed | Whether a panic is survivable depends on the input device. |
 | L6-F16 | P1 | 2 | fixed (fd3a789) | On Windows, `SystemService::open_url` runs whatever it is given. |
-| L6-F2 | P1 | 1 | open | After a contained panic, the TUI loops on the broken tree |
-| L6-F21 | P1 | 2 | ✅ open | Writing a text field re-enters the window procedure while the runtime is mutably borrowed, so two `&mut Runtime` coexist. |
-| L6-F54 | P1 | 4 | open | Leaking an `ExternalLoop` (or the `embed` root) in safe code leaves windows holding a dangling `&mut Application`. |
-| L7-F1 | P1 | 1 | open | Link and form URLs are never scheme-checked. |
-| L7-F11 | P1 | 3 | ✅ open | Form and query decoding is quadratic in the number of fields, and it runs on the server's async workers. |
-| L7-F6 | P1 | 2 | ✅ open | The offline call queue replays `/_fn/` POSTs without idempotency, without expiry, and under whoever is signed in later. |
-| L8-F11 | P1 | 3 | ✅ open | Sorting a `DataTable` column that mixes numbers and text panics in `render`. |
-| L8-F6 | P1 | 2 | ✅ open | `VersionedStore` destroys data on a rollback, and silently nulls any value that is not JSON. |
-| L9-F12 | P1 | 2 | open | One peer can poison every replica's clock forever. |
-| L9-F15 | P1 | 2 | ✅ open | Push requests go to whatever URL the subscriber supplied, with the server's credentials attached. |
-| L9-F27 | P1 | 2 | ✅ open | Sync has no authorization and trusts the client's conflict metadata. |
-| L9-F29 | P1 | 2 | open | Long-running operations are readable and cancellable by anyone who can count. |
-| L9-F3 | P1 | 1 | open | Live events bypass disabled and hidden state. |
-| L9-F37 | P1 | 2 | ✅ open | The MQTT broker silently drops "exactly once" messages once a client reuses a packet id. |
-| L9-F43 | P1 | 3 | ✅ open | Idle keep-alive connections hold `max_connections` slots forever, so 1 024 idle sockets lock out the server. |
-| L9-F51 | P1 | 5 | ✅ open | Two runners of one `LocalEngine` execute the same step twice, and the loser compensates the work and marks a successful execution failed. |
-| L9-F7 | P1 | 2 | open | The MQTT broker has no authentication, no authorization, and no transport security. |
+| L6-F2 | P1 | 1 | fixed | After a contained panic, the TUI loops on the broken tree |
+| L6-F21 | P1 | 2 | ✅ fixed | Writing a text field re-enters the window procedure while the runtime is mutably borrowed, so two `&mut Runtime` coexist. |
+| L6-F54 | P1 | 4 | fixed | Leaking an `ExternalLoop` (or the `embed` root) in safe code leaves windows holding a dangling `&mut Application`. |
+| L7-F1 | P1 | 1 | fixed | Link and form URLs are never scheme-checked. |
+| L7-F11 | P1 | 3 | ✅ fixed | Form and query decoding is quadratic in the number of fields, and it runs on the server's async workers. |
+| L7-F6 | P1 | 2 | ✅ fixed | The offline call queue replays `/_fn/` POSTs without idempotency, without expiry, and under whoever is signed in later. |
+| L8-F11 | P1 | 3 | ✅ fixed | Sorting a `DataTable` column that mixes numbers and text panics in `render`. |
+| L8-F6 | P1 | 2 | ✅ fixed | `VersionedStore` destroys data on a rollback, and silently nulls any value that is not JSON. |
+| L9-F12 | P1 | 2 | fixed | One peer can poison every replica's clock forever. |
+| L9-F15 | P1 | 2 | ✅ fixed | Push requests go to whatever URL the subscriber supplied, with the server's credentials attached. |
+| L9-F27 | P1 | 2 | ✅ fixed | Sync has no authorization and trusts the client's conflict metadata. |
+| L9-F29 | P1 | 2 | fixed | Long-running operations are readable and cancellable by anyone who can count. |
+| L9-F3 | P1 | 1 | fixed | Live events bypass disabled and hidden state. |
+| L9-F37 | P1 | 2 | ✅ fixed | The MQTT broker silently drops "exactly once" messages once a client reuses a packet id. |
+| L9-F43 | P1 | 3 | ✅ refuted | Idle keep-alive connections hold `max_connections` slots forever, so 1 024 idle sockets lock out the server. |
+| L9-F51 | P1 | 5 | ✅ fixed | Two runners of one `LocalEngine` execute the same step twice, and the loser compensates the work and marks a successful execution failed. |
+| L9-F7 | P1 | 2 | fixed | The MQTT broker has no authentication, no authorization, and no transport security. |
 
 **Remediation strategy:** targeted redesign where the criteria in the "READ BEFORE ACTING ON ANY FINDING" block at the top of this plan hold, patches elsewhere. That block is binding, and its six areas are examples, not a limit: any part may be redesigned when the criteria hold.
 
@@ -2464,7 +2511,7 @@ Status after loop iteration 1: **confirmed** (by reading, or ✅ by running), **
 
 # Appendix 3 — Self-review against the request
 
-- *"Every layer"*: 12 layers covering all 29 crates (each crate appears in exactly one layer's heading; `rustnative-i18n` appears in L2 for its parser and L8 for runtime use), plus CI/release as L11. Examples are covered as test subjects (Tasks 3.8, 8.3, 9.1) rather than as a layer, because they are consumers, not foundations.
+- *"Every layer"*: 12 layers covering all 30 crates (each crate appears in exactly one layer's heading; `rustnative-i18n` appears in L2 for its parser and L8 for runtime use), plus CI/release as L11. Examples are covered as test subjects (Tasks 3.8, 8.3, 9.1) rather than as a layer, because they are consumers, not foundations.
 - *"Basic, standard, production, edge"*: each layer's Q1 is split along those four depths, and the universal set U1–U19 holds the cross-cutting ones.
 - *"All aspects"*: the fourteen-aspect grid is the completeness check; Part E.1 lists the gaps the grid exposed on the second pass.
 - *"Why, specifically"*: every Q3 names a failure in a named file or a review finding.
@@ -2477,6 +2524,8 @@ Status after loop iteration 1: **confirmed** (by reading, or ✅ by running), **
 - *"Don't change any code"*: this document is the only file written; no source, test, CI, or configuration file was modified.
 
 # Appendix 4 — Findings register (all iterations)
+
+**This register is as the loop left it.** Whether a finding is mended is said in its layer's file under [`layer-solidity/`](layer-solidity/), at its row, and in [`FIXED.md`](layer-solidity/FIXED.md).
 
 Every finding the evidence loop recorded, iterations 1–5, generated from the layer files in `layer-solidity/`, where each row has its full description and file:line evidence. **Sev** is the severity; "—" marks a strength or a refuted candidate the loop recorded so that it is not re-examined. **Iter** is the iteration whose section holds the row. **Status**: ✅ reproduced by running code; *read* confirmed by reading; *fixed* closed by the named commit.
 
