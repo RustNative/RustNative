@@ -130,7 +130,8 @@ pub const GAPS: &[Gap] = &[
 
 /// One step of the reference session
 /// ([`crate::suites::the_reference_session_leaves_the_same_trace`]) at which a
-/// backend lets the component hear something else than headless, by design.
+/// backend lets the component hear something else than headless: by design, or
+/// until it is mended where the reason says that it is owed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Difference {
     /// The backend, as its [`crate::host::ConformanceHost::name`] answers.
@@ -155,7 +156,7 @@ pub const DIFFERENCES: &[Difference] = &[
         step: "tab to the name",
         heard: &[],
         renders: 0,
-        reason: "every tab of the strip is a button of its own and a stop of Tab, as in GTK's stack switcher; on the other hosts the strip is one stop",
+        reason: "every tab of the strip is a button of its own and a stop of Tab; on the other hosts the strip is one stop (owed: OWED.md)",
     },
     Difference {
         backend: "linux",
@@ -167,7 +168,7 @@ pub const DIFFERENCES: &[Difference] = &[
             "TextChanged name-input Al",
         ],
         renders: 4,
-        reason: "the field gets the keyboard only now, as Tab was still among the tabs before",
+        reason: "the field gets the keyboard only now, as Tab was still among the tabs before (owed: OWED.md)",
     },
     Difference {
         backend: "windows",

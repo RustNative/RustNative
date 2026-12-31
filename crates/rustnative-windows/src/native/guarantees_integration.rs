@@ -23,14 +23,15 @@ use windows_sys::Win32::UI::Input::Ime::{
     NI_COMPOSITIONSTR, SCS_SETSTR,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyboardState, SetActiveWindow, SetFocus, SetKeyboardState, VK_CONTROL, VK_DOWN,
-    VK_ESCAPE, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    GetFocus, GetKeyboardState, IsWindowEnabled, SetActiveWindow, SetFocus, SetKeyboardState,
+    VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE,
+    VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetWindowRect, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_CHAR, WM_COPY, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_PASTE,
-    WM_POWERBROADCAST,
+    GetClientRect, GetWindowRect, IsWindowVisible, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND,
+    PostMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_CHAR,
+    WM_COPY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NULL, WM_PASTE, WM_POWERBROADCAST,
 };
 
 use super::dpi;
@@ -189,16 +190,27 @@ fn screen_rect(hwnd: HWND) -> RECT {
 impl Driver for WindowsDriver<'_> {
     // The messages a mouse sends, to the control itself: it takes the
     // keyboard, as under a person's, and then says that it was clicked. (To
-    // our own window only; the mouse stays where it is.)
+    // our own window only; the mouse stays where it is.) Both are in the
+    // queue before either is handled: a move of the real mouse comes after
+    // them, and cannot take the press away in between.
     fn click(&mut self, key: &str) {
         let control = self.harness.expect_control(WindowId::PRIMARY, key);
         let mut client = RECT::default();
         // SAFETY: a live window of this thread, and a writable rectangle.
         unsafe { GetClientRect(control, &raw mut client) };
         let middle = client_point(client.right / 2, client.bottom / 2);
-        self.harness.post(control, WM_LBUTTONDOWN, 0x0001, middle);
+        // SAFETY: a live window of this thread; neither message carries a
+        // pointer.
+        let posted = unsafe { PostMessageW(control, WM_LBUTTONDOWN, 0x0001, middle) };
+        assert!(posted != 0, "the press is in the queue");
         self.harness.post(control, WM_LBUTTONUP, 0, middle);
-        self.harness.pump();
+        // SAFETY: a live window of this thread.
+        let usable = unsafe { IsWindowEnabled(control) != 0 && IsWindowVisible(control) != 0 };
+        if !usable {
+            // A control that Windows keeps from the mouse may say nothing of
+            // it; one that says it was clicked all the same is refused too.
+            self.harness.click(WindowId::PRIMARY, key);
+        }
     }
 
     fn type_text(&mut self, key: &str, text: &str) {

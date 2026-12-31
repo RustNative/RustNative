@@ -5,7 +5,7 @@
 //! expectation written into the suite. This one does several in a row, and its
 //! expectation is what the headless backend does with the same script: what
 //! the component heard at each step, in which order, and how often it
-//! rendered. A step where a backend differs by design has a row in
+//! rendered. A step where a backend differs has a row in
 //! [`crate::gaps::DIFFERENCES`].
 
 use rustnative_core::{
@@ -191,7 +191,7 @@ fn faults(expected: &[Step], seen: &[Step], rows: &[&Difference]) -> Vec<String>
         if let Some(row) = rows.iter().find(|row| row.step == headless.name) {
             expected.heard = row.heard.iter().map(|line| (*line).to_owned()).collect();
             expected.renders = row.renders;
-            if expected == *headless {
+            if headless.is(&expected) {
                 faults.push(format!("the row for `{}` declares no difference", headless.name));
             }
         }
@@ -252,6 +252,8 @@ mod tests {
         assert!(with(expected[0].clone(), &without), "it differs no more");
         let same = row("press", &["KeyDown a", "Click a"]);
         assert!(with(expected[0].clone(), &same), "a row that says nothing");
+        let open = row("press", &["KeyDown …", "Click a"]);
+        assert!(with(expected[0].clone(), &open), "nor does one that leaves open what is equal");
         let elsewhere = row("a step that is gone", &["Click a"]);
         assert!(with(expected[0].clone(), &elsewhere), "a row for no step");
         let any = row("press", &["Click …"]);
