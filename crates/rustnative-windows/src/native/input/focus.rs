@@ -139,12 +139,13 @@ pub(crate) fn press_button(
 pub(crate) fn give(runtime: &Runtime, node: NodeId, from: Option<NodeId>) {
     with_runtime_when_free("give_focus", runtime.window, move |runtime| {
         let snapshot = &runtime.renderer.snapshot;
-        // A container that takes no focus has it from the system, once the
-        // node that had it is gone.
-        let at = focused_node(runtime)
-            .filter(|at| snapshot.get(*at).is_some_and(|node| node.accessibility.is_focusable()));
+        let at = focused_node(runtime);
+        // The row that is left may take no focus any more: only the current
+        // one does. And a container that takes none has it from the system,
+        // once the node that had it is gone.
+        let takes = |at| snapshot.get(at).is_some_and(|node| node.accessibility.is_focusable());
         if root_window(focused_window()) == runtime.window
-            && at == from
+            && (at == from || from.is_none() && !at.is_some_and(takes))
             && takes_keys(snapshot, node)
         {
             focus_by_key(runtime, node);

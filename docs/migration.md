@@ -455,6 +455,10 @@ The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
   must be short a limit in your own check. (On GTK a field of one line holds no
   more than 65,534 bytes, also of what the application sets: longer text needs a
   field of several lines.)
+- **On GTK a button, check box or radio button that takes no focus** is no stop of
+  Tab any more, and a click leaves the keyboard where it is. `AccessibilityInfo::new`
+  makes one that takes none: a button named that way needs `.focusable(true)`, as on
+  every other host.
 
 ### Windows and the application's end
 

@@ -51,6 +51,8 @@ mod read_only_integration;
 pub(crate) mod registry;
 pub(crate) mod rendering;
 #[cfg(test)]
+mod rows_integration;
+#[cfg(test)]
 mod services_integration;
 pub(crate) mod session_end;
 #[cfg(test)]

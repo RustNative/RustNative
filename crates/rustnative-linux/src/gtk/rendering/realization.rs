@@ -662,13 +662,12 @@ impl Renderer {
                 focus_target.set_focusable(focusable);
                 focus_target.set_focus_on_click(focusable);
             }
-        } else if node.kind == NodeKind::Button {
-            // GTK's traversal stops at every button that can have the focus.
-            // One that is no stop, as a row that is not the current one, still
-            // keeps the focus it has.
-            let stop = node.accessibility.is_focusable();
-            if object.widget.is_focusable() != stop {
-                object.widget.set_focusable(stop);
+        } else if is_pressed(node) {
+            // Of these GTK's own widget has the focus itself, whatever the node
+            // says of it: as a row of which only the current one takes it.
+            let focusable = node.accessibility.is_focusable();
+            if object.widget.is_focusable() != focusable {
+                object.widget.set_focusable(focusable);
             }
         }
         let window = self.window;
@@ -898,6 +897,13 @@ const fn slot(kind: NodeKind) -> NodeKind {
         NodeKind::Row => NodeKind::Column,
         other => other,
     }
+}
+
+/// Whether `node` is a button, a check box or a radio button. (GTK's switch is
+/// inside the widget of its node.)
+fn is_pressed(node: &TreeNode) -> bool {
+    use rustnative_core::Control::{Checkbox, Radio};
+    node.kind == NodeKind::Button || matches!(node.control, Some(Checkbox { .. } | Radio { .. }))
 }
 
 fn is_radio(node: &TreeNode) -> bool {

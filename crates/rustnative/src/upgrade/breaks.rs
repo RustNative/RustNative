@@ -397,6 +397,11 @@ pub const PARTS: &[Part] = &[
             ask(
                 "on Windows a text field takes text of any length: it stopped at some 30,000 characters",
             ),
+            find(
+                &[Code("AccessibilityInfo::new(")],
+                "on GTK a button, check box or radio button named this way takes no focus without \
+                 `.focusable(true)`, as elsewhere",
+            ),
         ],
     },
     Part {
