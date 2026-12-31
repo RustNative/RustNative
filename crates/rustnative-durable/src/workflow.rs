@@ -66,6 +66,7 @@ use std::time::Duration;
 
 use crate::clock::{WallClock, ms};
 use crate::supervise::unwound;
+use rusqlite::OptionalExtension as _;
 use rusqlite::types::Value;
 use rustnative_core::AppError;
 use rustnative_core::panic::catch_async;
@@ -192,18 +193,33 @@ fn as_i64(value: u64) -> i64 {
 /// succeeded.
 type Entry = (String, String, bool);
 
-fn recorded(db: &Db, id: &str, position: u64) -> Result<Option<Entry>, WorkflowError> {
-    let connection = db.get()?;
-    let row = connection.query_row(
-        "SELECT name, result, ok FROM _workflow_steps WHERE workflow = ?1 AND position = ?2",
-        rusqlite::params![id, as_i64(position)],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    );
-    match row {
-        Ok(entry) => Ok(Some(entry)),
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-        Err(error) => Err(error.into()),
+/// What `look` reads for a run. An error is asked for again where a thread may
+/// wait, for a lock in memory may be gone by then ([`again_while_locked`]); it
+/// would end the run. The first look is made here: a replay is many of them.
+async fn read<T, F>(db: &Db, look: F) -> Result<T, DbError>
+where
+    T: Send + 'static,
+    F: Fn(&rusqlite::Connection) -> Result<T, DbError> + Send + 'static,
+{
+    match db.get().and_then(|connection| look(&connection)) {
+        Err(DbError::Sqlite(_)) => {
+            db.run(move |connection| again_while_locked(|| look(connection))).await
+        }
+        read => read,
     }
+}
+
+async fn recorded(db: &Db, id: &str, position: u64) -> Result<Option<Entry>, DbError> {
+    let id = id.to_owned();
+    let entry =
+        "SELECT name, result, ok FROM _workflow_steps WHERE workflow = ?1 AND position = ?2";
+    let look = move |connection: &rusqlite::Connection| {
+        let entry = connection.query_row(entry, rusqlite::params![id, as_i64(position)], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        });
+        Ok(entry.optional()?)
+    };
+    read(db, look).await
 }
 
 const NOT_HELD: &str = "another runner holds this execution";
@@ -219,31 +235,31 @@ struct Step {
 
 impl Step {
     /// Records the step, if this runner still holds the execution's lease. A
-    /// position already recorded means another runner recorded it.
+    /// position already recorded means another runner recorded it. An error of
+    /// the database is told apart from those two: that may be tried again.
     fn record(
         &self,
         connection: &rusqlite::Connection,
         result: &str,
         ok: bool,
-    ) -> Result<(), WorkflowError> {
+    ) -> Result<Result<(), WorkflowError>, DbError> {
         let Self { workflow, lease, position, name } = self;
         let written = connection.execute(
             "INSERT INTO _workflow_steps (workflow, position, name, result, ok)
          SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM _workflows WHERE id = ?1 AND lease = ?6)",
             rusqlite::params![workflow, as_i64(*position), name, result, ok, lease],
         );
-        match written {
-            Ok(1) => Ok(()),
-            Ok(_) => Err(WorkflowError::Interrupted(NOT_HELD.into())),
+        let why = match written {
+            Ok(1) => return Ok(Ok(())),
+            Ok(_) => NOT_HELD.into(),
             Err(rusqlite::Error::SqliteFailure(error, _))
                 if error.code == rusqlite::ErrorCode::ConstraintViolation =>
             {
-                Err(WorkflowError::Interrupted(
-                    format!("another runner recorded step {position}").into(),
-                ))
+                format!("another runner recorded step {position}").into()
             }
-            Err(error) => Err(error.into()),
-        }
+            Err(error) => return Err(error.into()),
+        };
+        Ok(Err(WorkflowError::Interrupted(why)))
     }
 
     /// The encoded answer of its work.
@@ -253,20 +269,24 @@ impl Step {
 }
 
 /// Runs `work` in a transaction on the database's own thread, in its turn:
-/// committed if it succeeds, else nothing of it is.
+/// committed if it succeeds, else nothing of it is. The whole of it is tried
+/// again while a table is locked in memory: the run would be over, and what a
+/// step did would be done once more.
 async fn in_transaction<T, F>(db: &Db, work: F) -> Result<T, WorkflowError>
 where
     T: Send + 'static,
-    F: FnOnce(&rusqlite::Transaction<'_>) -> Result<T, WorkflowError> + Send + 'static,
+    F: Fn(&rusqlite::Transaction<'_>) -> Result<Result<T, WorkflowError>, DbError> + Send + 'static,
 {
     db.write(move |connection| {
-        let transaction =
-            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let done = work(&transaction);
-        if done.is_ok() {
-            transaction.commit()?;
-        }
-        Ok(done)
+        again_while_locked(|| {
+            let transaction =
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let done = work(&transaction)?;
+            if done.is_ok() {
+                transaction.commit()?;
+            }
+            Ok(done)
+        })
     })
     .await?
 }
@@ -333,10 +353,14 @@ impl WorkflowContext {
         self.over.clone().map_or(Ok(()), Err)
     }
 
-    fn next(&mut self, name: &str) -> Result<(u64, Option<(String, bool)>), WorkflowError> {
+    async fn next(&mut self, name: &str) -> Result<(u64, Option<(String, bool)>), WorkflowError> {
         self.going_on()?;
         self.position += 1;
-        match recorded(&self.db, &self.id, self.position)? {
+        // It may wait for a lock, and be dropped there.
+        self.over = Some(unfinished(self.position, name));
+        let entry = recorded(&self.db, &self.id, self.position).await;
+        self.over = None;
+        match entry? {
             Some((recorded_name, result, ok)) if recorded_name == name => {
                 Ok((self.position, Some((result, ok))))
             }
@@ -357,21 +381,24 @@ impl WorkflowContext {
 
     /// An error if the journal goes on where the workflow ended: what was
     /// recorded behind that would be neither in its answer nor undone.
-    fn at_its_end(&self) -> Result<(), WorkflowError> {
-        let next = self.db.get()?.query_row(
+    async fn at_its_end(&mut self) -> Result<(), WorkflowError> {
+        let next =
             "SELECT position, name FROM _workflow_steps WHERE workflow = ?1 AND position > ?2
-             ORDER BY position LIMIT 1",
-            rusqlite::params![self.id, as_i64(self.position)],
-            |row| Ok((row.get::<_, i64>(0)?, row.get(1)?)),
-        );
-        match next {
-            Ok((position, recorded)) => Err(WorkflowError::Divergence {
+             ORDER BY position LIMIT 1";
+        let (id, end) = (self.id.clone(), as_i64(self.position));
+        let look = move |connection: &rusqlite::Connection| {
+            let next = connection.query_row(next, rusqlite::params![id, end], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get(1)?))
+            });
+            Ok(next.optional()?)
+        };
+        match read(&self.db, look).await? {
+            Some((position, recorded)) => Err(WorkflowError::Divergence {
                 position: position.unsigned_abs(),
                 recorded,
                 requested: "the end".into(),
             }),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(()),
-            Err(error) => Err(error.into()),
+            None => Ok(()),
         }
     }
 
@@ -426,7 +453,7 @@ impl WorkflowContext {
         F: FnOnce(String) -> Fut,
         Fut: Future<Output = Result<T, AppError>>,
     {
-        let (position, entry) = self.next(name)?;
+        let (position, entry) = self.next(name).await?;
         if let Some(entry) = entry {
             return self.replayed(name, entry);
         }
@@ -468,7 +495,9 @@ impl WorkflowContext {
     ///
     /// `work` runs on the database's own thread, in its turn among the
     /// writers, so it owns what it uses: clone what the workflow needs
-    /// afterwards.
+    /// afterwards. It runs once, and is not tried again: a statement of it
+    /// that meets a locked table in a database in memory
+    /// ([`Db::memory`]) fails, and the step with it if `work` says so.
     ///
     /// # Errors
     ///
@@ -492,30 +521,36 @@ impl WorkflowContext {
         T: Serialize + DeserializeOwned + Send + 'static,
         F: FnOnce(&rusqlite::Transaction<'_>) -> Result<T, AppError> + Send + 'static,
     {
-        let (position, entry) = self.next(name)?;
+        let (position, entry) = self.next(name).await?;
         if let Some(entry) = entry {
             return self.replayed(name, entry);
         }
         let step = self.begin(position, name);
         let ran = self.db.write(move |connection| {
+            let connection = &*connection;
             // Immediate: `work` may read before it writes, and would then fail
             // at once if another process wrote in between.
-            let transaction =
-                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let transaction = again_while_locked(|| {
+                let immediate = rusqlite::TransactionBehavior::Immediate;
+                Ok(rusqlite::Transaction::new_unchecked(connection, immediate)?)
+            })?;
+            // What is tried again is what stands around `work`, which can run
+            // only once: a statement that a lock refused undoes no other.
+            let record = |text: &str, ok| again_while_locked(|| step.record(connection, text, ok));
             Ok(match work(&transaction) {
-                Ok(value) => {
-                    let recorded = step
-                        .encoded(&value)
-                        .and_then(|text| step.record(&transaction, &text, true));
-                    if recorded.is_ok() {
-                        transaction.commit()?;
+                Ok(value) => match step.encoded(&value) {
+                    Ok(text) => {
+                        let recorded = record(&text, true)?;
+                        if recorded.is_ok() {
+                            transaction.commit()?;
+                        }
+                        recorded.map(|()| value)
                     }
-                    recorded.map(|()| value)
-                }
+                    Err(error) => Err(error),
+                },
                 Err(error) => {
                     transaction.rollback()?;
-                    let recorded = step.record(connection, &error.to_string(), false);
-                    recorded.and(Err(WorkflowError::Failed(error)))
+                    record(&error.to_string(), false)?.and(Err(WorkflowError::Failed(error)))
                 }
             })
         });
@@ -528,7 +563,7 @@ impl WorkflowContext {
     /// so a failed compensation runs again on the next attempt.
     async fn compensation(&mut self, name: &str, undo: Compensation) -> Result<(), WorkflowError> {
         let step = format!("compensate:{name}");
-        let (position, entry) = self.next(&step)?;
+        let (position, entry) = self.next(&step).await?;
         if entry.is_some() {
             return Ok(());
         }
@@ -608,7 +643,9 @@ impl WorkflowContext {
             let waits = "UPDATE _workflows SET wake_at = ?3 WHERE id = ?1 AND lease = ?2";
             self.over = Some(unfinished(self.position, "sleep"));
             let written = self.db.write(move |connection| {
-                Ok(connection.execute(waits, rusqlite::params![id, lease, as_i64(wake)])?)
+                again_while_locked(|| {
+                    Ok(connection.execute(waits, rusqlite::params![id, lease, as_i64(wake)])?)
+                })
             });
             let written = written.await;
             self.over = None;
@@ -644,7 +681,7 @@ impl WorkflowContext {
         T: DeserializeOwned + Send + 'static,
     {
         let step = format!("signal:{name}");
-        let (position, entry) = self.next(&step)?;
+        let (position, entry) = self.next(&step).await?;
         if let Some(entry) = entry {
             return self.replayed(&step, entry);
         }
@@ -652,30 +689,28 @@ impl WorkflowContext {
         // One transaction, so a signal sent meanwhile either is seen here or
         // makes the execution due after this one has it wait.
         let received = in_transaction(&self.db, move |transaction| {
-            let payload = transaction.query_row(
+            let found = transaction.query_row(
                 "SELECT rowid, payload FROM _workflow_signals WHERE workflow = ?1 AND name = ?2 ORDER BY rowid LIMIT 1",
                 [&step.workflow, &name],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
             );
-            let (rowid, payload) = match payload {
-                Ok(found) => found,
-                Err(rusqlite::Error::QueryReturnedNoRows) => {
-                    let waits = transaction.execute(
-                        "UPDATE _workflows SET wake_at = ?3 WHERE id = ?1 AND lease = ?2",
-                        rusqlite::params![step.workflow, step.lease, i64::MAX],
-                    )?;
-                    return if waits == 0 {
-                        Err(WorkflowError::Interrupted(NOT_HELD.into()))
-                    } else {
-                        Ok(None)
-                    };
-                }
-                Err(error) => return Err(error.into()),
+            let Some((rowid, payload)) = found.optional()? else {
+                let waits = transaction.execute(
+                    "UPDATE _workflows SET wake_at = ?3 WHERE id = ?1 AND lease = ?2",
+                    rusqlite::params![step.workflow, step.lease, i64::MAX],
+                )?;
+                return Ok(if waits == 0 {
+                    Err(WorkflowError::Interrupted(NOT_HELD.into()))
+                } else {
+                    Ok(None)
+                });
             };
-            let value = decode(&payload, || format!("the signal `{name}`"))?;
+            let value = match decode(&payload, || format!("the signal `{name}`")) {
+                Ok(value) => value,
+                Err(error) => return Ok(Err(error)),
+            };
             transaction.execute("DELETE FROM _workflow_signals WHERE rowid = ?1", [rowid])?;
-            step.record(transaction, &payload, true)?;
-            Ok(Some(value))
+            Ok(step.record(transaction, &payload, true)?.map(|()| Some(value)))
         });
         let received = received.await;
         self.over = None;
@@ -708,19 +743,28 @@ impl WorkflowContext {
         newest: u32,
     ) -> Result<u32, WorkflowError> {
         self.going_on()?;
-        let version = match self.known_version(change)? {
-            Some(version) => return Ok(version),
-            None if self.passed_before()? => oldest,
-            None => newest,
+        let begun = unfinished(self.position, &format!("version:{change}"));
+        self.over = Some(begun.clone());
+        let known = self.known_version(change).await;
+        self.over = None;
+        let version = match known? {
+            (Some(version), _) => return Ok(version),
+            // It ran this code before the change existed. So did one that
+            // failed and is being undone, though nothing may be recorded
+            // behind its failure.
+            (None, later) if later || self.undoing => oldest,
+            (None, _) => newest,
         };
         let (id, lease, marker) = (self.id.clone(), self.lease.clone(), change.to_owned());
-        self.over = Some(unfinished(self.position, &format!("version:{change}")));
+        self.over = Some(begun);
         let written = self.db.write(move |connection| {
-            Ok(connection.execute(
-                "INSERT OR IGNORE INTO _workflow_versions (workflow, change, version)
+            again_while_locked(|| {
+                Ok(connection.execute(
+                    "INSERT OR IGNORE INTO _workflow_versions (workflow, change, version)
              SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM _workflows WHERE id = ?1 AND lease = ?4)",
-                rusqlite::params![id, marker, version, lease],
-            )?)
+                    rusqlite::params![id, marker, version, lease],
+                )?)
+            })
         });
         let written = written.await;
         self.over = None;
@@ -730,31 +774,23 @@ impl WorkflowContext {
         Ok(version)
     }
 
-    /// The version recorded for `change`.
-    fn known_version(&self, change: &str) -> Result<Option<u32>, WorkflowError> {
-        let marker = self.db.get()?.query_row(
-            "SELECT version FROM _workflow_versions WHERE workflow = ?1 AND change = ?2",
-            rusqlite::params![self.id, change],
-            |row| row.get(0),
-        );
-        match marker {
-            Ok(version) => Ok(Some(version)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    /// Whether an earlier run went past this point.
-    fn passed_before(&self) -> Result<bool, WorkflowError> {
-        // Steps recorded beyond this point mean the execution ran this code
-        // before the change existed. So did one that failed and is being
-        // undone, though nothing may be recorded behind its failure.
-        let later: i64 = self.db.get()?.query_row(
-            "SELECT COUNT(*) FROM _workflow_steps WHERE workflow = ?1 AND position > ?2",
-            rusqlite::params![self.id, as_i64(self.position)],
-            |row| row.get(0),
-        )?;
-        Ok(later > 0 || self.undoing)
+    /// The version recorded for `change`; without one, whether steps are
+    /// recorded beyond this point.
+    async fn known_version(&mut self, change: &str) -> Result<(Option<u32>, bool), DbError> {
+        let version = "SELECT version FROM _workflow_versions WHERE workflow = ?1 AND change = ?2";
+        let later = "SELECT COUNT(*) FROM _workflow_steps WHERE workflow = ?1 AND position > ?2";
+        let (id, change, here) = (self.id.clone(), change.to_owned(), as_i64(self.position));
+        let look = move |connection: &rusqlite::Connection| {
+            let version =
+                connection.query_row(version, [&id, &change], |row| row.get(0)).optional()?;
+            if version.is_some() {
+                return Ok((version, false));
+            }
+            let later: i64 =
+                connection.query_row(later, rusqlite::params![id, here], |row| row.get(0))?;
+            Ok((None, later > 0))
+        };
+        read(&self.db, look).await
     }
 }
 
@@ -1126,7 +1162,7 @@ impl LocalEngine {
             // Before anything is undone or completed. (Behind the failure
             // of one that is being undone are the undos made so far.)
             if !undoing && matches!(result, Ok(_) | Err(WorkflowError::Failed(_))) {
-                result = context.at_its_end().and(result);
+                result = context.at_its_end().await.and(result);
             }
             match result {
                 Err(WorkflowError::Failed(error)) => {
@@ -1226,7 +1262,7 @@ impl LocalEngine {
                 Err(fault) => return self.undo_stopped(held, &fault, attempt).await,
             }
         }
-        if let Err(fault) = context.at_its_end() {
+        if let Err(fault) = context.at_its_end().await {
             return self.undo_stopped(held, &fault, attempt).await;
         }
         let now = as_i64(self.now());

@@ -9,12 +9,15 @@
     reason = "a failed expectation in an integration test is the test failing"
 )]
 
+#[path = "common/beside.rs"]
+mod beside;
 mod common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use beside::{beside_a_reader, beside_a_write};
 use common::steady;
 use rustnative_durable::{BatchResult, EventEnvelope, EventHandler, EventRunner};
 use rustnative_server::RequestScope;
@@ -646,4 +649,50 @@ async fn events_behind_one_that_kills_its_runner_keep_their_attempts() {
     assert_eq!(dead, [("killer", "its handler stopped without an outcome")]);
     // Their first was in the killer's batch.
     assert_eq!(*handler.handled.lock().unwrap(), ["a#2", "b#2"]);
+}
+
+/// Counts what it handles, says so, and ends when the test lets it.
+#[derive(Default)]
+struct Halts {
+    handled: AtomicU64,
+    began: tokio::sync::Notify,
+    end: tokio::sync::Notify,
+}
+
+#[async_trait::async_trait]
+impl EventHandler for Halts {
+    async fn handle(&self, _: &[EventEnvelope], _: &RequestScope) -> BatchResult {
+        self.handled.fetch_add(1, Ordering::SeqCst);
+        self.began.notify_one();
+        self.end.notified().await;
+        BatchResult::default()
+    }
+}
+
+// A lock in memory ended the run, and a batch whose end was not stored was
+// handled again.
+#[tokio::test]
+async fn events_are_handled_once_though_a_table_is_locked_in_memory() {
+    for locked in ["looked for", "claimed", "ended"] {
+        let db = Db::memory(&format!("events-locked-{}", locked.len()), 4).unwrap();
+        let halts = Arc::new(Halts::default());
+        let runner = Arc::new(EventRunner::new(db.clone(), halts.clone(), 10, 3).unwrap());
+        runner.publish(&EventEnvelope::new("e", "shop", "placed", json!({}))).await.unwrap();
+        let this = Arc::clone(&runner);
+        let runs = tokio::spawn(async move { this.run_until_idle().await });
+        if locked == "ended" {
+            halts.began.notified().await;
+        }
+        halts.end.notify_one();
+        let ran = if locked == "looked for" {
+            beside_a_write(&db, "UPDATE _events SET attempts = attempts", runs).await
+        } else {
+            beside_a_reader(&db, "_events", runs).await
+        };
+        ran.unwrap().unwrap();
+        assert_eq!(halts.handled.load(Ordering::SeqCst), 1, "{locked}");
+        let row = "SELECT status, attempts FROM _events";
+        let row = db.get().unwrap().query_row(row, [], |row| Ok((row.get(0)?, row.get(1)?)));
+        assert_eq!(row.unwrap(), ("done".to_owned(), 1), "{locked}");
+    }
 }

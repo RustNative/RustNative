@@ -23,7 +23,7 @@ use rustnative_core::AppError;
 use rustnative_durable::{
     LocalEngine, Status, Workflow, WorkflowContext, WorkflowEngine, WorkflowError,
 };
-use rustnative_server::db::Db;
+use rustnative_server::db::{Db, rusqlite};
 
 #[derive(Clone, Default)]
 struct Counters {
@@ -1914,5 +1914,173 @@ async fn an_execution_goes_on_once_a_lock_in_memory_is_gone() {
         }
         let status = engine.status("one").unwrap();
         assert_eq!(status, Some(Status::Completed("null".into())), "{locked}");
+    }
+}
+
+/// Records a step and a version, says so, and does what its input names once
+/// the test lets it. Counts what a step, or an undo, does.
+#[derive(Clone, Default)]
+struct Stands {
+    halts: Halts,
+    done: Arc<AtomicU32>,
+}
+
+impl Stands {
+    async fn halt(&self) {
+        self.halts.began.notify_one();
+        self.halts.end.notified().await;
+    }
+
+    fn work(&self) -> impl FnOnce() + Send + 'static {
+        let done = Arc::clone(&self.done);
+        move || {
+            done.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Workflow for Stands {
+    const KIND: &'static str = "stands";
+    type Input = String;
+    type Output = ();
+
+    async fn run(&self, context: &mut WorkflowContext, does: String) -> Result<(), WorkflowError> {
+        context.step("first", |_| async { Ok(()) }).await?;
+        context.version("old", 1, 1).await?;
+        let work = self.work();
+        if does == "undo" {
+            let this = self.clone();
+            context.compensate("first", move |_| async move {
+                this.halt().await;
+                work();
+                Ok(())
+            });
+            return context.step("fails", |_| async { Err::<(), _>("refused".into()) }).await;
+        }
+        self.halt().await;
+        match does.as_str() {
+            "step" => {
+                let work = |_| async move {
+                    work();
+                    Ok(())
+                };
+                context.step("work", work).await
+            }
+            "transaction" => {
+                let work = move |_: &rusqlite::Transaction<'_>| {
+                    work();
+                    Ok(())
+                };
+                context.transactional_step("work", work).await
+            }
+            "failed transaction" => {
+                let work = move |_: &rusqlite::Transaction<'_>| {
+                    work();
+                    Err::<(), _>("refused".into())
+                };
+                match context.transactional_step("work", work).await {
+                    Err(WorkflowError::Failed(_)) => Ok(()),
+                    other => other,
+                }
+            }
+            "sleep" => context.sleep(Duration::from_secs(3600)).await,
+            "signal" => context.signal::<bool>("go").await.map(drop),
+            "version" => context.version("new", 1, 2).await.map(drop),
+            _ => Ok(()),
+        }
+    }
+}
+
+// A lock in memory ended the run, and only standard error heard of it: the run
+// counted as a crash, and what a step had done was done again.
+#[tokio::test]
+async fn a_run_goes_on_once_a_lock_in_memory_is_gone() {
+    let steps = "UPDATE _workflow_steps SET ok = ok";
+    let versions = "UPDATE _workflow_versions SET version = version";
+    let cases = [
+        // What it does, how often it works, and who has the table: one that
+        // reads it, or the statement of one that writes to it.
+        ("step", 1, Ok("_workflow_steps")),
+        ("step", 1, Err(steps)),
+        ("transaction", 1, Ok("_workflow_steps")),
+        ("failed transaction", 1, Ok("_workflow_steps")),
+        ("sleep", 0, Ok("_workflows")),
+        ("signal", 0, Ok("_workflow_signals")),
+        ("version", 0, Ok("_workflow_versions")),
+        ("version", 0, Err(versions)),
+        ("end", 0, Err(steps)),
+        ("undo", 1, Ok("_workflow_steps")),
+    ];
+    for (case, (does, times, table)) in cases.into_iter().enumerate() {
+        let db = Db::memory(&format!("workflow-stands-{case}"), 4).unwrap();
+        let stands = Stands::default();
+        let engine = LocalEngine::new(db.clone()).unwrap().register(stands.clone());
+        engine.start::<Stands>("one", &does.to_owned()).await.unwrap();
+        engine.signal("one", "go", &true).await.unwrap();
+        let runner = engine.clone();
+        let runs = tokio::spawn(async move { runner.run_until_idle().await });
+        stands.halts.began.notified().await;
+        stands.halts.end.notify_one();
+        match table {
+            Ok(read) => beside_a_reader(&db, read, runs).await.unwrap(),
+            Err(written) => beside_a_write(&db, written, runs).await.unwrap(),
+        }
+        let status = engine.status("one").unwrap().unwrap();
+        let ended = match does {
+            "undo" => matches!(status, Status::Failed(_)),
+            "sleep" => status == Status::Running,
+            _ => status == Status::Completed("null".into()),
+        };
+        assert!(ended, "{does}, {table:?}: {status:?}");
+        assert_eq!(stands.done.load(Ordering::SeqCst), times, "{does}, {table:?}");
+        let error = "SELECT last_error FROM _workflows";
+        let error: Option<String> =
+            db.get().unwrap().query_row(error, [], |row| row.get(0)).unwrap();
+        assert_eq!(error, None, "{does}, {table:?}");
+    }
+}
+
+/// Goes no further with what waits to read, and ships.
+struct Leaves(Db);
+
+#[async_trait::async_trait]
+impl Workflow for Leaves {
+    const KIND: &'static str = "leaves";
+    type Input = bool;
+    type Output = ();
+
+    async fn run(&self, context: &mut WorkflowContext, step: bool) -> Result<(), WorkflowError> {
+        if step {
+            left_as_it_waits(&self.0, "_workflow_steps", context.step("pay", |_| async { Ok(()) }));
+        } else {
+            left_as_it_waits(&self.0, "_workflow_versions", context.version("new", 1, 2));
+        }
+        context.step("ship", |_| async { Ok(()) }).await
+    }
+}
+
+/// Asks `work` once while `table` is being written to, and drops it.
+fn left_as_it_waits(db: &Db, table: &str, work: impl Future) {
+    let writer = db.blocking_writer().unwrap();
+    writer.execute_batch(&format!("BEGIN; DELETE FROM {table}")).unwrap();
+    let mut asked = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(std::pin::pin!(work).poll(&mut asked).is_pending(), "{table}: it did not wait");
+    writer.execute_batch("COMMIT").unwrap();
+}
+
+// What was dropped there was not done, and what comes behind it would be
+// recorded as if it had been.
+#[tokio::test]
+async fn nothing_goes_on_behind_what_was_dropped_as_it_waited_to_read() {
+    for step in [true, false] {
+        let db = Db::memory(&format!("workflow-leaves-{step}"), 4).unwrap();
+        let engine = LocalEngine::new(db.clone()).unwrap().register(Leaves(db.clone()));
+        engine.start::<Leaves>("one", &step).await.unwrap();
+        engine.run_until_idle().await;
+        assert_eq!(engine.status("one").unwrap(), Some(Status::Running), "a step: {step}");
+        let steps = "SELECT COUNT(*) FROM _workflow_steps";
+        let steps: u32 = db.get().unwrap().query_row(steps, [], |row| row.get(0)).unwrap();
+        assert_eq!(steps, 0, "a step: {step}");
     }
 }

@@ -29,7 +29,7 @@ use crate::supervise::unwound;
 use rusqlite::OptionalExtension as _;
 use rustnative_core::panic::catch_async;
 use rustnative_server::RequestScope;
-use rustnative_server::db::{Db, DbError, OwnTables};
+use rustnative_server::db::{Db, DbError, OwnTables, again_while_locked, transaction_while_locked};
 use rustnative_server::jobs::heartbeat_until;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -246,19 +246,19 @@ impl EventRunner {
     /// Claims up to a batch of due events under `lease`. Also answers when
     /// that runs out.
     async fn claim(&self, lease: &str) -> Result<(Vec<Claimed>, Instant), DbError> {
-        let due = self.due()?;
+        let due = self.due().await?;
         // Nothing is due: it does not wait among the writers.
         if due.is_empty() {
             return Ok((Vec::new(), Instant::now()));
         }
         let (lease, whole, clock) = (lease.to_owned(), self.lease, self.clock.clone());
-        self.db
-            .transaction(&RequestScope::default(), move |transaction| {
+        let claim = move |connection: &mut rusqlite::Connection| {
+            transaction_while_locked(connection, |transaction| {
                 // Read once it may write (U51 D2): the wait for that, behind this
                 // process's writers and other ones', would come off the lease.
                 let (now, held_until) = (clock.now_i64(), Instant::now() + whole);
                 let mut claimed = Vec::new();
-                for (id, envelope) in due {
+                for (id, envelope) in &due {
                     // Its attempts as they are now: another runner may have
                     // had it while this one waited.
                     let attempts: Option<u32> = transaction
@@ -270,31 +270,31 @@ impl EventRunner {
                         )
                         .optional()?;
                     let Some(attempts) = attempts else { continue };
-                    let decoded = serde_json::from_str::<EventEnvelope>(&envelope)
+                    let decoded = serde_json::from_str::<EventEnvelope>(envelope)
                         .map(|mut event| {
                             event.attempt = attempts + 1;
                             event
                         })
-                        .map_err(|_| envelope);
-                    claimed.push((id, decoded, attempts + 1));
+                        .map_err(|_| envelope.clone());
+                    claimed.push((id.clone(), decoded, attempts + 1));
                 }
                 Ok((claimed, held_until))
             })
-            .await
+        };
+        self.db.write(claim).await
     }
 
     /// The next batch of due events: ids and envelopes.
-    fn due(&self) -> Result<Vec<(String, String)>, DbError> {
-        let connection = self.db.get()?;
-        let now = self.clock.now_i64();
-        let due = connection
-            .prepare(CLAIM)?
-            .query_map(
-                rusqlite::params![now, i64::try_from(self.batch).unwrap_or(i64::MAX)],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(due)
+    async fn due(&self) -> Result<Vec<(String, String)>, DbError> {
+        let (now, batch) = (self.clock.now_i64(), i64::try_from(self.batch).unwrap_or(i64::MAX));
+        let look = move |connection: &mut rusqlite::Connection| {
+            again_while_locked(|| {
+                let mut due = connection.prepare(CLAIM)?;
+                let due = due.query_map([now, batch], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                Ok(due.collect::<rusqlite::Result<_>>()?)
+            })
+        };
+        self.db.run(look).await
     }
 
     /// Runs one batch of ready events. Returns how many it took.
@@ -373,27 +373,30 @@ impl EventRunner {
     ) -> Result<bool, DbError> {
         let ids: Vec<String> = batch.iter().map(|event| event.id.clone()).collect();
         let (lease, latest) = (lease.to_owned(), held_until - self.lease / 8);
-        // Not `Db::transaction`, which commits every answer: `false` counts none.
+        // Not `transaction_while_locked`, which commits every answer: `false`
+        // counts none.
         self.db
             .write(move |connection| {
-                let transaction = connection
-                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                // Asked once it may write: the wait for that comes off the lease.
-                if Instant::now() >= latest {
-                    return Ok(false);
-                }
-                for id in &ids {
-                    let counted = transaction.execute(
-                        "UPDATE _events SET attempts = attempts + 1
-                 WHERE id = ?1 AND lease = ?2 AND status = 'ready'",
-                        [id, &lease],
-                    )?;
-                    if counted == 0 {
+                again_while_locked(|| {
+                    let transaction = connection
+                        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                    // Asked once it may write: the wait for that comes off the lease.
+                    if Instant::now() >= latest {
                         return Ok(false);
                     }
-                }
-                transaction.commit()?;
-                Ok(true)
+                    for id in &ids {
+                        let counted = transaction.execute(
+                            "UPDATE _events SET attempts = attempts + 1
+                 WHERE id = ?1 AND lease = ?2 AND status = 'ready'",
+                            [id, &lease],
+                        )?;
+                        if counted == 0 {
+                            return Ok(false);
+                        }
+                    }
+                    transaction.commit()?;
+                    Ok(true)
+                })
             })
             .await
     }
@@ -466,8 +469,9 @@ impl EventRunner {
             return Ok(());
         }
         let (lease, clock, base) = (lease.to_owned(), self.clock.clone(), self.base_delay);
-        self.db
-            .transaction(&RequestScope::default(), move |transaction| {
+        // What is not stored here is handled again, though it was done.
+        let store = move |connection: &mut rusqlite::Connection| {
+            transaction_while_locked(connection, |transaction| {
                 let now = clock.now_i64();
                 for (event, outcome) in &events {
                     let id = &event.id;
@@ -505,7 +509,8 @@ impl EventRunner {
                 }
                 Ok(())
             })
-            .await
+        };
+        self.db.write(store).await
     }
 
     /// Runs batches until none is ready, then deletes the finished rows
@@ -518,7 +523,10 @@ impl EventRunner {
         while self.run_batch().await? > 0 {}
         let before = self.clock.now_i64().saturating_sub(ms(self.retain));
         let expired = "DELETE FROM _events WHERE status IN ('done', 'dead') AND finished_at <= ?1";
-        self.db.write(move |connection| Ok(connection.execute(expired, [before])?)).await?;
+        let forget = move |connection: &mut rusqlite::Connection| {
+            again_while_locked(|| Ok(connection.execute(expired, [before])?))
+        };
+        self.db.write(forget).await?;
         Ok(())
     }
 
@@ -647,5 +655,29 @@ mod tests {
             let counted: u32 = db.get().unwrap().query_row(sql, [], |row| row.get(0)).unwrap();
             assert_eq!(counted, attempts);
         }
+    }
+
+    // The handler was not begun, and the run was over.
+    #[tokio::test]
+    async fn an_attempt_is_counted_once_nobody_reads_the_events() {
+        let db = Db::memory("events-locked-count", 2).unwrap();
+        let runner = EventRunner::new(db.clone(), Arc::new(Idle), 10, 3).unwrap();
+        let event = EventEnvelope::new("e", "test", "tick", Value::Null);
+        assert!(runner.publish(&event).await.unwrap());
+        let (_, held_until) = runner.claim("held").await.unwrap();
+        let batch = std::slice::from_ref(&event);
+        let reader = db.get().unwrap();
+        let mut attempts = reader.prepare("SELECT attempts FROM _events").unwrap();
+        let mut rows = attempts.query([]).unwrap();
+        assert!(rows.next().unwrap().is_some());
+        let mut counts = std::pin::pin!(runner.count_attempt(batch, "held", held_until));
+        tokio::select! {
+            biased;
+            counted = &mut counts => panic!("it did not wait: {counted:?}"),
+            () = tokio::time::sleep(Duration::from_millis(30)) => {}
+        }
+        drop(rows);
+        assert!(counts.await.unwrap());
+        assert_eq!(attempts.query_row([], |row| row.get::<_, u32>(0)).unwrap(), 1);
     }
 }
