@@ -25,6 +25,7 @@ interactive_ms = { max = 2000, tolerance = 0.5 }           # 1520–1556
 cold_start_ms = { max = 2200, tolerance = 0.5 }            # 1684–1718
 # `dumpsys meminfo`'s total PSS, three seconds after start.
 resident_memory_mb = { max = 160, tolerance = 0.2 }        # 125–126
-# The APK's entries, compressed: what an install downloads (the stripped
-# library is most of it).
+# The APK's entries as they are in it. The stripped library is most of it,
+# and is stored, not deflated (`useLegacyPackaging = false`), so the device
+# maps it from the APK; a download that compresses it is smaller.
 artifact_size_kb = { max = 4000, tolerance = 0.1 }        # 3035

@@ -507,12 +507,15 @@ fn android(root: &Path) -> Result<BTreeMap<String, f64>> {
         &android::Options {
             abis: vec![abi],
             // Optimized, but signed with the debug key so it installs: the
-            // release profile's settings on the debug build.
+            // release profile's settings on the debug build. Not incremental,
+            // for the units it is compiled in then are the release's too. No
+            // number of units is named: that alone makes another library.
             cargo_env: &[
                 ("CARGO_PROFILE_DEV_OPT_LEVEL", "3"),
                 ("CARGO_PROFILE_DEV_DEBUG", "0"),
                 ("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false"),
                 ("CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "false"),
+                ("CARGO_PROFILE_DEV_INCREMENTAL", "false"),
             ],
             ..android::Options::default()
         },
@@ -662,9 +665,10 @@ fn timed_get(port: u16, path: &str) -> Result<(f64, Vec<(String, String)>)> {
     Ok((elapsed, headers))
 }
 
-/// What an archive's entries take, compressed (kilobytes): the download.
-/// Gradle's incremental packager leaves gaps in an APK, so its size on disk
-/// overstates it. Read from the zip's central directory.
+/// What an archive's entries take as they are in it (kilobytes): deflated, or
+/// whole where they are stored, as an APK's native library is. Gradle's
+/// incremental packager leaves gaps in an APK, so its size on disk overstates
+/// it. Read from the zip's central directory.
 fn packed_kilobytes(path: &Path) -> Result<f64> {
     let bytes = std::fs::read(path).map_err(io(format!("read {}", path.display())))?;
     let malformed = || Error::Usage(format!("{} is not a zip archive", path.display()));
