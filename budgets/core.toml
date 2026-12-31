@@ -42,10 +42,19 @@ markup_expand_ratio_2000_200 = { max = 12, tolerance = 0.0 }
 # A server request with the tracing middleware installed and tracing off (no
 # consent), over the same request without the middleware, counted in
 # allocations (plan Task 8.6, L9d.4) by `rustnative-observe`'s
-# `tracing_that_is_off_costs_a_request_nothing_measurable`, and in instructions.
-# Counted: 1.001 to 1.007 in single runs, 1.004 to 1.006 as the mean of four the
-# script takes (Rust 1.99.1, valgrind 3.26.0).
+# `tracing_that_is_off_costs_a_request_nothing_measurable`: 2,660 over 2,640 for
+# twenty requests, one more for each. Two would be 1.015. Only that test reads
+# this key.
 tracing_off_request_ratio = { max = 1.01, tolerance = 0.0 }
+# The same in instructions, by `tools/gate/instructions.py`, as what the
+# middleware adds to one request. Not over the plain request, as it was: that
+# came down from 245,000 to 124,000 (9b27452e4), and what is added was more than
+# 1 % of it in three runs of six.
+# 1,162 to 1,475 in those six, each the mean of four that the script takes (Rust
+# 1.99.1, valgrind 3.26.0). Whether it grew is not known: one older run each gave
+# 577 and 1,043. The limit is 1.6 % of today's request, since the runs differ by
+# so much; 1 % was 2,450 at 245,000.
+tracing_off_request_instructions = { max = 2000, tolerance = 0.0 }
 # The bytes a mounted tree of 10^4 rows holds, each a component of four nodes,
 # over the bytes of the nodes it shows, without and with style classes, by
 # `rustnative-core`'s

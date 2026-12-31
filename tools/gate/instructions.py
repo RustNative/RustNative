@@ -6,7 +6,7 @@
 Runs each case of `crates/rustnative-observe/benches/instructions.rs` under
 `valgrind --tool=callgrind`, which counts what the case's `counted_by_callgrind` executes:
 the same on a busy machine as on an idle one, where a time is not. Fails when
-a count or a ratio is over its budget.
+a count, a ratio or a difference is over its budget.
 
 `VALGRIND` names the program, if it is not on the path.
 """
@@ -24,12 +24,18 @@ from concurrent.futures import ThreadPoolExecutor
 # request's by 0.3 %): each count is the mean of this many.
 RUNS = 4
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-# The budget's key, the case counted, and the one it is divided by.
+BENCH = os.path.join(ROOT, "crates", "rustnative-observe", "benches", "instructions.rs")
+with open(BENCH, encoding="utf-8") as file:
+    # How many requests one count of a request case holds.
+    REQUESTS = int(re.search(r"^const REQUESTS: usize = (\d+);$", file.read(), re.M)[1])
+# The budget's key, the cases counted, and what is held of their counts.
 KEYS = [
-    ("diff_1e4_instructions", "diff-1e4", None),
-    ("diff_ratio_1e5_1e4", "diff-1e5", "diff-1e4"),
-    ("layout_ratio_1e4_1e3", "layout-1e4", "layout-1e3"),
-    ("tracing_off_request_ratio", "request-traced", "request-plain"),
+    ("diff_1e4_instructions", ["diff-1e4"], lambda count: count),
+    ("diff_ratio_1e5_1e4", ["diff-1e5", "diff-1e4"], lambda large, small: large / small),
+    ("layout_ratio_1e4_1e3", ["layout-1e4", "layout-1e3"], lambda large, small: large / small),
+    # Not over the plain request: that share grows as the server gets faster.
+    ("tracing_off_request_instructions", ["request-traced", "request-plain"],
+     lambda traced, plain: (traced - plain) / REQUESTS),
 ]
 
 
@@ -61,15 +67,15 @@ def main():
     with open(os.path.join(ROOT, "budgets", "core.toml"), "rb") as file:
         budget = tomllib.load(file)["budget"]
     executable = program()
-    cases = sorted({case for _, *pair in KEYS for case in pair if case})
+    cases = sorted({case for _, counted, _ in KEYS for case in counted})
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         runs = list(pool.map(lambda case: count(executable, case), cases * RUNS))
     counts = {case: sum(runs[at::len(cases)]) // RUNS for at, case in enumerate(cases)}
     for case in cases:
         print(f"{case:16} {counts[case]:>14,} instructions")
     over = 0
-    for key, case, of in KEYS:
-        value = counts[case] / counts[of] if of else counts[case]
+    for key, counted, held in KEYS:
+        value = held(*(counts[case] for case in counted))
         limit = budget[key]["max"] * (1 + budget[key]["tolerance"])
         over += value > limit
         print(f"{'OVER' if value > limit else 'ok':4} {key} = {value:,.4g} (at most {limit:,.4g})")
