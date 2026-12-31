@@ -133,6 +133,8 @@ describes every command; the other pages here describe what each is for.
 - Its tokens are in `rustnative-deploy` in the user's own directory
   (`$XDG_RUNTIME_DIR`, `%LOCALAPPDATA%`). Restart a running deployment after
   the upgrade.
+- `rustnative db rollback` takes `--to` or `--all`. Without either it undid every
+  migration ([server.md](server.md)).
 - `rustnative deploy export` stops at a description that was edited. Pass
   `--force` to replace it.
 - `rustnative update keygen` refuses an `--out` that is there. `update

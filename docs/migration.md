@@ -322,12 +322,6 @@ The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
   ```
 - **A list or tree with nothing selected** selects the focused row with the first
   arrow key, where it went to the second.
-- **The buttons of a toolbar and the tabs of a tab list** are one stop of Tab, with
-  the arrow keys along them. On Android the buttons of a toolbar stay a stop
-  each. On the web, `fx.focus` on a tab bar goes to its chosen tab.
-- **A disabled link has no `href`** on the web. It says `aria-disabled` and goes
-  nowhere, with script or without.
-- **What a parent sets on a child's output lasts** until the parent renders again:
 - **The keyboard is at the current row of a `ListView` or a `TreeView`.** Tab stops
   there alone, and no more at the list and at each row; an arrow key takes the
   focus along, so its component hears `FocusLost` and `FocusGained`.
@@ -337,6 +331,12 @@ The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
   reached, and for the row that was clicked last. A list of your own whose rows
   are buttons has the same fault if it answers Enter in `KeyDown` too
   ([components.md](components.md), "The keyboard in a list and a tree").
+- **The buttons of a toolbar and the tabs of a tab list** are one stop of Tab, with
+  the arrow keys along them. On Android the buttons of a toolbar stay a stop
+  each. On the web, `fx.focus` on a tab bar goes to its chosen tab.
+- **A disabled link has no `href`** on the web. It says `aria-disabled` and goes
+  nowhere, with script or without.
+- **What a parent sets on a child's output lasts** until the parent renders again:
   `context.child::<PayForm>("pay").disabled(self.sending)`. Before, the child's
   next render took it away. Who relied on that renders again and sets something
   else.
@@ -424,6 +424,7 @@ What stops code in these parts, and what changes behaviour in a part of its own.
   gone. `Idioms` and `IDIOMS` are `rustnative_core`'s.
 - `TreeSnapshot::next_radio` is `next_in_group`. `environment::keys::ALL` has 15
   names.
+- `TextFieldProps` has `masked`.
 - The rows of `ListView` and `TreeView` are the stops of Tab, `list` and `tree` are
   not: a test gives the focus to a row.
 
@@ -565,6 +566,8 @@ The message prints the line to write ([web/client-subset.md](web/client-subset.m
 
 ### Sync, MQTT and devices
 
+- `Push` and `Pull` have `epoch`: a transport of your own sends the one it is given, and
+  code that builds them writes 0 for "none yet". `SyncReport` has `skewed`.
 - `SyncError` has `TooLarge`, for a `413`. `PushReply` has `epoch`, and may answer for
   the first of the writes only: a transport of your own pushes the rest again. A
   pull with a filter may hold a `Change` without a value; treat it as deleted.
@@ -686,7 +689,42 @@ framework's own tables from before with other columns is refused
   tray host has taken the icon. Handle it there, or pass `|_| {}` to go without.
 - An answer that breaks off is an error on Windows, where the part that came was
   handed on. On Linux a request's own `User-Agent` goes out alone.
-- The updater's `Decision` has a new variant, `RolledBack`.
+
+### An application that updates itself
+
+A version is a `Version`, and only a manifest that an installation has checked can be
+staged ([deploy/update-rules.md](deploy/update-rules.md)).
+
+```rust
+// before
+let updater = Updater::new(root, APP_ID, PUBLIC_KEY, "1.2.0")?;
+if let Decision::Update(manifest) = updater.check(&published)? {
+    updater.stage(&manifest, &package)?; // `package`: all of its bytes
+    updater.activate(&manifest.version)?;
+}
+update::mark_interactive(&root, "1.2.0")?;
+
+// after
+let updater = Updater::new(root, APP_ID, &[TrustedKey::new(PUBLIC_KEY)?], "1.2.0")?;
+if let Decision::Update(manifest) = updater.check(&published)? {
+    updater.stage(&manifest, download)?; // `download`: anything to read them from
+    updater.activate(&manifest.version)?;
+}
+update::mark_interactive(&root, &"1.2.0".parse()?)?;
+```
+
+- `Installation::current` gives a `&Version`, and `Installation::model_directory` a
+  `Result`. `UpdateManifest::open` is gone: `check` opens one. So is `newer`: compare
+  with `Version::precedence`.
+- `UpdateManifest` has `size`, and its `version` is a `Version`. Publish each manifest
+  again: one of an older format is refused.
+- `Decision::Update` holds a `Box<VerifiedManifest>`, and `Decision` has `RolledBack`.
+- `UpdateError` has `BadVersion`, `WrongSize` and `Downgrade`, and `Io` holds an
+  `AppError`. A `match` without a `_` needs them.
+- On Android `AndroidUpdater::stage_model` and `install` take the same two arguments,
+  and `from_play` answers a `Result`: not to know is not "no".
+- `rustnative_core::package::version_matches` answers a `Result`, and `PackageError`
+  has `Unreadable`: a range that cannot be read matches nothing.
 
 ### Backends and interop
 
