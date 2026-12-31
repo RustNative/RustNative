@@ -1632,7 +1632,7 @@ impl Cx<'_> {
                 if let Some(element) = element {
                     self.fits(element, &inner);
                 }
-                let list = value.map(|js| format!("rn.it([{js}].filter((x) => x !== null))"));
+                let list = value.map(|js| format!("rn.it([{js}].filter(($x) => $x !== null))"));
                 Ok(list.typed(Ty::iter_over(*inner)))
             }
             Ty::Res(..) => self.result_as_list(span),

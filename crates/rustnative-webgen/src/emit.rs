@@ -126,6 +126,7 @@ const RESERVED: &[&str] = &[
     "String",
     "Array",
     "JSON",
+    "console",
 ];
 
 /// The name `ident` is, without the `r#` that lets Rust read it as one:

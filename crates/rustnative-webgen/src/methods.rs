@@ -356,10 +356,10 @@ fn writes_anything(expr: &syn::Expr) -> bool {
 /// for a panic message; `None` where the subset does not write it.
 fn error_debug(cx: &Cx<'_>, ty: &Ty) -> Option<String> {
     Some(match ty {
-        Ty::Str => "((e) => rn.debugString(e, \"\\\"\"))".to_owned(),
-        Ty::Char => "((e) => rn.debugString(e, \"'\"))".to_owned(),
+        Ty::Str => "(($e) => rn.debugString($e, \"\\\"\"))".to_owned(),
+        Ty::Char => "(($e) => rn.debugString($e, \"'\"))".to_owned(),
         Ty::Int(_) | Ty::Bool => "String".to_owned(),
-        Ty::Float(kind) => format!("((e) => rn.debugFloat(e, {}))", cx.float_js(*kind)),
+        Ty::Float(kind) => format!("(($e) => rn.debugFloat($e, {}))", cx.float_js(*kind)),
         Ty::Unit => "(() => \"()\")".to_owned(),
         Ty::ParseError => "rn.debugError".to_owned(),
         _ => return None,
@@ -493,9 +493,9 @@ fn arguments_with(
 fn variant_constructor(name: &str, fields: usize) -> String {
     match fields {
         0 => string(name),
-        1 => format!("((a) => ({{ {}: a }}))", string(name)),
+        1 => format!("(($a) => ({{ {}: $a }}))", string(name)),
         n => {
-            let params: Vec<String> = (0..n).map(|index| format!("a{index}")).collect();
+            let params: Vec<String> = (0..n).map(|index| format!("$a{index}")).collect();
             format!(
                 "(({}) => ({{ {}: [{}] }}))",
                 params.join(", "),
@@ -606,7 +606,7 @@ impl Cx<'_> {
             match name.as_str() {
                 "Some" => {
                     return Ok(V::new(
-                        "((x) => x)",
+                        "(($x) => $x)",
                         Ty::Fn(Vec::new(), Box::new(Ty::Opt(Box::new(Ty::Opaque("_".into()))))),
                     ));
                 }
@@ -693,7 +693,7 @@ impl Cx<'_> {
         }
         if owner == "Option" && name == "Some" {
             return Ok(V::new(
-                "((x) => x)",
+                "(($x) => $x)",
                 Ty::Fn(Vec::new(), Box::new(Ty::Opt(Box::new(Ty::Opaque("_".into()))))),
             ));
         }
@@ -2397,8 +2397,8 @@ impl Cx<'_> {
                 let (args, types) = args!(element.clone());
                 let element = self.unify(&element, &types[0]);
                 self.compared(span, written, &element)?;
-                let test = eq(&element, "x", &args[0]);
-                all.finish(format!("{r}.some((x) => {test})"), Ty::Bool)
+                let test = eq(&element, "$x", &args[0]);
+                all.finish(format!("{r}.some(($x) => {test})"), Ty::Bool)
             }
             "get" => {
                 let (args, _) = args!(USIZE);
@@ -2455,12 +2455,12 @@ impl Cx<'_> {
                     // The key is computed once per element, in order, as
                     // Rust computes it.
                     all.statement(format!(
-                        "{{ const k = {}; const keyed = {r}.map((x) => [k(x), x]); keyed.sort((a, b) => rn.cmp(a[0], b[0])); keyed.forEach((pair, i) => {{ {r}[i] = pair[1]; }}); }}",
+                        "{{ const $k = {}; const $keyed = {r}.map(($x) => [$k($x), $x]); $keyed.sort(($a, $b) => rn.cmp($a[0], $b[0])); $keyed.forEach(($pair, $i) => {{ {r}[$i] = $pair[1]; }}); }}",
                         key.js
                     ));
                 } else {
                     all.statement(format!(
-                        "{{ const k = {}; {r}.sort((a, b) => rn.cmp(k(a), k(b))); }}",
+                        "{{ const $k = {}; {r}.sort(($a, $b) => rn.cmp($k($a), $k($b))); }}",
                         key.js
                     ));
                 }
@@ -2596,7 +2596,7 @@ impl Cx<'_> {
             }
             "flat_map" | "flatten" => {
                 let (f, produced) = if method == "flatten" {
-                    ("((x) => x)".to_owned(), element)
+                    ("(($x) => $x)".to_owned(), element)
                 } else {
                     let f = function(self, &[element], &mut all)?;
                     let produced = result_of(&f.ty);
@@ -3678,7 +3678,7 @@ pub(crate) fn framework_struct(
             if field_ty == Ty::Str {
                 format!("String({js})")
             } else if matches!(field_ty, Ty::Vec(_)) {
-                format!("[...{js}].map((x) => x)")
+                format!("[...{js}].map(($x) => $x)")
             } else {
                 js.to_owned()
             }

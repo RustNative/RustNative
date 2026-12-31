@@ -894,3 +894,58 @@ pub mod counted {
 fn a_loops_own_variable_and_a_shadowed_builder_agree() {
     agree(counted::Counted { log: Vec::new() }, &[click("a")], false);
 }
+
+/// Variables called what the translator calls its own.
+#[rustnative_web::client]
+#[allow(
+    clippy::many_single_char_names,
+    clippy::unnecessary_sort_by,
+    clippy::useless_vec,
+    reason = "what the module is about"
+)]
+pub mod captured {
+    use rustnative_core::{Event, Node};
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct Captured {
+        pub list: Vec<i32>,
+        pub log: Vec<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Msg {}
+
+    impl Captured {
+        pub fn update(&mut self, _event: Event, _fx: &mut Effects<Msg>) {
+            let (x, a, b, e, i) = (9, 1, 2, 3, 4);
+            self.log.push(format!("{} {}", self.list.contains(&x), self.list.contains(&a)));
+            let (k, keyed, pair) = (vec![3, 1, 2], vec![2, 3, 1], vec![1, 2, 3]);
+            let at = |list: &Vec<i32>, one: i32| list[(one - 1) as usize];
+            let mut sorted = vec![1, 2, 3];
+            sorted.sort_by_key(|one| at(&k, *one));
+            self.log.push(format!("{} {}", sorted[0], sorted[1]));
+            sorted.sort_by_key(|one| at(&keyed, *one));
+            self.log.push(format!("{} {}", sorted[0], sorted[1]));
+            sorted.sort_by_cached_key(|one| at(&pair, *one) * (i - 5));
+            self.log.push(format!("{} {}", sorted[0], sorted[1]));
+            sorted.sort_by(|one, two| (two * a).cmp(&(one * a)));
+            let names: Vec<String> =
+                sorted.iter().map(|one| format!("{:?}", one + b + e)).collect();
+            self.log.push(names.join(","));
+            let some: Vec<i32> = vec![Some(1), None, Some(x)].into_iter().flatten().collect();
+            self.log.push(format!("{} {} {:?} {x} {a}", some.len(), some[1], "s"));
+        }
+
+        pub fn view(&self) -> Node {
+            Node::label("root", self.log.join("; "))
+        }
+    }
+}
+
+#[test]
+fn a_variable_named_as_the_translators_own_is_not_taken_for_it() {
+    let start = captured::Captured { list: vec![1, 2, 3], log: Vec::new() };
+    agree(start, &[click("a")], false);
+}

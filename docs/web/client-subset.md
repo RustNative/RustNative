@@ -396,6 +396,10 @@ refused, or mean what Rust means where it did not before:
   value, or of a value from outside the module, is its own; a builder method
   (`base.width(..)`) gives a new value and leaves `base` as it was; a value
   that holds a NaN does not equal itself.
+- **Different results, now Rust's (2026-12): a variable named as the
+  translator's own.** `list.contains(&x)` was always `true` in the browser,
+  and a sort whose key function read a variable `k`, `keyed` or `i` read the
+  translator's: the names it writes hold a `$` now, which no Rust name has.
 - **`parse` is stricter than Rust (layer-solidity U41).** `parse` of an
   `i64`, `u64`, `isize` or `usize` past ±(2⁵³ − 1) is an `Err` ("number too
   large to fit in target type", or "too small") in both languages: the
