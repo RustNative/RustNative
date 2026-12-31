@@ -39,6 +39,18 @@
 //! (MQTT 3.1.1 has no other way to say no); a refused filter is granted
 //! `0x80` in `SUBACK`.
 //!
+//! What a client may subscribe to is asked when it subscribes, and again for
+//! each filter of a persistent session when it connects to go on with it. One
+//! that is refused then is taken from the session, with the messages that
+//! waited for it and for no other filter: they are dropped, counted
+//! ([`crate::bus::Broker::dropped`]) and logged. The client is not told, for
+//! MQTT 3.1.1 has no word for it; it may subscribe again. **While a connection
+//! is open its filters are not asked about again**, nor for each message. To
+//! take a right away at once, end the connection:
+//! [`crate::bus::Broker::attach`] with the client's principal and id, and drop
+//! what it returns. That loses nothing, and the client's next connection is
+//! asked about.
+//!
 //! # Transport
 //!
 //! The crate has no TLS stack. [`MqttServer::serve`] serves plain TCP and
@@ -741,7 +753,11 @@ pub trait Authority: Send + Sync + 'static {
     fn authenticate(&self, client_id: &str, login: Option<&Login>) -> Option<Principal>;
     /// Whether `principal` may publish to `topic` (its will included).
     fn may_publish(&self, principal: &Principal, topic: &str) -> bool;
-    /// Whether `principal` may subscribe to `filter`.
+    /// Whether `principal` may subscribe to `filter`. Asked for each `SUBSCRIBE`,
+    /// and for each filter of a session that is resumed. `false` takes that
+    /// one from the session for good, with what waited for it: where it cannot
+    /// be known now (a store is down), refuse the connection in
+    /// [`Self::authenticate`].
     fn may_subscribe(&self, principal: &Principal, filter: &str) -> bool;
 }
 
@@ -988,7 +1004,9 @@ impl MqttServer {
             send(&mut writer, &refuse(5)).await;
             return;
         }
-        let bus = match self.broker.attach(&principal, Connect { client_id, clean_session, will }) {
+        let connect = Connect { client_id, clean_session, will };
+        let may_subscribe = |filter: &str| self.authority.may_subscribe(&principal, filter);
+        let bus = match self.broker.attach_asking(&principal, connect, may_subscribe) {
             Ok(bus) => bus,
             Err(refused) => {
                 let code = match refused {

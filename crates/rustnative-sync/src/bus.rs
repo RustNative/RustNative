@@ -8,7 +8,11 @@
 //! A session belongs to the [`Principal`] that created it, and to its
 //! newest attachment: an older connection under the same client id is
 //! ended by the newer one and can no longer change the session. What the
-//! broker holds is bounded ([`BrokerLimits`]).
+//! broker holds is bounded ([`BrokerLimits`]). It does not ask who may
+//! subscribe to what: [`crate::mqtt::MqttServer`] does, for its clients, also
+//! as one resumes a session. A filter that is refused then is taken from the
+//! session, and what was held for it is dropped and counted
+//! ([`Broker::dropped`]).
 //!
 //! # A subscriber that falls behind
 //!
@@ -262,6 +266,10 @@ struct Session {
     /// teardown cannot touch a newer one (L9-F47).
     generation: u64,
     subscriptions: BTreeMap<String, QoS>,
+    /// The filters taken from it since it asked for them, as its owner may not
+    /// have them any more. An older attachment may still hand back what it had
+    /// for one ([`Session::may_not_have`]).
+    withdrawn: BTreeSet<String>,
     /// The subscriptions, by filter, whose retained values are not all read.
     catching_up: BTreeMap<String, CatchUp>,
     queued: VecDeque<BusMessage>,
@@ -334,6 +342,7 @@ impl Session {
             owner,
             generation: 0,
             subscriptions: BTreeMap::new(),
+            withdrawn: BTreeSet::new(),
             catching_up: BTreeMap::new(),
             queued: VecDeque::new(),
             online: None,
@@ -380,6 +389,44 @@ impl Session {
         }
         self.keep(message, max_queued);
         None
+    }
+
+    /// Whether `message` came for a filter that was withdrawn, and for no other.
+    fn may_not_have(&self, message: &BusMessage) -> bool {
+        let matches = |filter: &String| topic_matches(filter, &message.topic);
+        self.withdrawn.iter().any(matches) && !self.subscriptions.keys().any(matches)
+    }
+
+    /// Takes `filters` from the session, with what it holds for them and for
+    /// no other. Returns how many messages that were.
+    fn withdraw(&mut self, filters: Vec<String>, max_subscriptions: usize) -> usize {
+        for filter in filters {
+            self.subscriptions.remove(&filter);
+            self.catching_up.remove(&filter);
+            self.withdrawn.insert(filter);
+        }
+        while self.withdrawn.len() > max_subscriptions.max(1) {
+            self.withdrawn.pop_first();
+        }
+        let before = self.held();
+        let mut queued = std::mem::take(&mut self.queued);
+        queued.retain(|message| !self.may_not_have(message));
+        self.queued = queued;
+        let mut unacknowledged = std::mem::take(&mut self.inflight.unacknowledged);
+        unacknowledged.retain(|_, (_, message)| {
+            let Some(sent) = message.as_ref().filter(|sent| self.may_not_have(sent)) else {
+                return true;
+            };
+            // The client may have an exactly-once message, and then takes the
+            // next one under its id for the same: the exchange is ended first.
+            let exchange = sent.qos == QoS::ExactlyOnce;
+            *message = None;
+            exchange
+        });
+        self.inflight.unacknowledged = unacknowledged;
+        let dropped = before - self.held();
+        self.dropped += u64::try_from(dropped).unwrap_or(u64::MAX);
+        dropped
     }
 
     /// How many messages the session holds for its return: its queue, and
@@ -504,6 +551,8 @@ impl BrokerState {
             session.online = None;
             session.kick.notify_one();
             session.keep(blocked.message, max_queued);
+        } else if session.may_not_have(&blocked.message) {
+            session.dropped += 1;
         } else if let Some(again) = session.deliver(&blocked.client_id, blocked.message, max_queued)
         {
             // A newer attachment took the session meanwhile, and its
@@ -549,6 +598,10 @@ impl Broker {
     /// it does afterwards changes the session), but only by the principal
     /// that owns it.
     ///
+    /// It keeps the session's filters without asking whether `principal` may
+    /// still have them: an [`MqttServer`](crate::mqtt::MqttServer) asks its
+    /// [`Authority`](crate::mqtt::Authority).
+    ///
     /// # Errors
     ///
     /// An empty client id, a client id another principal holds, or a new
@@ -556,9 +609,35 @@ impl Broker {
     /// [`BrokerLimits::max_sessions_per_principal`] or
     /// [`BrokerLimits::max_anonymous_sessions`].
     pub fn attach(&self, principal: &Principal, connect: Connect) -> Result<LocalBus, Refused> {
+        self.attach_asking(principal, connect, |_| true)
+    }
+
+    /// [`Self::attach`], where a session that is resumed keeps only the filters
+    /// that `may_subscribe` allows now.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::attach`].
+    pub(crate) fn attach_asking(
+        &self,
+        principal: &Principal,
+        connect: Connect,
+        may_subscribe: impl Fn(&str) -> bool,
+    ) -> Result<LocalBus, Refused> {
         if connect.client_id.is_empty() {
             return Err(Refused::EmptyClientId);
         }
+        // The application's answer may take its time, so the broker is free
+        // meanwhile. A filter that an older attachment adds until then was
+        // asked about as it did.
+        let filters: Vec<String> = match self.state().sessions.get(&connect.client_id) {
+            Some(session) if !connect.clean_session && session.owner == *principal => {
+                session.subscriptions.keys().cloned().collect()
+            }
+            _ => Vec::new(),
+        };
+        let withdrawn: Vec<String> =
+            filters.into_iter().filter(|filter| !may_subscribe(filter)).collect();
         let mut state = self.state();
         state.expire();
         match state.sessions.get(&connect.client_id) {
@@ -583,6 +662,7 @@ impl Broker {
         state.next_generation += 1;
         let generation = state.next_generation;
         let capacity = state.limits.max_queued.max(1);
+        let max_subscriptions = state.limits.max_subscriptions;
         // A clean session lasts as long as its connection (MQTT 3.1.1
         // §3.1.2.4): neither kind of attachment goes on with one.
         let goes_on = !connect.clean_session
@@ -601,6 +681,8 @@ impl Broker {
         let kick = Arc::clone(&session.kick);
         session.will = connect.will;
         session.away_since = None;
+        let taken = withdrawn.len();
+        let lost = if taken == 0 { 0 } else { session.withdraw(withdrawn, max_subscriptions) };
         let (sender, receiver) = mpsc::channel(capacity);
         while let Some(message) = session.queued.pop_front() {
             if let Err(mpsc::error::TrySendError::Full(message)) = sender.try_send(message) {
@@ -613,6 +695,13 @@ impl Broker {
         session.online = Some(sender);
         let session = session.identity;
         drop(state);
+        if taken > 0 {
+            rustnative_core::log::error(&format!(
+                "the MQTT client {:?} may no longer subscribe to {taken} of the filters its \
+                 session had: they were taken from it (messages dropped with them: {lost})",
+                connect.client_id
+            ));
+        }
         let incoming = Incoming {
             broker: self.clone(),
             client_id: connect.client_id.clone(),
@@ -796,6 +885,7 @@ impl LocalBus {
         {
             return false;
         }
+        session.withdrawn.remove(filter);
         session.subscriptions.insert(filter.to_owned(), qos);
         session.catching_up.insert(filter.to_owned(), CatchUp { qos, until, after: None });
         true
@@ -949,6 +1039,9 @@ impl LocalBus {
         if session.clean {
             return;
         }
+        let handed = messages.len();
+        messages.retain(|message| !session.may_not_have(message));
+        session.dropped += u64::try_from(handed - messages.len()).unwrap_or(u64::MAX);
         if session.generation != self.generation && session.online.is_some() {
             // A newer attachment holds the session: redeliver to it.
             for message in messages {

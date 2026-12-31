@@ -11,10 +11,11 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rustnative_sync::bus::{Broker, BrokerLimits, BusMessage, Connect, LocalBus, QoS};
-use rustnative_sync::mqtt::{Anonymous, MqttLimits, MqttServer, Packet};
+use rustnative_sync::bus::{Broker, BrokerLimits, BusMessage, Connect, LocalBus, Principal, QoS};
+use rustnative_sync::mqtt::{Anonymous, Authority, Login, MqttLimits, MqttServer, Packet};
 use tokio::io::{AsyncWriteExt, DuplexStream};
 use tokio::sync::mpsc::error::TryRecvError;
 
@@ -336,4 +337,144 @@ async fn each_message_arrives_once_wherever_the_connections_break() {
         assert_eq!(broker.dropped("subscriber"), 0);
     }
     assert!(failures.is_empty(), "{} of 300: {:?}", failures.len(), failures.first());
+}
+
+/// Lets anyone in, and to every filter but those it was told of since.
+#[derive(Clone, Default)]
+struct Withdrawn(Arc<Mutex<BTreeSet<&'static str>>>);
+
+impl Authority for Withdrawn {
+    fn authenticate(&self, _: &str, _: Option<&Login>) -> Option<Principal> {
+        Some(Principal::named("ada"))
+    }
+    fn may_publish(&self, _: &Principal, _: &str) -> bool {
+        true
+    }
+    fn may_subscribe(&self, _: &Principal, filter: &str) -> bool {
+        !self.0.lock().unwrap().contains(filter)
+    }
+}
+
+/// A connection of `device` with the filters `t/#` and `t/own`, whose
+/// authority can take one away.
+async fn withdrawing(broker: &Broker) -> (MqttServer, Withdrawn, DuplexStream) {
+    let withdrawn = Withdrawn::default();
+    let limits = MqttLimits { max_inflight: 2, ..MqttLimits::default() };
+    let server = MqttServer::new(broker.clone(), withdrawn.clone(), limits);
+    let mut device = open(&server, "device").await;
+    assert_eq!(next(&mut device).await, Some(ACCEPTED));
+    let filters = vec![("t/#".into(), QoS::ExactlyOnce), ("t/own".into(), QoS::ExactlyOnce)];
+    write(&mut device, &Packet::Subscribe { id: 1, filters }).await;
+    assert_eq!(next(&mut device).await, Some(Packet::SubAck { id: 1, granted: vec![2, 2] }));
+    (server, withdrawn, device)
+}
+
+fn to(topic: &str, payload: u8, qos: QoS) -> BusMessage {
+    BusMessage { topic: topic.into(), payload: vec![payload], qos, retain: false }
+}
+
+fn sent(topic: &str, payload: u8, qos: QoS, id: u16) -> Packet {
+    Packet::Publish { message: to(topic, payload, qos), id: Some(id), duplicate: false }
+}
+
+// A right that was withdrawn while the client was away held on: the filter
+// was asked about at SUBSCRIBE only, and the session kept it.
+#[tokio::test(start_paused = true)]
+async fn a_resumed_session_loses_a_filter_it_may_no_longer_have_and_what_waited_for_it() {
+    let broker = Broker::new();
+    let (server, withdrawn, mut device) = withdrawing(&broker).await;
+    broker.publish(&to("t/x", 1, QoS::ExactlyOnce));
+    broker.publish(&to("t/x", 2, QoS::AtLeastOnce));
+    assert_eq!(next(&mut device).await, Some(sent("t/x", 1, QoS::ExactlyOnce, 1)));
+    assert_eq!(next(&mut device).await, Some(sent("t/x", 2, QoS::AtLeastOnce, 2)));
+    // Neither is acknowledged when it goes, and more comes meanwhile.
+    drop(device);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    broker.publish(&to("t/x", 3, QoS::AtLeastOnce));
+    broker.publish(&to("t/own", 4, QoS::AtLeastOnce));
+
+    withdrawn.0.lock().unwrap().insert("t/#");
+    let mut device = open(&server, "device").await;
+    assert_eq!(next(&mut device).await, Some(RESUMED));
+    // The client may have the exactly-once message, and would take the next
+    // one under its id for it: so the exchange is ended, without the message.
+    assert_eq!(next(&mut device).await, Some(Packet::PubRel(1)));
+    assert_eq!(
+        next(&mut device).await,
+        Some(sent("t/own", 4, QoS::AtLeastOnce, 3)),
+        "still its own"
+    );
+    assert_eq!(next(&mut device).await, None, "nothing of what it may not read");
+    assert_eq!(broker.dropped("device"), 3);
+    write(&mut device, &Packet::PubComp(1)).await;
+    write(&mut device, &Packet::PubAck(3)).await;
+    broker.publish(&to("t/x", 5, QoS::AtLeastOnce));
+    assert_eq!(next(&mut device).await, None, "the filter is gone");
+
+    // The right alone does not bring it back; asking for it does.
+    withdrawn.0.lock().unwrap().clear();
+    drop(device);
+    let mut device = open(&server, "device").await;
+    assert_eq!(next(&mut device).await, Some(RESUMED));
+    broker.publish(&to("t/x", 6, QoS::AtLeastOnce));
+    assert_eq!(next(&mut device).await, None);
+    let filters = vec![("t/#".into(), QoS::AtLeastOnce)];
+    write(&mut device, &Packet::Subscribe { id: 2, filters }).await;
+    assert_eq!(next(&mut device).await, Some(Packet::SubAck { id: 2, granted: vec![1] }));
+    broker.publish(&to("t/x", 7, QoS::AtLeastOnce));
+    assert_eq!(next(&mut device).await, Some(sent("t/x", 7, QoS::AtLeastOnce, 4)));
+}
+
+// The same for what an older connection hands to the one that takes over.
+#[tokio::test(start_paused = true)]
+async fn a_connection_taken_over_hands_on_nothing_the_client_may_no_longer_read() {
+    let broker = Broker::new();
+    let (server, withdrawn, mut older) = withdrawing(&broker).await;
+    for payload in 1..=2 {
+        broker.publish(&to("t/own", payload, QoS::AtLeastOnce));
+        assert_eq!(
+            next(&mut older).await,
+            Some(sent("t/own", payload, QoS::AtLeastOnce, payload.into()))
+        );
+    }
+    // Its window is full: these wait in its buffer.
+    broker.publish(&to("t/x", 3, QoS::AtLeastOnce));
+    broker.publish(&to("t/own", 4, QoS::AtLeastOnce));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    withdrawn.0.lock().unwrap().insert("t/#");
+    let mut newer = open(&server, "device").await;
+    assert_eq!(next(&mut newer).await, Some(RESUMED));
+    for id in 1..=2 {
+        let Some(Packet::Publish { duplicate: true, .. }) = next(&mut newer).await else {
+            panic!("the unacknowledged ones come again")
+        };
+        write(&mut newer, &Packet::PubAck(id)).await;
+    }
+    assert_eq!(next(&mut newer).await, Some(sent("t/own", 4, QoS::AtLeastOnce, 3)));
+    assert_eq!(next(&mut newer).await, None);
+}
+
+// `docs/sync.md`: how a program has the rights of an open connection asked
+// again.
+#[tokio::test(start_paused = true)]
+async fn a_program_that_takes_the_session_over_ends_the_connection_and_loses_nothing() {
+    let broker = Broker::new();
+    let (server, withdrawn, mut device) = withdrawing(&broker).await;
+    withdrawn.0.lock().unwrap().insert("t/#");
+    broker.publish(&to("t/x", 1, QoS::AtLeastOnce));
+    let still = Some(sent("t/x", 1, QoS::AtLeastOnce, 1));
+    assert_eq!(next(&mut device).await, still, "an open connection is not asked about");
+    write(&mut device, &Packet::PubAck(1)).await;
+    assert_eq!(next(&mut device).await, None);
+
+    let connect = Connect { client_id: "device".into(), clean_session: false, will: None };
+    broker.attach(&Principal::named("ada"), connect).unwrap().disconnect();
+    assert!(Packet::read(&mut device).await.is_err(), "the connection is over");
+    broker.publish(&to("t/x", 2, QoS::AtLeastOnce));
+    broker.publish(&to("t/own", 3, QoS::AtLeastOnce));
+    let mut device = open(&server, "device").await;
+    assert_eq!(next(&mut device).await, Some(RESUMED));
+    assert_eq!(next(&mut device).await, Some(sent("t/own", 3, QoS::AtLeastOnce, 2)));
+    assert_eq!(next(&mut device).await, None);
 }

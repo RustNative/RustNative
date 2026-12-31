@@ -631,6 +631,19 @@ slept for example: it has to join again.
     session it is, so another principal cannot resume or wipe it. A
     reconnect under the same client id closes the older connection, which
     can no longer change the session or publish its will.
+    - What a client may subscribe to is asked when it subscribes, and again
+      for each filter of a persistent session when it comes back to it. A
+      filter it may no longer have is taken from the session then, with the
+      messages that waited for it and for no other one: they are never
+      delivered. They are counted in `Broker::dropped`, and the log has a line.
+      The client is not told, as MQTT has no word for it.
+    - **A connection that is open keeps its filters until it ends**, whatever
+      the `Authority` says meanwhile. To take a right away at once, end the
+      connection: `broker.attach(&principal, connect)` with the client's own
+      principal, its client id and `clean_session: false`, and drop what that
+      returns. Nothing is lost by it, and the client is asked about when it
+      connects again. What it may publish is asked for each message.
+    - `Broker::attach` itself asks nobody.
   - **Transport.** There is no TLS stack in the crate. `MqttServer::serve`
     serves plain TCP and refuses a listener beyond loopback unless
     `insecure_plaintext_beyond_loopback` is set; for TLS, the application
