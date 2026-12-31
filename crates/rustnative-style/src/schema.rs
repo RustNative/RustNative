@@ -54,3 +54,21 @@ pub fn check(what: &'static str, found: Option<impl Display>) -> Result<(), Othe
         _ => Ok(()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_of_another_version_is_refused_for_what_it_is() {
+        assert_eq!(check("a.toml", None::<u32>), Ok(()));
+        assert_eq!(check("a.toml", Some(SCHEMA)), Ok(()));
+        let refused = check("a.toml", Some(2)).map_err(|error| error.to_string());
+        assert_eq!(
+            refused,
+            Err("a.toml is written in schema 2, and this version of Rust Native reads schema 1: \
+                 use a version that reads it"
+                .to_owned())
+        );
+    }
+}

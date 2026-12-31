@@ -196,6 +196,11 @@ fn a_locale_writes_by_its_own_customs() {
     assert_eq!(["CLF", "UYW", "UYI"].map(minor_digits), [4, 4, 0]);
     assert_eq!(of("ko").time(19, 5, 9).unwrap(), "오후 7:05:09");
     assert_eq!(of("tr").percent(5.0), "%5");
+    // Nothing is no negative number, and 11 at night is an hour.
+    assert_eq!(of("en").number(0.0, 1), "0.0");
+    assert_eq!(of("en").percent(0.0), "0%");
+    assert_eq!(of("en").currency(0.0, "USD"), "$0.00");
+    assert_eq!(of("de").time(23, 5, 9).unwrap(), "23:05:09");
     assert_eq!(of("de").number(f64::NEG_INFINITY, 0), "-∞");
     assert_eq!(of("pl").long_date(2026, 9, 4).unwrap(), "piątek, 4 września 2026");
     assert_eq!(of("ja").long_date(2026, 9, 4).unwrap(), "2026年9月4日金曜日");

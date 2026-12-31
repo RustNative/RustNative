@@ -12,6 +12,7 @@
 )]
 
 use rustnative_style::design_tokens::import;
+use rustnative_style::family::{FontFamily, first_family};
 use rustnative_style::value::type_token;
 use rustnative_style::web::{font_families, value_css};
 use rustnative_style::{StyleProperty, StyleValue, Vocabulary};
@@ -126,4 +127,16 @@ fn a_backslash_before_cr_lf_continues_a_string() {
         let file = format!("@utility probe {{ {text}; }}\n@utility other {{ color: #00f; }}\n");
         assert!(Vocabulary::with_style_file(&file).is_ok(), "{file:?}");
     }
+}
+
+#[test]
+fn a_font_is_looked_up_by_the_first_family_of_its_list() {
+    let named = |name: &str| Some(FontFamily::Named(name.to_owned()));
+    assert_eq!(first_family("\"A, B\", serif"), named("A, B"));
+    assert_eq!(first_family("ui-monospace, Inter"), Some(FontFamily::Generic("ui-monospace")));
+    // No family list, as only a hand can write it: one name.
+    assert_eq!(first_family(" It's Font "), named("It's Font"));
+    assert_eq!(first_family(" "), None);
+    assert_eq!(FontFamily::Named("A, B".to_owned()).to_string(), "\"A, B\"");
+    assert_eq!(FontFamily::Generic("serif").to_string(), "serif");
 }

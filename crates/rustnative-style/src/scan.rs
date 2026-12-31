@@ -253,6 +253,13 @@ mod tests {
     }
 
     #[test]
+    fn a_blanked_comment_keeps_its_lines_and_its_length() {
+        let (blanked, unclosed) = blank_comments("a/*é\n*/b/*c");
+        assert_eq!(blanked, "a    \n  b   ");
+        assert_eq!(unclosed.map(|error| error.range), Some(9..12));
+    }
+
+    #[test]
     fn every_unbalanced_construct_is_an_error_spanned_to_it() {
         for (text, at) in [
             ("a: Foo's; b: c", 6),
@@ -269,6 +276,11 @@ mod tests {
             let scan = Scan::all(text);
             let first = scan.errors.first().map(|error| error.range.start);
             assert_eq!(first, Some(at), "{text}: {:?}", scan.errors);
+            // Of a bracket, the bracket alone.
+            if !text.contains(['\'', '"', '*']) {
+                let first = scan.errors.first().map(|error| error.range.end);
+                assert_eq!(first, Some(at + 1), "{text}: {:?}", scan.errors);
+            }
         }
         for newline in ["\n", "\r", "\x0c"] {
             let text = format!("a: 'x{newline}b: c");

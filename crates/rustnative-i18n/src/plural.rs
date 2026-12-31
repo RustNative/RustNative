@@ -449,4 +449,26 @@ mod tests {
         let parsed = Operands::parse("0.5000000000000000000").unwrap();
         assert!(parsed.f_big && !parsed.t_big && parsed.t == 5, "{parsed:?}");
     }
+
+    #[test]
+    fn a_relation_reads_each_operand() {
+        let holds = |relation: &str, number: &str| {
+            let relation = parse_relation(relation).expect(relation);
+            relation.holds(&Operands::parse(number).expect(number))
+        };
+        for relation in ["i = 1", "v = 2", "w = 1", "f = 50", "t = 5", "e = 0", "i % 10 != 2..9"] {
+            assert!(holds(relation, "1.50"), "{relation}");
+            assert!(!holds(relation, "2.1255c1") || relation.starts_with('i'), "{relation}");
+        }
+        assert!(holds("n = 3", "3.0") && !holds("n = 3", "3.5"));
+        // No number has a rest by 0: as if it did not ask for one.
+        assert!(holds("n % 0 = 3", "3") && !holds("n % 0 = 3", "4"));
+        assert!(parse_relation("x = 1").is_none());
+    }
+
+    #[test]
+    fn what_stands_between_ends_after_its_end() {
+        assert_eq!(between("-<a>x</a>y", 1, "<a>", "</a>"), Some(("x", 9)));
+        assert_eq!(between("-<a>x</a>y", 2, "<a>", "</a>"), None);
+    }
 }

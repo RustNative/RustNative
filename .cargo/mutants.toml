@@ -17,6 +17,19 @@ exclude_re = [
     'replace < with <= in Rect::size::extent',
     'replace > with >= in SizeMode::px',
     'replace < with <= in hsl_function',
+    # Another way to the same text: a weight written by the rule for all other
+    # values, a line said to begin at the break before it (white space is
+    # skipped), a name that no earlier token can have, the notes at the top of
+    # `formats.txt`, which no line of the table is like, and a text copied
+    # though nothing is cut from it.
+    'delete match arm \(StyleProperty::FontWeight, StyleValue::Number\(weight\)\) in value_css',
+    'replace \+ with \* in host_roles',
+    'replace match guard \*existing != variable with true in import',
+    'delete ! in table$',
+    'replace > with >= in Parser<.*>::pattern',
+    # A term this deep is refused where the catalogues are read.
+    'replace < with <= in Writer<.*>::term',
+    'replace \+ with \* in Writer<.*>::term',
 ]
 exclude_globs = ["**/tests/**", "**/device_tests/**", "examples/**", "fuzz/**"]
 timeout_multiplier = 3.0

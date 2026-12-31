@@ -296,3 +296,113 @@ fn a_refused_catalogue_names_its_file_and_line() {
     let refused = Catalogues::parse("pt-BR", &twice).unwrap_err();
     assert_eq!(refused.to_string(), "pt-BR.ftl: two catalogues are for the locale `pt-BR`");
 }
+
+#[test]
+fn a_name_is_of_letters_digits_and_two_signs() {
+    let bundle = parse("a-b_c1 = { $d-e_f2 } { -g-h_i3 }\n-g-h_i3 = G\n").unwrap();
+    let message = &bundle.messages["a-b_c1"];
+    assert_eq!(message.variables().into_keys().collect::<Vec<_>>(), ["d-e_f2"]);
+    assert_eq!(bundle.terms.into_keys().collect::<Vec<_>>(), ["g-h_i3"]);
+    for source in ["1a = x", "a.b = x", "a b = x", "-1 = x", "a = { $1 }", "a = { $-b }"] {
+        assert!(parse(source).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn a_text_is_read_to_its_end_and_no_further() {
+    let text = |source: &str| {
+        let locale = Catalogues::parse("en", &[("en", source)]).unwrap();
+        locale.format("en", "a", &[("n", 5.into())])
+    };
+    assert_eq!(text("a = One  \nb = x\n"), "One");
+    assert_eq!(text("a = { \"say \\\"hi\\\" \\\\\" }\n"), "say \"hi\" \\");
+    // A variant ends at the line of the next, or at the `}`.
+    assert_eq!(text("a = { $n ->\n    [one] One\n   *[other] Many\n\n    [two] Two\n}\n"), "Many");
+    assert_eq!(text("a = { $n ->\n    [one] One\n   *[other] Many }\n"), "Many");
+}
+
+#[test]
+fn what_stands_where_it_cannot_is_named() {
+    for (source, line, says) in [
+        ("a = x } y\n", 1, "closes nothing"),
+        ("a = x\n    [b] y\n", 2, "is a variant"),
+        ("a = { 5 }\n", 1, "`{ 5 }` is not a placeable"),
+        ("a = { b }\n", 1, "message references"),
+        ("a = { $n ->\n    two words\n}\n", 2, "`two words` is not a variant"),
+        ("a = { $n ->\n   *[one x\n}\n", 2, "never closed"),
+    ] {
+        let errors = parse(source).unwrap_err();
+        assert_eq!(errors[0].line, line, "{source:?}: {errors:?}");
+        assert!(errors[0].message.contains(says), "{source:?}: {errors:?}");
+        assert_eq!(errors[0].to_string(), format!("line {line}: {}", errors[0].message));
+    }
+}
+
+#[test]
+fn placeables_nest_32_deep_and_terms_too() {
+    let placeables = |depth: usize| {
+        let open = "{ $a ->\n *[x] ".repeat(depth);
+        parse(&format!("deep = {open}x{}\n", "\n }".repeat(depth)))
+    };
+    assert!(placeables(32).is_ok());
+    assert!(placeables(33).unwrap_err()[0].message.contains("nested too deeply"));
+    // Each term uses the one before it, which was measured already.
+    let terms = |depth: usize| {
+        let mut source = String::from("-t01 = end\n");
+        for term in 2..=depth {
+            source.extend([format!("-t{term:02} = {{ -t{:02} }}\n", term - 1)]);
+        }
+        source.extend([format!("m = {{ -t{depth:02} }}\n")]);
+        Catalogues::parse("en", &[("en", source.as_str())]).map(|all| all.format("en", "m", &[]))
+    };
+    assert_eq!(terms(32).unwrap(), "end");
+    let refused = terms(33).unwrap_err().to_string();
+    assert!(refused.contains("`-t33` nests terms more than 32 deep"), "{refused}");
+}
+
+#[test]
+fn a_catalogues_texts_may_come_to_8_mib_and_no_more() {
+    let all = |messages: usize| {
+        let mut source = format!("-t = {}\n", "x".repeat(64 * 1024));
+        source.extend((0..messages).map(|message| format!("m{message} = {{ -t }}\n")));
+        Catalogues::parse("en", &[("en", source.as_str())]).map(|_| ())
+    };
+    assert_eq!(all(128), Ok(()));
+    assert!(all(129).unwrap_err().to_string().contains("bytes in all"));
+}
+
+#[test]
+fn a_cycle_names_the_terms_that_are_in_it() {
+    let source = "-a = { -b }\n-b = { -c }\n-c = { -b }\n";
+    let refused = Catalogues::parse("en", &[("en", source)]).unwrap_err().to_string();
+    assert!(refused.contains("the terms `-b`, `-c` refer to each other"), "{refused}");
+}
+
+#[test]
+fn a_decimal_takes_the_variant_of_its_number() {
+    let source =
+        "a = { $n ->\n    [1e1] Written so\n    [2] Two\n    [5] Five\n   *[other] Many\n}\n";
+    let catalogues = Catalogues::parse("en", &[("en", source)]).unwrap();
+    let text = |value| catalogues.format("en", "a", &[("n", Arg::Decimal(value, 0))]);
+    // `1e1` is no number as Fluent writes one.
+    assert_eq!([2.0, 5.0, 7.0, 10.0].map(text), ["Two", "Five", "Many", "Many"]);
+}
+
+#[test]
+fn a_key_that_is_almost_a_number_is_text() {
+    for (key, plural) in
+        [("1.5", true), ("-1", true), ("1.x", false), (".5", false), ("x.5", false)]
+    {
+        let source = format!("a = {{ $n ->\n    [{key}] A\n   *[other] B\n}}\n");
+        let bundle = parse(&source).unwrap();
+        assert_eq!(bundle.messages["a"].selectors()["n"], plural, "{key}");
+    }
+}
+
+#[test]
+fn catalogues_say_what_they_hold() {
+    let text = "a = { $g ->\n    [f] Ihre\n   *[other] Seine\n}\n";
+    let catalogues = Catalogues::parse("en_us", &[("en_us", text), ("de", text)]).unwrap();
+    assert_eq!(catalogues.source(), "en-US");
+    assert_eq!(catalogues.locales().collect::<Vec<_>>(), ["de", "en-US"]);
+}

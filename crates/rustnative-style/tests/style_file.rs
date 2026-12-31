@@ -11,7 +11,7 @@
 use rustnative_style::sheet::{self, Item};
 use rustnative_style::{
     Condition, ConditionalDeclaration, Declaration, DeclarationSet, Fixed, Pointer, SetKind,
-    StyleError, StyleProperty, StyleValue, Vocabulary,
+    StyleError, StyleErrors, StyleProperty, StyleValue, Vocabulary,
 };
 
 fn errors(source: &str) -> Vec<StyleError> {
@@ -238,4 +238,28 @@ fn a_comment_in_a_declaration_value_is_ignored() {
     let lowered = Vocabulary::defaults().resolve_declarations_sourced(text).unwrap();
     let sources: Vec<&str> = lowered.iter().map(|(_, range)| &text[range.clone()]).collect();
     assert_eq!(sources, ["padding-top: 4px", "color: #f00"]);
+}
+
+#[test]
+fn an_error_stands_at_what_it_is_about() {
+    for (source, at) in [
+        ("@theme { }\n.card { gap: 1px; }", 11..17),
+        ("@utility y { gap: 1px; }\n@utility y { gap: 2px; }", 34..35),
+        ("@theme { }\n@utility m-* { gap: 1px; }", 20..23),
+        ("@utility a { gap: 1px; @apply p-4  no-such; }", 35..42),
+    ] {
+        let found: Vec<_> = errors(source).into_iter().map(|error| error.range).collect();
+        assert_eq!(found, [at], "{source}");
+    }
+}
+
+#[test]
+fn errors_are_said_one_after_another() {
+    let of = |messages: &[&str]| {
+        let error = |message: &&str| StyleError { message: (*message).to_owned(), range: 0..0 };
+        StyleErrors::from(messages.iter().map(error).collect::<Vec<_>>())
+    };
+    assert_eq!(of(&["one"]).to_string(), "one");
+    assert_eq!(of(&["one", "two", "three"]).to_string(), "one; two; three");
+    assert_eq!(of(&["one", "two"]).errors().len(), 2);
 }

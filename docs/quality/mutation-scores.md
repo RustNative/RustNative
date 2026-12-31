@@ -36,6 +36,11 @@ Looked at one by one, each put in by hand (2026-12-31). They stay in the list of
 the missed: a pattern in `.cargo/mutants.toml` would hide others of the same
 function and operator that the tests do notice.
 
+| In `rustnative-i18n` | Why |
+| --- | --- |
+| `normalize_locale`: `part.len() != 3` for a region of digits | digits are the same in capitals |
+| `normalize_locale`: `index >= 0` | only a tag that is private from its first letter (`x-us`) is written otherwise, and then as the standard has it; its catalogue is found either way |
+
 | In `rustnative-webgen` | Why |
 | --- | --- |
 | `holds_mut`: without the arm for a `Result`, or with `&&` in it | a `Result` that holds a `&mut` is refused where it is made. The arm stays, so that this file does not depend on that |

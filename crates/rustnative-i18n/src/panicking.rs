@@ -194,6 +194,19 @@ mod tests {
 
     thread_local! {
         static DROPPED: Cell<usize> = const { Cell::new(0) };
+        /// What [`report_with`]'s function was told on this thread.
+        static TOLD: Cell<Option<String>> = const { Cell::new(None) };
+        /// What [`Asks`] was answered.
+        static ANSWERED: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+
+    /// Asks in its drop whether the thread unwinds for a cancellation.
+    struct Asks;
+
+    impl Drop for Asks {
+        fn drop(&mut self) {
+            ANSWERED.set(Some(is_cancelling()));
+        }
     }
 
     /// A payload whose drop panics, with one that does the same as often as
@@ -260,5 +273,55 @@ mod tests {
             text(catch(true, false, || panic_any(7_u8))),
             "Caught(\"a payload that is no text\")"
         );
+    }
+
+    #[test]
+    fn a_payloads_own_panic_is_told_to_the_report() {
+        report_with(|text| TOLD.set(Some(text.to_owned())));
+        report_with(|_| TOLD.set(Some("a second report".to_owned())));
+        drop(bomb(0));
+        assert_eq!(TOLD.take().as_deref(), Some("the payload's own drop"));
+    }
+
+    #[test]
+    fn a_thread_knows_what_it_is_running_under() {
+        let here = || (is_contained(), is_deferred(), entry());
+        let caught = |contains, deferred| catch(contains, deferred, here).expect("no panic");
+        assert_eq!(here(), (false, false, None));
+        assert_eq!(caught(true, false), (true, false, None));
+        assert_eq!(caught(false, true), (false, true, None));
+        // The innermost decides, and what it asked nobody the one around it.
+        let inner = || guarded("inner", None, here).expect("no panic");
+        assert_eq!(inner(), (true, false, Some(("inner", None))));
+        for policy in [true, false] {
+            let outer = guarded("outer", Some(policy), || (here(), inner())).expect("no panic");
+            assert_eq!(outer.0, (policy, false, Some(("outer", Some(policy)))));
+            assert_eq!(outer.1, (true, false, Some(("inner", Some(policy)))));
+        }
+        assert_eq!(here(), (false, false, None));
+    }
+
+    #[test]
+    fn a_cancellation_is_one_only_while_it_unwinds() {
+        let asked_in_a_panic = |cancelling| {
+            let caught: Result<(), Caught> = catch(true, false, || {
+                let _asks = Asks;
+                set_cancelling(cancelling);
+                panic!("on the way out");
+            });
+            assert!(caught.is_err() && !is_cancelling());
+            ANSWERED.take()
+        };
+        assert_eq!(asked_in_a_panic(true), Some(true));
+        assert_eq!(asked_in_a_panic(false), Some(false));
+        // One that never came to unwind is over with the next catch.
+        set_cancelling(true);
+        assert!(!is_cancelling());
+        assert!(catch(true, false, || ()).is_ok());
+        let _ended = catch_unwind(|| {
+            let _asks = Asks;
+            panic!("another");
+        });
+        assert_eq!(ANSWERED.take(), Some(false));
     }
 }

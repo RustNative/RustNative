@@ -226,3 +226,114 @@ pub fn token_table(theme: &ProjectTheme, krate: &TokenStream) -> TokenStream {
     });
     quote!(#path::TokenTable::defaults() #(.without_namespace(#cleared))* #(.without(#removed))* #(#set)*)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Vocabulary;
+
+    /// `tokens` with no white space, and without the path of the model.
+    fn text(tokens: &TokenStream) -> String {
+        let text: String = tokens.to_string().split_whitespace().collect();
+        text.replace("k::style::decl::", "").replace("::std::borrow::Cow::Borrowed", "")
+    }
+
+    #[test]
+    fn a_value_is_written_as_what_constructs_it() {
+        for (declaration, written) in [
+            ("color: #01020304", "StyleValue::Color(Color::rgba(1u8,2u8,3u8,4u8))"),
+            ("width: 1.5px", "StyleValue::Length(Length::Px(Fixed::from_milli(1500i32)))"),
+            ("width: 2rem", "StyleValue::Length(Length::Rem(Fixed::from_milli(2000i32)))"),
+            ("width: 3em", "StyleValue::Length(Length::Em(Fixed::from_milli(3000i32)))"),
+            ("opacity: 0.5", "StyleValue::Number(Fixed::from_milli(500i32))"),
+            ("width: auto", "StyleValue::Keyword(Keyword::Auto)"),
+            ("width: 100%", "StyleValue::Keyword(Keyword::Fill)"),
+            ("align-self: start", "StyleValue::Keyword(Keyword::Start)"),
+            ("align-self: center", "StyleValue::Keyword(Keyword::Center)"),
+            ("align-self: end", "StyleValue::Keyword(Keyword::End)"),
+            ("align-self: stretch", "StyleValue::Keyword(Keyword::Stretch)"),
+            ("overflow: visible", "StyleValue::Keyword(Keyword::Visible)"),
+            ("overflow: hidden", "StyleValue::Keyword(Keyword::Clip)"),
+            ("overflow: scroll", "StyleValue::Keyword(Keyword::Scroll)"),
+            ("display: none", "StyleValue::Keyword(Keyword::Hidden)"),
+            ("display: flex", "StyleValue::Keyword(Keyword::Shown)"),
+            ("font-family: serif", "StyleValue::Family((\"serif\"))"),
+            ("color: var(--color-black)", "StyleValue::Token((\"color-black\"))"),
+            (
+                "gap: calc(var(--spacing) * 2)",
+                "StyleValue::Scaled((\"spacing\"),Fixed::from_milli(2000i32))",
+            ),
+            (
+                "color: color-mix(in oklab, var(--color-black) 50%, transparent)",
+                "StyleValue::Faded((\"color-black\"),50u8)",
+            ),
+            (
+                "box-shadow: inset 1px 2px 3px 4px #000",
+                "StyleValue::Shadow((&[ShadowLayer{x:Fixed::from_milli(1000i32),\
+                 y:Fixed::from_milli(2000i32),blur:Fixed::from_milli(3000i32),\
+                 spread:Fixed::from_milli(4000i32),color:Color::rgba(0u8,0u8,0u8,255u8),inset:true}]))",
+            ),
+        ] {
+            let lowered = Vocabulary::defaults().resolve_declarations(declaration);
+            let lowered = lowered.unwrap_or_else(|errors| panic!("{declaration}: {errors:?}"));
+            let tokens = value(&lowered[0].declaration.value, &quote!(k));
+            let written: String = written.split_whitespace().collect();
+            assert_eq!(text(&tokens), written, "{declaration}");
+        }
+        let computed = StyleValue::Computed(Length::Px(Fixed::ONE));
+        let written = "StyleValue::Computed(Length::Px(Fixed::from_milli(1000i32)))";
+        assert_eq!(text(&value(&computed, &quote!(k))), written);
+    }
+
+    #[test]
+    fn a_set_is_written_with_its_conditions_and_sources() {
+        let some =
+            |part: &str, value: &str| format!("{part}:::core::option::Option::Some({value})");
+        for (variant, part, value) in [
+            ("hover", "state", "State::Hover"),
+            ("focus", "state", "State::Focus"),
+            ("focus-visible", "state", "State::FocusVisible"),
+            ("active", "state", "State::Active"),
+            ("disabled", "state", "State::Disabled"),
+            ("dark", "scheme", "Scheme::Dark"),
+            ("light", "scheme", "Scheme::Light"),
+            ("md", "min_width", "768u32"),
+            ("ltr", "direction", "Direction::Ltr"),
+            ("rtl", "direction", "Direction::Rtl"),
+            ("motion-safe", "reduced_motion", "false"),
+            ("motion-reduce", "reduced_motion", "true"),
+            ("pointer-fine", "pointer", "Pointer::Fine"),
+            ("pointer-coarse", "pointer", "Pointer::Coarse"),
+        ] {
+            let light = "@custom-variant light (@media (prefers-color-scheme: light));";
+            let lowered = Vocabulary::with_style_file(light)
+                .and_then(|vocabulary| vocabulary.resolve_classes(&format!("{variant}:bg-black")))
+                .unwrap_or_else(|errors| panic!("{variant}: {errors:?}"));
+            let set = |sources: &[String], declared| {
+                text(&declaration_set(&lowered, sources, declared, &quote!(k), &quote!(first;)))
+            };
+            let written = set(&["a b".to_owned()], true);
+            assert!(written.starts_with("{first;staticDECLARATIONS:"), "{written}");
+            assert!(written.contains(&some(part, value)), "{variant}: {written}");
+            assert_eq!(written.matches("Option::None").count(), 5, "{variant}: {written}");
+            assert!(written.contains("property:StyleProperty::Background,value:StyleValue::Token"));
+            assert!(written.contains("SOURCES:[&str;1usize]=[\"ab\"];"), "{written}");
+            assert!(written.contains("SetKind::Declarations"), "{written}");
+            let written = set(&[], false);
+            assert!(written.contains("SOURCES:[&str;0usize]=[];"), "{written}");
+            assert!(written.contains("SetKind::Classes"), "{written}");
+        }
+    }
+
+    #[test]
+    fn a_theme_is_written_as_its_changes() {
+        let source = "@theme { --color-*: initial; --shadow-md: initial; --color-ink: #010203; }";
+        let vocabulary = Vocabulary::with_style_file(source);
+        let vocabulary = vocabulary.unwrap_or_else(|errors| panic!("{errors:?}"));
+        assert_eq!(
+            text(&token_table(&vocabulary.project_theme(), &quote!(k))),
+            "TokenTable::defaults().without_namespace(\"color-\").without(\"shadow-md\")\
+             .with(\"color-ink\",StyleValue::Color(Color::rgba(1u8,2u8,3u8,255u8)))"
+        );
+    }
+}

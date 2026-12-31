@@ -332,6 +332,7 @@ mod tests {
     fn no_capability_text_has_a_run_of_spaces() {
         let mut texts = Vec::new();
         for table in [WINDOWS, LINUX, ANDROID, HEADLESS, WEB, TUI] {
+            assert_eq!(table.rows().count(), StyleProperty::ALL.len());
             for (_, support) in table.rows() {
                 if let StyleSupport::Approximated(text) | StyleSupport::Unavailable(text) = support
                 {

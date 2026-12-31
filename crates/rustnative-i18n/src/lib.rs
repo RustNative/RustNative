@@ -1672,6 +1672,16 @@ mod tests {
     }
 
     #[test]
+    fn a_variant_and_a_second_language_are_no_region() {
+        assert_eq!(normalize_locale("CA-es-Valencia"), "ca-ES-valencia");
+        assert_eq!(normalize_locale("zh-Yue-hk"), "zh-yue-HK");
+        for (tag, language) in [("de-1996", "de"), ("ca-valencia", "ca"), ("zh-yue", "zh")] {
+            assert_eq!(names(tag), [vec![tag.to_owned()], vec![language.to_owned()]]);
+        }
+        assert_eq!(names("de-DE-1996")[0], ["de-DE-1996", "de-DE"]);
+    }
+
+    #[test]
     fn tags_are_normalized_and_fall_back_within_their_script() {
         assert_eq!(normalize_locale("zh_hant_tw"), "zh-Hant-TW");
         assert_eq!(normalize_locale("es-419"), "es-419");

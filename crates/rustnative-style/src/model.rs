@@ -885,6 +885,49 @@ mod tests {
         assert_eq!(dark_md.to_string(), "dark:min-[768px]:");
     }
 
+    #[test]
+    fn a_condition_of_one_part_holds_where_that_part_does() {
+        let env = ConditionEnv {
+            scheme: Scheme::Dark,
+            width: 640,
+            direction: Direction::Rtl,
+            reduced_motion: true,
+            pointer: Pointer::Coarse,
+        };
+        let always = Condition::ALWAYS;
+        assert!(always.holds_in(&env) && !always.reads_environment());
+        for (holds, fails) in [
+            (
+                Condition { scheme: Some(Scheme::Dark), ..always },
+                Condition { scheme: Some(Scheme::Light), ..always },
+            ),
+            (
+                Condition { min_width: Some(640), ..always },
+                Condition { min_width: Some(641), ..always },
+            ),
+            (
+                Condition { direction: Some(Direction::Rtl), ..always },
+                Condition { direction: Some(Direction::Ltr), ..always },
+            ),
+            (
+                Condition { reduced_motion: Some(true), ..always },
+                Condition { reduced_motion: Some(false), ..always },
+            ),
+            (
+                Condition { pointer: Some(Pointer::Coarse), ..always },
+                Condition { pointer: Some(Pointer::Fine), ..always },
+            ),
+        ] {
+            assert!(holds.holds_in(&env) && !fails.holds_in(&env), "{holds} {fails}");
+            assert!(holds.reads_environment(), "{holds}");
+            assert_eq!(holds.and(holds), Some(holds));
+            // Only two widths hold together: at the larger.
+            assert_eq!(holds.and(fails), fails.min_width.map(|_| fails), "{holds} {fails}");
+        }
+        // A state is the node's own.
+        assert!(!Condition { state: Some(State::Hover), ..always }.reads_environment());
+    }
+
     // L1-F1/F2/F3: the documented order, slot by slot, and a stacked
     // variant after each of its parts.
     #[test]
@@ -948,6 +991,15 @@ mod tests {
         let order: Vec<usize> =
             DeclarationSet::from_static(&DECLARATIONS).applied().iter().map(|(i, _)| *i).collect();
         assert_eq!(order, [1, 2, 0]);
+        let set = DeclarationSet::from_static(&DECLARATIONS);
+        assert_eq!(set.to_string(), "min-[768px]:opacity: 1; opacity: 0; opacity: 0.5");
+        assert_eq!(set.source(0), None);
+        assert!(set.reads_environment());
+        let (_, always) = DECLARATIONS.split_at(1);
+        let set = DeclarationSet::from_sources(always, &["a", "b"], SetKind::Declarations);
+        assert_eq!([0, 1, 2].map(|at| set.source(at)), [Some("a"), Some("b"), None]);
+        assert_eq!(set.kind(), SetKind::Declarations);
+        assert!(!set.reads_environment());
     }
 
     #[test]
