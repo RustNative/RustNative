@@ -445,7 +445,7 @@ impl PenReading {
         let mask = pen.penMask;
         Self {
             // Pen pressure is reported in 0..=1024.
-            pressure: (mask & PRESSURE != 0).then(|| pen.pressure as f32 / 1024.0),
+            pressure: (mask & PRESSURE != 0).then_some(pen.pressure as f32 / 1024.0),
             tilt: (mask & (TILT_X | TILT_Y) != 0).then_some((pen.tiltX as f32, pen.tiltY as f32)),
             rotation: (mask & ROTATION != 0).then_some(pen.rotation as f32),
         }

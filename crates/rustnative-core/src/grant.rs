@@ -158,6 +158,131 @@ impl<S: ?Sized> Granted<S> {
     }
 }
 
+/// An [`crate::services::HttpService`] that refuses requests to origins
+/// the scope was not granted — checked at each call, so a URL built at run
+/// time gets no further than a literal one — and follows redirects itself
+/// (the inner service is asked not to), checking every hop before it is
+/// requested, so a granted server cannot redirect the scope to an origin
+/// it was not granted (`L3-F35`). The hops share the request's one time
+/// limit: each is given what the ones before it left (`L3-F36`).
+struct OriginGuard {
+    inner: std::sync::Arc<dyn crate::services::HttpService>,
+    clock: std::sync::Arc<dyn crate::clock::Clock>,
+    grants: GrantSet,
+}
+
+#[async_trait::async_trait]
+impl crate::services::HttpService for OriginGuard {
+    async fn execute(
+        &self,
+        request: crate::services::HttpRequest,
+    ) -> Result<crate::services::HttpResponse, crate::services::ServiceError> {
+        let follow = request.redirect_policy() == crate::services::Redirects::Follow;
+        let ends = self.clock.now().saturating_add(request.time_limit());
+        let mut request = request.redirects(crate::services::Redirects::Stop);
+        let mut hops = 0;
+        loop {
+            if !self.grants.allows_url(request.url()) {
+                // The origin alone: a path or a query can hold a secret.
+                let to = origin(request.url()).map_or_else(
+                    || "a URL without one clear host".to_owned(),
+                    |(scheme, host, port)| format!("{scheme}://{host}:{port}"),
+                );
+                return Err(crate::services::ServiceError::new(format!(
+                    "not granted: {to} is outside this scope's origins"
+                )));
+            }
+            let left = ends.saturating_sub(self.clock.now());
+            if left.is_zero() {
+                return Err(crate::services::ServiceError::new("the request timed out"));
+            }
+            let response = self.inner.execute(request.clone().timeout(left)).await?;
+            let next = if follow { request.redirected(&response) } else { None };
+            let Some(next) = next else { return Ok(response) };
+            hops += 1;
+            if hops > crate::services::HttpRequest::MAX_REDIRECTS {
+                return Err(crate::services::ServiceError::new(format!(
+                    "more than {} redirects",
+                    crate::services::HttpRequest::MAX_REDIRECTS
+                )));
+            }
+            request = next?;
+        }
+    }
+}
+
+/// The services one part of an application may reach: what
+/// [`crate::Services::scoped`] returns.
+#[derive(Debug, Clone)]
+pub struct ScopedServices {
+    services: crate::services::Services,
+    grants: GrantSet,
+}
+
+impl ScopedServices {
+    pub(crate) fn new(services: crate::services::Services, grants: GrantSet) -> Self {
+        Self { services, grants }
+    }
+
+    /// The grants this scope holds.
+    #[must_use]
+    pub const fn grants(&self) -> &GrantSet {
+        &self.grants
+    }
+
+    /// The clipboard, if granted and present.
+    #[must_use]
+    pub fn clipboard(&self) -> Option<Granted<dyn crate::services::ClipboardService>> {
+        self.grants
+            .allows(&Grant::Clipboard)
+            .then(|| self.services.clipboard().cloned().map(Granted::new))
+            .flatten()
+    }
+
+    /// HTTP, if any origin is granted and the service is present. Each
+    /// request's origin is checked against the grant when it is made
+    /// (Milestone 51).
+    #[must_use]
+    pub fn http(&self) -> Option<Granted<dyn crate::services::HttpService>> {
+        let any_origin = self.grants.is_unrestricted()
+            || self.grants.grants().iter().any(|grant| matches!(grant, Grant::Origins(_)));
+        let http = any_origin.then(|| self.services.http().cloned()).flatten()?;
+        if self.grants.is_unrestricted() {
+            return Some(Granted::new(http));
+        }
+        Some(Granted::new(std::sync::Arc::new(OriginGuard {
+            inner: http,
+            clock: self.services.clock(),
+            grants: self.grants.clone(),
+        })))
+    }
+
+    /// The persisted-state store, if granted and present.
+    #[must_use]
+    pub fn state_store(&self) -> Option<Granted<dyn crate::persistence::StateStore>> {
+        self.grants
+            .allows(&Grant::StateStore)
+            .then(|| self.services.state_store().cloned().map(Granted::new))
+            .flatten()
+    }
+
+    /// The clock, which every scope may read: time is not a capability.
+    #[must_use]
+    pub fn clock(&self) -> std::sync::Arc<dyn crate::clock::Clock> {
+        self.services.clock()
+    }
+}
+
+impl crate::services::Services {
+    /// These services as seen through `grants`: only what the grants cover
+    /// is obtainable (see [`crate::grant`]). How a third-party package is
+    /// handed services.
+    #[must_use]
+    pub fn scoped(&self, grants: GrantSet) -> ScopedServices {
+        ScopedServices::new(self.clone(), grants)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,130 +468,5 @@ mod tests {
         // Without a limit it is the number of redirects that ends it.
         let (error, given) = ask(std::time::Duration::MAX);
         assert!(error.contains("redirects") && given.len() == 6, "{error}: {given:?}");
-    }
-}
-
-/// An [`crate::services::HttpService`] that refuses requests to origins
-/// the scope was not granted — checked at each call, so a URL built at run
-/// time gets no further than a literal one — and follows redirects itself
-/// (the inner service is asked not to), checking every hop before it is
-/// requested, so a granted server cannot redirect the scope to an origin
-/// it was not granted (`L3-F35`). The hops share the request's one time
-/// limit: each is given what the ones before it left (`L3-F36`).
-struct OriginGuard {
-    inner: std::sync::Arc<dyn crate::services::HttpService>,
-    clock: std::sync::Arc<dyn crate::clock::Clock>,
-    grants: GrantSet,
-}
-
-#[async_trait::async_trait]
-impl crate::services::HttpService for OriginGuard {
-    async fn execute(
-        &self,
-        request: crate::services::HttpRequest,
-    ) -> Result<crate::services::HttpResponse, crate::services::ServiceError> {
-        let follow = request.redirect_policy() == crate::services::Redirects::Follow;
-        let ends = self.clock.now().saturating_add(request.time_limit());
-        let mut request = request.redirects(crate::services::Redirects::Stop);
-        let mut hops = 0;
-        loop {
-            if !self.grants.allows_url(request.url()) {
-                // The origin alone: a path or a query can hold a secret.
-                let to = origin(request.url()).map_or_else(
-                    || "a URL without one clear host".to_owned(),
-                    |(scheme, host, port)| format!("{scheme}://{host}:{port}"),
-                );
-                return Err(crate::services::ServiceError::new(format!(
-                    "not granted: {to} is outside this scope's origins"
-                )));
-            }
-            let left = ends.saturating_sub(self.clock.now());
-            if left.is_zero() {
-                return Err(crate::services::ServiceError::new("the request timed out"));
-            }
-            let response = self.inner.execute(request.clone().timeout(left)).await?;
-            let next = if follow { request.redirected(&response) } else { None };
-            let Some(next) = next else { return Ok(response) };
-            hops += 1;
-            if hops > crate::services::HttpRequest::MAX_REDIRECTS {
-                return Err(crate::services::ServiceError::new(format!(
-                    "more than {} redirects",
-                    crate::services::HttpRequest::MAX_REDIRECTS
-                )));
-            }
-            request = next?;
-        }
-    }
-}
-
-/// The services one part of an application may reach: what
-/// [`crate::Services::scoped`] returns.
-#[derive(Debug, Clone)]
-pub struct ScopedServices {
-    services: crate::services::Services,
-    grants: GrantSet,
-}
-
-impl ScopedServices {
-    pub(crate) fn new(services: crate::services::Services, grants: GrantSet) -> Self {
-        Self { services, grants }
-    }
-
-    /// The grants this scope holds.
-    #[must_use]
-    pub const fn grants(&self) -> &GrantSet {
-        &self.grants
-    }
-
-    /// The clipboard, if granted and present.
-    #[must_use]
-    pub fn clipboard(&self) -> Option<Granted<dyn crate::services::ClipboardService>> {
-        self.grants
-            .allows(&Grant::Clipboard)
-            .then(|| self.services.clipboard().cloned().map(Granted::new))
-            .flatten()
-    }
-
-    /// HTTP, if any origin is granted and the service is present. Each
-    /// request's origin is checked against the grant when it is made
-    /// (Milestone 51).
-    #[must_use]
-    pub fn http(&self) -> Option<Granted<dyn crate::services::HttpService>> {
-        let any_origin = self.grants.is_unrestricted()
-            || self.grants.grants().iter().any(|grant| matches!(grant, Grant::Origins(_)));
-        let http = any_origin.then(|| self.services.http().cloned()).flatten()?;
-        if self.grants.is_unrestricted() {
-            return Some(Granted::new(http));
-        }
-        Some(Granted::new(std::sync::Arc::new(OriginGuard {
-            inner: http,
-            clock: self.services.clock(),
-            grants: self.grants.clone(),
-        })))
-    }
-
-    /// The persisted-state store, if granted and present.
-    #[must_use]
-    pub fn state_store(&self) -> Option<Granted<dyn crate::persistence::StateStore>> {
-        self.grants
-            .allows(&Grant::StateStore)
-            .then(|| self.services.state_store().cloned().map(Granted::new))
-            .flatten()
-    }
-
-    /// The clock, which every scope may read: time is not a capability.
-    #[must_use]
-    pub fn clock(&self) -> std::sync::Arc<dyn crate::clock::Clock> {
-        self.services.clock()
-    }
-}
-
-impl crate::services::Services {
-    /// These services as seen through `grants`: only what the grants cover
-    /// is obtainable (see [`crate::grant`]). How a third-party package is
-    /// handed services.
-    #[must_use]
-    pub fn scoped(&self, grants: GrantSet) -> ScopedServices {
-        ScopedServices::new(self.clone(), grants)
     }
 }

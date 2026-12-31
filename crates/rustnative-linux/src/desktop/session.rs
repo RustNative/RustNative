@@ -156,15 +156,13 @@ impl Session {
         let desktop = set("XDG_CURRENT_DESKTOP")
             .or_else(|| set("XDG_SESSION_DESKTOP"))
             .or_else(|| set("DESKTOP_SESSION"))
-            .map_or_else(
+            .map_or(
                 // WSLg sets none of the desktop variables: its compositor
                 // is not a desktop shell.
-                || {
-                    if wsl && wslg_mount {
-                        DesktopEnvironment::Wslg
-                    } else {
-                        DesktopEnvironment::Unknown
-                    }
+                if wsl && wslg_mount {
+                    DesktopEnvironment::Wslg
+                } else {
+                    DesktopEnvironment::Unknown
                 },
                 |names| DesktopEnvironment::from_names(&names),
             );

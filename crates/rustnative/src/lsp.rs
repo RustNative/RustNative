@@ -1100,7 +1100,7 @@ pub(crate) fn serve(server: &str) -> Result<()> {
         });
     };
 
-    let mut reader = BufReader::new(std::io::stdin());
+    let mut reader = std::io::stdin().lock();
     let mut talk = || -> std::io::Result<()> {
         while let Some(message) = read_message(&mut reader)? {
             let exiting = message.get("method").and_then(Value::as_str) == Some("exit");
@@ -1159,7 +1159,7 @@ pub(crate) fn serve(server: &str) -> Result<()> {
 /// Never in practice; stdin/stdout failures end it.
 #[allow(clippy::unnecessary_wraps, reason = "the same shape as every other command handler")]
 pub(crate) fn echo_server() -> Result<()> {
-    let mut reader = BufReader::new(std::io::stdin());
+    let mut reader = std::io::stdin().lock();
     let mut out = std::io::stdout();
     while let Ok(Some(message)) = read_message(&mut reader) {
         let method = message.get("method").and_then(Value::as_str).unwrap_or("");

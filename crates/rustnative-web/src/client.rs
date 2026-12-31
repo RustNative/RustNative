@@ -2256,6 +2256,7 @@ mod parse_tests {
 
 #[cfg(test)]
 mod topic_tests {
+    use std::pin::pin;
     use std::sync::{Arc, PoisonError, mpsc};
     use std::task::{Context, Poll, Waker};
     use std::time::Duration;
@@ -2278,7 +2279,7 @@ mod topic_tests {
     /// The messages there are now, as the component's task takes them.
     fn heard<M: 'static>((channel, reply): &(Arc<Channel>, Reply<M>)) -> Vec<M> {
         std::iter::from_fn(|| {
-            let mut next = Box::pin(next_message(Arc::clone(channel), Arc::clone(reply)));
+            let mut next = pin!(next_message(Arc::clone(channel), Arc::clone(reply)));
             match next.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
                 Poll::Ready(message) => Some(message),
                 Poll::Pending => None,

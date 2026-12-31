@@ -543,6 +543,8 @@ fn without_store(display_name: &str, channel: &Arc<Channel>) -> Services {
 
 #[cfg(test)]
 mod tests {
+    use std::pin::pin;
+
     use super::*;
     use rustnative_core::{
         Component, Event, KeyCode, KeyModifiers, Node, NodeId, Size, Theme, Window,
@@ -622,12 +624,12 @@ mod tests {
         terminal.copy("local");
         drop(terminal.take_outbox());
         let clipboard = Osc52Clipboard::new(Arc::clone(&terminal));
-        let mut read = Box::pin(clipboard.read_text());
+        let mut read = pin!(clipboard.read_text());
         assert!(poll_once(read.as_mut()).is_none());
         assert_eq!(terminal.take_outbox(), b"\x1b]52;c;?\x07");
         terminal.clipboard_reply("from the terminal");
         assert_eq!(poll_once(read.as_mut()), Some(Ok(Some("from the terminal".to_owned()))));
-        let mut read = Box::pin(clipboard.read_text());
+        let mut read = pin!(clipboard.read_text());
         assert!(poll_once(read.as_mut()).is_none());
         terminal.expire_reads(Instant::now() + CLIPBOARD_READ_TIMEOUT * 2);
         assert_eq!(poll_once(read.as_mut()), Some(Ok(Some("from the terminal".to_owned()))));
@@ -644,10 +646,10 @@ mod tests {
     fn an_answer_is_as_old_as_its_question() {
         let terminal = channel(ClipboardSupport::ReadWrite, None);
         let clipboard = Osc52Clipboard::new(Arc::clone(&terminal));
-        let mut before = Box::pin(clipboard.read_text());
+        let mut before = pin!(clipboard.read_text());
         assert!(poll_once(before.as_mut()).is_none());
         terminal.copy("copied");
-        let mut after = Box::pin(clipboard.read_text());
+        let mut after = pin!(clipboard.read_text());
         assert!(poll_once(after.as_mut()).is_none());
         terminal.clipboard_reply("old");
         assert_eq!(poll_once(before.as_mut()), Some(Ok(Some("old".to_owned()))));
@@ -670,7 +672,7 @@ mod tests {
         for read in &mut reads {
             assert_eq!(poll_once(read.as_mut()), Some(Ok(Some("old".to_owned()))));
         }
-        let mut next = Box::pin(clipboard.read_text());
+        let mut next = pin!(clipboard.read_text());
         assert!(poll_once(next.as_mut()).is_none());
         assert_eq!(terminal.take_outbox(), b"\x1b]52;c;?\x07", "answered, so it asks again");
     }
@@ -738,7 +740,7 @@ mod tests {
         let refusing = channel(ClipboardSupport::Write, None);
         refusing.copy("ours");
         let clipboard = Osc52Clipboard::new(Arc::clone(&refusing));
-        let mut read = Box::pin(clipboard.read_text());
+        let mut read = pin!(clipboard.read_text());
         assert!(poll_once(read.as_mut()).is_none());
         refusing.clipboard_reply("");
         assert_eq!(poll_once(read.as_mut()), Some(Ok(Some("ours".to_owned()))));
@@ -875,7 +877,7 @@ mod tests {
     }
 
     fn futures_lite_block_on<F: Future>(future: F) -> F::Output {
-        let mut future = Box::pin(future);
+        let mut future = pin!(future);
         loop {
             if let Some(value) = poll_once(future.as_mut()) {
                 return value;
