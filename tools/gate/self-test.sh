@@ -96,23 +96,37 @@ FAKE
 
 # Wine runs what this build made, not what an earlier one left.
 cross_test() {
-    local at="$folder/cross" library
+    local at="$folder/cross" library name names file stuck
     library="$at/sysroot/lib/rustlib"
     mkdir -p "$library/src/rust/library" "$library/x86_64-pc-windows-gnu/lib"
     touch "$library/src/rust/library/Cargo.lock" "$library"/x86_64-pc-windows-gnu/lib/rs{begin,end}.o
     fake "$at" rustc <<< 'case "$*" in "--print sysroot") echo "$SYSROOT" ;; *) printf "commit-hash: 0\nrelease: 0\n" ;; esac'
-    fake "$at" wine <<< 'echo "running $1"; [ -n "${NO_TEST:-}" ] || echo "test a ... ok"'
+    fake "$at" wine <<< 'echo "running $*"; [ -n "${NO_TEST:-}" ] || echo "test a ... ok"'
+    fake "$at" timeout <<< '[ -z "${ENDS:-}" ] || { printf "test stuck ... "; exit "$ENDS"; }; echo "limit $3"; shift 3; "$@"'
     fake "$at" cargo <<'FAKE'
 [ "$1" = test ] || exit 0
 for name in $BUILT; do
     echo '{"reason":"compiler-artifact","target":{"name":"'"$name"'","kind":["lib"]},"profile":{"test":true},"executable":"/new/'"$name"'.exe"}'
 done
 FAKE
-    cross() { SYSROOT="$at/sysroot" PATH="$at:$PATH" BUILT="$1" NO_TEST="${2:-}" tools/windows-cross-test.sh 2>&1; }
+    cross() { SYSROOT="$at/sysroot" DISPLAY="${3-:0}" ENDS="${4:-}" PATH="$at:$PATH" BUILT="$1" NO_TEST="${2:-}" tools/windows-cross-test.sh 2>&1; }
     said="$(cross "rustnative_core rustnative_windows")" && [[ "$said" == *"running /new/rustnative_windows.exe"* ]] ||
         fail "windows-cross-test: does not run what was built: $said"
     cross rustnative_core > /dev/null && fail "windows-cross-test: is green without the backend's tests"
     cross "rustnative_core rustnative_windows" none > /dev/null && fail "windows-cross-test: is green where no test ran"
+    cross "rustnative_core rustnative_windows" "" "" > /dev/null && fail "windows-cross-test: runs without a display"
+    [ "$(grep -c '^limit 15m$' <<< "$said")" = 2 ] || fail "windows-cross-test: a test may hang for ever: $said"
+    stuck="$(cross "rustnative_core rustnative_windows" "" :0 124)" && fail "windows-cross-test: is green where a test hung"
+    [ "$(grep -c 'test stuck \.\.\.' <<< "$stuck")" = 2 ] || fail "windows-cross-test: does not say which test hung: $stuck"
+    # What is left out under Wine is there, and left out by its whole name.
+    [ "$(grep -c '^running /new/.* --exact --skip ' <<< "$said")" = 2 ] || fail "windows-cross-test: leaves out parts of names: $said"
+    names="$(grep -o -- '--skip [^ ]*' <<< "$said" | sort -u | cut -d' ' -f2)"
+    [ -n "$names" ] || fail "windows-cross-test: leaves nothing out"
+    for name in $names; do
+        file="${name%::tests::*}" file="src/${file//:://}.rs"
+        git grep -qw "fn ${name##*::}" -- "crates/rustnative-core/$file" "crates/rustnative-windows/$file" ||
+            fail "windows-cross-test: leaves out $name, which is no test"
+    done
     return 0
 }
 

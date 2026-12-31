@@ -742,14 +742,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-mingw-w64-x86-64 wine wine64 xvfb imagemagick
       - name: cross-compile + run tests under Wine
-        run: ./tools/windows-cross-test.sh
+        run: xvfb-run -a ./tools/windows-cross-test.sh
+      # `missing_const_for_thread_local` is allowed here only: with a `std`
+      # built from source it is raised at a `thread_local!` whose values are
+      # all `const { }` already.
       - name: cross-compile clippy under Wine's toolchain
         if: "!cancelled()"
         run: |
           RUSTC_BOOTSTRAP=1 cargo clippy \
             -Z build-std=core,alloc,std,panic_abort,test \
             --target x86_64-pc-windows-gnu --workspace --all-targets \
-            -- -D warnings
+            -- -D warnings -A clippy::missing_const_for_thread_local
 
   test-windows:
     name: build + test (windows, native backend)

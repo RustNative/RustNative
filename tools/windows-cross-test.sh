@@ -38,8 +38,8 @@
 #   4. `x86_64-w64-mingw32-gcc`/`-ld` (from `gcc-mingw-w64-x86-64`) do the
 #      actual linking, exactly as they would for any other Rust
 #      `windows-gnu` cross-compilation setup.
-#   5. The resulting PE32+ binaries are run under Wine. With an Xvfb virtual
-#      display available (`DISPLAY` pointing at it), Wine's real X11 driver
+#   5. The resulting PE32+ binaries are run under Wine, on the display that
+#      `DISPLAY` names (CI's is `xvfb-run`'s): Wine's real X11 driver
 #      loads and actual `CreateWindowExW` calls succeed — not just
 #      `cargo test`'s non-`#[cfg(windows)]` subset, but real native window
 #      creation, menu realization, and control layout, executed and,
@@ -54,13 +54,14 @@
 #
 # # Usage
 #   tools/windows-cross-test.sh              # build + cargo test under wine
+#   xvfb-run -a tools/windows-cross-test.sh  # the same without a display
 #   tools/windows-cross-test.sh --run-example  # also launch hello-label
 #                                               # under Xvfb and screenshot it
 #
 # # Requirements (all installed via apt in this project's dev environment)
 #   - gcc-mingw-w64-x86-64 (provides x86_64-w64-mingw32-gcc/-ld)
 #   - wine, wine64
-#   - xvfb, imagemagick (only for --run-example's screenshot)
+#   - a display, or xvfb for one; imagemagick for --run-example's screenshot
 #   - git (for the sparse/partial clones below)
 #   - network access to github.com/codeload.github.com (to fetch the
 #     matching library source) and crates.io (for this workspace's own
@@ -72,6 +73,12 @@ TARGET=x86_64-pc-windows-gnu
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
+
+# Said before the build, which takes minutes: without one every window fails.
+if [[ -z "${DISPLAY:-}" ]]; then
+    echo "error: Wine opens no window without a display: xvfb-run -a $0" >&2
+    exit 1
+fi
 
 SYSROOT="$(rustc --print sysroot)"
 LIBRARY_SRC="$SYSROOT/lib/rustlib/src/rust/library"
@@ -159,10 +166,54 @@ executables="$(RUSTC_BOOTSTRAP=1 cargo test --no-run --message-format=json-rende
     -Z build-std=core,alloc,std,panic_abort,test \
     --target "$TARGET" --workspace --all-targets |
     python3 -I tools/gate/test-binaries.py rustnative_core rustnative_windows)"
+# Tests of what Wine does not do as Windows does, so that they say nothing of
+# our code here. Left out by their whole names, and only here: on Windows all
+# of them run (`test-windows`). The reasons are read in the source of Wine
+# 10.0, which the runner's Ubuntu has.
+WINE_DIFFERS=(
+    # `mklink /J` makes no junction ("currently not supported"), and fails.
+    grant::tests::a_dangling_link_out_of_the_grant_is_refused
+    native::single_instance::tests::a_running_version_of_this_installation_is_this_application
+    update::folders::tests::a_junction_in_a_leftover_goes_without_what_it_leads_to
+    # A write moves a file's time although its handle was told to keep it: a
+    # time of -1 is taken for "none given".
+    fs::tests::nothing_moves_the_time_of_a_written_file_but_another_writer
+    # No file is put in the place of one that somebody has open, however it
+    # was opened ("can't replace an opened file").
+    services::hosted::tests::writing_a_document_replaces_it_instead_of_rewriting_it_in_place
+    # A folder is renamed although a file in it is open: only what stands at
+    # the new name is looked at.
+    update::folders::tests::a_version_that_cannot_be_replaced_comes_back
+    update::folders::tests::older_versions_go_whole_or_not_at_all
+    # There is no `DeleteAppContainerProfile`, and the call ends the whole
+    # test program: every test that makes a container.
+    isolated::tests::a_dead_owners_container_is_swept_and_a_living_ones_kept
+    isolated::tests::a_dropped_worker_is_killed
+    isolated::tests::a_dropped_worker_leaves_no_container_behind
+    isolated::tests::a_worker_cannot_open_a_connection
+    isolated::tests::a_worker_cannot_read_the_persons_files
+    isolated::tests::a_worker_inherits_only_its_channel
+    isolated::tests::a_worker_starts_from_a_build_folder_and_from_a_per_user_install
+    isolated::tests::an_owner_that_cannot_be_asked_keeps_its_container
+)
+skips=()
+for name in "${WINE_DIFFERS[@]}"; do
+    skips+=(--skip "$name")
+done
+# With a display Wine asks, and waits for an answer that nobody gives: whether
+# to fetch Mono and Gecko for a new prefix, and at each crash.
+export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml=}"
+# What Wine's debugger has not implemented of our debug information, tens of
+# thousands of lines at a crash. Errors are said as before.
+export WINEDEBUG="${WINEDEBUG:-fixme-dbghelp,fixme-dbghelp_dwarf}"
+wine reg add 'HKCU\Software\Wine\WineDbg' /v ShowCrashDialog /t REG_DWORD /d 0 /f
 failed=0
 for exe in $executables; do
     echo "--- $exe ---"
-    python3 -I tools/gate/ran.py -- wine "$exe" --test-threads=1 || failed=1
+    # `--exact` is for the names left out: no other is given. A test that
+    # hangs ends its program, or CI's own limit would hide its name and all
+    # that comes after.
+    python3 -I tools/gate/ran.py -- timeout -k 10 15m wine "$exe" --test-threads=1 --exact "${skips[@]}" || failed=1
 done
 [[ "$failed" == 0 ]] || exit 1
 
