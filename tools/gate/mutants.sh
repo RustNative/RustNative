@@ -28,6 +28,9 @@ set -euo pipefail
 name="${1:?name}" part="${2:?k/n}" minutes="${3:?minutes}"
 shift 3
 unset RUSTNATIVE_BROWSER_REQUIRED
+# With CI's `-D warnings` a mutant that leaves a parameter unused does not build,
+# so no test is asked about it.
+unset RUSTFLAGS
 # Each mutant is one changed line of a package built before (rust-cache turns
 # this off), and nobody debugs it.
 export CARGO_INCREMENTAL=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0

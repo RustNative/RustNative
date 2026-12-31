@@ -170,7 +170,7 @@ echo "limit $1"; shift
 exit "${ENDS:-$code}"
 FAKE
     fake "$at" cargo-mutants <<'FAKE'
-echo "asked: $*"
+echo "asked: $*, with ${RUSTFLAGS-no flags}"
 [ -n "${PLANNED:-}" ] || exit "$CODE"
 mkdir -p mutants/mutants.out
 echo "$PLANNED" > mutants/mutants.out/mutants.json
@@ -189,6 +189,8 @@ FAKE
         fail "mutants.sh: not the run it was asked for: $said"
     said="$(TESTS="--lib --test b" part '[{}]' 0)" && [[ "$said" == *"--cargo-arg=--lib --cargo-arg=--test --cargo-arg=b --in-diff d"* ]] ||
         fail "mutants.sh: not the tests it was asked for: $said"
+    said="$(RUSTFLAGS="-D warnings" part '[{}]' 0)" && [[ "$said" == *"with no flags"* ]] ||
+        fail "mutants.sh: a warning keeps a mutant from the tests: $said"
     grep -q '^| a 0/2 | 1 caught' "$at/run/summary" || fail "mutants.sh: nothing in the summary"
     said="$(part '[{},{}]' 2)" && [[ "$said" == *"missed: src/lib.rs:2:1"* ]] || fail "mutants.sh: does not tell a miss: $said"
     part '[{},{}]' 2 "" 1 > /dev/null && fail "mutants.sh: is green over a miss"
