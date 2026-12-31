@@ -372,7 +372,10 @@ mod tests {
             .insert(http::header::SET_COOKIE, http::HeaderValue::from_static("sid=ada"));
         let mut failed = response(None);
         *failed.status_mut() = http::StatusCode::NOT_FOUND;
-        for answer in [with_cookie, failed] {
+        // An error that a handler gave another status.
+        let mut disguised = response(None);
+        disguised.extensions_mut().insert(crate::ServerError::internal("down"));
+        for answer in [with_cookie, failed, disguised] {
             cache.fill("page".into(), &[], Duration::from_secs(60)).put(&answer);
             assert!(cache.is_empty(), "{answer:?}");
         }

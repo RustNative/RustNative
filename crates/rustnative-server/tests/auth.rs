@@ -519,7 +519,10 @@ struct Signed {
 
 impl Signed {
     fn new(key: &SigningKey, flags: u8, count: u32, client: Vec<u8>) -> Self {
-        let data = auth_data(flags, count);
+        Self::of(key, auth_data(flags, count), client)
+    }
+
+    fn of(key: &SigningKey, data: Vec<u8>, client: Vec<u8>) -> Self {
         let mut signed = data.clone();
         signed.extend_from_slice(&Sha256::digest(&client));
         let signature: DerSignature = key.sign(&signed);
@@ -591,6 +594,63 @@ fn a_passkey_registers_then_signs_in_once_per_counter() {
         Err(PasskeyError::Refused("counter went backwards: a cloned authenticator")),
         "one that counted does not stop"
     );
+}
+
+/// Answers a ceremony, a registration if `new`, with what is wrong in one thing
+/// alone and signed as it is, so that nothing else refuses what another site had
+/// its visitor sign.
+fn answer_for_another_site_or_use(new: bool) {
+    let key = SigningKey::from_slice(&[5; 32]).unwrap();
+    let point = key.verifying_key().to_sec1_point(false);
+    let passkeys = Passkeys::new("example.com", "https://example.com");
+    let answer = |kind: &str, origin: &str, site: &str, length: usize| {
+        let session = Session::default();
+        let challenge = if new {
+            passkeys.start_registration(&session, b"ada").unwrap()
+        } else {
+            passkeys.start_sign_in(&session, Some(b"ada")).unwrap()
+        };
+        let client =
+            format!(r#"{{"type":"{kind}","challenge":"{challenge}","origin":"{origin}"}}"#)
+                .into_bytes();
+        let mut data =
+            if new { registration(0x45, b"cred", [2, -7, 1], &point) } else { auth_data(0x05, 1) };
+        data.splice(..32, Sha256::digest(site.as_bytes()));
+        data.truncate(length);
+        if new {
+            return passkeys.register(&session, b"ada", &client, &attested(&data)).map(drop);
+        }
+        let signed = Signed::of(&key, data, client);
+        passkeys.verify(&session, b"ada", &mut credential(&key), &signed.assertion(None))
+    };
+    let (kind, other) =
+        if new { ("webauthn.create", "webauthn.get") } else { ("webauthn.get", "webauthn.create") };
+    let (origin, site, whole) = ("https://example.com", "example.com", usize::MAX);
+    assert_eq!(answer(kind, origin, site, whole), Ok(()));
+    for (kind, origin, site, length, why) in [
+        (other, origin, site, whole, "wrong ceremony"),
+        ("payment.get", origin, site, whole, "wrong ceremony"),
+        (kind, "https://evil.example", site, whole, "origin"),
+        (kind, "http://example.com", site, whole, "origin"),
+        (kind, "https://example.com:8443", site, whole, "origin"),
+        (kind, "https://example.com.evil.example", site, whole, "origin"),
+        (kind, origin, "evil.example", whole, "relying party"),
+        (kind, origin, "login.example.com", whole, "relying party"),
+        (kind, origin, site, 36, "authenticator data"),
+    ] {
+        let answered = answer(kind, origin, site, length);
+        assert_eq!(answered, Err(PasskeyError::Refused(why)), "{kind}, {origin}, {site}");
+    }
+}
+
+#[test]
+fn a_new_passkey_for_another_site_or_another_use_is_refused() {
+    answer_for_another_site_or_use(true);
+}
+
+#[test]
+fn a_sign_in_for_another_site_or_another_use_is_refused() {
+    answer_for_another_site_or_use(false);
 }
 
 #[test]

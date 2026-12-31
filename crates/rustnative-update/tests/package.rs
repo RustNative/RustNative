@@ -81,6 +81,10 @@ fn an_archive_the_reader_cannot_follow_is_refused() {
     descriptor.extend_from_slice(b"a.txt");
     descriptor.extend_from_slice(b"hello");
     assert!(matches!(stored_entries(&descriptor), Err(UpdateError::BadPackage(_))));
+    // Compressed (8 is deflate): its bytes are not the file's.
+    let mut packed = entry("a.txt", &[], b"hello");
+    packed[8] = 8;
+    assert!(matches!(stored_entries(&packed), Err(UpdateError::BadPackage(_))));
     let mut trailing = entry("a.txt", &[], b"hello");
     trailing.extend_from_slice(b"junk");
     assert!(matches!(stored_entries(&trailing), Err(UpdateError::BadPackage(_))));
