@@ -922,8 +922,10 @@ fn a_replaced_log_keeps_its_access_list() {
         let output = std::process::Command::new("icacls").arg(&path).args(arguments).output();
         String::from_utf8_lossy(&output.unwrap().stdout).into_owned()
     };
-    // Its owner alone, by an entry of its own.
-    let list = icacls(&["/inheritance:r", "/grant:r", "*S-1-3-4:F"]);
+    // Its owner alone, by an entry of its own. The reset marks what the folder
+    // handed down as inherited, or some folders' entries would stay.
+    icacls(&["/reset"]);
+    icacls(&["/inheritance:r", "/grant:r", "*S-1-3-4:F"]);
     let old = icacls(&[]);
     let telemetry = Telemetry::granted();
     let file = FileExporter::open(&path, 300).unwrap();
@@ -938,8 +940,9 @@ fn a_replaced_log_keeps_its_access_list() {
     drop(FileExporter::open(&path, 300).unwrap());
     let next = icacls(&[]);
     std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(old.matches(":(").count(), 1, "others are on the list: {old}");
     assert_eq!(next, old, "made after the full one was moved");
-    assert!(moved, "the log was full: {list}");
+    assert!(moved, "the log was full: {old}");
     assert_eq!(new, old);
 }
 
