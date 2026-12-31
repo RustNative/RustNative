@@ -367,8 +367,10 @@ fn child_listens_to_the_parents_fields() {
         ) -> windows::core::Result<()> {
             guarded_com("the listener of a test", 0, || {
                 // SAFETY: a read of a live element.
-                let id = unsafe { sender.ok()?.CurrentAutomationId() }?;
-                println!("\nTOLD {id}: {new}");
+                match sender.ok().and_then(|sender| unsafe { sender.CurrentAutomationId() }) {
+                    Ok(id) => println!("\nTOLD {id}: {new}"),
+                    Err(error) => println!("\nTOLD by a field that does not answer: {error}"),
+                }
                 Ok(())
             })
         }
@@ -437,6 +439,42 @@ impl Drop for ListenerProcess {
     }
 }
 
+/// The `count` things that the listener says next, each within `limit` of the
+/// one before. Where one does not come, it is waited for three times as long,
+/// and the message says whether it was late or never came.
+fn told_within(
+    harness: &mut NativeHarness,
+    listener: &mut ListenerProcess,
+    count: usize,
+    limit: Duration,
+) -> Vec<String> {
+    let mut told = Vec::new();
+    while told.len() < count {
+        let started = Instant::now();
+        let said = loop {
+            harness.pump();
+            if let Ok(said) = listener.said.try_recv() {
+                break Some(said);
+            }
+            if started.elapsed() > limit * 3 {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        let waited = started.elapsed();
+        assert!(
+            said.is_some() && waited <= limit,
+            "after {told:?} came {said:?}, in {waited:?}; somebody listens: {}, the listener \
+             ended: {:?}",
+            // SAFETY: no arguments.
+            unsafe { windows::Win32::UI::Accessibility::UiaClientsAreListening() }.as_bool(),
+            listener.child.try_wait(),
+        );
+        told.extend(said);
+    }
+    told
+}
+
 /// Catches: a refusal told at a spinner's arrows alone, where the keyboard
 /// is not; a provider over the system's own whose events reach nobody; and
 /// one that answers no more after somebody listened to it.
@@ -451,8 +489,7 @@ fn native_uia_an_error_that_appears_is_told_at_the_field_that_has_the_keyboard()
     let ready = pump_until(&mut harness, &listener.said, Duration::from_secs(30));
     assert_eq!(ready, "READY");
     harness.click(WindowId::PRIMARY, "send");
-    let mut told: Vec<String> =
-        (0..2).map(|_| pump_until(&mut harness, &listener.said, Duration::from_secs(10))).collect();
+    let mut told = told_within(&mut harness, &mut listener, 2, Duration::from_secs(10));
     told.sort();
     assert_eq!(told, ["TOLD count-field: Too many", "TOLD email-field: No @ in it"]);
     // It unsubscribes, which calls back into this process, and ends.
