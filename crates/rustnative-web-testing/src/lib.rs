@@ -8,6 +8,8 @@
 //! navigation, script evaluation, real input events dispatched through the
 //! browser's own input pipeline, network and CPU emulation, and the
 //! browser's accessibility tree, which is what assistive technology reads.
+//! Its pages have a mouse, whatever the machine has
+//! ([`Browser::launch_with`]).
 //!
 //! A machine with no such browser gets `Ok(None)`, and a test prints that
 //! it was skipped rather than failing — unless `RUSTNATIVE_BROWSER_REQUIRED`
@@ -704,6 +706,12 @@ impl Browser {
 
     /// Starts `executable` headless with `extra` arguments.
     ///
+    /// In a Chromium browser a page has a mouse (`pointer: fine`, `hover`),
+    /// whatever the machine has. For a touch screen, call
+    /// `Emulation.setTouchEmulationEnabled` on the page. A `--blink-settings`
+    /// in `extra` takes the place of the driver's own, the mouse's included.
+    /// Firefox and Safari have what the machine has.
+    ///
     /// # Errors
     ///
     /// It did not start or did not open its `DevTools` endpoint, or it is a
@@ -754,6 +762,9 @@ impl Browser {
                     "--disable-component-update",
                     "--mute-audio",
                     "--window-size=1024,768",
+                    // A mouse, which a virtual machine may not have: a page
+                    // there matches neither `pointer: fine` nor `hover`.
+                    "--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2",
                 ])
                 .args(extra)
                 .arg("about:blank")
