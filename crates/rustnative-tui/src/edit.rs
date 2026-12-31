@@ -17,6 +17,8 @@
 //! The value is the component's: an edit produces the new value, which the
 //! session reports as `Event::TextChanged`, exactly as a native edit
 //! control reports its change.
+//!
+//! Hidden, and no promise: it takes the keys of [`crate::decode`].
 
 use unicode_segmentation::UnicodeSegmentation;
 

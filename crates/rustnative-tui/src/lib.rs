@@ -139,7 +139,9 @@
 #![deny(missing_docs)]
 
 pub mod color;
+#[doc(hidden)]
 pub mod decode;
+#[doc(hidden)]
 pub mod edit;
 pub mod emulator;
 pub mod encode;
@@ -155,9 +157,12 @@ pub mod measure;
 pub mod model;
 pub mod paint;
 mod platform;
+#[doc(hidden)]
 pub mod probe;
 pub mod services;
 pub mod session;
+mod signal;
+#[doc(hidden)]
 pub mod term;
 pub mod width;
 
@@ -168,4 +173,5 @@ pub use measure::TuiMeasurer;
 pub use platform::{TuiError, TuiPlatform};
 pub use services::{Channel, Osc52Clipboard, TerminalSystem, services};
 pub use session::{Session, SessionStats, TuiConfig};
+pub use signal::Signal;
 pub use width::Width;

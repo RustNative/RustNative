@@ -18,6 +18,8 @@
 //! never advertised. What the environment says (the terminal's own
 //! variables) fills in what terminals cannot be asked: which notification
 //! sequence they implement, and whether OSC 52 reaches a clipboard.
+//!
+//! Hidden, and no promise: it is public for this crate's tests.
 
 use std::collections::BTreeMap;
 use std::time::Duration;

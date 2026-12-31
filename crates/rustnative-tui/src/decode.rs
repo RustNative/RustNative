@@ -33,6 +33,8 @@
 //! and never typed. Cut anywhere later, nobody could have typed it, and it is
 //! waited for as long. One rest cannot be told from a key: a single byte (the
 //! `A` of `ESC [ A`) with no other sequence behind it.
+//!
+//! Hidden, and no promise: it is public for the fuzz target and this crate's tests.
 
 use std::time::Duration;
 

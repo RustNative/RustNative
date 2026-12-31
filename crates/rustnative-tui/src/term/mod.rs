@@ -4,6 +4,9 @@
 //! it: the process's own terminal ([`open`] — `termios` on Unix, the
 //! console API on Windows) and the synthetic terminal the tests drive
 //! (`crate::harness`). Everything above this seam is the same for both.
+//!
+//! Hidden, and no promise: it is public for this crate's tests. An
+//! application's own test sends a [`Signal`], which is at the crate's root.
 
 use std::io;
 use std::sync::Arc;
@@ -11,6 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::encode::seq;
+pub use crate::signal::Signal;
 
 #[cfg(unix)]
 mod unix;
@@ -32,23 +36,6 @@ pub(crate) use windows::{restore_now, shell_execute, system_locale};
 #[cfg(unix)]
 pub(crate) const fn system_locale() -> Option<rustnative_core::Locale> {
     None
-}
-
-/// Something the host told the process, other than input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Signal {
-    /// Asked to end politely (`SIGTERM`, `SIGINT` from outside, `SIGQUIT`,
-    /// Ctrl+Break, logoff, shutdown).
-    Terminate,
-    /// The terminal went away (`SIGHUP`, the console window closed): end
-    /// now; nobody sees the screen.
-    Hangup,
-    /// Asked to stop (`SIGTSTP` from outside): restore the terminal and
-    /// stop until continued.
-    Suspend,
-    /// Continued after a stop (`SIGCONT`): retake the terminal and redraw.
-    Continue,
 }
 
 /// What [`Terminal::wait`] found.
