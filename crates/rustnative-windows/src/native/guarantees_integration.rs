@@ -199,13 +199,14 @@ impl Driver for WindowsDriver<'_> {
         // SAFETY: a live window of this thread, and a writable rectangle.
         unsafe { GetClientRect(control, &raw mut client) };
         let middle = client_point(client.right / 2, client.bottom / 2);
+        // Asked before the click, which may take the control away.
+        // SAFETY: a live window of this thread.
+        let usable = unsafe { IsWindowEnabled(control) != 0 && IsWindowVisible(control) != 0 };
         // SAFETY: a live window of this thread; neither message carries a
         // pointer.
         let posted = unsafe { PostMessageW(control, WM_LBUTTONDOWN, 0x0001, middle) };
         assert!(posted != 0, "the press is in the queue");
         self.harness.post(control, WM_LBUTTONUP, 0, middle);
-        // SAFETY: a live window of this thread.
-        let usable = unsafe { IsWindowEnabled(control) != 0 && IsWindowVisible(control) != 0 };
         if !usable {
             // A control that Windows keeps from the mouse may say nothing of
             // it; one that says it was clicked all the same is refused too.
