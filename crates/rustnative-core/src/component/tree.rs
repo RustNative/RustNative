@@ -146,7 +146,7 @@ struct ComponentEntry {
     /// The number of its parent's first request for it in the last render: of
     /// two children the one asked for first can be handed to the other, and
     /// never the other way.
-    asked: u64,
+    asked: usize,
     task_scope: TaskScope,
     effects: HashMap<String, EffectEntry>,
     /// `view` with its declarations folded into typed properties, as of
@@ -224,8 +224,6 @@ pub struct ComponentTree {
     generation: u64,
     /// How many times a component of this tree has begun to render.
     renders: u64,
-    /// How many children have been asked for ([`ComponentEntry::asked`]).
-    asked: u64,
     next_component_id: u64,
     root_view: Option<Node>,
     /// The last render's output before style resolution, kept while any
@@ -432,7 +430,6 @@ impl ComponentTree {
             placed_again: Vec::new(),
             generation: 0,
             renders: 0,
-            asked: 0,
             next_component_id: 1,
             root_view: None,
             unresolved_root: None,
@@ -620,9 +617,11 @@ impl ComponentTree {
             let rendered =
                 self.render_log.iter().map(|record| record.component).collect::<Vec<_>>();
             self.update_visibility_of(&rendered);
-            let (above, parents, paths) = (&self.above, &self.parents, &self.paths);
+            let (above, components, owners) = (&self.above, &self.components, &self.node_owners);
+            let (parents, paths) = (&self.parents, &self.paths);
             self.commands.order_by(self.placed_again.drain(..), |owner| {
-                place_of(owner, above.get(&owner), parents, paths)
+                let above = placed_at(owner, above, components, owners);
+                place_of(owner, above, components, parents, paths)
             });
             self.resolve_styles();
             self.commit_effects();
@@ -1750,7 +1749,8 @@ impl ComponentTree {
     fn shortcut_binders(&self) -> Vec<ComponentId> {
         let mut binders = self.commands.binders().collect::<Vec<_>>();
         binders.sort_by_cached_key(|owner| {
-            (place_of(*owner, self.above_of(*owner), &self.parents, &self.paths), *owner)
+            let above = self.above_of(*owner);
+            (place_of(*owner, above, &self.components, &self.parents, &self.paths), *owner)
         });
         binders
     }
@@ -2275,10 +2275,7 @@ impl ComponentTree {
     /// where that content's component does: content is another component's
     /// output, whole, and a plain node handed with it is of who returns it.
     fn above_of(&self, id: ComponentId) -> Option<&Above> {
-        self.above.get(&id).or_else(|| {
-            let root = self.components.get(&id)?.view.as_deref()?.id();
-            self.above.get(&self.node_owners.get(&root)?.0)
-        })
+        placed_at(id, &self.above, &self.components, &self.node_owners)
     }
 
     /// Where component `id`'s output was just put into its parent's, read from
@@ -2850,9 +2847,11 @@ impl ComponentTree {
             self.pending_children.entry(parent).or_default().insert(key.clone(), id);
         }
         if first || reused.is_none() {
-            self.asked += 1;
+            // Counted in this render of the parent alone: where nothing moved
+            // it is the same again, and so is the order of the commands.
+            let asked = self.composed.get(&parent).map_or(0, HashSet::len);
             if let Some(entry) = self.components.get_mut(&id) {
-                entry.asked = self.asked;
+                entry.asked = asked;
             }
         }
         Ok(id)
@@ -3697,19 +3696,39 @@ fn enter_of(view: &Node, id: NodeId) -> Option<bool> {
     }
 }
 
-/// Where `owner`, recorded at `above`, sits in the window, for tree order (see
-/// [`crate::command::Place`]).
+/// [`ComponentTree::above_of`], of the parts of a tree.
+fn placed_at<'a>(
+    id: ComponentId,
+    above: &'a HashMap<ComponentId, Above>,
+    components: &HashMap<ComponentId, ComponentEntry>,
+    owners: &HashMap<NodeId, (ComponentId, NodeId)>,
+) -> Option<&'a Above> {
+    above.get(&id).or_else(|| {
+        let root = components.get(&id)?.view.as_deref()?.id();
+        above.get(&owners.get(&root)?.0)
+    })
+}
+
+/// Where `owner`, whose output sits at `above`, is in the window, for tree
+/// order (see [`crate::command::Place`]).
 fn place_of(
     owner: ComponentId,
     above: Option<&Above>,
+    components: &HashMap<ComponentId, ComponentEntry>,
     parents: &HashMap<ComponentId, ComponentId>,
     paths: &HashMap<ComponentId, String>,
 ) -> crate::command::Place {
-    let depth = std::iter::successors(Some(owner), |id| parents.get(id).copied()).count();
-    match above {
-        Some(place) => (false, place.path.clone(), depth, String::new()),
-        None => (true, Vec::new(), depth, paths.get(&owner).cloned().unwrap_or_default()),
-    }
+    let up = std::iter::successors(Some(owner), |id| parents.get(id).copied());
+    let Some(above) = above else {
+        let path = paths.get(&owner).cloned().unwrap_or_default();
+        return (true, Vec::new(), Vec::new(), up.count(), path);
+    };
+    // Of two children of one parent, the one asked for last first: what it was
+    // handed was asked for before it, and is in it.
+    let asked = |id| std::cmp::Reverse(components.get(&id).map_or(0, |entry| entry.asked));
+    let mut nest = up.map(asked).collect::<Vec<_>>();
+    nest.reverse();
+    (false, above.path.clone(), nest, 0, String::new())
 }
 
 /// The node `target` below `root` and the child indices leading to it, looked

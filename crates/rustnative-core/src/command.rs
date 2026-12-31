@@ -426,11 +426,13 @@ impl Command {
     }
 }
 
-/// Where a declarer sits, for tree order: whether it is outside the view
-/// (those go last), its child indices from the window's root, its depth in
-/// the component tree, then — for one outside the view only — its key
-/// path, so the order does not depend on which declarer rendered last.
-pub(crate) type Place = (bool, Vec<usize>, usize, String);
+/// Where a declarer sits, for tree order: whether it is outside the view (those
+/// go last); its child indices from the window's root; which of those at one
+/// place is around the others, as the component tree has it: from the root down
+/// to it, the number each one's parent asked for it with, the last first. For
+/// one outside the view its depth in the component tree and its key path are in
+/// the place of those. None of it depends on which declarer rendered last.
+pub(crate) type Place = (bool, Vec<usize>, Vec<std::cmp::Reverse<usize>>, usize, String);
 
 /// One command's declarations: each declarer's, with where it sits, and
 /// the declarers in tree order.
@@ -469,7 +471,7 @@ pub struct CommandRegistry {
 }
 
 /// Where a declarer goes before it is placed: after every placed one.
-const UNPLACED: Place = (true, Vec::new(), 0, String::new());
+const UNPLACED: Place = (true, Vec::new(), Vec::new(), 0, String::new());
 
 impl CommandRegistry {
     pub(crate) fn clear_owner(&mut self, owner: ComponentId) {
@@ -534,10 +536,10 @@ impl CommandRegistry {
     /// Puts the declarations of each component that declared since the
     /// last call, and of each of `moved` (whose place may have changed),
     /// in tree order: by `place`, a declarer's child indices from the
-    /// window's root, compared segment by segment, then its depth in the
-    /// component tree (a component that renders a child's output as its
-    /// own sits where the child does, and comes first); a declarer not in
-    /// the view goes last.
+    /// window's root, compared segment by segment, then the outer before what
+    /// is in it (a component that renders a child's output as its own, or
+    /// another's that it was handed, sits where that does, and comes first);
+    /// a declarer not in the view goes last.
     pub(crate) fn order_by(
         &mut self,
         moved: impl IntoIterator<Item = ComponentId>,
@@ -652,10 +654,9 @@ mod tests {
         registry.declare(first, Command::new(COPY, "Copy"));
         let places: [(ComponentId, &[usize]); 2] = [(first, &[]), (second, &[0])];
         registry.order_by([], |owner| {
-            places
-                .iter()
-                .find(|(id, _)| *id == owner)
-                .map_or(UNPLACED, |(_, place)| (false, place.to_vec(), 0, String::new()))
+            places.iter().find(|(id, _)| *id == owner).map_or(UNPLACED, |(_, place)| {
+                (false, place.to_vec(), Vec::new(), 0, String::new())
+            })
         });
         assert_eq!(registry.resolve(COPY, &[second]).map(|(owner, _)| owner), Some(second));
         assert_eq!(registry.resolve(COPY, &[]).map(|(owner, _)| owner), Some(first));

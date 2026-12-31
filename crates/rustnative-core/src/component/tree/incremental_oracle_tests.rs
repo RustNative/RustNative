@@ -261,6 +261,8 @@ struct Kept {
     hidden: BTreeSet<String>,
     suspended: BTreeSet<String>,
     inert: BTreeMap<String, bool>,
+    /// Who declares each command, in tree order.
+    declared: BTreeMap<&'static str, Vec<String>>,
 }
 
 fn kept(tree: &ComponentTree) -> Kept {
@@ -292,8 +294,13 @@ fn kept(tree: &ComponentTree) -> Kept {
         out.push_str(rest);
         out
     });
+    let mut declared: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for (owner, command) in tree.commands.declarations() {
+        declared.entry(command.id().name()).or_default().push(path(&owner));
+    }
     Kept {
         view,
+        declared,
         owners: tree
             .node_owners
             .iter()
@@ -1138,4 +1145,61 @@ fn a_window_minimized_while_a_command_is_off_hears_its_controls_when_it_is_on() 
     tree.mark_dirty(component_of(&tree, "r/a").expect("a is mounted"), RenderCause::Event);
     tree.render_pass(false).expect("renders");
     assert!(tree.dispatch(Event::Click { target: button }), "the command is on again");
+}
+
+/// A card gives the leaf as its own output, a root of its own, or leaves the
+/// leaf out, and is all that its parent shows, or its parent's parent; all of
+/// them declare one command. Found by the author of `core-parent-set`: a parent
+/// kept the place it had noted while the card had a root, and came after it.
+#[test]
+fn those_at_one_place_are_in_the_order_of_a_fresh_tree() {
+    let child = |key: &str| Slot { key: key.to_owned(), ..Slot::default() };
+    let says = |spec| Spec { declares: Some((0, true)), ..spec };
+    let shows = |key: &str| {
+        let children = vec![child(key)];
+        says(Spec { bare: true, forwards: true, children, ..Spec::default() })
+    };
+    let own = says(Spec { buttons: 1, ..Spec::default() });
+    let kinds = [
+        says(Spec { passes: true, ..Spec::default() }),
+        own.clone(),
+        says(Spec { leaves_out: true, ..Spec::default() }),
+    ];
+    let around = [("r/p", shows("q")), ("r/p/q", shows("c"))];
+    for (outer, card) in ["r/p", "r/p/q", "r/p/q/c"].into_iter().enumerate() {
+        for first in &kinds {
+            for then in &kinds {
+                let children = ["leaf", "p", "x"].map(child).to_vec();
+                let screen = says(Spec { hands: true, children, ..Spec::default() });
+                let mut specs = vec![("r", screen), ("r/leaf", own.clone()), ("r/x", own.clone())];
+                specs.extend_from_slice(&around[..outer]);
+                specs.push((card, first.clone()));
+                let leaf = Spec { buttons: 2, ..own.clone() };
+                let steps = [
+                    (card, then.clone()),
+                    (card, first.clone()),
+                    ("r/leaf", leaf),
+                    (card, then.clone()),
+                ];
+                each_step_is_as_a_fresh_tree_has_it(&specs, steps);
+            }
+        }
+    }
+}
+
+/// The places are those of before, so nothing is put in order again: a list of
+/// ten thousand rows with a command paid for that at each render of its parent.
+#[test]
+fn a_parent_that_renders_with_nothing_new_leaves_the_declarations_as_they_are() {
+    let children = ["a", "b"].map(|key| Slot { key: key.to_owned(), ..Slot::default() }).to_vec();
+    let says = Spec { declares: Some((0, true)), ..Spec::default() };
+    let parent = Spec { children, ..Spec::default() };
+    let specs = [("r", parent), ("r/a", says.clone()), ("r/b", says)];
+    install(specs.map(|(path, spec)| (path.to_owned(), spec)).into_iter().collect());
+    let mut tree = ComponentTree::new(Part::new(("r".to_owned(), Vec::new())));
+    let before = tree.commands.clone();
+    assert_eq!(before.declarations().count(), 2);
+    tree.mark_dirty(ComponentId::ROOT, RenderCause::Event);
+    tree.render_pass(false).expect("renders");
+    assert_eq!(tree.commands, before);
 }

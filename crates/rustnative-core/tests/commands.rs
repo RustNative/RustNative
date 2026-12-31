@@ -1262,6 +1262,7 @@ impl Component for Wrapped {
         context.command(Command::new(CLOSE, "Close the page").shortcut(ESCAPE));
         let usable = self.0 != "disabled";
         context.command(Command::new(UPPER, "Close the dialog").enabled(usable));
+        context.command(Command::new(LOWER, "Close what is in it"));
         let mut wrapper =
             |wrap| context.child_with_props::<Wrapper, _>("wrapper", wrap, Wrapper::new);
         let dialog = match self.0 {
@@ -1272,7 +1273,8 @@ impl Component for Wrapped {
                 context.child_with_props::<Layered, _>("dialog", props, Layered::new)
             }
             _ => {
-                let props = (Leaves, Vec::new());
+                let gives = if self.0 == "both" { Gives(LOWER) } else { Leaves };
+                let props = (gives, Vec::new());
                 let dialog = context.child_with_props::<Layered, _>("dialog", props, Layered::new);
                 context.child_with_props::<Wrapper, _>(
                     "wrapper",
@@ -1295,6 +1297,9 @@ fn a_component_without_a_node_of_its_own_is_where_its_output_is() {
         ("handed", None, "test.upper"),
         ("handed", Some("name"), "test.upper"),
         ("handed", Some("in"), "test.upper"),
+        // Of two that give the key, the one around the other.
+        ("both", None, "test.upper"),
+        ("both", Some("in"), "test.lower"),
         ("makes", None, "test.upper"),
         ("makes", Some("name"), "test.upper"),
         ("makes", Some("in"), "test.upper"),
@@ -1636,5 +1641,212 @@ fn only_the_dialog_on_top_keeps_a_key_from_the_page() {
     ] {
         let page = Layers { open: layers.clone(), ..Layers::new(()) };
         assert_eq!(ComponentTree::new(page).given_shortcuts(), given, "{layers:?}");
+    }
+}
+
+/// What a [`Copier`] shows: a button for Copy, or what it was handed, as its
+/// own output or in a column.
+#[derive(Debug, Clone, PartialEq)]
+enum Shows {
+    Button,
+    Handed(Box<Node>),
+    InColumn(Box<Node>),
+}
+
+/// Declares Copy where it is told whether it can, and notes its name when it
+/// hears it.
+#[derive(Debug, Clone, PartialEq)]
+struct Copier(&'static str, Option<bool>, Shows);
+
+thread_local! {
+    static COPIED: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl Component for Copier {
+    type Props = Self;
+    type Message = ();
+    fn new(props: Self) -> Self {
+        props
+    }
+    fn props(&self) -> &Self {
+        self
+    }
+    fn set_props(&mut self, props: Self) {
+        *self = props;
+    }
+    fn view(&self) -> Node {
+        match &self.2 {
+            Shows::Button => Node::column("own", [Node::button("copy", "Copy").with_command(COPY)]),
+            Shows::Handed(node) => Node::clone(node),
+            Shows::InColumn(node) => Node::column("own", [Node::clone(node)]),
+        }
+    }
+    fn update(&mut self, _: Event) {
+        COPIED.with_borrow_mut(|copied| copied.push(self.0));
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if let Some(enabled) = self.1 {
+            let shortcut = Shortcut::ctrl(KeyCode::Character('c'));
+            context.command(Command::new(COPY, "Copy").shortcut(shortcut).enabled(enabled));
+        }
+        self.view()
+    }
+}
+
+/// A card around a button that it was handed, and an editor after it.
+struct Cards {
+    column: bool,
+    /// Whether what the card was handed declares Copy as well.
+    given: Option<bool>,
+    card: bool,
+    editor: bool,
+}
+
+impl Component for Cards {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { column: false, given: None, card: true, editor: true }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let mut child = |key, props| context.child_with_props::<Copier, _>(key, props, Copier::new);
+        let given = Box::new(child("given", Copier("given", self.given, Shows::Button)));
+        let shows = if self.column { Shows::InColumn(given) } else { Shows::Handed(given) };
+        let card = child("card", Copier("card", Some(self.card), shows));
+        let editor = child("editor", Copier("editor", Some(self.editor), Shows::Button));
+        Node::column("page", [card, editor])
+    }
+}
+
+/// Who copies by a click on the button that the card was handed, by the key and
+/// by the menu, with nothing focused: `wanted` each time, whether the card gives
+/// what it was handed as its own output or in a column.
+fn copies_by_each_route(given: Option<bool>, [card, editor]: [bool; 2], wanted: [&[&str]; 3]) {
+    let mut wrong = Vec::new();
+    for column in [true, false] {
+        let menu = MenuBar::new([MenuItem::submenu(
+            "edit",
+            "Edit",
+            [MenuItem::command("edit-copy", "Copy", COPY)],
+        )]);
+        let page = Cards { column, given, card, editor };
+        let mut application = Application::new(page, window().with_menu(menu));
+        let target = in_each_pane(&application, "copy")[0];
+        let copied = || COPIED.with_borrow_mut(std::mem::take);
+        application.dispatch(Event::Click { target });
+        let click = copied();
+        let ctrl = KeyModifiers { ctrl: true, ..KeyModifiers::default() };
+        application.handle_shortcut(WindowId::PRIMARY, KeyCode::Character('c'), ctrl, None);
+        let key = copied();
+        let item = NodeId::from_key("edit-copy");
+        application.dispatch(Event::MenuAction { window: WindowId::PRIMARY, item });
+        let answers = [click, key, copied()];
+        if answers != wanted {
+            wrong.push(format!("in a column {column}: {answers:?} and not {wanted:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "click, key, menu: {}", wrong.join("; "));
+}
+
+// Found by 67b0f628: a component that gives another's output as its own came
+// after every other that declares the command, wherever it was.
+#[test]
+fn of_two_that_can_copy_the_first_on_the_page_does() {
+    copies_by_each_route(None, [true, true], [&["card"]; 3]);
+}
+
+#[test]
+fn a_button_is_not_dead_with_a_declaration_further_down() {
+    copies_by_each_route(None, [true, false], [&["card"]; 3]);
+}
+
+#[test]
+fn a_command_that_the_first_cannot_do_is_not_done_by_one_further_down() {
+    copies_by_each_route(None, [false, true], [&[]; 3]);
+}
+
+/// The button is of what the card was handed, and so is its command; the card
+/// is around both.
+#[test]
+fn what_is_around_a_component_that_declares_the_same_comes_before_it() {
+    copies_by_each_route(Some(true), [true, true], [&["given"], &["card"], &["card"]]);
+    copies_by_each_route(Some(false), [true, true], [&[], &["card"], &["card"]]);
+    copies_by_each_route(Some(true), [false, true], [&["given"], &[], &[]]);
+}
+
+/// Who is around whom.
+#[derive(Debug, Clone, Copy)]
+enum Around {
+    /// A page that can copy, around a card: the card is all it shows.
+    PageAndCard,
+    /// A card around another one, with these keys.
+    TwoCards { outer: &'static str, inner: &'static str },
+}
+
+/// The components of an [`Around`], each giving what is in it as its own output
+/// or in a column.
+struct Nested(Around, bool);
+
+impl Component for Nested {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(Around::PageAndCard, false)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {
+        COPIED.with_borrow_mut(|copied| copied.push("outer"));
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if matches!(self.0, Around::PageAndCard) {
+            let shortcut = Shortcut::ctrl(KeyCode::Character('c'));
+            context.command(Command::new(COPY, "Copy").shortcut(shortcut));
+        }
+        let mut child = |key, props| context.child_with_props::<Copier, _>(key, props, Copier::new);
+        let given = child("given", Copier("given", None, Shows::Button));
+        let mut card = |key, name, node| {
+            let shows = if self.1 { Shows::InColumn } else { Shows::Handed };
+            child(key, Copier(name, Some(true), shows(Box::new(node))))
+        };
+        match self.0 {
+            Around::PageAndCard => card("card", "inner", given),
+            Around::TwoCards { outer, inner } => {
+                let inner = card(inner, "inner", given);
+                Node::column("page", [card(outer, "outer", inner)])
+            }
+        }
+    }
+}
+
+// Found by the author of `core-parent-set`: the depth in the component tree
+// and the keys said which of them came first.
+#[test]
+fn the_outer_of_two_at_one_place_comes_first_whatever_their_keys() {
+    for around in [
+        Around::PageAndCard,
+        Around::TwoCards { outer: "b", inner: "a" },
+        Around::TwoCards { outer: "a", inner: "b" },
+    ] {
+        for column in [true, false] {
+            let mut application = Application::new(Nested(around, column), window());
+            let ctrl = KeyModifiers { ctrl: true, ..KeyModifiers::default() };
+            application.handle_shortcut(WindowId::PRIMARY, KeyCode::Character('c'), ctrl, None);
+            let copied = COPIED.with_borrow_mut(std::mem::take);
+            assert_eq!(copied, ["outer"], "{around:?}, in a column {column}");
+        }
     }
 }
