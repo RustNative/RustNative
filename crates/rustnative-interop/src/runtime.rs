@@ -874,6 +874,7 @@ mod tests {
     // The panic of the payload's drop left through the exported function,
     // which ends the host's process: so this runs in one of its own.
     #[test]
+    #[cfg_attr(miri, ignore = "it starts a process")]
     fn a_payload_whose_drop_panics_does_not_end_the_host() {
         struct Bomb;
         impl Drop for Bomb {
@@ -922,13 +923,15 @@ mod tests {
     // is refused.
     #[test]
     fn any_thread_calls_under_contention_are_serialized_never_busy() {
+        // Under Miri the many took fifty minutes.
+        const CALLS: u64 = if cfg!(miri) { 100 } else { 10_000 };
         let table = Arc::new(HandleTable::new());
         let handle = table.insert(0_u64, &Deliveries::default());
         let threads: Vec<_> = (0..8)
             .map(|_| {
                 let table = Arc::clone(&table);
                 std::thread::spawn(move || {
-                    (0..10_000)
+                    (0..CALLS)
                         .filter(|_| table.with(handle, Affinity::Any, |count| *count += 1).is_err())
                         .count()
                 })
@@ -936,7 +939,7 @@ mod tests {
             .collect();
         let refused: usize = threads.into_iter().map(|thread| thread.join().unwrap()).sum();
         assert_eq!(refused, 0);
-        assert_eq!(table.with(handle, Affinity::Any, |count| *count), Ok(80_000));
+        assert_eq!(table.with(handle, Affinity::Any, |count| *count), Ok(8 * CALLS));
         // Freeing waits for a call in progress on another thread, too.
         let (entered, release) = (channel(), channel::<()>());
         let busy = Arc::clone(&table);
@@ -1097,6 +1100,7 @@ mod tests {
     // R4: a table shared by threads is `Sync` whatever it holds, and one
     // dropped on a thread never drops another thread's value.
     #[test]
+    #[cfg_attr(miri, ignore = "it leaks another thread's value, as it says")]
     fn a_dropped_table_leaks_the_values_other_threads_own() {
         static SHARED: OwnerTable<std::rc::Rc<u32>> = OwnerTable::new();
         let handle = SHARED.insert(std::rc::Rc::new(1), &Deliveries::default());
@@ -1121,6 +1125,7 @@ mod tests {
 
     // R10: a sweep looks at the released slots alone.
     #[test]
+    #[cfg_attr(miri, ignore = "it leaks another thread's value")]
     fn a_sweep_drops_only_this_threads_released_instances() {
         let table = OwnerTable::new();
         let handles: Vec<u64> =

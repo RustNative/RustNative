@@ -20,6 +20,10 @@
 //! that call has returned — unless it was removed, or the instance freed,
 //! before its turn. Once either has returned the callback runs on no thread
 //! any more, except where it was called from inside the callback itself.
+//! `off_<event>` finds a callback by its address and context. A host written
+//! in Rust keeps the pointer it registered with, in a `static` or beside the
+//! handle: Rust promises no function one address, so one named a second time
+//! need not be found (`INVALID_ARGUMENT`), and stays registered.
 //!
 //! No name in a description can change what the generated code means
 //! (L5-F19): every name the generated code declares for itself starts with

@@ -204,6 +204,8 @@ fn a_freed_handle_is_refused_every_time() {
 /// with a callback that calls back into the instance.
 #[test]
 fn threads_follow_the_description() {
+    // Under Miri the many took half an hour.
+    const CALLS: u64 = if cfg!(miri) { 50 } else { 2_000 };
     let mut handle = new_mixed();
     let context = (&raw mut handle).cast::<c_void>();
     assert_eq!(rn_sink_Mixed_on_empty(handle, Some(read_back), context), status::OK);
@@ -214,7 +216,7 @@ fn threads_follow_the_description() {
                 // SAFETY: a valid out-pointer.
                 let wrong = unsafe { rn_sink_Mixed_echo_bool(handle, 1, &raw mut flag) };
                 let mut worst = status::OK;
-                for _ in 0..2_000 {
+                for _ in 0..CALLS {
                     let mut total = 0;
                     // SAFETY: a valid out-pointer.
                     let code = unsafe { rn_sink_Mixed_bump(handle, &raw mut total) };
@@ -231,7 +233,7 @@ fn threads_follow_the_description() {
     let mut total = 0;
     // SAFETY: a valid out-pointer.
     assert_eq!(unsafe { rn_sink_Mixed_total(handle, &raw mut total) }, status::OK);
-    assert_eq!(total, 3 + 8 * 2_000);
+    assert_eq!(total, 3 + 8 * CALLS);
     // Freed from another thread: allowed, the value being `Send`.
     assert_eq!(std::thread::spawn(move || rn_sink_Mixed_free(handle)).join().unwrap(), status::OK);
 }
@@ -244,6 +246,14 @@ unsafe extern "C" fn read_back(context: *mut c_void) {
     // SAFETY: a valid out-pointer.
     assert_eq!(unsafe { rn_sink_Mixed_total(handle, &raw mut total) }, status::OK);
 }
+
+// A handler is removed by its address, and Rust does not promise one address
+// to a function named twice (Miri gives two): each is named once, here.
+static ON_FIRED: unsafe extern "C" fn(*mut c_void, *const c_char, u8, u32) = on_fired;
+static SECOND_EMPTY: unsafe extern "C" fn(*mut c_void) = second_empty;
+static SECOND_RENAMED: unsafe extern "C" fn(*mut c_void, *const c_char) = second_renamed;
+static SLOW_EMPTY: unsafe extern "C" fn(*mut c_void) = slow_empty;
+static REMOVE_ITSELF: unsafe extern "C" fn(*mut c_void) = remove_itself;
 
 static FIRED: AtomicU32 = AtomicU32::new(0);
 static READ_BACK: AtomicI32 = AtomicI32::new(-1);
@@ -270,14 +280,14 @@ fn events_run_after_the_call_and_can_be_removed_and_a_panic_poisons() {
     let mut handle = new_mixed();
     let context = (&raw mut handle).cast::<c_void>();
     let label = CString::new("bang").unwrap();
-    assert_eq!(rn_sink_Mixed_on_fired(handle, Some(on_fired), context), status::OK);
+    assert_eq!(rn_sink_Mixed_on_fired(handle, Some(ON_FIRED), context), status::OK);
     assert_eq!(rn_sink_Mixed_on_empty(handle, Some(on_empty), context), status::OK);
     assert_eq!(rn_sink_Mixed_on_fired(handle, None, context), status::INVALID_ARGUMENT);
     // SAFETY: a valid string.
     assert_eq!(unsafe { rn_sink_Mixed_fire(handle, label.as_ptr(), 1) }, status::OK);
     assert_eq!((FIRED.load(Ordering::SeqCst), READ_BACK.load(Ordering::SeqCst)), (1, status::OK));
-    assert_eq!(rn_sink_Mixed_off_fired(handle, Some(on_fired), context), status::OK);
-    assert_eq!(rn_sink_Mixed_off_fired(handle, Some(on_fired), context), status::INVALID_ARGUMENT);
+    assert_eq!(rn_sink_Mixed_off_fired(handle, Some(ON_FIRED), context), status::OK);
+    assert_eq!(rn_sink_Mixed_off_fired(handle, Some(ON_FIRED), context), status::INVALID_ARGUMENT);
     // SAFETY: a valid string.
     assert_eq!(unsafe { rn_sink_Mixed_fire(handle, label.as_ptr(), 1) }, status::OK);
     assert_eq!(FIRED.load(Ordering::SeqCst), 1, "a removed handler is not called");
@@ -323,7 +333,7 @@ unsafe extern "C" fn first_empty(context: *mut c_void) {
     let code = if order.free {
         rn_sink_Mixed_free(order.handle)
     } else {
-        rn_sink_Mixed_off_empty(order.handle, Some(second_empty), context)
+        rn_sink_Mixed_off_empty(order.handle, Some(SECOND_EMPTY), context)
     };
     order.status.store(code, Ordering::SeqCst);
 }
@@ -339,7 +349,7 @@ unsafe extern "C" fn first_renamed(context: *mut c_void, _name: *const c_char) {
     let code = if order.free {
         rn_sink_Local_free(order.handle)
     } else {
-        rn_sink_Local_off_renamed(order.handle, Some(second_renamed), context)
+        rn_sink_Local_off_renamed(order.handle, Some(SECOND_RENAMED), context)
     };
     order.status.store(code, Ordering::SeqCst);
 }
@@ -359,7 +369,7 @@ fn a_handler_removed_or_freed_by_an_earlier_one_does_not_run() {
         let handle = new_mixed();
         let order = Order::new(handle, free);
         assert_eq!(rn_sink_Mixed_on_empty(handle, Some(first_empty), order.context()), status::OK);
-        assert_eq!(rn_sink_Mixed_on_empty(handle, Some(second_empty), order.context()), status::OK);
+        assert_eq!(rn_sink_Mixed_on_empty(handle, Some(SECOND_EMPTY), order.context()), status::OK);
         // SAFETY: a valid string.
         assert_eq!(unsafe { rn_sink_Mixed_fire(handle, label.as_ptr(), 0) }, status::OK);
         let seen = (order.status.load(Ordering::SeqCst), order.second_ran.load(Ordering::SeqCst));
@@ -375,7 +385,7 @@ fn a_handler_removed_or_freed_by_an_earlier_one_does_not_run() {
             status::OK
         );
         assert_eq!(
-            rn_sink_Local_on_renamed(handle, Some(second_renamed), order.context()),
+            rn_sink_Local_on_renamed(handle, Some(SECOND_RENAMED), order.context()),
             status::OK
         );
         // SAFETY: a valid string.
@@ -431,7 +441,7 @@ fn removing_a_callback_or_freeing_waits_until_it_runs_no_more() {
         let handle = new_mixed();
         let (slow, entered, returns) = Slow::new();
         let context = std::ptr::from_ref(&slow).cast_mut().cast::<c_void>();
-        assert_eq!(rn_sink_Mixed_on_empty(handle, Some(slow_empty), context), status::OK);
+        assert_eq!(rn_sink_Mixed_on_empty(handle, Some(SLOW_EMPTY), context), status::OK);
         let raising = std::thread::spawn(move || {
             let mut total = 0;
             // SAFETY: a valid out-pointer.
@@ -441,7 +451,7 @@ fn removing_a_callback_or_freeing_waits_until_it_runs_no_more() {
         let code = if free {
             rn_sink_Mixed_free(handle)
         } else {
-            rn_sink_Mixed_off_empty(handle, Some(slow_empty), context)
+            rn_sink_Mixed_off_empty(handle, Some(SLOW_EMPTY), context)
         };
         returns.send(()).unwrap();
         assert_eq!((code, raising.join().unwrap()), (status::OK, status::OK));
@@ -481,7 +491,7 @@ unsafe extern "C" fn remove_itself(context: *mut c_void) {
     REMOVED_ITSELF.fetch_add(1, Ordering::SeqCst);
     // SAFETY: the context is the handle the test registered with.
     let handle = unsafe { *context.cast::<u64>() };
-    assert_eq!(rn_sink_Mixed_off_empty(handle, Some(remove_itself), context), status::OK);
+    assert_eq!(rn_sink_Mixed_off_empty(handle, Some(REMOVE_ITSELF), context), status::OK);
 }
 
 /// A callback that removes itself does not wait for itself, and is not run
@@ -490,7 +500,7 @@ unsafe extern "C" fn remove_itself(context: *mut c_void) {
 fn a_callback_may_remove_itself() {
     let mut handle = new_mixed();
     let context = (&raw mut handle).cast::<c_void>();
-    assert_eq!(rn_sink_Mixed_on_empty(handle, Some(remove_itself), context), status::OK);
+    assert_eq!(rn_sink_Mixed_on_empty(handle, Some(REMOVE_ITSELF), context), status::OK);
     for _ in 0..2 {
         let mut total = 0;
         // SAFETY: a valid out-pointer.

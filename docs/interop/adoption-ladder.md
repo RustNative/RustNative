@@ -27,28 +27,31 @@ rustnative bindgen counter.ril --lang rust     # the implementation shims
 The implementing crate's `build.rs` calls `rustnative_interop::generate_rust`,
 implements each service's trait, and calls `export_<library>!`. The shims
 contain every failure at the boundary — a panic, a call from the wrong thread,
-a stale or freed handle, invalid UTF-8 — as a status code with a message,
-never a crash. An event's handlers run once the call that raised it returns,
-so a handler may call back into the instance; `off_<event>` (in C#, disposing
-what `On<Event>` returned) removes one. Removing it, or freeing the instance,
-waits until it runs on no other thread, without a limit, so that what it uses
-may go afterwards: hold no lock then that the handler takes. From inside the
-handler itself either returns at once. `[thread = any]` calls from several
-threads wait their turn, first come first served, for at most
+a stale or freed handle, invalid UTF-8 — as a status code with a message, never
+a crash. An event's handlers run once the call that raised it returns, so a
+handler may call back into the instance; `off_<event>` (in C#, disposing what
+`On<Event>` returned) removes one. Removing it, or freeing the instance, waits
+until it runs on no other thread, without a limit, so that what it uses may go
+afterwards: hold no lock then that the handler takes. From inside the handler
+itself either returns at once. A handler is found by its address and context,
+so a host written in Rust keeps the pointer it registered with: a function
+named a second time need not have the same address there, and `off_<event>`
+then answers `INVALID_ARGUMENT` and the handler stays. `[thread = any]` calls
+from several threads wait their turn, first come first served, for at most
 `runtime::WAIT_LIMIT` (then `TIMED_OUT`). A handler removed, or whose instance
 is freed, by an earlier handler of the same call does not run. A call that
-panics leaves its instance `POISONED`: every later call is refused until it
-is freed. A name in the description stays a plain name in every binding (a
-parameter is `rn_arg_<name>` in C and Rust and `@<name>` in C#, every C
-name starts `rn_<library>_` or `RN_<LIBRARY>_` (a library name is lower-case
-letters and digits, so two libraries in one process never share a name), and
-the generated code names every type by its full path); what no spelling can save
-— a keyword, the `rn_` prefix, two names a binding would spell alike — is
-refused by the parser, as is documentation holding a character that could
-end a comment. A service whose every method is
-owner-affine may hold a `!Send` model (a component tree), and freeing it from
-another thread (a .NET finalizer) leaves the drop to its owner thread; one
-with an `[thread = any]` method must be `Send`.
+panics leaves its instance `POISONED`: every later call is refused until it is
+freed. A name in the description stays a plain name in every binding (a
+parameter is `rn_arg_<name>` in C and Rust and `@<name>` in C#, every C name
+starts `rn_<library>_` or `RN_<LIBRARY>_` (a library name is lower-case letters
+and digits, so two libraries in one process never share a name), and the
+generated code names every type by its full path); what no spelling can save —
+a keyword, the `rn_` prefix, two names a binding would spell alike — is refused
+by the parser, as is documentation holding a character that could end a
+comment. A service whose every method is owner-affine may hold a `!Send` model
+(a component tree), and freeing it from another thread (a .NET finalizer)
+leaves the drop to its owner thread; one with an `[thread = any]` method must
+be `Send`.
 
 ## Rung 2: the host's loop
 
