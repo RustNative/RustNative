@@ -232,6 +232,27 @@ runs as JavaScript, so it holds the platform's words and not its error.
 | `capture_pointer`, `release_pointer` | pointer capture | the tree's input requests |
 | `set_caret_area` | where the input method shows its candidates | the tree's input requests |
 
+**What `store`, `db_put` and `cache_put` keep is the browser's, not the
+person's.** It stays when somebody signs out, and the next person who signs in
+at that browser has it: an island that loads it shows them what the one before
+wrote. The framework clears only what it keeps by itself, which is the state of
+`Persisted` components, of pages in the history, and the pages kept for offline
+use. For the rest it cannot know what is whose. So for anything that is not
+for everybody:
+
+- **Put the person in the key**, as `format!("draft:{owner}")`. `owner` comes
+  with the props from the page, which has it in `RequestInfo::owner`. The next
+  person then finds nothing. It is still there, and can be read by whoever can
+  open the browser's own tools.
+- **At sign-out, write an empty value over it**, before the request that signs
+  out. Do that for what must not stay on the machine. There is no such way for
+  `cache_put`: give it only addresses whose answer is the same for everybody.
+- **Or do not store it.** A `Persisted` component's state is kept for each
+  person and dropped when another one comes.
+
+Natively `store` and `db_put` go to the application's `StorageService`, and the
+same holds there.
+
 `fx.capabilities(reply)` (and `rn.caps()` in the runtime) answers which of
 them this browser has, in this security context, under this page's
 permissions policy. Bluetooth and sensors are probed, not assumed: a

@@ -116,7 +116,7 @@ drives it. The component's services are carried out by the runtime:
 | Service | In the browser |
 |---|---|
 | `HttpService` | `fetch` (same-origin requests carry the request-forgery token; a worker has the token, and the address a relative one is resolved against, from the page's last message to it: a request that a timer of it makes after the token changed, before the page's next message, is refused) |
-| `StorageService` | `localStorage` (not in a worker) |
+| `StorageService` | `localStorage` (not in a worker). It stays when somebody else signs in at the browser ([capabilities.md](capabilities.md#capabilities-e)) |
 | `ClipboardService` | the Clipboard API (not in a worker) |
 
 Events arrive in the runtime's JSON (the same the generated JavaScript

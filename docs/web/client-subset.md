@@ -250,7 +250,7 @@ order and a test can compare them.
 | `fx.navigate(path)`, `fx.back()` | client-side navigation |
 | `fx.focus(key)` | moves focus to a node |
 | `fx.copy(text)` | writes the clipboard |
-| `fx.store(key, value, reply)`, `fx.load(key, reply)` | local storage; the replies are `Result`s with a `CapabilityError`, so a full or refused storage reaches the logic |
+| `fx.store(key, value, reply)`, `fx.load(key, reply)` | local storage; the replies are `Result`s with a `CapabilityError`, so a full or refused storage reaches the logic. It stays when somebody else signs in at the browser: put the person in the key, or empty it at sign-out ([capabilities.md](capabilities.md#capabilities-e)) |
 | `fx.notify(title, body)` | a notification of the system, if the person has permitted them (not an announcement to assistive technology) |
 | `fx.publish(topic, value)`, `fx.subscribe(topic, reply)` | values shared between the islands of a page |
 | `fx.download(name, text)` | offers a text file to save |
