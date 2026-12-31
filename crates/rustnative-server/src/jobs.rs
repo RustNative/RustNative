@@ -141,6 +141,7 @@ pub struct JobRecord {
 
 /// Why a cron expression was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ScheduleError {
     /// It does not have five fields; how many it has.
     FieldCount(usize),

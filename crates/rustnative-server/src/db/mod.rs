@@ -42,6 +42,7 @@ use crate::scope::RequestScope;
 
 /// Why a database operation failed.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum DbError {
     /// SQLite refused.
     Sqlite(rusqlite::Error),

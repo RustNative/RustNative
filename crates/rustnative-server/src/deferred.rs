@@ -169,6 +169,7 @@ pub const FORGOT: &str = "x-rn-dedupe-forgot";
 
 /// What claiming a key found.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum Claim {
     /// The key is new (or was released): run the write, then settle it.
     Run {

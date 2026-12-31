@@ -19,6 +19,7 @@ use crate::response::Response;
 
 /// The body the server sends. Its `Debug` prints how long it is, not what is in
 /// it.
+#[non_exhaustive]
 pub enum Body {
     /// All of it at once.
     Full(Option<Bytes>),

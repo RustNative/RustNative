@@ -46,6 +46,7 @@ pub struct HostLimits {
 /// Where a deployment runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Target {
     /// A long-lived server.
     #[default]
