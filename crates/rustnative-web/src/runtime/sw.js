@@ -44,16 +44,20 @@ worker.addEventListener("install", (event) => {
     if (nobody) await caches.delete(PAGES);
     await (await caches.open(ASSETS)).addAll(PRECACHE.map((path) => BASE + path));
     // The start address and the precached pages, where the navigation
-    // fallback looks (`L7-F24`).
+    // fallback looks (`L7-F24`), and whom they name: who is signed in now.
+    /** @type {string[]} */
+    const names = [];
     const pages = await caches.open(PAGES);
     for (const path of KEEP) {
       try {
         const response = await fetch(BASE + path, { credentials: "same-origin" });
+        const owner = response.headers.get("x-rn-owner");
+        if (owner !== null) names.push(owner);
         // Anew: a browser refuses one that was redirected as a page.
         if (keepable(response)) await pages.put(BASE + path, new Response(response.body, response));
       } catch (_) { /* kept when it is next visited */ }
     }
-    if (nobody) await noteNobody().catch(() => { /* they go with the first person */ });
+    if (nobody) await noteNobody(names).catch(() => { /* they go with the first person */ });
   })());
 });
 
@@ -83,6 +87,24 @@ worker.addEventListener("sync", (/** @type {any} */ event) => {
 function lasting(response) {
   const cache = response.headers.get("cache-control") ?? "";
   return response.status === 200 && /\bimmutable\b/.test(cache) && !/\b(private|no-store)\b/.test(cache);
+}
+
+/// The page kept for `request`, if it names whoever is known, or nobody: that
+/// one is the same for everybody. Until a page came through the worker that is
+/// who was there at the install. One that names another person is not only
+/// theirs to see: the runtime takes its word for who is there, and forgets what
+/// the browser holds for anybody else.
+/** @param {Request} request */
+async function keptPage(request) {
+  const page = await caches.match(request, { cacheName: PAGES });
+  const owner = page?.headers.get("x-rn-owner") ?? null;
+  if (owner === null) return page;
+  /** @type {string[]} */
+  const here = await store("meta", "readonly", (meta) => {
+    const known = meta.get("owner"), note = meta.get("nobody");
+    return { get result() { return known.result === undefined ? named(note.result) ?? [] : [known.result]; } };
+  }).catch(() => []);
+  return here.includes(owner) ? page : undefined;
 }
 
 /// Keeps `copy`, taken before the page reads the response: a body that is
@@ -121,7 +143,7 @@ worker.addEventListener("fetch", (event) => {
       try {
         response = await fetch(request);
       } catch (_) {
-        return (await caches.match(request, { cacheName: PAGES }))
+        return (await keptPage(request))
           || (await caches.match(BASE + OFFLINE, { cacheName: ASSETS }))
           || Response.error();
       }
@@ -205,19 +227,27 @@ async function owned(response) {
 }
 
 /// Notes that nobody is known yet and the pages kept are the install's own,
-/// if that is still so. The note is this build's: an earlier worker's pages
-/// are not meant.
-function noteNobody() {
+/// if that is still so, with whom they name. The note is this build's: an
+/// earlier worker's pages are not meant.
+/** @param {string[]} names */
+function noteNobody(names) {
   return store("meta", "readwrite", (meta) => {
     const known = meta.get("owner");
-    known.onsuccess = () => { if (known.result === undefined) meta.put(VERSION, "nobody"); };
+    known.onsuccess = () => { if (known.result === undefined) meta.put([VERSION, ...names], "nobody"); };
     return null;
   });
 }
 
-/// Whether `owner` is the first person since the install, who is noted in the
-/// same transaction: of two at once only one is. Without the install's note
-/// nobody is: whose the pages are is not known then.
+/// Whom the pages of this build's install name, by its note; `null` without one.
+/** @param {unknown} note @returns {string[] | null} */
+function named(note) {
+  return Array.isArray(note) && note[0] === VERSION ? note.slice(1) : null;
+}
+
+/// Whether `owner` is the first person since the install, and the pages kept
+/// then name nobody else: somebody may have signed in since. That person is
+/// noted in the same transaction: of two at once only one is the first.
+/// Without the install's note nobody is: whose the pages are is not known.
 /** @param {string} owner @returns {Promise<boolean>} */
 function firstOwner(owner) {
   return store("meta", "readwrite", (meta) => {
@@ -225,7 +255,7 @@ function firstOwner(owner) {
     const known = meta.get("owner"), note = meta.get("nobody");
     note.onsuccess = () => {
       // Or was by now, in another page.
-      first = known.result === owner || (known.result === undefined && note.result === VERSION);
+      first = known.result === owner || (known.result === undefined && (named(note.result)?.every((it) => it === owner) ?? false));
       if (first) meta.put(owner, "owner");
       meta.delete("nobody");
     };

@@ -1000,14 +1000,14 @@ const kept = new Map();
 const cache = (name) => {
   if (!kept.has(name)) kept.set(name, new Map());
   const held = kept.get(name);
-  const put = async (request, response) => { held.set(at(request).pathname, await response.text()); };
+  const put = async (request, response) => { held.set(at(request).pathname, [await response.text(), [...response.headers]]); };
   return { put, addAll: async (all) => { for (const one of all) await put(one, await fetch(one)); } };
 };
 globalThis.caches = {
   open: async (name) => cache(name),
   match: async (request, { cacheName }) => {
-    const text = kept.get(cacheName)?.get(at(request).pathname);
-    return text === undefined ? undefined : new Response(text);
+    const page = kept.get(cacheName)?.get(at(request).pathname);
+    return page && new Response(page[0], { headers: page[1] });
   },
   delete: async (name) => kept.delete(name),
 };
@@ -1189,7 +1189,7 @@ tell(out);
     assert_eq!(
         told,
         json!([
-            [["/", "/about"], { "nobody": "b" }],
+            [["/", "/about"], { "nobody": ["b"] }],
             [["/", "/about", "/ada"], ada],
             [["/", "/about", "/ada", "/ada/2"], ada],
             [["/bob"], { "owner": "bob" }],
@@ -1207,8 +1207,9 @@ fn kept_pages_go_when_the_install_did_not_say_that_nobody_is_known() {
 const out = {};
 const cases = {
   "no note": () => meta.clear(),
-  "another build's": () => meta.set("nobody", "a"),
-  "half a note": () => meta.set("nobody", ""),
+  "another build's": () => meta.set("nobody", ["a"]),
+  "half a note": () => meta.set("nobody", []),
+  "a note of names alone": () => meta.set("nobody", "b"),
   "not a note": () => meta.set("nobody", true),
   "somebody is known": () => meta.set("owner", "bob"),
 };
@@ -1246,10 +1247,107 @@ tell(out);
             "no note": gone,
             "another build's": gone,
             "half a note": gone,
+            "a note of names alone": gone,
             "not a note": gone,
             "somebody is known": gone,
             "no storage": unsaid,
             "no storage for the note": unsaid,
+        })
+    );
+}
+
+/// L7-F7, found by its review: the install's pages name who was signed in
+/// then. They stayed for whoever came first, and the runtime, which takes a
+/// page's word for who is there, forgot what that person had typed.
+#[test]
+fn the_installs_pages_stay_for_whom_they_name_alone() {
+    let Some(told) = first_owner(
+        r#"
+const out = [];
+for (const [at, first] of [["", ""], ["", "ada"], ["ada", "ada"], ["ada", "bob"], ["ada", ""], [null, "ada"]]) {
+  fresh();
+  const named = at === null ? keep : { ...keep, "x-rn-owner": at };
+  pages["/"] = ["start", named, 200];
+  pages["/about"] = ["about", keep, 200];
+  await event("install");
+  pages["/"] = pages["/about"] = ["gone", {}, 404];
+  pages["/in"] = ["in", { "x-rn-owner": first }, 200];
+  await visit("/in");
+  out.push([at, first, held()]);
+}
+tell(out);
+"#,
+    ) else {
+        return;
+    };
+    let both = json!(["/", "/about"]);
+    assert_eq!(
+        told,
+        json!([
+            ["", "", both],
+            ["", "ada", []],
+            ["ada", "ada", both],
+            ["ada", "bob", []],
+            ["ada", "", []],
+            [null, "ada", both],
+        ])
+    );
+}
+
+/// L7-F7: however a page of another person came to be kept (a build that
+/// installed before they left), it is not shown.
+#[test]
+fn a_kept_page_that_names_another_person_is_not_shown() {
+    let Some(told) = first_owner(
+        r#"
+pages["/_rn/offline"] = ["offline", {}, 200];
+fresh();
+await event("install");
+await visit("/ada");
+await (await caches.open("rn-pages-b")).put("/all", new Response("everybody's"));
+const show = async () => [await visit("/ada"), await visit("/all")];
+offline = true;
+const out = { ada: await show() };
+// Until a page came through the worker: whoever was there at the install.
+offline = false;
+fresh();
+pages["/"] = ["start", adas, 200];
+await event("install");
+await (await caches.open("rn-pages-b")).put("/bob", new Response("Bob's", { headers: bobs }));
+offline = true;
+out.installed = [await visit("/"), await visit("/bob")];
+meta.set("nobody", ["a", "ada"]);
+out["another build's note"] = await visit("/");
+offline = false;
+fresh();
+await event("install");
+await visit("/ada");
+await (await caches.open("rn-pages-b")).put("/all", new Response("everybody's"));
+offline = true;
+// Whatever a note says by then: an earlier worker leaves it where it is.
+meta.set("owner", "bob");
+meta.set("nobody", ["b", "ada"]);
+out.bob = await show();
+meta.clear();
+out.nobody = await show();
+meta.set("owner", "ada");
+refused = true;
+out["no storage"] = await show();
+tell(out);
+"#,
+    ) else {
+        return;
+    };
+    let hidden = json!(["offline", "everybody's"]);
+    assert_eq!(
+        told,
+        json!({
+            "ada": ["Ada was here", "everybody's"],
+            "installed": ["start", "offline"],
+            "another build's note": "offline",
+            "bob": hidden,
+            "nobody": hidden,
+            "no storage": hidden,
         })
     );
 }
@@ -1303,7 +1401,7 @@ tell(out);
     assert_eq!(
         told,
         json!([
-            [["/", "/about"], { "nobody": "b" }],
+            [["/", "/about"], { "nobody": ["b"] }],
             [["/", "/about", "/left"], { "owner": "ada" }],
             [["/", "/about"], { "owner": "ada" }],
         ])

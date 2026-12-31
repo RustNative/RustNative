@@ -47,8 +47,10 @@ with `into`.
 
 The start address and the pages of `precache` are kept as the worker installs,
 if they are marked so. They stay when the first page through the worker says
-who is there, and go when that changes, with every other page kept: after
+that it is the same person, or the pages are the same for everybody (they name
+nobody), and go when the person changes, with every other page kept: after
 somebody signs in or out, a page works offline once it has been visited again.
+A kept page that names another person than the one who is known is not shown.
 Migration, 2026-12: they went with the first page through the worker. A worker
 from before that has no note that nobody was known, so its pages go once more.
 

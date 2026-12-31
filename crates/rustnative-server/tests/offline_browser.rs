@@ -441,6 +441,43 @@ fn the_next_person_meets_no_page_that_was_kept_for_the_first() {
     assert_eq!(offline(["/", "/tinted", "/visited"]), [true, false, false], "Bob's");
 }
 
+// L7-F7, found by its review: a page kept as the worker installed, signed out,
+// was there for whoever signed in then, said that nobody is signed in, and the
+// runtime forgot what that person's island had kept.
+#[test]
+fn a_page_kept_before_somebody_signed_in_takes_nothing_of_theirs() {
+    let _alone = one_at_a_time();
+    let Some(browser) = browser_with_or_skip(
+        "a_page_kept_before_somebody_signed_in_takes_nothing_of_theirs",
+        &["Target.getTargets", "Network.emulateNetworkConditions"],
+    ) else {
+        return;
+    };
+    let (origin, _service) = serve_signed(Arc::default(), Duration::ZERO);
+    let page = browser.page().unwrap();
+    let ready = || {
+        page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+    };
+    page.goto(&format!("{origin}/")).unwrap();
+    ready();
+    page.wait_until("navigator.serviceWorker.controller !== null", WAIT).unwrap();
+    page.goto(&format!("{origin}/sign-in/alice")).unwrap();
+    page.goto(&format!("{origin}/kept")).unwrap();
+    ready();
+    page.click("#i0-add").unwrap();
+    page.wait_until("document.getElementById('i0-count').textContent === '1'", WAIT).unwrap();
+
+    page.set_offline_everywhere(true).unwrap();
+    page.goto(&format!("{origin}/tinted")).unwrap();
+    // The page that says there is no network has no runtime.
+    let over = "!document.getElementById('rn-data') || document.documentElement.hasAttribute('data-rn-ready')";
+    page.wait_until(over, WAIT).unwrap();
+    page.set_offline_everywhere(false).unwrap();
+    page.goto(&format!("{origin}/kept")).unwrap();
+    ready();
+    assert_eq!(page.eval("document.getElementById('i0-count').textContent").unwrap(), "1");
+}
+
 /// A page whose subtree is held on a server until the browser has its module.
 struct Auto;
 
