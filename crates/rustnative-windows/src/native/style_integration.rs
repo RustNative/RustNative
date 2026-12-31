@@ -259,3 +259,31 @@ fn a_labels_padding_insets_its_text_and_widens_it() {
     let (_, left, right) = insets(padded);
     assert_eq!((left, right), (4, 12), "right to left, the start is the right");
 }
+
+// Review of U51's A50: more than the record holds was never equal to it, so
+// each update moved the button's margins once more.
+#[test]
+fn a_padding_longer_than_its_record_moves_a_buttons_margins_once() {
+    use rustnative_core::EdgeInsets;
+
+    use super::rendering::padding::{button_margin, set_button};
+
+    let mut application = Application::new(Badges, Window::new("Badges", Size::new(360, 120)));
+    // SAFETY: `application` is declared before the harness and outlives it.
+    let harness = unsafe { NativeHarness::attach(&mut application) };
+    let button = harness.expect_control(WindowId::PRIMARY, "button");
+    let margins = || {
+        let RECT { left, top, right, bottom } = button_margin(button);
+        [left, top, right, bottom]
+    };
+    let own = margins();
+    for padding in [70_000, u32::MAX] {
+        set_button(button, Some(EdgeInsets::all(padding)));
+        let first = margins();
+        assert!(first[0] > own[0], "{padding}: {own:?}, then {first:?}");
+        set_button(button, Some(EdgeInsets::all(padding)));
+        assert_eq!(margins(), first, "{padding}, a second time");
+    }
+    set_button(button, None);
+    assert_eq!(margins(), own, "without it");
+}

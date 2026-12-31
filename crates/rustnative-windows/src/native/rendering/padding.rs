@@ -304,10 +304,12 @@ fn subclass_proc_impl(
 }
 
 /// `padding` (logical, as styles declare it) in `hwnd`'s device pixels,
-/// which is what is recorded and painted (`native::dpi`).
+/// which is what is recorded and painted (`native::dpi`): no more of it than
+/// the record holds, so that it is equal to its own record.
 fn device_insets(hwnd: HWND, padding: Option<EdgeInsets>) -> Option<Margin> {
     let dpi = crate::native::dpi::dpi_of(hwnd);
-    let device = |value: i32| crate::native::dpi::to_device(value, dpi);
+    let most = i32::from(u16::MAX);
+    let device = |value: i32| crate::native::dpi::to_device(value, dpi).min(most);
     padding.map(Margin::from).map(|padding| Margin {
         top: device(padding.top),
         end: device(padding.end),
