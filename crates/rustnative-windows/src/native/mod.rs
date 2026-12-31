@@ -87,6 +87,8 @@ pub(crate) mod surfaces;
 mod surfaces_integration;
 mod teardown;
 #[cfg(test)]
+mod test_sight;
+#[cfg(test)]
 mod test_support;
 #[cfg(test)]
 mod told_integration;

@@ -15,7 +15,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, GA_ROOT, GetClientRect, GetCursorPos, GetWindowRect, GetWindowTextLengthW,
     GetWindowTextW, IsChild, IsIconic, IsWindow, KillTimer, MB_ICONERROR, MB_OK, MB_SETFOREGROUND,
-    MessageBoxW, PostMessageW, PostQuitMessage,
+    MessageBoxW, PostMessageW, PostQuitMessage, WindowFromPoint,
 };
 
 use super::context::ancestor;
@@ -169,6 +169,16 @@ pub(crate) fn cursor_position() -> Option<POINT> {
     let mut point = POINT::default();
     // SAFETY: a writable `POINT`.
     (unsafe { GetCursorPos(&raw mut point) } != 0).then_some(point)
+}
+
+/// The window that is seen at `point` of the screen, whoever's it is; null
+/// when none is.
+pub(crate) fn window_seen_at(point: POINT) -> HWND {
+    // SAFETY: a plain `POINT`.
+    let seen = unsafe { WindowFromPoint(point) };
+    #[cfg(test)]
+    let seen = super::test_sight::unless_covered(seen, point);
+    seen
 }
 
 /// Has all of `hwnd` painted again, its background too with `erase`.

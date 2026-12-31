@@ -59,7 +59,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MSG, SetTimer, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK,
     WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_POINTERDOWN, WM_POINTERUP,
     WM_POINTERUPDATE, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDBLCLK,
-    WM_XBUTTONDOWN, WM_XBUTTONUP, WindowFromPoint,
+    WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 
 use super::super::context::root_window;
@@ -67,7 +67,7 @@ use super::super::dpi::node_point;
 use super::super::runtime::Runtime;
 use super::super::util::{
     client_to_screen, cursor_position, hiword, hiword_signed, kill_timer, loword, loword_signed,
-    screen_to_client,
+    screen_to_client, window_seen_at,
 };
 use super::super::win32::best_effort;
 use super::keys::modifiers;
@@ -361,8 +361,7 @@ pub(crate) fn mouse_left(runtime: &mut Runtime) {
 
 /// The window of `runtime`'s tree that is seen at `screen`.
 fn window_at(runtime: &Runtime, screen: POINT) -> Option<HWND> {
-    // SAFETY: `WindowFromPoint` takes a plain `POINT`.
-    let under = unsafe { WindowFromPoint(screen) };
+    let under = window_seen_at(screen);
     (!under.is_null() && root_window(under) == runtime.window).then_some(under)
 }
 

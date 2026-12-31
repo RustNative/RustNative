@@ -367,15 +367,58 @@ fn native_a_press_leaves_the_hover_with_what_the_mouse_is_over() {
     assert_eq!(told(pad, WM_MOUSEMOVE, 0, inside), (vec!["enter:pad".to_owned()], true));
     assert_eq!(told(pad, WM_LBUTTONDOWN, 1, inside), (Vec::new(), true));
     assert_eq!(pointer::capturing_window(), top, "the press has the mouse");
-    assert_eq!(told(top, WM_MOUSEMOVE, 1, over(pad)), (Vec::new(), true), "over it still");
+    let met = super::test_sight::met_at(screen_center(pad));
+    let still = told(top, WM_MOUSEMOVE, 1, over(pad));
+    assert_eq!(still, (Vec::new(), true), "over it still; {met}");
     let late = told(pad, super::WM_MOUSELEAVE, 0, inside);
     assert_eq!(late, (Vec::new(), true), "the window before the press has lost it");
     let left = told(top, WM_MOUSEMOVE, 1, over(plain));
     assert_eq!(left, (vec!["leave:pad".to_owned()], false), "dragged off it");
     let back = told(top, WM_MOUSEMOVE, 1, over(pad));
-    assert_eq!(back, (vec!["enter:pad".to_owned()], true), "and back");
+    assert_eq!(back, (vec!["enter:pad".to_owned()], true), "and back; {met}");
     let far = told(top, WM_MOUSEMOVE, 1, POINT { x: -3_000, y: -3_000 });
     assert_eq!(far, (vec!["leave:pad".to_owned()], false), "out of the window");
+    harness.post(top, WM_LBUTTONUP, 0, client_point(1, 1));
+}
+
+/// Catches: a node still hovered during a press where another program's window
+/// is seen, as what is seen there is not asked of Windows.
+#[test]
+fn native_a_press_has_no_hover_under_another_programs_window() {
+    use super::test_sight::{COVERS_COUNT, Cover, met_at};
+
+    let fixture = Fixture::new();
+    let mut application = fixture.application(false);
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let top = harness.hwnd(WindowId::PRIMARY);
+    let pad = harness.expect_control(WindowId::PRIMARY, "pad");
+    let middle = screen_center(pad);
+    let over = super::util::screen_to_client(top, middle).unwrap();
+    harness.post(pad, WM_LBUTTONDOWN, 1, client_point(10, 20));
+    assert_eq!(pointer::capturing_window(), top, "the press has the mouse");
+    let hovered = |covers: bool| {
+        let message = windows_sys::Win32::UI::WindowsAndMessaging::MSG {
+            hwnd: top,
+            message: WM_MOUSEMOVE,
+            wParam: 1,
+            lParam: client_point(over.x, over.y),
+            ..Default::default()
+        };
+        COVERS_COUNT.set(covers);
+        super::message_loop::handle_message(&message).unwrap();
+        COVERS_COUNT.set(false);
+        harness.with_runtime(WindowId::PRIMARY, |runtime| runtime.hovered)
+    };
+    let on_pad = Some(NodeId::from_key("pad"));
+    assert_eq!(hovered(false), on_pad, "{}", met_at(middle));
+    fixture.take();
+    let cover = Cover::new(screen_rect(pad));
+    let met = met_at(middle);
+    assert_eq!(hovered(true), None, "it is under another's; {met}");
+    assert!(fixture.take().contains(&"leave:pad".to_owned()), "it is told; {met}");
+    assert_eq!(hovered(false), on_pad, "what the other tests are told; {met}");
+    drop(cover);
     harness.post(top, WM_LBUTTONUP, 0, client_point(1, 1));
 }
 
@@ -424,7 +467,8 @@ fn native_a_press_that_ends_without_a_move_settles_the_hover() {
         }
         harness.pump();
         let log = fixture.take();
-        assert_eq!(log.contains(&"leave:pad".to_owned()), leaves, "{case}: {log:?}");
+        let met = super::test_sight::met_at(mouse);
+        assert_eq!(log.contains(&"leave:pad".to_owned()), leaves, "{case}: {log:?}; {met}");
         let hovered = harness.with_runtime(WindowId::PRIMARY, |runtime| runtime.hovered);
         assert!(!leaves || hovered != Some(NodeId::from_key("pad")), "{case}: its style");
         // SAFETY: releases this thread's capture; no arguments.
