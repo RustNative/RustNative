@@ -1,0 +1,109 @@
+name: Mutants
+
+# Plan task 1.8, each Sunday after the other weekly runs, or by hand: mutation
+# testing of the small crates with pure logic, and of the server's
+# security-critical files. In parts of at most 100 minutes, eight at a time
+# (`tools/gate/mutants.sh`). A workflow of its own, so that a start by hand
+# runs nothing else. The scores are in the run's summary, with every missed
+# mutant; `docs/quality/mutation-scores.md` is updated by hand when they are
+# reviewed (no bot commits to master).
+on:
+  schedule:
+    - cron: '0 9 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # As in `nightly.yml`: a runner's clipboard is no person's.
+  RUSTNATIVE_CLIPBOARD_TESTS: "1"
+
+jobs:
+  mutants-weekly:
+    # Red where a mutant was not reached. The scores are the next job's.
+    name: mutants (${{ matrix.crate }}, part ${{ matrix.part }})
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        include:
+          - { crate: types, part: 0/1 }
+          - { crate: update, part: 0/1 }
+          - { crate: i18n, part: 0/2 }
+          - { crate: i18n, part: 1/2 }
+          - { crate: markup, part: 0/2 }
+          - { crate: markup, part: 1/2 }
+          - { crate: style, part: 0/3 }
+          - { crate: style, part: 1/3 }
+          - { crate: style, part: 2/3 }
+          - { crate: server, part: 0/7 }
+          - { crate: server, part: 1/7 }
+          - { crate: server, part: 2/7 }
+          - { crate: server, part: 3/7 }
+          - { crate: server, part: 4/7 }
+          - { crate: server, part: 5/7 }
+          - { crate: server, part: 6/7 }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: mutants
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-mutants
+      - name: GTK 4 and libsoup 3 (the workspace builds the Linux backend)
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+      - name: no browser (`tools/gate/mutants.sh` says why)
+        run: sudo rm -f /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser /usr/bin/microsoft-edge
+      - name: the mutants of this part
+        run: |
+          only=()
+          if [ ${{ matrix.crate }} = server ]; then
+            only=(--file 'crates/rustnative-server/src/auth/**' --file crates/rustnative-server/src/security.rs --file crates/rustnative-server/src/cache.rs)
+          fi
+          tools/gate/mutants.sh ${{ matrix.crate }} ${{ matrix.part }} 100 -p rustnative-${{ matrix.crate }} "${only[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: mutants-${{ matrix.crate }}-${{ strategy.job-index }}
+          path: mutants/mutants.out
+
+  mutants-score:
+    # All parts of a crate together. The update channel and the server's files
+    # must reach 90 % (task 4.2); the others' scores are told only. The number
+    # after each name is that of its parts above.
+    name: mutation scores
+    needs: mutants-weekly
+    if: "!cancelled()"
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: mutants-*
+          path: parts
+      - name: the scores
+        shell: bash
+        run: |
+          shopt -s nullglob
+          code=0
+          score() {
+            python3 -I tools/gate/mutants.py "$1" parts/mutants-"$1"-* --parts "$2" "${@:3}" | tee -a "$GITHUB_STEP_SUMMARY" || code=1
+          }
+          score update 1 --least 90
+          score server 7 --least 90
+          score types 1
+          score i18n 2
+          score markup 2
+          score style 3
+          exit $code

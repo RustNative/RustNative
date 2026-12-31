@@ -1,10 +1,13 @@
 # Mutation scores
 
-The weekly `mutants-weekly` job (`.github/workflows/nightly.yml`, plan Task
-1.8) runs `cargo mutants` over each crate below and writes one row per crate
-to the run summary, with each crate's `mutants.out` as an artifact
+The weekly `mutants.yml` workflow (plan Task 1.8; also started by hand) runs
+`cargo mutants` over each crate below, in parts, and writes one row per crate
+to the run summary, with each part's `mutants.out` as an artifact
 (`tools/gate/mutants.py`: the share of the mutants that built which the tests
-noticed, a hang included). The update channel and the server's critical files
+noticed, a hang included, and how many were not reached: such a run has no
+score). No browser runs there (`tools/gate/mutants.sh`): a mutant that only a
+browser test would notice counts as missed. It wants a test below the browser;
+where there can be none, `.cargo/mutants.toml` leaves it out, with the reason. The update channel and the server's critical files
 fail the job under 90 % (plan Tasks 1.8 and 4.2). This
 table is copied from a reviewed run by hand: no bot commits to master. A
 missed mutant in the security-critical set (the update channel, the

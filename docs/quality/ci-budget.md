@@ -13,6 +13,7 @@ in frustration, and a disabled job is enforcement silently removed.
 | `ci.yml`, per push | 60 min wall clock (L11.3) | the slowest blocking job |
 | `nightly.yml`, nightly | 6 h wall clock (E13) | from the run's start to its last job's end |
 | `nightly.yml`, weekly | 6 h wall clock | the same, for the Sunday run |
+| `mutants.yml`, weekly | 6 h wall clock | the same, begun six hours after that one |
 
 Concurrent-job slots are the second limit: a run may hold at most 12 of the
 account's 20 at once, so a push during the nightly still gets runners.
@@ -46,7 +47,7 @@ figure. A job's `timeout-minutes` caps it whatever the estimate says.
 | terminal tests (macOS) | ~5 | estimate |
 | browser runtime in Firefox, in Safari (2 jobs, U41) | ~10 each | estimate |
 | coverage | ~20 | estimate: an instrumented workspace test run |
-| mutants on changed lines | 0–90 | depends on the diff, which is that of all the commits pushed; capped at 90. If a push of many commits reaches the cap, split the rest that is only reported, not the critical set |
+| mutants on changed lines (9 parts, 8 at a time) | 0–120 | depends on the diff, which is that of all the commits pushed. Estimate: a minute a mutant without the browser tests, against the three measured with them (575 mutants, 2026-12-30). A part stops at 100 and says how many it did not reach: then divide its set into more |
 | deployment exports (U47) | ~20 | estimate: a release build of the notes server, an image build, and a ZAP baseline |
 | public API snapshots (U26) | ~30 | estimate: `cargo install cargo-public-api` and 30 nightly rustdoc builds |
 
@@ -80,16 +81,23 @@ next. Over budget, cut `-max_total_time` first, as E13 says.
 | fuzz canary, then in its slot every feature combination | ~10 + ~20 | 1 | 30 + 90 | estimate: 177 `cargo check`s on Ubuntu, half as many again as per push |
 | flakes, 20 runs (Ubuntu) | ~100 | 1 | 330 | estimate: 20 × the ~5 min test step of `build + test (ubuntu)` |
 | flakes, 20 runs (Windows) | ~240 | 1 | 330 | estimate: 20 × ~12 min |
-| mutants, 6 crates | ~45 each | 6 | 75 | estimate |
 | Application Verifier | ~25 | 1 | 60 | estimate |
 | newest stable (2 legs) | ~10 | 2 | 30 | estimate |
-| **Run** | **~240** (the Windows flake runs) | **12** | | inside 6 h |
+| **Run** | **~240** (the Windows flake runs) | **6** | | inside 6 h |
 
 Task 1.6 asked for the twenty flake runs nightly. That is a plan deviation:
 they run weekly. Forty full-suite runs a night hold two slots for four hours
 beside the fuzz waves, and the Windows leg alone would take two thirds of
 the nightly bound. Run them nightly only if a measured nightly run leaves
 room.
+
+### Mutants (`mutants.yml`, Sunday, or by hand) — bound 6 h wall clock
+
+| Job | Wall minutes | Slots | Cap | Source |
+| --- | --- | --- | --- | --- |
+| mutants, 16 parts of 6 crates, 8 at a time | ~80 each | 8 | 120 per part, of which 100 for the mutants | estimate: a minute a mutant for the server, a quarter of one for the others |
+| their scores | ~1 | 1 | 10 | estimate |
+| **Run** | **~160** (two waves) | **8** | | inside 6 h, at every cap too |
 
 Mutation testing covers six crates rather than the whole workspace: the
 small crates with pure logic (types, update, i18n, markup, style) and the

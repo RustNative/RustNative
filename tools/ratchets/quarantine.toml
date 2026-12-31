@@ -146,8 +146,15 @@ expires = 2027-03-31
 reason = "new (task 1.6): reports flakes as issues; blocking once the suite has a flake-free month"
 
 [[gate]]
-workflow = "nightly.yml"
+workflow = "mutants.yml"
 job = "mutants-weekly"
+owner = "omar"
+expires = 2027-03-31
+reason = "new (tasks 1.8, 4.2): fails where a part does not reach its last mutant in time, and has never run; blocking after its first green run"
+
+[[gate]]
+workflow = "mutants.yml"
+job = "mutants-score"
 owner = "omar"
 expires = 2027-03-31
 reason = "new (tasks 1.8, 4.2): fails under 90 % for the update channel and the server's critical files, and has never run; blocking after its first green run"

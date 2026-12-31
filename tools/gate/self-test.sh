@@ -146,6 +146,44 @@ FAKE
     [ -n "$tried" ] || echo "appverif.ps1 not tried: no PowerShell here"
 }
 
+# A run that its limit stopped says how many it did not reach.
+mutants() {
+    local at="$folder/mutants" said
+    fake "$at" timeout <<'FAKE'
+while [[ "$1" == --* ]]; do shift; done
+echo "limit $1"; shift
+"$@"; code=$?
+exit "${ENDS:-$code}"
+FAKE
+    fake "$at" cargo-mutants <<'FAKE'
+echo "asked: $*"
+[ -n "${PLANNED:-}" ] || exit "$CODE"
+mkdir -p mutants/mutants.out
+echo "$PLANNED" > mutants/mutants.out/mutants.json
+echo "src/lib.rs:1:1: replace a with ()" > mutants/mutants.out/caught.txt
+[ "$CODE" != 2 ] || echo "src/lib.rs:2:1: replace b with ()" > mutants/mutants.out/missed.txt
+exit "$CODE"
+FAKE
+    # part <planned> <code> [<how `timeout` ends>] [<none missed>]
+    part() {
+        rm -rf "$at/run"; mkdir "$at/run"
+        (cd "$at/run" && PLANNED="$1" CODE="$2" ENDS="${3:-}" NONE_MISSED="${4:-}" PATH="$at:$PATH" PYTHON="$python" \
+            GITHUB_STEP_SUMMARY="$at/run/summary" "$root/tools/gate/mutants.sh" a 0/2 100 --in-diff d 2>&1)
+    }
+    said="$(part '[{}]' 0)" || fail "mutants.sh: refuses a good run: $said"
+    [[ "$said" == *"limit 100m"*"--shard 0/2 "*"--in-diff d -- --tests"*"1 caught | 0 missed"*"0 not reached"* ]] ||
+        fail "mutants.sh: not the run it was asked for: $said"
+    grep -q '^| a 0/2 | 1 caught' "$at/run/summary" || fail "mutants.sh: nothing in the summary"
+    said="$(part '[{},{}]' 2)" && [[ "$said" == *"missed: src/lib.rs:2:1"* ]] || fail "mutants.sh: does not tell a miss: $said"
+    part '[{},{}]' 2 "" 1 > /dev/null && fail "mutants.sh: is green over a miss"
+    said="$(part '[{},{},{}]' 0 124)" && fail "mutants.sh: is green over half a run: $said"
+    [[ "$said" == *"2 of 3 mutants were not reached"* ]] || fail "mutants.sh: does not say how many it did not reach: $said"
+    said="$(part "" 0)" && [[ "$said" == *"no mutant in what changed"* ]] || fail "mutants.sh: a change without a mutant: $said"
+    part "" 4 > /dev/null && fail "mutants.sh: is green where the tests fail without a mutant"
+    part "" 0 124 > /dev/null && fail "mutants.sh: is green where the limit came before the first mutant"
+    return 0
+}
+
 "$python" -I tools/gate/ran.py --self-test > /dev/null || exit 1
 (changed) || exit 1
 flake_runs
@@ -153,5 +191,6 @@ released_cli
 # It is for Linux; the last line of a path there is no Windows program.
 case "$(uname -s)" in MINGW* | MSYS*) echo "windows-cross-test.sh not tried: it is for Linux" ;; *) cross_test ;; esac
 pre_push
+mutants
 appverif
 echo "scripts self-test: ok"

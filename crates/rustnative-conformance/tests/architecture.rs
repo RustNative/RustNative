@@ -1448,7 +1448,7 @@ fn no_test_writes_the_clipboard_unless_it_is_asked_to() {
          (`clipboard_or_skip`): {bad:#?}"
     );
     // Without it they would all be skipped, and CI be green.
-    for workflow in ["ci.yml", "nightly.yml"] {
+    for workflow in ["ci.yml", "nightly.yml", "mutants.yml"] {
         let text = std::fs::read_to_string(repository().join(".github/workflows").join(workflow));
         let sets = text.unwrap().contains("\n  RUSTNATIVE_CLIPBOARD_TESTS: \"1\"\n");
         assert!(sets, "{workflow} sets RUSTNATIVE_CLIPBOARD_TESTS for all its jobs");

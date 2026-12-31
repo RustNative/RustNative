@@ -1,4 +1,6 @@
 # cargo-mutants (plan Task 1.8): CI's `mutants-diff` (per push, the lines
-# the push changed) and `mutants-weekly` (whole crates, `nightly.yml`).
+# the push changed) and `mutants-weekly` (whole crates, `mutants.yml`).
+# A mutant that no test below a browser can notice goes into `exclude_re`, each
+# with its reason (`tools/gate/mutants.sh`). None yet.
 exclude_globs = ["**/tests/**", "**/device_tests/**", "examples/**", "fuzz/**"]
 timeout_multiplier = 3.0

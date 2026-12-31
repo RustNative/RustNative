@@ -1153,17 +1153,33 @@ jobs:
 
   mutants-diff:
     # Plan task 1.8: mutation testing of the lines this push changed, in all
-    # its commits (`tools/gate/changed.sh`). A
-    # surviving mutant in the update channel or the server's auth, security
-    # and cache code fails the job (once it is out of quarantine);
-    # elsewhere the survivors are reported only. Whole crates run weekly
-    # (`nightly.yml`).
-    name: mutants on the changed lines (ubuntu)
+    # its commits (`tools/gate/changed.sh`). A mutant that no test notices in
+    # the update channel or the server's auth, security and cache code fails
+    # the job (once it is out of quarantine), and so does one that was not
+    # reached in time; elsewhere both are reported only. Divided into parts,
+    # at about a minute a mutant (`tools/gate/mutants.sh`), eight at a time.
+    # Everything runs weekly (`mutants.yml`).
+    name: mutants on the changed lines (${{ matrix.set }}, part ${{ matrix.part }})
     runs-on: ubuntu-latest
     continue-on-error: true
-    timeout-minutes: 90
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        include:
+          - { set: update, part: 0/1 }
+          - { set: server, part: 0/7 }
+          - { set: server, part: 1/7 }
+          - { set: server, part: 2/7 }
+          - { set: server, part: 3/7 }
+          - { set: server, part: 4/7 }
+          - { set: server, part: 5/7 }
+          - { set: server, part: 6/7 }
+          - { set: rest, part: 0/1 }
     env:
-      CRITICAL: crates/rustnative-update crates/rustnative-server/src/auth crates/rustnative-server/src/security.rs crates/rustnative-server/src/cache.rs
+      UPDATE: crates/rustnative-update
+      SERVER: crates/rustnative-server/src/auth crates/rustnative-server/src/security.rs crates/rustnative-server/src/cache.rs
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1179,27 +1195,34 @@ jobs:
           tool: cargo-mutants
       - name: GTK 4 and libsoup 3 (the workspace builds the Linux backend)
         run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+      - name: no browser (`tools/gate/mutants.sh` says why)
+        run: sudo rm -f /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser /usr/bin/microsoft-edge
       - name: what this push changed
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           base="$(tools/gate/changed.sh base)"
-          echo "BASE=$base" >> "$GITHUB_ENV"
+          case ${{ matrix.set }} in
+          update) paths="$UPDATE" ;;
+          server) paths="$SERVER" ;;
+          rest) paths="crates $(printf ':!%s ' $UPDATE $SERVER crates/rustnative-windows crates/rustnative-android)" ;;
+          esac
+          tools/gate/changed.sh diff "$base" changed.diff $paths
+          if [ -s changed.diff ]; then echo "CHANGED=1" >> "$GITHUB_ENV"; fi
       - name: the security-critical set (blocking)
-        run: |
-          tools/gate/changed.sh diff "$BASE" critical.diff $CRITICAL
-          if [ -s critical.diff ]; then cargo mutants --in-diff critical.diff --no-shuffle --output mutants-critical; fi
+        if: env.CHANGED && matrix.set != 'rest'
+        env:
+          NONE_MISSED: 1
+        run: tools/gate/mutants.sh ${{ matrix.set }} ${{ matrix.part }} 100 --in-diff changed.diff
       - name: everything else that changed (report only)
-        if: "!cancelled() && env.BASE != ''"
+        if: env.CHANGED && matrix.set == 'rest'
         continue-on-error: true
-        run: |
-          tools/gate/changed.sh diff "$BASE" rest.diff crates $(printf ':!%s ' $CRITICAL crates/rustnative-windows crates/rustnative-android)
-          if [ -s rest.diff ]; then cargo mutants --in-diff rest.diff --no-shuffle --output mutants-rest; fi
+        run: tools/gate/mutants.sh ${{ matrix.set }} ${{ matrix.part }} 100 --in-diff changed.diff
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: mutants-diff
-          path: mutants-*/mutants.out
+          name: mutants-diff-${{ strategy.job-index }}
+          path: mutants/mutants.out
           if-no-files-found: ignore
 
   deploy-exports:
