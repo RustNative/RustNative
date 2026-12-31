@@ -3352,16 +3352,19 @@ export class Host {
     this.edit();
     // An item held at the end of what its list holds has the browser scroll
     // there: the list goes on to where the item is. Some browsers have
-    // scrolled by now, and some do next. One that does not was not asked to:
-    // a person came back to the window, say.
-    this.on("focusin", (/** @type {any} */ event) => {
-      const item = event.target.closest?.("[data-far]");
+    // scrolled by the next frame, and WebKit does by a timer of its own, set
+    // before one that is set in that frame. Where the list has not moved as
+    // far as the item was, nobody asked for that: a person came back to the
+    // window, or scrolls. Nor is it for an item that has lost the focus since,
+    // to the next key or with its page.
+    this.on("focusin", (/** @type {any} */ { target }) => {
+      const item = target.closest?.("[data-far]");
       if (!item) return;
       const list = item.parentElement, at = Number(item.dataset.far), { extent, view, offset } = scrolledTo(list);
       const [one, box] = [item, list].map((of) => of.getBoundingClientRect());
-      const seen = one.bottom > box.top && one.top < box.bottom && one.right > box.left && one.left < box.right;
-      const stood = () => list.scrollTop + list.scrollLeft, was = stood();
-      requestAnimationFrame(() => { if (seen || stood() !== was) putAt(list, at > offset ? at + extent - view : at); });
+      const far = maxOf(abs(one.top - box.top), abs(one.left - box.left));
+      const look = () => target.getRootNode().activeElement === target && abs(scrolledTo(list).offset - offset) >= far - view && (putAt(list, at > offset ? at + extent - view : at), true);
+      requestAnimationFrame(() => look() || setTimeout(look));
     });
   }
 }

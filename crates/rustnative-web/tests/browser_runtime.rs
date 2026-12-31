@@ -367,7 +367,11 @@ fn an_item_kept_from_elsewhere_lies_where_it_is_and_is_scrolled_to_with_the_focu
     ) else {
         return;
     };
-    for (count, row) in [(1_000, false), (200_000_000, false), (200_000_000, true)] {
+    let lists = [(1_000, false), (200_000_000, false), (200_000_000, true)];
+    // Safari scrolls to a focus once `focus` has returned, before the next frame
+    // or after it (1 of 2 runs of 27.3, and in CI's 27.2, 31 December 2026):
+    // `late` is after it, in every browser.
+    for ((count, row), late) in lists.into_iter().flat_map(|list| [(list, false), (list, true)]) {
         let middle = count / 2;
         let page = list_that_keeps(&site, count, 0, row, &[0, middle, count - 1]);
         let seen = page
@@ -375,7 +379,12 @@ fn an_item_kept_from_elsewhere_lies_where_it_is_and_is_scrolled_to_with_the_focu
                 r#"(async () => {{
   const seen = [shown()];
   const focus = async (index) => {{
-    document.getElementById(`i0-item-${{index}}`).focus();
+    const held = document.getElementById(`i0-item-${{index}}`);
+    held.focus({{ preventScroll: {late} }});
+    if ({late}) {{
+      await new Promise(requestAnimationFrame);
+      held.scrollIntoView({{ block: "center", inline: "center" }});
+    }}
     // The browser's own scroll, the list's, and the items it asks for.
     for (let round = 0; round < 4; round++) await settled();
     const view = list().getBoundingClientRect(), item = document.getElementById(`i0-item-${{index}}`).getBoundingClientRect();
@@ -416,9 +425,71 @@ fn an_item_kept_from_elsewhere_lies_where_it_is_and_is_scrolled_to_with_the_focu
             ["i0-item-0", true, true],
             [count, true],
         ]);
-        assert_eq!(seen, expected, "{count} items, row {row}");
+        assert_eq!(seen, expected, "{count} items, row {row}, late {late}");
         let at = seen[2][1].as_i64().unwrap_or(-1);
         assert!((0..=180).contains(&at), "the middle one is in sight, at {at}");
+    }
+}
+
+// What a person does between a focus and the look for the browser's scroll to
+// it: the next key's focus, a scroll of their own, or leaving. Each had the list
+// jump to the row that had the focus before.
+#[test]
+fn what_comes_after_a_focus_on_an_item_kept_from_elsewhere_stands() {
+    let Some(site) = Site::start("what_comes_after_a_focus_on_an_item_kept_from_elsewhere_stands")
+    else {
+        return;
+    };
+    // Where the list shows from then on, what has the focus, how many times the
+    // list was sent elsewhere (an observer each), and the timers set.
+    let shows = |first: i64, off: i64, id: &str, sent: u32, timers: u32| {
+        json!([[first, off], id, sent, timers, 0])
+    };
+    let (last, near) = ("i0-item-199999999", "i0-item-30");
+    for (then, expected) in [
+        // The browser scrolled at once: gone on to with the next frame.
+        ("to(199999999)", shows(199_999_990, 0, last, 3, 0)),
+        // Another focus, before the look, before the later one, and one after
+        // the other as a key is held.
+        ("to(199999999); to(30)", shows(25, -10, near, 0, 1)),
+        ("focus(199999999); await frame(); to(30)", shows(25, -10, near, 0, 1)),
+        (
+            "for (let key = 0; key < 40; key++) { to(199999999); to(30); if (key % 10 === 9) await frame(); }",
+            shows(25, -10, near, 0, 40),
+        ),
+        // A scroll by hand, before each look, and nobody asked for another.
+        ("focus(199999999); list().scrollTop += 300", shows(35, 0, last, 0, 1)),
+        ("focus(199999999); await frame(); list().scrollTop += 300", shows(35, 0, last, 0, 1)),
+        // The list goes, or the page.
+        ("to(199999999); list().remove()", json!([null, "", 0, 1, 0])),
+        (
+            "to(199999999); await import('/rn.js').then((rn) => rn.go('/q'))",
+            json!([null, "", 0, 1, 0]),
+        ),
+    ] {
+        let page = list_that_keeps(&site, 200_000_000, 0, false, &[0, 30, 199_999_999]);
+        let seen = page
+            .eval(&format!(
+                r#"(async () => {{
+  const frame = () => new Promise(requestAnimationFrame);
+  const rest = async () => {{ for (let round = 0; round < 4; round++) await settled(); }};
+  list().scrollTop = 400;
+  await rest();
+  let sent = 0, timers = 0, errors = 0;
+  const Observer = ResizeObserver, timer = setTimeout;
+  globalThis.ResizeObserver = class extends Observer {{ constructor(told) {{ super(told); sent++; }} }};
+  globalThis.setTimeout = (...given) => {{ timers++; return timer(...given); }};
+  addEventListener("error", () => errors++);
+  const item = (index) => document.getElementById(`i0-item-${{index}}`);
+  const focus = (index) => item(index).focus({{ preventScroll: true }});
+  const to = (index) => {{ focus(index); item(index).scrollIntoView({{ block: "center" }}); }};
+  {then};
+  await rest();
+  return [list() && shown(), document.activeElement.id, sent, timers, errors];
+}})()"#
+            ))
+            .unwrap();
+        assert_eq!(seen, expected, "{then}");
     }
 }
 
