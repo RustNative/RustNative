@@ -2011,4 +2011,12 @@ pub const REFUSED: &[(&str, [&str; 3])] = &[
             "let v = vec![1]; let mut n = 0; for f in vec![|| { let mut w = v; w.push(1); w.len() }; 2] { n = f(); } say!(n);",
         ],
     ),
+    (
+        "`String::from_str` is outside the client subset: the subset does not know this function",
+        [
+            "use std::str::FromStr;",
+            "",
+            "say!(match String::from_str(\"a\") { Ok(s) => s, Err(_) => String::new() });",
+        ],
+    ),
 ];

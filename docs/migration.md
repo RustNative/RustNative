@@ -603,6 +603,9 @@ The message prints the line to write ([web/client-subset.md](web/client-subset.m
   by these names, and give a type's own `default()` beside its `Default` another.
   A macro called among the items of the module (`own!();`) is refused too, and a
   value of a module's type given where a `String` is taken.
+- **`String::from_str` inside a client module** is refused. The browser had a plain
+  text where Rust has a `Result`, so a `match` on it ended in a TypeError. Write
+  `String::from(text)`, and `Ok(String::from(text))` where a `Result` is needed.
 - A constant whose computation goes beyond 2^53 - 1 at any step: write the number if
   it is not beyond that itself. Otherwise count in a larger unit, or compute it on
   the server.

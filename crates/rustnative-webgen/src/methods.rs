@@ -1103,7 +1103,7 @@ impl Cx<'_> {
                 "drawn, native, and foreign content is not in the subset",
             ),
             ("String", "new") => Ok(V::new("\"\"", Ty::Str)),
-            ("String", "from" | "from_str") => {
+            ("String", "from") => {
                 simple(self, call, &[Ty::Str], &|a| format!("String({})", a[0]), Ty::Str)
             }
             ("String", "with_capacity") => {
