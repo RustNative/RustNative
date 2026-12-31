@@ -144,6 +144,11 @@ What the suites accept from more than one backend, and why:
   that is longer stands still when it is scrolled past that, and its end is not
   seen; no other host does that. No suite has one that long. That is owed work,
   with a line in OWED.md.
+- **The border of a container is not seen on Windows.** It is drawn into the
+  container's window, and the window its content is in lies over all of that.
+  Every other host shows it, Android where no child lies on it. The backend's
+  test reads the colour that was recorded, not the pixels. That is owed work,
+  with a line in OWED.md.
 - **A paste or a composition is one change on a native field.** The
   component receives the field's whole new value in `Event::TextChanged`,
   not one change per character.

@@ -2003,7 +2003,8 @@ their layout fixes a size.
   project utility, and `set_theme(app_theme!())`; `rustnative expand
   --classes/--styles` prints each declaration and what it resolves to.
 - **Windows**: the table (colours, fonts, layout, opacity realized; border
-  colour and radius approximated on containers — a one-pixel frame and a
+  colour and radius approximated on containers — a one-pixel frame, which is
+  not seen as the content's window lies over it (owed, `OWED.md`), and a
   `SetWindowRgn` rounded region — native controls keep their system shape;
   font generics mapped to Segoe UI/Cambria/Consolas; shadow unavailable), the
   unit mapping, and a live scheme switch from `WM_SETTINGCHANGE` restyling
@@ -2034,7 +2035,7 @@ are declared (2026-10-12 review); a target with no table yet (iPadOS) is
 accepted and checked once its table exists. The Windows unit mapping scales
 layout by `GetDpiForWindow / 96` per window (the first part of Milestone 69,
 built 2026-10-14, held at 150 % by `native::dpi_integration`); a container's
-border stays a one-device-pixel hairline. Where the rest is specified: host
+border stays a one-device-pixel hairline, under its content. Where the rest is specified: host
 composition for framework-owned containers is the rest of Milestone 69; the
 guards, declared targets, extended range, and structural variants are
 Milestone 67; container queries, relational variants, and host passthrough are

@@ -7,6 +7,9 @@
 //! and shape: drawing either would mean owner-drawing it, which 2.14's
 //! fourth rule forbids.
 //!
+//! Nobody sees that border yet: the container's content host lies over all of
+//! the window it is drawn in. That is owed (OWED.md).
+//!
 //! Both values live in window properties (`SetPropW`), read back by the
 //! container's own `WM_ERASEBKGND` and `WM_SIZE`, which cannot reach the
 //! renderer; the container removes them at `WM_NCDESTROY`.

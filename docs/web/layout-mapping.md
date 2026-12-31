@@ -173,7 +173,8 @@ Named here rather than discovered:
 - **The root.** Fills the viewport and grows with its content (the document
   scrolls), where a native root is exactly the window.
 - **Borders.** A border colour is a one-pixel solid border; native backends
-  keep a native control's system border.
+  keep a native control's system border, and Windows shows none around a
+  container yet.
 - **Font families.** The whole family list reaches the browser, which uses
   the first installed family; native backends use the first family named.
 - **`focus-visible:`** is keyboard focus only in the browser; the Windows

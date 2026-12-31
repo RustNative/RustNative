@@ -105,8 +105,9 @@ table!(WINDOWS, "Windows", [
     Foreground => StyleSupport::Realized,
     Background => StyleSupport::Realized,
     BorderColor => StyleSupport::Approximated(
-        "a container draws a one-pixel border in the colour; a native control keeps its system border, because the \
-         framework never owner-draws a native control (2.14's fourth rule)"
+        "taken, but not seen yet: a container draws a one-pixel border in the colour, and the window its content is \
+         in lies over it; a native control keeps its system border, because the framework never owner-draws a native \
+         control (2.14's fourth rule)"
     ),
     BorderRadius => StyleSupport::Approximated(
         "a container is clipped to a rounded window region (`SetWindowRgn`), without anti-aliasing; a native control \

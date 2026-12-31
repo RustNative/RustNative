@@ -79,7 +79,7 @@ disabled is hovered. Write both states the same way where that matters.
 
 | Range | What is in it | Guard needed |
 |---|---|---|
-| **Portable** | properties every backend realizes or approximates: colours, fonts, layout, padding and margins, a radius and a border colour, opacity, and display | no — except the shadow, which predates the extended range and which Windows cannot realize |
+| **Portable** | properties every backend realizes or approximates: colours, fonts, layout, padding and margins, a radius and a border colour, opacity, and display | no — except the shadow, which predates the extended range and which Windows cannot realize. A border on Windows builds, but around a container it is not seen yet |
 | **Extended** | typed properties some hosts realize and others do not: border widths and styles, gradients, transforms, filters, motion, text detail, control parts | where the declared targets answer differently |
 | **Host passthrough** | host styling with no typed equivalent, on one host | always: it names its host |
 

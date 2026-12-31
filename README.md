@@ -893,13 +893,13 @@ Styles are capability-checked per host, like everything else here. Each backend
 answers, per property, whether it realizes, approximates, or cannot express it
 (`Platform::style_capabilities`), and records how it maps units
 (`Platform::unit_mapping`). Windows, under the common controls built today,
-realizes colours, fonts, layout, and opacity; approximates a container's border
-(a one-pixel frame) and corner radius (a window region) while native controls
-keep their system shape; and cannot draw shadows. Under WinUI 3, its planned
-default control set (Milestone 71, not built yet), shadows, anti-aliased
-corners, and the rest of the extended range will be realized through the host's
-own composition. The headless backend, being a model, realizes everything.
-`BUILD_STATUS.md` records the tables.
+realizes colours, fonts, layout, and opacity; approximates a container's corner
+radius (a window region) while native controls keep their system shape; takes a
+container's border but does not show it yet, as the content lies over it; and
+cannot draw shadows. Under WinUI 3, its planned default control set (Milestone
+71, not built yet), shadows, anti-aliased corners, and the rest of the extended
+range will be realized through the host's own composition. The headless backend,
+being a model, realizes everything. `BUILD_STATUS.md` records the tables.
 
 The vocabulary is not cut down to what every host shares, because that would
 style the browser, a GTK desktop, and every host to come no further than the
