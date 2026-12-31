@@ -56,7 +56,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -162,7 +162,8 @@ fn browser_in(
 }
 
 /// Where Node.js is, if it is installed: the generated-JavaScript unit
-/// tests run their programs in it.
+/// tests run their programs in it. If it is not, this says ([`skipped`]) that
+/// the calling test is skipped.
 ///
 /// # Panics
 ///
@@ -171,11 +172,16 @@ fn browser_in(
 /// test instead of skipping it.
 #[must_use]
 pub fn find_node() -> Option<PathBuf> {
-    node_in(
+    let found = node_in(
         std::env::var_os("RUSTNATIVE_NODE"),
         std::env::var_os("PATH"),
         std::env::var_os("RUSTNATIVE_NODE_REQUIRED").is_some(),
-    )
+    );
+    if found.is_none() {
+        let thread = std::thread::current();
+        skipped(thread.name().unwrap_or("a test"), "no Node.js (set RUSTNATIVE_NODE)");
+    }
+    found
 }
 
 fn node_in(
@@ -1898,9 +1904,15 @@ fn lacks<'a>(driven: Option<&'a str>, needs: &[&str]) -> Option<(&'a str, String
 }
 
 /// Says that `test` was skipped, also in a run that shows no output of the
-/// tests that pass, as `cargo test` does.
+/// tests that pass, as `cargo test` does: once, however often it is called.
 pub fn skipped(test: &str, reason: &str) {
-    best_effort(writeln!(std::io::stderr(), "\nskipped {test}: {reason}"));
+    static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    // At once: the test harness writes between the pieces of a `writeln!`, and
+    // the gate finds only a whole line.
+    let line = format!("\nskipped {test}: {reason}\n");
+    if SAID.lock().unwrap_or_else(PoisonError::into_inner).insert(line.clone()) {
+        best_effort(std::io::stderr().write_all(line.as_bytes()));
+    }
 }
 
 #[cfg(test)]

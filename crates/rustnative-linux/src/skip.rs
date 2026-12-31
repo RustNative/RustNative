@@ -45,7 +45,10 @@ fn may_skip(reason: &str, required: bool) {
 /// end (`tools/gate/instruments.sh`).
 pub(crate) fn say(reason: &str) {
     use std::io::Write as _;
-    let said = writeln!(std::io::stderr(), "\nskipped {}: {reason}", test());
+    // At once: the test harness writes between the pieces of a `writeln!`, and
+    // the gate finds only a whole line.
+    let line = format!("\nskipped {}: {reason}\n", test());
+    let said = std::io::stderr().write_all(line.as_bytes());
     assert!(said.is_ok(), "stderr takes a line");
 }
 

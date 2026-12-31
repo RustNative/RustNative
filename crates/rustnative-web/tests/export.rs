@@ -17,7 +17,7 @@ use std::path::Path;
 use rustnative_core::{Component, ComponentContext, Event, Node};
 use rustnative_web::export::{Report, Site};
 use rustnative_web::{Client, Head, Page};
-use rustnative_web_testing::{Response, StaticServer, WAIT, browser_or_skip};
+use rustnative_web_testing::{Response, StaticServer, WAIT, browser_or_skip, skipped};
 
 /// The client module another build has in the tally's place.
 #[rustnative_web::client]
@@ -613,7 +613,10 @@ fn an_export_takes_its_folder_through_no_link() {
         Ok(()) => refused("the lock is a link"),
         // `ERROR_PRIVILEGE_NOT_HELD`: any other failure is one of the test.
         Err(error) if cfg!(windows) && error.raw_os_error() == Some(1314) => {
-            eprintln!("SKIPPED in part: this account may not make a symbolic link to a file");
+            skipped(
+                "an_export_takes_its_folder_through_no_link",
+                "a lock that is a link: this account may not make a symbolic link to a file",
+            );
         }
         Err(error) => panic!("the link is not made: {error}"),
     }

@@ -745,7 +745,19 @@ pub(crate) fn tool_or_skip(program: &str) -> Option<PathBuf> {
 #[cfg(test)]
 pub(crate) fn found_or_skip(found: Option<PathBuf>, program: &str) -> Option<PathBuf> {
     let required = std::env::var("RUSTNATIVE_PACKAGING_REQUIRED").unwrap_or_default();
-    tool_in(found, program, &required)
+    let found = tool_in(found, program, &required);
+    if found.is_none() {
+        say_skipped(&format!("{program} is not installed"));
+    }
+    found
+}
+
+/// Says that the calling test, or a part of it, is skipped, where cargo does
+/// not hide it and the gate names it.
+#[cfg(test)]
+pub(crate) fn say_skipped(reason: &str) {
+    let thread = std::thread::current();
+    rustnative_web_testing::skipped(thread.name().unwrap_or("a test"), reason);
 }
 
 #[cfg(test)]
@@ -754,9 +766,6 @@ fn tool_in(found: Option<PathBuf>, program: &str, required: &str) -> Option<Path
         found.is_some() || !required.split_whitespace().any(|tool| tool == program),
         "{program} is required (RUSTNATIVE_PACKAGING_REQUIRED) but is not installed"
     );
-    if found.is_none() {
-        eprintln!("skipped: {program} is not installed");
-    }
     found
 }
 
@@ -843,7 +852,7 @@ mod tests {
         let echo = if gnu.exists() { gnu } else { Path::new("/bin/echo") };
         let echo = std::fs::canonicalize(echo).unwrap();
         if echo.file_name().is_none_or(|name| name != "echo" && name != "gnuecho") {
-            eprintln!("skipped: {} is not echo itself", echo.display());
+            say_skipped(&format!("{} is not echo itself", echo.display()));
             return;
         }
         let (directory, _) = scratch("unpacked");
@@ -1194,7 +1203,9 @@ mod tests {
     }
 
     /// Each installed linter's errors on its own family's package, except
-    /// those about what `rustnative.toml` does not say.
+    /// those about what `rustnative.toml` does not say. Linux alone has them:
+    /// a step that runs every ignored test on Windows had two that did nothing.
+    #[cfg(target_os = "linux")]
     fn linted() -> Vec<(&'static str, Vec<String>)> {
         let linters: [(&'static str, Build, &[&str]); 3] = [
             ("lintian", build_deb, &["no-copyright-file", "no-changelog"]),
@@ -1232,12 +1243,14 @@ mod tests {
 
     // Task 9.2: this blocks in the `package-lint` job, and the linters'
     // verdict, below, does not yet.
+    #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "needs the distributions' linters: the `package-lint` job runs it"]
     fn each_linter_reads_its_package() {
         linted();
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "judges by the linters' current rules: the `package-lint` job runs it"]
     fn the_distributions_linters_find_no_error() {

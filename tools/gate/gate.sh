@@ -22,8 +22,9 @@
 # The tests need a browser and Node.js, and fail without. A machine that has
 # not both says which it does without: GATE_WITHOUT=browser, or
 # GATE_WITHOUT="browser node". The gate then ends by naming what it did not
-# prove. For those two alone: a test may still skip unseen for want of a JDK,
-# a packaging or signing tool, or a compiler for bindings (OWED.md).
+# prove. For those two alone: it names each test that skipped for want of a
+# JDK or of a packaging or signing tool, and is not to be told. A few still
+# skip unseen, for a compiler for bindings or a display (OWED.md).
 #
 # Prints one line per step; each step's full output is in $GATE_OUT
 # (default target/gate/<step>.log) and, under CI, printed when it fails.

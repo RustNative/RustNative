@@ -686,7 +686,9 @@ fn native_uia_no_client_reaches_a_component_behind_a_dialog() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{WM_CHAR, WM_KEYDOWN, WM_KEYUP};
     let keyboard = persons_desktop();
     if !keyboard {
-        eprintln!("not the desktop a person sees: no client is asked to move the keyboard");
+        let line = "\nskipped native_uia_no_client_reaches_a_component_behind_a_dialog: a client that \
+                    moves the keyboard, as this is not the desktop a person sees\n";
+        std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes()).unwrap();
     }
     let log = Log::default();
     let mut application = Application::new(

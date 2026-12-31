@@ -10,7 +10,7 @@ use std::process::Command;
 
 use proptest::prelude::*;
 
-use super::linux::{File, deb, gzip_stored, pacman, rpm, tar, tool_or_skip};
+use super::linux::{File, deb, gzip_stored, pacman, rpm, say_skipped, tar, tool_or_skip};
 use super::zip;
 
 fn reader() -> Option<PathBuf> {
@@ -49,13 +49,6 @@ fn described(reader: &Path, bytes: &[u8], extension: &str) -> Vec<String> {
         tree.lines().filter(|line| !line.starts_with('#')).map(str::to_owned).collect();
     lines.sort();
     lines
-}
-
-/// Says what `test` left out, also in a run that shows no output of the
-/// tests that pass: the gate names it at its end.
-fn say(test: &str, left_out: &str) {
-    use std::io::Write as _;
-    writeln!(std::io::stderr(), "\nskipped {test}: {left_out}").unwrap();
 }
 
 /// Each name an mtree gives with a digest, and the digest, sorted.
@@ -247,13 +240,9 @@ proptest! {
             // The one of macOS (3.7.4) counts the digests of an mtree anew,
             // from files that are not there: these are read from the
             // package's own lines.
-            static SAID: std::sync::Once = std::sync::Once::new();
-            SAID.call_once(|| {
-                say(
-                    "package::readback::property_a_pacman_packages_metadata_is_what_it_holds",
-                    "libarchive's reading of the digests, which this system's counts anew instead",
-                );
-            });
+            say_skipped(
+                "libarchive's reading of the digests, which this system's counts anew instead",
+            );
             let given = unzipped(&data[..own - info.len()]);
             let given = digests(given.lines());
             prop_assert_eq!(given.len(), files.len() + 1, "each file's, and `.PKGINFO`'s");

@@ -295,7 +295,9 @@ mod linux {
         let groups = rustix::process::getgroups().unwrap();
         // Only one the test is in can be set without being root.
         let Some(group) = groups.into_iter().map(Gid::as_raw).find(|group| *group != own) else {
-            eprintln!("NOT TESTED: this user is in one group alone");
+            let line =
+                "\nskipped a_replaced_file_keeps_its_group: this user is in one group alone\n";
+            std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes()).unwrap();
             return;
         };
         chown(&path, None, Some(Gid::from_raw(group))).unwrap();

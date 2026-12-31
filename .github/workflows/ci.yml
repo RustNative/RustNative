@@ -82,7 +82,7 @@ jobs:
       RUSTNATIVE_BROWSER_REQUIRED: "1"
       RUSTNATIVE_NODE_REQUIRED: "1"
       # The packaging read-back tests' tools this image has (L11-F2).
-      RUSTNATIVE_PACKAGING_REQUIRED: dpkg-deb gzip desktop-file-validate appstreamcli bsdtar
+      RUSTNATIVE_PACKAGING_REQUIRED: dpkg-deb gzip desktop-file-validate appstreamcli bsdtar tar readelf
       # Every property test runs this many cases here (plan task 1.5), on
       # one platform; `nightly.yml` runs them with 100 000.
       PROPTEST_CASES: 1024
@@ -173,12 +173,12 @@ jobs:
         include:
           - distro: fedora
             image: fedora:latest
-            packaging: rpm gzip
+            packaging: rpm gzip tar
             setup: |
-              dnf -y install gcc pkgconf-pkg-config git curl gtk4-devel libsoup3-devel xorg-x11-server-Xvfb setxkbmap xdotool dbus-daemon dbus-tools at-spi2-core gnome-keyring mesa-dri-drivers mesa-libEGL libglvnd-gles dejavu-sans-fonts google-noto-sans-fonts glibc-langpack-en glibc-langpack-de glibc-langpack-fr glibc-langpack-tr rpm python3 util-linux shadow-utils
+              dnf -y install gcc pkgconf-pkg-config git curl gtk4-devel libsoup3-devel xorg-x11-server-Xvfb setxkbmap xdotool dbus-daemon dbus-tools at-spi2-core gnome-keyring mesa-dri-drivers mesa-libEGL libglvnd-gles dejavu-sans-fonts google-noto-sans-fonts glibc-langpack-en glibc-langpack-de glibc-langpack-fr glibc-langpack-tr rpm tar python3 util-linux shadow-utils
           - distro: arch
             image: archlinux:latest
-            packaging: pacman gzip
+            packaging: pacman gzip tar
             # The image keeps pacman from unpacking most locales' sources, and
             # locale-gen ends with 0 without them: so let them in, unpack
             # glibc again, and look for each locale that was asked for.
