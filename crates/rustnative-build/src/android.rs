@@ -466,6 +466,9 @@ impl AndroidProject {
             out.push_str("        android:icon=\"@mipmap/ic_launcher\"\n");
         }
         out.push_str("        android:theme=\"@style/RnTheme\"\n        android:enableOnBackInvokedCallback=\"true\"\n        android:supportsRtl=\"true\"\n");
+        // What Android does by itself from 9 on: 8.0 and 8.1 allow plain HTTP
+        // unless this says no.
+        out.push_str("        android:usesCleartextTraffic=\"false\"\n");
         if self.instrumentation {
             out.push_str("        android:networkSecurityConfig=\"@xml/rn_loopback_cleartext\"\n");
         }
@@ -589,9 +592,11 @@ fn theme(parent: &str) -> String {
 }
 
 /// Plain HTTP to 127.0.0.1, where the device suite's own server listens;
-/// only a build with the instrumentation carries it.
+/// only a build with the instrumentation carries it. Refused to any other,
+/// which it says itself: the manifest's own word does not count beside it.
 const LOOPBACK_CLEARTEXT: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>
 <network-security-config>
+    <base-config cleartextTrafficPermitted=\"false\" />
     <domain-config cleartextTrafficPermitted=\"true\">
         <domain includeSubdomains=\"false\">127.0.0.1</domain>
     </domain-config>
@@ -945,6 +950,10 @@ mod tests {
             .filter_map(|rest| rest.strip_suffix("\" />"));
         assert_eq!(asked.collect::<Vec<_>>(), project.manifest_permissions());
         assert!(!plain.contains("networkSecurityConfig") && !plain.contains("RnTestActivity"));
+        assert!(
+            plain.contains("android:usesCleartextTraffic=\"false\""),
+            "Android 8 allows plain HTTP to an application that does not refuse it"
+        );
         project.instrumentation = true;
         let manifest = project.manifest();
         assert!(manifest.contains("android:networkSecurityConfig=\"@xml/rn_loopback_cleartext\""));
@@ -968,6 +977,7 @@ mod tests {
         let cleartext = file(&files, "app/src/main/res/xml/rn_loopback_cleartext.xml");
         assert_eq!(cleartext.matches("cleartextTrafficPermitted=\"true\"").count(), 1);
         assert!(cleartext.contains(">127.0.0.1</domain>"), "the suite's own server only");
+        assert!(cleartext.contains("<base-config cleartextTrafficPermitted=\"false\" />"));
         // The same input writes the same bytes.
         assert_eq!(files, project.files().expect("files"));
     }

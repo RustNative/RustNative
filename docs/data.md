@@ -469,6 +469,12 @@ A `LocalTable<T>` is kept in memory, and in the state store if asked.
 An interceptor of your own that adds a credential asks
 `next.to_own_origin(request.url())` first.
 
+**An HTTP request to a plain `http://` address** is refused by Android unless the
+application's own manifest allows it ([android.md](android.md#services)); Windows
+and Linux send it as asked. The same on all three: a host with pins is refused over
+plain `http`, a redirect never goes from `https` to `http`, and `BearerAuth`
+sends no token over it to another machine unless `allow_plain_http()` was called.
+
 `Endpoint::get("todos/{id}")` declares a typed call. Each value is
 percent-encoded, so it stays one path segment; a missing value, an empty
 segment, and `.` or `..` are errors. So is every call through a client whose

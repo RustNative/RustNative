@@ -97,7 +97,7 @@ store brings back what was flushed (see Lifecycle).
 | Link | a `TextView` in the theme's link colour, with the link role |
 | Image | `ImageView` over a `Bitmap` |
 | Canvas | `RnCanvasView`, replaying the draw list on `android.graphics.Canvas`; text through `StaticLayout` |
-| Web content (host content) | `WebView`; `http` and `https` only, for the page and whatever it links to. A page's scripts do not run (Android's default, which is kept here; an application that needs them makes its own `WebView` with `register_foreign`). The page ends with its view, and is loaded again after Android has taken its process |
+| Web content (host content) | `WebView`; `http` and `https` only, for the page and whatever it links to, and Android refuses plain `http` ([below](#services)). A page's scripts do not run (Android's default, which is kept here; an application that needs them makes its own `WebView` with `register_foreign`). The page ends with its view, and is loaded again after Android has taken its process |
 | A native surface | `RnSurfaceView` (a `SurfaceView`); its `Surface` is an `ANativeWindow` in `raw-window-handle` form |
 | Foreign | the application's own `View` (`register_foreign`, `register_foreign_class`) |
 | Virtual list | the visible range only; rows leaving it give their views to rows entering it |
@@ -248,6 +248,15 @@ See [`android/lifecycle.md`](android/lifecycle.md).
 A service may be called from any thread; what Android requires on the main
 thread is posted there, and blocking work (HTTP, the Keystore, Play
 services) runs on a thread of its own.
+
+**A plain HTTP request is refused**, on every Android version from 8.0 on: the
+manifest `rustnative` writes says `android:usesCleartextTraffic="false"`. A
+request to an `http://` address is an error that names the host (`Cleartext
+HTTP traffic to example.com not permitted`); a web page or a video at one does
+not load. There is no setting in `rustnative.toml` that allows it for a host,
+so serve over HTTPS. An application with a Gradle project of its own says it in
+its own manifest or network security configuration. This is about HTTP only:
+Android does not hold a connection to it that a library opens itself.
 
 **Permissions** must be declared in `rustnative.toml`:
 

@@ -569,6 +569,10 @@ framework's own tables from before with other columns is refused
   runs on another thread, so do not hold a lock there that the callback needs.
 - `rustnative-file-access` is a new crate, a part of the core. An application changes
   nothing; a list of allowed crates gets one name more.
+- **An application on Android 8.0 or 8.1 gets an error for an `http://` address**,
+  as it does on Android 9 and newer: `Cleartext HTTP traffic to example.com not
+  permitted`. It was sent in the clear there. Serve over HTTPS
+  ([android.md](android.md#services)).
 
 ## Where the rest stands
 
