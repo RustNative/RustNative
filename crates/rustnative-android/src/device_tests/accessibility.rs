@@ -189,9 +189,10 @@ fn the_tree(instrumentation: &Instrumentation) -> Vec<A11y> {
         instrumentation.wait_idle();
         let tree = parse(&instrumentation.dump_accessibility());
         let shown = tree.iter().any(|node| node.text == launch);
-        if shown || std::time::Instant::now() > until {
+        if shown {
             return tree;
         }
+        assert!(std::time::Instant::now() < until, "a service sees the form: no {launch:?}");
         std::thread::sleep(Duration::from_millis(100));
     }
 }
