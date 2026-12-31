@@ -8,6 +8,7 @@ use syn::spanned::Spanned;
 use syn::visit::Visit;
 
 use crate::compare::unnamed;
+use crate::constant::{self, Not, Numbers};
 use crate::emit::{Writer, ident, string, unraw};
 use crate::ty::{FloatK, IntK, Ty, read};
 use crate::{Translation, refuse};
@@ -1471,6 +1472,7 @@ pub fn translate_module(module: &mut syn::ItemMod) -> Result<Translation, Vec<sy
     let Some((_, items)) = &mut module.content else {
         return Err(vec![syn::Error::new(span, "`#[client]` needs an inline module")]);
     };
+    let mut numbers = Numbers::new();
     for index in constants_in_order(items) {
         let Some(syn::Item::Const(item)) = items.get(index) else { continue };
         let mut cx = Cx::new(&info, &mut css, &mut tokens, &mut server_fns);
@@ -1499,6 +1501,26 @@ pub fn translate_module(module: &mut syn::ItemMod) -> Result<Translation, Vec<sy
             Err(()) => {}
         }
         let (written, mut refusals) = cx.finish();
+        if refusals.is_empty() && written.any(constant::is_wide) {
+            let why = match constant::check(&item.expr, &numbers) {
+                Err(Not::Counted) => {
+                    "it, or a step to it, is beyond ±(2^53 − 1), and the browser computes it as the \
+                     page loads"
+                }
+                Err(_) => {
+                    "the browser computes it as the page loads, which must not go beyond \
+                     ±(2^53 − 1), and the translator cannot say that it does not; write the number"
+                }
+                Ok(()) => "",
+            };
+            if !why.is_empty() {
+                errors.push(refuse(item.expr.span(), "this constant", why));
+            }
+        }
+        let number = constant::number(&item.expr, &numbers).ok();
+        if number.is_some() || !matches!(ty, Ty::Int(_)) {
+            numbers.insert(unraw(&item.ident), number);
+        }
         out.append(written);
         errors.append(&mut refusals);
     }

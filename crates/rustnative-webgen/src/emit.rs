@@ -31,6 +31,11 @@ impl Writer {
         self.lines.len()
     }
 
+    /// Whether `is` holds for a line.
+    pub fn any(&self, is: impl Fn(&str) -> bool) -> bool {
+        self.lines.iter().any(|(line, _)| is(line))
+    }
+
     /// Attributes the lines written since `mark` that have no span of their
     /// own to `span` (the statement they were written for).
     pub fn attribute(&mut self, mark: usize, span: Span) {

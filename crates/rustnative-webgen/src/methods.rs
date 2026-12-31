@@ -241,7 +241,7 @@ pub(crate) fn unit_variant(owner: &str, name: &str) -> Option<(String, Ty)> {
     })
 }
 
-fn int_const(kind: &str, name: &str) -> Option<String> {
+pub(crate) fn int_const(kind: &str, name: &str) -> Option<String> {
     let (min, max): (i64, i64) = match kind {
         "i8" => (-128, 127),
         "i16" => (-32_768, 32_767),

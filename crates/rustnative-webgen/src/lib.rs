@@ -39,6 +39,7 @@
 )]
 
 mod compare;
+mod constant;
 mod emit;
 mod expr;
 mod framework;

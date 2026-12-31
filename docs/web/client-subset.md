@@ -262,6 +262,7 @@ forward.
 | shifts and bitwise operators | JavaScript's are 32-bit, and would disagree with Rust's on every wider type |
 | slicing, and slice patterns | byte offsets into a UTF-16 string would disagree; index one element at a time |
 | literals and constants beyond ±(2⁵³ − 1) | a JavaScript number cannot hold them exactly |
+| a constant whose computation, or a step of it, goes beyond ±(2⁵³ − 1), or of which the translator cannot say that it does not | the browser computes it as the page loads, and a panic there stops the whole module; write the number |
 | `{:?}` of floats | Rust's `Debug` float form differs from `Display` in ways not worth mirroring |
 | a pattern that names a constant or a variant of a type the module does not declare (`super::LIMIT`, `Self::LIMIT`, a bare `Enter`) | the translator does not see its value; declare the constant in the module, and name a variant with its enum (`KeyCode::Enter`) |
 | items inside functions | move them to the module |
@@ -476,6 +477,9 @@ refused, or mean what Rust means where it did not before:
 - **Accepted again (2026-12).** A float literal beside an `f32` in `map_or`,
   `or`, `or_else`, `xor`, `unwrap_or_else`, `get_or_insert_with` or
   `sum::<f32>()` is an `f32` without its suffix.
+- **Refused now, and a page that did not start before (2026-12).** `const LIMIT: u64
+  = 1_000_000_000 * 86_400 * 365;`: Rust computes it as it compiles, and the
+  browser panicked with an overflow as it loaded the module.
 - **`parse` is stricter than Rust (layer-solidity U41).** `parse` of an
   `i64`, `u64`, `isize` or `usize` past ±(2⁵³ − 1) is an `Err` ("number too
   large to fit in target type", or "too small") in both languages: the

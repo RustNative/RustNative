@@ -1227,6 +1227,48 @@ fn a_range_counts_integers_only() {
     }]);
 }
 
+/// The page computes a constant as it loads, and stopped there.
+#[test]
+fn a_constant_computed_beyond_what_the_browser_counts_is_refused() {
+    for (item, expected) in [
+        (quote! { pub const N: u64 = 1_000_000_000 * 86_400 * 365; }, "beyond ±(2^53 − 1)"),
+        (quote! { pub const N: i64 = -1_000_000_000 * 86_400_000; }, "beyond ±(2^53 − 1)"),
+        // On its way there.
+        (
+            quote! { pub const N: u64 = 1_000_000_000 * 1_000_000_000 / 1_000_000_000; },
+            "beyond ±(2^53 − 1)",
+        ),
+        (
+            quote! { pub const DAY: u64 = 86_400; pub const N: u64 = DAY * 1_000_000_000_000; },
+            "beyond ±(2^53 − 1)",
+        ),
+        (
+            quote! { pub const N: (u64, u8) = (1_000_000_000 * 1_000_000_000, 1); },
+            "beyond ±(2^53 − 1)",
+        ),
+        (quote! { pub const N: u64 = 2_u64.pow(60); }, "beyond ±(2^53 − 1)"),
+        (
+            quote! { pub const N: usize = LIST[0] * 2; pub const LIST: [usize; 1] = [4]; },
+            "write the number",
+        ),
+    ] {
+        let errors = module_refusals(item.clone());
+        assert_eq!(errors.len(), 1, "{item}: {errors:?}");
+        assert!(errors[0].contains(expected), "{item}: {errors:?}");
+    }
+    let errors = module_refusals(quote! {
+        pub const DAY: u64 = 60 * 60 * 24;
+        pub const YEAR: u64 = DAY * 365 + (DAY / 4);
+        pub const LAST: usize = 8 - 1;
+        pub const LEAST: i64 = -(3 * 4) % 5;
+        pub const TOP: u64 = u32::MAX as u64 * 2;
+        pub const POWER: u64 = 2_u64.pow(53) - 1;
+        pub const HALF: f64 = 1.0 / 2.0;
+        pub const FEW: i32 = 60 * 60;
+    });
+    assert_eq!(errors.len(), 1, "2^53 itself is beyond: {errors:?}");
+}
+
 /// What the translator would pass over is refused: an argument it does not
 /// read, a type it takes for another.
 #[test]
