@@ -128,14 +128,16 @@ A client that takes less than 4 KiB a second of its response, over 30 s of
 waiting, is disconnected (`Security::min_send_rate`, `header_timeout`). On
 Linux a person whose line has a few times that speed can be disconnected too,
 because the system takes a response in lumps and a whole window can pass
-between two. Measured on Ubuntu with the window and the lines three times as
-fast (10 s for 30 s), three connections at each speed: all three at 8 KiB a
-second, one at 16, none at 5 (the servers of the command line write another
-way, with other figures: `rustnative_core::pace`). Behind a proxy that takes
-the whole response in first, it is the proxy's reading that counts; one that
-passes it on as it goes is as slow as the person. The deploy proxy
-(`TrafficSplitter`) takes it in first, and keeps the same limit towards the
-person.
+between two. Measured on Ubuntu with this server and its default limit, over
+slowed lines: 13 of 20 were disconnected at 5 KiB a second, 6 of 24 at 8 and 2
+of 24 at 16. A program on the same machine that read at one of these speeds was
+disconnected every time, 8 of 8 at each. (Earlier figures given here, with none
+at 5, came from a model of the limit and not from the server. The servers of
+the command line write another way, with other figures:
+`rustnative_core::pace`.) Behind a proxy that takes the whole response in
+first, it is the proxy's reading that counts; one that passes it on as it goes
+is as slow as the person. The deploy proxy (`TrafficSplitter`) takes it in
+first, and keeps the same limit towards the person.
 
 ### Writes that were queued
 

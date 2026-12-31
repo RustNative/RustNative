@@ -8,12 +8,15 @@
 //! What counts is what our own system takes from us, not what the peer has
 //! received. Linux takes it in lumps, once about a third of the connection's
 //! send buffer is free, so a window can pass between two of them: a client
-//! that reads at a few times the floor can be cut off there. In runs on Ubuntu
-//! three times as fast as the default limit (10 s for 30 s), with three
-//! connections at each speed, `WriteDeadline` cut off all three lines of 8 KiB a
-//! second, one of 16 and none of 5; [`PacedStream`] one of 5, one of 8 and none
-//! of 16, and a program on the same machine that read 4 to 28 KiB a second, but
-//! not one that read 64.
+//! that reads at a few times the floor can be cut off there. Measured on Ubuntu
+//! with the default limit, over slowed lines of 5, 8 and 16 KiB a second:
+//! `WriteDeadline`, in the listener of `rustnative-server`, cut off 13 of 20, 6
+//! of 24 and 2 of 24; [`PacedStream`], in `rustnative serve static`, 4 of 22 and
+//! none of the faster ones. A program on the same machine that read at one of
+//! these speeds was cut off by both every time, and by [`PacedStream`] also one
+//! that read 28 KiB a second, but not one that read 48. (A model of the limit,
+//! not a server, had given other figures, none cut off by `WriteDeadline` at 5
+//! KiB a second among them.)
 //!
 //! [`PacedStream`] keeps it for a blocking socket, and `listen::WriteDeadline`
 //! (feature `listen`) for an asynchronous one.
