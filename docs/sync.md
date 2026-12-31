@@ -646,8 +646,17 @@ slept for example: it has to join again.
   - **Bounds.** `mqtt::MqttLimits`: a largest packet (refused before its
     body is allocated), a connection cap, a smaller one for the connections
     of one address that have not logged in, a deadline for CONNECT, a capped
-    keep-alive (0 means the cap, not forever), a write deadline, and a
-    bound on unacknowledged deliveries per connection. `bus::BrokerLimits`:
+    keep-alive (0 means the cap, not forever), a write deadline
+    (`min_send_rate`), and a bound on unacknowledged deliveries per
+    connection. A client that takes less than `min_send_rate` (4 KiB a
+    second) over 30 s of waiting is cut off, and a message begins anew on its
+    next connection. So a device on a slower line never gets one that is
+    larger than what the connection's buffers hold and its line takes in that
+    time (at the default that can be well under 120 KiB), unless the rate is
+    set well below its line's. On Linux a line of a few times the rate can be
+    cut off too, because the system takes a message in lumps
+    ([server.md](server.md)); one so slow that a lump takes it over 30 s can
+    be at any rate, also at 0. `bus::BrokerLimits`:
     sessions (overall, per named principal, and for all clients that nobody
     authenticated together, with persistent sessions expiring while unused),
     messages buffered per session, retained topics, and

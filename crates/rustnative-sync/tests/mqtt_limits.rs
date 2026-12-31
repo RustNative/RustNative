@@ -11,7 +11,7 @@
 )]
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::cell::Cell;
 use std::time::Duration;
 
 use rustnative_core::listen::WRITE_WINDOW;
@@ -22,21 +22,29 @@ use rustnative_sync::mqtt::{
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufStream, DuplexStream};
 use tokio::net::TcpStream;
 
-/// The system allocator, remembering the largest single allocation.
+/// The system allocator, remembering each thread's largest single
+/// allocation: other tests send large messages at the same time.
 struct Largest;
 
-static LARGEST: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    static LARGEST: Cell<usize> = const { Cell::new(0) };
+}
+
+fn note(size: usize) {
+    LARGEST.with(|largest| largest.set(largest.get().max(size)));
+}
 
 // SAFETY: every call is forwarded unchanged to `System`, which upholds
-// `GlobalAlloc`'s contract; the only addition is an atomic store.
+// `GlobalAlloc`'s contract; the only addition is a store to a
+// thread-local that needs neither memory nor a destructor.
 unsafe impl GlobalAlloc for Largest {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        LARGEST.fetch_max(layout.size(), Ordering::Relaxed);
+        note(layout.size());
         // SAFETY: the caller's obligations for `alloc` pass through as is.
         unsafe { System.alloc(layout) }
     }
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        LARGEST.fetch_max(layout.size(), Ordering::Relaxed);
+        note(layout.size());
         // SAFETY: the caller's obligations for `alloc_zeroed` pass through.
         unsafe { System.alloc_zeroed(layout) }
     }
@@ -45,7 +53,7 @@ unsafe impl GlobalAlloc for Largest {
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        LARGEST.fetch_max(new_size, Ordering::Relaxed);
+        note(new_size);
         // SAFETY: the caller's obligations for `realloc` pass through.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
@@ -68,7 +76,7 @@ async fn an_oversized_length_is_refused_without_allocating() {
     // PUBLISH, declaring the largest remaining length MQTT can encode
     // (268,435,455 bytes), then no body at all.
     let declared: &[u8] = &[0x30, 0xFF, 0xFF, 0xFF, 0x7F];
-    LARGEST.store(0, Ordering::Relaxed);
+    LARGEST.set(0);
     let error = Packet::read(&mut { declared }).await.unwrap_err();
     assert!(
         matches!(
@@ -78,9 +86,11 @@ async fn an_oversized_length_is_refused_without_allocating() {
         "refused for its size, not the missing body: {error}"
     );
     assert!(
-        LARGEST.load(Ordering::Relaxed) < 2 * DEFAULT_MAX_PACKET_SIZE,
+        LARGEST.get() < 2 * DEFAULT_MAX_PACKET_SIZE,
         "no buffer of the declared size was allocated"
     );
+    drop(std::hint::black_box(vec![1_u8; 2 * DEFAULT_MAX_PACKET_SIZE]));
+    assert!(LARGEST.get() >= 2 * DEFAULT_MAX_PACKET_SIZE, "one would have been seen");
 
     let small: &[u8] = &[0x30, 0x81, 0x01];
     let error = Packet::read_limited(&mut { small }, 128).await.unwrap_err();
@@ -575,6 +585,42 @@ async fn a_client_that_reads_slowly_but_steadily_gets_all_of_a_large_message() {
     }
     assert!(got == sent, "every byte once, in its place");
     assert_eq!(Packet::read(&mut client).await.unwrap(), Packet::PingResp);
+}
+
+// A device on a line slower than the default limit was cut off in every large
+// message, and sent it from its beginning again.
+#[tokio::test(start_paused = true)]
+async fn a_slower_line_gets_a_large_message_where_the_broker_allows_it() {
+    let message = news((0_u8..251).cycle().take(1 << 20).collect());
+    let sent = Packet::Publish { message: message.clone(), id: None, duplicate: false };
+    let sent = sent.encode().unwrap();
+    let default = MqttLimits::default();
+    for (limits, all) in [(default, false), (MqttLimits { min_send_rate: 512, ..default }, true)] {
+        let broker = Broker::new();
+        let server = MqttServer::new(broker.clone(), Anonymous, limits);
+        let mut client = in_memory(&server, "slower").await;
+        subscribe(&mut client).await;
+        broker.publish(&message);
+        let mut got = Vec::new();
+        for second in 0.. {
+            // 1 KiB a second, and nothing of what comes after the message.
+            let left = sent.len() - got.len();
+            let mut part = Vec::new();
+            let most = u64::try_from(left.min(1 << 10)).unwrap();
+            (&mut client).take(most).read_to_end(&mut part).await.unwrap();
+            got.extend(&part);
+            if part.is_empty() || got.len() == sent.len() {
+                break;
+            }
+            if second % 30 == 0 {
+                // One that is cut off may not take it any more.
+                client.write_all(&Packet::PingReq.encode().unwrap()).await.ok();
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        assert_eq!(got == sent, all, "{} of {} bytes: {limits:?}", got.len(), sent.len());
+        assert!(sent.starts_with(&got), "each byte once, in its place");
+    }
 }
 
 // A slow client can take long over one message; its session need not wait.

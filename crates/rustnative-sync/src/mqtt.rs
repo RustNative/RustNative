@@ -59,7 +59,7 @@
 //! at once, and fewer from one address that has not logged in, a connection silent past its keep-alive (capped, so 0 does not
 //! mean forever) is closed, as is one that does not take what is written
 //! to it ([`rustnative_core::listen::WriteDeadline`]: less than 4 KiB a
-//! second for 30 s of waiting), and only so many deliveries wait for acknowledgement per
+//! second for 30 s of waiting, or than [`MqttLimits::min_send_rate`]), and only so many deliveries wait for acknowledgement per
 //! connection.
 //!
 //! The client has a largest packet too ([`MqttClientOptions`]). It cannot
@@ -134,6 +134,19 @@ pub struct MqttLimits {
     /// on one connection (default 64). Past it, further deliveries wait in
     /// the session's queue.
     pub max_inflight: usize,
+    /// The fewest bytes a second a client must take of what is written to it
+    /// (default 4 KiB), over each 30 s that a write waits for it; one that
+    /// takes less is cut off. A message is sent from its beginning again to
+    /// the next connection, so a device on a slower line never gets one that
+    /// is larger than what the connection's buffers hold and its line takes in
+    /// that time: at the default that can be well under 120 KiB. Set it well
+    /// below the slowest line. It bounds how long a client that hardly reads
+    /// holds its place. `0` still cuts off one that takes nothing at all.
+    ///
+    /// On Linux a client whose line has a few times this speed can be cut off
+    /// too, for the system takes a message in lumps (`docs/server.md`); one so
+    /// slow that a lump takes it over 30 s can be, whatever is set here.
+    pub min_send_rate: u64,
 }
 
 impl Default for MqttLimits {
@@ -145,6 +158,7 @@ impl Default for MqttLimits {
             connect_timeout: Duration::from_secs(10),
             max_keep_alive: Duration::from_secs(300),
             max_inflight: 64,
+            min_send_rate: MIN_SEND_RATE,
         }
     }
 }
@@ -880,7 +894,8 @@ impl MqttServer {
 
     /// Lets [`MqttServer::serve`] accept plain TCP on a listener bound
     /// beyond loopback, where passwords and messages cross the network
-    /// unencrypted. Prefer TLS through [`MqttServer::serve_stream`].
+    /// unencrypted. Prefer TLS through
+    /// [`MqttServer::serve_stream_from`].
     #[must_use]
     pub fn insecure_plaintext_beyond_loopback(mut self) -> Self {
         self.plaintext_beyond_loopback = true;
@@ -903,7 +918,7 @@ impl MqttServer {
                 io::ErrorKind::PermissionDenied,
                 format!(
                     "refusing plain MQTT on {address}, beyond loopback: serve TLS streams with \
-                     `serve_stream`, or opt in with `insecure_plaintext_beyond_loopback`"
+                     `serve_stream_from`, or opt in with `insecure_plaintext_beyond_loopback`"
                 ),
             ));
         }
@@ -956,7 +971,7 @@ impl MqttServer {
         let Ok(_slot) = Arc::clone(&self.slots).try_acquire_owned() else { return };
         let limits = self.limits;
         let (mut reader, mut writer) =
-            tokio::io::split(WriteDeadline::new(stream, WRITE_WINDOW, MIN_SEND_RATE));
+            tokio::io::split(WriteDeadline::new(stream, WRITE_WINDOW, limits.min_send_rate));
         let first = Packet::read_limited(&mut reader, limits.max_packet_size);
         let Ok(Ok(Packet::Connect { client_id, clean_session, keep_alive, will, login })) =
             tokio::time::timeout(limits.connect_timeout, first).await
