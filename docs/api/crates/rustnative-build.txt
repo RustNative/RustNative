@@ -1,0 +1,360 @@
+pub mod rustnative_build
+pub mod rustnative_build::android
+#[non_exhaustive] pub enum rustnative_build::android::AndroidError
+pub rustnative_build::android::AndroidError::AssetPackDelivery
+pub rustnative_build::android::AndroidError::AssetPackDelivery::delivery: alloc::string::String
+pub rustnative_build::android::AndroidError::AssetPackDelivery::name: alloc::string::String
+pub rustnative_build::android::AndroidError::AssetPackName(alloc::string::String)
+pub rustnative_build::android::AndroidError::NotAVersion(alloc::string::String)
+pub rustnative_build::android::AndroidError::PasswordVariable(alloc::string::String)
+pub rustnative_build::android::AndroidError::PreRelease(alloc::string::String)
+pub rustnative_build::android::AndroidError::SharedResourceName
+pub rustnative_build::android::AndroidError::SharedResourceName::first: alloc::string::String
+pub rustnative_build::android::AndroidError::SharedResourceName::second: alloc::string::String
+pub rustnative_build::android::AndroidError::TooManySurfaces
+pub rustnative_build::android::AndroidError::VersionCode(u32)
+pub rustnative_build::android::AndroidError::VersionTooLarge(alloc::string::String)
+impl core::clone::Clone for rustnative_build::android::AndroidError
+pub fn rustnative_build::android::AndroidError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_build::android::AndroidError
+impl core::cmp::PartialEq for rustnative_build::android::AndroidError
+pub fn rustnative_build::android::AndroidError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_build::android::AndroidError
+impl core::fmt::Debug for rustnative_build::android::AndroidError
+pub fn rustnative_build::android::AndroidError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_build::android::AndroidError
+pub fn rustnative_build::android::AndroidError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_build::android::AndroidError
+impl core::marker::Forget for rustnative_build::android::AndroidError
+impl core::marker::Freeze for rustnative_build::android::AndroidError
+impl core::marker::Move for rustnative_build::android::AndroidError
+impl core::marker::Send for rustnative_build::android::AndroidError
+impl core::marker::Sync for rustnative_build::android::AndroidError
+impl core::marker::Unpin for rustnative_build::android::AndroidError
+impl core::marker::UnsafeUnpin for rustnative_build::android::AndroidError
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_build::android::AndroidError
+impl core::panic::unwind_safe::UnwindSafe for rustnative_build::android::AndroidError
+pub struct rustnative_build::android::AndroidAssetPack
+pub rustnative_build::android::AndroidAssetPack::delivery: alloc::string::String
+pub rustnative_build::android::AndroidAssetPack::name: alloc::string::String
+impl core::clone::Clone for rustnative_build::android::AndroidAssetPack
+pub fn rustnative_build::android::AndroidAssetPack::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_build::android::AndroidAssetPack
+impl core::cmp::PartialEq for rustnative_build::android::AndroidAssetPack
+pub fn rustnative_build::android::AndroidAssetPack::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_build::android::AndroidAssetPack
+pub fn rustnative_build::android::AndroidAssetPack::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_build::android::AndroidAssetPack
+impl core::marker::Forget for rustnative_build::android::AndroidAssetPack
+impl core::marker::Freeze for rustnative_build::android::AndroidAssetPack
+impl core::marker::Move for rustnative_build::android::AndroidAssetPack
+impl core::marker::Send for rustnative_build::android::AndroidAssetPack
+impl core::marker::Sync for rustnative_build::android::AndroidAssetPack
+impl core::marker::Unpin for rustnative_build::android::AndroidAssetPack
+impl core::marker::UnsafeUnpin for rustnative_build::android::AndroidAssetPack
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_build::android::AndroidAssetPack
+impl core::panic::unwind_safe::UnwindSafe for rustnative_build::android::AndroidAssetPack
+pub struct rustnative_build::android::AndroidProject
+pub rustnative_build::android::AndroidProject::allow_backup: bool
+pub rustnative_build::android::AndroidProject::application_id: alloc::string::String
+pub rustnative_build::android::AndroidProject::asset_packs: alloc::vec::Vec<rustnative_build::android::AndroidAssetPack>
+pub rustnative_build::android::AndroidProject::gradle_plugin: alloc::string::String
+pub rustnative_build::android::AndroidProject::icon: bool
+pub rustnative_build::android::AndroidProject::instrumentation: bool
+pub rustnative_build::android::AndroidProject::label: alloc::string::String
+pub rustnative_build::android::AndroidProject::launcher: core::option::Option<alloc::string::String>
+pub rustnative_build::android::AndroidProject::library: alloc::string::String
+pub rustnative_build::android::AndroidProject::min_sdk: u32
+pub rustnative_build::android::AndroidProject::ndk_version: core::option::Option<alloc::string::String>
+pub rustnative_build::android::AndroidProject::permissions: alloc::vec::Vec<alloc::string::String>
+pub rustnative_build::android::AndroidProject::share_types: alloc::vec::Vec<alloc::string::String>
+pub rustnative_build::android::AndroidProject::signing: core::option::Option<rustnative_build::android::AndroidSigning>
+pub rustnative_build::android::AndroidProject::target_sdk: u32
+pub rustnative_build::android::AndroidProject::tiles: alloc::vec::Vec<rustnative_build::android::AndroidTile>
+pub rustnative_build::android::AndroidProject::url_schemes: alloc::vec::Vec<alloc::string::String>
+pub rustnative_build::android::AndroidProject::version_code: core::option::Option<u32>
+pub rustnative_build::android::AndroidProject::version_name: alloc::string::String
+pub rustnative_build::android::AndroidProject::widgets: alloc::vec::Vec<rustnative_build::android::AndroidWidget>
+impl rustnative_build::android::AndroidProject
+pub fn rustnative_build::android::AndroidProject::files(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String)>, rustnative_build::android::AndroidError>
+pub fn rustnative_build::android::AndroidProject::manifest_permissions(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn rustnative_build::android::AndroidProject::new(&str, &str, &str, &str) -> Self
+impl core::clone::Clone for rustnative_build::android::AndroidProject
+pub fn rustnative_build::android::AndroidProject::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_build::android::AndroidProject
+impl core::cmp::PartialEq for rustnative_build::android::AndroidProject
+pub fn rustnative_build::android::AndroidProject::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_build::android::AndroidProject
+pub fn rustnative_build::android::AndroidProject::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_build::android::AndroidProject
+impl core::marker::Forget for rustnative_build::android::AndroidProject
+impl core::marker::Freeze for rustnative_build::android::AndroidProject
+impl core::marker::Move for rustnative_build::android::AndroidProject
+impl core::marker::Send for rustnative_build::android::AndroidProject
+impl core::marker::Sync for rustnative_build::android::AndroidProject
+impl core::marker::Unpin for rustnative_build::android::AndroidProject
+impl core::marker::UnsafeUnpin for rustnative_build::android::AndroidProject
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_build::android::AndroidProject
+impl core::panic::unwind_safe::UnwindSafe for rustnative_build::android::AndroidProject
+pub struct rustnative_build::android::AndroidSigning
+pub rustnative_build::android::AndroidSigning::alias: alloc::string::String
+pub rustnative_build::android::AndroidSigning::key_password_env: alloc::string::String
+pub rustnative_build::android::AndroidSigning::store: alloc::string::String
+pub rustnative_build::android::AndroidSigning::store_password_env: alloc::string::String
+impl core::clone::Clone for rustnative_build::android::AndroidSigning
+pub fn rustnative_build::android::AndroidSigning::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_build::android::AndroidSigning
+impl core::cmp::PartialEq for rustnative_build::android::AndroidSigning
+pub fn rustnative_build::android::AndroidSigning::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_build::android::AndroidSigning
+pub fn rustnative_build::android::AndroidSigning::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_build::android::AndroidSigning
+impl core::marker::Forget for rustnative_build::android::AndroidSigning
+impl core::marker::Freeze for rustnative_build::android::AndroidSigning
+impl core::marker::Move for rustnative_build::android::AndroidSigning
+impl core::marker::Send for rustnative_build::android::AndroidSigning
+impl core::marker::Sync for rustnative_build::android::AndroidSigning
+impl core::marker::Unpin for rustnative_build::android::AndroidSigning
+impl core::marker::UnsafeUnpin for rustnative_build::android::AndroidSigning
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_build::android::AndroidSigning
+impl core::panic::unwind_safe::UnwindSafe for rustnative_build::android::AndroidSigning
+pub struct rustnative_build::android::AndroidTile
+pub rustnative_build::android::AndroidTile::id: alloc::string::String
+pub rustnative_build::android::AndroidTile::label: alloc::string::String
+impl core::clone::Clone for rustnative_build::android::AndroidTile
+pub fn rustnative_build::android::AndroidTile::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_build::android::AndroidTile
+impl core::cmp::PartialEq for rustnative_build::android::AndroidTile
+pub fn rustnative_build::android::AndroidTile::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_build::android::AndroidTile
+pub fn rustnative_build::android::AndroidTile::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_build::android::AndroidTile
+impl core::marker::Forget for rustnative_build::android::AndroidTile
+impl core::marker::Freeze for rustnative_build::android::AndroidTile
+impl core::marker::Move for rustnative_build::android::AndroidTile
+impl core::marker::Send for rustnative_build::android::AndroidTile
+impl core::marker::Sync for rustnative_build::android::AndroidTile
+impl core::marker::Unpin for rustnative_build::android::AndroidTile
+impl core::marker::UnsafeUnpin for rustnative_build::android::AndroidTile
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_build::android::AndroidTile
+impl core::panic::unwind_safe::UnwindSafe for rustnative_build::android::AndroidTile
+pub struct rustnative_build::android::AndroidWidget
+pub rustnative_build::android::AndroidWidget::id: alloc::string::String
+pub rustnative_build::android::AndroidWidget::label: alloc::string::String
+impl core::clone::Clone for rustnative_build::android::AndroidWidget
+pub fn rustnative_build::android::AndroidWidget::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_build::android::AndroidWidget
+impl core::cmp::PartialEq for rustnative_build::android::AndroidWidget
+pub fn rustnative_build::android::AndroidWidget::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_build::android::AndroidWidget
+pub fn rustnative_build::android::AndroidWidget::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_build::android::AndroidWidget
+impl core::marker::Forget for rustnative_build::android::AndroidWidget
+impl core::marker::Freeze for rustnative_build::android::AndroidWidget
+impl core::marker::Move for rustnative_build::android::AndroidWidget
+impl core::marker::Send for rustnative_build::android::AndroidWidget
+impl core::marker::Sync for rustnative_build::android::AndroidWidget
+impl core::marker::Unpin for rustnative_build::android::AndroidWidget
+impl core::marker::UnsafeUnpin for rustnative_build::android::AndroidWidget
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_build::android::AndroidWidget
+impl core::panic::unwind_safe::UnwindSafe for rustnative_build::android::AndroidWidget
+pub const rustnative_build::android::CONFIG_CHANGES: &str
+pub const rustnative_build::android::SURFACE_SLOTS: usize
+pub fn rustnative_build::android::application_id_from(&str) -> alloc::string::String
+pub fn rustnative_build::android::version_code(&str) -> core::result::Result<u32, rustnative_build::android::AndroidError>
+pub mod rustnative_build::assets
+pub fn rustnative_build::assets::assets_source(&std::path::Path, &std::path::Path) -> core::io::error::Result<alloc::string::String>
+pub fn rustnative_build::assets::content_type(&str) -> &'static str
+pub fn rustnative_build::assets::embed_assets(&str)
+pub mod rustnative_build::icon
+#[non_exhaustive] pub enum rustnative_build::icon::IconError
+pub rustnative_build::icon::IconError::BadDirectory
+pub rustnative_build::icon::IconError::TooLarge
+pub rustnative_build::icon::IconError::TooLarge::height: u32
+pub rustnative_build::icon::IconError::TooLarge::width: u32
+pub rustnative_build::icon::IconError::Truncated
+pub rustnative_build::icon::IconError::UnknownFormat
+pub rustnative_build::icon::IconError::Unreadable(core::io::error::Error)
+impl core::error::Error for rustnative_build::icon::IconError
+pub fn rustnative_build::icon::IconError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for rustnative_build::icon::IconError
+pub fn rustnative_build::icon::IconError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_build::icon::IconError
+pub fn rustnative_build::icon::IconError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_build::icon::IconError
+impl core::marker::Freeze for rustnative_build::icon::IconError
+impl core::marker::Move for rustnative_build::icon::IconError
+impl core::marker::Send for rustnative_build::icon::IconError
+impl core::marker::Sync for rustnative_build::icon::IconError
+impl core::marker::Unpin for rustnative_build::icon::IconError
+impl core::marker::UnsafeUnpin for rustnative_build::icon::IconError
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_build::icon::IconError
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_build::icon::IconError
+pub fn rustnative_build::icon::ico_from_bytes(&[u8]) -> core::result::Result<alloc::vec::Vec<u8>, rustnative_build::icon::IconError>
+pub mod rustnative_build::manifest
+#[non_exhaustive] pub enum rustnative_build::manifest::VersionError
+pub rustnative_build::manifest::VersionError::NotANumber
+pub rustnative_build::manifest::VersionError::NotANumber::part: alloc::string::String
+pub rustnative_build::manifest::VersionError::NotANumber::version: alloc::string::String
+pub rustnative_build::manifest::VersionError::TooManyNumbers
+pub rustnative_build::manifest::VersionError::TooManyNumbers::version: alloc::string::String
+impl core::clone::Clone for rustnative_build::manifest::VersionError
+pub fn rustnative_build::manifest::VersionError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_build::manifest::VersionError
+impl core::cmp::PartialEq for rustnative_build::manifest::VersionError
+pub fn rustnative_build::manifest::VersionError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_build::manifest::VersionError
+impl core::fmt::Debug for rustnative_build::manifest::VersionError
+pub fn rustnative_build::manifest::VersionError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_build::manifest::VersionError
+pub fn rustnative_build::manifest::VersionError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_build::manifest::VersionError
+impl core::marker::Forget for rustnative_build::manifest::VersionError
+impl core::marker::Freeze for rustnative_build::manifest::VersionError
+impl core::marker::Move for rustnative_build::manifest::VersionError
+impl core::marker::Send for rustnative_build::manifest::VersionError
+impl core::marker::Sync for rustnative_build::manifest::VersionError
+impl core::marker::Unpin for rustnative_build::manifest::VersionError
+impl core::marker::UnsafeUnpin for rustnative_build::manifest::VersionError
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_build::manifest::VersionError
+impl core::panic::unwind_safe::UnwindSafe for rustnative_build::manifest::VersionError
+pub struct rustnative_build::manifest::Version
+impl rustnative_build::manifest::Version
+pub fn rustnative_build::manifest::Version::numbers(&self) -> [u16; 4]
+pub fn rustnative_build::manifest::Version::parse(&str) -> core::result::Result<Self, rustnative_build::manifest::VersionError>
+pub fn rustnative_build::manifest::Version::text(&self) -> &str
+impl core::clone::Clone for rustnative_build::manifest::Version
+pub fn rustnative_build::manifest::Version::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_build::manifest::Version
+impl core::cmp::PartialEq for rustnative_build::manifest::Version
+pub fn rustnative_build::manifest::Version::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_build::manifest::Version
+pub fn rustnative_build::manifest::Version::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_build::manifest::Version
+impl core::marker::Forget for rustnative_build::manifest::Version
+impl core::marker::Freeze for rustnative_build::manifest::Version
+impl core::marker::Move for rustnative_build::manifest::Version
+impl core::marker::Send for rustnative_build::manifest::Version
+impl core::marker::Sync for rustnative_build::manifest::Version
+impl core::marker::Unpin for rustnative_build::manifest::Version
+impl core::marker::UnsafeUnpin for rustnative_build::manifest::Version
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_build::manifest::Version
+impl core::panic::unwind_safe::UnwindSafe for rustnative_build::manifest::Version
+pub fn rustnative_build::manifest::application_manifest(&str, &rustnative_build::manifest::Version) -> alloc::string::String
+pub mod rustnative_build::markup
+pub struct rustnative_build::markup::RsxFailure
+pub rustnative_build::markup::RsxFailure::errors: alloc::vec::Vec<rustnative_markup::rsx_file::RsxError>
+pub rustnative_build::markup::RsxFailure::path: std::path::PathBuf
+impl core::fmt::Debug for rustnative_build::markup::RsxFailure
+pub fn rustnative_build::markup::RsxFailure::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_build::markup::RsxFailure
+pub fn rustnative_build::markup::RsxFailure::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_build::markup::RsxFailure
+impl core::marker::Freeze for rustnative_build::markup::RsxFailure
+impl core::marker::Move for rustnative_build::markup::RsxFailure
+impl core::marker::Send for rustnative_build::markup::RsxFailure
+impl core::marker::Sync for rustnative_build::markup::RsxFailure
+impl core::marker::Unpin for rustnative_build::markup::RsxFailure
+impl core::marker::UnsafeUnpin for rustnative_build::markup::RsxFailure
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_build::markup::RsxFailure
+impl core::panic::unwind_safe::UnwindSafe for rustnative_build::markup::RsxFailure
+pub fn rustnative_build::markup::compile_rsx()
+pub fn rustnative_build::markup::compile_tree(&std::path::Path, &std::path::Path) -> core::result::Result<alloc::vec::Vec<std::path::PathBuf>, alloc::vec::Vec<rustnative_build::markup::RsxFailure>>
+pub fn rustnative_build::markup::try_compile_rsx() -> core::result::Result<alloc::vec::Vec<std::path::PathBuf>, alloc::vec::Vec<rustnative_build::markup::RsxFailure>>
+pub mod rustnative_build::messages
+pub fn rustnative_build::messages::compile_messages()
+pub mod rustnative_build::rc
+pub struct rustnative_build::rc::Resources
+pub rustnative_build::rc::Resources::company: alloc::string::String
+pub rustnative_build::rc::Resources::description: alloc::string::String
+pub rustnative_build::rc::Resources::display_name: alloc::string::String
+pub rustnative_build::rc::Resources::icon_file: core::option::Option<alloc::string::String>
+pub rustnative_build::rc::Resources::icon_source: core::option::Option<std::path::PathBuf>
+pub rustnative_build::rc::Resources::manifest_file: alloc::string::String
+pub rustnative_build::rc::Resources::name: alloc::string::String
+pub rustnative_build::rc::Resources::version: rustnative_build::manifest::Version
+impl core::clone::Clone for rustnative_build::rc::Resources
+pub fn rustnative_build::rc::Resources::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_build::rc::Resources
+impl core::cmp::PartialEq for rustnative_build::rc::Resources
+pub fn rustnative_build::rc::Resources::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_build::rc::Resources
+pub fn rustnative_build::rc::Resources::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_build::rc::Resources
+impl core::marker::Forget for rustnative_build::rc::Resources
+impl core::marker::Freeze for rustnative_build::rc::Resources
+impl core::marker::Move for rustnative_build::rc::Resources
+impl core::marker::Send for rustnative_build::rc::Resources
+impl core::marker::Sync for rustnative_build::rc::Resources
+impl core::marker::Unpin for rustnative_build::rc::Resources
+impl core::marker::UnsafeUnpin for rustnative_build::rc::Resources
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_build::rc::Resources
+impl core::panic::unwind_safe::UnwindSafe for rustnative_build::rc::Resources
+pub fn rustnative_build::rc::manifest_for(&rustnative_build::rc::Resources) -> alloc::string::String
+pub fn rustnative_build::rc::script(&rustnative_build::rc::Resources) -> alloc::string::String
+pub mod rustnative_build::sdk
+pub fn rustnative_build::sdk::exists(&std::path::Path) -> bool
+pub fn rustnative_build::sdk::resource_compiler() -> core::option::Option<std::path::PathBuf>
+pub mod rustnative_build::styles
+#[non_exhaustive] pub struct rustnative_build::styles::StyleProblem
+pub rustnative_build::styles::StyleProblem::column: usize
+pub rustnative_build::styles::StyleProblem::error: rustnative_style::sheet::StyleError
+pub rustnative_build::styles::StyleProblem::line: usize
+impl core::clone::Clone for rustnative_build::styles::StyleProblem
+pub fn rustnative_build::styles::StyleProblem::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_build::styles::StyleProblem
+impl core::cmp::PartialEq for rustnative_build::styles::StyleProblem
+pub fn rustnative_build::styles::StyleProblem::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_build::styles::StyleProblem
+pub fn rustnative_build::styles::StyleProblem::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_build::styles::StyleProblem
+pub fn rustnative_build::styles::StyleProblem::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_build::styles::StyleProblem
+impl core::marker::Forget for rustnative_build::styles::StyleProblem
+impl core::marker::Freeze for rustnative_build::styles::StyleProblem
+impl core::marker::Move for rustnative_build::styles::StyleProblem
+impl core::marker::Send for rustnative_build::styles::StyleProblem
+impl core::marker::Sync for rustnative_build::styles::StyleProblem
+impl core::marker::Unpin for rustnative_build::styles::StyleProblem
+impl core::marker::UnsafeUnpin for rustnative_build::styles::StyleProblem
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_build::styles::StyleProblem
+impl core::panic::unwind_safe::UnwindSafe for rustnative_build::styles::StyleProblem
+pub fn rustnative_build::styles::compile_styles()
+pub fn rustnative_build::styles::style_file(&std::path::Path) -> core::result::Result<core::option::Option<std::path::PathBuf>, rustnative_build::BuildError>
+pub fn rustnative_build::styles::style_path(&std::path::Path) -> core::result::Result<std::path::PathBuf, rustnative_build::BuildError>
+pub fn rustnative_build::styles::theme_source(&std::path::Path, &str) -> core::result::Result<alloc::string::String, rustnative_build::BuildError>
+#[non_exhaustive] pub enum rustnative_build::BuildError
+pub rustnative_build::BuildError::Icon(rustnative_build::icon::IconError)
+pub rustnative_build::BuildError::Io(core::io::error::Error)
+pub rustnative_build::BuildError::Manifest
+pub rustnative_build::BuildError::Manifest::cause: alloc::boxed::Box<(dyn core::error::Error + core::marker::Send + core::marker::Sync)>
+pub rustnative_build::BuildError::Manifest::path: std::path::PathBuf
+pub rustnative_build::BuildError::ManifestUnreadable(core::io::error::Error)
+pub rustnative_build::BuildError::MissingStyleFile(std::path::PathBuf)
+pub rustnative_build::BuildError::NotABuildScript(&'static str)
+pub rustnative_build::BuildError::ResourceCompiler(alloc::string::String)
+pub rustnative_build::BuildError::StyleFile
+pub rustnative_build::BuildError::StyleFile::path: std::path::PathBuf
+pub rustnative_build::BuildError::StyleFile::problems: alloc::vec::Vec<rustnative_build::styles::StyleProblem>
+impl core::error::Error for rustnative_build::BuildError
+pub fn rustnative_build::BuildError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for rustnative_build::BuildError
+pub fn rustnative_build::BuildError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_build::BuildError
+pub fn rustnative_build::BuildError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_build::BuildError
+impl core::marker::Freeze for rustnative_build::BuildError
+impl core::marker::Move for rustnative_build::BuildError
+impl core::marker::Send for rustnative_build::BuildError
+impl core::marker::Sync for rustnative_build::BuildError
+impl core::marker::Unpin for rustnative_build::BuildError
+impl core::marker::UnsafeUnpin for rustnative_build::BuildError
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_build::BuildError
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_build::BuildError
+pub fn rustnative_build::compile_messages()
+pub fn rustnative_build::compile_rsx()
+pub fn rustnative_build::compile_styles()
+pub fn rustnative_build::embed_assets(&str)
+pub fn rustnative_build::embed_resources()
+pub fn rustnative_build::try_compile_rsx() -> core::result::Result<alloc::vec::Vec<std::path::PathBuf>, alloc::vec::Vec<rustnative_build::markup::RsxFailure>>
+pub fn rustnative_build::try_embed_resources() -> core::result::Result<bool, rustnative_build::BuildError>

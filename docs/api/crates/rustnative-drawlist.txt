@@ -1,0 +1,347 @@
+pub mod rustnative_drawlist
+pub mod rustnative_drawlist::damage
+pub struct rustnative_drawlist::damage::Region
+impl rustnative_drawlist::damage::Region
+pub const rustnative_drawlist::damage::Region::MAX_RECTS: usize
+pub fn rustnative_drawlist::damage::Region::add(&mut self, rustnative_drawlist::grid::GridRect)
+pub fn rustnative_drawlist::damage::Region::area(&self) -> i64
+pub fn rustnative_drawlist::damage::Region::bounds(&self) -> rustnative_drawlist::grid::GridRect
+pub fn rustnative_drawlist::damage::Region::clear(&mut self)
+pub fn rustnative_drawlist::damage::Region::extend(&mut self, &Self)
+pub fn rustnative_drawlist::damage::Region::is_empty(&self) -> bool
+pub const fn rustnative_drawlist::damage::Region::new() -> Self
+pub fn rustnative_drawlist::damage::Region::rects(&self) -> &[rustnative_drawlist::grid::GridRect]
+pub fn rustnative_drawlist::damage::Region::row_spans(&self, rustnative_drawlist::grid::GridRect) -> alloc::vec::Vec<(i32, i32, i32)>
+pub fn rustnative_drawlist::damage::Region::take(&mut self) -> Self
+impl core::clone::Clone for rustnative_drawlist::damage::Region
+pub fn rustnative_drawlist::damage::Region::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_drawlist::damage::Region
+impl core::cmp::PartialEq for rustnative_drawlist::damage::Region
+pub fn rustnative_drawlist::damage::Region::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_drawlist::damage::Region
+pub fn rustnative_drawlist::damage::Region::default() -> Self
+impl core::fmt::Debug for rustnative_drawlist::damage::Region
+pub fn rustnative_drawlist::damage::Region::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_drawlist::damage::Region
+impl core::marker::Forget for rustnative_drawlist::damage::Region
+impl core::marker::Freeze for rustnative_drawlist::damage::Region
+impl core::marker::Move for rustnative_drawlist::damage::Region
+impl core::marker::Send for rustnative_drawlist::damage::Region
+impl core::marker::Sync for rustnative_drawlist::damage::Region
+impl core::marker::Unpin for rustnative_drawlist::damage::Region
+impl core::marker::UnsafeUnpin for rustnative_drawlist::damage::Region
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_drawlist::damage::Region
+impl core::panic::unwind_safe::UnwindSafe for rustnative_drawlist::damage::Region
+pub mod rustnative_drawlist::focus
+pub fn rustnative_drawlist::focus::hit_test(impl core::iter::traits::collect::IntoIterator<Item = (rustnative_core::identity::NodeId, rustnative_types::geometry::Rect)>, rustnative_types::geometry::Point) -> core::option::Option<rustnative_core::identity::NodeId>
+pub mod rustnative_drawlist::grid
+pub struct rustnative_drawlist::grid::GridMapping
+impl rustnative_drawlist::grid::GridMapping
+pub fn rustnative_drawlist::grid::GridMapping::columns(&self, i32) -> i32
+pub fn rustnative_drawlist::grid::GridMapping::logical_size(&self, u16, u16) -> rustnative_types::geometry::Size
+pub const fn rustnative_drawlist::grid::GridMapping::new(u32, u32) -> Self
+pub fn rustnative_drawlist::grid::GridMapping::point(&self, rustnative_types::geometry::Point) -> (i32, i32)
+pub fn rustnative_drawlist::grid::GridMapping::quantize(&self, &mut rustnative_core::reconcile::snapshot::TreeSnapshot)
+pub fn rustnative_drawlist::grid::GridMapping::rect(&self, rustnative_types::geometry::Rect) -> rustnative_drawlist::grid::GridRect
+pub fn rustnative_drawlist::grid::GridMapping::rows(&self, i32) -> i32
+pub fn rustnative_drawlist::grid::GridMapping::snap_height(&self, i32) -> i32
+pub fn rustnative_drawlist::grid::GridMapping::snap_width(&self, i32) -> i32
+pub fn rustnative_drawlist::grid::GridMapping::to_units(&self, f32, f32) -> (f32, f32)
+pub fn rustnative_drawlist::grid::GridMapping::unit_center(&self, i32, i32) -> rustnative_types::geometry::Point
+pub const fn rustnative_drawlist::grid::GridMapping::unit_height(&self) -> u32
+pub fn rustnative_drawlist::grid::GridMapping::unit_origin(&self, i32, i32) -> rustnative_types::geometry::Point
+pub const fn rustnative_drawlist::grid::GridMapping::unit_width(&self) -> u32
+impl core::clone::Clone for rustnative_drawlist::grid::GridMapping
+pub fn rustnative_drawlist::grid::GridMapping::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_drawlist::grid::GridMapping
+impl core::cmp::PartialEq for rustnative_drawlist::grid::GridMapping
+pub fn rustnative_drawlist::grid::GridMapping::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_drawlist::grid::GridMapping
+pub fn rustnative_drawlist::grid::GridMapping::default() -> Self
+impl core::fmt::Debug for rustnative_drawlist::grid::GridMapping
+pub fn rustnative_drawlist::grid::GridMapping::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_drawlist::grid::GridMapping
+pub fn rustnative_drawlist::grid::GridMapping::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_drawlist::grid::GridMapping
+impl core::marker::StructuralPartialEq for rustnative_drawlist::grid::GridMapping
+impl core::marker::Forget for rustnative_drawlist::grid::GridMapping
+impl core::marker::Freeze for rustnative_drawlist::grid::GridMapping
+impl core::marker::Move for rustnative_drawlist::grid::GridMapping
+impl core::marker::Send for rustnative_drawlist::grid::GridMapping
+impl core::marker::Sync for rustnative_drawlist::grid::GridMapping
+impl core::marker::Unpin for rustnative_drawlist::grid::GridMapping
+impl core::marker::UnsafeUnpin for rustnative_drawlist::grid::GridMapping
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_drawlist::grid::GridMapping
+impl core::panic::unwind_safe::UnwindSafe for rustnative_drawlist::grid::GridMapping
+pub struct rustnative_drawlist::grid::GridRect
+pub rustnative_drawlist::grid::GridRect::height: i32
+pub rustnative_drawlist::grid::GridRect::width: i32
+pub rustnative_drawlist::grid::GridRect::x: i32
+pub rustnative_drawlist::grid::GridRect::y: i32
+impl rustnative_drawlist::grid::GridRect
+pub fn rustnative_drawlist::grid::GridRect::area(&self) -> i64
+pub const fn rustnative_drawlist::grid::GridRect::bottom(&self) -> i32
+pub const fn rustnative_drawlist::grid::GridRect::contains(&self, i32, i32) -> bool
+pub fn rustnative_drawlist::grid::GridRect::intersect(&self, &Self) -> Self
+pub const fn rustnative_drawlist::grid::GridRect::is_empty(&self) -> bool
+pub const fn rustnative_drawlist::grid::GridRect::new(i32, i32, i32, i32) -> Self
+pub const fn rustnative_drawlist::grid::GridRect::offset(&self, i32, i32) -> Self
+pub const fn rustnative_drawlist::grid::GridRect::right(&self) -> i32
+pub fn rustnative_drawlist::grid::GridRect::union(&self, &Self) -> Self
+impl core::clone::Clone for rustnative_drawlist::grid::GridRect
+pub fn rustnative_drawlist::grid::GridRect::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_drawlist::grid::GridRect
+impl core::cmp::PartialEq for rustnative_drawlist::grid::GridRect
+pub fn rustnative_drawlist::grid::GridRect::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_drawlist::grid::GridRect
+pub fn rustnative_drawlist::grid::GridRect::default() -> Self
+impl core::fmt::Debug for rustnative_drawlist::grid::GridRect
+pub fn rustnative_drawlist::grid::GridRect::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_drawlist::grid::GridRect
+pub fn rustnative_drawlist::grid::GridRect::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_drawlist::grid::GridRect
+impl core::marker::StructuralPartialEq for rustnative_drawlist::grid::GridRect
+impl core::marker::Forget for rustnative_drawlist::grid::GridRect
+impl core::marker::Freeze for rustnative_drawlist::grid::GridRect
+impl core::marker::Move for rustnative_drawlist::grid::GridRect
+impl core::marker::Send for rustnative_drawlist::grid::GridRect
+impl core::marker::Sync for rustnative_drawlist::grid::GridRect
+impl core::marker::Unpin for rustnative_drawlist::grid::GridRect
+impl core::marker::UnsafeUnpin for rustnative_drawlist::grid::GridRect
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_drawlist::grid::GridRect
+impl core::panic::unwind_safe::UnwindSafe for rustnative_drawlist::grid::GridRect
+pub mod rustnative_drawlist::raster
+pub struct rustnative_drawlist::raster::Edges(_)
+impl rustnative_drawlist::raster::Edges
+pub const rustnative_drawlist::raster::Edges::EAST: Self
+pub const rustnative_drawlist::raster::Edges::NONE: Self
+pub const rustnative_drawlist::raster::Edges::NORTH: Self
+pub const rustnative_drawlist::raster::Edges::SOUTH: Self
+pub const rustnative_drawlist::raster::Edges::WEST: Self
+pub const fn rustnative_drawlist::raster::Edges::bits(self) -> u8
+pub const fn rustnative_drawlist::raster::Edges::has(self, Self) -> bool
+pub const fn rustnative_drawlist::raster::Edges::with(self, Self) -> Self
+impl core::clone::Clone for rustnative_drawlist::raster::Edges
+pub fn rustnative_drawlist::raster::Edges::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_drawlist::raster::Edges
+impl core::cmp::PartialEq for rustnative_drawlist::raster::Edges
+pub fn rustnative_drawlist::raster::Edges::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_drawlist::raster::Edges
+pub fn rustnative_drawlist::raster::Edges::default() -> Self
+impl core::fmt::Debug for rustnative_drawlist::raster::Edges
+pub fn rustnative_drawlist::raster::Edges::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_drawlist::raster::Edges
+pub fn rustnative_drawlist::raster::Edges::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_drawlist::raster::Edges
+impl core::marker::StructuralPartialEq for rustnative_drawlist::raster::Edges
+impl core::marker::Forget for rustnative_drawlist::raster::Edges
+impl core::marker::Freeze for rustnative_drawlist::raster::Edges
+impl core::marker::Move for rustnative_drawlist::raster::Edges
+impl core::marker::Send for rustnative_drawlist::raster::Edges
+impl core::marker::Sync for rustnative_drawlist::raster::Edges
+impl core::marker::Unpin for rustnative_drawlist::raster::Edges
+impl core::marker::UnsafeUnpin for rustnative_drawlist::raster::Edges
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_drawlist::raster::Edges
+impl core::panic::unwind_safe::UnwindSafe for rustnative_drawlist::raster::Edges
+pub struct rustnative_drawlist::raster::Rasterized
+pub rustnative_drawlist::raster::Rasterized::approximated_transform: bool
+pub rustnative_drawlist::raster::Rasterized::hit_regions: alloc::vec::Vec<(u32, rustnative_drawlist::grid::GridRect)>
+impl rustnative_drawlist::raster::Rasterized
+pub fn rustnative_drawlist::raster::Rasterized::hit(&self, i32, i32) -> core::option::Option<u32>
+impl core::clone::Clone for rustnative_drawlist::raster::Rasterized
+pub fn rustnative_drawlist::raster::Rasterized::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_drawlist::raster::Rasterized
+impl core::cmp::PartialEq for rustnative_drawlist::raster::Rasterized
+pub fn rustnative_drawlist::raster::Rasterized::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_drawlist::raster::Rasterized
+pub fn rustnative_drawlist::raster::Rasterized::default() -> Self
+impl core::fmt::Debug for rustnative_drawlist::raster::Rasterized
+pub fn rustnative_drawlist::raster::Rasterized::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_drawlist::raster::Rasterized
+impl core::marker::Forget for rustnative_drawlist::raster::Rasterized
+impl core::marker::Freeze for rustnative_drawlist::raster::Rasterized
+impl core::marker::Move for rustnative_drawlist::raster::Rasterized
+impl core::marker::Send for rustnative_drawlist::raster::Rasterized
+impl core::marker::Sync for rustnative_drawlist::raster::Rasterized
+impl core::marker::Unpin for rustnative_drawlist::raster::Rasterized
+impl core::marker::UnsafeUnpin for rustnative_drawlist::raster::Rasterized
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_drawlist::raster::Rasterized
+impl core::panic::unwind_safe::UnwindSafe for rustnative_drawlist::raster::Rasterized
+pub trait rustnative_drawlist::raster::RasterTarget
+pub fn rustnative_drawlist::raster::RasterTarget::bounds(&self) -> rustnative_drawlist::grid::GridRect
+pub fn rustnative_drawlist::raster::RasterTarget::fill(&mut self, i32, i32, rustnative_types::color::Color)
+pub fn rustnative_drawlist::raster::RasterTarget::image(&mut self, i32, i32, rustnative_types::color::Color, rustnative_types::color::Color)
+pub fn rustnative_drawlist::raster::RasterTarget::stroke(&mut self, i32, i32, rustnative_drawlist::raster::Edges, rustnative_types::color::Color)
+pub fn rustnative_drawlist::raster::RasterTarget::text(&mut self, i32, i32, &str, f32, rustnative_types::color::Color, rustnative_drawlist::grid::GridRect)
+pub fn rustnative_drawlist::raster::rasterize<T: rustnative_drawlist::raster::RasterTarget>(&rustnative_core::graphics::draw_list::DrawList, rustnative_drawlist::grid::GridRect, rustnative_drawlist::grid::GridMapping, &mut T) -> rustnative_drawlist::raster::Rasterized
+pub struct rustnative_drawlist::Edges(_)
+impl rustnative_drawlist::raster::Edges
+pub const rustnative_drawlist::raster::Edges::EAST: Self
+pub const rustnative_drawlist::raster::Edges::NONE: Self
+pub const rustnative_drawlist::raster::Edges::NORTH: Self
+pub const rustnative_drawlist::raster::Edges::SOUTH: Self
+pub const rustnative_drawlist::raster::Edges::WEST: Self
+pub const fn rustnative_drawlist::raster::Edges::bits(self) -> u8
+pub const fn rustnative_drawlist::raster::Edges::has(self, Self) -> bool
+pub const fn rustnative_drawlist::raster::Edges::with(self, Self) -> Self
+impl core::clone::Clone for rustnative_drawlist::raster::Edges
+pub fn rustnative_drawlist::raster::Edges::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_drawlist::raster::Edges
+impl core::cmp::PartialEq for rustnative_drawlist::raster::Edges
+pub fn rustnative_drawlist::raster::Edges::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_drawlist::raster::Edges
+pub fn rustnative_drawlist::raster::Edges::default() -> Self
+impl core::fmt::Debug for rustnative_drawlist::raster::Edges
+pub fn rustnative_drawlist::raster::Edges::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_drawlist::raster::Edges
+pub fn rustnative_drawlist::raster::Edges::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_drawlist::raster::Edges
+impl core::marker::StructuralPartialEq for rustnative_drawlist::raster::Edges
+impl core::marker::Forget for rustnative_drawlist::raster::Edges
+impl core::marker::Freeze for rustnative_drawlist::raster::Edges
+impl core::marker::Move for rustnative_drawlist::raster::Edges
+impl core::marker::Send for rustnative_drawlist::raster::Edges
+impl core::marker::Sync for rustnative_drawlist::raster::Edges
+impl core::marker::Unpin for rustnative_drawlist::raster::Edges
+impl core::marker::UnsafeUnpin for rustnative_drawlist::raster::Edges
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_drawlist::raster::Edges
+impl core::panic::unwind_safe::UnwindSafe for rustnative_drawlist::raster::Edges
+pub struct rustnative_drawlist::GridMapping
+impl rustnative_drawlist::grid::GridMapping
+pub fn rustnative_drawlist::grid::GridMapping::columns(&self, i32) -> i32
+pub fn rustnative_drawlist::grid::GridMapping::logical_size(&self, u16, u16) -> rustnative_types::geometry::Size
+pub const fn rustnative_drawlist::grid::GridMapping::new(u32, u32) -> Self
+pub fn rustnative_drawlist::grid::GridMapping::point(&self, rustnative_types::geometry::Point) -> (i32, i32)
+pub fn rustnative_drawlist::grid::GridMapping::quantize(&self, &mut rustnative_core::reconcile::snapshot::TreeSnapshot)
+pub fn rustnative_drawlist::grid::GridMapping::rect(&self, rustnative_types::geometry::Rect) -> rustnative_drawlist::grid::GridRect
+pub fn rustnative_drawlist::grid::GridMapping::rows(&self, i32) -> i32
+pub fn rustnative_drawlist::grid::GridMapping::snap_height(&self, i32) -> i32
+pub fn rustnative_drawlist::grid::GridMapping::snap_width(&self, i32) -> i32
+pub fn rustnative_drawlist::grid::GridMapping::to_units(&self, f32, f32) -> (f32, f32)
+pub fn rustnative_drawlist::grid::GridMapping::unit_center(&self, i32, i32) -> rustnative_types::geometry::Point
+pub const fn rustnative_drawlist::grid::GridMapping::unit_height(&self) -> u32
+pub fn rustnative_drawlist::grid::GridMapping::unit_origin(&self, i32, i32) -> rustnative_types::geometry::Point
+pub const fn rustnative_drawlist::grid::GridMapping::unit_width(&self) -> u32
+impl core::clone::Clone for rustnative_drawlist::grid::GridMapping
+pub fn rustnative_drawlist::grid::GridMapping::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_drawlist::grid::GridMapping
+impl core::cmp::PartialEq for rustnative_drawlist::grid::GridMapping
+pub fn rustnative_drawlist::grid::GridMapping::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_drawlist::grid::GridMapping
+pub fn rustnative_drawlist::grid::GridMapping::default() -> Self
+impl core::fmt::Debug for rustnative_drawlist::grid::GridMapping
+pub fn rustnative_drawlist::grid::GridMapping::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_drawlist::grid::GridMapping
+pub fn rustnative_drawlist::grid::GridMapping::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_drawlist::grid::GridMapping
+impl core::marker::StructuralPartialEq for rustnative_drawlist::grid::GridMapping
+impl core::marker::Forget for rustnative_drawlist::grid::GridMapping
+impl core::marker::Freeze for rustnative_drawlist::grid::GridMapping
+impl core::marker::Move for rustnative_drawlist::grid::GridMapping
+impl core::marker::Send for rustnative_drawlist::grid::GridMapping
+impl core::marker::Sync for rustnative_drawlist::grid::GridMapping
+impl core::marker::Unpin for rustnative_drawlist::grid::GridMapping
+impl core::marker::UnsafeUnpin for rustnative_drawlist::grid::GridMapping
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_drawlist::grid::GridMapping
+impl core::panic::unwind_safe::UnwindSafe for rustnative_drawlist::grid::GridMapping
+pub struct rustnative_drawlist::GridRect
+pub rustnative_drawlist::GridRect::height: i32
+pub rustnative_drawlist::GridRect::width: i32
+pub rustnative_drawlist::GridRect::x: i32
+pub rustnative_drawlist::GridRect::y: i32
+impl rustnative_drawlist::grid::GridRect
+pub fn rustnative_drawlist::grid::GridRect::area(&self) -> i64
+pub const fn rustnative_drawlist::grid::GridRect::bottom(&self) -> i32
+pub const fn rustnative_drawlist::grid::GridRect::contains(&self, i32, i32) -> bool
+pub fn rustnative_drawlist::grid::GridRect::intersect(&self, &Self) -> Self
+pub const fn rustnative_drawlist::grid::GridRect::is_empty(&self) -> bool
+pub const fn rustnative_drawlist::grid::GridRect::new(i32, i32, i32, i32) -> Self
+pub const fn rustnative_drawlist::grid::GridRect::offset(&self, i32, i32) -> Self
+pub const fn rustnative_drawlist::grid::GridRect::right(&self) -> i32
+pub fn rustnative_drawlist::grid::GridRect::union(&self, &Self) -> Self
+impl core::clone::Clone for rustnative_drawlist::grid::GridRect
+pub fn rustnative_drawlist::grid::GridRect::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_drawlist::grid::GridRect
+impl core::cmp::PartialEq for rustnative_drawlist::grid::GridRect
+pub fn rustnative_drawlist::grid::GridRect::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_drawlist::grid::GridRect
+pub fn rustnative_drawlist::grid::GridRect::default() -> Self
+impl core::fmt::Debug for rustnative_drawlist::grid::GridRect
+pub fn rustnative_drawlist::grid::GridRect::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_drawlist::grid::GridRect
+pub fn rustnative_drawlist::grid::GridRect::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_drawlist::grid::GridRect
+impl core::marker::StructuralPartialEq for rustnative_drawlist::grid::GridRect
+impl core::marker::Forget for rustnative_drawlist::grid::GridRect
+impl core::marker::Freeze for rustnative_drawlist::grid::GridRect
+impl core::marker::Move for rustnative_drawlist::grid::GridRect
+impl core::marker::Send for rustnative_drawlist::grid::GridRect
+impl core::marker::Sync for rustnative_drawlist::grid::GridRect
+impl core::marker::Unpin for rustnative_drawlist::grid::GridRect
+impl core::marker::UnsafeUnpin for rustnative_drawlist::grid::GridRect
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_drawlist::grid::GridRect
+impl core::panic::unwind_safe::UnwindSafe for rustnative_drawlist::grid::GridRect
+pub struct rustnative_drawlist::Rasterized
+pub rustnative_drawlist::Rasterized::approximated_transform: bool
+pub rustnative_drawlist::Rasterized::hit_regions: alloc::vec::Vec<(u32, rustnative_drawlist::grid::GridRect)>
+impl rustnative_drawlist::raster::Rasterized
+pub fn rustnative_drawlist::raster::Rasterized::hit(&self, i32, i32) -> core::option::Option<u32>
+impl core::clone::Clone for rustnative_drawlist::raster::Rasterized
+pub fn rustnative_drawlist::raster::Rasterized::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_drawlist::raster::Rasterized
+impl core::cmp::PartialEq for rustnative_drawlist::raster::Rasterized
+pub fn rustnative_drawlist::raster::Rasterized::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_drawlist::raster::Rasterized
+pub fn rustnative_drawlist::raster::Rasterized::default() -> Self
+impl core::fmt::Debug for rustnative_drawlist::raster::Rasterized
+pub fn rustnative_drawlist::raster::Rasterized::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_drawlist::raster::Rasterized
+impl core::marker::Forget for rustnative_drawlist::raster::Rasterized
+impl core::marker::Freeze for rustnative_drawlist::raster::Rasterized
+impl core::marker::Move for rustnative_drawlist::raster::Rasterized
+impl core::marker::Send for rustnative_drawlist::raster::Rasterized
+impl core::marker::Sync for rustnative_drawlist::raster::Rasterized
+impl core::marker::Unpin for rustnative_drawlist::raster::Rasterized
+impl core::marker::UnsafeUnpin for rustnative_drawlist::raster::Rasterized
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_drawlist::raster::Rasterized
+impl core::panic::unwind_safe::UnwindSafe for rustnative_drawlist::raster::Rasterized
+pub struct rustnative_drawlist::Region
+impl rustnative_drawlist::damage::Region
+pub const rustnative_drawlist::damage::Region::MAX_RECTS: usize
+pub fn rustnative_drawlist::damage::Region::add(&mut self, rustnative_drawlist::grid::GridRect)
+pub fn rustnative_drawlist::damage::Region::area(&self) -> i64
+pub fn rustnative_drawlist::damage::Region::bounds(&self) -> rustnative_drawlist::grid::GridRect
+pub fn rustnative_drawlist::damage::Region::clear(&mut self)
+pub fn rustnative_drawlist::damage::Region::extend(&mut self, &Self)
+pub fn rustnative_drawlist::damage::Region::is_empty(&self) -> bool
+pub const fn rustnative_drawlist::damage::Region::new() -> Self
+pub fn rustnative_drawlist::damage::Region::rects(&self) -> &[rustnative_drawlist::grid::GridRect]
+pub fn rustnative_drawlist::damage::Region::row_spans(&self, rustnative_drawlist::grid::GridRect) -> alloc::vec::Vec<(i32, i32, i32)>
+pub fn rustnative_drawlist::damage::Region::take(&mut self) -> Self
+impl core::clone::Clone for rustnative_drawlist::damage::Region
+pub fn rustnative_drawlist::damage::Region::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_drawlist::damage::Region
+impl core::cmp::PartialEq for rustnative_drawlist::damage::Region
+pub fn rustnative_drawlist::damage::Region::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_drawlist::damage::Region
+pub fn rustnative_drawlist::damage::Region::default() -> Self
+impl core::fmt::Debug for rustnative_drawlist::damage::Region
+pub fn rustnative_drawlist::damage::Region::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_drawlist::damage::Region
+impl core::marker::Forget for rustnative_drawlist::damage::Region
+impl core::marker::Freeze for rustnative_drawlist::damage::Region
+impl core::marker::Move for rustnative_drawlist::damage::Region
+impl core::marker::Send for rustnative_drawlist::damage::Region
+impl core::marker::Sync for rustnative_drawlist::damage::Region
+impl core::marker::Unpin for rustnative_drawlist::damage::Region
+impl core::marker::UnsafeUnpin for rustnative_drawlist::damage::Region
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_drawlist::damage::Region
+impl core::panic::unwind_safe::UnwindSafe for rustnative_drawlist::damage::Region
+pub trait rustnative_drawlist::RasterTarget
+pub fn rustnative_drawlist::RasterTarget::bounds(&self) -> rustnative_drawlist::grid::GridRect
+pub fn rustnative_drawlist::RasterTarget::fill(&mut self, i32, i32, rustnative_types::color::Color)
+pub fn rustnative_drawlist::RasterTarget::image(&mut self, i32, i32, rustnative_types::color::Color, rustnative_types::color::Color)
+pub fn rustnative_drawlist::RasterTarget::stroke(&mut self, i32, i32, rustnative_drawlist::raster::Edges, rustnative_types::color::Color)
+pub fn rustnative_drawlist::RasterTarget::text(&mut self, i32, i32, &str, f32, rustnative_types::color::Color, rustnative_drawlist::grid::GridRect)
+pub fn rustnative_drawlist::hit_test(impl core::iter::traits::collect::IntoIterator<Item = (rustnative_core::identity::NodeId, rustnative_types::geometry::Rect)>, rustnative_types::geometry::Point) -> core::option::Option<rustnative_core::identity::NodeId>
+pub fn rustnative_drawlist::rasterize<T: rustnative_drawlist::raster::RasterTarget>(&rustnative_core::graphics::draw_list::DrawList, rustnative_drawlist::grid::GridRect, rustnative_drawlist::grid::GridMapping, &mut T) -> rustnative_drawlist::raster::Rasterized

@@ -1,0 +1,413 @@
+pub mod rustnative_interop
+pub mod rustnative_interop::generate
+pub fn rustnative_interop::generate::c(&rustnative_interop::idl::Idl) -> alloc::string::String
+pub fn rustnative_interop::generate::csharp(&rustnative_interop::idl::Idl) -> alloc::string::String
+pub fn rustnative_interop::generate::rust(&rustnative_interop::idl::Idl) -> alloc::string::String
+pub mod rustnative_interop::idl
+pub enum rustnative_interop::idl::Receiver
+pub rustnative_interop::idl::Receiver::Exclusive
+pub rustnative_interop::idl::Receiver::Shared
+impl core::clone::Clone for rustnative_interop::idl::Receiver
+pub fn rustnative_interop::idl::Receiver::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_interop::idl::Receiver
+impl core::cmp::PartialEq for rustnative_interop::idl::Receiver
+pub fn rustnative_interop::idl::Receiver::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_interop::idl::Receiver
+pub fn rustnative_interop::idl::Receiver::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_interop::idl::Receiver
+impl core::marker::StructuralPartialEq for rustnative_interop::idl::Receiver
+impl core::marker::Forget for rustnative_interop::idl::Receiver
+impl core::marker::Freeze for rustnative_interop::idl::Receiver
+impl core::marker::Move for rustnative_interop::idl::Receiver
+impl core::marker::Send for rustnative_interop::idl::Receiver
+impl core::marker::Sync for rustnative_interop::idl::Receiver
+impl core::marker::Unpin for rustnative_interop::idl::Receiver
+impl core::marker::UnsafeUnpin for rustnative_interop::idl::Receiver
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_interop::idl::Receiver
+impl core::panic::unwind_safe::UnwindSafe for rustnative_interop::idl::Receiver
+pub enum rustnative_interop::idl::Threading
+pub rustnative_interop::idl::Threading::Any
+pub rustnative_interop::idl::Threading::Owner
+impl core::clone::Clone for rustnative_interop::idl::Threading
+pub fn rustnative_interop::idl::Threading::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_interop::idl::Threading
+impl core::cmp::PartialEq for rustnative_interop::idl::Threading
+pub fn rustnative_interop::idl::Threading::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_interop::idl::Threading
+pub fn rustnative_interop::idl::Threading::default() -> Self
+impl core::fmt::Debug for rustnative_interop::idl::Threading
+pub fn rustnative_interop::idl::Threading::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_interop::idl::Threading
+pub fn rustnative_interop::idl::Threading::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_interop::idl::Threading
+impl core::marker::StructuralPartialEq for rustnative_interop::idl::Threading
+impl core::marker::Forget for rustnative_interop::idl::Threading
+impl core::marker::Freeze for rustnative_interop::idl::Threading
+impl core::marker::Move for rustnative_interop::idl::Threading
+impl core::marker::Send for rustnative_interop::idl::Threading
+impl core::marker::Sync for rustnative_interop::idl::Threading
+impl core::marker::Unpin for rustnative_interop::idl::Threading
+impl core::marker::UnsafeUnpin for rustnative_interop::idl::Threading
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_interop::idl::Threading
+impl core::panic::unwind_safe::UnwindSafe for rustnative_interop::idl::Threading
+pub enum rustnative_interop::idl::Type
+pub rustnative_interop::idl::Type::Bool
+pub rustnative_interop::idl::Type::F64
+pub rustnative_interop::idl::Type::I32
+pub rustnative_interop::idl::Type::I64
+pub rustnative_interop::idl::Type::String
+pub rustnative_interop::idl::Type::U32
+pub rustnative_interop::idl::Type::U64
+impl rustnative_interop::idl::Type
+pub const fn rustnative_interop::idl::Type::name(self) -> &'static str
+impl core::clone::Clone for rustnative_interop::idl::Type
+pub fn rustnative_interop::idl::Type::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_interop::idl::Type
+impl core::cmp::PartialEq for rustnative_interop::idl::Type
+pub fn rustnative_interop::idl::Type::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_interop::idl::Type
+pub fn rustnative_interop::idl::Type::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_interop::idl::Type
+pub fn rustnative_interop::idl::Type::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_interop::idl::Type
+impl core::marker::StructuralPartialEq for rustnative_interop::idl::Type
+impl core::marker::Forget for rustnative_interop::idl::Type
+impl core::marker::Freeze for rustnative_interop::idl::Type
+impl core::marker::Move for rustnative_interop::idl::Type
+impl core::marker::Send for rustnative_interop::idl::Type
+impl core::marker::Sync for rustnative_interop::idl::Type
+impl core::marker::Unpin for rustnative_interop::idl::Type
+impl core::marker::UnsafeUnpin for rustnative_interop::idl::Type
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_interop::idl::Type
+impl core::panic::unwind_safe::UnwindSafe for rustnative_interop::idl::Type
+pub struct rustnative_interop::idl::Event
+pub rustnative_interop::idl::Event::doc: alloc::vec::Vec<alloc::string::String>
+pub rustnative_interop::idl::Event::name: alloc::string::String
+pub rustnative_interop::idl::Event::params: alloc::vec::Vec<rustnative_interop::idl::Param>
+impl core::clone::Clone for rustnative_interop::idl::Event
+pub fn rustnative_interop::idl::Event::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_interop::idl::Event
+impl core::cmp::PartialEq for rustnative_interop::idl::Event
+pub fn rustnative_interop::idl::Event::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_interop::idl::Event
+pub fn rustnative_interop::idl::Event::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_interop::idl::Event
+impl core::marker::Forget for rustnative_interop::idl::Event
+impl core::marker::Freeze for rustnative_interop::idl::Event
+impl core::marker::Move for rustnative_interop::idl::Event
+impl core::marker::Send for rustnative_interop::idl::Event
+impl core::marker::Sync for rustnative_interop::idl::Event
+impl core::marker::Unpin for rustnative_interop::idl::Event
+impl core::marker::UnsafeUnpin for rustnative_interop::idl::Event
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_interop::idl::Event
+impl core::panic::unwind_safe::UnwindSafe for rustnative_interop::idl::Event
+pub struct rustnative_interop::idl::Idl
+pub rustnative_interop::idl::Idl::library: alloc::string::String
+pub rustnative_interop::idl::Idl::services: alloc::vec::Vec<rustnative_interop::idl::Service>
+impl core::clone::Clone for rustnative_interop::idl::Idl
+pub fn rustnative_interop::idl::Idl::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_interop::idl::Idl
+impl core::cmp::PartialEq for rustnative_interop::idl::Idl
+pub fn rustnative_interop::idl::Idl::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_interop::idl::Idl
+pub fn rustnative_interop::idl::Idl::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_interop::idl::Idl
+impl core::marker::Forget for rustnative_interop::idl::Idl
+impl core::marker::Freeze for rustnative_interop::idl::Idl
+impl core::marker::Move for rustnative_interop::idl::Idl
+impl core::marker::Send for rustnative_interop::idl::Idl
+impl core::marker::Sync for rustnative_interop::idl::Idl
+impl core::marker::Unpin for rustnative_interop::idl::Idl
+impl core::marker::UnsafeUnpin for rustnative_interop::idl::Idl
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_interop::idl::Idl
+impl core::panic::unwind_safe::UnwindSafe for rustnative_interop::idl::Idl
+pub struct rustnative_interop::idl::IdlError
+pub rustnative_interop::idl::IdlError::column: usize
+pub rustnative_interop::idl::IdlError::line: usize
+pub rustnative_interop::idl::IdlError::message: alloc::string::String
+impl core::clone::Clone for rustnative_interop::idl::IdlError
+pub fn rustnative_interop::idl::IdlError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_interop::idl::IdlError
+impl core::cmp::PartialEq for rustnative_interop::idl::IdlError
+pub fn rustnative_interop::idl::IdlError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_interop::idl::IdlError
+impl core::fmt::Debug for rustnative_interop::idl::IdlError
+pub fn rustnative_interop::idl::IdlError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_interop::idl::IdlError
+pub fn rustnative_interop::idl::IdlError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_interop::idl::IdlError
+impl core::marker::Forget for rustnative_interop::idl::IdlError
+impl core::marker::Freeze for rustnative_interop::idl::IdlError
+impl core::marker::Move for rustnative_interop::idl::IdlError
+impl core::marker::Send for rustnative_interop::idl::IdlError
+impl core::marker::Sync for rustnative_interop::idl::IdlError
+impl core::marker::Unpin for rustnative_interop::idl::IdlError
+impl core::marker::UnsafeUnpin for rustnative_interop::idl::IdlError
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_interop::idl::IdlError
+impl core::panic::unwind_safe::UnwindSafe for rustnative_interop::idl::IdlError
+pub struct rustnative_interop::idl::Method
+pub rustnative_interop::idl::Method::doc: alloc::vec::Vec<alloc::string::String>
+pub rustnative_interop::idl::Method::name: alloc::string::String
+pub rustnative_interop::idl::Method::params: alloc::vec::Vec<rustnative_interop::idl::Param>
+pub rustnative_interop::idl::Method::receiver: rustnative_interop::idl::Receiver
+pub rustnative_interop::idl::Method::returns: core::option::Option<rustnative_interop::idl::Type>
+pub rustnative_interop::idl::Method::threading: rustnative_interop::idl::Threading
+impl core::clone::Clone for rustnative_interop::idl::Method
+pub fn rustnative_interop::idl::Method::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_interop::idl::Method
+impl core::cmp::PartialEq for rustnative_interop::idl::Method
+pub fn rustnative_interop::idl::Method::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_interop::idl::Method
+pub fn rustnative_interop::idl::Method::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_interop::idl::Method
+impl core::marker::Forget for rustnative_interop::idl::Method
+impl core::marker::Freeze for rustnative_interop::idl::Method
+impl core::marker::Move for rustnative_interop::idl::Method
+impl core::marker::Send for rustnative_interop::idl::Method
+impl core::marker::Sync for rustnative_interop::idl::Method
+impl core::marker::Unpin for rustnative_interop::idl::Method
+impl core::marker::UnsafeUnpin for rustnative_interop::idl::Method
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_interop::idl::Method
+impl core::panic::unwind_safe::UnwindSafe for rustnative_interop::idl::Method
+pub struct rustnative_interop::idl::Param
+pub rustnative_interop::idl::Param::name: alloc::string::String
+pub rustnative_interop::idl::Param::ty: rustnative_interop::idl::Type
+impl core::clone::Clone for rustnative_interop::idl::Param
+pub fn rustnative_interop::idl::Param::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_interop::idl::Param
+impl core::cmp::PartialEq for rustnative_interop::idl::Param
+pub fn rustnative_interop::idl::Param::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_interop::idl::Param
+pub fn rustnative_interop::idl::Param::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_interop::idl::Param
+impl core::marker::Forget for rustnative_interop::idl::Param
+impl core::marker::Freeze for rustnative_interop::idl::Param
+impl core::marker::Move for rustnative_interop::idl::Param
+impl core::marker::Send for rustnative_interop::idl::Param
+impl core::marker::Sync for rustnative_interop::idl::Param
+impl core::marker::Unpin for rustnative_interop::idl::Param
+impl core::marker::UnsafeUnpin for rustnative_interop::idl::Param
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_interop::idl::Param
+impl core::panic::unwind_safe::UnwindSafe for rustnative_interop::idl::Param
+pub struct rustnative_interop::idl::Service
+pub rustnative_interop::idl::Service::constructor: alloc::vec::Vec<rustnative_interop::idl::Param>
+pub rustnative_interop::idl::Service::doc: alloc::vec::Vec<alloc::string::String>
+pub rustnative_interop::idl::Service::events: alloc::vec::Vec<rustnative_interop::idl::Event>
+pub rustnative_interop::idl::Service::methods: alloc::vec::Vec<rustnative_interop::idl::Method>
+pub rustnative_interop::idl::Service::name: alloc::string::String
+pub rustnative_interop::idl::Service::threading: rustnative_interop::idl::Threading
+impl core::clone::Clone for rustnative_interop::idl::Service
+pub fn rustnative_interop::idl::Service::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_interop::idl::Service
+impl core::cmp::PartialEq for rustnative_interop::idl::Service
+pub fn rustnative_interop::idl::Service::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_interop::idl::Service
+pub fn rustnative_interop::idl::Service::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_interop::idl::Service
+impl core::marker::Forget for rustnative_interop::idl::Service
+impl core::marker::Freeze for rustnative_interop::idl::Service
+impl core::marker::Move for rustnative_interop::idl::Service
+impl core::marker::Send for rustnative_interop::idl::Service
+impl core::marker::Sync for rustnative_interop::idl::Service
+impl core::marker::Unpin for rustnative_interop::idl::Service
+impl core::marker::UnsafeUnpin for rustnative_interop::idl::Service
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_interop::idl::Service
+impl core::panic::unwind_safe::UnwindSafe for rustnative_interop::idl::Service
+pub fn rustnative_interop::idl::check_names(&rustnative_interop::idl::Idl) -> core::option::Option<alloc::string::String>
+pub fn rustnative_interop::idl::parse_idl(&str) -> core::result::Result<rustnative_interop::idl::Idl, rustnative_interop::idl::IdlError>
+pub fn rustnative_interop::idl::pascal(&str) -> alloc::string::String
+pub mod rustnative_interop::runtime
+pub mod rustnative_interop::runtime::status
+pub const rustnative_interop::runtime::status::BUSY: i32
+pub const rustnative_interop::runtime::status::INVALID_ARGUMENT: i32
+pub const rustnative_interop::runtime::status::INVALID_HANDLE: i32
+pub const rustnative_interop::runtime::status::OK: i32
+pub const rustnative_interop::runtime::status::PANICKED: i32
+pub const rustnative_interop::runtime::status::POISONED: i32
+pub const rustnative_interop::runtime::status::TIMED_OUT: i32
+pub const rustnative_interop::runtime::status::WRONG_THREAD: i32
+pub enum rustnative_interop::runtime::Affinity
+pub rustnative_interop::runtime::Affinity::Any
+pub rustnative_interop::runtime::Affinity::Owner
+impl core::clone::Clone for rustnative_interop::runtime::Affinity
+pub fn rustnative_interop::runtime::Affinity::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_interop::runtime::Affinity
+impl core::cmp::PartialEq for rustnative_interop::runtime::Affinity
+pub fn rustnative_interop::runtime::Affinity::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_interop::runtime::Affinity
+pub fn rustnative_interop::runtime::Affinity::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_interop::runtime::Affinity
+impl core::marker::StructuralPartialEq for rustnative_interop::runtime::Affinity
+impl core::marker::Forget for rustnative_interop::runtime::Affinity
+impl core::marker::Freeze for rustnative_interop::runtime::Affinity
+impl core::marker::Move for rustnative_interop::runtime::Affinity
+impl core::marker::Send for rustnative_interop::runtime::Affinity
+impl core::marker::Sync for rustnative_interop::runtime::Affinity
+impl core::marker::Unpin for rustnative_interop::runtime::Affinity
+impl core::marker::UnsafeUnpin for rustnative_interop::runtime::Affinity
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_interop::runtime::Affinity
+impl core::panic::unwind_safe::UnwindSafe for rustnative_interop::runtime::Affinity
+#[non_exhaustive] pub struct rustnative_interop::runtime::CallError
+pub rustnative_interop::runtime::CallError::code: i32
+pub rustnative_interop::runtime::CallError::message: alloc::string::String
+impl core::clone::Clone for rustnative_interop::runtime::CallError
+pub fn rustnative_interop::runtime::CallError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_interop::runtime::CallError
+impl core::cmp::PartialEq for rustnative_interop::runtime::CallError
+pub fn rustnative_interop::runtime::CallError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_interop::runtime::CallError
+impl core::fmt::Debug for rustnative_interop::runtime::CallError
+pub fn rustnative_interop::runtime::CallError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_interop::runtime::CallError
+pub fn rustnative_interop::runtime::CallError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_interop::runtime::CallError
+impl core::marker::Forget for rustnative_interop::runtime::CallError
+impl core::marker::Freeze for rustnative_interop::runtime::CallError
+impl core::marker::Move for rustnative_interop::runtime::CallError
+impl core::marker::Send for rustnative_interop::runtime::CallError
+impl core::marker::Sync for rustnative_interop::runtime::CallError
+impl core::marker::Unpin for rustnative_interop::runtime::CallError
+impl core::marker::UnsafeUnpin for rustnative_interop::runtime::CallError
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_interop::runtime::CallError
+impl core::panic::unwind_safe::UnwindSafe for rustnative_interop::runtime::CallError
+pub struct rustnative_interop::runtime::Deliveries(_)
+impl rustnative_interop::runtime::Deliveries
+pub fn rustnative_interop::runtime::Deliveries::register(&self, &'static str) -> rustnative_interop::runtime::Registration
+impl core::clone::Clone for rustnative_interop::runtime::Deliveries
+pub fn rustnative_interop::runtime::Deliveries::clone(&self) -> Self
+impl core::default::Default for rustnative_interop::runtime::Deliveries
+pub fn rustnative_interop::runtime::Deliveries::default() -> Self
+impl core::fmt::Debug for rustnative_interop::runtime::Deliveries
+pub fn rustnative_interop::runtime::Deliveries::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_interop::runtime::Deliveries
+impl core::marker::Freeze for rustnative_interop::runtime::Deliveries
+impl core::marker::Move for rustnative_interop::runtime::Deliveries
+impl core::marker::Send for rustnative_interop::runtime::Deliveries
+impl core::marker::Sync for rustnative_interop::runtime::Deliveries
+impl core::marker::Unpin for rustnative_interop::runtime::Deliveries
+impl core::marker::UnsafeUnpin for rustnative_interop::runtime::Deliveries
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_interop::runtime::Deliveries
+impl core::panic::unwind_safe::UnwindSafe for rustnative_interop::runtime::Deliveries
+pub struct rustnative_interop::runtime::HandleTable<T>
+impl<T: core::marker::Send> rustnative_interop::runtime::HandleTable<T>
+pub fn rustnative_interop::runtime::HandleTable<T>::contains(&self, u64) -> bool
+pub fn rustnative_interop::runtime::HandleTable<T>::insert(&self, T, &rustnative_interop::runtime::Deliveries) -> u64
+pub const fn rustnative_interop::runtime::HandleTable<T>::new() -> Self
+pub fn rustnative_interop::runtime::HandleTable<T>::remove(&self, u64) -> core::result::Result<(), rustnative_interop::runtime::CallError>
+pub fn rustnative_interop::runtime::HandleTable<T>::with<R>(&self, u64, rustnative_interop::runtime::Affinity, impl core::ops::function::FnOnce(&mut T) -> R) -> core::result::Result<R, rustnative_interop::runtime::CallError>
+impl<T: core::marker::Send> core::default::Default for rustnative_interop::runtime::HandleTable<T>
+pub fn rustnative_interop::runtime::HandleTable<T>::default() -> Self
+impl<T> core::marker::Forget for rustnative_interop::runtime::HandleTable<T>
+impl<T> !core::marker::Freeze for rustnative_interop::runtime::HandleTable<T>
+impl<T> core::marker::Move for rustnative_interop::runtime::HandleTable<T>
+impl<T> core::marker::Send for rustnative_interop::runtime::HandleTable<T> where T: core::marker::Send
+impl<T> core::marker::Sync for rustnative_interop::runtime::HandleTable<T> where T: core::marker::Send
+impl<T> core::marker::Unpin for rustnative_interop::runtime::HandleTable<T>
+impl<T> core::marker::UnsafeUnpin for rustnative_interop::runtime::HandleTable<T>
+impl<T> core::panic::unwind_safe::RefUnwindSafe for rustnative_interop::runtime::HandleTable<T>
+impl<T> core::panic::unwind_safe::UnwindSafe for rustnative_interop::runtime::HandleTable<T>
+pub struct rustnative_interop::runtime::OwnerTable<T>
+impl<T> rustnative_interop::runtime::OwnerTable<T>
+pub fn rustnative_interop::runtime::OwnerTable<T>::contains(&self, u64) -> bool
+pub fn rustnative_interop::runtime::OwnerTable<T>::insert(&self, T, &rustnative_interop::runtime::Deliveries) -> u64
+pub const fn rustnative_interop::runtime::OwnerTable<T>::new() -> Self
+pub fn rustnative_interop::runtime::OwnerTable<T>::remove(&self, u64) -> core::result::Result<(), rustnative_interop::runtime::CallError>
+pub fn rustnative_interop::runtime::OwnerTable<T>::with<R>(&self, u64, rustnative_interop::runtime::Affinity, impl core::ops::function::FnOnce(&mut T) -> R) -> core::result::Result<R, rustnative_interop::runtime::CallError>
+impl<T> core::default::Default for rustnative_interop::runtime::OwnerTable<T>
+pub fn rustnative_interop::runtime::OwnerTable<T>::default() -> Self
+impl<T> core::marker::Sync for rustnative_interop::runtime::OwnerTable<T>
+impl<T> core::ops::drop::Drop for rustnative_interop::runtime::OwnerTable<T>
+pub fn rustnative_interop::runtime::OwnerTable<T>::drop(&mut self)
+impl<T> core::marker::Forget for rustnative_interop::runtime::OwnerTable<T>
+impl<T> !core::marker::Freeze for rustnative_interop::runtime::OwnerTable<T>
+impl<T> core::marker::Move for rustnative_interop::runtime::OwnerTable<T>
+impl<T> core::marker::Send for rustnative_interop::runtime::OwnerTable<T> where T: core::marker::Send
+impl<T> core::marker::Unpin for rustnative_interop::runtime::OwnerTable<T>
+impl<T> core::marker::UnsafeUnpin for rustnative_interop::runtime::OwnerTable<T>
+impl<T> core::panic::unwind_safe::RefUnwindSafe for rustnative_interop::runtime::OwnerTable<T>
+impl<T> core::panic::unwind_safe::UnwindSafe for rustnative_interop::runtime::OwnerTable<T>
+pub struct rustnative_interop::runtime::Raised
+impl rustnative_interop::runtime::Raised
+pub fn rustnative_interop::runtime::Raised::deliver(self)
+pub fn rustnative_interop::runtime::Raised::new(&rustnative_interop::runtime::Registration, impl core::ops::function::FnOnce() + core::marker::Send + 'static) -> Self
+impl core::marker::Forget for rustnative_interop::runtime::Raised
+impl core::marker::Freeze for rustnative_interop::runtime::Raised
+impl core::marker::Move for rustnative_interop::runtime::Raised
+impl core::marker::Send for rustnative_interop::runtime::Raised
+impl !core::marker::Sync for rustnative_interop::runtime::Raised
+impl core::marker::Unpin for rustnative_interop::runtime::Raised
+impl core::marker::UnsafeUnpin for rustnative_interop::runtime::Raised
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_interop::runtime::Raised
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_interop::runtime::Raised
+pub struct rustnative_interop::runtime::Registration
+impl rustnative_interop::runtime::Registration
+pub fn rustnative_interop::runtime::Registration::end(&self)
+pub fn rustnative_interop::runtime::Registration::wait(&self)
+impl core::clone::Clone for rustnative_interop::runtime::Registration
+pub fn rustnative_interop::runtime::Registration::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_interop::runtime::Registration
+pub fn rustnative_interop::runtime::Registration::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_interop::runtime::Registration
+impl core::marker::Freeze for rustnative_interop::runtime::Registration
+impl core::marker::Move for rustnative_interop::runtime::Registration
+impl core::marker::Send for rustnative_interop::runtime::Registration
+impl core::marker::Sync for rustnative_interop::runtime::Registration
+impl core::marker::Unpin for rustnative_interop::runtime::Registration
+impl core::marker::UnsafeUnpin for rustnative_interop::runtime::Registration
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_interop::runtime::Registration
+impl core::panic::unwind_safe::UnwindSafe for rustnative_interop::runtime::Registration
+pub const rustnative_interop::runtime::WAIT_LIMIT: core::time::Duration
+pub unsafe fn rustnative_interop::runtime::borrow_str<'a>(*const core::ffi::primitives::c_char, &str) -> core::result::Result<&'a str, rustnative_interop::runtime::CallError>
+pub fn rustnative_interop::runtime::fail(i32, impl core::convert::Into<alloc::string::String>) -> rustnative_interop::runtime::CallError
+pub unsafe fn rustnative_interop::runtime::free_string(*mut core::ffi::primitives::c_char)
+pub fn rustnative_interop::runtime::guard(impl core::ops::function::FnOnce() -> core::result::Result<(), rustnative_interop::runtime::CallError>) -> i32
+pub fn rustnative_interop::runtime::last_error() -> *const core::ffi::primitives::c_char
+pub fn rustnative_interop::runtime::owned_string(&str) -> *mut core::ffi::primitives::c_char
+pub fn rustnative_interop::runtime::set_last_error(&str)
+pub unsafe fn rustnative_interop::runtime::write<T>(*mut T, T) -> core::result::Result<(), rustnative_interop::runtime::CallError>
+pub struct rustnative_interop::Idl
+pub rustnative_interop::Idl::library: alloc::string::String
+pub rustnative_interop::Idl::services: alloc::vec::Vec<rustnative_interop::idl::Service>
+impl core::clone::Clone for rustnative_interop::idl::Idl
+pub fn rustnative_interop::idl::Idl::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_interop::idl::Idl
+impl core::cmp::PartialEq for rustnative_interop::idl::Idl
+pub fn rustnative_interop::idl::Idl::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_interop::idl::Idl
+pub fn rustnative_interop::idl::Idl::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_interop::idl::Idl
+impl core::marker::Forget for rustnative_interop::idl::Idl
+impl core::marker::Freeze for rustnative_interop::idl::Idl
+impl core::marker::Move for rustnative_interop::idl::Idl
+impl core::marker::Send for rustnative_interop::idl::Idl
+impl core::marker::Sync for rustnative_interop::idl::Idl
+impl core::marker::Unpin for rustnative_interop::idl::Idl
+impl core::marker::UnsafeUnpin for rustnative_interop::idl::Idl
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_interop::idl::Idl
+impl core::panic::unwind_safe::UnwindSafe for rustnative_interop::idl::Idl
+pub struct rustnative_interop::IdlError
+pub rustnative_interop::IdlError::column: usize
+pub rustnative_interop::IdlError::line: usize
+pub rustnative_interop::IdlError::message: alloc::string::String
+impl core::clone::Clone for rustnative_interop::idl::IdlError
+pub fn rustnative_interop::idl::IdlError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_interop::idl::IdlError
+impl core::cmp::PartialEq for rustnative_interop::idl::IdlError
+pub fn rustnative_interop::idl::IdlError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_interop::idl::IdlError
+impl core::fmt::Debug for rustnative_interop::idl::IdlError
+pub fn rustnative_interop::idl::IdlError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_interop::idl::IdlError
+pub fn rustnative_interop::idl::IdlError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_interop::idl::IdlError
+impl core::marker::Forget for rustnative_interop::idl::IdlError
+impl core::marker::Freeze for rustnative_interop::idl::IdlError
+impl core::marker::Move for rustnative_interop::idl::IdlError
+impl core::marker::Send for rustnative_interop::idl::IdlError
+impl core::marker::Sync for rustnative_interop::idl::IdlError
+impl core::marker::Unpin for rustnative_interop::idl::IdlError
+impl core::marker::UnsafeUnpin for rustnative_interop::idl::IdlError
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_interop::idl::IdlError
+impl core::panic::unwind_safe::UnwindSafe for rustnative_interop::idl::IdlError
+pub fn rustnative_interop::generate_rust(&str)
+pub fn rustnative_interop::parse_idl(&str) -> core::result::Result<rustnative_interop::idl::Idl, rustnative_interop::idl::IdlError>

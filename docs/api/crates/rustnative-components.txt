@@ -1,0 +1,2346 @@
+pub mod rustnative_components
+pub use rustnative_components::IDIOMS
+pub use rustnative_components::Idioms
+pub mod rustnative_components::behaviour
+pub enum rustnative_components::behaviour::DateSegment
+pub rustnative_components::behaviour::DateSegment::Day
+pub rustnative_components::behaviour::DateSegment::Month
+pub rustnative_components::behaviour::DateSegment::Year
+impl core::clone::Clone for rustnative_components::behaviour::DateSegment
+pub fn rustnative_components::behaviour::DateSegment::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_components::behaviour::DateSegment
+impl core::cmp::PartialEq for rustnative_components::behaviour::DateSegment
+pub fn rustnative_components::behaviour::DateSegment::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_components::behaviour::DateSegment
+pub fn rustnative_components::behaviour::DateSegment::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_components::behaviour::DateSegment
+impl core::marker::StructuralPartialEq for rustnative_components::behaviour::DateSegment
+impl core::marker::Forget for rustnative_components::behaviour::DateSegment
+impl core::marker::Freeze for rustnative_components::behaviour::DateSegment
+impl core::marker::Move for rustnative_components::behaviour::DateSegment
+impl core::marker::Send for rustnative_components::behaviour::DateSegment
+impl core::marker::Sync for rustnative_components::behaviour::DateSegment
+impl core::marker::Unpin for rustnative_components::behaviour::DateSegment
+impl core::marker::UnsafeUnpin for rustnative_components::behaviour::DateSegment
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::behaviour::DateSegment
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::behaviour::DateSegment
+pub enum rustnative_components::behaviour::Outcome
+pub rustnative_components::behaviour::Outcome::Activated
+pub rustnative_components::behaviour::Outcome::Changed
+pub rustnative_components::behaviour::Outcome::Closed
+pub rustnative_components::behaviour::Outcome::Ignored
+pub rustnative_components::behaviour::Outcome::Moved
+pub rustnative_components::behaviour::Outcome::Opened
+pub rustnative_components::behaviour::Outcome::Selected
+impl core::clone::Clone for rustnative_components::behaviour::Outcome
+pub fn rustnative_components::behaviour::Outcome::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_components::behaviour::Outcome
+impl core::cmp::PartialEq for rustnative_components::behaviour::Outcome
+pub fn rustnative_components::behaviour::Outcome::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_components::behaviour::Outcome
+pub fn rustnative_components::behaviour::Outcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_components::behaviour::Outcome
+impl core::marker::StructuralPartialEq for rustnative_components::behaviour::Outcome
+impl core::marker::Forget for rustnative_components::behaviour::Outcome
+impl core::marker::Freeze for rustnative_components::behaviour::Outcome
+impl core::marker::Move for rustnative_components::behaviour::Outcome
+impl core::marker::Send for rustnative_components::behaviour::Outcome
+impl core::marker::Sync for rustnative_components::behaviour::Outcome
+impl core::marker::Unpin for rustnative_components::behaviour::Outcome
+impl core::marker::UnsafeUnpin for rustnative_components::behaviour::Outcome
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::behaviour::Outcome
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::behaviour::Outcome
+pub struct rustnative_components::behaviour::Combobox
+impl rustnative_components::behaviour::Combobox
+pub fn rustnative_components::behaviour::Combobox::chosen(&self) -> core::option::Option<usize>
+pub fn rustnative_components::behaviour::Combobox::filtered(&self) -> alloc::vec::Vec<usize>
+pub fn rustnative_components::behaviour::Combobox::highlighted(&self) -> core::option::Option<usize>
+pub fn rustnative_components::behaviour::Combobox::is_open(&self) -> bool
+pub fn rustnative_components::behaviour::Combobox::key(&mut self, rustnative_core::input::keyboard::KeyCode) -> rustnative_components::behaviour::Outcome
+pub fn rustnative_components::behaviour::Combobox::new(alloc::vec::Vec<alloc::string::String>) -> Self
+pub fn rustnative_components::behaviour::Combobox::set_query(&mut self, &str) -> rustnative_components::behaviour::Outcome
+impl core::clone::Clone for rustnative_components::behaviour::Combobox
+pub fn rustnative_components::behaviour::Combobox::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_components::behaviour::Combobox
+impl core::cmp::PartialEq for rustnative_components::behaviour::Combobox
+pub fn rustnative_components::behaviour::Combobox::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_components::behaviour::Combobox
+pub fn rustnative_components::behaviour::Combobox::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::behaviour::Combobox
+impl core::marker::Forget for rustnative_components::behaviour::Combobox
+impl core::marker::Freeze for rustnative_components::behaviour::Combobox
+impl core::marker::Move for rustnative_components::behaviour::Combobox
+impl core::marker::Send for rustnative_components::behaviour::Combobox
+impl core::marker::Sync for rustnative_components::behaviour::Combobox
+impl core::marker::Unpin for rustnative_components::behaviour::Combobox
+impl core::marker::UnsafeUnpin for rustnative_components::behaviour::Combobox
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::behaviour::Combobox
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::behaviour::Combobox
+pub struct rustnative_components::behaviour::DateEntry
+impl rustnative_components::behaviour::DateEntry
+pub fn rustnative_components::behaviour::DateEntry::date(&self) -> rustnative_core::control::CalendarDate
+pub fn rustnative_components::behaviour::DateEntry::key(&mut self, rustnative_core::input::keyboard::KeyCode, bool) -> rustnative_components::behaviour::Outcome
+pub fn rustnative_components::behaviour::DateEntry::new(rustnative_core::control::CalendarDate) -> Self
+pub fn rustnative_components::behaviour::DateEntry::segment(&self) -> rustnative_components::behaviour::DateSegment
+impl core::clone::Clone for rustnative_components::behaviour::DateEntry
+pub fn rustnative_components::behaviour::DateEntry::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_components::behaviour::DateEntry
+impl core::cmp::PartialEq for rustnative_components::behaviour::DateEntry
+pub fn rustnative_components::behaviour::DateEntry::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_components::behaviour::DateEntry
+pub fn rustnative_components::behaviour::DateEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_components::behaviour::DateEntry
+impl core::marker::StructuralPartialEq for rustnative_components::behaviour::DateEntry
+impl core::marker::Forget for rustnative_components::behaviour::DateEntry
+impl core::marker::Freeze for rustnative_components::behaviour::DateEntry
+impl core::marker::Move for rustnative_components::behaviour::DateEntry
+impl core::marker::Send for rustnative_components::behaviour::DateEntry
+impl core::marker::Sync for rustnative_components::behaviour::DateEntry
+impl core::marker::Unpin for rustnative_components::behaviour::DateEntry
+impl core::marker::UnsafeUnpin for rustnative_components::behaviour::DateEntry
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::behaviour::DateEntry
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::behaviour::DateEntry
+pub struct rustnative_components::behaviour::GridNav
+impl rustnative_components::behaviour::GridNav
+pub fn rustnative_components::behaviour::GridNav::focused(&self) -> (usize, usize)
+pub fn rustnative_components::behaviour::GridNav::key(&mut self, rustnative_core::input::keyboard::KeyCode, rustnative_core::input::keyboard::KeyModifiers, bool) -> rustnative_components::behaviour::Outcome
+pub fn rustnative_components::behaviour::GridNav::new(usize, usize) -> Self
+impl core::clone::Clone for rustnative_components::behaviour::GridNav
+pub fn rustnative_components::behaviour::GridNav::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_components::behaviour::GridNav
+impl core::cmp::PartialEq for rustnative_components::behaviour::GridNav
+pub fn rustnative_components::behaviour::GridNav::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_components::behaviour::GridNav
+pub fn rustnative_components::behaviour::GridNav::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_components::behaviour::GridNav
+impl core::marker::StructuralPartialEq for rustnative_components::behaviour::GridNav
+impl core::marker::Forget for rustnative_components::behaviour::GridNav
+impl core::marker::Freeze for rustnative_components::behaviour::GridNav
+impl core::marker::Move for rustnative_components::behaviour::GridNav
+impl core::marker::Send for rustnative_components::behaviour::GridNav
+impl core::marker::Sync for rustnative_components::behaviour::GridNav
+impl core::marker::Unpin for rustnative_components::behaviour::GridNav
+impl core::marker::UnsafeUnpin for rustnative_components::behaviour::GridNav
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::behaviour::GridNav
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::behaviour::GridNav
+pub struct rustnative_components::behaviour::ListSelection
+impl rustnative_components::behaviour::ListSelection
+pub fn rustnative_components::behaviour::ListSelection::click(&mut self, usize, rustnative_core::input::keyboard::KeyModifiers) -> rustnative_components::behaviour::Outcome
+pub fn rustnative_components::behaviour::ListSelection::focused(&self) -> usize
+pub fn rustnative_components::behaviour::ListSelection::key(&mut self, rustnative_core::input::keyboard::KeyCode, rustnative_core::input::keyboard::KeyModifiers, bool) -> rustnative_components::behaviour::Outcome
+pub fn rustnative_components::behaviour::ListSelection::multiple(usize) -> Self
+pub fn rustnative_components::behaviour::ListSelection::select(&mut self, core::option::Option<usize>)
+pub fn rustnative_components::behaviour::ListSelection::selected(&self) -> alloc::vec::Vec<usize>
+pub fn rustnative_components::behaviour::ListSelection::set_count(&mut self, usize)
+pub fn rustnative_components::behaviour::ListSelection::single(usize) -> Self
+pub fn rustnative_components::behaviour::ListSelection::typed(&mut self, char, &[impl core::convert::AsRef<str>]) -> rustnative_components::behaviour::Outcome
+impl core::clone::Clone for rustnative_components::behaviour::ListSelection
+pub fn rustnative_components::behaviour::ListSelection::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_components::behaviour::ListSelection
+impl core::cmp::PartialEq for rustnative_components::behaviour::ListSelection
+pub fn rustnative_components::behaviour::ListSelection::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_components::behaviour::ListSelection
+pub fn rustnative_components::behaviour::ListSelection::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::behaviour::ListSelection
+impl core::marker::Forget for rustnative_components::behaviour::ListSelection
+impl core::marker::Freeze for rustnative_components::behaviour::ListSelection
+impl core::marker::Move for rustnative_components::behaviour::ListSelection
+impl core::marker::Send for rustnative_components::behaviour::ListSelection
+impl core::marker::Sync for rustnative_components::behaviour::ListSelection
+impl core::marker::Unpin for rustnative_components::behaviour::ListSelection
+impl core::marker::UnsafeUnpin for rustnative_components::behaviour::ListSelection
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::behaviour::ListSelection
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::behaviour::ListSelection
+pub struct rustnative_components::behaviour::MenuNav
+impl rustnative_components::behaviour::MenuNav
+pub fn rustnative_components::behaviour::MenuNav::focused(&self) -> core::option::Option<usize>
+pub fn rustnative_components::behaviour::MenuNav::key(&mut self, rustnative_core::input::keyboard::KeyCode) -> rustnative_components::behaviour::Outcome
+pub fn rustnative_components::behaviour::MenuNav::new(impl core::iter::traits::collect::IntoIterator<Item = (alloc::string::String, bool)>) -> Self
+impl core::clone::Clone for rustnative_components::behaviour::MenuNav
+pub fn rustnative_components::behaviour::MenuNav::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_components::behaviour::MenuNav
+impl core::cmp::PartialEq for rustnative_components::behaviour::MenuNav
+pub fn rustnative_components::behaviour::MenuNav::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_components::behaviour::MenuNav
+pub fn rustnative_components::behaviour::MenuNav::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::behaviour::MenuNav
+impl core::marker::Forget for rustnative_components::behaviour::MenuNav
+impl core::marker::Freeze for rustnative_components::behaviour::MenuNav
+impl core::marker::Move for rustnative_components::behaviour::MenuNav
+impl core::marker::Send for rustnative_components::behaviour::MenuNav
+impl core::marker::Sync for rustnative_components::behaviour::MenuNav
+impl core::marker::Unpin for rustnative_components::behaviour::MenuNav
+impl core::marker::UnsafeUnpin for rustnative_components::behaviour::MenuNav
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::behaviour::MenuNav
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::behaviour::MenuNav
+pub struct rustnative_components::behaviour::TabsBehaviour
+impl rustnative_components::behaviour::TabsBehaviour
+pub fn rustnative_components::behaviour::TabsBehaviour::key(&mut self, rustnative_core::input::keyboard::KeyCode, bool) -> rustnative_components::behaviour::Outcome
+pub fn rustnative_components::behaviour::TabsBehaviour::new(usize, usize) -> Self
+pub fn rustnative_components::behaviour::TabsBehaviour::selected(&self) -> usize
+impl core::clone::Clone for rustnative_components::behaviour::TabsBehaviour
+pub fn rustnative_components::behaviour::TabsBehaviour::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_components::behaviour::TabsBehaviour
+impl core::cmp::PartialEq for rustnative_components::behaviour::TabsBehaviour
+pub fn rustnative_components::behaviour::TabsBehaviour::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_components::behaviour::TabsBehaviour
+pub fn rustnative_components::behaviour::TabsBehaviour::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_components::behaviour::TabsBehaviour
+impl core::marker::StructuralPartialEq for rustnative_components::behaviour::TabsBehaviour
+impl core::marker::Forget for rustnative_components::behaviour::TabsBehaviour
+impl core::marker::Freeze for rustnative_components::behaviour::TabsBehaviour
+impl core::marker::Move for rustnative_components::behaviour::TabsBehaviour
+impl core::marker::Send for rustnative_components::behaviour::TabsBehaviour
+impl core::marker::Sync for rustnative_components::behaviour::TabsBehaviour
+impl core::marker::Unpin for rustnative_components::behaviour::TabsBehaviour
+impl core::marker::UnsafeUnpin for rustnative_components::behaviour::TabsBehaviour
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::behaviour::TabsBehaviour
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::behaviour::TabsBehaviour
+pub struct rustnative_components::behaviour::TreeItem
+pub rustnative_components::behaviour::TreeItem::id: alloc::string::String
+pub rustnative_components::behaviour::TreeItem::label: alloc::string::String
+pub rustnative_components::behaviour::TreeItem::parent: core::option::Option<alloc::string::String>
+impl core::clone::Clone for rustnative_components::behaviour::TreeItem
+pub fn rustnative_components::behaviour::TreeItem::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_components::behaviour::TreeItem
+impl core::cmp::PartialEq for rustnative_components::behaviour::TreeItem
+pub fn rustnative_components::behaviour::TreeItem::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_components::behaviour::TreeItem
+pub fn rustnative_components::behaviour::TreeItem::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::behaviour::TreeItem
+impl core::marker::Forget for rustnative_components::behaviour::TreeItem
+impl core::marker::Freeze for rustnative_components::behaviour::TreeItem
+impl core::marker::Move for rustnative_components::behaviour::TreeItem
+impl core::marker::Send for rustnative_components::behaviour::TreeItem
+impl core::marker::Sync for rustnative_components::behaviour::TreeItem
+impl core::marker::Unpin for rustnative_components::behaviour::TreeItem
+impl core::marker::UnsafeUnpin for rustnative_components::behaviour::TreeItem
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::behaviour::TreeItem
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::behaviour::TreeItem
+pub struct rustnative_components::behaviour::TreeNav
+impl rustnative_components::behaviour::TreeNav
+pub fn rustnative_components::behaviour::TreeNav::click(&mut self, &str) -> rustnative_components::behaviour::Outcome
+pub fn rustnative_components::behaviour::TreeNav::expanded(&self) -> &alloc::collections::btree::set::BTreeSet<alloc::string::String>
+pub fn rustnative_components::behaviour::TreeNav::focus(&mut self, &str) -> bool
+pub fn rustnative_components::behaviour::TreeNav::focused(&self) -> core::option::Option<&str>
+pub fn rustnative_components::behaviour::TreeNav::key(&mut self, rustnative_core::input::keyboard::KeyCode, bool) -> rustnative_components::behaviour::Outcome
+pub fn rustnative_components::behaviour::TreeNav::new(alloc::vec::Vec<rustnative_components::behaviour::TreeItem>) -> Self
+pub fn rustnative_components::behaviour::TreeNav::set_items(&mut self, alloc::vec::Vec<rustnative_components::behaviour::TreeItem>)
+pub fn rustnative_components::behaviour::TreeNav::toggle(&mut self, &str)
+pub fn rustnative_components::behaviour::TreeNav::visible(&self) -> alloc::vec::Vec<(&rustnative_components::behaviour::TreeItem, usize)>
+impl core::clone::Clone for rustnative_components::behaviour::TreeNav
+pub fn rustnative_components::behaviour::TreeNav::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_components::behaviour::TreeNav
+impl core::cmp::PartialEq for rustnative_components::behaviour::TreeNav
+pub fn rustnative_components::behaviour::TreeNav::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_components::behaviour::TreeNav
+pub fn rustnative_components::behaviour::TreeNav::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::behaviour::TreeNav
+impl core::marker::Forget for rustnative_components::behaviour::TreeNav
+impl core::marker::Freeze for rustnative_components::behaviour::TreeNav
+impl core::marker::Move for rustnative_components::behaviour::TreeNav
+impl core::marker::Send for rustnative_components::behaviour::TreeNav
+impl core::marker::Sync for rustnative_components::behaviour::TreeNav
+impl core::marker::Unpin for rustnative_components::behaviour::TreeNav
+impl core::marker::UnsafeUnpin for rustnative_components::behaviour::TreeNav
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::behaviour::TreeNav
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::behaviour::TreeNav
+pub mod rustnative_components::chart
+pub enum rustnative_components::chart::ChartKind
+pub rustnative_components::chart::ChartKind::Area
+pub rustnative_components::chart::ChartKind::Bar
+pub rustnative_components::chart::ChartKind::Line
+pub rustnative_components::chart::ChartKind::Pie
+pub rustnative_components::chart::ChartKind::Scatter
+impl core::clone::Clone for rustnative_components::chart::ChartKind
+pub fn rustnative_components::chart::ChartKind::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_components::chart::ChartKind
+impl core::cmp::PartialEq for rustnative_components::chart::ChartKind
+pub fn rustnative_components::chart::ChartKind::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::chart::ChartKind
+pub fn rustnative_components::chart::ChartKind::default() -> Self
+impl core::fmt::Debug for rustnative_components::chart::ChartKind
+pub fn rustnative_components::chart::ChartKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_components::chart::ChartKind
+impl core::marker::StructuralPartialEq for rustnative_components::chart::ChartKind
+impl core::marker::Forget for rustnative_components::chart::ChartKind
+impl core::marker::Freeze for rustnative_components::chart::ChartKind
+impl core::marker::Move for rustnative_components::chart::ChartKind
+impl core::marker::Send for rustnative_components::chart::ChartKind
+impl core::marker::Sync for rustnative_components::chart::ChartKind
+impl core::marker::Unpin for rustnative_components::chart::ChartKind
+impl core::marker::UnsafeUnpin for rustnative_components::chart::ChartKind
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::chart::ChartKind
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::chart::ChartKind
+pub struct rustnative_components::chart::Chart
+impl rustnative_components::chart::Chart
+pub fn rustnative_components::chart::Chart::summary(&self) -> alloc::string::String
+impl core::fmt::Debug for rustnative_components::chart::Chart
+pub fn rustnative_components::chart::Chart::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::chart::Chart
+pub type rustnative_components::chart::Chart::Message = ()
+pub type rustnative_components::chart::Chart::Props = rustnative_components::chart::ChartProps
+pub fn rustnative_components::chart::Chart::new(rustnative_components::chart::ChartProps) -> Self
+pub fn rustnative_components::chart::Chart::props(&self) -> &rustnative_components::chart::ChartProps
+pub fn rustnative_components::chart::Chart::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::chart::Chart::set_props(&mut self, rustnative_components::chart::ChartProps)
+pub fn rustnative_components::chart::Chart::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::chart::Chart::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::chart::Chart
+impl core::marker::Freeze for rustnative_components::chart::Chart
+impl core::marker::Move for rustnative_components::chart::Chart
+impl core::marker::Send for rustnative_components::chart::Chart
+impl core::marker::Sync for rustnative_components::chart::Chart
+impl core::marker::Unpin for rustnative_components::chart::Chart
+impl core::marker::UnsafeUnpin for rustnative_components::chart::Chart
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::chart::Chart
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::chart::Chart
+pub struct rustnative_components::chart::ChartProps
+pub rustnative_components::chart::ChartProps::categories: alloc::vec::Vec<alloc::string::String>
+pub rustnative_components::chart::ChartProps::height: u32
+pub rustnative_components::chart::ChartProps::kind: rustnative_components::chart::ChartKind
+pub rustnative_components::chart::ChartProps::series: alloc::vec::Vec<rustnative_components::chart::Series>
+pub rustnative_components::chart::ChartProps::title: alloc::string::String
+pub rustnative_components::chart::ChartProps::width: u32
+impl core::clone::Clone for rustnative_components::chart::ChartProps
+pub fn rustnative_components::chart::ChartProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::chart::ChartProps
+pub fn rustnative_components::chart::ChartProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::chart::ChartProps
+pub fn rustnative_components::chart::ChartProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::chart::ChartProps
+pub fn rustnative_components::chart::ChartProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::chart::ChartProps
+impl core::marker::Forget for rustnative_components::chart::ChartProps
+impl core::marker::Freeze for rustnative_components::chart::ChartProps
+impl core::marker::Move for rustnative_components::chart::ChartProps
+impl core::marker::Send for rustnative_components::chart::ChartProps
+impl core::marker::Sync for rustnative_components::chart::ChartProps
+impl core::marker::Unpin for rustnative_components::chart::ChartProps
+impl core::marker::UnsafeUnpin for rustnative_components::chart::ChartProps
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::chart::ChartProps
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::chart::ChartProps
+pub struct rustnative_components::chart::Series
+pub rustnative_components::chart::Series::name: alloc::string::String
+pub rustnative_components::chart::Series::values: alloc::vec::Vec<f64>
+impl rustnative_components::chart::Series
+pub fn rustnative_components::chart::Series::new(impl core::convert::Into<alloc::string::String>, impl core::iter::traits::collect::IntoIterator<Item = f64>) -> Self
+impl core::clone::Clone for rustnative_components::chart::Series
+pub fn rustnative_components::chart::Series::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::chart::Series
+pub fn rustnative_components::chart::Series::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::chart::Series
+pub fn rustnative_components::chart::Series::default() -> Self
+impl core::fmt::Debug for rustnative_components::chart::Series
+pub fn rustnative_components::chart::Series::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::chart::Series
+impl core::marker::Forget for rustnative_components::chart::Series
+impl core::marker::Freeze for rustnative_components::chart::Series
+impl core::marker::Move for rustnative_components::chart::Series
+impl core::marker::Send for rustnative_components::chart::Series
+impl core::marker::Sync for rustnative_components::chart::Series
+impl core::marker::Unpin for rustnative_components::chart::Series
+impl core::marker::UnsafeUnpin for rustnative_components::chart::Series
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::chart::Series
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::chart::Series
+pub const rustnative_components::chart::PALETTE: [rustnative_types::color::Color; 6]
+pub const rustnative_components::chart::PALETTE_DARK: [rustnative_types::color::Color; 6]
+pub fn rustnative_components::chart::nice_ticks(f64, f64, usize) -> alloc::vec::Vec<f64>
+pub mod rustnative_components::idioms
+pub use rustnative_components::idioms::IDIOMS
+pub use rustnative_components::idioms::Idioms
+pub struct rustnative_components::idioms::Strings
+pub rustnative_components::idioms::Strings::cancel: alloc::string::String
+pub rustnative_components::idioms::Strings::chart_empty: alloc::string::String
+pub rustnative_components::idioms::Strings::chart_hint: alloc::string::String
+pub rustnative_components::idioms::Strings::chart_kinds: [alloc::string::String; 5]
+pub rustnative_components::idioms::Strings::chart_missing: alloc::string::String
+pub rustnative_components::idioms::Strings::chart_no_value: alloc::string::String
+pub rustnative_components::idioms::Strings::chart_point: alloc::string::String
+pub rustnative_components::idioms::Strings::chart_range: alloc::string::String
+pub rustnative_components::idioms::Strings::chart_summary: alloc::string::String
+pub rustnative_components::idioms::Strings::clear: alloc::string::String
+pub rustnative_components::idioms::Strings::command: alloc::string::String
+pub rustnative_components::idioms::Strings::command_palette: alloc::string::String
+pub rustnative_components::idioms::Strings::dismiss: alloc::string::String
+pub rustnative_components::idioms::Strings::ok: alloc::string::String
+pub rustnative_components::idioms::Strings::percent: alloc::string::String
+pub rustnative_components::idioms::Strings::search: alloc::string::String
+pub rustnative_components::idioms::Strings::sorted_ascending: alloc::string::String
+pub rustnative_components::idioms::Strings::sorted_descending: alloc::string::String
+pub rustnative_components::idioms::Strings::working: alloc::string::String
+impl core::clone::Clone for rustnative_components::idioms::Strings
+pub fn rustnative_components::idioms::Strings::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_components::idioms::Strings
+impl core::cmp::PartialEq for rustnative_components::idioms::Strings
+pub fn rustnative_components::idioms::Strings::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::idioms::Strings
+pub fn rustnative_components::idioms::Strings::default() -> Self
+impl core::fmt::Debug for rustnative_components::idioms::Strings
+pub fn rustnative_components::idioms::Strings::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::idioms::Strings
+impl core::marker::Forget for rustnative_components::idioms::Strings
+impl core::marker::Freeze for rustnative_components::idioms::Strings
+impl core::marker::Move for rustnative_components::idioms::Strings
+impl core::marker::Send for rustnative_components::idioms::Strings
+impl core::marker::Sync for rustnative_components::idioms::Strings
+impl core::marker::Unpin for rustnative_components::idioms::Strings
+impl core::marker::UnsafeUnpin for rustnative_components::idioms::Strings
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::idioms::Strings
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::idioms::Strings
+pub static rustnative_components::idioms::STRINGS: rustnative_core::environment::EnvKey<rustnative_components::idioms::Strings>
+pub mod rustnative_components::widgets
+pub enum rustnative_components::widgets::ButtonVariant
+pub rustnative_components::widgets::ButtonVariant::Destructive
+pub rustnative_components::widgets::ButtonVariant::Primary
+pub rustnative_components::widgets::ButtonVariant::Secondary
+impl core::clone::Clone for rustnative_components::ButtonVariant
+pub fn rustnative_components::ButtonVariant::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_components::ButtonVariant
+impl core::cmp::PartialEq for rustnative_components::ButtonVariant
+pub fn rustnative_components::ButtonVariant::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::ButtonVariant
+pub fn rustnative_components::ButtonVariant::default() -> Self
+impl core::fmt::Debug for rustnative_components::ButtonVariant
+pub fn rustnative_components::ButtonVariant::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_components::ButtonVariant
+impl core::marker::StructuralPartialEq for rustnative_components::ButtonVariant
+impl core::marker::Forget for rustnative_components::ButtonVariant
+impl core::marker::Freeze for rustnative_components::ButtonVariant
+impl core::marker::Move for rustnative_components::ButtonVariant
+impl core::marker::Send for rustnative_components::ButtonVariant
+impl core::marker::Sync for rustnative_components::ButtonVariant
+impl core::marker::Unpin for rustnative_components::ButtonVariant
+impl core::marker::UnsafeUnpin for rustnative_components::ButtonVariant
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::ButtonVariant
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::ButtonVariant
+pub enum rustnative_components::widgets::SectionLayout
+pub rustnative_components::widgets::SectionLayout::Carousel
+pub rustnative_components::widgets::SectionLayout::Grid(u16)
+pub rustnative_components::widgets::SectionLayout::List
+impl core::clone::Clone for rustnative_components::SectionLayout
+pub fn rustnative_components::SectionLayout::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_components::SectionLayout
+impl core::cmp::PartialEq for rustnative_components::SectionLayout
+pub fn rustnative_components::SectionLayout::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_components::SectionLayout
+pub fn rustnative_components::SectionLayout::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_components::SectionLayout
+impl core::marker::StructuralPartialEq for rustnative_components::SectionLayout
+impl core::marker::Forget for rustnative_components::SectionLayout
+impl core::marker::Freeze for rustnative_components::SectionLayout
+impl core::marker::Move for rustnative_components::SectionLayout
+impl core::marker::Send for rustnative_components::SectionLayout
+impl core::marker::Sync for rustnative_components::SectionLayout
+impl core::marker::Unpin for rustnative_components::SectionLayout
+impl core::marker::UnsafeUnpin for rustnative_components::SectionLayout
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::SectionLayout
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::SectionLayout
+pub enum rustnative_components::widgets::Tone
+pub rustnative_components::widgets::Tone::Accent
+pub rustnative_components::widgets::Tone::Danger
+pub rustnative_components::widgets::Tone::Neutral
+impl core::clone::Clone for rustnative_components::Tone
+pub fn rustnative_components::Tone::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_components::Tone
+impl core::cmp::PartialEq for rustnative_components::Tone
+pub fn rustnative_components::Tone::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::Tone
+pub fn rustnative_components::Tone::default() -> Self
+impl core::fmt::Debug for rustnative_components::Tone
+pub fn rustnative_components::Tone::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_components::Tone
+impl core::marker::StructuralPartialEq for rustnative_components::Tone
+impl core::marker::Forget for rustnative_components::Tone
+impl core::marker::Freeze for rustnative_components::Tone
+impl core::marker::Move for rustnative_components::Tone
+impl core::marker::Send for rustnative_components::Tone
+impl core::marker::Sync for rustnative_components::Tone
+impl core::marker::Unpin for rustnative_components::Tone
+impl core::marker::UnsafeUnpin for rustnative_components::Tone
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::Tone
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::Tone
+pub struct rustnative_components::widgets::ActionButton
+impl core::fmt::Debug for rustnative_components::ActionButton
+pub fn rustnative_components::ActionButton::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::ActionButton
+pub type rustnative_components::ActionButton::Message = ()
+pub type rustnative_components::ActionButton::Props = rustnative_components::ActionButtonProps
+pub fn rustnative_components::ActionButton::new(rustnative_components::ActionButtonProps) -> Self
+pub fn rustnative_components::ActionButton::props(&self) -> &rustnative_components::ActionButtonProps
+pub fn rustnative_components::ActionButton::set_props(&mut self, rustnative_components::ActionButtonProps)
+pub fn rustnative_components::ActionButton::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::ActionButton::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::ActionButton
+impl core::marker::Freeze for rustnative_components::ActionButton
+impl core::marker::Move for rustnative_components::ActionButton
+impl core::marker::Send for rustnative_components::ActionButton
+impl core::marker::Sync for rustnative_components::ActionButton
+impl core::marker::Unpin for rustnative_components::ActionButton
+impl core::marker::UnsafeUnpin for rustnative_components::ActionButton
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::ActionButton
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::ActionButton
+pub struct rustnative_components::widgets::ActionButtonProps
+pub rustnative_components::widgets::ActionButtonProps::command: core::option::Option<rustnative_core::command::CommandId>
+pub rustnative_components::widgets::ActionButtonProps::text: alloc::string::String
+pub rustnative_components::widgets::ActionButtonProps::variant: rustnative_components::ButtonVariant
+impl core::clone::Clone for rustnative_components::ActionButtonProps
+pub fn rustnative_components::ActionButtonProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::ActionButtonProps
+pub fn rustnative_components::ActionButtonProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::ActionButtonProps
+pub fn rustnative_components::ActionButtonProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::ActionButtonProps
+pub fn rustnative_components::ActionButtonProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::ActionButtonProps
+impl core::marker::Forget for rustnative_components::ActionButtonProps
+impl core::marker::Freeze for rustnative_components::ActionButtonProps
+impl core::marker::Move for rustnative_components::ActionButtonProps
+impl core::marker::Send for rustnative_components::ActionButtonProps
+impl core::marker::Sync for rustnative_components::ActionButtonProps
+impl core::marker::Unpin for rustnative_components::ActionButtonProps
+impl core::marker::UnsafeUnpin for rustnative_components::ActionButtonProps
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::ActionButtonProps
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::ActionButtonProps
+pub struct rustnative_components::widgets::AdaptiveNavigation
+impl core::fmt::Debug for rustnative_components::AdaptiveNavigation
+pub fn rustnative_components::AdaptiveNavigation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::AdaptiveNavigation
+pub type rustnative_components::AdaptiveNavigation::Message = ()
+pub type rustnative_components::AdaptiveNavigation::Props = rustnative_components::AdaptiveNavigationProps
+pub fn rustnative_components::AdaptiveNavigation::new(rustnative_components::AdaptiveNavigationProps) -> Self
+pub fn rustnative_components::AdaptiveNavigation::props(&self) -> &rustnative_components::AdaptiveNavigationProps
+pub fn rustnative_components::AdaptiveNavigation::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::AdaptiveNavigation::set_props(&mut self, rustnative_components::AdaptiveNavigationProps)
+pub fn rustnative_components::AdaptiveNavigation::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::AdaptiveNavigation::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::AdaptiveNavigation
+impl core::marker::Freeze for rustnative_components::AdaptiveNavigation
+impl core::marker::Move for rustnative_components::AdaptiveNavigation
+impl !core::marker::Send for rustnative_components::AdaptiveNavigation
+impl !core::marker::Sync for rustnative_components::AdaptiveNavigation
+impl core::marker::Unpin for rustnative_components::AdaptiveNavigation
+impl core::marker::UnsafeUnpin for rustnative_components::AdaptiveNavigation
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::AdaptiveNavigation
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::AdaptiveNavigation
+pub struct rustnative_components::widgets::AdaptiveNavigationProps
+pub rustnative_components::widgets::AdaptiveNavigationProps::content: alloc::vec::Vec<rustnative_core::node::Node>
+pub rustnative_components::widgets::AdaptiveNavigationProps::destinations: alloc::vec::Vec<alloc::string::String>
+pub rustnative_components::widgets::AdaptiveNavigationProps::selected: rustnative_core::state::Store<usize>
+impl core::clone::Clone for rustnative_components::AdaptiveNavigationProps
+pub fn rustnative_components::AdaptiveNavigationProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::AdaptiveNavigationProps
+pub fn rustnative_components::AdaptiveNavigationProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::AdaptiveNavigationProps
+pub fn rustnative_components::AdaptiveNavigationProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::AdaptiveNavigationProps
+pub fn rustnative_components::AdaptiveNavigationProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::AdaptiveNavigationProps
+impl core::marker::Forget for rustnative_components::AdaptiveNavigationProps
+impl core::marker::Freeze for rustnative_components::AdaptiveNavigationProps
+impl core::marker::Move for rustnative_components::AdaptiveNavigationProps
+impl !core::marker::Send for rustnative_components::AdaptiveNavigationProps
+impl !core::marker::Sync for rustnative_components::AdaptiveNavigationProps
+impl core::marker::Unpin for rustnative_components::AdaptiveNavigationProps
+impl core::marker::UnsafeUnpin for rustnative_components::AdaptiveNavigationProps
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::AdaptiveNavigationProps
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::AdaptiveNavigationProps
+pub struct rustnative_components::widgets::Avatar
+impl rustnative_components::Avatar
+pub fn rustnative_components::Avatar::initials(&str) -> alloc::string::String
+impl core::fmt::Debug for rustnative_components::Avatar
+pub fn rustnative_components::Avatar::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::Avatar
+pub type rustnative_components::Avatar::Message = ()
+pub type rustnative_components::Avatar::Props = rustnative_components::AvatarProps
+pub fn rustnative_components::Avatar::new(rustnative_components::AvatarProps) -> Self
+pub fn rustnative_components::Avatar::props(&self) -> &rustnative_components::AvatarProps
+pub fn rustnative_components::Avatar::set_props(&mut self, rustnative_components::AvatarProps)
+pub fn rustnative_components::Avatar::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::Avatar::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::Avatar
+impl core::marker::Freeze for rustnative_components::Avatar
+impl core::marker::Move for rustnative_components::Avatar
+impl core::marker::Send for rustnative_components::Avatar
+impl core::marker::Sync for rustnative_components::Avatar
+impl core::marker::Unpin for rustnative_components::Avatar
+impl core::marker::UnsafeUnpin for rustnative_components::Avatar
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::Avatar
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::Avatar
+pub struct rustnative_components::widgets::AvatarProps
+pub rustnative_components::widgets::AvatarProps::image: core::option::Option<rustnative_core::graphics::image::ImageData>
+pub rustnative_components::widgets::AvatarProps::name: alloc::string::String
+impl core::clone::Clone for rustnative_components::AvatarProps
+pub fn rustnative_components::AvatarProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::AvatarProps
+pub fn rustnative_components::AvatarProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::AvatarProps
+pub fn rustnative_components::AvatarProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::AvatarProps
+pub fn rustnative_components::AvatarProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::AvatarProps
+impl core::marker::Forget for rustnative_components::AvatarProps
+impl core::marker::Freeze for rustnative_components::AvatarProps
+impl core::marker::Move for rustnative_components::AvatarProps
+impl core::marker::Send for rustnative_components::AvatarProps
+impl core::marker::Sync for rustnative_components::AvatarProps
+impl core::marker::Unpin for rustnative_components::AvatarProps
+impl core::marker::UnsafeUnpin for rustnative_components::AvatarProps
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::AvatarProps
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::AvatarProps
+pub struct rustnative_components::widgets::Badge
+impl core::fmt::Debug for rustnative_components::Badge
+pub fn rustnative_components::Badge::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::Badge
+pub type rustnative_components::Badge::Message = ()
+pub type rustnative_components::Badge::Props = rustnative_components::BadgeProps
+pub fn rustnative_components::Badge::new(rustnative_components::BadgeProps) -> Self
+pub fn rustnative_components::Badge::props(&self) -> &rustnative_components::BadgeProps
+pub fn rustnative_components::Badge::set_props(&mut self, rustnative_components::BadgeProps)
+pub fn rustnative_components::Badge::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::Badge::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::Badge
+impl core::marker::Freeze for rustnative_components::Badge
+impl core::marker::Move for rustnative_components::Badge
+impl core::marker::Send for rustnative_components::Badge
+impl core::marker::Sync for rustnative_components::Badge
+impl core::marker::Unpin for rustnative_components::Badge
+impl core::marker::UnsafeUnpin for rustnative_components::Badge
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::Badge
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::Badge
+pub struct rustnative_components::widgets::BadgeProps
+pub rustnative_components::widgets::BadgeProps::text: alloc::string::String
+pub rustnative_components::widgets::BadgeProps::tone: rustnative_components::Tone
+impl core::clone::Clone for rustnative_components::BadgeProps
+pub fn rustnative_components::BadgeProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::BadgeProps
+pub fn rustnative_components::BadgeProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::BadgeProps
+pub fn rustnative_components::BadgeProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::BadgeProps
+pub fn rustnative_components::BadgeProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::BadgeProps
+impl core::marker::Forget for rustnative_components::BadgeProps
+impl core::marker::Freeze for rustnative_components::BadgeProps
+impl core::marker::Move for rustnative_components::BadgeProps
+impl core::marker::Send for rustnative_components::BadgeProps
+impl core::marker::Sync for rustnative_components::BadgeProps
+impl core::marker::Unpin for rustnative_components::BadgeProps
+impl core::marker::UnsafeUnpin for rustnative_components::BadgeProps
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::BadgeProps
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::BadgeProps
+pub struct rustnative_components::widgets::Card
+impl core::fmt::Debug for rustnative_components::Card
+pub fn rustnative_components::Card::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::Card
+pub type rustnative_components::Card::Message = ()
+pub type rustnative_components::Card::Props = rustnative_components::CardProps
+pub fn rustnative_components::Card::new(rustnative_components::CardProps) -> Self
+pub fn rustnative_components::Card::props(&self) -> &rustnative_components::CardProps
+pub fn rustnative_components::Card::set_props(&mut self, rustnative_components::CardProps)
+pub fn rustnative_components::Card::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::Card::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::Card
+impl core::marker::Freeze for rustnative_components::Card
+impl core::marker::Move for rustnative_components::Card
+impl core::marker::Send for rustnative_components::Card
+impl core::marker::Sync for rustnative_components::Card
+impl core::marker::Unpin for rustnative_components::Card
+impl core::marker::UnsafeUnpin for rustnative_components::Card
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::Card
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::Card
+pub struct rustnative_components::widgets::CardProps
+pub rustnative_components::widgets::CardProps::body: alloc::vec::Vec<rustnative_core::node::Node>
+pub rustnative_components::widgets::CardProps::title: alloc::string::String
+impl core::clone::Clone for rustnative_components::CardProps
+pub fn rustnative_components::CardProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::CardProps
+pub fn rustnative_components::CardProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::CardProps
+pub fn rustnative_components::CardProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::CardProps
+pub fn rustnative_components::CardProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::CardProps
+impl core::marker::Forget for rustnative_components::CardProps
+impl core::marker::Freeze for rustnative_components::CardProps
+impl core::marker::Move for rustnative_components::CardProps
+impl core::marker::Send for rustnative_components::CardProps
+impl core::marker::Sync for rustnative_components::CardProps
+impl core::marker::Unpin for rustnative_components::CardProps
+impl core::marker::UnsafeUnpin for rustnative_components::CardProps
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::CardProps
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::CardProps
+pub struct rustnative_components::widgets::CommandPalette
+impl core::fmt::Debug for rustnative_components::CommandPalette
+pub fn rustnative_components::CommandPalette::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::CommandPalette
+pub type rustnative_components::CommandPalette::Message = ()
+pub type rustnative_components::CommandPalette::Props = rustnative_components::CommandPaletteProps
+pub fn rustnative_components::CommandPalette::new(rustnative_components::CommandPaletteProps) -> Self
+pub fn rustnative_components::CommandPalette::props(&self) -> &rustnative_components::CommandPaletteProps
+pub fn rustnative_components::CommandPalette::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::CommandPalette::set_props(&mut self, rustnative_components::CommandPaletteProps)
+pub fn rustnative_components::CommandPalette::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::CommandPalette::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::CommandPalette
+impl core::marker::Freeze for rustnative_components::CommandPalette
+impl core::marker::Move for rustnative_components::CommandPalette
+impl !core::marker::Send for rustnative_components::CommandPalette
+impl !core::marker::Sync for rustnative_components::CommandPalette
+impl core::marker::Unpin for rustnative_components::CommandPalette
+impl core::marker::UnsafeUnpin for rustnative_components::CommandPalette
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::CommandPalette
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::CommandPalette
+pub struct rustnative_components::widgets::CommandPaletteProps
+pub rustnative_components::widgets::CommandPaletteProps::commands: alloc::vec::Vec<(rustnative_core::command::CommandId, alloc::string::String)>
+pub rustnative_components::widgets::CommandPaletteProps::query: rustnative_core::state::Store<alloc::string::String>
+impl core::clone::Clone for rustnative_components::CommandPaletteProps
+pub fn rustnative_components::CommandPaletteProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::CommandPaletteProps
+pub fn rustnative_components::CommandPaletteProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::CommandPaletteProps
+pub fn rustnative_components::CommandPaletteProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::CommandPaletteProps
+pub fn rustnative_components::CommandPaletteProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::CommandPaletteProps
+impl core::marker::Forget for rustnative_components::CommandPaletteProps
+impl core::marker::Freeze for rustnative_components::CommandPaletteProps
+impl core::marker::Move for rustnative_components::CommandPaletteProps
+impl !core::marker::Send for rustnative_components::CommandPaletteProps
+impl !core::marker::Sync for rustnative_components::CommandPaletteProps
+impl core::marker::Unpin for rustnative_components::CommandPaletteProps
+impl core::marker::UnsafeUnpin for rustnative_components::CommandPaletteProps
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::CommandPaletteProps
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::CommandPaletteProps
+pub struct rustnative_components::widgets::DataTable
+impl core::fmt::Debug for rustnative_components::DataTable
+pub fn rustnative_components::DataTable::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::DataTable
+pub type rustnative_components::DataTable::Message = ()
+pub type rustnative_components::DataTable::Props = rustnative_components::DataTableProps
+pub fn rustnative_components::DataTable::new(rustnative_components::DataTableProps) -> Self
+pub fn rustnative_components::DataTable::props(&self) -> &rustnative_components::DataTableProps
+pub fn rustnative_components::DataTable::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::DataTable::set_props(&mut self, rustnative_components::DataTableProps)
+pub fn rustnative_components::DataTable::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::DataTable::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::DataTable
+impl core::marker::Freeze for rustnative_components::DataTable
+impl core::marker::Move for rustnative_components::DataTable
+impl !core::marker::Send for rustnative_components::DataTable
+impl !core::marker::Sync for rustnative_components::DataTable
+impl core::marker::Unpin for rustnative_components::DataTable
+impl core::marker::UnsafeUnpin for rustnative_components::DataTable
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::DataTable
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::DataTable
+pub struct rustnative_components::widgets::DataTableProps
+pub rustnative_components::widgets::DataTableProps::columns: alloc::vec::Vec<alloc::string::String>
+pub rustnative_components::widgets::DataTableProps::height: core::option::Option<u32>
+pub rustnative_components::widgets::DataTableProps::label: alloc::string::String
+pub rustnative_components::widgets::DataTableProps::rows: alloc::vec::Vec<alloc::vec::Vec<alloc::string::String>>
+pub rustnative_components::widgets::DataTableProps::sort: rustnative_core::state::Store<rustnative_components::Sort>
+impl core::clone::Clone for rustnative_components::DataTableProps
+pub fn rustnative_components::DataTableProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::DataTableProps
+pub fn rustnative_components::DataTableProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::DataTableProps
+pub fn rustnative_components::DataTableProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::DataTableProps
+pub fn rustnative_components::DataTableProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::DataTableProps
+impl core::marker::Forget for rustnative_components::DataTableProps
+impl core::marker::Freeze for rustnative_components::DataTableProps
+impl core::marker::Move for rustnative_components::DataTableProps
+impl !core::marker::Send for rustnative_components::DataTableProps
+impl !core::marker::Sync for rustnative_components::DataTableProps
+impl core::marker::Unpin for rustnative_components::DataTableProps
+impl core::marker::UnsafeUnpin for rustnative_components::DataTableProps
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::DataTableProps
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::DataTableProps
+pub struct rustnative_components::widgets::Dialog
+impl core::fmt::Debug for rustnative_components::Dialog
+pub fn rustnative_components::Dialog::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::Dialog
+pub type rustnative_components::Dialog::Message = ()
+pub type rustnative_components::Dialog::Props = rustnative_components::DialogProps
+pub fn rustnative_components::Dialog::new(rustnative_components::DialogProps) -> Self
+pub fn rustnative_components::Dialog::props(&self) -> &rustnative_components::DialogProps
+pub fn rustnative_components::Dialog::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::Dialog::set_props(&mut self, rustnative_components::DialogProps)
+pub fn rustnative_components::Dialog::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::Dialog::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::Dialog
+impl core::marker::Freeze for rustnative_components::Dialog
+impl core::marker::Move for rustnative_components::Dialog
+impl core::marker::Send for rustnative_components::Dialog
+impl core::marker::Sync for rustnative_components::Dialog
+impl core::marker::Unpin for rustnative_components::Dialog
+impl core::marker::UnsafeUnpin for rustnative_components::Dialog
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::Dialog
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::Dialog
+pub struct rustnative_components::widgets::DialogProps
+pub rustnative_components::widgets::DialogProps::cancel: (rustnative_core::command::CommandId, alloc::string::String)
+pub rustnative_components::widgets::DialogProps::confirm: (rustnative_core::command::CommandId, alloc::string::String)
+pub rustnative_components::widgets::DialogProps::destructive: bool
+pub rustnative_components::widgets::DialogProps::message: alloc::string::String
+pub rustnative_components::widgets::DialogProps::title: alloc::string::String
+impl core::clone::Clone for rustnative_components::DialogProps
+pub fn rustnative_components::DialogProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::DialogProps
+pub fn rustnative_components::DialogProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::DialogProps
+pub fn rustnative_components::DialogProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::DialogProps
+pub fn rustnative_components::DialogProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::DialogProps
+impl core::marker::Forget for rustnative_components::DialogProps
+impl core::marker::Freeze for rustnative_components::DialogProps
+impl core::marker::Move for rustnative_components::DialogProps
+impl core::marker::Send for rustnative_components::DialogProps
+impl core::marker::Sync for rustnative_components::DialogProps
+impl core::marker::Unpin for rustnative_components::DialogProps
+impl core::marker::UnsafeUnpin for rustnative_components::DialogProps
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::DialogProps
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::DialogProps
+pub struct rustnative_components::widgets::EmptyState
+impl core::fmt::Debug for rustnative_components::EmptyState
+pub fn rustnative_components::EmptyState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::EmptyState
+pub type rustnative_components::EmptyState::Message = ()
+pub type rustnative_components::EmptyState::Props = rustnative_components::EmptyStateProps
+pub fn rustnative_components::EmptyState::new(rustnative_components::EmptyStateProps) -> Self
+pub fn rustnative_components::EmptyState::props(&self) -> &rustnative_components::EmptyStateProps
+pub fn rustnative_components::EmptyState::set_props(&mut self, rustnative_components::EmptyStateProps)
+pub fn rustnative_components::EmptyState::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::EmptyState::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::EmptyState
+impl core::marker::Freeze for rustnative_components::EmptyState
+impl core::marker::Move for rustnative_components::EmptyState
+impl core::marker::Send for rustnative_components::EmptyState
+impl core::marker::Sync for rustnative_components::EmptyState
+impl core::marker::Unpin for rustnative_components::EmptyState
+impl core::marker::UnsafeUnpin for rustnative_components::EmptyState
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::EmptyState
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::EmptyState
+pub struct rustnative_components::widgets::EmptyStateProps
+pub rustnative_components::widgets::EmptyStateProps::action: core::option::Option<(rustnative_core::command::CommandId, alloc::string::String)>
+pub rustnative_components::widgets::EmptyStateProps::message: alloc::string::String
+pub rustnative_components::widgets::EmptyStateProps::title: alloc::string::String
+impl core::clone::Clone for rustnative_components::EmptyStateProps
+pub fn rustnative_components::EmptyStateProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::EmptyStateProps
+pub fn rustnative_components::EmptyStateProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::EmptyStateProps
+pub fn rustnative_components::EmptyStateProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::EmptyStateProps
+pub fn rustnative_components::EmptyStateProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::EmptyStateProps
+impl core::marker::Forget for rustnative_components::EmptyStateProps
+impl core::marker::Freeze for rustnative_components::EmptyStateProps
+impl core::marker::Move for rustnative_components::EmptyStateProps
+impl core::marker::Send for rustnative_components::EmptyStateProps
+impl core::marker::Sync for rustnative_components::EmptyStateProps
+impl core::marker::Unpin for rustnative_components::EmptyStateProps
+impl core::marker::UnsafeUnpin for rustnative_components::EmptyStateProps
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::EmptyStateProps
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::EmptyStateProps
+pub struct rustnative_components::widgets::ListView
+impl core::fmt::Debug for rustnative_components::ListView
+pub fn rustnative_components::ListView::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::ListView
+pub type rustnative_components::ListView::Message = ()
+pub type rustnative_components::ListView::Props = rustnative_components::ListViewProps
+pub fn rustnative_components::ListView::new(rustnative_components::ListViewProps) -> Self
+pub fn rustnative_components::ListView::props(&self) -> &rustnative_components::ListViewProps
+pub fn rustnative_components::ListView::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::ListView::set_props(&mut self, rustnative_components::ListViewProps)
+pub fn rustnative_components::ListView::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::ListView::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::ListView
+impl core::marker::Freeze for rustnative_components::ListView
+impl core::marker::Move for rustnative_components::ListView
+impl !core::marker::Send for rustnative_components::ListView
+impl !core::marker::Sync for rustnative_components::ListView
+impl core::marker::Unpin for rustnative_components::ListView
+impl core::marker::UnsafeUnpin for rustnative_components::ListView
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::ListView
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::ListView
+pub struct rustnative_components::widgets::ListViewProps
+pub rustnative_components::widgets::ListViewProps::height: core::option::Option<u32>
+pub rustnative_components::widgets::ListViewProps::items: alloc::vec::Vec<alloc::string::String>
+pub rustnative_components::widgets::ListViewProps::label: alloc::string::String
+pub rustnative_components::widgets::ListViewProps::sections: alloc::vec::Vec<(usize, alloc::string::String)>
+pub rustnative_components::widgets::ListViewProps::selected: rustnative_core::state::Store<core::option::Option<usize>>
+impl core::clone::Clone for rustnative_components::ListViewProps
+pub fn rustnative_components::ListViewProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::ListViewProps
+pub fn rustnative_components::ListViewProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::ListViewProps
+pub fn rustnative_components::ListViewProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::ListViewProps
+pub fn rustnative_components::ListViewProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::ListViewProps
+impl core::marker::Forget for rustnative_components::ListViewProps
+impl core::marker::Freeze for rustnative_components::ListViewProps
+impl core::marker::Move for rustnative_components::ListViewProps
+impl !core::marker::Send for rustnative_components::ListViewProps
+impl !core::marker::Sync for rustnative_components::ListViewProps
+impl core::marker::Unpin for rustnative_components::ListViewProps
+impl core::marker::UnsafeUnpin for rustnative_components::ListViewProps
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::ListViewProps
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::ListViewProps
+pub struct rustnative_components::widgets::ProgressIndicator
+impl core::fmt::Debug for rustnative_components::ProgressIndicator
+pub fn rustnative_components::ProgressIndicator::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::ProgressIndicator
+pub type rustnative_components::ProgressIndicator::Message = ()
+pub type rustnative_components::ProgressIndicator::Props = rustnative_components::ProgressIndicatorProps
+pub fn rustnative_components::ProgressIndicator::new(rustnative_components::ProgressIndicatorProps) -> Self
+pub fn rustnative_components::ProgressIndicator::props(&self) -> &rustnative_components::ProgressIndicatorProps
+pub fn rustnative_components::ProgressIndicator::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::ProgressIndicator::set_props(&mut self, rustnative_components::ProgressIndicatorProps)
+pub fn rustnative_components::ProgressIndicator::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::ProgressIndicator::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::ProgressIndicator
+impl core::marker::Freeze for rustnative_components::ProgressIndicator
+impl core::marker::Move for rustnative_components::ProgressIndicator
+impl core::marker::Send for rustnative_components::ProgressIndicator
+impl core::marker::Sync for rustnative_components::ProgressIndicator
+impl core::marker::Unpin for rustnative_components::ProgressIndicator
+impl core::marker::UnsafeUnpin for rustnative_components::ProgressIndicator
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::ProgressIndicator
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::ProgressIndicator
+pub struct rustnative_components::widgets::ProgressIndicatorProps
+pub rustnative_components::widgets::ProgressIndicatorProps::label: alloc::string::String
+pub rustnative_components::widgets::ProgressIndicatorProps::percent: core::option::Option<u8>
+impl core::clone::Clone for rustnative_components::ProgressIndicatorProps
+pub fn rustnative_components::ProgressIndicatorProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::ProgressIndicatorProps
+pub fn rustnative_components::ProgressIndicatorProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::ProgressIndicatorProps
+pub fn rustnative_components::ProgressIndicatorProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::ProgressIndicatorProps
+pub fn rustnative_components::ProgressIndicatorProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::ProgressIndicatorProps
+impl core::marker::Forget for rustnative_components::ProgressIndicatorProps
+impl core::marker::Freeze for rustnative_components::ProgressIndicatorProps
+impl core::marker::Move for rustnative_components::ProgressIndicatorProps
+impl core::marker::Send for rustnative_components::ProgressIndicatorProps
+impl core::marker::Sync for rustnative_components::ProgressIndicatorProps
+impl core::marker::Unpin for rustnative_components::ProgressIndicatorProps
+impl core::marker::UnsafeUnpin for rustnative_components::ProgressIndicatorProps
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::ProgressIndicatorProps
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::ProgressIndicatorProps
+pub struct rustnative_components::widgets::RadioGroup
+impl core::fmt::Debug for rustnative_components::RadioGroup
+pub fn rustnative_components::RadioGroup::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::RadioGroup
+pub type rustnative_components::RadioGroup::Message = ()
+pub type rustnative_components::RadioGroup::Props = rustnative_components::RadioGroupProps
+pub fn rustnative_components::RadioGroup::new(rustnative_components::RadioGroupProps) -> Self
+pub fn rustnative_components::RadioGroup::props(&self) -> &rustnative_components::RadioGroupProps
+pub fn rustnative_components::RadioGroup::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::RadioGroup::set_props(&mut self, rustnative_components::RadioGroupProps)
+pub fn rustnative_components::RadioGroup::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::RadioGroup::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::RadioGroup
+impl core::marker::Freeze for rustnative_components::RadioGroup
+impl core::marker::Move for rustnative_components::RadioGroup
+impl !core::marker::Send for rustnative_components::RadioGroup
+impl !core::marker::Sync for rustnative_components::RadioGroup
+impl core::marker::Unpin for rustnative_components::RadioGroup
+impl core::marker::UnsafeUnpin for rustnative_components::RadioGroup
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::RadioGroup
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::RadioGroup
+pub struct rustnative_components::widgets::RadioGroupProps
+pub rustnative_components::widgets::RadioGroupProps::label: alloc::string::String
+pub rustnative_components::widgets::RadioGroupProps::options: alloc::vec::Vec<alloc::string::String>
+pub rustnative_components::widgets::RadioGroupProps::selected: rustnative_core::state::Store<usize>
+impl core::clone::Clone for rustnative_components::RadioGroupProps
+pub fn rustnative_components::RadioGroupProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::RadioGroupProps
+pub fn rustnative_components::RadioGroupProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::RadioGroupProps
+pub fn rustnative_components::RadioGroupProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::RadioGroupProps
+pub fn rustnative_components::RadioGroupProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::RadioGroupProps
+impl core::marker::Forget for rustnative_components::RadioGroupProps
+impl core::marker::Freeze for rustnative_components::RadioGroupProps
+impl core::marker::Move for rustnative_components::RadioGroupProps
+impl !core::marker::Send for rustnative_components::RadioGroupProps
+impl !core::marker::Sync for rustnative_components::RadioGroupProps
+impl core::marker::Unpin for rustnative_components::RadioGroupProps
+impl core::marker::UnsafeUnpin for rustnative_components::RadioGroupProps
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::RadioGroupProps
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::RadioGroupProps
+pub struct rustnative_components::widgets::SearchField
+impl core::fmt::Debug for rustnative_components::SearchField
+pub fn rustnative_components::SearchField::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::SearchField
+pub type rustnative_components::SearchField::Message = ()
+pub type rustnative_components::SearchField::Props = rustnative_components::SearchFieldProps
+pub fn rustnative_components::SearchField::new(rustnative_components::SearchFieldProps) -> Self
+pub fn rustnative_components::SearchField::props(&self) -> &rustnative_components::SearchFieldProps
+pub fn rustnative_components::SearchField::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::SearchField::set_props(&mut self, rustnative_components::SearchFieldProps)
+pub fn rustnative_components::SearchField::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::SearchField::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::SearchField
+impl core::marker::Freeze for rustnative_components::SearchField
+impl core::marker::Move for rustnative_components::SearchField
+impl !core::marker::Send for rustnative_components::SearchField
+impl !core::marker::Sync for rustnative_components::SearchField
+impl core::marker::Unpin for rustnative_components::SearchField
+impl core::marker::UnsafeUnpin for rustnative_components::SearchField
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::SearchField
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::SearchField
+pub struct rustnative_components::widgets::SearchFieldProps
+pub rustnative_components::widgets::SearchFieldProps::label: alloc::string::String
+pub rustnative_components::widgets::SearchFieldProps::query: rustnative_core::state::Store<alloc::string::String>
+impl core::clone::Clone for rustnative_components::SearchFieldProps
+pub fn rustnative_components::SearchFieldProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::SearchFieldProps
+pub fn rustnative_components::SearchFieldProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::SearchFieldProps
+pub fn rustnative_components::SearchFieldProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::SearchFieldProps
+pub fn rustnative_components::SearchFieldProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::SearchFieldProps
+impl core::marker::Forget for rustnative_components::SearchFieldProps
+impl core::marker::Freeze for rustnative_components::SearchFieldProps
+impl core::marker::Move for rustnative_components::SearchFieldProps
+impl !core::marker::Send for rustnative_components::SearchFieldProps
+impl !core::marker::Sync for rustnative_components::SearchFieldProps
+impl core::marker::Unpin for rustnative_components::SearchFieldProps
+impl core::marker::UnsafeUnpin for rustnative_components::SearchFieldProps
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::SearchFieldProps
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::SearchFieldProps
+pub struct rustnative_components::widgets::Section
+pub rustnative_components::widgets::Section::items: alloc::vec::Vec<alloc::string::String>
+pub rustnative_components::widgets::Section::layout: rustnative_components::SectionLayout
+pub rustnative_components::widgets::Section::title: alloc::string::String
+impl core::clone::Clone for rustnative_components::Section
+pub fn rustnative_components::Section::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_components::Section
+impl core::cmp::PartialEq for rustnative_components::Section
+pub fn rustnative_components::Section::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_components::Section
+pub fn rustnative_components::Section::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::Section
+impl core::marker::Forget for rustnative_components::Section
+impl core::marker::Freeze for rustnative_components::Section
+impl core::marker::Move for rustnative_components::Section
+impl core::marker::Send for rustnative_components::Section
+impl core::marker::Sync for rustnative_components::Section
+impl core::marker::Unpin for rustnative_components::Section
+impl core::marker::UnsafeUnpin for rustnative_components::Section
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::Section
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::Section
+pub struct rustnative_components::widgets::SectionedView
+impl core::fmt::Debug for rustnative_components::SectionedView
+pub fn rustnative_components::SectionedView::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::SectionedView
+pub type rustnative_components::SectionedView::Message = ()
+pub type rustnative_components::SectionedView::Props = rustnative_components::SectionedViewProps
+pub fn rustnative_components::SectionedView::new(rustnative_components::SectionedViewProps) -> Self
+pub fn rustnative_components::SectionedView::props(&self) -> &rustnative_components::SectionedViewProps
+pub fn rustnative_components::SectionedView::set_props(&mut self, rustnative_components::SectionedViewProps)
+pub fn rustnative_components::SectionedView::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::SectionedView::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::SectionedView
+impl core::marker::Freeze for rustnative_components::SectionedView
+impl core::marker::Move for rustnative_components::SectionedView
+impl !core::marker::Send for rustnative_components::SectionedView
+impl !core::marker::Sync for rustnative_components::SectionedView
+impl core::marker::Unpin for rustnative_components::SectionedView
+impl core::marker::UnsafeUnpin for rustnative_components::SectionedView
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::SectionedView
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::SectionedView
+pub struct rustnative_components::widgets::SectionedViewProps
+pub rustnative_components::widgets::SectionedViewProps::activated: rustnative_core::state::Store<core::option::Option<(usize, usize)>>
+pub rustnative_components::widgets::SectionedViewProps::height: core::option::Option<u32>
+pub rustnative_components::widgets::SectionedViewProps::label: alloc::string::String
+pub rustnative_components::widgets::SectionedViewProps::sections: alloc::vec::Vec<rustnative_components::Section>
+impl core::clone::Clone for rustnative_components::SectionedViewProps
+pub fn rustnative_components::SectionedViewProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::SectionedViewProps
+pub fn rustnative_components::SectionedViewProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::SectionedViewProps
+pub fn rustnative_components::SectionedViewProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::SectionedViewProps
+pub fn rustnative_components::SectionedViewProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::SectionedViewProps
+impl core::marker::Forget for rustnative_components::SectionedViewProps
+impl core::marker::Freeze for rustnative_components::SectionedViewProps
+impl core::marker::Move for rustnative_components::SectionedViewProps
+impl !core::marker::Send for rustnative_components::SectionedViewProps
+impl !core::marker::Sync for rustnative_components::SectionedViewProps
+impl core::marker::Unpin for rustnative_components::SectionedViewProps
+impl core::marker::UnsafeUnpin for rustnative_components::SectionedViewProps
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::SectionedViewProps
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::SectionedViewProps
+pub struct rustnative_components::widgets::TabView
+impl core::fmt::Debug for rustnative_components::TabView
+pub fn rustnative_components::TabView::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::TabView
+pub type rustnative_components::TabView::Message = ()
+pub type rustnative_components::TabView::Props = rustnative_components::TabViewProps
+pub fn rustnative_components::TabView::new(rustnative_components::TabViewProps) -> Self
+pub fn rustnative_components::TabView::props(&self) -> &rustnative_components::TabViewProps
+pub fn rustnative_components::TabView::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::TabView::set_props(&mut self, rustnative_components::TabViewProps)
+pub fn rustnative_components::TabView::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::TabView::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::TabView
+impl core::marker::Freeze for rustnative_components::TabView
+impl core::marker::Move for rustnative_components::TabView
+impl !core::marker::Send for rustnative_components::TabView
+impl !core::marker::Sync for rustnative_components::TabView
+impl core::marker::Unpin for rustnative_components::TabView
+impl core::marker::UnsafeUnpin for rustnative_components::TabView
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::TabView
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::TabView
+pub struct rustnative_components::widgets::TabViewProps
+pub rustnative_components::widgets::TabViewProps::labels: alloc::vec::Vec<alloc::string::String>
+pub rustnative_components::widgets::TabViewProps::pages: alloc::vec::Vec<rustnative_core::node::Node>
+pub rustnative_components::widgets::TabViewProps::selected: rustnative_core::state::Store<usize>
+impl core::clone::Clone for rustnative_components::TabViewProps
+pub fn rustnative_components::TabViewProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::TabViewProps
+pub fn rustnative_components::TabViewProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::TabViewProps
+pub fn rustnative_components::TabViewProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::TabViewProps
+pub fn rustnative_components::TabViewProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::TabViewProps
+impl core::marker::Forget for rustnative_components::TabViewProps
+impl core::marker::Freeze for rustnative_components::TabViewProps
+impl core::marker::Move for rustnative_components::TabViewProps
+impl !core::marker::Send for rustnative_components::TabViewProps
+impl !core::marker::Sync for rustnative_components::TabViewProps
+impl core::marker::Unpin for rustnative_components::TabViewProps
+impl core::marker::UnsafeUnpin for rustnative_components::TabViewProps
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::TabViewProps
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::TabViewProps
+pub struct rustnative_components::widgets::TextField
+impl core::fmt::Debug for rustnative_components::TextField
+pub fn rustnative_components::TextField::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::TextField
+pub type rustnative_components::TextField::Message = ()
+pub type rustnative_components::TextField::Props = rustnative_components::TextFieldProps
+pub fn rustnative_components::TextField::new(rustnative_components::TextFieldProps) -> Self
+pub fn rustnative_components::TextField::props(&self) -> &rustnative_components::TextFieldProps
+pub fn rustnative_components::TextField::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::TextField::set_props(&mut self, rustnative_components::TextFieldProps)
+pub fn rustnative_components::TextField::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::TextField::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::TextField
+impl core::marker::Freeze for rustnative_components::TextField
+impl core::marker::Move for rustnative_components::TextField
+impl !core::marker::Send for rustnative_components::TextField
+impl !core::marker::Sync for rustnative_components::TextField
+impl core::marker::Unpin for rustnative_components::TextField
+impl core::marker::UnsafeUnpin for rustnative_components::TextField
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::TextField
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::TextField
+pub struct rustnative_components::widgets::TextFieldProps
+pub rustnative_components::widgets::TextFieldProps::error: core::option::Option<alloc::string::String>
+pub rustnative_components::widgets::TextFieldProps::label: alloc::string::String
+pub rustnative_components::widgets::TextFieldProps::masked: bool
+pub rustnative_components::widgets::TextFieldProps::value: rustnative_core::state::Store<alloc::string::String>
+impl core::clone::Clone for rustnative_components::TextFieldProps
+pub fn rustnative_components::TextFieldProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::TextFieldProps
+pub fn rustnative_components::TextFieldProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::TextFieldProps
+pub fn rustnative_components::TextFieldProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::TextFieldProps
+pub fn rustnative_components::TextFieldProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::TextFieldProps
+impl core::marker::Forget for rustnative_components::TextFieldProps
+impl core::marker::Freeze for rustnative_components::TextFieldProps
+impl core::marker::Move for rustnative_components::TextFieldProps
+impl !core::marker::Send for rustnative_components::TextFieldProps
+impl !core::marker::Sync for rustnative_components::TextFieldProps
+impl core::marker::Unpin for rustnative_components::TextFieldProps
+impl core::marker::UnsafeUnpin for rustnative_components::TextFieldProps
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::TextFieldProps
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::TextFieldProps
+pub struct rustnative_components::widgets::Toast
+impl core::fmt::Debug for rustnative_components::Toast
+pub fn rustnative_components::Toast::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::Toast
+pub type rustnative_components::Toast::Message = u64
+pub type rustnative_components::Toast::Props = rustnative_components::ToastProps
+pub fn rustnative_components::Toast::message(&mut self, u64)
+pub fn rustnative_components::Toast::new(rustnative_components::ToastProps) -> Self
+pub fn rustnative_components::Toast::props(&self) -> &rustnative_components::ToastProps
+pub fn rustnative_components::Toast::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, u64>) -> rustnative_core::node::Node
+pub fn rustnative_components::Toast::set_props(&mut self, rustnative_components::ToastProps)
+pub fn rustnative_components::Toast::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::Toast::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::Toast
+impl core::marker::Freeze for rustnative_components::Toast
+impl core::marker::Move for rustnative_components::Toast
+impl !core::marker::Send for rustnative_components::Toast
+impl !core::marker::Sync for rustnative_components::Toast
+impl core::marker::Unpin for rustnative_components::Toast
+impl core::marker::UnsafeUnpin for rustnative_components::Toast
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::Toast
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::Toast
+pub struct rustnative_components::widgets::ToastProps
+pub rustnative_components::widgets::ToastProps::duration: core::time::Duration
+pub rustnative_components::widgets::ToastProps::message: rustnative_core::state::Store<core::option::Option<alloc::string::String>>
+impl core::clone::Clone for rustnative_components::ToastProps
+pub fn rustnative_components::ToastProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::ToastProps
+pub fn rustnative_components::ToastProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::ToastProps
+pub fn rustnative_components::ToastProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::ToastProps
+pub fn rustnative_components::ToastProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::ToastProps
+impl core::marker::Forget for rustnative_components::ToastProps
+impl core::marker::Freeze for rustnative_components::ToastProps
+impl core::marker::Move for rustnative_components::ToastProps
+impl !core::marker::Send for rustnative_components::ToastProps
+impl !core::marker::Sync for rustnative_components::ToastProps
+impl core::marker::Unpin for rustnative_components::ToastProps
+impl core::marker::UnsafeUnpin for rustnative_components::ToastProps
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::ToastProps
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::ToastProps
+pub struct rustnative_components::widgets::Toolbar
+impl core::fmt::Debug for rustnative_components::Toolbar
+pub fn rustnative_components::Toolbar::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::Toolbar
+pub type rustnative_components::Toolbar::Message = ()
+pub type rustnative_components::Toolbar::Props = rustnative_components::ToolbarProps
+pub fn rustnative_components::Toolbar::new(rustnative_components::ToolbarProps) -> Self
+pub fn rustnative_components::Toolbar::props(&self) -> &rustnative_components::ToolbarProps
+pub fn rustnative_components::Toolbar::set_props(&mut self, rustnative_components::ToolbarProps)
+pub fn rustnative_components::Toolbar::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::Toolbar::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::Toolbar
+impl core::marker::Freeze for rustnative_components::Toolbar
+impl core::marker::Move for rustnative_components::Toolbar
+impl core::marker::Send for rustnative_components::Toolbar
+impl core::marker::Sync for rustnative_components::Toolbar
+impl core::marker::Unpin for rustnative_components::Toolbar
+impl core::marker::UnsafeUnpin for rustnative_components::Toolbar
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::Toolbar
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::Toolbar
+pub struct rustnative_components::widgets::ToolbarProps
+pub rustnative_components::widgets::ToolbarProps::items: alloc::vec::Vec<(rustnative_core::command::CommandId, alloc::string::String)>
+impl core::clone::Clone for rustnative_components::ToolbarProps
+pub fn rustnative_components::ToolbarProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::ToolbarProps
+pub fn rustnative_components::ToolbarProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::ToolbarProps
+pub fn rustnative_components::ToolbarProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::ToolbarProps
+pub fn rustnative_components::ToolbarProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::ToolbarProps
+impl core::marker::Forget for rustnative_components::ToolbarProps
+impl core::marker::Freeze for rustnative_components::ToolbarProps
+impl core::marker::Move for rustnative_components::ToolbarProps
+impl core::marker::Send for rustnative_components::ToolbarProps
+impl core::marker::Sync for rustnative_components::ToolbarProps
+impl core::marker::Unpin for rustnative_components::ToolbarProps
+impl core::marker::UnsafeUnpin for rustnative_components::ToolbarProps
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::ToolbarProps
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::ToolbarProps
+pub struct rustnative_components::widgets::TreeView
+impl core::fmt::Debug for rustnative_components::TreeView
+pub fn rustnative_components::TreeView::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::TreeView
+pub type rustnative_components::TreeView::Message = ()
+pub type rustnative_components::TreeView::Props = rustnative_components::TreeViewProps
+pub fn rustnative_components::TreeView::new(rustnative_components::TreeViewProps) -> Self
+pub fn rustnative_components::TreeView::props(&self) -> &rustnative_components::TreeViewProps
+pub fn rustnative_components::TreeView::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::TreeView::set_props(&mut self, rustnative_components::TreeViewProps)
+pub fn rustnative_components::TreeView::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::TreeView::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::TreeView
+impl core::marker::Freeze for rustnative_components::TreeView
+impl core::marker::Move for rustnative_components::TreeView
+impl !core::marker::Send for rustnative_components::TreeView
+impl !core::marker::Sync for rustnative_components::TreeView
+impl core::marker::Unpin for rustnative_components::TreeView
+impl core::marker::UnsafeUnpin for rustnative_components::TreeView
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::TreeView
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::TreeView
+pub struct rustnative_components::widgets::TreeViewProps
+pub rustnative_components::widgets::TreeViewProps::activated: rustnative_core::state::Store<core::option::Option<alloc::string::String>>
+pub rustnative_components::widgets::TreeViewProps::items: alloc::vec::Vec<rustnative_components::behaviour::TreeItem>
+pub rustnative_components::widgets::TreeViewProps::label: alloc::string::String
+pub rustnative_components::widgets::TreeViewProps::selected: rustnative_core::state::Store<core::option::Option<alloc::string::String>>
+impl core::clone::Clone for rustnative_components::TreeViewProps
+pub fn rustnative_components::TreeViewProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::TreeViewProps
+pub fn rustnative_components::TreeViewProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::TreeViewProps
+pub fn rustnative_components::TreeViewProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::TreeViewProps
+pub fn rustnative_components::TreeViewProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::TreeViewProps
+impl core::marker::Forget for rustnative_components::TreeViewProps
+impl core::marker::Freeze for rustnative_components::TreeViewProps
+impl core::marker::Move for rustnative_components::TreeViewProps
+impl !core::marker::Send for rustnative_components::TreeViewProps
+impl !core::marker::Sync for rustnative_components::TreeViewProps
+impl core::marker::Unpin for rustnative_components::TreeViewProps
+impl core::marker::UnsafeUnpin for rustnative_components::TreeViewProps
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::TreeViewProps
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::TreeViewProps
+pub fn rustnative_components::widgets::palette_matches(&[(rustnative_core::command::CommandId, alloc::string::String)], &str) -> alloc::vec::Vec<usize>
+pub fn rustnative_components::widgets::sorted_order(&[alloc::vec::Vec<alloc::string::String>], rustnative_components::Sort) -> alloc::vec::Vec<usize>
+pub type rustnative_components::widgets::Sort = core::option::Option<(usize, bool)>
+pub enum rustnative_components::ButtonVariant
+pub rustnative_components::ButtonVariant::Destructive
+pub rustnative_components::ButtonVariant::Primary
+pub rustnative_components::ButtonVariant::Secondary
+impl core::clone::Clone for rustnative_components::ButtonVariant
+pub fn rustnative_components::ButtonVariant::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_components::ButtonVariant
+impl core::cmp::PartialEq for rustnative_components::ButtonVariant
+pub fn rustnative_components::ButtonVariant::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::ButtonVariant
+pub fn rustnative_components::ButtonVariant::default() -> Self
+impl core::fmt::Debug for rustnative_components::ButtonVariant
+pub fn rustnative_components::ButtonVariant::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_components::ButtonVariant
+impl core::marker::StructuralPartialEq for rustnative_components::ButtonVariant
+impl core::marker::Forget for rustnative_components::ButtonVariant
+impl core::marker::Freeze for rustnative_components::ButtonVariant
+impl core::marker::Move for rustnative_components::ButtonVariant
+impl core::marker::Send for rustnative_components::ButtonVariant
+impl core::marker::Sync for rustnative_components::ButtonVariant
+impl core::marker::Unpin for rustnative_components::ButtonVariant
+impl core::marker::UnsafeUnpin for rustnative_components::ButtonVariant
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::ButtonVariant
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::ButtonVariant
+pub enum rustnative_components::ChartKind
+pub rustnative_components::ChartKind::Area
+pub rustnative_components::ChartKind::Bar
+pub rustnative_components::ChartKind::Line
+pub rustnative_components::ChartKind::Pie
+pub rustnative_components::ChartKind::Scatter
+impl core::clone::Clone for rustnative_components::chart::ChartKind
+pub fn rustnative_components::chart::ChartKind::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_components::chart::ChartKind
+impl core::cmp::PartialEq for rustnative_components::chart::ChartKind
+pub fn rustnative_components::chart::ChartKind::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::chart::ChartKind
+pub fn rustnative_components::chart::ChartKind::default() -> Self
+impl core::fmt::Debug for rustnative_components::chart::ChartKind
+pub fn rustnative_components::chart::ChartKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_components::chart::ChartKind
+impl core::marker::StructuralPartialEq for rustnative_components::chart::ChartKind
+impl core::marker::Forget for rustnative_components::chart::ChartKind
+impl core::marker::Freeze for rustnative_components::chart::ChartKind
+impl core::marker::Move for rustnative_components::chart::ChartKind
+impl core::marker::Send for rustnative_components::chart::ChartKind
+impl core::marker::Sync for rustnative_components::chart::ChartKind
+impl core::marker::Unpin for rustnative_components::chart::ChartKind
+impl core::marker::UnsafeUnpin for rustnative_components::chart::ChartKind
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::chart::ChartKind
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::chart::ChartKind
+pub enum rustnative_components::SectionLayout
+pub rustnative_components::SectionLayout::Carousel
+pub rustnative_components::SectionLayout::Grid(u16)
+pub rustnative_components::SectionLayout::List
+impl core::clone::Clone for rustnative_components::SectionLayout
+pub fn rustnative_components::SectionLayout::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_components::SectionLayout
+impl core::cmp::PartialEq for rustnative_components::SectionLayout
+pub fn rustnative_components::SectionLayout::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_components::SectionLayout
+pub fn rustnative_components::SectionLayout::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_components::SectionLayout
+impl core::marker::StructuralPartialEq for rustnative_components::SectionLayout
+impl core::marker::Forget for rustnative_components::SectionLayout
+impl core::marker::Freeze for rustnative_components::SectionLayout
+impl core::marker::Move for rustnative_components::SectionLayout
+impl core::marker::Send for rustnative_components::SectionLayout
+impl core::marker::Sync for rustnative_components::SectionLayout
+impl core::marker::Unpin for rustnative_components::SectionLayout
+impl core::marker::UnsafeUnpin for rustnative_components::SectionLayout
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::SectionLayout
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::SectionLayout
+pub enum rustnative_components::Tone
+pub rustnative_components::Tone::Accent
+pub rustnative_components::Tone::Danger
+pub rustnative_components::Tone::Neutral
+impl core::clone::Clone for rustnative_components::Tone
+pub fn rustnative_components::Tone::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_components::Tone
+impl core::cmp::PartialEq for rustnative_components::Tone
+pub fn rustnative_components::Tone::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::Tone
+pub fn rustnative_components::Tone::default() -> Self
+impl core::fmt::Debug for rustnative_components::Tone
+pub fn rustnative_components::Tone::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_components::Tone
+impl core::marker::StructuralPartialEq for rustnative_components::Tone
+impl core::marker::Forget for rustnative_components::Tone
+impl core::marker::Freeze for rustnative_components::Tone
+impl core::marker::Move for rustnative_components::Tone
+impl core::marker::Send for rustnative_components::Tone
+impl core::marker::Sync for rustnative_components::Tone
+impl core::marker::Unpin for rustnative_components::Tone
+impl core::marker::UnsafeUnpin for rustnative_components::Tone
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::Tone
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::Tone
+pub struct rustnative_components::ActionButton
+impl core::fmt::Debug for rustnative_components::ActionButton
+pub fn rustnative_components::ActionButton::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::ActionButton
+pub type rustnative_components::ActionButton::Message = ()
+pub type rustnative_components::ActionButton::Props = rustnative_components::ActionButtonProps
+pub fn rustnative_components::ActionButton::new(rustnative_components::ActionButtonProps) -> Self
+pub fn rustnative_components::ActionButton::props(&self) -> &rustnative_components::ActionButtonProps
+pub fn rustnative_components::ActionButton::set_props(&mut self, rustnative_components::ActionButtonProps)
+pub fn rustnative_components::ActionButton::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::ActionButton::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::ActionButton
+impl core::marker::Freeze for rustnative_components::ActionButton
+impl core::marker::Move for rustnative_components::ActionButton
+impl core::marker::Send for rustnative_components::ActionButton
+impl core::marker::Sync for rustnative_components::ActionButton
+impl core::marker::Unpin for rustnative_components::ActionButton
+impl core::marker::UnsafeUnpin for rustnative_components::ActionButton
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::ActionButton
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::ActionButton
+pub struct rustnative_components::ActionButtonProps
+pub rustnative_components::ActionButtonProps::command: core::option::Option<rustnative_core::command::CommandId>
+pub rustnative_components::ActionButtonProps::text: alloc::string::String
+pub rustnative_components::ActionButtonProps::variant: rustnative_components::ButtonVariant
+impl core::clone::Clone for rustnative_components::ActionButtonProps
+pub fn rustnative_components::ActionButtonProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::ActionButtonProps
+pub fn rustnative_components::ActionButtonProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::ActionButtonProps
+pub fn rustnative_components::ActionButtonProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::ActionButtonProps
+pub fn rustnative_components::ActionButtonProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::ActionButtonProps
+impl core::marker::Forget for rustnative_components::ActionButtonProps
+impl core::marker::Freeze for rustnative_components::ActionButtonProps
+impl core::marker::Move for rustnative_components::ActionButtonProps
+impl core::marker::Send for rustnative_components::ActionButtonProps
+impl core::marker::Sync for rustnative_components::ActionButtonProps
+impl core::marker::Unpin for rustnative_components::ActionButtonProps
+impl core::marker::UnsafeUnpin for rustnative_components::ActionButtonProps
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::ActionButtonProps
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::ActionButtonProps
+pub struct rustnative_components::AdaptiveNavigation
+impl core::fmt::Debug for rustnative_components::AdaptiveNavigation
+pub fn rustnative_components::AdaptiveNavigation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::AdaptiveNavigation
+pub type rustnative_components::AdaptiveNavigation::Message = ()
+pub type rustnative_components::AdaptiveNavigation::Props = rustnative_components::AdaptiveNavigationProps
+pub fn rustnative_components::AdaptiveNavigation::new(rustnative_components::AdaptiveNavigationProps) -> Self
+pub fn rustnative_components::AdaptiveNavigation::props(&self) -> &rustnative_components::AdaptiveNavigationProps
+pub fn rustnative_components::AdaptiveNavigation::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::AdaptiveNavigation::set_props(&mut self, rustnative_components::AdaptiveNavigationProps)
+pub fn rustnative_components::AdaptiveNavigation::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::AdaptiveNavigation::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::AdaptiveNavigation
+impl core::marker::Freeze for rustnative_components::AdaptiveNavigation
+impl core::marker::Move for rustnative_components::AdaptiveNavigation
+impl !core::marker::Send for rustnative_components::AdaptiveNavigation
+impl !core::marker::Sync for rustnative_components::AdaptiveNavigation
+impl core::marker::Unpin for rustnative_components::AdaptiveNavigation
+impl core::marker::UnsafeUnpin for rustnative_components::AdaptiveNavigation
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::AdaptiveNavigation
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::AdaptiveNavigation
+pub struct rustnative_components::AdaptiveNavigationProps
+pub rustnative_components::AdaptiveNavigationProps::content: alloc::vec::Vec<rustnative_core::node::Node>
+pub rustnative_components::AdaptiveNavigationProps::destinations: alloc::vec::Vec<alloc::string::String>
+pub rustnative_components::AdaptiveNavigationProps::selected: rustnative_core::state::Store<usize>
+impl core::clone::Clone for rustnative_components::AdaptiveNavigationProps
+pub fn rustnative_components::AdaptiveNavigationProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::AdaptiveNavigationProps
+pub fn rustnative_components::AdaptiveNavigationProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::AdaptiveNavigationProps
+pub fn rustnative_components::AdaptiveNavigationProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::AdaptiveNavigationProps
+pub fn rustnative_components::AdaptiveNavigationProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::AdaptiveNavigationProps
+impl core::marker::Forget for rustnative_components::AdaptiveNavigationProps
+impl core::marker::Freeze for rustnative_components::AdaptiveNavigationProps
+impl core::marker::Move for rustnative_components::AdaptiveNavigationProps
+impl !core::marker::Send for rustnative_components::AdaptiveNavigationProps
+impl !core::marker::Sync for rustnative_components::AdaptiveNavigationProps
+impl core::marker::Unpin for rustnative_components::AdaptiveNavigationProps
+impl core::marker::UnsafeUnpin for rustnative_components::AdaptiveNavigationProps
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::AdaptiveNavigationProps
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::AdaptiveNavigationProps
+pub struct rustnative_components::Avatar
+impl rustnative_components::Avatar
+pub fn rustnative_components::Avatar::initials(&str) -> alloc::string::String
+impl core::fmt::Debug for rustnative_components::Avatar
+pub fn rustnative_components::Avatar::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::Avatar
+pub type rustnative_components::Avatar::Message = ()
+pub type rustnative_components::Avatar::Props = rustnative_components::AvatarProps
+pub fn rustnative_components::Avatar::new(rustnative_components::AvatarProps) -> Self
+pub fn rustnative_components::Avatar::props(&self) -> &rustnative_components::AvatarProps
+pub fn rustnative_components::Avatar::set_props(&mut self, rustnative_components::AvatarProps)
+pub fn rustnative_components::Avatar::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::Avatar::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::Avatar
+impl core::marker::Freeze for rustnative_components::Avatar
+impl core::marker::Move for rustnative_components::Avatar
+impl core::marker::Send for rustnative_components::Avatar
+impl core::marker::Sync for rustnative_components::Avatar
+impl core::marker::Unpin for rustnative_components::Avatar
+impl core::marker::UnsafeUnpin for rustnative_components::Avatar
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::Avatar
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::Avatar
+pub struct rustnative_components::AvatarProps
+pub rustnative_components::AvatarProps::image: core::option::Option<rustnative_core::graphics::image::ImageData>
+pub rustnative_components::AvatarProps::name: alloc::string::String
+impl core::clone::Clone for rustnative_components::AvatarProps
+pub fn rustnative_components::AvatarProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::AvatarProps
+pub fn rustnative_components::AvatarProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::AvatarProps
+pub fn rustnative_components::AvatarProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::AvatarProps
+pub fn rustnative_components::AvatarProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::AvatarProps
+impl core::marker::Forget for rustnative_components::AvatarProps
+impl core::marker::Freeze for rustnative_components::AvatarProps
+impl core::marker::Move for rustnative_components::AvatarProps
+impl core::marker::Send for rustnative_components::AvatarProps
+impl core::marker::Sync for rustnative_components::AvatarProps
+impl core::marker::Unpin for rustnative_components::AvatarProps
+impl core::marker::UnsafeUnpin for rustnative_components::AvatarProps
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::AvatarProps
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::AvatarProps
+pub struct rustnative_components::Badge
+impl core::fmt::Debug for rustnative_components::Badge
+pub fn rustnative_components::Badge::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::Badge
+pub type rustnative_components::Badge::Message = ()
+pub type rustnative_components::Badge::Props = rustnative_components::BadgeProps
+pub fn rustnative_components::Badge::new(rustnative_components::BadgeProps) -> Self
+pub fn rustnative_components::Badge::props(&self) -> &rustnative_components::BadgeProps
+pub fn rustnative_components::Badge::set_props(&mut self, rustnative_components::BadgeProps)
+pub fn rustnative_components::Badge::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::Badge::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::Badge
+impl core::marker::Freeze for rustnative_components::Badge
+impl core::marker::Move for rustnative_components::Badge
+impl core::marker::Send for rustnative_components::Badge
+impl core::marker::Sync for rustnative_components::Badge
+impl core::marker::Unpin for rustnative_components::Badge
+impl core::marker::UnsafeUnpin for rustnative_components::Badge
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::Badge
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::Badge
+pub struct rustnative_components::BadgeProps
+pub rustnative_components::BadgeProps::text: alloc::string::String
+pub rustnative_components::BadgeProps::tone: rustnative_components::Tone
+impl core::clone::Clone for rustnative_components::BadgeProps
+pub fn rustnative_components::BadgeProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::BadgeProps
+pub fn rustnative_components::BadgeProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::BadgeProps
+pub fn rustnative_components::BadgeProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::BadgeProps
+pub fn rustnative_components::BadgeProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::BadgeProps
+impl core::marker::Forget for rustnative_components::BadgeProps
+impl core::marker::Freeze for rustnative_components::BadgeProps
+impl core::marker::Move for rustnative_components::BadgeProps
+impl core::marker::Send for rustnative_components::BadgeProps
+impl core::marker::Sync for rustnative_components::BadgeProps
+impl core::marker::Unpin for rustnative_components::BadgeProps
+impl core::marker::UnsafeUnpin for rustnative_components::BadgeProps
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::BadgeProps
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::BadgeProps
+pub struct rustnative_components::Card
+impl core::fmt::Debug for rustnative_components::Card
+pub fn rustnative_components::Card::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::Card
+pub type rustnative_components::Card::Message = ()
+pub type rustnative_components::Card::Props = rustnative_components::CardProps
+pub fn rustnative_components::Card::new(rustnative_components::CardProps) -> Self
+pub fn rustnative_components::Card::props(&self) -> &rustnative_components::CardProps
+pub fn rustnative_components::Card::set_props(&mut self, rustnative_components::CardProps)
+pub fn rustnative_components::Card::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::Card::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::Card
+impl core::marker::Freeze for rustnative_components::Card
+impl core::marker::Move for rustnative_components::Card
+impl core::marker::Send for rustnative_components::Card
+impl core::marker::Sync for rustnative_components::Card
+impl core::marker::Unpin for rustnative_components::Card
+impl core::marker::UnsafeUnpin for rustnative_components::Card
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::Card
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::Card
+pub struct rustnative_components::CardProps
+pub rustnative_components::CardProps::body: alloc::vec::Vec<rustnative_core::node::Node>
+pub rustnative_components::CardProps::title: alloc::string::String
+impl core::clone::Clone for rustnative_components::CardProps
+pub fn rustnative_components::CardProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::CardProps
+pub fn rustnative_components::CardProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::CardProps
+pub fn rustnative_components::CardProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::CardProps
+pub fn rustnative_components::CardProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::CardProps
+impl core::marker::Forget for rustnative_components::CardProps
+impl core::marker::Freeze for rustnative_components::CardProps
+impl core::marker::Move for rustnative_components::CardProps
+impl core::marker::Send for rustnative_components::CardProps
+impl core::marker::Sync for rustnative_components::CardProps
+impl core::marker::Unpin for rustnative_components::CardProps
+impl core::marker::UnsafeUnpin for rustnative_components::CardProps
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::CardProps
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::CardProps
+pub struct rustnative_components::Chart
+impl rustnative_components::chart::Chart
+pub fn rustnative_components::chart::Chart::summary(&self) -> alloc::string::String
+impl core::fmt::Debug for rustnative_components::chart::Chart
+pub fn rustnative_components::chart::Chart::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::chart::Chart
+pub type rustnative_components::chart::Chart::Message = ()
+pub type rustnative_components::chart::Chart::Props = rustnative_components::chart::ChartProps
+pub fn rustnative_components::chart::Chart::new(rustnative_components::chart::ChartProps) -> Self
+pub fn rustnative_components::chart::Chart::props(&self) -> &rustnative_components::chart::ChartProps
+pub fn rustnative_components::chart::Chart::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::chart::Chart::set_props(&mut self, rustnative_components::chart::ChartProps)
+pub fn rustnative_components::chart::Chart::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::chart::Chart::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::chart::Chart
+impl core::marker::Freeze for rustnative_components::chart::Chart
+impl core::marker::Move for rustnative_components::chart::Chart
+impl core::marker::Send for rustnative_components::chart::Chart
+impl core::marker::Sync for rustnative_components::chart::Chart
+impl core::marker::Unpin for rustnative_components::chart::Chart
+impl core::marker::UnsafeUnpin for rustnative_components::chart::Chart
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::chart::Chart
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::chart::Chart
+pub struct rustnative_components::ChartProps
+pub rustnative_components::ChartProps::categories: alloc::vec::Vec<alloc::string::String>
+pub rustnative_components::ChartProps::height: u32
+pub rustnative_components::ChartProps::kind: rustnative_components::chart::ChartKind
+pub rustnative_components::ChartProps::series: alloc::vec::Vec<rustnative_components::chart::Series>
+pub rustnative_components::ChartProps::title: alloc::string::String
+pub rustnative_components::ChartProps::width: u32
+impl core::clone::Clone for rustnative_components::chart::ChartProps
+pub fn rustnative_components::chart::ChartProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::chart::ChartProps
+pub fn rustnative_components::chart::ChartProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::chart::ChartProps
+pub fn rustnative_components::chart::ChartProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::chart::ChartProps
+pub fn rustnative_components::chart::ChartProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::chart::ChartProps
+impl core::marker::Forget for rustnative_components::chart::ChartProps
+impl core::marker::Freeze for rustnative_components::chart::ChartProps
+impl core::marker::Move for rustnative_components::chart::ChartProps
+impl core::marker::Send for rustnative_components::chart::ChartProps
+impl core::marker::Sync for rustnative_components::chart::ChartProps
+impl core::marker::Unpin for rustnative_components::chart::ChartProps
+impl core::marker::UnsafeUnpin for rustnative_components::chart::ChartProps
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::chart::ChartProps
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::chart::ChartProps
+pub struct rustnative_components::CommandPalette
+impl core::fmt::Debug for rustnative_components::CommandPalette
+pub fn rustnative_components::CommandPalette::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::CommandPalette
+pub type rustnative_components::CommandPalette::Message = ()
+pub type rustnative_components::CommandPalette::Props = rustnative_components::CommandPaletteProps
+pub fn rustnative_components::CommandPalette::new(rustnative_components::CommandPaletteProps) -> Self
+pub fn rustnative_components::CommandPalette::props(&self) -> &rustnative_components::CommandPaletteProps
+pub fn rustnative_components::CommandPalette::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::CommandPalette::set_props(&mut self, rustnative_components::CommandPaletteProps)
+pub fn rustnative_components::CommandPalette::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::CommandPalette::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::CommandPalette
+impl core::marker::Freeze for rustnative_components::CommandPalette
+impl core::marker::Move for rustnative_components::CommandPalette
+impl !core::marker::Send for rustnative_components::CommandPalette
+impl !core::marker::Sync for rustnative_components::CommandPalette
+impl core::marker::Unpin for rustnative_components::CommandPalette
+impl core::marker::UnsafeUnpin for rustnative_components::CommandPalette
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::CommandPalette
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::CommandPalette
+pub struct rustnative_components::CommandPaletteProps
+pub rustnative_components::CommandPaletteProps::commands: alloc::vec::Vec<(rustnative_core::command::CommandId, alloc::string::String)>
+pub rustnative_components::CommandPaletteProps::query: rustnative_core::state::Store<alloc::string::String>
+impl core::clone::Clone for rustnative_components::CommandPaletteProps
+pub fn rustnative_components::CommandPaletteProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::CommandPaletteProps
+pub fn rustnative_components::CommandPaletteProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::CommandPaletteProps
+pub fn rustnative_components::CommandPaletteProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::CommandPaletteProps
+pub fn rustnative_components::CommandPaletteProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::CommandPaletteProps
+impl core::marker::Forget for rustnative_components::CommandPaletteProps
+impl core::marker::Freeze for rustnative_components::CommandPaletteProps
+impl core::marker::Move for rustnative_components::CommandPaletteProps
+impl !core::marker::Send for rustnative_components::CommandPaletteProps
+impl !core::marker::Sync for rustnative_components::CommandPaletteProps
+impl core::marker::Unpin for rustnative_components::CommandPaletteProps
+impl core::marker::UnsafeUnpin for rustnative_components::CommandPaletteProps
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::CommandPaletteProps
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::CommandPaletteProps
+pub struct rustnative_components::DataTable
+impl core::fmt::Debug for rustnative_components::DataTable
+pub fn rustnative_components::DataTable::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::DataTable
+pub type rustnative_components::DataTable::Message = ()
+pub type rustnative_components::DataTable::Props = rustnative_components::DataTableProps
+pub fn rustnative_components::DataTable::new(rustnative_components::DataTableProps) -> Self
+pub fn rustnative_components::DataTable::props(&self) -> &rustnative_components::DataTableProps
+pub fn rustnative_components::DataTable::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::DataTable::set_props(&mut self, rustnative_components::DataTableProps)
+pub fn rustnative_components::DataTable::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::DataTable::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::DataTable
+impl core::marker::Freeze for rustnative_components::DataTable
+impl core::marker::Move for rustnative_components::DataTable
+impl !core::marker::Send for rustnative_components::DataTable
+impl !core::marker::Sync for rustnative_components::DataTable
+impl core::marker::Unpin for rustnative_components::DataTable
+impl core::marker::UnsafeUnpin for rustnative_components::DataTable
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::DataTable
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::DataTable
+pub struct rustnative_components::DataTableProps
+pub rustnative_components::DataTableProps::columns: alloc::vec::Vec<alloc::string::String>
+pub rustnative_components::DataTableProps::height: core::option::Option<u32>
+pub rustnative_components::DataTableProps::label: alloc::string::String
+pub rustnative_components::DataTableProps::rows: alloc::vec::Vec<alloc::vec::Vec<alloc::string::String>>
+pub rustnative_components::DataTableProps::sort: rustnative_core::state::Store<rustnative_components::Sort>
+impl core::clone::Clone for rustnative_components::DataTableProps
+pub fn rustnative_components::DataTableProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::DataTableProps
+pub fn rustnative_components::DataTableProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::DataTableProps
+pub fn rustnative_components::DataTableProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::DataTableProps
+pub fn rustnative_components::DataTableProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::DataTableProps
+impl core::marker::Forget for rustnative_components::DataTableProps
+impl core::marker::Freeze for rustnative_components::DataTableProps
+impl core::marker::Move for rustnative_components::DataTableProps
+impl !core::marker::Send for rustnative_components::DataTableProps
+impl !core::marker::Sync for rustnative_components::DataTableProps
+impl core::marker::Unpin for rustnative_components::DataTableProps
+impl core::marker::UnsafeUnpin for rustnative_components::DataTableProps
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::DataTableProps
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::DataTableProps
+pub struct rustnative_components::Dialog
+impl core::fmt::Debug for rustnative_components::Dialog
+pub fn rustnative_components::Dialog::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::Dialog
+pub type rustnative_components::Dialog::Message = ()
+pub type rustnative_components::Dialog::Props = rustnative_components::DialogProps
+pub fn rustnative_components::Dialog::new(rustnative_components::DialogProps) -> Self
+pub fn rustnative_components::Dialog::props(&self) -> &rustnative_components::DialogProps
+pub fn rustnative_components::Dialog::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::Dialog::set_props(&mut self, rustnative_components::DialogProps)
+pub fn rustnative_components::Dialog::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::Dialog::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::Dialog
+impl core::marker::Freeze for rustnative_components::Dialog
+impl core::marker::Move for rustnative_components::Dialog
+impl core::marker::Send for rustnative_components::Dialog
+impl core::marker::Sync for rustnative_components::Dialog
+impl core::marker::Unpin for rustnative_components::Dialog
+impl core::marker::UnsafeUnpin for rustnative_components::Dialog
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::Dialog
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::Dialog
+pub struct rustnative_components::DialogProps
+pub rustnative_components::DialogProps::cancel: (rustnative_core::command::CommandId, alloc::string::String)
+pub rustnative_components::DialogProps::confirm: (rustnative_core::command::CommandId, alloc::string::String)
+pub rustnative_components::DialogProps::destructive: bool
+pub rustnative_components::DialogProps::message: alloc::string::String
+pub rustnative_components::DialogProps::title: alloc::string::String
+impl core::clone::Clone for rustnative_components::DialogProps
+pub fn rustnative_components::DialogProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::DialogProps
+pub fn rustnative_components::DialogProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::DialogProps
+pub fn rustnative_components::DialogProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::DialogProps
+pub fn rustnative_components::DialogProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::DialogProps
+impl core::marker::Forget for rustnative_components::DialogProps
+impl core::marker::Freeze for rustnative_components::DialogProps
+impl core::marker::Move for rustnative_components::DialogProps
+impl core::marker::Send for rustnative_components::DialogProps
+impl core::marker::Sync for rustnative_components::DialogProps
+impl core::marker::Unpin for rustnative_components::DialogProps
+impl core::marker::UnsafeUnpin for rustnative_components::DialogProps
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::DialogProps
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::DialogProps
+pub struct rustnative_components::EmptyState
+impl core::fmt::Debug for rustnative_components::EmptyState
+pub fn rustnative_components::EmptyState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::EmptyState
+pub type rustnative_components::EmptyState::Message = ()
+pub type rustnative_components::EmptyState::Props = rustnative_components::EmptyStateProps
+pub fn rustnative_components::EmptyState::new(rustnative_components::EmptyStateProps) -> Self
+pub fn rustnative_components::EmptyState::props(&self) -> &rustnative_components::EmptyStateProps
+pub fn rustnative_components::EmptyState::set_props(&mut self, rustnative_components::EmptyStateProps)
+pub fn rustnative_components::EmptyState::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::EmptyState::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::EmptyState
+impl core::marker::Freeze for rustnative_components::EmptyState
+impl core::marker::Move for rustnative_components::EmptyState
+impl core::marker::Send for rustnative_components::EmptyState
+impl core::marker::Sync for rustnative_components::EmptyState
+impl core::marker::Unpin for rustnative_components::EmptyState
+impl core::marker::UnsafeUnpin for rustnative_components::EmptyState
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::EmptyState
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::EmptyState
+pub struct rustnative_components::EmptyStateProps
+pub rustnative_components::EmptyStateProps::action: core::option::Option<(rustnative_core::command::CommandId, alloc::string::String)>
+pub rustnative_components::EmptyStateProps::message: alloc::string::String
+pub rustnative_components::EmptyStateProps::title: alloc::string::String
+impl core::clone::Clone for rustnative_components::EmptyStateProps
+pub fn rustnative_components::EmptyStateProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::EmptyStateProps
+pub fn rustnative_components::EmptyStateProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::EmptyStateProps
+pub fn rustnative_components::EmptyStateProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::EmptyStateProps
+pub fn rustnative_components::EmptyStateProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::EmptyStateProps
+impl core::marker::Forget for rustnative_components::EmptyStateProps
+impl core::marker::Freeze for rustnative_components::EmptyStateProps
+impl core::marker::Move for rustnative_components::EmptyStateProps
+impl core::marker::Send for rustnative_components::EmptyStateProps
+impl core::marker::Sync for rustnative_components::EmptyStateProps
+impl core::marker::Unpin for rustnative_components::EmptyStateProps
+impl core::marker::UnsafeUnpin for rustnative_components::EmptyStateProps
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::EmptyStateProps
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::EmptyStateProps
+pub struct rustnative_components::ListView
+impl core::fmt::Debug for rustnative_components::ListView
+pub fn rustnative_components::ListView::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::ListView
+pub type rustnative_components::ListView::Message = ()
+pub type rustnative_components::ListView::Props = rustnative_components::ListViewProps
+pub fn rustnative_components::ListView::new(rustnative_components::ListViewProps) -> Self
+pub fn rustnative_components::ListView::props(&self) -> &rustnative_components::ListViewProps
+pub fn rustnative_components::ListView::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::ListView::set_props(&mut self, rustnative_components::ListViewProps)
+pub fn rustnative_components::ListView::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::ListView::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::ListView
+impl core::marker::Freeze for rustnative_components::ListView
+impl core::marker::Move for rustnative_components::ListView
+impl !core::marker::Send for rustnative_components::ListView
+impl !core::marker::Sync for rustnative_components::ListView
+impl core::marker::Unpin for rustnative_components::ListView
+impl core::marker::UnsafeUnpin for rustnative_components::ListView
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::ListView
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::ListView
+pub struct rustnative_components::ListViewProps
+pub rustnative_components::ListViewProps::height: core::option::Option<u32>
+pub rustnative_components::ListViewProps::items: alloc::vec::Vec<alloc::string::String>
+pub rustnative_components::ListViewProps::label: alloc::string::String
+pub rustnative_components::ListViewProps::sections: alloc::vec::Vec<(usize, alloc::string::String)>
+pub rustnative_components::ListViewProps::selected: rustnative_core::state::Store<core::option::Option<usize>>
+impl core::clone::Clone for rustnative_components::ListViewProps
+pub fn rustnative_components::ListViewProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::ListViewProps
+pub fn rustnative_components::ListViewProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::ListViewProps
+pub fn rustnative_components::ListViewProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::ListViewProps
+pub fn rustnative_components::ListViewProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::ListViewProps
+impl core::marker::Forget for rustnative_components::ListViewProps
+impl core::marker::Freeze for rustnative_components::ListViewProps
+impl core::marker::Move for rustnative_components::ListViewProps
+impl !core::marker::Send for rustnative_components::ListViewProps
+impl !core::marker::Sync for rustnative_components::ListViewProps
+impl core::marker::Unpin for rustnative_components::ListViewProps
+impl core::marker::UnsafeUnpin for rustnative_components::ListViewProps
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::ListViewProps
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::ListViewProps
+pub struct rustnative_components::ProgressIndicator
+impl core::fmt::Debug for rustnative_components::ProgressIndicator
+pub fn rustnative_components::ProgressIndicator::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::ProgressIndicator
+pub type rustnative_components::ProgressIndicator::Message = ()
+pub type rustnative_components::ProgressIndicator::Props = rustnative_components::ProgressIndicatorProps
+pub fn rustnative_components::ProgressIndicator::new(rustnative_components::ProgressIndicatorProps) -> Self
+pub fn rustnative_components::ProgressIndicator::props(&self) -> &rustnative_components::ProgressIndicatorProps
+pub fn rustnative_components::ProgressIndicator::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::ProgressIndicator::set_props(&mut self, rustnative_components::ProgressIndicatorProps)
+pub fn rustnative_components::ProgressIndicator::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::ProgressIndicator::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::ProgressIndicator
+impl core::marker::Freeze for rustnative_components::ProgressIndicator
+impl core::marker::Move for rustnative_components::ProgressIndicator
+impl core::marker::Send for rustnative_components::ProgressIndicator
+impl core::marker::Sync for rustnative_components::ProgressIndicator
+impl core::marker::Unpin for rustnative_components::ProgressIndicator
+impl core::marker::UnsafeUnpin for rustnative_components::ProgressIndicator
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::ProgressIndicator
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::ProgressIndicator
+pub struct rustnative_components::ProgressIndicatorProps
+pub rustnative_components::ProgressIndicatorProps::label: alloc::string::String
+pub rustnative_components::ProgressIndicatorProps::percent: core::option::Option<u8>
+impl core::clone::Clone for rustnative_components::ProgressIndicatorProps
+pub fn rustnative_components::ProgressIndicatorProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::ProgressIndicatorProps
+pub fn rustnative_components::ProgressIndicatorProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::ProgressIndicatorProps
+pub fn rustnative_components::ProgressIndicatorProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::ProgressIndicatorProps
+pub fn rustnative_components::ProgressIndicatorProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::ProgressIndicatorProps
+impl core::marker::Forget for rustnative_components::ProgressIndicatorProps
+impl core::marker::Freeze for rustnative_components::ProgressIndicatorProps
+impl core::marker::Move for rustnative_components::ProgressIndicatorProps
+impl core::marker::Send for rustnative_components::ProgressIndicatorProps
+impl core::marker::Sync for rustnative_components::ProgressIndicatorProps
+impl core::marker::Unpin for rustnative_components::ProgressIndicatorProps
+impl core::marker::UnsafeUnpin for rustnative_components::ProgressIndicatorProps
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::ProgressIndicatorProps
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::ProgressIndicatorProps
+pub struct rustnative_components::RadioGroup
+impl core::fmt::Debug for rustnative_components::RadioGroup
+pub fn rustnative_components::RadioGroup::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::RadioGroup
+pub type rustnative_components::RadioGroup::Message = ()
+pub type rustnative_components::RadioGroup::Props = rustnative_components::RadioGroupProps
+pub fn rustnative_components::RadioGroup::new(rustnative_components::RadioGroupProps) -> Self
+pub fn rustnative_components::RadioGroup::props(&self) -> &rustnative_components::RadioGroupProps
+pub fn rustnative_components::RadioGroup::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::RadioGroup::set_props(&mut self, rustnative_components::RadioGroupProps)
+pub fn rustnative_components::RadioGroup::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::RadioGroup::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::RadioGroup
+impl core::marker::Freeze for rustnative_components::RadioGroup
+impl core::marker::Move for rustnative_components::RadioGroup
+impl !core::marker::Send for rustnative_components::RadioGroup
+impl !core::marker::Sync for rustnative_components::RadioGroup
+impl core::marker::Unpin for rustnative_components::RadioGroup
+impl core::marker::UnsafeUnpin for rustnative_components::RadioGroup
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::RadioGroup
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::RadioGroup
+pub struct rustnative_components::RadioGroupProps
+pub rustnative_components::RadioGroupProps::label: alloc::string::String
+pub rustnative_components::RadioGroupProps::options: alloc::vec::Vec<alloc::string::String>
+pub rustnative_components::RadioGroupProps::selected: rustnative_core::state::Store<usize>
+impl core::clone::Clone for rustnative_components::RadioGroupProps
+pub fn rustnative_components::RadioGroupProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::RadioGroupProps
+pub fn rustnative_components::RadioGroupProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::RadioGroupProps
+pub fn rustnative_components::RadioGroupProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::RadioGroupProps
+pub fn rustnative_components::RadioGroupProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::RadioGroupProps
+impl core::marker::Forget for rustnative_components::RadioGroupProps
+impl core::marker::Freeze for rustnative_components::RadioGroupProps
+impl core::marker::Move for rustnative_components::RadioGroupProps
+impl !core::marker::Send for rustnative_components::RadioGroupProps
+impl !core::marker::Sync for rustnative_components::RadioGroupProps
+impl core::marker::Unpin for rustnative_components::RadioGroupProps
+impl core::marker::UnsafeUnpin for rustnative_components::RadioGroupProps
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::RadioGroupProps
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::RadioGroupProps
+pub struct rustnative_components::SearchField
+impl core::fmt::Debug for rustnative_components::SearchField
+pub fn rustnative_components::SearchField::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::SearchField
+pub type rustnative_components::SearchField::Message = ()
+pub type rustnative_components::SearchField::Props = rustnative_components::SearchFieldProps
+pub fn rustnative_components::SearchField::new(rustnative_components::SearchFieldProps) -> Self
+pub fn rustnative_components::SearchField::props(&self) -> &rustnative_components::SearchFieldProps
+pub fn rustnative_components::SearchField::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::SearchField::set_props(&mut self, rustnative_components::SearchFieldProps)
+pub fn rustnative_components::SearchField::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::SearchField::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::SearchField
+impl core::marker::Freeze for rustnative_components::SearchField
+impl core::marker::Move for rustnative_components::SearchField
+impl !core::marker::Send for rustnative_components::SearchField
+impl !core::marker::Sync for rustnative_components::SearchField
+impl core::marker::Unpin for rustnative_components::SearchField
+impl core::marker::UnsafeUnpin for rustnative_components::SearchField
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::SearchField
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::SearchField
+pub struct rustnative_components::SearchFieldProps
+pub rustnative_components::SearchFieldProps::label: alloc::string::String
+pub rustnative_components::SearchFieldProps::query: rustnative_core::state::Store<alloc::string::String>
+impl core::clone::Clone for rustnative_components::SearchFieldProps
+pub fn rustnative_components::SearchFieldProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::SearchFieldProps
+pub fn rustnative_components::SearchFieldProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::SearchFieldProps
+pub fn rustnative_components::SearchFieldProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::SearchFieldProps
+pub fn rustnative_components::SearchFieldProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::SearchFieldProps
+impl core::marker::Forget for rustnative_components::SearchFieldProps
+impl core::marker::Freeze for rustnative_components::SearchFieldProps
+impl core::marker::Move for rustnative_components::SearchFieldProps
+impl !core::marker::Send for rustnative_components::SearchFieldProps
+impl !core::marker::Sync for rustnative_components::SearchFieldProps
+impl core::marker::Unpin for rustnative_components::SearchFieldProps
+impl core::marker::UnsafeUnpin for rustnative_components::SearchFieldProps
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::SearchFieldProps
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::SearchFieldProps
+pub struct rustnative_components::Section
+pub rustnative_components::Section::items: alloc::vec::Vec<alloc::string::String>
+pub rustnative_components::Section::layout: rustnative_components::SectionLayout
+pub rustnative_components::Section::title: alloc::string::String
+impl core::clone::Clone for rustnative_components::Section
+pub fn rustnative_components::Section::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_components::Section
+impl core::cmp::PartialEq for rustnative_components::Section
+pub fn rustnative_components::Section::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_components::Section
+pub fn rustnative_components::Section::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::Section
+impl core::marker::Forget for rustnative_components::Section
+impl core::marker::Freeze for rustnative_components::Section
+impl core::marker::Move for rustnative_components::Section
+impl core::marker::Send for rustnative_components::Section
+impl core::marker::Sync for rustnative_components::Section
+impl core::marker::Unpin for rustnative_components::Section
+impl core::marker::UnsafeUnpin for rustnative_components::Section
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::Section
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::Section
+pub struct rustnative_components::SectionedView
+impl core::fmt::Debug for rustnative_components::SectionedView
+pub fn rustnative_components::SectionedView::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::SectionedView
+pub type rustnative_components::SectionedView::Message = ()
+pub type rustnative_components::SectionedView::Props = rustnative_components::SectionedViewProps
+pub fn rustnative_components::SectionedView::new(rustnative_components::SectionedViewProps) -> Self
+pub fn rustnative_components::SectionedView::props(&self) -> &rustnative_components::SectionedViewProps
+pub fn rustnative_components::SectionedView::set_props(&mut self, rustnative_components::SectionedViewProps)
+pub fn rustnative_components::SectionedView::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::SectionedView::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::SectionedView
+impl core::marker::Freeze for rustnative_components::SectionedView
+impl core::marker::Move for rustnative_components::SectionedView
+impl !core::marker::Send for rustnative_components::SectionedView
+impl !core::marker::Sync for rustnative_components::SectionedView
+impl core::marker::Unpin for rustnative_components::SectionedView
+impl core::marker::UnsafeUnpin for rustnative_components::SectionedView
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::SectionedView
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::SectionedView
+pub struct rustnative_components::SectionedViewProps
+pub rustnative_components::SectionedViewProps::activated: rustnative_core::state::Store<core::option::Option<(usize, usize)>>
+pub rustnative_components::SectionedViewProps::height: core::option::Option<u32>
+pub rustnative_components::SectionedViewProps::label: alloc::string::String
+pub rustnative_components::SectionedViewProps::sections: alloc::vec::Vec<rustnative_components::Section>
+impl core::clone::Clone for rustnative_components::SectionedViewProps
+pub fn rustnative_components::SectionedViewProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::SectionedViewProps
+pub fn rustnative_components::SectionedViewProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::SectionedViewProps
+pub fn rustnative_components::SectionedViewProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::SectionedViewProps
+pub fn rustnative_components::SectionedViewProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::SectionedViewProps
+impl core::marker::Forget for rustnative_components::SectionedViewProps
+impl core::marker::Freeze for rustnative_components::SectionedViewProps
+impl core::marker::Move for rustnative_components::SectionedViewProps
+impl !core::marker::Send for rustnative_components::SectionedViewProps
+impl !core::marker::Sync for rustnative_components::SectionedViewProps
+impl core::marker::Unpin for rustnative_components::SectionedViewProps
+impl core::marker::UnsafeUnpin for rustnative_components::SectionedViewProps
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::SectionedViewProps
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::SectionedViewProps
+pub struct rustnative_components::Series
+pub rustnative_components::Series::name: alloc::string::String
+pub rustnative_components::Series::values: alloc::vec::Vec<f64>
+impl rustnative_components::chart::Series
+pub fn rustnative_components::chart::Series::new(impl core::convert::Into<alloc::string::String>, impl core::iter::traits::collect::IntoIterator<Item = f64>) -> Self
+impl core::clone::Clone for rustnative_components::chart::Series
+pub fn rustnative_components::chart::Series::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::chart::Series
+pub fn rustnative_components::chart::Series::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::chart::Series
+pub fn rustnative_components::chart::Series::default() -> Self
+impl core::fmt::Debug for rustnative_components::chart::Series
+pub fn rustnative_components::chart::Series::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::chart::Series
+impl core::marker::Forget for rustnative_components::chart::Series
+impl core::marker::Freeze for rustnative_components::chart::Series
+impl core::marker::Move for rustnative_components::chart::Series
+impl core::marker::Send for rustnative_components::chart::Series
+impl core::marker::Sync for rustnative_components::chart::Series
+impl core::marker::Unpin for rustnative_components::chart::Series
+impl core::marker::UnsafeUnpin for rustnative_components::chart::Series
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::chart::Series
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::chart::Series
+pub struct rustnative_components::Strings
+pub rustnative_components::Strings::cancel: alloc::string::String
+pub rustnative_components::Strings::chart_empty: alloc::string::String
+pub rustnative_components::Strings::chart_hint: alloc::string::String
+pub rustnative_components::Strings::chart_kinds: [alloc::string::String; 5]
+pub rustnative_components::Strings::chart_missing: alloc::string::String
+pub rustnative_components::Strings::chart_no_value: alloc::string::String
+pub rustnative_components::Strings::chart_point: alloc::string::String
+pub rustnative_components::Strings::chart_range: alloc::string::String
+pub rustnative_components::Strings::chart_summary: alloc::string::String
+pub rustnative_components::Strings::clear: alloc::string::String
+pub rustnative_components::Strings::command: alloc::string::String
+pub rustnative_components::Strings::command_palette: alloc::string::String
+pub rustnative_components::Strings::dismiss: alloc::string::String
+pub rustnative_components::Strings::ok: alloc::string::String
+pub rustnative_components::Strings::percent: alloc::string::String
+pub rustnative_components::Strings::search: alloc::string::String
+pub rustnative_components::Strings::sorted_ascending: alloc::string::String
+pub rustnative_components::Strings::sorted_descending: alloc::string::String
+pub rustnative_components::Strings::working: alloc::string::String
+impl core::clone::Clone for rustnative_components::idioms::Strings
+pub fn rustnative_components::idioms::Strings::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_components::idioms::Strings
+impl core::cmp::PartialEq for rustnative_components::idioms::Strings
+pub fn rustnative_components::idioms::Strings::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::idioms::Strings
+pub fn rustnative_components::idioms::Strings::default() -> Self
+impl core::fmt::Debug for rustnative_components::idioms::Strings
+pub fn rustnative_components::idioms::Strings::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::idioms::Strings
+impl core::marker::Forget for rustnative_components::idioms::Strings
+impl core::marker::Freeze for rustnative_components::idioms::Strings
+impl core::marker::Move for rustnative_components::idioms::Strings
+impl core::marker::Send for rustnative_components::idioms::Strings
+impl core::marker::Sync for rustnative_components::idioms::Strings
+impl core::marker::Unpin for rustnative_components::idioms::Strings
+impl core::marker::UnsafeUnpin for rustnative_components::idioms::Strings
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::idioms::Strings
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::idioms::Strings
+pub struct rustnative_components::TabView
+impl core::fmt::Debug for rustnative_components::TabView
+pub fn rustnative_components::TabView::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::TabView
+pub type rustnative_components::TabView::Message = ()
+pub type rustnative_components::TabView::Props = rustnative_components::TabViewProps
+pub fn rustnative_components::TabView::new(rustnative_components::TabViewProps) -> Self
+pub fn rustnative_components::TabView::props(&self) -> &rustnative_components::TabViewProps
+pub fn rustnative_components::TabView::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::TabView::set_props(&mut self, rustnative_components::TabViewProps)
+pub fn rustnative_components::TabView::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::TabView::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::TabView
+impl core::marker::Freeze for rustnative_components::TabView
+impl core::marker::Move for rustnative_components::TabView
+impl !core::marker::Send for rustnative_components::TabView
+impl !core::marker::Sync for rustnative_components::TabView
+impl core::marker::Unpin for rustnative_components::TabView
+impl core::marker::UnsafeUnpin for rustnative_components::TabView
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::TabView
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::TabView
+pub struct rustnative_components::TabViewProps
+pub rustnative_components::TabViewProps::labels: alloc::vec::Vec<alloc::string::String>
+pub rustnative_components::TabViewProps::pages: alloc::vec::Vec<rustnative_core::node::Node>
+pub rustnative_components::TabViewProps::selected: rustnative_core::state::Store<usize>
+impl core::clone::Clone for rustnative_components::TabViewProps
+pub fn rustnative_components::TabViewProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::TabViewProps
+pub fn rustnative_components::TabViewProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::TabViewProps
+pub fn rustnative_components::TabViewProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::TabViewProps
+pub fn rustnative_components::TabViewProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::TabViewProps
+impl core::marker::Forget for rustnative_components::TabViewProps
+impl core::marker::Freeze for rustnative_components::TabViewProps
+impl core::marker::Move for rustnative_components::TabViewProps
+impl !core::marker::Send for rustnative_components::TabViewProps
+impl !core::marker::Sync for rustnative_components::TabViewProps
+impl core::marker::Unpin for rustnative_components::TabViewProps
+impl core::marker::UnsafeUnpin for rustnative_components::TabViewProps
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::TabViewProps
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::TabViewProps
+pub struct rustnative_components::TextField
+impl core::fmt::Debug for rustnative_components::TextField
+pub fn rustnative_components::TextField::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::TextField
+pub type rustnative_components::TextField::Message = ()
+pub type rustnative_components::TextField::Props = rustnative_components::TextFieldProps
+pub fn rustnative_components::TextField::new(rustnative_components::TextFieldProps) -> Self
+pub fn rustnative_components::TextField::props(&self) -> &rustnative_components::TextFieldProps
+pub fn rustnative_components::TextField::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::TextField::set_props(&mut self, rustnative_components::TextFieldProps)
+pub fn rustnative_components::TextField::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::TextField::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::TextField
+impl core::marker::Freeze for rustnative_components::TextField
+impl core::marker::Move for rustnative_components::TextField
+impl !core::marker::Send for rustnative_components::TextField
+impl !core::marker::Sync for rustnative_components::TextField
+impl core::marker::Unpin for rustnative_components::TextField
+impl core::marker::UnsafeUnpin for rustnative_components::TextField
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::TextField
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::TextField
+pub struct rustnative_components::TextFieldProps
+pub rustnative_components::TextFieldProps::error: core::option::Option<alloc::string::String>
+pub rustnative_components::TextFieldProps::label: alloc::string::String
+pub rustnative_components::TextFieldProps::masked: bool
+pub rustnative_components::TextFieldProps::value: rustnative_core::state::Store<alloc::string::String>
+impl core::clone::Clone for rustnative_components::TextFieldProps
+pub fn rustnative_components::TextFieldProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::TextFieldProps
+pub fn rustnative_components::TextFieldProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::TextFieldProps
+pub fn rustnative_components::TextFieldProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::TextFieldProps
+pub fn rustnative_components::TextFieldProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::TextFieldProps
+impl core::marker::Forget for rustnative_components::TextFieldProps
+impl core::marker::Freeze for rustnative_components::TextFieldProps
+impl core::marker::Move for rustnative_components::TextFieldProps
+impl !core::marker::Send for rustnative_components::TextFieldProps
+impl !core::marker::Sync for rustnative_components::TextFieldProps
+impl core::marker::Unpin for rustnative_components::TextFieldProps
+impl core::marker::UnsafeUnpin for rustnative_components::TextFieldProps
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::TextFieldProps
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::TextFieldProps
+pub struct rustnative_components::Toast
+impl core::fmt::Debug for rustnative_components::Toast
+pub fn rustnative_components::Toast::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::Toast
+pub type rustnative_components::Toast::Message = u64
+pub type rustnative_components::Toast::Props = rustnative_components::ToastProps
+pub fn rustnative_components::Toast::message(&mut self, u64)
+pub fn rustnative_components::Toast::new(rustnative_components::ToastProps) -> Self
+pub fn rustnative_components::Toast::props(&self) -> &rustnative_components::ToastProps
+pub fn rustnative_components::Toast::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, u64>) -> rustnative_core::node::Node
+pub fn rustnative_components::Toast::set_props(&mut self, rustnative_components::ToastProps)
+pub fn rustnative_components::Toast::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::Toast::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::Toast
+impl core::marker::Freeze for rustnative_components::Toast
+impl core::marker::Move for rustnative_components::Toast
+impl !core::marker::Send for rustnative_components::Toast
+impl !core::marker::Sync for rustnative_components::Toast
+impl core::marker::Unpin for rustnative_components::Toast
+impl core::marker::UnsafeUnpin for rustnative_components::Toast
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::Toast
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::Toast
+pub struct rustnative_components::ToastProps
+pub rustnative_components::ToastProps::duration: core::time::Duration
+pub rustnative_components::ToastProps::message: rustnative_core::state::Store<core::option::Option<alloc::string::String>>
+impl core::clone::Clone for rustnative_components::ToastProps
+pub fn rustnative_components::ToastProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::ToastProps
+pub fn rustnative_components::ToastProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::ToastProps
+pub fn rustnative_components::ToastProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::ToastProps
+pub fn rustnative_components::ToastProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::ToastProps
+impl core::marker::Forget for rustnative_components::ToastProps
+impl core::marker::Freeze for rustnative_components::ToastProps
+impl core::marker::Move for rustnative_components::ToastProps
+impl !core::marker::Send for rustnative_components::ToastProps
+impl !core::marker::Sync for rustnative_components::ToastProps
+impl core::marker::Unpin for rustnative_components::ToastProps
+impl core::marker::UnsafeUnpin for rustnative_components::ToastProps
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::ToastProps
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::ToastProps
+pub struct rustnative_components::Toolbar
+impl core::fmt::Debug for rustnative_components::Toolbar
+pub fn rustnative_components::Toolbar::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::Toolbar
+pub type rustnative_components::Toolbar::Message = ()
+pub type rustnative_components::Toolbar::Props = rustnative_components::ToolbarProps
+pub fn rustnative_components::Toolbar::new(rustnative_components::ToolbarProps) -> Self
+pub fn rustnative_components::Toolbar::props(&self) -> &rustnative_components::ToolbarProps
+pub fn rustnative_components::Toolbar::set_props(&mut self, rustnative_components::ToolbarProps)
+pub fn rustnative_components::Toolbar::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::Toolbar::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::Toolbar
+impl core::marker::Freeze for rustnative_components::Toolbar
+impl core::marker::Move for rustnative_components::Toolbar
+impl core::marker::Send for rustnative_components::Toolbar
+impl core::marker::Sync for rustnative_components::Toolbar
+impl core::marker::Unpin for rustnative_components::Toolbar
+impl core::marker::UnsafeUnpin for rustnative_components::Toolbar
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::Toolbar
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::Toolbar
+pub struct rustnative_components::ToolbarProps
+pub rustnative_components::ToolbarProps::items: alloc::vec::Vec<(rustnative_core::command::CommandId, alloc::string::String)>
+impl core::clone::Clone for rustnative_components::ToolbarProps
+pub fn rustnative_components::ToolbarProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::ToolbarProps
+pub fn rustnative_components::ToolbarProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::ToolbarProps
+pub fn rustnative_components::ToolbarProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::ToolbarProps
+pub fn rustnative_components::ToolbarProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::ToolbarProps
+impl core::marker::Forget for rustnative_components::ToolbarProps
+impl core::marker::Freeze for rustnative_components::ToolbarProps
+impl core::marker::Move for rustnative_components::ToolbarProps
+impl core::marker::Send for rustnative_components::ToolbarProps
+impl core::marker::Sync for rustnative_components::ToolbarProps
+impl core::marker::Unpin for rustnative_components::ToolbarProps
+impl core::marker::UnsafeUnpin for rustnative_components::ToolbarProps
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::ToolbarProps
+impl core::panic::unwind_safe::UnwindSafe for rustnative_components::ToolbarProps
+pub struct rustnative_components::TreeView
+impl core::fmt::Debug for rustnative_components::TreeView
+pub fn rustnative_components::TreeView::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_components::TreeView
+pub type rustnative_components::TreeView::Message = ()
+pub type rustnative_components::TreeView::Props = rustnative_components::TreeViewProps
+pub fn rustnative_components::TreeView::new(rustnative_components::TreeViewProps) -> Self
+pub fn rustnative_components::TreeView::props(&self) -> &rustnative_components::TreeViewProps
+pub fn rustnative_components::TreeView::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_components::TreeView::set_props(&mut self, rustnative_components::TreeViewProps)
+pub fn rustnative_components::TreeView::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_components::TreeView::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_components::TreeView
+impl core::marker::Freeze for rustnative_components::TreeView
+impl core::marker::Move for rustnative_components::TreeView
+impl !core::marker::Send for rustnative_components::TreeView
+impl !core::marker::Sync for rustnative_components::TreeView
+impl core::marker::Unpin for rustnative_components::TreeView
+impl core::marker::UnsafeUnpin for rustnative_components::TreeView
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::TreeView
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::TreeView
+pub struct rustnative_components::TreeViewProps
+pub rustnative_components::TreeViewProps::activated: rustnative_core::state::Store<core::option::Option<alloc::string::String>>
+pub rustnative_components::TreeViewProps::items: alloc::vec::Vec<rustnative_components::behaviour::TreeItem>
+pub rustnative_components::TreeViewProps::label: alloc::string::String
+pub rustnative_components::TreeViewProps::selected: rustnative_core::state::Store<core::option::Option<alloc::string::String>>
+impl core::clone::Clone for rustnative_components::TreeViewProps
+pub fn rustnative_components::TreeViewProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_components::TreeViewProps
+pub fn rustnative_components::TreeViewProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_components::TreeViewProps
+pub fn rustnative_components::TreeViewProps::default() -> Self
+impl core::fmt::Debug for rustnative_components::TreeViewProps
+pub fn rustnative_components::TreeViewProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_components::TreeViewProps
+impl core::marker::Forget for rustnative_components::TreeViewProps
+impl core::marker::Freeze for rustnative_components::TreeViewProps
+impl core::marker::Move for rustnative_components::TreeViewProps
+impl !core::marker::Send for rustnative_components::TreeViewProps
+impl !core::marker::Sync for rustnative_components::TreeViewProps
+impl core::marker::Unpin for rustnative_components::TreeViewProps
+impl core::marker::UnsafeUnpin for rustnative_components::TreeViewProps
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::TreeViewProps
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::TreeViewProps
+pub const rustnative_components::ROLES: [&str; 8]
+pub static rustnative_components::STRINGS: rustnative_core::environment::EnvKey<rustnative_components::idioms::Strings>
+pub fn rustnative_components::palette_matches(&[(rustnative_core::command::CommandId, alloc::string::String)], &str) -> alloc::vec::Vec<usize>
+pub fn rustnative_components::role_theme() -> rustnative_core::style::theme::Theme
+pub fn rustnative_components::sorted_order(&[alloc::vec::Vec<alloc::string::String>], rustnative_components::Sort) -> alloc::vec::Vec<usize>
+pub fn rustnative_components::with_roles(rustnative_core::style::theme::Theme) -> rustnative_core::style::theme::Theme
+pub type rustnative_components::Sort = core::option::Option<(usize, bool)>

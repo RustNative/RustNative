@@ -1,0 +1,158 @@
+pub mod rustnative_web_testing
+pub enum rustnative_web_testing::Error
+pub rustnative_web_testing::Error::Io(core::io::error::Error)
+pub rustnative_web_testing::Error::Protocol(alloc::string::String)
+pub rustnative_web_testing::Error::Script(alloc::string::String)
+pub rustnative_web_testing::Error::Socket(alloc::string::String)
+pub rustnative_web_testing::Error::Timeout(alloc::string::String)
+impl core::convert::From<core::io::error::Error> for rustnative_web_testing::Error
+pub fn rustnative_web_testing::Error::from(core::io::error::Error) -> Self
+impl core::error::Error for rustnative_web_testing::Error
+pub fn rustnative_web_testing::Error::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for rustnative_web_testing::Error
+pub fn rustnative_web_testing::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_web_testing::Error
+pub fn rustnative_web_testing::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_web_testing::Error
+impl core::marker::Freeze for rustnative_web_testing::Error
+impl core::marker::Move for rustnative_web_testing::Error
+impl core::marker::Send for rustnative_web_testing::Error
+impl core::marker::Sync for rustnative_web_testing::Error
+impl core::marker::Unpin for rustnative_web_testing::Error
+impl core::marker::UnsafeUnpin for rustnative_web_testing::Error
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_web_testing::Error
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_web_testing::Error
+pub struct rustnative_web_testing::AxNode
+pub rustnative_web_testing::AxNode::ignored: bool
+pub rustnative_web_testing::AxNode::name: alloc::string::String
+pub rustnative_web_testing::AxNode::properties: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+pub rustnative_web_testing::AxNode::role: alloc::string::String
+impl core::clone::Clone for rustnative_web_testing::AxNode
+pub fn rustnative_web_testing::AxNode::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web_testing::AxNode
+impl core::cmp::PartialEq for rustnative_web_testing::AxNode
+pub fn rustnative_web_testing::AxNode::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web_testing::AxNode
+pub fn rustnative_web_testing::AxNode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web_testing::AxNode
+impl core::marker::Forget for rustnative_web_testing::AxNode
+impl core::marker::Freeze for rustnative_web_testing::AxNode
+impl core::marker::Move for rustnative_web_testing::AxNode
+impl core::marker::Send for rustnative_web_testing::AxNode
+impl core::marker::Sync for rustnative_web_testing::AxNode
+impl core::marker::Unpin for rustnative_web_testing::AxNode
+impl core::marker::UnsafeUnpin for rustnative_web_testing::AxNode
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web_testing::AxNode
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web_testing::AxNode
+pub struct rustnative_web_testing::Browser
+impl rustnative_web_testing::Browser
+pub fn rustnative_web_testing::Browser::launch() -> rustnative_web_testing::Result<core::option::Option<Self>>
+pub fn rustnative_web_testing::Browser::launch_with(&std::path::Path, &[&str]) -> rustnative_web_testing::Result<Self>
+pub fn rustnative_web_testing::Browser::page(&self) -> rustnative_web_testing::Result<rustnative_web_testing::Page>
+pub fn rustnative_web_testing::Browser::set_call_timeout(&self, core::time::Duration)
+pub fn rustnative_web_testing::Browser::set_hard_limit(&self, core::time::Duration) -> rustnative_web_testing::Result<()>
+pub fn rustnative_web_testing::Browser::version(&self) -> &str
+impl core::fmt::Debug for rustnative_web_testing::Browser
+pub fn rustnative_web_testing::Browser::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::ops::drop::Drop for rustnative_web_testing::Browser
+pub fn rustnative_web_testing::Browser::drop(&mut self)
+impl core::marker::Forget for rustnative_web_testing::Browser
+impl core::marker::Freeze for rustnative_web_testing::Browser
+impl core::marker::Move for rustnative_web_testing::Browser
+impl core::marker::Send for rustnative_web_testing::Browser
+impl core::marker::Sync for rustnative_web_testing::Browser
+impl core::marker::Unpin for rustnative_web_testing::Browser
+impl core::marker::UnsafeUnpin for rustnative_web_testing::Browser
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web_testing::Browser
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web_testing::Browser
+pub struct rustnative_web_testing::Page
+impl rustnative_web_testing::Page
+pub fn rustnative_web_testing::Page::accessibility_tree(&self) -> rustnative_web_testing::Result<alloc::vec::Vec<rustnative_web_testing::AxNode>>
+pub fn rustnative_web_testing::Page::back(&self) -> rustnative_web_testing::Result<()>
+pub fn rustnative_web_testing::Page::call(&self, &str, serde_json::value::Value) -> rustnative_web_testing::Result<serde_json::value::Value>
+pub fn rustnative_web_testing::Page::center(&self, &str) -> rustnative_web_testing::Result<(f64, f64)>
+pub fn rustnative_web_testing::Page::click(&self, &str) -> rustnative_web_testing::Result<()>
+pub fn rustnative_web_testing::Page::console(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn rustnative_web_testing::Page::emulate(&self, core::option::Option<&str>, core::option::Option<u32>) -> rustnative_web_testing::Result<()>
+pub fn rustnative_web_testing::Page::eval(&self, &str) -> rustnative_web_testing::Result<serde_json::value::Value>
+pub fn rustnative_web_testing::Page::find_accessible(&self, &str, &str) -> rustnative_web_testing::Result<rustnative_web_testing::AxNode>
+pub fn rustnative_web_testing::Page::focus(&self, &str) -> rustnative_web_testing::Result<()>
+pub fn rustnative_web_testing::Page::forward(&self) -> rustnative_web_testing::Result<()>
+pub fn rustnative_web_testing::Page::goto(&self, &str) -> rustnative_web_testing::Result<()>
+pub fn rustnative_web_testing::Page::grant(&self, &str, &[&str]) -> rustnative_web_testing::Result<()>
+pub fn rustnative_web_testing::Page::html(&self, &str) -> rustnative_web_testing::Result<alloc::string::String>
+pub fn rustnative_web_testing::Page::mouse(&self, &str, f64, f64, u8) -> rustnative_web_testing::Result<()>
+pub fn rustnative_web_testing::Page::press(&self, &str) -> rustnative_web_testing::Result<()>
+pub fn rustnative_web_testing::Page::press_with(&self, &str, u8) -> rustnative_web_testing::Result<()>
+pub fn rustnative_web_testing::Page::set_offline(&self, bool) -> rustnative_web_testing::Result<()>
+pub fn rustnative_web_testing::Page::set_offline_everywhere(&self, bool) -> rustnative_web_testing::Result<()>
+pub fn rustnative_web_testing::Page::set_script_enabled(&self, bool) -> rustnative_web_testing::Result<()>
+pub fn rustnative_web_testing::Page::take_events(&self, &str) -> alloc::vec::Vec<serde_json::value::Value>
+pub fn rustnative_web_testing::Page::throttle(&self, f64, core::option::Option<(u32, u32)>) -> rustnative_web_testing::Result<()>
+pub fn rustnative_web_testing::Page::type_text(&self, &str) -> rustnative_web_testing::Result<()>
+pub fn rustnative_web_testing::Page::wait_event(&self, &str, core::time::Duration) -> rustnative_web_testing::Result<serde_json::value::Value>
+pub fn rustnative_web_testing::Page::wait_until(&self, &str, core::time::Duration) -> rustnative_web_testing::Result<()>
+impl core::fmt::Debug for rustnative_web_testing::Page
+pub fn rustnative_web_testing::Page::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_web_testing::Page
+impl core::marker::Freeze for rustnative_web_testing::Page
+impl core::marker::Move for rustnative_web_testing::Page
+impl core::marker::Send for rustnative_web_testing::Page
+impl core::marker::Sync for rustnative_web_testing::Page
+impl core::marker::Unpin for rustnative_web_testing::Page
+impl core::marker::UnsafeUnpin for rustnative_web_testing::Page
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web_testing::Page
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web_testing::Page
+pub struct rustnative_web_testing::Response
+pub rustnative_web_testing::Response::body: alloc::vec::Vec<u8>
+pub rustnative_web_testing::Response::headers: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+pub rustnative_web_testing::Response::status: u16
+impl rustnative_web_testing::Response
+pub fn rustnative_web_testing::Response::header(self, &str, &str) -> Self
+pub fn rustnative_web_testing::Response::ok(&str, impl core::convert::Into<alloc::vec::Vec<u8>>) -> Self
+impl core::clone::Clone for rustnative_web_testing::Response
+pub fn rustnative_web_testing::Response::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web_testing::Response
+impl core::cmp::PartialEq for rustnative_web_testing::Response
+pub fn rustnative_web_testing::Response::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web_testing::Response
+pub fn rustnative_web_testing::Response::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web_testing::Response
+impl core::marker::Forget for rustnative_web_testing::Response
+impl core::marker::Freeze for rustnative_web_testing::Response
+impl core::marker::Move for rustnative_web_testing::Response
+impl core::marker::Send for rustnative_web_testing::Response
+impl core::marker::Sync for rustnative_web_testing::Response
+impl core::marker::Unpin for rustnative_web_testing::Response
+impl core::marker::UnsafeUnpin for rustnative_web_testing::Response
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web_testing::Response
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web_testing::Response
+pub struct rustnative_web_testing::StaticServer
+impl rustnative_web_testing::StaticServer
+pub fn rustnative_web_testing::StaticServer::origin(&self) -> alloc::string::String
+pub fn rustnative_web_testing::StaticServer::set(&self, &str, rustnative_web_testing::Response)
+pub fn rustnative_web_testing::StaticServer::set_raw(&self, &str, impl core::convert::Into<alloc::vec::Vec<u8>>)
+pub fn rustnative_web_testing::StaticServer::start() -> rustnative_web_testing::Result<Self>
+pub fn rustnative_web_testing::StaticServer::url(&self, &str) -> alloc::string::String
+impl core::fmt::Debug for rustnative_web_testing::StaticServer
+pub fn rustnative_web_testing::StaticServer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_web_testing::StaticServer
+impl core::marker::Freeze for rustnative_web_testing::StaticServer
+impl core::marker::Move for rustnative_web_testing::StaticServer
+impl core::marker::Send for rustnative_web_testing::StaticServer
+impl core::marker::Sync for rustnative_web_testing::StaticServer
+impl core::marker::Unpin for rustnative_web_testing::StaticServer
+impl core::marker::UnsafeUnpin for rustnative_web_testing::StaticServer
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web_testing::StaticServer
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web_testing::StaticServer
+pub const rustnative_web_testing::WAIT: core::time::Duration
+pub fn rustnative_web_testing::browser_or_skip(&str) -> core::option::Option<rustnative_web_testing::Browser>
+pub fn rustnative_web_testing::browser_with_or_skip(&str, &[&str]) -> core::option::Option<rustnative_web_testing::Browser>
+pub fn rustnative_web_testing::cargo_for_another_target() -> std::process::Command
+pub fn rustnative_web_testing::find_browser() -> core::option::Option<std::path::PathBuf>
+pub fn rustnative_web_testing::find_node() -> core::option::Option<std::path::PathBuf>
+pub fn rustnative_web_testing::for_another_target(&mut std::process::Command)
+pub fn rustnative_web_testing::ran_as_a_development_run_in_safari(&str) -> bool
+pub fn rustnative_web_testing::skipped(&str, &str)
+pub fn rustnative_web_testing::wasm_target_or_skip(&str) -> bool
+pub type rustnative_web_testing::Result<T> = core::result::Result<T, rustnative_web_testing::Error>

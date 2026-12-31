@@ -1,0 +1,59 @@
+pub mod rustnative_webgen
+pub mod rustnative_webgen::server
+pub fn rustnative_webgen::server::server(proc_macro2::TokenStream, proc_macro2::TokenStream) -> proc_macro2::TokenStream
+pub struct rustnative_webgen::Module
+pub rustnative_webgen::Module::const_values: std::collections::hash::set::HashSet<alloc::string::String>
+pub rustnative_webgen::Module::consts: std::collections::hash::map::HashMap<alloc::string::String, rustnative_webgen::ty::Ty>
+pub rustnative_webgen::Module::enums: std::collections::hash::map::HashMap<alloc::string::String, rustnative_webgen::items::EnumDef>
+pub rustnative_webgen::Module::fns: std::collections::hash::map::HashMap<alloc::string::String, rustnative_webgen::items::FnSig>
+pub rustnative_webgen::Module::message: rustnative_webgen::ty::Ty
+pub rustnative_webgen::Module::methods: std::collections::hash::map::HashMap<(alloc::string::String, alloc::string::String), rustnative_webgen::items::FnSig>
+pub rustnative_webgen::Module::name: alloc::string::String
+pub rustnative_webgen::Module::structs: std::collections::hash::map::HashMap<alloc::string::String, rustnative_webgen::items::StructDef>
+impl rustnative_webgen::Module
+pub fn rustnative_webgen::Module::copies(&self, &rustnative_webgen::ty::Ty) -> bool
+pub fn rustnative_webgen::Module::default_js(&self, &rustnative_webgen::ty::Ty, proc_macro2::Span) -> core::result::Result<alloc::string::String, syn::error::Error>
+pub fn rustnative_webgen::Module::is_copy(&self, &rustnative_webgen::ty::Ty) -> bool
+pub fn rustnative_webgen::Module::is_local(&self, &str) -> bool
+pub fn rustnative_webgen::Module::nullable(&self, &rustnative_webgen::ty::Ty) -> bool
+pub fn rustnative_webgen::Module::outsider(&self, &rustnative_webgen::ty::Ty) -> core::option::Option<alloc::string::String>
+pub fn rustnative_webgen::Module::read(&self, &syn::ty::Type) -> rustnative_webgen::ty::Ty
+pub fn rustnative_webgen::Module::top_level_names(&self) -> std::collections::hash::set::HashSet<alloc::string::String>
+impl core::default::Default for rustnative_webgen::Module
+pub fn rustnative_webgen::Module::default() -> Self
+impl core::fmt::Debug for rustnative_webgen::Module
+pub fn rustnative_webgen::Module::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_webgen::Module
+impl core::marker::Freeze for rustnative_webgen::Module
+impl core::marker::Move for rustnative_webgen::Module
+impl core::marker::Send for rustnative_webgen::Module
+impl core::marker::Sync for rustnative_webgen::Module
+impl core::marker::Unpin for rustnative_webgen::Module
+impl core::marker::UnsafeUnpin for rustnative_webgen::Module
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_webgen::Module
+impl core::panic::unwind_safe::UnwindSafe for rustnative_webgen::Module
+pub struct rustnative_webgen::Translation
+pub rustnative_webgen::Translation::css: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+pub rustnative_webgen::Translation::has_init: bool
+pub rustnative_webgen::Translation::has_message: bool
+pub rustnative_webgen::Translation::js: alloc::string::String
+pub rustnative_webgen::Translation::lines: alloc::vec::Vec<core::option::Option<proc_macro2::Span>>
+pub rustnative_webgen::Translation::message: syn::ty::Type
+pub rustnative_webgen::Translation::server_fns: alloc::vec::Vec<syn::path::Path>
+pub rustnative_webgen::Translation::state: proc_macro2::Ident
+pub rustnative_webgen::Translation::tokens: alloc::vec::Vec<alloc::string::String>
+impl core::fmt::Debug for rustnative_webgen::Translation
+pub fn rustnative_webgen::Translation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_webgen::Translation
+impl core::marker::Freeze for rustnative_webgen::Translation
+impl core::marker::Move for rustnative_webgen::Translation
+impl !core::marker::Send for rustnative_webgen::Translation
+impl !core::marker::Sync for rustnative_webgen::Translation
+impl core::marker::Unpin for rustnative_webgen::Translation
+impl core::marker::UnsafeUnpin for rustnative_webgen::Translation
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_webgen::Translation
+impl core::panic::unwind_safe::UnwindSafe for rustnative_webgen::Translation
+pub const rustnative_webgen::WAYS_FORWARD: &str
+pub fn rustnative_webgen::client(proc_macro2::TokenStream, proc_macro2::TokenStream) -> proc_macro2::TokenStream
+pub fn rustnative_webgen::refuse(proc_macro2::Span, &str, &str) -> syn::error::Error
+pub fn rustnative_webgen::translate(&mut syn::item::ItemMod) -> core::result::Result<rustnative_webgen::Translation, alloc::vec::Vec<syn::error::Error>>

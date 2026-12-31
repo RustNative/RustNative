@@ -1,0 +1,2380 @@
+pub mod rustnative_web
+pub use rustnative_web::client
+pub use rustnative_web::server
+pub mod rustnative_web::answers
+pub const rustnative_web::answers::INSPECTION_TABLE: &str
+pub fn rustnative_web::answers::capabilities() -> rustnative_core::capability::PlatformCapabilities
+pub fn rustnative_web::answers::from_effects<'a>(impl core::iter::traits::collect::IntoIterator<Item = &'a str>) -> rustnative_core::capability::PlatformCapabilities
+pub fn rustnative_web::answers::inspection_table() -> serde_json::value::Value
+pub mod rustnative_web::capability
+#[non_exhaustive] pub enum rustnative_web::capability::CapabilityError
+pub rustnative_web::capability::CapabilityError::Failed(alloc::string::String)
+pub rustnative_web::capability::CapabilityError::Status(u16)
+pub rustnative_web::capability::CapabilityError::Unavailable
+impl core::clone::Clone for rustnative_web::capability::CapabilityError
+pub fn rustnative_web::capability::CapabilityError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::capability::CapabilityError
+impl core::cmp::PartialEq for rustnative_web::capability::CapabilityError
+pub fn rustnative_web::capability::CapabilityError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_web::capability::CapabilityError
+impl core::fmt::Debug for rustnative_web::capability::CapabilityError
+pub fn rustnative_web::capability::CapabilityError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_web::capability::CapabilityError
+pub fn rustnative_web::capability::CapabilityError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::capability::CapabilityError
+impl serde_core::ser::Serialize for rustnative_web::capability::CapabilityError
+pub fn rustnative_web::capability::CapabilityError::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_web::capability::CapabilityError
+pub fn rustnative_web::capability::CapabilityError::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_web::capability::CapabilityError
+impl core::marker::Freeze for rustnative_web::capability::CapabilityError
+impl core::marker::Move for rustnative_web::capability::CapabilityError
+impl core::marker::Send for rustnative_web::capability::CapabilityError
+impl core::marker::Sync for rustnative_web::capability::CapabilityError
+impl core::marker::Unpin for rustnative_web::capability::CapabilityError
+impl core::marker::UnsafeUnpin for rustnative_web::capability::CapabilityError
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::capability::CapabilityError
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::capability::CapabilityError
+pub enum rustnative_web::capability::PermissionState
+pub rustnative_web::capability::PermissionState::Denied
+pub rustnative_web::capability::PermissionState::Granted
+pub rustnative_web::capability::PermissionState::Prompt
+pub rustnative_web::capability::PermissionState::Unsupported
+impl core::clone::Clone for rustnative_web::capability::PermissionState
+pub fn rustnative_web::capability::PermissionState::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::capability::PermissionState
+impl core::cmp::PartialEq for rustnative_web::capability::PermissionState
+pub fn rustnative_web::capability::PermissionState::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::capability::PermissionState
+pub fn rustnative_web::capability::PermissionState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_web::capability::PermissionState
+impl core::marker::StructuralPartialEq for rustnative_web::capability::PermissionState
+impl serde_core::ser::Serialize for rustnative_web::capability::PermissionState
+pub fn rustnative_web::capability::PermissionState::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_web::capability::PermissionState
+pub fn rustnative_web::capability::PermissionState::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_web::capability::PermissionState
+impl core::marker::Freeze for rustnative_web::capability::PermissionState
+impl core::marker::Move for rustnative_web::capability::PermissionState
+impl core::marker::Send for rustnative_web::capability::PermissionState
+impl core::marker::Sync for rustnative_web::capability::PermissionState
+impl core::marker::Unpin for rustnative_web::capability::PermissionState
+impl core::marker::UnsafeUnpin for rustnative_web::capability::PermissionState
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::capability::PermissionState
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::capability::PermissionState
+pub enum rustnative_web::capability::SocketEvent
+pub rustnative_web::capability::SocketEvent::Closed
+pub rustnative_web::capability::SocketEvent::Failed(alloc::string::String)
+pub rustnative_web::capability::SocketEvent::Message(alloc::string::String)
+pub rustnative_web::capability::SocketEvent::Opened
+impl core::clone::Clone for rustnative_web::capability::SocketEvent
+pub fn rustnative_web::capability::SocketEvent::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::capability::SocketEvent
+impl core::cmp::PartialEq for rustnative_web::capability::SocketEvent
+pub fn rustnative_web::capability::SocketEvent::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::capability::SocketEvent
+pub fn rustnative_web::capability::SocketEvent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::capability::SocketEvent
+impl serde_core::ser::Serialize for rustnative_web::capability::SocketEvent
+pub fn rustnative_web::capability::SocketEvent::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_web::capability::SocketEvent
+pub fn rustnative_web::capability::SocketEvent::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_web::capability::SocketEvent
+impl core::marker::Freeze for rustnative_web::capability::SocketEvent
+impl core::marker::Move for rustnative_web::capability::SocketEvent
+impl core::marker::Send for rustnative_web::capability::SocketEvent
+impl core::marker::Sync for rustnative_web::capability::SocketEvent
+impl core::marker::Unpin for rustnative_web::capability::SocketEvent
+impl core::marker::UnsafeUnpin for rustnative_web::capability::SocketEvent
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::capability::SocketEvent
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::capability::SocketEvent
+pub struct rustnative_web::capability::FileData
+pub rustnative_web::capability::FileData::name: alloc::string::String
+pub rustnative_web::capability::FileData::text: alloc::string::String
+impl core::clone::Clone for rustnative_web::capability::FileData
+pub fn rustnative_web::capability::FileData::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::capability::FileData
+impl core::cmp::PartialEq for rustnative_web::capability::FileData
+pub fn rustnative_web::capability::FileData::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::capability::FileData
+pub fn rustnative_web::capability::FileData::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::capability::FileData
+impl serde_core::ser::Serialize for rustnative_web::capability::FileData
+pub fn rustnative_web::capability::FileData::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_web::capability::FileData
+pub fn rustnative_web::capability::FileData::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_web::capability::FileData
+impl core::marker::Freeze for rustnative_web::capability::FileData
+impl core::marker::Move for rustnative_web::capability::FileData
+impl core::marker::Send for rustnative_web::capability::FileData
+impl core::marker::Sync for rustnative_web::capability::FileData
+impl core::marker::Unpin for rustnative_web::capability::FileData
+impl core::marker::UnsafeUnpin for rustnative_web::capability::FileData
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::capability::FileData
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::capability::FileData
+pub struct rustnative_web::capability::Position
+pub rustnative_web::capability::Position::accuracy: f64
+pub rustnative_web::capability::Position::latitude: f64
+pub rustnative_web::capability::Position::longitude: f64
+impl core::clone::Clone for rustnative_web::capability::Position
+pub fn rustnative_web::capability::Position::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_web::capability::Position
+pub fn rustnative_web::capability::Position::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::capability::Position
+pub fn rustnative_web::capability::Position::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_web::capability::Position
+impl core::marker::StructuralPartialEq for rustnative_web::capability::Position
+impl serde_core::ser::Serialize for rustnative_web::capability::Position
+pub fn rustnative_web::capability::Position::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_web::capability::Position
+pub fn rustnative_web::capability::Position::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_web::capability::Position
+impl core::marker::Freeze for rustnative_web::capability::Position
+impl core::marker::Move for rustnative_web::capability::Position
+impl core::marker::Send for rustnative_web::capability::Position
+impl core::marker::Sync for rustnative_web::capability::Position
+impl core::marker::Unpin for rustnative_web::capability::Position
+impl core::marker::UnsafeUnpin for rustnative_web::capability::Position
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::capability::Position
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::capability::Position
+pub mod rustnative_web::client
+pub mod rustnative_web::client::rt
+pub struct rustnative_web::client::rt::Checked<T>(pub T)
+impl<A: rustnative_web::client::rt::Value> rustnative_web::client::rt::Checked<A> where <A as rustnative_web::client::rt::Value>::Int: core::ops::arith::Neg
+pub fn rustnative_web::client::rt::Checked<A>::abs(self) -> <A as rustnative_web::client::rt::Value>::Int
+impl<A: rustnative_web::client::rt::Value> rustnative_web::client::rt::Checked<A> where <A as rustnative_web::client::rt::Value>::Int: rustnative_web::client::rt::AbsDiff
+pub fn rustnative_web::client::rt::Checked<A>::abs_diff(self, <A as rustnative_web::client::rt::Value>::Int) -> <<A as rustnative_web::client::rt::Value>::Int as rustnative_web::client::rt::AbsDiff>::Output
+impl<A: rustnative_web::client::rt::Value> rustnative_web::client::rt::Checked<A>
+pub fn rustnative_web::client::rt::Checked<A>::checked_add(self, <A as rustnative_web::client::rt::Value>::Int) -> core::option::Option<<A as rustnative_web::client::rt::Value>::Int>
+pub fn rustnative_web::client::rt::Checked<A>::checked_mul(self, <A as rustnative_web::client::rt::Value>::Int) -> core::option::Option<<A as rustnative_web::client::rt::Value>::Int>
+pub fn rustnative_web::client::rt::Checked<A>::checked_sub(self, <A as rustnative_web::client::rt::Value>::Int) -> core::option::Option<<A as rustnative_web::client::rt::Value>::Int>
+pub fn rustnative_web::client::rt::Checked<A>::pow(self, u32) -> <A as rustnative_web::client::rt::Value>::Int
+pub fn rustnative_web::client::rt::Checked<A>::saturating_add(self, <A as rustnative_web::client::rt::Value>::Int) -> <A as rustnative_web::client::rt::Value>::Int
+pub fn rustnative_web::client::rt::Checked<A>::saturating_mul(self, <A as rustnative_web::client::rt::Value>::Int) -> <A as rustnative_web::client::rt::Value>::Int
+pub fn rustnative_web::client::rt::Checked<A>::saturating_sub(self, <A as rustnative_web::client::rt::Value>::Int) -> <A as rustnative_web::client::rt::Value>::Int
+impl<I: core::iter::traits::iterator::Iterator> rustnative_web::client::rt::Checked<I>
+pub fn rustnative_web::client::rt::Checked<I>::product<S: rustnative_web::client::rt::Cast>(self) -> S where <I as core::iter::traits::iterator::Iterator>::Item: rustnative_web::client::rt::Operand<S>
+pub fn rustnative_web::client::rt::Checked<I>::sum<S: rustnative_web::client::rt::Cast>(self) -> S where <I as core::iter::traits::iterator::Iterator>::Item: rustnative_web::client::rt::Operand<S>
+impl<S: core::convert::AsRef<str>> rustnative_web::client::rt::Checked<S>
+pub fn rustnative_web::client::rt::Checked<S>::parse<T: core::str::traits::FromStr + rustnative_web::client::rt::Int>(self) -> core::result::Result<T, <T as core::str::traits::FromStr>::Err>
+impl<T: core::clone::Clone> core::clone::Clone for rustnative_web::client::rt::Checked<T>
+pub fn rustnative_web::client::rt::Checked<T>::clone(&self) -> Self
+impl<T: core::fmt::Debug> core::fmt::Debug for rustnative_web::client::rt::Checked<T>
+pub fn rustnative_web::client::rt::Checked<T>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<T: core::marker::Copy> core::marker::Copy for rustnative_web::client::rt::Checked<T>
+impl<T> core::marker::Forget for rustnative_web::client::rt::Checked<T>
+impl<T> core::marker::Freeze for rustnative_web::client::rt::Checked<T> where T: core::marker::Freeze
+impl<T> core::marker::Move for rustnative_web::client::rt::Checked<T>
+impl<T> core::marker::Send for rustnative_web::client::rt::Checked<T> where T: core::marker::Send
+impl<T> core::marker::Sync for rustnative_web::client::rt::Checked<T> where T: core::marker::Sync
+impl<T> core::marker::Unpin for rustnative_web::client::rt::Checked<T> where T: core::marker::Unpin
+impl<T> core::marker::UnsafeUnpin for rustnative_web::client::rt::Checked<T> where T: core::marker::UnsafeUnpin
+impl<T> core::panic::unwind_safe::RefUnwindSafe for rustnative_web::client::rt::Checked<T> where T: core::panic::unwind_safe::RefUnwindSafe
+impl<T> core::panic::unwind_safe::UnwindSafe for rustnative_web::client::rt::Checked<T> where T: core::panic::unwind_safe::UnwindSafe
+pub trait rustnative_web::client::rt::AbsDiff: rustnative_web::client::rt::Int
+pub type rustnative_web::client::rt::AbsDiff::Output: rustnative_web::client::rt::Int
+pub fn rustnative_web::client::rt::AbsDiff::abs_diff(self, Self) -> Self::Output
+impl rustnative_web::client::rt::AbsDiff for i16
+pub type i16::Output = u16
+pub fn i16::abs_diff(self, Self) -> u16
+impl rustnative_web::client::rt::AbsDiff for i32
+pub type i32::Output = u32
+pub fn i32::abs_diff(self, Self) -> u32
+impl rustnative_web::client::rt::AbsDiff for i64
+pub type i64::Output = u64
+pub fn i64::abs_diff(self, Self) -> u64
+impl rustnative_web::client::rt::AbsDiff for i8
+pub type i8::Output = u8
+pub fn i8::abs_diff(self, Self) -> u8
+impl rustnative_web::client::rt::AbsDiff for isize
+pub type isize::Output = usize
+pub fn isize::abs_diff(self, Self) -> usize
+impl rustnative_web::client::rt::AbsDiff for u16
+pub type u16::Output = u16
+pub fn u16::abs_diff(self, Self) -> u16
+impl rustnative_web::client::rt::AbsDiff for u32
+pub type u32::Output = u32
+pub fn u32::abs_diff(self, Self) -> u32
+impl rustnative_web::client::rt::AbsDiff for u64
+pub type u64::Output = u64
+pub fn u64::abs_diff(self, Self) -> u64
+impl rustnative_web::client::rt::AbsDiff for u8
+pub type u8::Output = u8
+pub fn u8::abs_diff(self, Self) -> u8
+impl rustnative_web::client::rt::AbsDiff for usize
+pub type usize::Output = usize
+pub fn usize::abs_diff(self, Self) -> usize
+pub trait rustnative_web::client::rt::Cast: rustnative_web::client::rt::Int
+pub fn rustnative_web::client::rt::Cast::narrow(i128) -> Self
+pub fn rustnative_web::client::rt::Cast::widen(self) -> i128
+impl rustnative_web::client::rt::Cast for i16
+pub fn i16::narrow(i128) -> Self
+pub fn i16::widen(self) -> i128
+impl rustnative_web::client::rt::Cast for i32
+pub fn i32::narrow(i128) -> Self
+pub fn i32::widen(self) -> i128
+impl rustnative_web::client::rt::Cast for i64
+pub fn i64::narrow(i128) -> Self
+pub fn i64::widen(self) -> i128
+impl rustnative_web::client::rt::Cast for i8
+pub fn i8::narrow(i128) -> Self
+pub fn i8::widen(self) -> i128
+impl rustnative_web::client::rt::Cast for isize
+pub fn isize::narrow(i128) -> Self
+pub fn isize::widen(self) -> i128
+impl rustnative_web::client::rt::Cast for u16
+pub fn u16::narrow(i128) -> Self
+pub fn u16::widen(self) -> i128
+impl rustnative_web::client::rt::Cast for u32
+pub fn u32::narrow(i128) -> Self
+pub fn u32::widen(self) -> i128
+impl rustnative_web::client::rt::Cast for u64
+pub fn u64::narrow(i128) -> Self
+pub fn u64::widen(self) -> i128
+impl rustnative_web::client::rt::Cast for u8
+pub fn u8::narrow(i128) -> Self
+pub fn u8::widen(self) -> i128
+impl rustnative_web::client::rt::Cast for usize
+pub fn usize::narrow(i128) -> Self
+pub fn usize::widen(self) -> i128
+pub trait rustnative_web::client::rt::Int: core::marker::Copy + core::cmp::PartialOrd
+pub fn rustnative_web::client::rt::Int::checked_add(self, Self) -> core::option::Option<Self>
+pub fn rustnative_web::client::rt::Int::checked_div(self, Self) -> core::option::Option<Self>
+pub fn rustnative_web::client::rt::Int::checked_mul(self, Self) -> core::option::Option<Self>
+pub fn rustnative_web::client::rt::Int::checked_neg(self) -> core::option::Option<Self>
+pub fn rustnative_web::client::rt::Int::checked_pow(self, u32) -> core::option::Option<Self>
+pub fn rustnative_web::client::rt::Int::checked_rem(self, Self) -> core::option::Option<Self>
+pub fn rustnative_web::client::rt::Int::checked_sub(self, Self) -> core::option::Option<Self>
+pub fn rustnative_web::client::rt::Int::is_safe(self) -> bool
+pub fn rustnative_web::client::rt::Int::saturating_add(self, Self) -> Self
+pub fn rustnative_web::client::rt::Int::saturating_mul(self, Self) -> Self
+pub fn rustnative_web::client::rt::Int::saturating_sub(self, Self) -> Self
+impl rustnative_web::client::rt::Int for i16
+pub fn i16::checked_add(self, Self) -> core::option::Option<Self>
+pub fn i16::checked_div(self, Self) -> core::option::Option<Self>
+pub fn i16::checked_mul(self, Self) -> core::option::Option<Self>
+pub fn i16::checked_neg(self) -> core::option::Option<Self>
+pub fn i16::checked_pow(self, u32) -> core::option::Option<Self>
+pub fn i16::checked_rem(self, Self) -> core::option::Option<Self>
+pub fn i16::checked_sub(self, Self) -> core::option::Option<Self>
+pub fn i16::is_safe(self) -> bool
+pub fn i16::saturating_add(self, Self) -> Self
+pub fn i16::saturating_mul(self, Self) -> Self
+pub fn i16::saturating_sub(self, Self) -> Self
+impl rustnative_web::client::rt::Int for i32
+pub fn i32::checked_add(self, Self) -> core::option::Option<Self>
+pub fn i32::checked_div(self, Self) -> core::option::Option<Self>
+pub fn i32::checked_mul(self, Self) -> core::option::Option<Self>
+pub fn i32::checked_neg(self) -> core::option::Option<Self>
+pub fn i32::checked_pow(self, u32) -> core::option::Option<Self>
+pub fn i32::checked_rem(self, Self) -> core::option::Option<Self>
+pub fn i32::checked_sub(self, Self) -> core::option::Option<Self>
+pub fn i32::is_safe(self) -> bool
+pub fn i32::saturating_add(self, Self) -> Self
+pub fn i32::saturating_mul(self, Self) -> Self
+pub fn i32::saturating_sub(self, Self) -> Self
+impl rustnative_web::client::rt::Int for i64
+pub fn i64::checked_add(self, Self) -> core::option::Option<Self>
+pub fn i64::checked_div(self, Self) -> core::option::Option<Self>
+pub fn i64::checked_mul(self, Self) -> core::option::Option<Self>
+pub fn i64::checked_neg(self) -> core::option::Option<Self>
+pub fn i64::checked_pow(self, u32) -> core::option::Option<Self>
+pub fn i64::checked_rem(self, Self) -> core::option::Option<Self>
+pub fn i64::checked_sub(self, Self) -> core::option::Option<Self>
+pub fn i64::is_safe(self) -> bool
+pub fn i64::saturating_add(self, Self) -> Self
+pub fn i64::saturating_mul(self, Self) -> Self
+pub fn i64::saturating_sub(self, Self) -> Self
+impl rustnative_web::client::rt::Int for i8
+pub fn i8::checked_add(self, Self) -> core::option::Option<Self>
+pub fn i8::checked_div(self, Self) -> core::option::Option<Self>
+pub fn i8::checked_mul(self, Self) -> core::option::Option<Self>
+pub fn i8::checked_neg(self) -> core::option::Option<Self>
+pub fn i8::checked_pow(self, u32) -> core::option::Option<Self>
+pub fn i8::checked_rem(self, Self) -> core::option::Option<Self>
+pub fn i8::checked_sub(self, Self) -> core::option::Option<Self>
+pub fn i8::is_safe(self) -> bool
+pub fn i8::saturating_add(self, Self) -> Self
+pub fn i8::saturating_mul(self, Self) -> Self
+pub fn i8::saturating_sub(self, Self) -> Self
+impl rustnative_web::client::rt::Int for isize
+pub fn isize::checked_add(self, Self) -> core::option::Option<Self>
+pub fn isize::checked_div(self, Self) -> core::option::Option<Self>
+pub fn isize::checked_mul(self, Self) -> core::option::Option<Self>
+pub fn isize::checked_neg(self) -> core::option::Option<Self>
+pub fn isize::checked_pow(self, u32) -> core::option::Option<Self>
+pub fn isize::checked_rem(self, Self) -> core::option::Option<Self>
+pub fn isize::checked_sub(self, Self) -> core::option::Option<Self>
+pub fn isize::is_safe(self) -> bool
+pub fn isize::saturating_add(self, Self) -> Self
+pub fn isize::saturating_mul(self, Self) -> Self
+pub fn isize::saturating_sub(self, Self) -> Self
+impl rustnative_web::client::rt::Int for u16
+pub fn u16::checked_add(self, Self) -> core::option::Option<Self>
+pub fn u16::checked_div(self, Self) -> core::option::Option<Self>
+pub fn u16::checked_mul(self, Self) -> core::option::Option<Self>
+pub fn u16::checked_neg(self) -> core::option::Option<Self>
+pub fn u16::checked_pow(self, u32) -> core::option::Option<Self>
+pub fn u16::checked_rem(self, Self) -> core::option::Option<Self>
+pub fn u16::checked_sub(self, Self) -> core::option::Option<Self>
+pub fn u16::is_safe(self) -> bool
+pub fn u16::saturating_add(self, Self) -> Self
+pub fn u16::saturating_mul(self, Self) -> Self
+pub fn u16::saturating_sub(self, Self) -> Self
+impl rustnative_web::client::rt::Int for u32
+pub fn u32::checked_add(self, Self) -> core::option::Option<Self>
+pub fn u32::checked_div(self, Self) -> core::option::Option<Self>
+pub fn u32::checked_mul(self, Self) -> core::option::Option<Self>
+pub fn u32::checked_neg(self) -> core::option::Option<Self>
+pub fn u32::checked_pow(self, u32) -> core::option::Option<Self>
+pub fn u32::checked_rem(self, Self) -> core::option::Option<Self>
+pub fn u32::checked_sub(self, Self) -> core::option::Option<Self>
+pub fn u32::is_safe(self) -> bool
+pub fn u32::saturating_add(self, Self) -> Self
+pub fn u32::saturating_mul(self, Self) -> Self
+pub fn u32::saturating_sub(self, Self) -> Self
+impl rustnative_web::client::rt::Int for u64
+pub fn u64::checked_add(self, Self) -> core::option::Option<Self>
+pub fn u64::checked_div(self, Self) -> core::option::Option<Self>
+pub fn u64::checked_mul(self, Self) -> core::option::Option<Self>
+pub fn u64::checked_neg(self) -> core::option::Option<Self>
+pub fn u64::checked_pow(self, u32) -> core::option::Option<Self>
+pub fn u64::checked_rem(self, Self) -> core::option::Option<Self>
+pub fn u64::checked_sub(self, Self) -> core::option::Option<Self>
+pub fn u64::is_safe(self) -> bool
+pub fn u64::saturating_add(self, Self) -> Self
+pub fn u64::saturating_mul(self, Self) -> Self
+pub fn u64::saturating_sub(self, Self) -> Self
+impl rustnative_web::client::rt::Int for u8
+pub fn u8::checked_add(self, Self) -> core::option::Option<Self>
+pub fn u8::checked_div(self, Self) -> core::option::Option<Self>
+pub fn u8::checked_mul(self, Self) -> core::option::Option<Self>
+pub fn u8::checked_neg(self) -> core::option::Option<Self>
+pub fn u8::checked_pow(self, u32) -> core::option::Option<Self>
+pub fn u8::checked_rem(self, Self) -> core::option::Option<Self>
+pub fn u8::checked_sub(self, Self) -> core::option::Option<Self>
+pub fn u8::is_safe(self) -> bool
+pub fn u8::saturating_add(self, Self) -> Self
+pub fn u8::saturating_mul(self, Self) -> Self
+pub fn u8::saturating_sub(self, Self) -> Self
+impl rustnative_web::client::rt::Int for usize
+pub fn usize::checked_add(self, Self) -> core::option::Option<Self>
+pub fn usize::checked_div(self, Self) -> core::option::Option<Self>
+pub fn usize::checked_mul(self, Self) -> core::option::Option<Self>
+pub fn usize::checked_neg(self) -> core::option::Option<Self>
+pub fn usize::checked_pow(self, u32) -> core::option::Option<Self>
+pub fn usize::checked_rem(self, Self) -> core::option::Option<Self>
+pub fn usize::checked_sub(self, Self) -> core::option::Option<Self>
+pub fn usize::is_safe(self) -> bool
+pub fn usize::saturating_add(self, Self) -> Self
+pub fn usize::saturating_mul(self, Self) -> Self
+pub fn usize::saturating_sub(self, Self) -> Self
+pub trait rustnative_web::client::rt::Operand<T: rustnative_web::client::rt::Int>
+pub fn rustnative_web::client::rt::Operand::int(self) -> T
+impl rustnative_web::client::rt::Operand<i16> for &&i16
+pub fn &&i16::int(self) -> i16
+impl rustnative_web::client::rt::Operand<i16> for &i16
+pub fn &i16::int(self) -> i16
+impl rustnative_web::client::rt::Operand<i16> for &mut i16
+pub fn &mut i16::int(self) -> i16
+impl rustnative_web::client::rt::Operand<i16> for i16
+pub fn i16::int(self) -> i16
+impl rustnative_web::client::rt::Operand<i32> for &&i32
+pub fn &&i32::int(self) -> i32
+impl rustnative_web::client::rt::Operand<i32> for &i32
+pub fn &i32::int(self) -> i32
+impl rustnative_web::client::rt::Operand<i32> for &mut i32
+pub fn &mut i32::int(self) -> i32
+impl rustnative_web::client::rt::Operand<i32> for i32
+pub fn i32::int(self) -> i32
+impl rustnative_web::client::rt::Operand<i64> for &&i64
+pub fn &&i64::int(self) -> i64
+impl rustnative_web::client::rt::Operand<i64> for &i64
+pub fn &i64::int(self) -> i64
+impl rustnative_web::client::rt::Operand<i64> for &mut i64
+pub fn &mut i64::int(self) -> i64
+impl rustnative_web::client::rt::Operand<i64> for i64
+pub fn i64::int(self) -> i64
+impl rustnative_web::client::rt::Operand<i8> for &&i8
+pub fn &&i8::int(self) -> i8
+impl rustnative_web::client::rt::Operand<i8> for &i8
+pub fn &i8::int(self) -> i8
+impl rustnative_web::client::rt::Operand<i8> for &mut i8
+pub fn &mut i8::int(self) -> i8
+impl rustnative_web::client::rt::Operand<i8> for i8
+pub fn i8::int(self) -> i8
+impl rustnative_web::client::rt::Operand<isize> for &&isize
+pub fn &&isize::int(self) -> isize
+impl rustnative_web::client::rt::Operand<isize> for &isize
+pub fn &isize::int(self) -> isize
+impl rustnative_web::client::rt::Operand<isize> for &mut isize
+pub fn &mut isize::int(self) -> isize
+impl rustnative_web::client::rt::Operand<isize> for isize
+pub fn isize::int(self) -> isize
+impl rustnative_web::client::rt::Operand<u16> for &&u16
+pub fn &&u16::int(self) -> u16
+impl rustnative_web::client::rt::Operand<u16> for &mut u16
+pub fn &mut u16::int(self) -> u16
+impl rustnative_web::client::rt::Operand<u16> for &u16
+pub fn &u16::int(self) -> u16
+impl rustnative_web::client::rt::Operand<u16> for u16
+pub fn u16::int(self) -> u16
+impl rustnative_web::client::rt::Operand<u32> for &&u32
+pub fn &&u32::int(self) -> u32
+impl rustnative_web::client::rt::Operand<u32> for &mut u32
+pub fn &mut u32::int(self) -> u32
+impl rustnative_web::client::rt::Operand<u32> for &u32
+pub fn &u32::int(self) -> u32
+impl rustnative_web::client::rt::Operand<u32> for u32
+pub fn u32::int(self) -> u32
+impl rustnative_web::client::rt::Operand<u64> for &&u64
+pub fn &&u64::int(self) -> u64
+impl rustnative_web::client::rt::Operand<u64> for &mut u64
+pub fn &mut u64::int(self) -> u64
+impl rustnative_web::client::rt::Operand<u64> for &u64
+pub fn &u64::int(self) -> u64
+impl rustnative_web::client::rt::Operand<u64> for u64
+pub fn u64::int(self) -> u64
+impl rustnative_web::client::rt::Operand<u8> for &&u8
+pub fn &&u8::int(self) -> u8
+impl rustnative_web::client::rt::Operand<u8> for &mut u8
+pub fn &mut u8::int(self) -> u8
+impl rustnative_web::client::rt::Operand<u8> for &u8
+pub fn &u8::int(self) -> u8
+impl rustnative_web::client::rt::Operand<u8> for u8
+pub fn u8::int(self) -> u8
+impl rustnative_web::client::rt::Operand<usize> for &&usize
+pub fn &&usize::int(self) -> usize
+impl rustnative_web::client::rt::Operand<usize> for &mut usize
+pub fn &mut usize::int(self) -> usize
+impl rustnative_web::client::rt::Operand<usize> for &usize
+pub fn &usize::int(self) -> usize
+impl rustnative_web::client::rt::Operand<usize> for usize
+pub fn usize::int(self) -> usize
+pub trait rustnative_web::client::rt::Value
+pub type rustnative_web::client::rt::Value::Int: rustnative_web::client::rt::Int
+pub fn rustnative_web::client::rt::Value::get(self) -> Self::Int
+impl rustnative_web::client::rt::Value for &&i16
+pub type &&i16::Int = i16
+pub fn &&i16::get(self) -> i16
+impl rustnative_web::client::rt::Value for &&i32
+pub type &&i32::Int = i32
+pub fn &&i32::get(self) -> i32
+impl rustnative_web::client::rt::Value for &&i64
+pub type &&i64::Int = i64
+pub fn &&i64::get(self) -> i64
+impl rustnative_web::client::rt::Value for &&i8
+pub type &&i8::Int = i8
+pub fn &&i8::get(self) -> i8
+impl rustnative_web::client::rt::Value for &&isize
+pub type &&isize::Int = isize
+pub fn &&isize::get(self) -> isize
+impl rustnative_web::client::rt::Value for &&u16
+pub type &&u16::Int = u16
+pub fn &&u16::get(self) -> u16
+impl rustnative_web::client::rt::Value for &&u32
+pub type &&u32::Int = u32
+pub fn &&u32::get(self) -> u32
+impl rustnative_web::client::rt::Value for &&u64
+pub type &&u64::Int = u64
+pub fn &&u64::get(self) -> u64
+impl rustnative_web::client::rt::Value for &&u8
+pub type &&u8::Int = u8
+pub fn &&u8::get(self) -> u8
+impl rustnative_web::client::rt::Value for &&usize
+pub type &&usize::Int = usize
+pub fn &&usize::get(self) -> usize
+impl rustnative_web::client::rt::Value for &i16
+pub type &i16::Int = i16
+pub fn &i16::get(self) -> i16
+impl rustnative_web::client::rt::Value for &i32
+pub type &i32::Int = i32
+pub fn &i32::get(self) -> i32
+impl rustnative_web::client::rt::Value for &i64
+pub type &i64::Int = i64
+pub fn &i64::get(self) -> i64
+impl rustnative_web::client::rt::Value for &i8
+pub type &i8::Int = i8
+pub fn &i8::get(self) -> i8
+impl rustnative_web::client::rt::Value for &isize
+pub type &isize::Int = isize
+pub fn &isize::get(self) -> isize
+impl rustnative_web::client::rt::Value for &mut i16
+pub type &mut i16::Int = i16
+pub fn &mut i16::get(self) -> i16
+impl rustnative_web::client::rt::Value for &mut i32
+pub type &mut i32::Int = i32
+pub fn &mut i32::get(self) -> i32
+impl rustnative_web::client::rt::Value for &mut i64
+pub type &mut i64::Int = i64
+pub fn &mut i64::get(self) -> i64
+impl rustnative_web::client::rt::Value for &mut i8
+pub type &mut i8::Int = i8
+pub fn &mut i8::get(self) -> i8
+impl rustnative_web::client::rt::Value for &mut isize
+pub type &mut isize::Int = isize
+pub fn &mut isize::get(self) -> isize
+impl rustnative_web::client::rt::Value for &mut u16
+pub type &mut u16::Int = u16
+pub fn &mut u16::get(self) -> u16
+impl rustnative_web::client::rt::Value for &mut u32
+pub type &mut u32::Int = u32
+pub fn &mut u32::get(self) -> u32
+impl rustnative_web::client::rt::Value for &mut u64
+pub type &mut u64::Int = u64
+pub fn &mut u64::get(self) -> u64
+impl rustnative_web::client::rt::Value for &mut u8
+pub type &mut u8::Int = u8
+pub fn &mut u8::get(self) -> u8
+impl rustnative_web::client::rt::Value for &mut usize
+pub type &mut usize::Int = usize
+pub fn &mut usize::get(self) -> usize
+impl rustnative_web::client::rt::Value for &u16
+pub type &u16::Int = u16
+pub fn &u16::get(self) -> u16
+impl rustnative_web::client::rt::Value for &u32
+pub type &u32::Int = u32
+pub fn &u32::get(self) -> u32
+impl rustnative_web::client::rt::Value for &u64
+pub type &u64::Int = u64
+pub fn &u64::get(self) -> u64
+impl rustnative_web::client::rt::Value for &u8
+pub type &u8::Int = u8
+pub fn &u8::get(self) -> u8
+impl rustnative_web::client::rt::Value for &usize
+pub type &usize::Int = usize
+pub fn &usize::get(self) -> usize
+impl rustnative_web::client::rt::Value for i16
+pub type i16::Int = i16
+pub fn i16::get(self) -> i16
+impl rustnative_web::client::rt::Value for i32
+pub type i32::Int = i32
+pub fn i32::get(self) -> i32
+impl rustnative_web::client::rt::Value for i64
+pub type i64::Int = i64
+pub fn i64::get(self) -> i64
+impl rustnative_web::client::rt::Value for i8
+pub type i8::Int = i8
+pub fn i8::get(self) -> i8
+impl rustnative_web::client::rt::Value for isize
+pub type isize::Int = isize
+pub fn isize::get(self) -> isize
+impl rustnative_web::client::rt::Value for u16
+pub type u16::Int = u16
+pub fn u16::get(self) -> u16
+impl rustnative_web::client::rt::Value for u32
+pub type u32::Int = u32
+pub fn u32::get(self) -> u32
+impl rustnative_web::client::rt::Value for u64
+pub type u64::Int = u64
+pub fn u64::get(self) -> u64
+impl rustnative_web::client::rt::Value for u8
+pub type u8::Int = u8
+pub fn u8::get(self) -> u8
+impl rustnative_web::client::rt::Value for usize
+pub type usize::Int = usize
+pub fn usize::get(self) -> usize
+pub fn rustnative_web::client::rt::add<T: rustnative_web::client::rt::Int>(impl rustnative_web::client::rt::Operand<T>, impl rustnative_web::client::rt::Operand<T>) -> T
+pub fn rustnative_web::client::rt::cast<F: rustnative_web::client::rt::Value, T: rustnative_web::client::rt::Cast>(F) -> T where <F as rustnative_web::client::rt::Value>::Int: rustnative_web::client::rt::Cast
+pub fn rustnative_web::client::rt::cast_float<T: rustnative_web::client::rt::Cast>(impl core::convert::Into<f64>) -> T
+pub fn rustnative_web::client::rt::div<T: rustnative_web::client::rt::Int>(impl rustnative_web::client::rt::Operand<T>, impl rustnative_web::client::rt::Operand<T>) -> T
+pub fn rustnative_web::client::rt::mul<T: rustnative_web::client::rt::Int>(impl rustnative_web::client::rt::Operand<T>, impl rustnative_web::client::rt::Operand<T>) -> T
+pub fn rustnative_web::client::rt::neg<T: rustnative_web::client::rt::Int>(impl rustnative_web::client::rt::Operand<T>) -> T
+pub fn rustnative_web::client::rt::rem<T: rustnative_web::client::rt::Int>(impl rustnative_web::client::rt::Operand<T>, impl rustnative_web::client::rt::Operand<T>) -> T
+pub fn rustnative_web::client::rt::sub<T: rustnative_web::client::rt::Int>(impl rustnative_web::client::rt::Operand<T>, impl rustnative_web::client::rt::Operand<T>) -> T
+pub enum rustnative_web::client::ClientMessage<M>
+pub rustnative_web::client::ClientMessage::Done
+pub rustnative_web::client::ClientMessage::Reply(M)
+pub rustnative_web::client::ClientMessage::Topic(usize, M)
+impl<M> core::fmt::Debug for rustnative_web::client::ClientMessage<M>
+pub fn rustnative_web::client::ClientMessage<M>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<M> core::marker::Forget for rustnative_web::client::ClientMessage<M>
+impl<M> core::marker::Freeze for rustnative_web::client::ClientMessage<M> where M: core::marker::Freeze
+impl<M> core::marker::Move for rustnative_web::client::ClientMessage<M>
+impl<M> core::marker::Send for rustnative_web::client::ClientMessage<M> where M: core::marker::Send
+impl<M> core::marker::Sync for rustnative_web::client::ClientMessage<M> where M: core::marker::Sync
+impl<M> core::marker::Unpin for rustnative_web::client::ClientMessage<M> where M: core::marker::Unpin
+impl<M> core::marker::UnsafeUnpin for rustnative_web::client::ClientMessage<M> where M: core::marker::UnsafeUnpin
+impl<M> core::panic::unwind_safe::RefUnwindSafe for rustnative_web::client::ClientMessage<M> where M: core::panic::unwind_safe::RefUnwindSafe
+impl<M> core::panic::unwind_safe::UnwindSafe for rustnative_web::client::ClientMessage<M> where M: core::panic::unwind_safe::UnwindSafe
+pub enum rustnative_web::client::IslandKind
+pub rustnative_web::client::IslandKind::Client(&'static rustnative_web::client::ClientModule)
+pub rustnative_web::client::IslandKind::Live
+pub rustnative_web::client::IslandKind::Live::env: rustnative_core::wire::place::WirePlace
+pub rustnative_web::client::IslandKind::Live::then: core::option::Option<&'static rustnative_web::client::ClientModule>
+pub rustnative_web::client::IslandKind::Live::url: alloc::string::String
+pub rustnative_web::client::IslandKind::Wasm
+pub rustnative_web::client::IslandKind::Wasm::component: &'static str
+pub rustnative_web::client::IslandKind::Wasm::env: rustnative_core::wire::place::WirePlace
+pub rustnative_web::client::IslandKind::Wasm::module: &'static str
+pub rustnative_web::client::IslandKind::Wasm::worker: bool
+impl core::clone::Clone for rustnative_web::client::IslandKind
+pub fn rustnative_web::client::IslandKind::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_web::client::IslandKind
+pub fn rustnative_web::client::IslandKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::client::IslandKind
+pub fn rustnative_web::client::IslandKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::client::IslandKind
+impl core::marker::Forget for rustnative_web::client::IslandKind
+impl core::marker::Freeze for rustnative_web::client::IslandKind
+impl core::marker::Move for rustnative_web::client::IslandKind
+impl core::marker::Send for rustnative_web::client::IslandKind
+impl core::marker::Sync for rustnative_web::client::IslandKind
+impl core::marker::Unpin for rustnative_web::client::IslandKind
+impl core::marker::UnsafeUnpin for rustnative_web::client::IslandKind
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::client::IslandKind
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::client::IslandKind
+pub enum rustnative_web::client::Note
+pub rustnative_web::client::Note::Boundary(bool)
+pub rustnative_web::client::Note::Form(rustnative_web::html::SafeUrl)
+pub rustnative_web::client::Note::Link(rustnative_web::html::SafeUrl)
+impl core::clone::Clone for rustnative_web::client::Note
+pub fn rustnative_web::client::Note::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::client::Note
+impl core::cmp::PartialEq for rustnative_web::client::Note
+pub fn rustnative_web::client::Note::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::client::Note
+pub fn rustnative_web::client::Note::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::client::Note
+impl core::marker::Forget for rustnative_web::client::Note
+impl core::marker::Freeze for rustnative_web::client::Note
+impl core::marker::Move for rustnative_web::client::Note
+impl core::marker::Send for rustnative_web::client::Note
+impl core::marker::Sync for rustnative_web::client::Note
+impl core::marker::Unpin for rustnative_web::client::Note
+impl core::marker::UnsafeUnpin for rustnative_web::client::Note
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::client::Note
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::client::Note
+pub enum rustnative_web::client::StateError
+pub rustnative_web::client::StateError::Serialize(alloc::string::String)
+pub rustnative_web::client::StateError::Unsafe(alloc::string::String)
+impl core::clone::Clone for rustnative_web::client::StateError
+pub fn rustnative_web::client::StateError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::client::StateError
+impl core::cmp::PartialEq for rustnative_web::client::StateError
+pub fn rustnative_web::client::StateError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_web::client::StateError
+impl core::fmt::Debug for rustnative_web::client::StateError
+pub fn rustnative_web::client::StateError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_web::client::StateError
+pub fn rustnative_web::client::StateError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::client::StateError
+impl core::marker::Forget for rustnative_web::client::StateError
+impl core::marker::Freeze for rustnative_web::client::StateError
+impl core::marker::Move for rustnative_web::client::StateError
+impl core::marker::Send for rustnative_web::client::StateError
+impl core::marker::Sync for rustnative_web::client::StateError
+impl core::marker::Unpin for rustnative_web::client::StateError
+impl core::marker::UnsafeUnpin for rustnative_web::client::StateError
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::client::StateError
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::client::StateError
+pub struct rustnative_web::client::Client<S: rustnative_web::client::ClientLogic, const PERSIST: bool>
+impl<S: rustnative_web::client::ClientLogic, const PERSIST: bool> rustnative_web::client::Client<S, PERSIST>
+pub const fn rustnative_web::client::Client<S, PERSIST>::state(&self) -> &S
+impl<S: rustnative_web::client::ClientLogic, const PERSIST: bool> rustnative_core::component::Component for rustnative_web::client::Client<S, PERSIST>
+pub type rustnative_web::client::Client<S, PERSIST>::Message = rustnative_web::client::ClientMessage<<S as rustnative_web::client::ClientLogic>::Message>
+pub type rustnative_web::client::Client<S, PERSIST>::Props = S
+pub fn rustnative_web::client::Client<S, PERSIST>::inspect(&self) -> core::option::Option<serde_json::value::Value>
+pub fn rustnative_web::client::Client<S, PERSIST>::message(&mut self, Self::Message)
+pub fn rustnative_web::client::Client<S, PERSIST>::new(S) -> Self
+pub fn rustnative_web::client::Client<S, PERSIST>::props(&self) -> &S
+pub fn rustnative_web::client::Client<S, PERSIST>::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, Self::Message>) -> rustnative_core::node::Node
+pub fn rustnative_web::client::Client<S, PERSIST>::set_props(&mut self, S)
+pub fn rustnative_web::client::Client<S, PERSIST>::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_web::client::Client<S, PERSIST>::view(&self) -> rustnative_core::node::Node
+impl<S, const PERSIST: bool> core::marker::Forget for rustnative_web::client::Client<S, PERSIST>
+impl<S, const PERSIST: bool> core::marker::Freeze for rustnative_web::client::Client<S, PERSIST> where S: core::marker::Freeze
+impl<S, const PERSIST: bool> core::marker::Move for rustnative_web::client::Client<S, PERSIST>
+impl<S, const PERSIST: bool> core::marker::Send for rustnative_web::client::Client<S, PERSIST> where S: core::marker::Send
+impl<S, const PERSIST: bool> !core::marker::Sync for rustnative_web::client::Client<S, PERSIST>
+impl<S, const PERSIST: bool> core::marker::Unpin for rustnative_web::client::Client<S, PERSIST> where S: core::marker::Unpin
+impl<S, const PERSIST: bool> core::marker::UnsafeUnpin for rustnative_web::client::Client<S, PERSIST> where S: core::marker::UnsafeUnpin
+impl<S, const PERSIST: bool> !core::panic::unwind_safe::RefUnwindSafe for rustnative_web::client::Client<S, PERSIST>
+impl<S, const PERSIST: bool> !core::panic::unwind_safe::UnwindSafe for rustnative_web::client::Client<S, PERSIST>
+pub struct rustnative_web::client::ClientConfig
+pub rustnative_web::client::ClientConfig::headers: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+pub rustnative_web::client::ClientConfig::server: alloc::string::String
+impl core::clone::Clone for rustnative_web::client::ClientConfig
+pub fn rustnative_web::client::ClientConfig::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::client::ClientConfig
+impl core::cmp::PartialEq for rustnative_web::client::ClientConfig
+pub fn rustnative_web::client::ClientConfig::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_web::client::ClientConfig
+pub fn rustnative_web::client::ClientConfig::default() -> Self
+impl core::fmt::Debug for rustnative_web::client::ClientConfig
+pub fn rustnative_web::client::ClientConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::client::ClientConfig
+impl core::marker::Forget for rustnative_web::client::ClientConfig
+impl core::marker::Freeze for rustnative_web::client::ClientConfig
+impl core::marker::Move for rustnative_web::client::ClientConfig
+impl core::marker::Send for rustnative_web::client::ClientConfig
+impl core::marker::Sync for rustnative_web::client::ClientConfig
+impl core::marker::Unpin for rustnative_web::client::ClientConfig
+impl core::marker::UnsafeUnpin for rustnative_web::client::ClientConfig
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::client::ClientConfig
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::client::ClientConfig
+pub struct rustnative_web::client::ClientModule
+pub rustnative_web::client::ClientModule::css: &'static [(&'static str, &'static str)]
+pub rustnative_web::client::ClientModule::file: &'static str
+pub rustnative_web::client::ClientModule::js: &'static str
+pub rustnative_web::client::ClientModule::lines: &'static [u32]
+pub rustnative_web::client::ClientModule::name: &'static str
+pub rustnative_web::client::ClientModule::server_fns: &'static [(&'static str, &'static str)]
+pub rustnative_web::client::ClientModule::tokens: &'static [&'static str]
+impl rustnative_web::client::ClientModule
+pub fn rustnative_web::client::ClientModule::hash(&self) -> alloc::string::String
+pub fn rustnative_web::client::ClientModule::source_map(&self) -> alloc::string::String
+pub fn rustnative_web::client::ClientModule::url(&self, &str) -> alloc::string::String
+impl core::cmp::Eq for rustnative_web::client::ClientModule
+impl core::cmp::PartialEq for rustnative_web::client::ClientModule
+pub fn rustnative_web::client::ClientModule::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::client::ClientModule
+pub fn rustnative_web::client::ClientModule::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_web::client::ClientModule
+impl core::marker::Freeze for rustnative_web::client::ClientModule
+impl core::marker::Move for rustnative_web::client::ClientModule
+impl core::marker::Send for rustnative_web::client::ClientModule
+impl core::marker::Sync for rustnative_web::client::ClientModule
+impl core::marker::Unpin for rustnative_web::client::ClientModule
+impl core::marker::UnsafeUnpin for rustnative_web::client::ClientModule
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::client::ClientModule
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::client::ClientModule
+pub struct rustnative_web::client::Effect<M>
+pub rustnative_web::client::Effect::args: serde_json::value::Value
+pub rustnative_web::client::Effect::kind: &'static str
+impl<M> rustnative_web::client::Effect<M>
+pub fn rustnative_web::client::Effect<M>::perform(self, &rustnative_core::services::Services) -> core::option::Option<core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::option::Option<M>> + core::marker::Send)>>>
+impl<M> core::fmt::Debug for rustnative_web::client::Effect<M>
+pub fn rustnative_web::client::Effect<M>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<M> core::marker::Forget for rustnative_web::client::Effect<M>
+impl<M> core::marker::Freeze for rustnative_web::client::Effect<M>
+impl<M> core::marker::Move for rustnative_web::client::Effect<M>
+impl<M> core::marker::Send for rustnative_web::client::Effect<M>
+impl<M> !core::marker::Sync for rustnative_web::client::Effect<M>
+impl<M> core::marker::Unpin for rustnative_web::client::Effect<M>
+impl<M> core::marker::UnsafeUnpin for rustnative_web::client::Effect<M>
+impl<M> !core::panic::unwind_safe::RefUnwindSafe for rustnative_web::client::Effect<M>
+impl<M> !core::panic::unwind_safe::UnwindSafe for rustnative_web::client::Effect<M>
+pub struct rustnative_web::client::Effects<M>
+impl<M: core::marker::Send + 'static> rustnative_web::client::Effects<M>
+pub fn rustnative_web::client::Effects<M>::after(&mut self, u64, M)
+pub fn rustnative_web::client::Effects<M>::back(&mut self)
+pub fn rustnative_web::client::Effects<M>::call<F: rustnative_core::server_fn::ServerFn>(&mut self, <F as rustnative_core::server_fn::ServerFn>::Input, impl core::ops::function::FnOnce(core::result::Result<<F as rustnative_core::server_fn::ServerFn>::Output, rustnative_core::server_fn::ServerFnError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::copy(&mut self, impl core::convert::Into<alloc::string::String>)
+pub fn rustnative_web::client::Effects<M>::download(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>)
+pub fn rustnative_web::client::Effects<M>::fetch(&mut self, rustnative_core::contracts::HttpRequest, impl core::ops::function::FnOnce(core::result::Result<rustnative_core::contracts::HttpResponse, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::focus(&mut self, impl core::convert::Into<alloc::string::String>)
+pub fn rustnative_web::client::Effects<M>::js(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, serde_json::value::Value, impl core::ops::function::FnOnce(core::result::Result<serde_json::value::Value, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::load<T: serde_core::de::DeserializeOwned + core::marker::Send + 'static>(&mut self, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(core::result::Result<core::option::Option<T>, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::navigate(&mut self, impl core::convert::Into<alloc::string::String>)
+pub fn rustnative_web::client::Effects<M>::new() -> Self
+pub fn rustnative_web::client::Effects<M>::notify(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>)
+pub fn rustnative_web::client::Effects<M>::publish(&mut self, impl core::convert::Into<alloc::string::String>, &impl serde_core::ser::Serialize)
+pub fn rustnative_web::client::Effects<M>::requested(&self) -> &[rustnative_web::client::Effect<M>]
+pub fn rustnative_web::client::Effects<M>::store(&mut self, impl core::convert::Into<alloc::string::String>, &impl serde_core::ser::Serialize, impl core::ops::function::FnOnce(core::result::Result<(), rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::take(&mut self) -> alloc::vec::Vec<rustnative_web::client::Effect<M>>
+impl<M: core::marker::Send + 'static> rustnative_web::client::Effects<M>
+pub fn rustnative_web::client::Effects<M>::bluetooth(&mut self, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(core::result::Result<alloc::string::String, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::cache_get(&mut self, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(core::result::Result<core::option::Option<alloc::string::String>, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::cache_put(&mut self, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(core::result::Result<(), rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::capabilities(&mut self, impl core::ops::function::FnOnce(alloc::vec::Vec<alloc::string::String>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::capture_pointer(&mut self, impl core::convert::Into<alloc::string::String>, u32)
+pub fn rustnative_web::client::Effects<M>::db_get<T: serde_core::de::DeserializeOwned + core::marker::Send + 'static>(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(core::result::Result<core::option::Option<T>, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::db_put(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, &impl serde_core::ser::Serialize, impl core::ops::function::FnOnce(core::result::Result<(), rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::http_get(&mut self, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(core::result::Result<alloc::string::String, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::http_post(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(core::result::Result<alloc::string::String, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::locate(&mut self, impl core::ops::function::FnOnce(core::result::Result<rustnative_web::capability::Position, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::media(&mut self, bool, bool, impl core::ops::function::FnOnce(core::result::Result<alloc::vec::Vec<alloc::string::String>, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::online(&mut self, impl core::ops::function::Fn(bool) -> M + core::marker::Send + core::marker::Sync + 'static)
+pub fn rustnative_web::client::Effects<M>::open_file(&mut self, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(core::result::Result<core::option::Option<rustnative_web::capability::FileData>, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::permission(&mut self, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(rustnative_web::capability::PermissionState) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::read_clipboard(&mut self, impl core::ops::function::FnOnce(core::result::Result<alloc::string::String, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::release_pointer(&mut self, impl core::convert::Into<alloc::string::String>, u32)
+pub fn rustnative_web::client::Effects<M>::request_permission(&mut self, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(rustnative_web::capability::PermissionState) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::save_file(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(core::result::Result<(), rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::sensor(&mut self, impl core::convert::Into<alloc::string::String>, impl core::ops::function::Fn(core::result::Result<alloc::vec::Vec<f64>, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + core::marker::Sync + 'static)
+pub fn rustnative_web::client::Effects<M>::set_caret_area(&mut self, impl core::convert::Into<alloc::string::String>, i32, i32, i32, i32)
+pub fn rustnative_web::client::Effects<M>::share(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(core::result::Result<(), rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::socket_close(&mut self, impl core::convert::Into<alloc::string::String>)
+pub fn rustnative_web::client::Effects<M>::socket_open(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::ops::function::Fn(rustnative_web::capability::SocketEvent) -> M + core::marker::Send + core::marker::Sync + 'static)
+pub fn rustnative_web::client::Effects<M>::socket_send(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>)
+pub fn rustnative_web::client::Effects<M>::vibrate(&mut self, u32)
+pub fn rustnative_web::client::Effects<M>::worker(&mut self, impl core::convert::Into<alloc::string::String>, &impl serde_core::ser::Serialize, impl core::ops::function::FnOnce(core::result::Result<serde_json::value::Value, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+impl<M: core::marker::Send + 'static> rustnative_web::client::Effects<M>
+pub fn rustnative_web::client::Effects<M>::subscribe<T: serde_core::de::DeserializeOwned + core::marker::Send + 'static>(&mut self, impl core::convert::Into<alloc::string::String>, impl core::ops::function::Fn(T) -> M + core::marker::Send + core::marker::Sync + 'static)
+impl<M> core::default::Default for rustnative_web::client::Effects<M>
+pub fn rustnative_web::client::Effects<M>::default() -> Self
+impl<M> core::fmt::Debug for rustnative_web::client::Effects<M>
+pub fn rustnative_web::client::Effects<M>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<M> core::marker::Forget for rustnative_web::client::Effects<M>
+impl<M> core::marker::Freeze for rustnative_web::client::Effects<M>
+impl<M> core::marker::Move for rustnative_web::client::Effects<M>
+impl<M> core::marker::Send for rustnative_web::client::Effects<M>
+impl<M> !core::marker::Sync for rustnative_web::client::Effects<M>
+impl<M> core::marker::Unpin for rustnative_web::client::Effects<M>
+impl<M> core::marker::UnsafeUnpin for rustnative_web::client::Effects<M>
+impl<M> !core::panic::unwind_safe::RefUnwindSafe for rustnative_web::client::Effects<M>
+impl<M> !core::panic::unwind_safe::UnwindSafe for rustnative_web::client::Effects<M>
+pub struct rustnative_web::client::Island
+pub rustnative_web::client::Island::kind: rustnative_web::client::IslandKind
+pub rustnative_web::client::Island::owner: rustnative_core::identity::ComponentId
+pub rustnative_web::client::Island::persist: bool
+pub rustnative_web::client::Island::placed_by: core::option::Option<rustnative_core::identity::ComponentId>
+pub rustnative_web::client::Island::state: serde_json::value::Value
+impl core::clone::Clone for rustnative_web::client::Island
+pub fn rustnative_web::client::Island::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_web::client::Island
+pub fn rustnative_web::client::Island::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::client::Island
+pub fn rustnative_web::client::Island::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::client::Island
+impl core::marker::Forget for rustnative_web::client::Island
+impl core::marker::Freeze for rustnative_web::client::Island
+impl core::marker::Move for rustnative_web::client::Island
+impl core::marker::Send for rustnative_web::client::Island
+impl core::marker::Sync for rustnative_web::client::Island
+impl core::marker::Unpin for rustnative_web::client::Island
+impl core::marker::UnsafeUnpin for rustnative_web::client::Island
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::client::Island
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::client::Island
+pub struct rustnative_web::client::ServerRender
+impl rustnative_web::client::ServerRender
+pub fn rustnative_web::client::ServerRender::dynamic_count(&self) -> usize
+pub fn rustnative_web::client::ServerRender::is_dynamic(&self) -> bool
+pub fn rustnative_web::client::ServerRender::islands(&self) -> alloc::vec::Vec<rustnative_web::client::Island>
+pub fn rustnative_web::client::ServerRender::new() -> Self
+pub fn rustnative_web::client::ServerRender::note_dynamic(&self, rustnative_core::identity::ComponentId)
+pub fn rustnative_web::client::ServerRender::register(&self, rustnative_web::client::Island)
+impl core::default::Default for rustnative_web::client::ServerRender
+pub fn rustnative_web::client::ServerRender::default() -> Self
+impl core::fmt::Debug for rustnative_web::client::ServerRender
+pub fn rustnative_web::client::ServerRender::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_web::client::ServerRender
+impl !core::marker::Freeze for rustnative_web::client::ServerRender
+impl core::marker::Move for rustnative_web::client::ServerRender
+impl core::marker::Send for rustnative_web::client::ServerRender
+impl core::marker::Sync for rustnative_web::client::ServerRender
+impl core::marker::Unpin for rustnative_web::client::ServerRender
+impl core::marker::UnsafeUnpin for rustnative_web::client::ServerRender
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::client::ServerRender
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::client::ServerRender
+pub struct rustnative_web::client::Topics
+impl rustnative_web::client::Topics
+pub fn rustnative_web::client::Topics::get(&self, &str) -> core::option::Option<serde_json::value::Value>
+pub fn rustnative_web::client::Topics::publish(&self, &str, serde_json::value::Value)
+pub fn rustnative_web::client::Topics::subscriber_count(&self, &str) -> usize
+impl core::default::Default for rustnative_web::client::Topics
+pub fn rustnative_web::client::Topics::default() -> Self
+impl core::fmt::Debug for rustnative_web::client::Topics
+pub fn rustnative_web::client::Topics::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_web::client::Topics
+impl !core::marker::Freeze for rustnative_web::client::Topics
+impl core::marker::Move for rustnative_web::client::Topics
+impl core::marker::Send for rustnative_web::client::Topics
+impl core::marker::Sync for rustnative_web::client::Topics
+impl core::marker::Unpin for rustnative_web::client::Topics
+impl core::marker::UnsafeUnpin for rustnative_web::client::Topics
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::client::Topics
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::client::Topics
+pub const rustnative_web::client::MAX_SAFE_INTEGER: i64
+pub trait rustnative_web::client::ClientLogic: core::clone::Clone + core::cmp::PartialEq + serde_core::ser::Serialize + serde_core::de::DeserializeOwned + 'static
+pub type rustnative_web::client::ClientLogic::Message: core::marker::Send + 'static
+pub const rustnative_web::client::ClientLogic::MODULE: &'static rustnative_web::client::ClientModule
+pub fn rustnative_web::client::ClientLogic::init(&mut self, &mut rustnative_web::client::Effects<Self::Message>)
+pub fn rustnative_web::client::ClientLogic::message(&mut self, Self::Message, &mut rustnative_web::client::Effects<Self::Message>)
+pub fn rustnative_web::client::ClientLogic::update(&mut self, rustnative_core::event::Event, &mut rustnative_web::client::Effects<Self::Message>)
+pub fn rustnative_web::client::ClientLogic::view(&self) -> rustnative_core::node::Node
+pub trait rustnative_web::client::Navigate: core::marker::Send + core::marker::Sync
+pub fn rustnative_web::client::Navigate::back(&self)
+pub fn rustnative_web::client::Navigate::navigate(&self, &str)
+pub fn rustnative_web::client::event_from_json(&serde_json::value::Value, &rustnative_core::wire::WireKeys) -> core::option::Option<rustnative_core::event::Event>
+pub fn rustnative_web::client::event_json(&rustnative_core::event::Event) -> core::option::Option<serde_json::value::Value>
+pub fn rustnative_web::client::global_id(rustnative_core::identity::ComponentId, &str) -> rustnative_core::identity::NodeId
+pub fn rustnative_web::client::state_json(&impl serde_core::ser::Serialize) -> core::result::Result<serde_json::value::Value, rustnative_web::client::StateError>
+pub type rustnative_web::client::Persisted<S> = rustnative_web::client::Client<S, true>
+pub mod rustnative_web::css
+pub use rustnative_web::css::condition_json
+pub use rustnative_web::css::declaration_rules
+pub use rustnative_web::css::implies
+pub use rustnative_web::css::is_contextual
+pub use rustnative_web::css::node_declaration_rules
+pub use rustnative_web::css::set_descriptor
+pub enum rustnative_web::css::Container<'a>
+pub rustnative_web::css::Container::Grid(&'a rustnative_core::geometry::grid::GridStyle)
+pub rustnative_web::css::Container::Linear
+pub rustnative_web::css::Container::Linear::align_items: rustnative_types::geometry::Alignment
+pub rustnative_web::css::Container::Linear::gap: u32
+pub rustnative_web::css::Container::Linear::overflow: rustnative_types::geometry::Overflow
+pub rustnative_web::css::Container::Linear::padding: rustnative_types::geometry::EdgeInsets
+pub rustnative_web::css::Container::None
+impl rustnative_web::css::Container<'_>
+pub const fn rustnative_web::css::Container<'_>::column(rustnative_core::geometry::constraints::ColumnStyle) -> Self
+pub const fn rustnative_web::css::Container<'_>::row(rustnative_core::geometry::constraints::RowStyle) -> Self
+impl<'a> core::clone::Clone for rustnative_web::css::Container<'a>
+pub fn rustnative_web::css::Container<'a>::clone(&self) -> Self
+impl<'a> core::cmp::Eq for rustnative_web::css::Container<'a>
+impl<'a> core::cmp::PartialEq for rustnative_web::css::Container<'a>
+pub fn rustnative_web::css::Container<'a>::eq(&self, &Self) -> bool
+impl<'a> core::fmt::Debug for rustnative_web::css::Container<'a>
+pub fn rustnative_web::css::Container<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Copy for rustnative_web::css::Container<'a>
+impl<'a> core::marker::StructuralPartialEq for rustnative_web::css::Container<'a>
+impl<'a> core::marker::Forget for rustnative_web::css::Container<'a>
+impl<'a> core::marker::Freeze for rustnative_web::css::Container<'a>
+impl<'a> core::marker::Move for rustnative_web::css::Container<'a>
+impl<'a> core::marker::Send for rustnative_web::css::Container<'a>
+impl<'a> core::marker::Sync for rustnative_web::css::Container<'a>
+impl<'a> core::marker::Unpin for rustnative_web::css::Container<'a>
+impl<'a> core::marker::UnsafeUnpin for rustnative_web::css::Container<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for rustnative_web::css::Container<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for rustnative_web::css::Container<'a>
+pub enum rustnative_web::css::Display
+pub rustnative_web::css::Display::Element
+pub rustnative_web::css::Display::Flex
+pub rustnative_web::css::Display::Grid
+pub rustnative_web::css::Display::InlineFlex
+impl core::clone::Clone for rustnative_web::css::Display
+pub fn rustnative_web::css::Display::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::css::Display
+impl core::cmp::PartialEq for rustnative_web::css::Display
+pub fn rustnative_web::css::Display::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::css::Display
+pub fn rustnative_web::css::Display::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_web::css::Display
+impl core::marker::StructuralPartialEq for rustnative_web::css::Display
+impl core::marker::Forget for rustnative_web::css::Display
+impl core::marker::Freeze for rustnative_web::css::Display
+impl core::marker::Move for rustnative_web::css::Display
+impl core::marker::Send for rustnative_web::css::Display
+impl core::marker::Sync for rustnative_web::css::Display
+impl core::marker::Unpin for rustnative_web::css::Display
+impl core::marker::UnsafeUnpin for rustnative_web::css::Display
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::css::Display
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::css::Display
+pub enum rustnative_web::css::Flow
+pub rustnative_web::css::Flow::Column(rustnative_types::geometry::Alignment)
+pub rustnative_web::css::Flow::Grid(usize)
+pub rustnative_web::css::Flow::Root
+pub rustnative_web::css::Flow::Row(rustnative_types::geometry::Alignment)
+impl rustnative_web::css::Flow
+pub fn rustnative_web::css::Flow::from_json(&serde_json::value::Value) -> Self
+pub fn rustnative_web::css::Flow::to_json(self) -> serde_json::value::Value
+impl core::clone::Clone for rustnative_web::css::Flow
+pub fn rustnative_web::css::Flow::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::css::Flow
+impl core::cmp::PartialEq for rustnative_web::css::Flow
+pub fn rustnative_web::css::Flow::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::css::Flow
+pub fn rustnative_web::css::Flow::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_web::css::Flow
+impl core::marker::StructuralPartialEq for rustnative_web::css::Flow
+impl core::marker::Forget for rustnative_web::css::Flow
+impl core::marker::Freeze for rustnative_web::css::Flow
+impl core::marker::Move for rustnative_web::css::Flow
+impl core::marker::Send for rustnative_web::css::Flow
+impl core::marker::Sync for rustnative_web::css::Flow
+impl core::marker::Unpin for rustnative_web::css::Flow
+impl core::marker::UnsafeUnpin for rustnative_web::css::Flow
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::css::Flow
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::css::Flow
+pub enum rustnative_web::css::Layer
+pub rustnative_web::css::Layer::Declarations
+pub rustnative_web::css::Layer::Layout
+pub rustnative_web::css::Layer::Node
+pub rustnative_web::css::Layer::Visual
+impl rustnative_web::css::Layer
+pub const fn rustnative_web::css::Layer::prefix(self) -> &'static str
+impl core::clone::Clone for rustnative_web::css::Layer
+pub fn rustnative_web::css::Layer::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::css::Layer
+impl core::cmp::Ord for rustnative_web::css::Layer
+pub fn rustnative_web::css::Layer::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for rustnative_web::css::Layer
+pub fn rustnative_web::css::Layer::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for rustnative_web::css::Layer
+pub fn rustnative_web::css::Layer::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for rustnative_web::css::Layer
+pub fn rustnative_web::css::Layer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_web::css::Layer
+impl core::marker::StructuralPartialEq for rustnative_web::css::Layer
+impl core::marker::Forget for rustnative_web::css::Layer
+impl core::marker::Freeze for rustnative_web::css::Layer
+impl core::marker::Move for rustnative_web::css::Layer
+impl core::marker::Send for rustnative_web::css::Layer
+impl core::marker::Sync for rustnative_web::css::Layer
+impl core::marker::Unpin for rustnative_web::css::Layer
+impl core::marker::UnsafeUnpin for rustnative_web::css::Layer
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::css::Layer
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::css::Layer
+pub struct rustnative_web::css::StyleSheet
+impl rustnative_web::css::StyleSheet
+pub fn rustnative_web::css::StyleSheet::add(&mut self, rustnative_web::css::Layer, &str) -> alloc::string::String
+pub fn rustnative_web::css::StyleSheet::classes(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
+pub fn rustnative_web::css::StyleSheet::css(&self, &rustnative_core::style::theme::Theme) -> alloc::string::String
+pub fn rustnative_web::css::StyleSheet::entries(&self) -> alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+pub fn rustnative_web::css::StyleSheet::is_empty(&self) -> bool
+pub fn rustnative_web::css::StyleSheet::layout(&mut self, &str) -> core::option::Option<alloc::string::String>
+pub fn rustnative_web::css::StyleSheet::merge(&mut self, Self)
+pub fn rustnative_web::css::StyleSheet::new() -> Self
+pub fn rustnative_web::css::StyleSheet::note_token(&mut self, &str)
+pub fn rustnative_web::css::StyleSheet::note_tokens(&mut self, rustnative_style::model::DeclarationSet)
+pub fn rustnative_web::css::StyleSheet::rules_css(&self) -> alloc::string::String
+pub fn rustnative_web::css::StyleSheet::token_css(&self, &rustnative_core::style::theme::Theme) -> alloc::string::String
+impl core::clone::Clone for rustnative_web::css::StyleSheet
+pub fn rustnative_web::css::StyleSheet::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::css::StyleSheet
+impl core::cmp::PartialEq for rustnative_web::css::StyleSheet
+pub fn rustnative_web::css::StyleSheet::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_web::css::StyleSheet
+pub fn rustnative_web::css::StyleSheet::default() -> Self
+impl core::fmt::Debug for rustnative_web::css::StyleSheet
+pub fn rustnative_web::css::StyleSheet::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::css::StyleSheet
+impl core::marker::Forget for rustnative_web::css::StyleSheet
+impl core::marker::Freeze for rustnative_web::css::StyleSheet
+impl core::marker::Move for rustnative_web::css::StyleSheet
+impl core::marker::Send for rustnative_web::css::StyleSheet
+impl core::marker::Sync for rustnative_web::css::StyleSheet
+impl core::marker::Unpin for rustnative_web::css::StyleSheet
+impl core::marker::UnsafeUnpin for rustnative_web::css::StyleSheet
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::css::StyleSheet
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::css::StyleSheet
+pub const rustnative_web::css::BASE_CSS: &str
+pub const rustnative_web::css::LAYER_ORDER: &str
+pub fn rustnative_web::css::fixed3(f32) -> alloc::string::String
+pub fn rustnative_web::css::layout_css(&rustnative_core::geometry::constraints::LayoutStyle, rustnative_web::css::Flow, &rustnative_web::css::Container<'_>) -> alloc::string::String
+pub fn rustnative_web::css::node_rules(&rustnative_core::geometry::constraints::LayoutStyle, rustnative_web::css::Flow, &[rustnative_style::model::DeclarationSet], rustnative_web::css::Display) -> core::option::Option<alloc::string::String>
+pub fn rustnative_web::css::state_rules(&rustnative_core::style::theme::StateStyles) -> alloc::string::String
+pub fn rustnative_web::css::theme_css(&rustnative_core::style::theme::Theme) -> alloc::string::String
+pub fn rustnative_web::css::visual_rules(&rustnative_core::style::theme::VisualStyle, f32, core::option::Option<rustnative_core::input::cursor::Cursor>) -> core::option::Option<alloc::string::String>
+pub mod rustnative_web::dom
+pub enum rustnative_web::dom::Child
+pub rustnative_web::dom::Child::Element(rustnative_web::dom::Element)
+pub rustnative_web::dom::Child::Text(alloc::string::String)
+impl core::clone::Clone for rustnative_web::dom::Child
+pub fn rustnative_web::dom::Child::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::dom::Child
+impl core::cmp::PartialEq for rustnative_web::dom::Child
+pub fn rustnative_web::dom::Child::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::dom::Child
+pub fn rustnative_web::dom::Child::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::dom::Child
+impl serde_core::ser::Serialize for rustnative_web::dom::Child
+pub fn rustnative_web::dom::Child::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_web::dom::Child
+pub fn rustnative_web::dom::Child::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_web::dom::Child
+impl core::marker::Freeze for rustnative_web::dom::Child
+impl core::marker::Move for rustnative_web::dom::Child
+impl core::marker::Send for rustnative_web::dom::Child
+impl core::marker::Sync for rustnative_web::dom::Child
+impl core::marker::Unpin for rustnative_web::dom::Child
+impl core::marker::UnsafeUnpin for rustnative_web::dom::Child
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::dom::Child
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::dom::Child
+pub struct rustnative_web::dom::Element
+pub rustnative_web::dom::Element::attrs: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+pub rustnative_web::dom::Element::children: alloc::vec::Vec<rustnative_web::dom::Child>
+pub rustnative_web::dom::Element::key: core::option::Option<alloc::string::String>
+pub rustnative_web::dom::Element::tag: alloc::string::String
+impl rustnative_web::dom::Element
+pub fn rustnative_web::dom::Element::attr(self, &str, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn rustnative_web::dom::Element::child(self, Self) -> Self
+pub fn rustnative_web::dom::Element::flag(self, &str, bool) -> Self
+pub fn rustnative_web::dom::Element::get(&self, &str) -> core::option::Option<&str>
+pub fn rustnative_web::dom::Element::is_secret(&self, &str) -> bool
+pub fn rustnative_web::dom::Element::new(&str) -> Self
+pub fn rustnative_web::dom::Element::set(&mut self, &str, impl core::convert::Into<alloc::string::String>)
+pub fn rustnative_web::dom::Element::text(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn rustnative_web::dom::Element::walk(&self, &mut impl core::ops::function::FnMut(&Self))
+impl core::clone::Clone for rustnative_web::dom::Element
+pub fn rustnative_web::dom::Element::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::dom::Element
+impl core::cmp::PartialEq for rustnative_web::dom::Element
+pub fn rustnative_web::dom::Element::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::dom::Element
+pub fn rustnative_web::dom::Element::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::dom::Element
+impl serde_core::ser::Serialize for rustnative_web::dom::Element
+pub fn rustnative_web::dom::Element::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_web::dom::Element
+pub fn rustnative_web::dom::Element::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_web::dom::Element
+impl core::marker::Freeze for rustnative_web::dom::Element
+impl core::marker::Move for rustnative_web::dom::Element
+impl core::marker::Send for rustnative_web::dom::Element
+impl core::marker::Sync for rustnative_web::dom::Element
+impl core::marker::Unpin for rustnative_web::dom::Element
+impl core::marker::UnsafeUnpin for rustnative_web::dom::Element
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::dom::Element
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::dom::Element
+pub struct rustnative_web::dom::Marks
+pub rustnative_web::dom::Marks::client_only: bool
+pub rustnative_web::dom::Marks::csrf: alloc::string::String
+pub rustnative_web::dom::Marks::images: core::option::Option<(alloc::rcs::arc::Arc<rustnative_web::image::ImageStore>, alloc::string::String)>
+pub rustnative_web::dom::Marks::islands: std::collections::hash::map::HashMap<rustnative_core::identity::ComponentId, usize>
+pub rustnative_web::dom::Marks::live: std::collections::hash::set::HashSet<rustnative_core::identity::ComponentId>
+pub rustnative_web::dom::Marks::names: std::collections::hash::map::HashMap<rustnative_core::identity::ComponentId, rustnative_core::wire::ComponentNames>
+pub rustnative_web::dom::Marks::notes: std::collections::hash::map::HashMap<rustnative_core::identity::NodeId, rustnative_web::client::Note>
+pub rustnative_web::dom::Marks::paths: std::collections::hash::map::HashMap<rustnative_core::identity::ComponentId, alloc::string::String>
+impl core::clone::Clone for rustnative_web::dom::Marks
+pub fn rustnative_web::dom::Marks::clone(&self) -> Self
+impl core::default::Default for rustnative_web::dom::Marks
+pub fn rustnative_web::dom::Marks::default() -> Self
+impl core::fmt::Debug for rustnative_web::dom::Marks
+pub fn rustnative_web::dom::Marks::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_web::dom::Marks
+impl core::marker::Freeze for rustnative_web::dom::Marks
+impl core::marker::Move for rustnative_web::dom::Marks
+impl core::marker::Send for rustnative_web::dom::Marks
+impl core::marker::Sync for rustnative_web::dom::Marks
+impl core::marker::Unpin for rustnative_web::dom::Marks
+impl core::marker::UnsafeUnpin for rustnative_web::dom::Marks
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::dom::Marks
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::dom::Marks
+pub struct rustnative_web::dom::Realizer<'a>
+impl<'a> rustnative_web::dom::Realizer<'a>
+pub fn rustnative_web::dom::Realizer<'a>::element(&mut self, &rustnative_core::node::Node, rustnative_web::css::Flow) -> rustnative_web::dom::Element
+pub fn rustnative_web::dom::Realizer<'a>::element_id(&self, rustnative_core::identity::NodeId) -> alloc::string::String
+pub fn rustnative_web::dom::Realizer<'a>::field_problems(&self) -> &[alloc::string::String]
+pub fn rustnative_web::dom::Realizer<'a>::image_files(&self) -> alloc::vec::Vec<rustnative_web::image::ImageFiles>
+pub fn rustnative_web::dom::Realizer<'a>::island(&mut self, &rustnative_core::node::Node, &serde_json::value::Value) -> rustnative_web::dom::Element
+pub fn rustnative_web::dom::Realizer<'a>::island_flows(&self) -> alloc::vec::Vec<(usize, serde_json::value::Value)>
+pub fn rustnative_web::dom::Realizer<'a>::new(&'a mut rustnative_web::css::StyleSheet, &str, &rustnative_core::node::Node) -> Self
+pub fn rustnative_web::dom::Realizer<'a>::root(&mut self, &rustnative_core::node::Node) -> rustnative_web::dom::Element
+pub fn rustnative_web::dom::Realizer<'a>::with_marks(&'a mut rustnative_web::css::StyleSheet, &str, &rustnative_core::node::Node, &rustnative_web::dom::Marks) -> Self
+impl core::fmt::Debug for rustnative_web::dom::Realizer<'_>
+pub fn rustnative_web::dom::Realizer<'_>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Forget for rustnative_web::dom::Realizer<'a>
+impl<'a> !core::marker::Freeze for rustnative_web::dom::Realizer<'a>
+impl<'a> core::marker::Move for rustnative_web::dom::Realizer<'a>
+impl<'a> core::marker::Send for rustnative_web::dom::Realizer<'a>
+impl<'a> !core::marker::Sync for rustnative_web::dom::Realizer<'a>
+impl<'a> core::marker::Unpin for rustnative_web::dom::Realizer<'a>
+impl<'a> core::marker::UnsafeUnpin for rustnative_web::dom::Realizer<'a>
+impl<'a> !core::panic::unwind_safe::RefUnwindSafe for rustnative_web::dom::Realizer<'a>
+impl<'a> !core::panic::unwind_safe::UnwindSafe for rustnative_web::dom::Realizer<'a>
+pub const fn rustnative_web::dom::column_flow(rustnative_types::geometry::Alignment) -> rustnative_web::css::Flow
+pub mod rustnative_web::element
+pub struct rustnative_web::element::CustomElement
+impl rustnative_web::element::CustomElement
+pub fn rustnative_web::element::CustomElement::fields(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn rustnative_web::element::CustomElement::files(&self) -> alloc::vec::Vec<(alloc::string::String, alloc::vec::Vec<u8>)>
+pub fn rustnative_web::element::CustomElement::new<S: rustnative_web::client::ClientLogic + core::default::Default>(&str) -> Self
+pub fn rustnative_web::element::CustomElement::script(&self) -> alloc::string::String
+pub fn rustnative_web::element::CustomElement::tag(&self) -> &str
+impl core::clone::Clone for rustnative_web::element::CustomElement
+pub fn rustnative_web::element::CustomElement::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_web::element::CustomElement
+pub fn rustnative_web::element::CustomElement::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_web::element::CustomElement
+impl core::marker::Freeze for rustnative_web::element::CustomElement
+impl core::marker::Move for rustnative_web::element::CustomElement
+impl core::marker::Send for rustnative_web::element::CustomElement
+impl core::marker::Sync for rustnative_web::element::CustomElement
+impl core::marker::Unpin for rustnative_web::element::CustomElement
+impl core::marker::UnsafeUnpin for rustnative_web::element::CustomElement
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::element::CustomElement
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::element::CustomElement
+pub mod rustnative_web::export
+pub struct rustnative_web::export::Report
+pub rustnative_web::export::Report::files: alloc::vec::Vec<alloc::string::String>
+pub rustnative_web::export::Report::routes: alloc::vec::Vec<rustnative_web::export::RouteReport>
+impl core::clone::Clone for rustnative_web::export::Report
+pub fn rustnative_web::export::Report::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::export::Report
+impl core::cmp::PartialEq for rustnative_web::export::Report
+pub fn rustnative_web::export::Report::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::export::Report
+pub fn rustnative_web::export::Report::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::export::Report
+impl serde_core::ser::Serialize for rustnative_web::export::Report
+pub fn rustnative_web::export::Report::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Forget for rustnative_web::export::Report
+impl core::marker::Freeze for rustnative_web::export::Report
+impl core::marker::Move for rustnative_web::export::Report
+impl core::marker::Send for rustnative_web::export::Report
+impl core::marker::Sync for rustnative_web::export::Report
+impl core::marker::Unpin for rustnative_web::export::Report
+impl core::marker::UnsafeUnpin for rustnative_web::export::Report
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::export::Report
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::export::Report
+pub struct rustnative_web::export::RouteReport
+pub rustnative_web::export::RouteReport::css_bytes: usize
+pub rustnative_web::export::RouteReport::html_bytes: usize
+pub rustnative_web::export::RouteReport::path: alloc::string::String
+pub rustnative_web::export::RouteReport::script_bytes: usize
+pub rustnative_web::export::RouteReport::wasm_bytes: usize
+impl core::clone::Clone for rustnative_web::export::RouteReport
+pub fn rustnative_web::export::RouteReport::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::export::RouteReport
+impl core::cmp::PartialEq for rustnative_web::export::RouteReport
+pub fn rustnative_web::export::RouteReport::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::export::RouteReport
+pub fn rustnative_web::export::RouteReport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::export::RouteReport
+impl serde_core::ser::Serialize for rustnative_web::export::RouteReport
+pub fn rustnative_web::export::RouteReport::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Forget for rustnative_web::export::RouteReport
+impl core::marker::Freeze for rustnative_web::export::RouteReport
+impl core::marker::Move for rustnative_web::export::RouteReport
+impl core::marker::Send for rustnative_web::export::RouteReport
+impl core::marker::Sync for rustnative_web::export::RouteReport
+impl core::marker::Unpin for rustnative_web::export::RouteReport
+impl core::marker::UnsafeUnpin for rustnative_web::export::RouteReport
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::export::RouteReport
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::export::RouteReport
+pub struct rustnative_web::export::Site
+impl rustnative_web::export::Site
+pub fn rustnative_web::export::Site::export(&self, &std::path::Path) -> core::io::error::Result<rustnative_web::export::Report>
+pub fn rustnative_web::export::Site::font(self, rustnative_web::fonts::Font) -> Self
+pub fn rustnative_web::export::Site::new() -> Self
+pub fn rustnative_web::export::Site::origin(self, &str) -> Self
+pub fn rustnative_web::export::Site::page(self, &str, impl core::ops::function::Fn() -> rustnative_web::page::Page + core::marker::Send + core::marker::Sync + 'static) -> Self
+pub fn rustnative_web::export::Site::permissions_policy(self, &str) -> Self
+pub fn rustnative_web::export::Site::pwa(self, rustnative_web::pwa::Pwa) -> Self
+pub fn rustnative_web::export::Site::render(&self, &str) -> core::option::Option<rustnative_web::page::RenderedPage>
+pub fn rustnative_web::export::Site::routes(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
+pub fn rustnative_web::export::Site::wasm_module(self, &str, alloc::vec::Vec<u8>) -> Self
+impl core::clone::Clone for rustnative_web::export::Site
+pub fn rustnative_web::export::Site::clone(&self) -> Self
+impl core::default::Default for rustnative_web::export::Site
+pub fn rustnative_web::export::Site::default() -> Self
+impl core::fmt::Debug for rustnative_web::export::Site
+pub fn rustnative_web::export::Site::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_web::export::Site
+impl core::marker::Freeze for rustnative_web::export::Site
+impl core::marker::Move for rustnative_web::export::Site
+impl core::marker::Send for rustnative_web::export::Site
+impl core::marker::Sync for rustnative_web::export::Site
+impl core::marker::Unpin for rustnative_web::export::Site
+impl core::marker::UnsafeUnpin for rustnative_web::export::Site
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_web::export::Site
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_web::export::Site
+pub fn rustnative_web::export::export_folder() -> core::option::Option<std::path::PathBuf>
+pub fn rustnative_web::export::run(&rustnative_web::export::Site) -> std::process::ExitCode
+pub mod rustnative_web::fonts
+#[non_exhaustive] pub enum rustnative_web::fonts::FontError
+pub rustnative_web::fonts::FontError::MalformedSubset
+pub rustnative_web::fonts::FontError::NotAFont(rustnative_core::error::AppError)
+pub rustnative_web::fonts::FontError::NotSubset(rustnative_core::error::AppError)
+impl core::clone::Clone for rustnative_web::fonts::FontError
+pub fn rustnative_web::fonts::FontError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::fonts::FontError
+impl core::cmp::PartialEq for rustnative_web::fonts::FontError
+pub fn rustnative_web::fonts::FontError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_web::fonts::FontError
+pub fn rustnative_web::fonts::FontError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for rustnative_web::fonts::FontError
+pub fn rustnative_web::fonts::FontError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_web::fonts::FontError
+pub fn rustnative_web::fonts::FontError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::fonts::FontError
+impl core::marker::Forget for rustnative_web::fonts::FontError
+impl core::marker::Freeze for rustnative_web::fonts::FontError
+impl core::marker::Move for rustnative_web::fonts::FontError
+impl core::marker::Send for rustnative_web::fonts::FontError
+impl core::marker::Sync for rustnative_web::fonts::FontError
+impl core::marker::Unpin for rustnative_web::fonts::FontError
+impl core::marker::UnsafeUnpin for rustnative_web::fonts::FontError
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_web::fonts::FontError
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_web::fonts::FontError
+pub struct rustnative_web::fonts::Font
+impl rustnative_web::fonts::Font
+pub fn rustnative_web::fonts::Font::face(&self, &str, &str) -> core::result::Result<rustnative_web::fonts::FontFace, rustnative_web::fonts::FontError>
+pub fn rustnative_web::fonts::Font::new(impl core::convert::Into<alloc::string::String>, u16, impl core::convert::Into<alloc::rcs::arc::Arc<[u8]>>) -> core::result::Result<Self, rustnative_web::fonts::FontError>
+pub fn rustnative_web::fonts::Font::subset(&self, &str) -> core::result::Result<alloc::vec::Vec<u8>, rustnative_web::fonts::FontError>
+impl core::clone::Clone for rustnative_web::fonts::Font
+pub fn rustnative_web::fonts::Font::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_web::fonts::Font
+pub fn rustnative_web::fonts::Font::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_web::fonts::Font
+impl core::marker::Freeze for rustnative_web::fonts::Font
+impl core::marker::Move for rustnative_web::fonts::Font
+impl core::marker::Send for rustnative_web::fonts::Font
+impl core::marker::Sync for rustnative_web::fonts::Font
+impl core::marker::Unpin for rustnative_web::fonts::Font
+impl core::marker::UnsafeUnpin for rustnative_web::fonts::Font
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::fonts::Font
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::fonts::Font
+pub struct rustnative_web::fonts::FontFace
+pub rustnative_web::fonts::FontFace::bytes: alloc::vec::Vec<u8>
+pub rustnative_web::fonts::FontFace::css: alloc::string::String
+pub rustnative_web::fonts::FontFace::url: alloc::string::String
+impl core::clone::Clone for rustnative_web::fonts::FontFace
+pub fn rustnative_web::fonts::FontFace::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::fonts::FontFace
+impl core::cmp::PartialEq for rustnative_web::fonts::FontFace
+pub fn rustnative_web::fonts::FontFace::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::fonts::FontFace
+pub fn rustnative_web::fonts::FontFace::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::fonts::FontFace
+impl core::marker::Forget for rustnative_web::fonts::FontFace
+impl core::marker::Freeze for rustnative_web::fonts::FontFace
+impl core::marker::Move for rustnative_web::fonts::FontFace
+impl core::marker::Send for rustnative_web::fonts::FontFace
+impl core::marker::Sync for rustnative_web::fonts::FontFace
+impl core::marker::Unpin for rustnative_web::fonts::FontFace
+impl core::marker::UnsafeUnpin for rustnative_web::fonts::FontFace
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::fonts::FontFace
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::fonts::FontFace
+pub mod rustnative_web::form
+pub fn rustnative_web::form::form<M: core::marker::Send + 'static>(&rustnative_core::component::context::ComponentContext<'_, M>, &str, &str, impl core::iter::traits::collect::IntoIterator<Item = rustnative_core::node::Node>) -> rustnative_core::node::Node
+pub fn rustnative_web::form::link<M: core::marker::Send + 'static>(&rustnative_core::component::context::ComponentContext<'_, M>, &str, &str, &str) -> rustnative_core::node::Node
+pub mod rustnative_web::hash
+pub use rustnative_web::hash::class_name
+pub use rustnative_web::hash::cyrb53
+pub mod rustnative_web::head
+pub struct rustnative_web::head::Head
+impl rustnative_web::head::Head
+pub fn rustnative_web::head::Head::alternate(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn rustnative_web::head::Head::canonical(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn rustnative_web::head::Head::image(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub const fn rustnative_web::head::Head::kind(self, &'static str) -> Self
+pub fn rustnative_web::head::Head::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn rustnative_web::head::Head::render(&self, &str) -> alloc::string::String
+pub fn rustnative_web::head::Head::structured_data(self, serde_json::value::Value) -> Self
+pub fn rustnative_web::head::Head::title(&self) -> &str
+pub fn rustnative_web::head::Head::to_json(&self) -> serde_json::value::Value
+pub fn rustnative_web::head::Head::validate(&self) -> alloc::vec::Vec<alloc::string::String>
+impl core::clone::Clone for rustnative_web::head::Head
+pub fn rustnative_web::head::Head::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_web::head::Head
+pub fn rustnative_web::head::Head::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::head::Head
+pub fn rustnative_web::head::Head::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::head::Head
+impl core::marker::Forget for rustnative_web::head::Head
+impl core::marker::Freeze for rustnative_web::head::Head
+impl core::marker::Move for rustnative_web::head::Head
+impl core::marker::Send for rustnative_web::head::Head
+impl core::marker::Sync for rustnative_web::head::Head
+impl core::marker::Unpin for rustnative_web::head::Head
+impl core::marker::UnsafeUnpin for rustnative_web::head::Head
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::head::Head
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::head::Head
+pub struct rustnative_web::head::Sitemap
+impl rustnative_web::head::Sitemap
+pub fn rustnative_web::head::Sitemap::new(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn rustnative_web::head::Sitemap::page(self, &str, core::option::Option<&str>) -> Self
+pub fn rustnative_web::head::Sitemap::xml(&self) -> alloc::string::String
+impl core::clone::Clone for rustnative_web::head::Sitemap
+pub fn rustnative_web::head::Sitemap::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::head::Sitemap
+impl core::cmp::PartialEq for rustnative_web::head::Sitemap
+pub fn rustnative_web::head::Sitemap::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::head::Sitemap
+pub fn rustnative_web::head::Sitemap::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::head::Sitemap
+impl core::marker::Forget for rustnative_web::head::Sitemap
+impl core::marker::Freeze for rustnative_web::head::Sitemap
+impl core::marker::Move for rustnative_web::head::Sitemap
+impl core::marker::Send for rustnative_web::head::Sitemap
+impl core::marker::Sync for rustnative_web::head::Sitemap
+impl core::marker::Unpin for rustnative_web::head::Sitemap
+impl core::marker::UnsafeUnpin for rustnative_web::head::Sitemap
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::head::Sitemap
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::head::Sitemap
+pub mod rustnative_web::html
+pub struct rustnative_web::html::SafeUrl(_)
+impl rustnative_web::html::SafeUrl
+pub const rustnative_web::html::SafeUrl::SCHEMES: [&'static str; 4]
+pub fn rustnative_web::html::SafeUrl::as_str(&self) -> &str
+pub fn rustnative_web::html::SafeUrl::parse(&str) -> core::option::Option<Self>
+impl core::clone::Clone for rustnative_web::html::SafeUrl
+pub fn rustnative_web::html::SafeUrl::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::html::SafeUrl
+impl core::cmp::PartialEq for rustnative_web::html::SafeUrl
+pub fn rustnative_web::html::SafeUrl::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::html::SafeUrl
+pub fn rustnative_web::html::SafeUrl::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_web::html::SafeUrl
+pub fn rustnative_web::html::SafeUrl::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for rustnative_web::html::SafeUrl
+impl core::marker::Forget for rustnative_web::html::SafeUrl
+impl core::marker::Freeze for rustnative_web::html::SafeUrl
+impl core::marker::Move for rustnative_web::html::SafeUrl
+impl core::marker::Send for rustnative_web::html::SafeUrl
+impl core::marker::Sync for rustnative_web::html::SafeUrl
+impl core::marker::Unpin for rustnative_web::html::SafeUrl
+impl core::marker::UnsafeUnpin for rustnative_web::html::SafeUrl
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::html::SafeUrl
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::html::SafeUrl
+pub const rustnative_web::html::REFUSED_TAGS: [&str; 19]
+pub fn rustnative_web::html::escape(&str) -> alloc::string::String
+pub fn rustnative_web::html::escape_into(&mut alloc::string::String, &str)
+pub fn rustnative_web::html::json_for_script(&serde_json::value::Value) -> alloc::string::String
+pub fn rustnative_web::html::render(&rustnative_web::dom::Element) -> alloc::string::String
+pub fn rustnative_web::html::render_into(&mut alloc::string::String, &rustnative_web::dom::Element)
+pub mod rustnative_web::image
+pub struct rustnative_web::image::ImageFiles
+pub rustnative_web::image::ImageFiles::name: alloc::string::String
+pub rustnative_web::image::ImageFiles::src: alloc::string::String
+pub rustnative_web::image::ImageFiles::srcset: alloc::string::String
+impl core::clone::Clone for rustnative_web::image::ImageFiles
+pub fn rustnative_web::image::ImageFiles::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::image::ImageFiles
+impl core::cmp::PartialEq for rustnative_web::image::ImageFiles
+pub fn rustnative_web::image::ImageFiles::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::image::ImageFiles
+pub fn rustnative_web::image::ImageFiles::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::image::ImageFiles
+impl core::marker::Forget for rustnative_web::image::ImageFiles
+impl core::marker::Freeze for rustnative_web::image::ImageFiles
+impl core::marker::Move for rustnative_web::image::ImageFiles
+impl core::marker::Send for rustnative_web::image::ImageFiles
+impl core::marker::Sync for rustnative_web::image::ImageFiles
+impl core::marker::Unpin for rustnative_web::image::ImageFiles
+impl core::marker::UnsafeUnpin for rustnative_web::image::ImageFiles
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::image::ImageFiles
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::image::ImageFiles
+pub struct rustnative_web::image::ImageStore
+impl rustnative_web::image::ImageStore
+pub fn rustnative_web::image::ImageStore::add(&self, &rustnative_core::graphics::image::ImageData, &str) -> core::option::Option<rustnative_web::image::ImageFiles>
+pub fn rustnative_web::image::ImageStore::files(&self) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::vec::Vec<u8>>
+pub fn rustnative_web::image::ImageStore::find<'a>(&self, &'a str) -> core::option::Option<(&'a str, bool)>
+pub fn rustnative_web::image::ImageStore::get(&self, &str) -> core::option::Option<alloc::vec::Vec<u8>>
+pub const fn rustnative_web::image::ImageStore::limit(&self) -> usize
+pub fn rustnative_web::image::ImageStore::mark_used(&self, &[rustnative_web::image::ImageFiles])
+pub fn rustnative_web::image::ImageStore::name_live_images_by(&self, [u8; 32])
+pub fn rustnative_web::image::ImageStore::new() -> Self
+pub fn rustnative_web::image::ImageStore::with_limit(usize) -> Self
+impl core::default::Default for rustnative_web::image::ImageStore
+pub fn rustnative_web::image::ImageStore::default() -> Self
+impl core::fmt::Debug for rustnative_web::image::ImageStore
+pub fn rustnative_web::image::ImageStore::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_web::image::ImageStore
+impl !core::marker::Freeze for rustnative_web::image::ImageStore
+impl core::marker::Move for rustnative_web::image::ImageStore
+impl core::marker::Send for rustnative_web::image::ImageStore
+impl core::marker::Sync for rustnative_web::image::ImageStore
+impl core::marker::Unpin for rustnative_web::image::ImageStore
+impl core::marker::UnsafeUnpin for rustnative_web::image::ImageStore
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::image::ImageStore
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::image::ImageStore
+pub struct rustnative_web::image::Variant
+pub rustnative_web::image::Variant::height: u32
+pub rustnative_web::image::Variant::webp: alloc::vec::Vec<u8>
+pub rustnative_web::image::Variant::width: u32
+impl core::clone::Clone for rustnative_web::image::Variant
+pub fn rustnative_web::image::Variant::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::image::Variant
+impl core::cmp::PartialEq for rustnative_web::image::Variant
+pub fn rustnative_web::image::Variant::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::image::Variant
+pub fn rustnative_web::image::Variant::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::image::Variant
+impl core::marker::Forget for rustnative_web::image::Variant
+impl core::marker::Freeze for rustnative_web::image::Variant
+impl core::marker::Move for rustnative_web::image::Variant
+impl core::marker::Send for rustnative_web::image::Variant
+impl core::marker::Sync for rustnative_web::image::Variant
+impl core::marker::Unpin for rustnative_web::image::Variant
+impl core::marker::UnsafeUnpin for rustnative_web::image::Variant
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::image::Variant
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::image::Variant
+pub const rustnative_web::image::INLINE_PIXELS: u32
+pub const rustnative_web::image::STORE_BYTES: usize
+pub fn rustnative_web::image::bytes_held<'a>(impl core::iter::traits::collect::IntoIterator<Item = &'a rustnative_web::image::ImageFiles>) -> usize
+pub fn rustnative_web::image::resize(&rustnative_core::graphics::image::ImageData, u32) -> core::option::Option<rustnative_core::graphics::image::ImageData>
+pub fn rustnative_web::image::variants(&rustnative_core::graphics::image::ImageData) -> alloc::vec::Vec<rustnative_web::image::Variant>
+pub fn rustnative_web::image::webp(&rustnative_core::graphics::image::ImageData) -> core::option::Option<alloc::vec::Vec<u8>>
+pub mod rustnative_web::jsnode
+pub fn rustnative_web::jsnode::accessibility(&rustnative_core::semantics::AccessibilityInfo) -> serde_json::value::Value
+pub fn rustnative_web::jsnode::from_node(&rustnative_core::node::Node) -> serde_json::value::Value
+pub fn rustnative_web::jsnode::visual(&rustnative_core::style::theme::VisualStyle) -> serde_json::value::Value
+pub mod rustnative_web::live
+pub struct rustnative_web::live::Live<C: rustnative_core::component::Component>
+impl<C: rustnative_core::component::Component> rustnative_core::component::Component for rustnative_web::live::Live<C> where <C as rustnative_core::component::Component>::Props: serde_core::ser::Serialize
+pub type rustnative_web::live::Live<C>::Message = ()
+pub type rustnative_web::live::Live<C>::Props = rustnative_web::live::LiveProps<C>
+pub fn rustnative_web::live::Live<C>::new(rustnative_web::live::LiveProps<C>) -> Self
+pub fn rustnative_web::live::Live<C>::props(&self) -> &rustnative_web::live::LiveProps<C>
+pub fn rustnative_web::live::Live<C>::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_web::live::Live<C>::set_props(&mut self, rustnative_web::live::LiveProps<C>)
+pub fn rustnative_web::live::Live<C>::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_web::live::Live<C>::view(&self) -> rustnative_core::node::Node
+impl<C> core::marker::Forget for rustnative_web::live::Live<C>
+impl<C> core::marker::Freeze for rustnative_web::live::Live<C> where <C as rustnative_core::component::Component>::Props: core::marker::Freeze
+impl<C> core::marker::Move for rustnative_web::live::Live<C>
+impl<C> core::marker::Send for rustnative_web::live::Live<C> where <C as rustnative_core::component::Component>::Props: core::marker::Send
+impl<C> core::marker::Sync for rustnative_web::live::Live<C> where <C as rustnative_core::component::Component>::Props: core::marker::Sync
+impl<C> core::marker::Unpin for rustnative_web::live::Live<C> where <C as rustnative_core::component::Component>::Props: core::marker::Unpin
+impl<C> core::marker::UnsafeUnpin for rustnative_web::live::Live<C> where <C as rustnative_core::component::Component>::Props: core::marker::UnsafeUnpin
+impl<C> core::panic::unwind_safe::RefUnwindSafe for rustnative_web::live::Live<C> where <C as rustnative_core::component::Component>::Props: core::panic::unwind_safe::RefUnwindSafe
+impl<C> core::panic::unwind_safe::UnwindSafe for rustnative_web::live::Live<C> where <C as rustnative_core::component::Component>::Props: core::panic::unwind_safe::UnwindSafe
+pub struct rustnative_web::live::LiveImages
+impl rustnative_web::live::LiveImages
+pub fn rustnative_web::live::LiveImages::new(alloc::rcs::arc::Arc<rustnative_web::image::ImageStore>, alloc::string::String, alloc::rcs::arc::Arc<(dyn core::ops::function::Fn(&str) + core::marker::Send + core::marker::Sync)>) -> Self
+impl core::clone::Clone for rustnative_web::live::LiveImages
+pub fn rustnative_web::live::LiveImages::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_web::live::LiveImages
+pub fn rustnative_web::live::LiveImages::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_web::live::LiveImages
+impl core::marker::Freeze for rustnative_web::live::LiveImages
+impl core::marker::Move for rustnative_web::live::LiveImages
+impl core::marker::Send for rustnative_web::live::LiveImages
+impl core::marker::Sync for rustnative_web::live::LiveImages
+impl core::marker::Unpin for rustnative_web::live::LiveImages
+impl core::marker::UnsafeUnpin for rustnative_web::live::LiveImages
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_web::live::LiveImages
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_web::live::LiveImages
+pub struct rustnative_web::live::LiveProps<C: rustnative_core::component::Component>
+pub rustnative_web::live::LiveProps::props: <C as rustnative_core::component::Component>::Props
+pub rustnative_web::live::LiveProps::then: core::option::Option<&'static rustnative_web::client::ClientModule>
+pub rustnative_web::live::LiveProps::url: alloc::string::String
+impl<C: rustnative_core::component::Component> rustnative_web::live::LiveProps<C>
+pub fn rustnative_web::live::LiveProps<C>::here(&str, <C as rustnative_core::component::Component>::Props) -> Self
+pub fn rustnative_web::live::LiveProps<C>::server(impl core::convert::Into<alloc::string::String>, <C as rustnative_core::component::Component>::Props) -> Self
+impl<S: rustnative_web::client::ClientLogic> rustnative_web::live::LiveProps<rustnative_web::client::Client<S>>
+pub fn rustnative_web::live::LiveProps<rustnative_web::client::Client<S>>::auto(impl core::convert::Into<alloc::string::String>, S) -> Self
+pub fn rustnative_web::live::LiveProps<rustnative_web::client::Client<S>>::auto_here(&str, S) -> Self
+impl<C: rustnative_core::component::Component> core::clone::Clone for rustnative_web::live::LiveProps<C>
+pub fn rustnative_web::live::LiveProps<C>::clone(&self) -> Self
+impl<C: rustnative_core::component::Component> core::cmp::PartialEq for rustnative_web::live::LiveProps<C>
+pub fn rustnative_web::live::LiveProps<C>::eq(&self, &Self) -> bool
+impl<C> core::marker::Forget for rustnative_web::live::LiveProps<C>
+impl<C> core::marker::Freeze for rustnative_web::live::LiveProps<C> where <C as rustnative_core::component::Component>::Props: core::marker::Freeze
+impl<C> core::marker::Move for rustnative_web::live::LiveProps<C>
+impl<C> core::marker::Send for rustnative_web::live::LiveProps<C> where <C as rustnative_core::component::Component>::Props: core::marker::Send
+impl<C> core::marker::Sync for rustnative_web::live::LiveProps<C> where <C as rustnative_core::component::Component>::Props: core::marker::Sync
+impl<C> core::marker::Unpin for rustnative_web::live::LiveProps<C> where <C as rustnative_core::component::Component>::Props: core::marker::Unpin
+impl<C> core::marker::UnsafeUnpin for rustnative_web::live::LiveProps<C> where <C as rustnative_core::component::Component>::Props: core::marker::UnsafeUnpin
+impl<C> core::panic::unwind_safe::RefUnwindSafe for rustnative_web::live::LiveProps<C> where <C as rustnative_core::component::Component>::Props: core::panic::unwind_safe::RefUnwindSafe
+impl<C> core::panic::unwind_safe::UnwindSafe for rustnative_web::live::LiveProps<C> where <C as rustnative_core::component::Component>::Props: core::panic::unwind_safe::UnwindSafe
+pub const rustnative_web::live::PART: &str
+pub fn rustnative_web::live::encode(&rustnative_core::node::Node, &rustnative_core::wire::ComponentNames, &serde_json::value::Value, core::option::Option<&mut rustnative_web::live::LiveImages>) -> serde_json::value::Value
+pub mod rustnative_web::mappers
+#[non_exhaustive] pub enum rustnative_web::mappers::MappedProperty
+pub rustnative_web::mappers::MappedProperty::Accessibility
+pub rustnative_web::mappers::MappedProperty::Style
+pub rustnative_web::mappers::MappedProperty::Text
+pub rustnative_web::mappers::MappedProperty::Visibility
+impl core::clone::Clone for rustnative_web::mappers::MappedProperty
+pub fn rustnative_web::mappers::MappedProperty::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::mappers::MappedProperty
+impl core::cmp::PartialEq for rustnative_web::mappers::MappedProperty
+pub fn rustnative_web::mappers::MappedProperty::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::mappers::MappedProperty
+pub fn rustnative_web::mappers::MappedProperty::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_web::mappers::MappedProperty
+pub fn rustnative_web::mappers::MappedProperty::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_web::mappers::MappedProperty
+impl core::marker::StructuralPartialEq for rustnative_web::mappers::MappedProperty
+impl core::marker::Forget for rustnative_web::mappers::MappedProperty
+impl core::marker::Freeze for rustnative_web::mappers::MappedProperty
+impl core::marker::Move for rustnative_web::mappers::MappedProperty
+impl core::marker::Send for rustnative_web::mappers::MappedProperty
+impl core::marker::Sync for rustnative_web::mappers::MappedProperty
+impl core::marker::Unpin for rustnative_web::mappers::MappedProperty
+impl core::marker::UnsafeUnpin for rustnative_web::mappers::MappedProperty
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::mappers::MappedProperty
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::mappers::MappedProperty
+pub enum rustnative_web::mappers::MapperMode
+pub rustnative_web::mappers::MapperMode::Extend
+pub rustnative_web::mappers::MapperMode::Replace
+impl core::clone::Clone for rustnative_web::mappers::MapperMode
+pub fn rustnative_web::mappers::MapperMode::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::mappers::MapperMode
+impl core::cmp::PartialEq for rustnative_web::mappers::MapperMode
+pub fn rustnative_web::mappers::MapperMode::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::mappers::MapperMode
+pub fn rustnative_web::mappers::MapperMode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_web::mappers::MapperMode
+pub fn rustnative_web::mappers::MapperMode::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_web::mappers::MapperMode
+impl core::marker::StructuralPartialEq for rustnative_web::mappers::MapperMode
+impl core::marker::Forget for rustnative_web::mappers::MapperMode
+impl core::marker::Freeze for rustnative_web::mappers::MapperMode
+impl core::marker::Move for rustnative_web::mappers::MapperMode
+impl core::marker::Send for rustnative_web::mappers::MapperMode
+impl core::marker::Sync for rustnative_web::mappers::MapperMode
+impl core::marker::Unpin for rustnative_web::mappers::MapperMode
+impl core::marker::UnsafeUnpin for rustnative_web::mappers::MapperMode
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::mappers::MapperMode
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::mappers::MapperMode
+pub enum rustnative_web::mappers::MapperTarget
+pub rustnative_web::mappers::MapperTarget::Key(alloc::string::String)
+pub rustnative_web::mappers::MapperTarget::Kind(rustnative_core::kind::NodeKind)
+impl core::clone::Clone for rustnative_web::mappers::MapperTarget
+pub fn rustnative_web::mappers::MapperTarget::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::mappers::MapperTarget
+impl core::cmp::PartialEq for rustnative_web::mappers::MapperTarget
+pub fn rustnative_web::mappers::MapperTarget::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::mappers::MapperTarget
+pub fn rustnative_web::mappers::MapperTarget::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_web::mappers::MapperTarget
+pub fn rustnative_web::mappers::MapperTarget::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for rustnative_web::mappers::MapperTarget
+impl core::marker::Forget for rustnative_web::mappers::MapperTarget
+impl core::marker::Freeze for rustnative_web::mappers::MapperTarget
+impl core::marker::Move for rustnative_web::mappers::MapperTarget
+impl core::marker::Send for rustnative_web::mappers::MapperTarget
+impl core::marker::Sync for rustnative_web::mappers::MapperTarget
+impl core::marker::Unpin for rustnative_web::mappers::MapperTarget
+impl core::marker::UnsafeUnpin for rustnative_web::mappers::MapperTarget
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::mappers::MapperTarget
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::mappers::MapperTarget
+pub struct rustnative_web::mappers::MapperContext<'a>
+pub rustnative_web::mappers::MapperContext::element: &'a mut rustnative_web::dom::Element
+pub rustnative_web::mappers::MapperContext::node: &'a rustnative_core::node::Node
+impl<'a> core::fmt::Debug for rustnative_web::mappers::MapperContext<'a>
+pub fn rustnative_web::mappers::MapperContext<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Forget for rustnative_web::mappers::MapperContext<'a>
+impl<'a> core::marker::Freeze for rustnative_web::mappers::MapperContext<'a>
+impl<'a> core::marker::Move for rustnative_web::mappers::MapperContext<'a>
+impl<'a> core::marker::Send for rustnative_web::mappers::MapperContext<'a>
+impl<'a> core::marker::Sync for rustnative_web::mappers::MapperContext<'a>
+impl<'a> core::marker::Unpin for rustnative_web::mappers::MapperContext<'a>
+impl<'a> core::marker::UnsafeUnpin for rustnative_web::mappers::MapperContext<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for rustnative_web::mappers::MapperContext<'a>
+impl<'a> !core::panic::unwind_safe::UnwindSafe for rustnative_web::mappers::MapperContext<'a>
+pub struct rustnative_web::mappers::MapperInfo
+pub rustnative_web::mappers::MapperInfo::mode: rustnative_web::mappers::MapperMode
+pub rustnative_web::mappers::MapperInfo::property: rustnative_web::mappers::MappedProperty
+pub rustnative_web::mappers::MapperInfo::target: rustnative_web::mappers::MapperTarget
+impl core::clone::Clone for rustnative_web::mappers::MapperInfo
+pub fn rustnative_web::mappers::MapperInfo::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::mappers::MapperInfo
+impl core::cmp::PartialEq for rustnative_web::mappers::MapperInfo
+pub fn rustnative_web::mappers::MapperInfo::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::mappers::MapperInfo
+pub fn rustnative_web::mappers::MapperInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::mappers::MapperInfo
+impl core::marker::Forget for rustnative_web::mappers::MapperInfo
+impl core::marker::Freeze for rustnative_web::mappers::MapperInfo
+impl core::marker::Move for rustnative_web::mappers::MapperInfo
+impl core::marker::Send for rustnative_web::mappers::MapperInfo
+impl core::marker::Sync for rustnative_web::mappers::MapperInfo
+impl core::marker::Unpin for rustnative_web::mappers::MapperInfo
+impl core::marker::UnsafeUnpin for rustnative_web::mappers::MapperInfo
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::mappers::MapperInfo
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::mappers::MapperInfo
+pub fn rustnative_web::mappers::active_mappers() -> alloc::vec::Vec<rustnative_web::mappers::MapperInfo>
+pub fn rustnative_web::mappers::clear_mappers()
+pub fn rustnative_web::mappers::register_mapper(rustnative_web::mappers::MapperTarget, rustnative_web::mappers::MappedProperty, rustnative_web::mappers::MapperMode, impl core::ops::function::Fn(&mut rustnative_web::mappers::MapperContext<'_>) + core::marker::Send + core::marker::Sync + 'static)
+pub mod rustnative_web::page
+pub enum rustnative_web::page::Strategy
+pub rustnative_web::page::Strategy::ClientOnly
+pub rustnative_web::page::Strategy::Server
+pub rustnative_web::page::Strategy::Static
+pub rustnative_web::page::Strategy::Streamed
+impl core::clone::Clone for rustnative_web::page::Strategy
+pub fn rustnative_web::page::Strategy::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::page::Strategy
+impl core::cmp::PartialEq for rustnative_web::page::Strategy
+pub fn rustnative_web::page::Strategy::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_web::page::Strategy
+pub fn rustnative_web::page::Strategy::default() -> Self
+impl core::fmt::Debug for rustnative_web::page::Strategy
+pub fn rustnative_web::page::Strategy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_web::page::Strategy
+impl core::marker::StructuralPartialEq for rustnative_web::page::Strategy
+impl core::marker::Forget for rustnative_web::page::Strategy
+impl core::marker::Freeze for rustnative_web::page::Strategy
+impl core::marker::Move for rustnative_web::page::Strategy
+impl core::marker::Send for rustnative_web::page::Strategy
+impl core::marker::Sync for rustnative_web::page::Strategy
+impl core::marker::Unpin for rustnative_web::page::Strategy
+impl core::marker::UnsafeUnpin for rustnative_web::page::Strategy
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::page::Strategy
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::page::Strategy
+pub struct rustnative_web::page::Page
+impl rustnative_web::page::Page
+pub const fn rustnative_web::page::Page::budget(self, core::time::Duration) -> Self
+pub const fn rustnative_web::page::Page::head(&self) -> &rustnative_web::head::Head
+pub const fn rustnative_web::page::Page::is_partial(&self) -> bool
+pub fn rustnative_web::page::Page::lang(self, &str) -> Self
+pub fn rustnative_web::page::Page::new<C: rustnative_core::component::Component>(rustnative_web::head::Head, <C as rustnative_core::component::Component>::Props) -> Self where <C as rustnative_core::component::Component>::Props: core::marker::Send + core::marker::Sync
+pub const fn rustnative_web::page::Page::partial(self) -> Self
+pub const fn rustnative_web::page::Page::render_strategy(&self) -> rustnative_web::page::Strategy
+pub const fn rustnative_web::page::Page::response_status(&self) -> u16
+pub const fn rustnative_web::page::Page::rtl(self, bool) -> Self
+pub const fn rustnative_web::page::Page::status(self, u16) -> Self
+pub const fn rustnative_web::page::Page::strategy(self, rustnative_web::page::Strategy) -> Self
+pub fn rustnative_web::page::Page::theme(self, rustnative_core::style::theme::Theme) -> Self
+impl core::clone::Clone for rustnative_web::page::Page
+pub fn rustnative_web::page::Page::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_web::page::Page
+pub fn rustnative_web::page::Page::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_web::page::Page
+impl core::marker::Freeze for rustnative_web::page::Page
+impl core::marker::Move for rustnative_web::page::Page
+impl core::marker::Send for rustnative_web::page::Page
+impl core::marker::Sync for rustnative_web::page::Page
+impl core::marker::Unpin for rustnative_web::page::Page
+impl core::marker::UnsafeUnpin for rustnative_web::page::Page
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_web::page::Page
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_web::page::Page
+pub struct rustnative_web::page::PageContext
+pub rustnative_web::page::PageContext::assets: alloc::string::String
+pub rustnative_web::page::PageContext::base: alloc::string::String
+pub rustnative_web::page::PageContext::build: alloc::string::String
+pub rustnative_web::page::PageContext::clock: alloc::rcs::arc::Arc<dyn rustnative_core::clock::Clock>
+pub rustnative_web::page::PageContext::dev: bool
+pub rustnative_web::page::PageContext::external_css: bool
+pub rustnative_web::page::PageContext::fonts: alloc::vec::Vec<alloc::rcs::arc::Arc<rustnative_web::fonts::FontFace>>
+pub rustnative_web::page::PageContext::images: core::option::Option<alloc::rcs::arc::Arc<rustnative_web::image::ImageStore>>
+pub rustnative_web::page::PageContext::key_names: rustnative_core::command::KeyNames
+pub rustnative_web::page::PageContext::pwa: core::option::Option<alloc::rcs::arc::Arc<rustnative_web::pwa::Pwa>>
+pub rustnative_web::page::PageContext::request: core::option::Option<rustnative_web::request::RequestInfo>
+pub rustnative_web::page::PageContext::services: rustnative_core::services::Services
+pub rustnative_web::page::PageContext::version: core::option::Option<alloc::string::String>
+pub rustnative_web::page::PageContext::wasm: alloc::rcs::arc::Arc<alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>>
+impl rustnative_web::page::PageContext
+pub fn rustnative_web::page::PageContext::clock(self, alloc::rcs::arc::Arc<dyn rustnative_core::clock::Clock>) -> Self
+pub fn rustnative_web::page::PageContext::new(core::option::Option<rustnative_web::request::RequestInfo>) -> Self
+pub fn rustnative_web::page::PageContext::services(self, rustnative_core::services::Services) -> Self
+impl core::clone::Clone for rustnative_web::page::PageContext
+pub fn rustnative_web::page::PageContext::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_web::page::PageContext
+pub fn rustnative_web::page::PageContext::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_web::page::PageContext
+impl core::marker::Freeze for rustnative_web::page::PageContext
+impl core::marker::Move for rustnative_web::page::PageContext
+impl core::marker::Send for rustnative_web::page::PageContext
+impl core::marker::Sync for rustnative_web::page::PageContext
+impl core::marker::Unpin for rustnative_web::page::PageContext
+impl core::marker::UnsafeUnpin for rustnative_web::page::PageContext
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_web::page::PageContext
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_web::page::PageContext
+pub struct rustnative_web::page::RenderedPage
+pub rustnative_web::page::RenderedPage::dynamic: bool
+pub rustnative_web::page::RenderedPage::html: alloc::string::String
+pub rustnative_web::page::RenderedPage::modules: alloc::vec::Vec<&'static rustnative_web::client::ClientModule>
+pub rustnative_web::page::RenderedPage::status: u16
+pub rustnative_web::page::RenderedPage::stylesheet: core::option::Option<(alloc::string::String, alloc::string::String)>
+pub rustnative_web::page::RenderedPage::wasm: bool
+impl core::clone::Clone for rustnative_web::page::RenderedPage
+pub fn rustnative_web::page::RenderedPage::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_web::page::RenderedPage
+pub fn rustnative_web::page::RenderedPage::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_web::page::RenderedPage
+impl core::marker::Freeze for rustnative_web::page::RenderedPage
+impl core::marker::Move for rustnative_web::page::RenderedPage
+impl core::marker::Send for rustnative_web::page::RenderedPage
+impl core::marker::Sync for rustnative_web::page::RenderedPage
+impl core::marker::Unpin for rustnative_web::page::RenderedPage
+impl core::marker::UnsafeUnpin for rustnative_web::page::RenderedPage
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::page::RenderedPage
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::page::RenderedPage
+pub struct rustnative_web::page::Shell
+pub rustnative_web::page::Shell::holes: alloc::vec::Vec<alloc::string::String>
+impl rustnative_web::page::Shell
+pub fn rustnative_web::page::Shell::html(&self, &str) -> alloc::string::String
+pub fn rustnative_web::page::Shell::images(&self) -> &[rustnative_web::image::ImageFiles]
+impl core::clone::Clone for rustnative_web::page::Shell
+pub fn rustnative_web::page::Shell::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::page::Shell
+impl core::cmp::PartialEq for rustnative_web::page::Shell
+pub fn rustnative_web::page::Shell::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::page::Shell
+pub fn rustnative_web::page::Shell::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::page::Shell
+impl core::marker::Forget for rustnative_web::page::Shell
+impl core::marker::Freeze for rustnative_web::page::Shell
+impl core::marker::Move for rustnative_web::page::Shell
+impl core::marker::Send for rustnative_web::page::Shell
+impl core::marker::Sync for rustnative_web::page::Shell
+impl core::marker::Unpin for rustnative_web::page::Shell
+impl core::marker::UnsafeUnpin for rustnative_web::page::Shell
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::page::Shell
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::page::Shell
+pub fn rustnative_web::page::explain(&rustnative_web::page::Page, &rustnative_web::page::PageContext) -> serde_json::value::Value
+pub fn rustnative_web::page::prerender_shell(&rustnative_web::page::Page, &rustnative_web::page::PageContext) -> rustnative_web::page::Shell
+pub fn rustnative_web::page::render(rustnative_web::page::Page, &rustnative_web::page::PageContext) -> rustnative_web::page::RenderedPage
+pub fn rustnative_web::page::render_streamed(rustnative_web::page::Page, &rustnative_web::page::PageContext, core::option::Option<&rustnative_web::page::Shell>, &mut dyn core::ops::function::FnMut(alloc::string::String) -> bool) -> rustnative_web::page::RenderedPage
+pub mod rustnative_web::pending
+pub fn rustnative_web::pending::pending<M: core::marker::Send + 'static>(&rustnative_core::component::context::ComponentContext<'_, M>, &str, core::option::Option<rustnative_core::node::Node>, impl core::ops::function::FnOnce() -> rustnative_core::node::Node) -> rustnative_core::node::Node
+pub mod rustnative_web::png
+pub fn rustnative_web::png::base64(&[u8]) -> alloc::string::String
+pub fn rustnative_web::png::data_uri(&rustnative_core::graphics::image::ImageData) -> alloc::string::String
+pub fn rustnative_web::png::encode(&rustnative_core::graphics::image::ImageData) -> alloc::vec::Vec<u8>
+pub mod rustnative_web::pwa
+pub struct rustnative_web::pwa::Icon
+pub rustnative_web::pwa::Icon::kind: alloc::string::String
+pub rustnative_web::pwa::Icon::sizes: alloc::string::String
+pub rustnative_web::pwa::Icon::src: alloc::string::String
+impl core::clone::Clone for rustnative_web::pwa::Icon
+pub fn rustnative_web::pwa::Icon::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::pwa::Icon
+impl core::cmp::PartialEq for rustnative_web::pwa::Icon
+pub fn rustnative_web::pwa::Icon::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::pwa::Icon
+pub fn rustnative_web::pwa::Icon::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::pwa::Icon
+impl serde_core::ser::Serialize for rustnative_web::pwa::Icon
+pub fn rustnative_web::pwa::Icon::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_web::pwa::Icon
+pub fn rustnative_web::pwa::Icon::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_web::pwa::Icon
+impl core::marker::Freeze for rustnative_web::pwa::Icon
+impl core::marker::Move for rustnative_web::pwa::Icon
+impl core::marker::Send for rustnative_web::pwa::Icon
+impl core::marker::Sync for rustnative_web::pwa::Icon
+impl core::marker::Unpin for rustnative_web::pwa::Icon
+impl core::marker::UnsafeUnpin for rustnative_web::pwa::Icon
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::pwa::Icon
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::pwa::Icon
+pub struct rustnative_web::pwa::Pwa
+pub rustnative_web::pwa::Pwa::background_color: alloc::string::String
+pub rustnative_web::pwa::Pwa::display: alloc::string::String
+pub rustnative_web::pwa::Pwa::icons: alloc::vec::Vec<rustnative_web::pwa::Icon>
+pub rustnative_web::pwa::Pwa::name: alloc::string::String
+pub rustnative_web::pwa::Pwa::precache: alloc::vec::Vec<alloc::string::String>
+pub rustnative_web::pwa::Pwa::short_name: alloc::string::String
+pub rustnative_web::pwa::Pwa::start_url: alloc::string::String
+pub rustnative_web::pwa::Pwa::theme_color: alloc::string::String
+impl rustnative_web::pwa::Pwa
+pub fn rustnative_web::pwa::Pwa::drawn_icons(&self) -> [(rustnative_web::pwa::Icon, alloc::vec::Vec<u8>); 2]
+pub fn rustnative_web::pwa::Pwa::head(&self, &str) -> alloc::string::String
+pub fn rustnative_web::pwa::Pwa::icon_png(&self, u32) -> alloc::vec::Vec<u8>
+pub fn rustnative_web::pwa::Pwa::icons(&self) -> alloc::vec::Vec<rustnative_web::pwa::Icon>
+pub fn rustnative_web::pwa::Pwa::manifest(&self, &str) -> serde_json::value::Value
+pub fn rustnative_web::pwa::Pwa::new(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn rustnative_web::pwa::Pwa::offline_page(&self) -> alloc::string::String
+pub fn rustnative_web::pwa::Pwa::precache(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn rustnative_web::pwa::Pwa::service_worker(&self, &str, &[alloc::string::String]) -> alloc::string::String
+pub fn rustnative_web::pwa::Pwa::short_name(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn rustnative_web::pwa::Pwa::start_url(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn rustnative_web::pwa::Pwa::theme_color(self, impl core::convert::Into<alloc::string::String>) -> Self
+impl core::clone::Clone for rustnative_web::pwa::Pwa
+pub fn rustnative_web::pwa::Pwa::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::pwa::Pwa
+impl core::cmp::PartialEq for rustnative_web::pwa::Pwa
+pub fn rustnative_web::pwa::Pwa::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_web::pwa::Pwa
+pub fn rustnative_web::pwa::Pwa::default() -> Self
+impl core::fmt::Debug for rustnative_web::pwa::Pwa
+pub fn rustnative_web::pwa::Pwa::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::pwa::Pwa
+impl serde_core::ser::Serialize for rustnative_web::pwa::Pwa
+pub fn rustnative_web::pwa::Pwa::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_web::pwa::Pwa where rustnative_web::pwa::Pwa: core::default::Default
+pub fn rustnative_web::pwa::Pwa::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_web::pwa::Pwa
+impl core::marker::Freeze for rustnative_web::pwa::Pwa
+impl core::marker::Move for rustnative_web::pwa::Pwa
+impl core::marker::Send for rustnative_web::pwa::Pwa
+impl core::marker::Sync for rustnative_web::pwa::Pwa
+impl core::marker::Unpin for rustnative_web::pwa::Pwa
+impl core::marker::UnsafeUnpin for rustnative_web::pwa::Pwa
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::pwa::Pwa
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::pwa::Pwa
+pub const rustnative_web::pwa::OFFLINE: &str
+pub const rustnative_web::pwa::SERVICE_WORKER: &str
+pub mod rustnative_web::request
+#[non_exhaustive] pub enum rustnative_web::request::FormError
+pub rustnative_web::request::FormError::Mismatch(alloc::string::String)
+pub rustnative_web::request::FormError::TooManyFields
+impl core::clone::Clone for rustnative_web::request::FormError
+pub fn rustnative_web::request::FormError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::request::FormError
+impl core::cmp::PartialEq for rustnative_web::request::FormError
+pub fn rustnative_web::request::FormError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_web::request::FormError
+impl core::fmt::Debug for rustnative_web::request::FormError
+pub fn rustnative_web::request::FormError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_web::request::FormError
+pub fn rustnative_web::request::FormError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::request::FormError
+impl core::marker::Forget for rustnative_web::request::FormError
+impl core::marker::Freeze for rustnative_web::request::FormError
+impl core::marker::Move for rustnative_web::request::FormError
+impl core::marker::Send for rustnative_web::request::FormError
+impl core::marker::Sync for rustnative_web::request::FormError
+impl core::marker::Unpin for rustnative_web::request::FormError
+impl core::marker::UnsafeUnpin for rustnative_web::request::FormError
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::request::FormError
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::request::FormError
+pub struct rustnative_web::request::HostLimits
+pub rustnative_web::request::HostLimits::deadline: core::option::Option<core::time::Duration>
+pub rustnative_web::request::HostLimits::filesystem: bool
+pub rustnative_web::request::HostLimits::memory: core::option::Option<u64>
+pub rustnative_web::request::HostLimits::payload_bytes: core::option::Option<u64>
+pub rustnative_web::request::HostLimits::response_bytes: core::option::Option<u64>
+impl core::clone::Clone for rustnative_web::request::HostLimits
+pub fn rustnative_web::request::HostLimits::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::request::HostLimits
+impl core::cmp::PartialEq for rustnative_web::request::HostLimits
+pub fn rustnative_web::request::HostLimits::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_web::request::HostLimits
+pub fn rustnative_web::request::HostLimits::default() -> Self
+impl core::fmt::Debug for rustnative_web::request::HostLimits
+pub fn rustnative_web::request::HostLimits::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::request::HostLimits
+impl core::marker::Forget for rustnative_web::request::HostLimits
+impl core::marker::Freeze for rustnative_web::request::HostLimits
+impl core::marker::Move for rustnative_web::request::HostLimits
+impl core::marker::Send for rustnative_web::request::HostLimits
+impl core::marker::Sync for rustnative_web::request::HostLimits
+impl core::marker::Unpin for rustnative_web::request::HostLimits
+impl core::marker::UnsafeUnpin for rustnative_web::request::HostLimits
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::request::HostLimits
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::request::HostLimits
+pub struct rustnative_web::request::Personal<T>
+impl<T: core::clone::Clone> core::clone::Clone for rustnative_web::request::Personal<T>
+pub fn rustnative_web::request::Personal<T>::clone(&self) -> Self
+impl<T: core::cmp::Eq> core::cmp::Eq for rustnative_web::request::Personal<T>
+impl<T: core::cmp::PartialEq> core::cmp::PartialEq for rustnative_web::request::Personal<T>
+pub fn rustnative_web::request::Personal<T>::eq(&self, &Self) -> bool
+impl<T: core::default::Default> core::default::Default for rustnative_web::request::Personal<T>
+pub fn rustnative_web::request::Personal<T>::default() -> Self
+impl<T> core::convert::From<T> for rustnative_web::request::Personal<T>
+pub fn rustnative_web::request::Personal<T>::from(T) -> Self
+impl<T> core::fmt::Debug for rustnative_web::request::Personal<T>
+pub fn rustnative_web::request::Personal<T>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<T> core::ops::deref::Deref for rustnative_web::request::Personal<T>
+pub type rustnative_web::request::Personal<T>::Target = T
+pub fn rustnative_web::request::Personal<T>::deref(&self) -> &T
+impl<T> core::marker::Forget for rustnative_web::request::Personal<T>
+impl<T> core::marker::Freeze for rustnative_web::request::Personal<T> where T: core::marker::Freeze
+impl<T> core::marker::Move for rustnative_web::request::Personal<T>
+impl<T> core::marker::Send for rustnative_web::request::Personal<T> where T: core::marker::Send
+impl<T> core::marker::Sync for rustnative_web::request::Personal<T> where T: core::marker::Sync
+impl<T> core::marker::Unpin for rustnative_web::request::Personal<T> where T: core::marker::Unpin
+impl<T> core::marker::UnsafeUnpin for rustnative_web::request::Personal<T> where T: core::marker::UnsafeUnpin
+impl<T> core::panic::unwind_safe::RefUnwindSafe for rustnative_web::request::Personal<T> where T: core::panic::unwind_safe::RefUnwindSafe
+impl<T> core::panic::unwind_safe::UnwindSafe for rustnative_web::request::Personal<T> where T: core::panic::unwind_safe::UnwindSafe
+pub struct rustnative_web::request::RequestInfo
+pub rustnative_web::request::RequestInfo::csrf: alloc::string::String
+pub rustnative_web::request::RequestInfo::headers: rustnative_web::request::Personal<alloc::vec::Vec<(alloc::string::String, alloc::string::String)>>
+pub rustnative_web::request::RequestInfo::limits: rustnative_web::request::HostLimits
+pub rustnative_web::request::RequestInfo::nonce: alloc::string::String
+pub rustnative_web::request::RequestInfo::owner: rustnative_web::request::Personal<alloc::string::String>
+pub rustnative_web::request::RequestInfo::params: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+pub rustnative_web::request::RequestInfo::path: alloc::string::String
+pub rustnative_web::request::RequestInfo::query: alloc::string::String
+impl rustnative_web::request::RequestInfo
+pub fn rustnative_web::request::RequestInfo::get(&str) -> Self
+pub fn rustnative_web::request::RequestInfo::header(&self, &str) -> core::option::Option<&str>
+pub fn rustnative_web::request::RequestInfo::is_personal(&self) -> bool
+pub fn rustnative_web::request::RequestInfo::key_names(&self) -> rustnative_core::command::KeyNames
+pub const fn rustnative_web::request::RequestInfo::limits(&self) -> &rustnative_web::request::HostLimits
+pub fn rustnative_web::request::RequestInfo::param(&self, &str) -> core::option::Option<&str>
+pub fn rustnative_web::request::RequestInfo::query_as<T: serde_core::de::DeserializeOwned>(&self) -> core::result::Result<T, rustnative_web::request::FormError>
+pub fn rustnative_web::request::RequestInfo::query_param(&self, &str) -> core::option::Option<alloc::string::String>
+impl core::clone::Clone for rustnative_web::request::RequestInfo
+pub fn rustnative_web::request::RequestInfo::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::request::RequestInfo
+impl core::cmp::PartialEq for rustnative_web::request::RequestInfo
+pub fn rustnative_web::request::RequestInfo::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_web::request::RequestInfo
+pub fn rustnative_web::request::RequestInfo::default() -> Self
+impl core::fmt::Debug for rustnative_web::request::RequestInfo
+pub fn rustnative_web::request::RequestInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::request::RequestInfo
+impl core::marker::Forget for rustnative_web::request::RequestInfo
+impl core::marker::Freeze for rustnative_web::request::RequestInfo
+impl core::marker::Move for rustnative_web::request::RequestInfo
+impl core::marker::Send for rustnative_web::request::RequestInfo
+impl core::marker::Sync for rustnative_web::request::RequestInfo
+impl core::marker::Unpin for rustnative_web::request::RequestInfo
+impl core::marker::UnsafeUnpin for rustnative_web::request::RequestInfo
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::request::RequestInfo
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::request::RequestInfo
+pub const rustnative_web::request::MAX_FIELDS: usize
+pub fn rustnative_web::request::decode(&str) -> alloc::string::String
+pub fn rustnative_web::request::form_pairs(&str) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String)>, rustnative_web::request::FormError>
+pub fn rustnative_web::request::from_pairs<T: serde_core::de::DeserializeOwned>(alloc::vec::Vec<(alloc::string::String, alloc::string::String)>) -> core::result::Result<T, rustnative_web::request::FormError>
+pub fn rustnative_web::request::query_string(&impl serde_core::ser::Serialize) -> alloc::string::String
+pub fn rustnative_web::request::request<M: core::marker::Send + 'static>(&rustnative_core::component::context::ComponentContext<'_, M>) -> core::option::Option<alloc::rcs::arc::Arc<rustnative_web::request::RequestInfo>>
+pub mod rustnative_web::runtime
+pub const rustnative_web::runtime::REBUILD_JS: &str
+pub const rustnative_web::runtime::RUNTIME_INSPECT_JS: &str
+pub const rustnative_web::runtime::RUNTIME_JS: &str
+pub const rustnative_web::runtime::RUNTIME_LIVE_JS: &str
+pub const rustnative_web::runtime::RUNTIME_WASM_JS: &str
+pub const rustnative_web::runtime::SW_JS: &str
+pub fn rustnative_web::runtime::hash() -> &'static str
+pub fn rustnative_web::runtime::runtime_inspect_url(&str) -> alloc::string::String
+pub fn rustnative_web::runtime::runtime_live_url(&str) -> alloc::string::String
+pub fn rustnative_web::runtime::runtime_url(&str) -> alloc::string::String
+pub fn rustnative_web::runtime::runtime_wasm_url(&str) -> alloc::string::String
+pub fn rustnative_web::runtime::worker_js() -> alloc::string::String
+pub fn rustnative_web::runtime::worker_url(&str) -> alloc::string::String
+pub mod rustnative_web::svg
+pub fn rustnative_web::svg::draw_list(&rustnative_core::graphics::draw_list::DrawList) -> rustnative_web::dom::Element
+pub mod rustnative_web::wasm
+pub struct rustnative_web::wasm::WasmProps<C: rustnative_core::component::Component>
+pub rustnative_web::wasm::WasmProps::component: &'static str
+pub rustnative_web::wasm::WasmProps::module: &'static str
+pub rustnative_web::wasm::WasmProps::props: <C as rustnative_core::component::Component>::Props
+pub rustnative_web::wasm::WasmProps::worker: bool
+impl<C: rustnative_core::component::Component> rustnative_web::wasm::WasmProps<C>
+pub fn rustnative_web::wasm::WasmProps<C>::in_worker(self) -> Self
+pub const fn rustnative_web::wasm::WasmProps<C>::new(&'static str, &'static str, <C as rustnative_core::component::Component>::Props) -> Self
+impl<C: rustnative_core::component::Component> core::clone::Clone for rustnative_web::wasm::WasmProps<C>
+pub fn rustnative_web::wasm::WasmProps<C>::clone(&self) -> Self
+impl<C: rustnative_core::component::Component> core::cmp::PartialEq for rustnative_web::wasm::WasmProps<C>
+pub fn rustnative_web::wasm::WasmProps<C>::eq(&self, &Self) -> bool
+impl<C> core::marker::Forget for rustnative_web::wasm::WasmProps<C>
+impl<C> core::marker::Freeze for rustnative_web::wasm::WasmProps<C> where <C as rustnative_core::component::Component>::Props: core::marker::Freeze
+impl<C> core::marker::Move for rustnative_web::wasm::WasmProps<C>
+impl<C> core::marker::Send for rustnative_web::wasm::WasmProps<C> where <C as rustnative_core::component::Component>::Props: core::marker::Send
+impl<C> core::marker::Sync for rustnative_web::wasm::WasmProps<C> where <C as rustnative_core::component::Component>::Props: core::marker::Sync
+impl<C> core::marker::Unpin for rustnative_web::wasm::WasmProps<C> where <C as rustnative_core::component::Component>::Props: core::marker::Unpin
+impl<C> core::marker::UnsafeUnpin for rustnative_web::wasm::WasmProps<C> where <C as rustnative_core::component::Component>::Props: core::marker::UnsafeUnpin
+impl<C> core::panic::unwind_safe::RefUnwindSafe for rustnative_web::wasm::WasmProps<C> where <C as rustnative_core::component::Component>::Props: core::panic::unwind_safe::RefUnwindSafe
+impl<C> core::panic::unwind_safe::UnwindSafe for rustnative_web::wasm::WasmProps<C> where <C as rustnative_core::component::Component>::Props: core::panic::unwind_safe::UnwindSafe
+pub struct rustnative_web::wasm::WasmSubtree<C: rustnative_core::component::Component>
+impl<C: rustnative_core::component::Component> rustnative_core::component::Component for rustnative_web::wasm::WasmSubtree<C> where <C as rustnative_core::component::Component>::Props: serde_core::ser::Serialize
+pub type rustnative_web::wasm::WasmSubtree<C>::Message = ()
+pub type rustnative_web::wasm::WasmSubtree<C>::Props = rustnative_web::wasm::WasmProps<C>
+pub fn rustnative_web::wasm::WasmSubtree<C>::new(rustnative_web::wasm::WasmProps<C>) -> Self
+pub fn rustnative_web::wasm::WasmSubtree<C>::props(&self) -> &rustnative_web::wasm::WasmProps<C>
+pub fn rustnative_web::wasm::WasmSubtree<C>::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_web::wasm::WasmSubtree<C>::set_props(&mut self, rustnative_web::wasm::WasmProps<C>)
+pub fn rustnative_web::wasm::WasmSubtree<C>::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_web::wasm::WasmSubtree<C>::view(&self) -> rustnative_core::node::Node
+impl<C> core::marker::Forget for rustnative_web::wasm::WasmSubtree<C>
+impl<C> core::marker::Freeze for rustnative_web::wasm::WasmSubtree<C> where <C as rustnative_core::component::Component>::Props: core::marker::Freeze
+impl<C> core::marker::Move for rustnative_web::wasm::WasmSubtree<C>
+impl<C> core::marker::Send for rustnative_web::wasm::WasmSubtree<C> where <C as rustnative_core::component::Component>::Props: core::marker::Send
+impl<C> core::marker::Sync for rustnative_web::wasm::WasmSubtree<C> where <C as rustnative_core::component::Component>::Props: core::marker::Sync
+impl<C> core::marker::Unpin for rustnative_web::wasm::WasmSubtree<C> where <C as rustnative_core::component::Component>::Props: core::marker::Unpin
+impl<C> core::marker::UnsafeUnpin for rustnative_web::wasm::WasmSubtree<C> where <C as rustnative_core::component::Component>::Props: core::marker::UnsafeUnpin
+impl<C> core::panic::unwind_safe::RefUnwindSafe for rustnative_web::wasm::WasmSubtree<C> where <C as rustnative_core::component::Component>::Props: core::panic::unwind_safe::RefUnwindSafe
+impl<C> core::panic::unwind_safe::UnwindSafe for rustnative_web::wasm::WasmSubtree<C> where <C as rustnative_core::component::Component>::Props: core::panic::unwind_safe::UnwindSafe
+pub fn rustnative_web::wasm::module_file(&str, &[u8]) -> alloc::string::String
+pub macro rustnative_web::wasm_subtree!
+pub enum rustnative_web::Strategy
+pub rustnative_web::Strategy::ClientOnly
+pub rustnative_web::Strategy::Server
+pub rustnative_web::Strategy::Static
+pub rustnative_web::Strategy::Streamed
+impl core::clone::Clone for rustnative_web::page::Strategy
+pub fn rustnative_web::page::Strategy::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::page::Strategy
+impl core::cmp::PartialEq for rustnative_web::page::Strategy
+pub fn rustnative_web::page::Strategy::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_web::page::Strategy
+pub fn rustnative_web::page::Strategy::default() -> Self
+impl core::fmt::Debug for rustnative_web::page::Strategy
+pub fn rustnative_web::page::Strategy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_web::page::Strategy
+impl core::marker::StructuralPartialEq for rustnative_web::page::Strategy
+impl core::marker::Forget for rustnative_web::page::Strategy
+impl core::marker::Freeze for rustnative_web::page::Strategy
+impl core::marker::Move for rustnative_web::page::Strategy
+impl core::marker::Send for rustnative_web::page::Strategy
+impl core::marker::Sync for rustnative_web::page::Strategy
+impl core::marker::Unpin for rustnative_web::page::Strategy
+impl core::marker::UnsafeUnpin for rustnative_web::page::Strategy
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::page::Strategy
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::page::Strategy
+pub struct rustnative_web::Client<S: rustnative_web::client::ClientLogic, const PERSIST: bool>
+impl<S: rustnative_web::client::ClientLogic, const PERSIST: bool> rustnative_web::client::Client<S, PERSIST>
+pub const fn rustnative_web::client::Client<S, PERSIST>::state(&self) -> &S
+impl<S: rustnative_web::client::ClientLogic, const PERSIST: bool> rustnative_core::component::Component for rustnative_web::client::Client<S, PERSIST>
+pub type rustnative_web::client::Client<S, PERSIST>::Message = rustnative_web::client::ClientMessage<<S as rustnative_web::client::ClientLogic>::Message>
+pub type rustnative_web::client::Client<S, PERSIST>::Props = S
+pub fn rustnative_web::client::Client<S, PERSIST>::inspect(&self) -> core::option::Option<serde_json::value::Value>
+pub fn rustnative_web::client::Client<S, PERSIST>::message(&mut self, Self::Message)
+pub fn rustnative_web::client::Client<S, PERSIST>::new(S) -> Self
+pub fn rustnative_web::client::Client<S, PERSIST>::props(&self) -> &S
+pub fn rustnative_web::client::Client<S, PERSIST>::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, Self::Message>) -> rustnative_core::node::Node
+pub fn rustnative_web::client::Client<S, PERSIST>::set_props(&mut self, S)
+pub fn rustnative_web::client::Client<S, PERSIST>::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_web::client::Client<S, PERSIST>::view(&self) -> rustnative_core::node::Node
+impl<S, const PERSIST: bool> core::marker::Forget for rustnative_web::client::Client<S, PERSIST>
+impl<S, const PERSIST: bool> core::marker::Freeze for rustnative_web::client::Client<S, PERSIST> where S: core::marker::Freeze
+impl<S, const PERSIST: bool> core::marker::Move for rustnative_web::client::Client<S, PERSIST>
+impl<S, const PERSIST: bool> core::marker::Send for rustnative_web::client::Client<S, PERSIST> where S: core::marker::Send
+impl<S, const PERSIST: bool> !core::marker::Sync for rustnative_web::client::Client<S, PERSIST>
+impl<S, const PERSIST: bool> core::marker::Unpin for rustnative_web::client::Client<S, PERSIST> where S: core::marker::Unpin
+impl<S, const PERSIST: bool> core::marker::UnsafeUnpin for rustnative_web::client::Client<S, PERSIST> where S: core::marker::UnsafeUnpin
+impl<S, const PERSIST: bool> !core::panic::unwind_safe::RefUnwindSafe for rustnative_web::client::Client<S, PERSIST>
+impl<S, const PERSIST: bool> !core::panic::unwind_safe::UnwindSafe for rustnative_web::client::Client<S, PERSIST>
+pub struct rustnative_web::ClientModule
+pub rustnative_web::ClientModule::css: &'static [(&'static str, &'static str)]
+pub rustnative_web::ClientModule::file: &'static str
+pub rustnative_web::ClientModule::js: &'static str
+pub rustnative_web::ClientModule::lines: &'static [u32]
+pub rustnative_web::ClientModule::name: &'static str
+pub rustnative_web::ClientModule::server_fns: &'static [(&'static str, &'static str)]
+pub rustnative_web::ClientModule::tokens: &'static [&'static str]
+impl rustnative_web::client::ClientModule
+pub fn rustnative_web::client::ClientModule::hash(&self) -> alloc::string::String
+pub fn rustnative_web::client::ClientModule::source_map(&self) -> alloc::string::String
+pub fn rustnative_web::client::ClientModule::url(&self, &str) -> alloc::string::String
+impl core::cmp::Eq for rustnative_web::client::ClientModule
+impl core::cmp::PartialEq for rustnative_web::client::ClientModule
+pub fn rustnative_web::client::ClientModule::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::client::ClientModule
+pub fn rustnative_web::client::ClientModule::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_web::client::ClientModule
+impl core::marker::Freeze for rustnative_web::client::ClientModule
+impl core::marker::Move for rustnative_web::client::ClientModule
+impl core::marker::Send for rustnative_web::client::ClientModule
+impl core::marker::Sync for rustnative_web::client::ClientModule
+impl core::marker::Unpin for rustnative_web::client::ClientModule
+impl core::marker::UnsafeUnpin for rustnative_web::client::ClientModule
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::client::ClientModule
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::client::ClientModule
+pub struct rustnative_web::Effects<M>
+impl<M: core::marker::Send + 'static> rustnative_web::client::Effects<M>
+pub fn rustnative_web::client::Effects<M>::after(&mut self, u64, M)
+pub fn rustnative_web::client::Effects<M>::back(&mut self)
+pub fn rustnative_web::client::Effects<M>::call<F: rustnative_core::server_fn::ServerFn>(&mut self, <F as rustnative_core::server_fn::ServerFn>::Input, impl core::ops::function::FnOnce(core::result::Result<<F as rustnative_core::server_fn::ServerFn>::Output, rustnative_core::server_fn::ServerFnError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::copy(&mut self, impl core::convert::Into<alloc::string::String>)
+pub fn rustnative_web::client::Effects<M>::download(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>)
+pub fn rustnative_web::client::Effects<M>::fetch(&mut self, rustnative_core::contracts::HttpRequest, impl core::ops::function::FnOnce(core::result::Result<rustnative_core::contracts::HttpResponse, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::focus(&mut self, impl core::convert::Into<alloc::string::String>)
+pub fn rustnative_web::client::Effects<M>::js(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, serde_json::value::Value, impl core::ops::function::FnOnce(core::result::Result<serde_json::value::Value, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::load<T: serde_core::de::DeserializeOwned + core::marker::Send + 'static>(&mut self, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(core::result::Result<core::option::Option<T>, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::navigate(&mut self, impl core::convert::Into<alloc::string::String>)
+pub fn rustnative_web::client::Effects<M>::new() -> Self
+pub fn rustnative_web::client::Effects<M>::notify(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>)
+pub fn rustnative_web::client::Effects<M>::publish(&mut self, impl core::convert::Into<alloc::string::String>, &impl serde_core::ser::Serialize)
+pub fn rustnative_web::client::Effects<M>::requested(&self) -> &[rustnative_web::client::Effect<M>]
+pub fn rustnative_web::client::Effects<M>::store(&mut self, impl core::convert::Into<alloc::string::String>, &impl serde_core::ser::Serialize, impl core::ops::function::FnOnce(core::result::Result<(), rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::take(&mut self) -> alloc::vec::Vec<rustnative_web::client::Effect<M>>
+impl<M: core::marker::Send + 'static> rustnative_web::client::Effects<M>
+pub fn rustnative_web::client::Effects<M>::bluetooth(&mut self, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(core::result::Result<alloc::string::String, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::cache_get(&mut self, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(core::result::Result<core::option::Option<alloc::string::String>, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::cache_put(&mut self, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(core::result::Result<(), rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::capabilities(&mut self, impl core::ops::function::FnOnce(alloc::vec::Vec<alloc::string::String>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::capture_pointer(&mut self, impl core::convert::Into<alloc::string::String>, u32)
+pub fn rustnative_web::client::Effects<M>::db_get<T: serde_core::de::DeserializeOwned + core::marker::Send + 'static>(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(core::result::Result<core::option::Option<T>, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::db_put(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, &impl serde_core::ser::Serialize, impl core::ops::function::FnOnce(core::result::Result<(), rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::http_get(&mut self, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(core::result::Result<alloc::string::String, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::http_post(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(core::result::Result<alloc::string::String, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::locate(&mut self, impl core::ops::function::FnOnce(core::result::Result<rustnative_web::capability::Position, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::media(&mut self, bool, bool, impl core::ops::function::FnOnce(core::result::Result<alloc::vec::Vec<alloc::string::String>, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::online(&mut self, impl core::ops::function::Fn(bool) -> M + core::marker::Send + core::marker::Sync + 'static)
+pub fn rustnative_web::client::Effects<M>::open_file(&mut self, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(core::result::Result<core::option::Option<rustnative_web::capability::FileData>, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::permission(&mut self, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(rustnative_web::capability::PermissionState) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::read_clipboard(&mut self, impl core::ops::function::FnOnce(core::result::Result<alloc::string::String, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::release_pointer(&mut self, impl core::convert::Into<alloc::string::String>, u32)
+pub fn rustnative_web::client::Effects<M>::request_permission(&mut self, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(rustnative_web::capability::PermissionState) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::save_file(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(core::result::Result<(), rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::sensor(&mut self, impl core::convert::Into<alloc::string::String>, impl core::ops::function::Fn(core::result::Result<alloc::vec::Vec<f64>, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + core::marker::Sync + 'static)
+pub fn rustnative_web::client::Effects<M>::set_caret_area(&mut self, impl core::convert::Into<alloc::string::String>, i32, i32, i32, i32)
+pub fn rustnative_web::client::Effects<M>::share(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::ops::function::FnOnce(core::result::Result<(), rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+pub fn rustnative_web::client::Effects<M>::socket_close(&mut self, impl core::convert::Into<alloc::string::String>)
+pub fn rustnative_web::client::Effects<M>::socket_open(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::ops::function::Fn(rustnative_web::capability::SocketEvent) -> M + core::marker::Send + core::marker::Sync + 'static)
+pub fn rustnative_web::client::Effects<M>::socket_send(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>)
+pub fn rustnative_web::client::Effects<M>::vibrate(&mut self, u32)
+pub fn rustnative_web::client::Effects<M>::worker(&mut self, impl core::convert::Into<alloc::string::String>, &impl serde_core::ser::Serialize, impl core::ops::function::FnOnce(core::result::Result<serde_json::value::Value, rustnative_web::capability::CapabilityError>) -> M + core::marker::Send + 'static)
+impl<M: core::marker::Send + 'static> rustnative_web::client::Effects<M>
+pub fn rustnative_web::client::Effects<M>::subscribe<T: serde_core::de::DeserializeOwned + core::marker::Send + 'static>(&mut self, impl core::convert::Into<alloc::string::String>, impl core::ops::function::Fn(T) -> M + core::marker::Send + core::marker::Sync + 'static)
+impl<M> core::default::Default for rustnative_web::client::Effects<M>
+pub fn rustnative_web::client::Effects<M>::default() -> Self
+impl<M> core::fmt::Debug for rustnative_web::client::Effects<M>
+pub fn rustnative_web::client::Effects<M>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<M> core::marker::Forget for rustnative_web::client::Effects<M>
+impl<M> core::marker::Freeze for rustnative_web::client::Effects<M>
+impl<M> core::marker::Move for rustnative_web::client::Effects<M>
+impl<M> core::marker::Send for rustnative_web::client::Effects<M>
+impl<M> !core::marker::Sync for rustnative_web::client::Effects<M>
+impl<M> core::marker::Unpin for rustnative_web::client::Effects<M>
+impl<M> core::marker::UnsafeUnpin for rustnative_web::client::Effects<M>
+impl<M> !core::panic::unwind_safe::RefUnwindSafe for rustnative_web::client::Effects<M>
+impl<M> !core::panic::unwind_safe::UnwindSafe for rustnative_web::client::Effects<M>
+pub struct rustnative_web::Head
+impl rustnative_web::head::Head
+pub fn rustnative_web::head::Head::alternate(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn rustnative_web::head::Head::canonical(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn rustnative_web::head::Head::image(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub const fn rustnative_web::head::Head::kind(self, &'static str) -> Self
+pub fn rustnative_web::head::Head::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn rustnative_web::head::Head::render(&self, &str) -> alloc::string::String
+pub fn rustnative_web::head::Head::structured_data(self, serde_json::value::Value) -> Self
+pub fn rustnative_web::head::Head::title(&self) -> &str
+pub fn rustnative_web::head::Head::to_json(&self) -> serde_json::value::Value
+pub fn rustnative_web::head::Head::validate(&self) -> alloc::vec::Vec<alloc::string::String>
+impl core::clone::Clone for rustnative_web::head::Head
+pub fn rustnative_web::head::Head::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_web::head::Head
+pub fn rustnative_web::head::Head::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::head::Head
+pub fn rustnative_web::head::Head::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::head::Head
+impl core::marker::Forget for rustnative_web::head::Head
+impl core::marker::Freeze for rustnative_web::head::Head
+impl core::marker::Move for rustnative_web::head::Head
+impl core::marker::Send for rustnative_web::head::Head
+impl core::marker::Sync for rustnative_web::head::Head
+impl core::marker::Unpin for rustnative_web::head::Head
+impl core::marker::UnsafeUnpin for rustnative_web::head::Head
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::head::Head
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::head::Head
+pub struct rustnative_web::HostLimits
+pub rustnative_web::HostLimits::deadline: core::option::Option<core::time::Duration>
+pub rustnative_web::HostLimits::filesystem: bool
+pub rustnative_web::HostLimits::memory: core::option::Option<u64>
+pub rustnative_web::HostLimits::payload_bytes: core::option::Option<u64>
+pub rustnative_web::HostLimits::response_bytes: core::option::Option<u64>
+impl core::clone::Clone for rustnative_web::request::HostLimits
+pub fn rustnative_web::request::HostLimits::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::request::HostLimits
+impl core::cmp::PartialEq for rustnative_web::request::HostLimits
+pub fn rustnative_web::request::HostLimits::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_web::request::HostLimits
+pub fn rustnative_web::request::HostLimits::default() -> Self
+impl core::fmt::Debug for rustnative_web::request::HostLimits
+pub fn rustnative_web::request::HostLimits::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::request::HostLimits
+impl core::marker::Forget for rustnative_web::request::HostLimits
+impl core::marker::Freeze for rustnative_web::request::HostLimits
+impl core::marker::Move for rustnative_web::request::HostLimits
+impl core::marker::Send for rustnative_web::request::HostLimits
+impl core::marker::Sync for rustnative_web::request::HostLimits
+impl core::marker::Unpin for rustnative_web::request::HostLimits
+impl core::marker::UnsafeUnpin for rustnative_web::request::HostLimits
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::request::HostLimits
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::request::HostLimits
+pub struct rustnative_web::Page
+impl rustnative_web::page::Page
+pub const fn rustnative_web::page::Page::budget(self, core::time::Duration) -> Self
+pub const fn rustnative_web::page::Page::head(&self) -> &rustnative_web::head::Head
+pub const fn rustnative_web::page::Page::is_partial(&self) -> bool
+pub fn rustnative_web::page::Page::lang(self, &str) -> Self
+pub fn rustnative_web::page::Page::new<C: rustnative_core::component::Component>(rustnative_web::head::Head, <C as rustnative_core::component::Component>::Props) -> Self where <C as rustnative_core::component::Component>::Props: core::marker::Send + core::marker::Sync
+pub const fn rustnative_web::page::Page::partial(self) -> Self
+pub const fn rustnative_web::page::Page::render_strategy(&self) -> rustnative_web::page::Strategy
+pub const fn rustnative_web::page::Page::response_status(&self) -> u16
+pub const fn rustnative_web::page::Page::rtl(self, bool) -> Self
+pub const fn rustnative_web::page::Page::status(self, u16) -> Self
+pub const fn rustnative_web::page::Page::strategy(self, rustnative_web::page::Strategy) -> Self
+pub fn rustnative_web::page::Page::theme(self, rustnative_core::style::theme::Theme) -> Self
+impl core::clone::Clone for rustnative_web::page::Page
+pub fn rustnative_web::page::Page::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_web::page::Page
+pub fn rustnative_web::page::Page::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_web::page::Page
+impl core::marker::Freeze for rustnative_web::page::Page
+impl core::marker::Move for rustnative_web::page::Page
+impl core::marker::Send for rustnative_web::page::Page
+impl core::marker::Sync for rustnative_web::page::Page
+impl core::marker::Unpin for rustnative_web::page::Page
+impl core::marker::UnsafeUnpin for rustnative_web::page::Page
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_web::page::Page
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_web::page::Page
+pub struct rustnative_web::PageContext
+pub rustnative_web::PageContext::assets: alloc::string::String
+pub rustnative_web::PageContext::base: alloc::string::String
+pub rustnative_web::PageContext::build: alloc::string::String
+pub rustnative_web::PageContext::clock: alloc::rcs::arc::Arc<dyn rustnative_core::clock::Clock>
+pub rustnative_web::PageContext::dev: bool
+pub rustnative_web::PageContext::external_css: bool
+pub rustnative_web::PageContext::fonts: alloc::vec::Vec<alloc::rcs::arc::Arc<rustnative_web::fonts::FontFace>>
+pub rustnative_web::PageContext::images: core::option::Option<alloc::rcs::arc::Arc<rustnative_web::image::ImageStore>>
+pub rustnative_web::PageContext::key_names: rustnative_core::command::KeyNames
+pub rustnative_web::PageContext::pwa: core::option::Option<alloc::rcs::arc::Arc<rustnative_web::pwa::Pwa>>
+pub rustnative_web::PageContext::request: core::option::Option<rustnative_web::request::RequestInfo>
+pub rustnative_web::PageContext::services: rustnative_core::services::Services
+pub rustnative_web::PageContext::version: core::option::Option<alloc::string::String>
+pub rustnative_web::PageContext::wasm: alloc::rcs::arc::Arc<alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>>
+impl rustnative_web::page::PageContext
+pub fn rustnative_web::page::PageContext::clock(self, alloc::rcs::arc::Arc<dyn rustnative_core::clock::Clock>) -> Self
+pub fn rustnative_web::page::PageContext::new(core::option::Option<rustnative_web::request::RequestInfo>) -> Self
+pub fn rustnative_web::page::PageContext::services(self, rustnative_core::services::Services) -> Self
+impl core::clone::Clone for rustnative_web::page::PageContext
+pub fn rustnative_web::page::PageContext::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_web::page::PageContext
+pub fn rustnative_web::page::PageContext::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_web::page::PageContext
+impl core::marker::Freeze for rustnative_web::page::PageContext
+impl core::marker::Move for rustnative_web::page::PageContext
+impl core::marker::Send for rustnative_web::page::PageContext
+impl core::marker::Sync for rustnative_web::page::PageContext
+impl core::marker::Unpin for rustnative_web::page::PageContext
+impl core::marker::UnsafeUnpin for rustnative_web::page::PageContext
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_web::page::PageContext
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_web::page::PageContext
+pub struct rustnative_web::Rendered
+pub rustnative_web::Rendered::html: alloc::string::String
+pub rustnative_web::Rendered::sheet: rustnative_web::css::StyleSheet
+impl rustnative_web::Rendered
+pub fn rustnative_web::Rendered::css(&self, &rustnative_core::style::theme::Theme) -> alloc::string::String
+impl core::clone::Clone for rustnative_web::Rendered
+pub fn rustnative_web::Rendered::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::Rendered
+impl core::cmp::PartialEq for rustnative_web::Rendered
+pub fn rustnative_web::Rendered::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::Rendered
+pub fn rustnative_web::Rendered::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::Rendered
+impl core::marker::Forget for rustnative_web::Rendered
+impl core::marker::Freeze for rustnative_web::Rendered
+impl core::marker::Move for rustnative_web::Rendered
+impl core::marker::Send for rustnative_web::Rendered
+impl core::marker::Sync for rustnative_web::Rendered
+impl core::marker::Unpin for rustnative_web::Rendered
+impl core::marker::UnsafeUnpin for rustnative_web::Rendered
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::Rendered
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::Rendered
+pub struct rustnative_web::RequestInfo
+pub rustnative_web::RequestInfo::csrf: alloc::string::String
+pub rustnative_web::RequestInfo::headers: rustnative_web::request::Personal<alloc::vec::Vec<(alloc::string::String, alloc::string::String)>>
+pub rustnative_web::RequestInfo::limits: rustnative_web::request::HostLimits
+pub rustnative_web::RequestInfo::nonce: alloc::string::String
+pub rustnative_web::RequestInfo::owner: rustnative_web::request::Personal<alloc::string::String>
+pub rustnative_web::RequestInfo::params: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+pub rustnative_web::RequestInfo::path: alloc::string::String
+pub rustnative_web::RequestInfo::query: alloc::string::String
+impl rustnative_web::request::RequestInfo
+pub fn rustnative_web::request::RequestInfo::get(&str) -> Self
+pub fn rustnative_web::request::RequestInfo::header(&self, &str) -> core::option::Option<&str>
+pub fn rustnative_web::request::RequestInfo::is_personal(&self) -> bool
+pub fn rustnative_web::request::RequestInfo::key_names(&self) -> rustnative_core::command::KeyNames
+pub const fn rustnative_web::request::RequestInfo::limits(&self) -> &rustnative_web::request::HostLimits
+pub fn rustnative_web::request::RequestInfo::param(&self, &str) -> core::option::Option<&str>
+pub fn rustnative_web::request::RequestInfo::query_as<T: serde_core::de::DeserializeOwned>(&self) -> core::result::Result<T, rustnative_web::request::FormError>
+pub fn rustnative_web::request::RequestInfo::query_param(&self, &str) -> core::option::Option<alloc::string::String>
+impl core::clone::Clone for rustnative_web::request::RequestInfo
+pub fn rustnative_web::request::RequestInfo::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::request::RequestInfo
+impl core::cmp::PartialEq for rustnative_web::request::RequestInfo
+pub fn rustnative_web::request::RequestInfo::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_web::request::RequestInfo
+pub fn rustnative_web::request::RequestInfo::default() -> Self
+impl core::fmt::Debug for rustnative_web::request::RequestInfo
+pub fn rustnative_web::request::RequestInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_web::request::RequestInfo
+impl core::marker::Forget for rustnative_web::request::RequestInfo
+impl core::marker::Freeze for rustnative_web::request::RequestInfo
+impl core::marker::Move for rustnative_web::request::RequestInfo
+impl core::marker::Send for rustnative_web::request::RequestInfo
+impl core::marker::Sync for rustnative_web::request::RequestInfo
+impl core::marker::Unpin for rustnative_web::request::RequestInfo
+impl core::marker::UnsafeUnpin for rustnative_web::request::RequestInfo
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::request::RequestInfo
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::request::RequestInfo
+pub struct rustnative_web::SafeUrl(_)
+impl rustnative_web::html::SafeUrl
+pub const rustnative_web::html::SafeUrl::SCHEMES: [&'static str; 4]
+pub fn rustnative_web::html::SafeUrl::as_str(&self) -> &str
+pub fn rustnative_web::html::SafeUrl::parse(&str) -> core::option::Option<Self>
+impl core::clone::Clone for rustnative_web::html::SafeUrl
+pub fn rustnative_web::html::SafeUrl::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_web::html::SafeUrl
+impl core::cmp::PartialEq for rustnative_web::html::SafeUrl
+pub fn rustnative_web::html::SafeUrl::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_web::html::SafeUrl
+pub fn rustnative_web::html::SafeUrl::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_web::html::SafeUrl
+pub fn rustnative_web::html::SafeUrl::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for rustnative_web::html::SafeUrl
+impl core::marker::Forget for rustnative_web::html::SafeUrl
+impl core::marker::Freeze for rustnative_web::html::SafeUrl
+impl core::marker::Move for rustnative_web::html::SafeUrl
+impl core::marker::Send for rustnative_web::html::SafeUrl
+impl core::marker::Sync for rustnative_web::html::SafeUrl
+impl core::marker::Unpin for rustnative_web::html::SafeUrl
+impl core::marker::UnsafeUnpin for rustnative_web::html::SafeUrl
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_web::html::SafeUrl
+impl core::panic::unwind_safe::UnwindSafe for rustnative_web::html::SafeUrl
+pub trait rustnative_web::ClientLogic: core::clone::Clone + core::cmp::PartialEq + serde_core::ser::Serialize + serde_core::de::DeserializeOwned + 'static
+pub type rustnative_web::ClientLogic::Message: core::marker::Send + 'static
+pub const rustnative_web::ClientLogic::MODULE: &'static rustnative_web::client::ClientModule
+pub fn rustnative_web::ClientLogic::init(&mut self, &mut rustnative_web::client::Effects<Self::Message>)
+pub fn rustnative_web::ClientLogic::message(&mut self, Self::Message, &mut rustnative_web::client::Effects<Self::Message>)
+pub fn rustnative_web::ClientLogic::update(&mut self, rustnative_core::event::Event, &mut rustnative_web::client::Effects<Self::Message>)
+pub fn rustnative_web::ClientLogic::view(&self) -> rustnative_core::node::Node
+pub fn rustnative_web::capabilities() -> rustnative_core::capability::PlatformCapabilities
+pub fn rustnative_web::pending<M: core::marker::Send + 'static>(&rustnative_core::component::context::ComponentContext<'_, M>, &str, core::option::Option<rustnative_core::node::Node>, impl core::ops::function::FnOnce() -> rustnative_core::node::Node) -> rustnative_core::node::Node
+pub fn rustnative_web::render(&rustnative_core::node::Node, &rustnative_core::style::theme::Theme) -> rustnative_web::Rendered
+pub fn rustnative_web::request<M: core::marker::Send + 'static>(&rustnative_core::component::context::ComponentContext<'_, M>) -> core::option::Option<alloc::rcs::arc::Arc<rustnative_web::request::RequestInfo>>

@@ -1,0 +1,728 @@
+pub mod rustnative_android
+pub mod rustnative_android::crash
+pub use rustnative_android::crash::CrashReport
+pub use rustnative_android::crash::installed
+pub use rustnative_android::crash::record_tree
+pub use rustnative_android::crash::reports
+pub fn rustnative_android::crash::install(&str) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub mod rustnative_android::update
+pub use rustnative_android::update::Decision
+pub use rustnative_android::update::Installation
+pub use rustnative_android::update::PayloadKind
+pub use rustnative_android::update::TrustedKey
+pub use rustnative_android::update::UpdateError
+pub use rustnative_android::update::UpdateManifest
+pub use rustnative_android::update::VerifiedManifest
+pub use rustnative_android::update::Version
+pub use rustnative_android::update::public_key
+pub struct rustnative_android::update::AndroidUpdater
+impl rustnative_android::update::AndroidUpdater
+pub fn rustnative_android::update::AndroidUpdater::bucket(&self) -> core::result::Result<u8, rustnative_update::UpdateError>
+pub fn rustnative_android::update::AndroidUpdater::check(&self, &[u8]) -> core::result::Result<rustnative_update::Decision, rustnative_update::UpdateError>
+pub fn rustnative_android::update::AndroidUpdater::for_application(&str, &[rustnative_update::TrustedKey], &str) -> core::result::Result<Self, rustnative_update::UpdateError>
+pub fn rustnative_android::update::AndroidUpdater::install(&self, &rustnative_update::VerifiedManifest, impl alloc::io::read::Read) -> core::result::Result<(), rustnative_update::UpdateError>
+pub fn rustnative_android::update::AndroidUpdater::new(impl core::convert::Into<std::path::PathBuf>, &str, &[rustnative_update::TrustedKey], &str) -> core::result::Result<Self, rustnative_update::UpdateError>
+pub fn rustnative_android::update::AndroidUpdater::pin(&self, bool) -> core::result::Result<(), rustnative_update::UpdateError>
+pub fn rustnative_android::update::AndroidUpdater::stage_model(&self, &rustnative_update::VerifiedManifest, impl alloc::io::read::Read) -> core::result::Result<std::path::PathBuf, rustnative_update::UpdateError>
+impl core::fmt::Debug for rustnative_android::update::AndroidUpdater
+pub fn rustnative_android::update::AndroidUpdater::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_android::update::AndroidUpdater
+impl core::marker::Freeze for rustnative_android::update::AndroidUpdater
+impl core::marker::Move for rustnative_android::update::AndroidUpdater
+impl core::marker::Send for rustnative_android::update::AndroidUpdater
+impl core::marker::Sync for rustnative_android::update::AndroidUpdater
+impl core::marker::Unpin for rustnative_android::update::AndroidUpdater
+impl core::marker::UnsafeUnpin for rustnative_android::update::AndroidUpdater
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::update::AndroidUpdater
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::update::AndroidUpdater
+pub fn rustnative_android::update::from_play() -> core::result::Result<bool, rustnative_update::UpdateError>
+pub macro rustnative_android::export_main!
+#[non_exhaustive] pub enum rustnative_android::Error
+pub rustnative_android::Error::ComponentPanicked
+pub rustnative_android::Error::ComponentPanicked::message: alloc::string::String
+pub rustnative_android::Error::DuplicateNodeId
+pub rustnative_android::Error::DuplicateNodeId::node: rustnative_core::identity::NodeId
+pub rustnative_android::Error::ForeignUnavailable
+pub rustnative_android::Error::ForeignUnavailable::context: rustnative_android::NativeContext
+pub rustnative_android::Error::ForeignUnavailable::kind: alloc::string::String
+pub rustnative_android::Error::ForeignUnavailable::reason: &'static str
+pub rustnative_android::Error::Java
+pub rustnative_android::Error::Java::context: rustnative_android::NativeContext
+pub rustnative_android::Error::Java::detail: alloc::string::String
+pub rustnative_android::Error::Java::operation: alloc::string::String
+pub rustnative_android::Error::NoActivity
+pub rustnative_android::Error::TreeTooDeep
+pub rustnative_android::Error::TreeTooDeep::limit: usize
+pub rustnative_android::Error::UnsupportedHost
+impl rustnative_android::Error
+pub fn rustnative_android::Error::or_context(self, rustnative_android::NativeContext) -> Self
+impl core::convert::From<rustnative_core::platform::RunError<rustnative_android::Error>> for rustnative_android::Error
+pub fn rustnative_android::Error::from(rustnative_core::platform::RunError<Self>) -> Self
+impl core::error::Error for rustnative_android::Error
+impl core::fmt::Debug for rustnative_android::Error
+pub fn rustnative_android::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_android::Error
+pub fn rustnative_android::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_android::Error
+impl core::marker::Freeze for rustnative_android::Error
+impl core::marker::Move for rustnative_android::Error
+impl core::marker::Send for rustnative_android::Error
+impl core::marker::Sync for rustnative_android::Error
+impl core::marker::Unpin for rustnative_android::Error
+impl core::marker::UnsafeUnpin for rustnative_android::Error
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::Error
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::Error
+#[non_exhaustive] pub enum rustnative_android::MappedProperty
+pub rustnative_android::MappedProperty::Accessibility
+pub rustnative_android::MappedProperty::Style
+pub rustnative_android::MappedProperty::Text
+pub rustnative_android::MappedProperty::Visibility
+impl core::clone::Clone for rustnative_android::MappedProperty
+pub fn rustnative_android::MappedProperty::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_android::MappedProperty
+impl core::cmp::PartialEq for rustnative_android::MappedProperty
+pub fn rustnative_android::MappedProperty::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_android::MappedProperty
+pub fn rustnative_android::MappedProperty::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_android::MappedProperty
+pub fn rustnative_android::MappedProperty::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_android::MappedProperty
+impl core::marker::StructuralPartialEq for rustnative_android::MappedProperty
+impl core::marker::Forget for rustnative_android::MappedProperty
+impl core::marker::Freeze for rustnative_android::MappedProperty
+impl core::marker::Move for rustnative_android::MappedProperty
+impl core::marker::Send for rustnative_android::MappedProperty
+impl core::marker::Sync for rustnative_android::MappedProperty
+impl core::marker::Unpin for rustnative_android::MappedProperty
+impl core::marker::UnsafeUnpin for rustnative_android::MappedProperty
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::MappedProperty
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::MappedProperty
+pub enum rustnative_android::MapperMode
+pub rustnative_android::MapperMode::Extend
+pub rustnative_android::MapperMode::Replace
+impl core::clone::Clone for rustnative_android::MapperMode
+pub fn rustnative_android::MapperMode::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_android::MapperMode
+impl core::cmp::PartialEq for rustnative_android::MapperMode
+pub fn rustnative_android::MapperMode::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_android::MapperMode
+pub fn rustnative_android::MapperMode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_android::MapperMode
+pub fn rustnative_android::MapperMode::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_android::MapperMode
+impl core::marker::StructuralPartialEq for rustnative_android::MapperMode
+impl core::marker::Forget for rustnative_android::MapperMode
+impl core::marker::Freeze for rustnative_android::MapperMode
+impl core::marker::Move for rustnative_android::MapperMode
+impl core::marker::Send for rustnative_android::MapperMode
+impl core::marker::Sync for rustnative_android::MapperMode
+impl core::marker::Unpin for rustnative_android::MapperMode
+impl core::marker::UnsafeUnpin for rustnative_android::MapperMode
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::MapperMode
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::MapperMode
+pub enum rustnative_android::MapperTarget
+pub rustnative_android::MapperTarget::Key(alloc::string::String)
+pub rustnative_android::MapperTarget::Kind(rustnative_core::kind::NodeKind)
+impl core::clone::Clone for rustnative_android::MapperTarget
+pub fn rustnative_android::MapperTarget::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_android::MapperTarget
+impl core::cmp::PartialEq for rustnative_android::MapperTarget
+pub fn rustnative_android::MapperTarget::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_android::MapperTarget
+pub fn rustnative_android::MapperTarget::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_android::MapperTarget
+pub fn rustnative_android::MapperTarget::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for rustnative_android::MapperTarget
+impl core::marker::Forget for rustnative_android::MapperTarget
+impl core::marker::Freeze for rustnative_android::MapperTarget
+impl core::marker::Move for rustnative_android::MapperTarget
+impl core::marker::Send for rustnative_android::MapperTarget
+impl core::marker::Sync for rustnative_android::MapperTarget
+impl core::marker::Unpin for rustnative_android::MapperTarget
+impl core::marker::UnsafeUnpin for rustnative_android::MapperTarget
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::MapperTarget
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::MapperTarget
+pub enum rustnative_android::Ownership
+pub rustnative_android::Ownership::Borrowed
+pub rustnative_android::Ownership::Owned
+impl core::clone::Clone for rustnative_android::Ownership
+pub fn rustnative_android::Ownership::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_android::Ownership
+impl core::cmp::PartialEq for rustnative_android::Ownership
+pub fn rustnative_android::Ownership::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_android::Ownership
+pub fn rustnative_android::Ownership::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_android::Ownership
+impl core::marker::StructuralPartialEq for rustnative_android::Ownership
+impl core::marker::Forget for rustnative_android::Ownership
+impl core::marker::Freeze for rustnative_android::Ownership
+impl core::marker::Move for rustnative_android::Ownership
+impl core::marker::Send for rustnative_android::Ownership
+impl core::marker::Sync for rustnative_android::Ownership
+impl core::marker::Unpin for rustnative_android::Ownership
+impl core::marker::UnsafeUnpin for rustnative_android::Ownership
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::Ownership
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::Ownership
+pub struct rustnative_android::AndroidClipboard
+impl core::clone::Clone for rustnative_android::AndroidClipboard
+pub fn rustnative_android::AndroidClipboard::clone(&self) -> Self
+impl core::default::Default for rustnative_android::AndroidClipboard
+pub fn rustnative_android::AndroidClipboard::default() -> Self
+impl core::fmt::Debug for rustnative_android::AndroidClipboard
+pub fn rustnative_android::AndroidClipboard::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_android::AndroidClipboard
+impl rustnative_core::services::ClipboardService for rustnative_android::AndroidClipboard
+pub fn rustnative_android::AndroidClipboard::read_text<'life0, 'async_trait>(&'life0 self) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::option::Option<alloc::string::String>, rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_android::AndroidClipboard::write_text<'life0, 'async_trait>(&'life0 self, alloc::string::String) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+impl core::marker::Forget for rustnative_android::AndroidClipboard
+impl core::marker::Freeze for rustnative_android::AndroidClipboard
+impl core::marker::Move for rustnative_android::AndroidClipboard
+impl core::marker::Send for rustnative_android::AndroidClipboard
+impl core::marker::Sync for rustnative_android::AndroidClipboard
+impl core::marker::Unpin for rustnative_android::AndroidClipboard
+impl core::marker::UnsafeUnpin for rustnative_android::AndroidClipboard
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::AndroidClipboard
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::AndroidClipboard
+pub struct rustnative_android::AndroidConditions
+impl core::clone::Clone for rustnative_android::AndroidConditions
+pub fn rustnative_android::AndroidConditions::clone(&self) -> Self
+impl core::default::Default for rustnative_android::AndroidConditions
+pub fn rustnative_android::AndroidConditions::default() -> Self
+impl core::fmt::Debug for rustnative_android::AndroidConditions
+pub fn rustnative_android::AndroidConditions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_android::AndroidConditions
+impl rustnative_data::work::Conditions for rustnative_android::AndroidConditions
+pub fn rustnative_android::AndroidConditions::charging(&self) -> bool
+pub fn rustnative_android::AndroidConditions::network(&self) -> bool
+impl core::marker::Forget for rustnative_android::AndroidConditions
+impl core::marker::Freeze for rustnative_android::AndroidConditions
+impl core::marker::Move for rustnative_android::AndroidConditions
+impl core::marker::Send for rustnative_android::AndroidConditions
+impl core::marker::Sync for rustnative_android::AndroidConditions
+impl core::marker::Unpin for rustnative_android::AndroidConditions
+impl core::marker::UnsafeUnpin for rustnative_android::AndroidConditions
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::AndroidConditions
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::AndroidConditions
+pub struct rustnative_android::AndroidDocuments
+impl core::clone::Clone for rustnative_android::AndroidDocuments
+pub fn rustnative_android::AndroidDocuments::clone(&self) -> Self
+impl core::default::Default for rustnative_android::AndroidDocuments
+pub fn rustnative_android::AndroidDocuments::default() -> Self
+impl core::fmt::Debug for rustnative_android::AndroidDocuments
+pub fn rustnative_android::AndroidDocuments::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_android::AndroidDocuments
+impl rustnative_core::services::hosted::DocumentService for rustnative_android::AndroidDocuments
+pub fn rustnative_android::AndroidDocuments::read<'life0, 'async_trait>(&'life0 self, alloc::string::String) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::vec::Vec<u8>, rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_android::AndroidDocuments::write<'life0, 'async_trait>(&'life0 self, alloc::string::String, alloc::vec::Vec<u8>) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+impl core::marker::Forget for rustnative_android::AndroidDocuments
+impl core::marker::Freeze for rustnative_android::AndroidDocuments
+impl core::marker::Move for rustnative_android::AndroidDocuments
+impl core::marker::Send for rustnative_android::AndroidDocuments
+impl core::marker::Sync for rustnative_android::AndroidDocuments
+impl core::marker::Unpin for rustnative_android::AndroidDocuments
+impl core::marker::UnsafeUnpin for rustnative_android::AndroidDocuments
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::AndroidDocuments
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::AndroidDocuments
+pub struct rustnative_android::AndroidFileDialogs
+impl core::clone::Clone for rustnative_android::AndroidFileDialogs
+pub fn rustnative_android::AndroidFileDialogs::clone(&self) -> Self
+impl core::default::Default for rustnative_android::AndroidFileDialogs
+pub fn rustnative_android::AndroidFileDialogs::default() -> Self
+impl core::fmt::Debug for rustnative_android::AndroidFileDialogs
+pub fn rustnative_android::AndroidFileDialogs::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_android::AndroidFileDialogs
+impl rustnative_core::services::FileDialogService for rustnative_android::AndroidFileDialogs
+pub fn rustnative_android::AndroidFileDialogs::show<'life0, 'async_trait>(&'life0 self, rustnative_core::services::FileDialogRequest) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::option::Option<alloc::string::String>, rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+impl core::marker::Forget for rustnative_android::AndroidFileDialogs
+impl core::marker::Freeze for rustnative_android::AndroidFileDialogs
+impl core::marker::Move for rustnative_android::AndroidFileDialogs
+impl core::marker::Send for rustnative_android::AndroidFileDialogs
+impl core::marker::Sync for rustnative_android::AndroidFileDialogs
+impl core::marker::Unpin for rustnative_android::AndroidFileDialogs
+impl core::marker::UnsafeUnpin for rustnative_android::AndroidFileDialogs
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::AndroidFileDialogs
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::AndroidFileDialogs
+pub struct rustnative_android::AndroidHttp
+impl rustnative_android::AndroidHttp
+pub fn rustnative_android::AndroidHttp::new() -> Self
+pub fn rustnative_android::AndroidHttp::with_pins(self, rustnative_core::contracts::CertificatePins) -> Self
+impl core::clone::Clone for rustnative_android::AndroidHttp
+pub fn rustnative_android::AndroidHttp::clone(&self) -> Self
+impl core::default::Default for rustnative_android::AndroidHttp
+pub fn rustnative_android::AndroidHttp::default() -> Self
+impl core::fmt::Debug for rustnative_android::AndroidHttp
+pub fn rustnative_android::AndroidHttp::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::contracts::HttpService for rustnative_android::AndroidHttp
+pub fn rustnative_android::AndroidHttp::execute<'life0, 'async_trait>(&'life0 self, rustnative_core::contracts::HttpRequest) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_core::contracts::HttpResponse, rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+impl core::marker::Forget for rustnative_android::AndroidHttp
+impl core::marker::Freeze for rustnative_android::AndroidHttp
+impl core::marker::Move for rustnative_android::AndroidHttp
+impl core::marker::Send for rustnative_android::AndroidHttp
+impl core::marker::Sync for rustnative_android::AndroidHttp
+impl core::marker::Unpin for rustnative_android::AndroidHttp
+impl core::marker::UnsafeUnpin for rustnative_android::AndroidHttp
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::AndroidHttp
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::AndroidHttp
+pub struct rustnative_android::AndroidLocale
+impl core::clone::Clone for rustnative_android::AndroidLocale
+pub fn rustnative_android::AndroidLocale::clone(&self) -> Self
+impl core::default::Default for rustnative_android::AndroidLocale
+pub fn rustnative_android::AndroidLocale::default() -> Self
+impl core::fmt::Debug for rustnative_android::AndroidLocale
+pub fn rustnative_android::AndroidLocale::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_android::AndroidLocale
+impl rustnative_core::i18n::LocaleService for rustnative_android::AndroidLocale
+pub fn rustnative_android::AndroidLocale::compare(&self, &rustnative_core::environment::Locale, &str, &str) -> core::cmp::Ordering
+pub fn rustnative_android::AndroidLocale::format_currency(&self, &rustnative_core::environment::Locale, f64, &str) -> alloc::string::String
+pub fn rustnative_android::AndroidLocale::format_date(&self, &rustnative_core::environment::Locale, rustnative_core::i18n::Date, rustnative_core::i18n::DateStyle) -> alloc::string::String
+pub fn rustnative_android::AndroidLocale::format_number(&self, &rustnative_core::environment::Locale, f64, u8) -> alloc::string::String
+pub fn rustnative_android::AndroidLocale::format_time(&self, &rustnative_core::environment::Locale, rustnative_core::i18n::Time) -> alloc::string::String
+pub fn rustnative_android::AndroidLocale::to_lower(&self, &rustnative_core::environment::Locale, &str) -> alloc::string::String
+pub fn rustnative_android::AndroidLocale::to_upper(&self, &rustnative_core::environment::Locale, &str) -> alloc::string::String
+impl core::marker::Forget for rustnative_android::AndroidLocale
+impl core::marker::Freeze for rustnative_android::AndroidLocale
+impl core::marker::Move for rustnative_android::AndroidLocale
+impl core::marker::Send for rustnative_android::AndroidLocale
+impl core::marker::Sync for rustnative_android::AndroidLocale
+impl core::marker::Unpin for rustnative_android::AndroidLocale
+impl core::marker::UnsafeUnpin for rustnative_android::AndroidLocale
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::AndroidLocale
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::AndroidLocale
+pub struct rustnative_android::AndroidPermissions
+impl core::clone::Clone for rustnative_android::AndroidPermissions
+pub fn rustnative_android::AndroidPermissions::clone(&self) -> Self
+impl core::default::Default for rustnative_android::AndroidPermissions
+pub fn rustnative_android::AndroidPermissions::default() -> Self
+impl core::fmt::Debug for rustnative_android::AndroidPermissions
+pub fn rustnative_android::AndroidPermissions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_android::AndroidPermissions
+impl rustnative_core::permission::PermissionService for rustnative_android::AndroidPermissions
+pub fn rustnative_android::AndroidPermissions::open_settings(&self, rustnative_core::permission::Permission) -> bool
+pub fn rustnative_android::AndroidPermissions::request<'life0, 'async_trait>(&'life0 self, rustnative_core::permission::Permission) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_core::permission::PermissionState, rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_android::AndroidPermissions::state(&self, rustnative_core::permission::Permission) -> core::result::Result<rustnative_core::permission::PermissionState, rustnative_core::contracts::ServiceError>
+impl core::marker::Forget for rustnative_android::AndroidPermissions
+impl core::marker::Freeze for rustnative_android::AndroidPermissions
+impl core::marker::Move for rustnative_android::AndroidPermissions
+impl core::marker::Send for rustnative_android::AndroidPermissions
+impl core::marker::Sync for rustnative_android::AndroidPermissions
+impl core::marker::Unpin for rustnative_android::AndroidPermissions
+impl core::marker::UnsafeUnpin for rustnative_android::AndroidPermissions
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::AndroidPermissions
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::AndroidPermissions
+pub struct rustnative_android::AndroidPlatform
+impl rustnative_android::AndroidPlatform
+pub fn rustnative_android::AndroidPlatform::app_id(&self) -> core::option::Option<&str>
+pub const fn rustnative_android::AndroidPlatform::new() -> Self
+pub fn rustnative_android::AndroidPlatform::with_app_id(self, impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, rustnative_core::app_id::InvalidAppId>
+impl core::clone::Clone for rustnative_android::AndroidPlatform
+pub fn rustnative_android::AndroidPlatform::clone(&self) -> Self
+impl core::default::Default for rustnative_android::AndroidPlatform
+pub fn rustnative_android::AndroidPlatform::default() -> Self
+impl core::fmt::Debug for rustnative_android::AndroidPlatform
+pub fn rustnative_android::AndroidPlatform::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::platform::Platform for rustnative_android::AndroidPlatform
+pub type rustnative_android::AndroidPlatform::Error = rustnative_android::Error
+pub fn rustnative_android::AndroidPlatform::capabilities(&self) -> rustnative_core::capability::PlatformCapabilities
+pub fn rustnative_android::AndroidPlatform::native_extension(&self) -> &dyn core::any::Any
+pub fn rustnative_android::AndroidPlatform::run(&mut self, rustnative_core::application::Application) -> core::result::Result<(), rustnative_core::platform::RunError<Self::Error>>
+pub fn rustnative_android::AndroidPlatform::style_capabilities(&self) -> rustnative_style::capability::StyleCapabilities
+pub fn rustnative_android::AndroidPlatform::unit_mapping(&self) -> core::option::Option<rustnative_style::capability::UnitMapping>
+impl core::marker::Forget for rustnative_android::AndroidPlatform
+impl core::marker::Freeze for rustnative_android::AndroidPlatform
+impl core::marker::Move for rustnative_android::AndroidPlatform
+impl core::marker::Send for rustnative_android::AndroidPlatform
+impl core::marker::Sync for rustnative_android::AndroidPlatform
+impl core::marker::Unpin for rustnative_android::AndroidPlatform
+impl core::marker::UnsafeUnpin for rustnative_android::AndroidPlatform
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::AndroidPlatform
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::AndroidPlatform
+pub struct rustnative_android::AndroidPrinting
+impl core::clone::Clone for rustnative_android::AndroidPrinting
+pub fn rustnative_android::AndroidPrinting::clone(&self) -> Self
+impl core::default::Default for rustnative_android::AndroidPrinting
+pub fn rustnative_android::AndroidPrinting::default() -> Self
+impl core::fmt::Debug for rustnative_android::AndroidPrinting
+pub fn rustnative_android::AndroidPrinting::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_android::AndroidPrinting
+impl rustnative_core::industrial::PrintService for rustnative_android::AndroidPrinting
+pub fn rustnative_android::AndroidPrinting::print(&self, &rustnative_core::industrial::PrintJob) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_android::AndroidPrinting::printers(&self) -> alloc::vec::Vec<alloc::string::String>
+impl core::marker::Forget for rustnative_android::AndroidPrinting
+impl core::marker::Freeze for rustnative_android::AndroidPrinting
+impl core::marker::Move for rustnative_android::AndroidPrinting
+impl core::marker::Send for rustnative_android::AndroidPrinting
+impl core::marker::Sync for rustnative_android::AndroidPrinting
+impl core::marker::Unpin for rustnative_android::AndroidPrinting
+impl core::marker::UnsafeUnpin for rustnative_android::AndroidPrinting
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::AndroidPrinting
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::AndroidPrinting
+pub struct rustnative_android::AndroidPush
+impl core::clone::Clone for rustnative_android::AndroidPush
+pub fn rustnative_android::AndroidPush::clone(&self) -> Self
+impl core::default::Default for rustnative_android::AndroidPush
+pub fn rustnative_android::AndroidPush::default() -> Self
+impl core::fmt::Debug for rustnative_android::AndroidPush
+pub fn rustnative_android::AndroidPush::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_android::AndroidPush
+impl rustnative_core::product::PushService for rustnative_android::AndroidPush
+pub fn rustnative_android::AndroidPush::register<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 [alloc::string::String]) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::string::String, rustnative_core::product::Unavailable>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+impl core::marker::Forget for rustnative_android::AndroidPush
+impl core::marker::Freeze for rustnative_android::AndroidPush
+impl core::marker::Move for rustnative_android::AndroidPush
+impl core::marker::Send for rustnative_android::AndroidPush
+impl core::marker::Sync for rustnative_android::AndroidPush
+impl core::marker::Unpin for rustnative_android::AndroidPush
+impl core::marker::UnsafeUnpin for rustnative_android::AndroidPush
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::AndroidPush
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::AndroidPush
+pub struct rustnative_android::AndroidSecureStorage
+impl core::clone::Clone for rustnative_android::AndroidSecureStorage
+pub fn rustnative_android::AndroidSecureStorage::clone(&self) -> Self
+impl core::default::Default for rustnative_android::AndroidSecureStorage
+pub fn rustnative_android::AndroidSecureStorage::default() -> Self
+impl core::fmt::Debug for rustnative_android::AndroidSecureStorage
+pub fn rustnative_android::AndroidSecureStorage::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_android::AndroidSecureStorage
+impl rustnative_core::product::SecureStorage for rustnative_android::AndroidSecureStorage
+pub fn rustnative_android::AndroidSecureStorage::delete(&self, &str) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_android::AndroidSecureStorage::get(&self, &str) -> core::result::Result<core::option::Option<alloc::vec::Vec<u8>>, rustnative_core::contracts::ServiceError>
+pub fn rustnative_android::AndroidSecureStorage::put(&self, &str, &[u8]) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_android::AndroidSecureStorage::traits(&self) -> rustnative_core::product::SecureStorageTraits
+impl core::marker::Forget for rustnative_android::AndroidSecureStorage
+impl core::marker::Freeze for rustnative_android::AndroidSecureStorage
+impl core::marker::Move for rustnative_android::AndroidSecureStorage
+impl core::marker::Send for rustnative_android::AndroidSecureStorage
+impl core::marker::Sync for rustnative_android::AndroidSecureStorage
+impl core::marker::Unpin for rustnative_android::AndroidSecureStorage
+impl core::marker::UnsafeUnpin for rustnative_android::AndroidSecureStorage
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::AndroidSecureStorage
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::AndroidSecureStorage
+pub struct rustnative_android::AndroidSerial
+impl core::clone::Clone for rustnative_android::AndroidSerial
+pub fn rustnative_android::AndroidSerial::clone(&self) -> Self
+impl core::default::Default for rustnative_android::AndroidSerial
+pub fn rustnative_android::AndroidSerial::default() -> Self
+impl core::fmt::Debug for rustnative_android::AndroidSerial
+pub fn rustnative_android::AndroidSerial::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_android::AndroidSerial
+impl rustnative_core::industrial::SerialService for rustnative_android::AndroidSerial
+pub fn rustnative_android::AndroidSerial::open(&self, &str, rustnative_core::industrial::SerialSettings) -> core::result::Result<alloc::boxed::Box<dyn rustnative_core::industrial::SerialPort>, rustnative_core::contracts::ServiceError>
+pub fn rustnative_android::AndroidSerial::ports(&self) -> alloc::vec::Vec<alloc::string::String>
+impl core::marker::Forget for rustnative_android::AndroidSerial
+impl core::marker::Freeze for rustnative_android::AndroidSerial
+impl core::marker::Move for rustnative_android::AndroidSerial
+impl core::marker::Send for rustnative_android::AndroidSerial
+impl core::marker::Sync for rustnative_android::AndroidSerial
+impl core::marker::Unpin for rustnative_android::AndroidSerial
+impl core::marker::UnsafeUnpin for rustnative_android::AndroidSerial
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::AndroidSerial
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::AndroidSerial
+pub struct rustnative_android::AndroidStore
+impl core::clone::Clone for rustnative_android::AndroidStore
+pub fn rustnative_android::AndroidStore::clone(&self) -> Self
+impl core::default::Default for rustnative_android::AndroidStore
+pub fn rustnative_android::AndroidStore::default() -> Self
+impl core::fmt::Debug for rustnative_android::AndroidStore
+pub fn rustnative_android::AndroidStore::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_android::AndroidStore
+impl rustnative_core::product::CommerceService for rustnative_android::AndroidStore
+pub fn rustnative_android::AndroidStore::entitlements<'life0, 'async_trait>(&'life0 self) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::vec::Vec<rustnative_core::product::Receipt>, rustnative_core::product::Unavailable>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_android::AndroidStore::products<'life0, 'async_trait>(&'life0 self) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::vec::Vec<rustnative_core::product::Product>, rustnative_core::product::Unavailable>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_android::AndroidStore::purchase<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_core::product::Receipt, rustnative_core::product::Unavailable>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+impl core::marker::Forget for rustnative_android::AndroidStore
+impl core::marker::Freeze for rustnative_android::AndroidStore
+impl core::marker::Move for rustnative_android::AndroidStore
+impl core::marker::Send for rustnative_android::AndroidStore
+impl core::marker::Sync for rustnative_android::AndroidStore
+impl core::marker::Unpin for rustnative_android::AndroidStore
+impl core::marker::UnsafeUnpin for rustnative_android::AndroidStore
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::AndroidStore
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::AndroidStore
+pub struct rustnative_android::AndroidSystem
+impl rustnative_android::AndroidSystem
+pub fn rustnative_android::AndroidSystem::notify_with_actions(&self, &str, &str, &[(alloc::string::String, alloc::string::String)]) -> core::result::Result<i32, rustnative_core::contracts::ServiceError>
+pub fn rustnative_android::AndroidSystem::on_channel(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn rustnative_android::AndroidSystem::share(&self, &str, core::option::Option<&str>) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_android::AndroidSystem::with_url_policy(self, rustnative_core::services::url_policy::UrlPolicy) -> Self
+impl core::default::Default for rustnative_android::AndroidSystem
+pub fn rustnative_android::AndroidSystem::default() -> Self
+impl core::fmt::Debug for rustnative_android::AndroidSystem
+pub fn rustnative_android::AndroidSystem::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::services::SystemService for rustnative_android::AndroidSystem
+pub fn rustnative_android::AndroidSystem::notify<'life0, 'async_trait>(&'life0 self, alloc::string::String, alloc::string::String) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_android::AndroidSystem::open_url<'life0, 'async_trait>(&'life0 self, alloc::string::String) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+impl rustnative_core::services::hosted::ShareService for rustnative_android::AndroidSystem
+pub fn rustnative_android::AndroidSystem::share<'life0, 'async_trait>(&'life0 self, rustnative_core::services::hosted::ShareRequest) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+impl core::marker::Forget for rustnative_android::AndroidSystem
+impl core::marker::Freeze for rustnative_android::AndroidSystem
+impl core::marker::Move for rustnative_android::AndroidSystem
+impl core::marker::Send for rustnative_android::AndroidSystem
+impl core::marker::Sync for rustnative_android::AndroidSystem
+impl core::marker::Unpin for rustnative_android::AndroidSystem
+impl core::marker::UnsafeUnpin for rustnative_android::AndroidSystem
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::AndroidSystem
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::AndroidSystem
+pub struct rustnative_android::AndroidWork
+impl rustnative_android::AndroidWork
+pub fn rustnative_android::AndroidWork::cancel(&str) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_android::AndroidWork::is_pending(&str) -> bool
+pub fn rustnative_android::AndroidWork::is_stopped() -> bool
+pub fn rustnative_android::AndroidWork::register(&str, rustnative_android::JobHandler)
+pub fn rustnative_android::AndroidWork::schedule(&str, rustnative_core::services::hosted::WorkConstraints) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+impl core::clone::Clone for rustnative_android::AndroidWork
+pub fn rustnative_android::AndroidWork::clone(&self) -> Self
+impl core::default::Default for rustnative_android::AndroidWork
+pub fn rustnative_android::AndroidWork::default() -> Self
+impl core::fmt::Debug for rustnative_android::AndroidWork
+pub fn rustnative_android::AndroidWork::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_android::AndroidWork
+impl rustnative_core::services::hosted::WorkScheduler for rustnative_android::AndroidWork
+pub fn rustnative_android::AndroidWork::cancel(&self, &str) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_android::AndroidWork::is_pending(&self, &str) -> bool
+pub fn rustnative_android::AndroidWork::schedule(&self, &str, rustnative_core::services::hosted::WorkConstraints) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+impl core::marker::Forget for rustnative_android::AndroidWork
+impl core::marker::Freeze for rustnative_android::AndroidWork
+impl core::marker::Move for rustnative_android::AndroidWork
+impl core::marker::Send for rustnative_android::AndroidWork
+impl core::marker::Sync for rustnative_android::AndroidWork
+impl core::marker::Unpin for rustnative_android::AndroidWork
+impl core::marker::UnsafeUnpin for rustnative_android::AndroidWork
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::AndroidWork
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::AndroidWork
+pub struct rustnative_android::BitmapDecoder
+impl core::clone::Clone for rustnative_android::BitmapDecoder
+pub fn rustnative_android::BitmapDecoder::clone(&self) -> Self
+impl core::default::Default for rustnative_android::BitmapDecoder
+pub fn rustnative_android::BitmapDecoder::default() -> Self
+impl core::fmt::Debug for rustnative_android::BitmapDecoder
+pub fn rustnative_android::BitmapDecoder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_android::BitmapDecoder
+impl rustnative_data::image::ImageDecoder for rustnative_android::BitmapDecoder
+pub fn rustnative_android::BitmapDecoder::decode(&self, &[u8], core::option::Option<(u32, u32)>) -> core::result::Result<rustnative_core::graphics::image::ImageData, rustnative_core::error::AppError>
+pub fn rustnative_android::BitmapDecoder::dimensions(&self, &[u8]) -> core::option::Option<(u32, u32)>
+impl core::marker::Forget for rustnative_android::BitmapDecoder
+impl core::marker::Freeze for rustnative_android::BitmapDecoder
+impl core::marker::Move for rustnative_android::BitmapDecoder
+impl core::marker::Send for rustnative_android::BitmapDecoder
+impl core::marker::Sync for rustnative_android::BitmapDecoder
+impl core::marker::Unpin for rustnative_android::BitmapDecoder
+impl core::marker::UnsafeUnpin for rustnative_android::BitmapDecoder
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::BitmapDecoder
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::BitmapDecoder
+pub struct rustnative_android::FileStateStore(_)
+impl rustnative_android::FileStateStore
+pub fn rustnative_android::FileStateStore::directory(&self) -> &std::path::Path
+pub fn rustnative_android::FileStateStore::for_application() -> core::result::Result<Self, rustnative_core::contracts::ServiceError>
+pub fn rustnative_android::FileStateStore::in_directory(impl core::convert::Into<std::path::PathBuf>) -> core::result::Result<Self, rustnative_core::contracts::ServiceError>
+impl core::clone::Clone for rustnative_android::FileStateStore
+pub fn rustnative_android::FileStateStore::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_android::FileStateStore
+pub fn rustnative_android::FileStateStore::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::persistence::store::StateStore for rustnative_android::FileStateStore
+pub fn rustnative_android::FileStateStore::load(&self, &str) -> core::result::Result<core::option::Option<alloc::vec::Vec<u8>>, rustnative_core::contracts::ServiceError>
+pub fn rustnative_android::FileStateStore::load_reporting(&self, &str, &mut dyn core::ops::function::FnMut(rustnative_core::contracts::ServiceError)) -> core::result::Result<core::option::Option<alloc::vec::Vec<u8>>, rustnative_core::contracts::ServiceError>
+pub fn rustnative_android::FileStateStore::quarantine(&self, &str) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_android::FileStateStore::remove(&self, &str) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_android::FileStateStore::save(&self, &str, &[u8]) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_android::FileStateStore::update(&self, &str, &mut dyn core::ops::function::FnMut(core::option::Option<&[u8]>) -> rustnative_core::persistence::store::StateChange) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+impl core::marker::Forget for rustnative_android::FileStateStore
+impl core::marker::Freeze for rustnative_android::FileStateStore
+impl core::marker::Move for rustnative_android::FileStateStore
+impl core::marker::Send for rustnative_android::FileStateStore
+impl core::marker::Sync for rustnative_android::FileStateStore
+impl core::marker::Unpin for rustnative_android::FileStateStore
+impl core::marker::UnsafeUnpin for rustnative_android::FileStateStore
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::FileStateStore
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::FileStateStore
+pub struct rustnative_android::ForeignView
+pub rustnative_android::ForeignView::ownership: rustnative_android::Ownership
+pub rustnative_android::ForeignView::view: rustnative_android::NativeView
+impl core::clone::Clone for rustnative_android::ForeignView
+pub fn rustnative_android::ForeignView::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_android::ForeignView
+pub fn rustnative_android::ForeignView::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_android::ForeignView
+impl core::marker::Freeze for rustnative_android::ForeignView
+impl core::marker::Move for rustnative_android::ForeignView
+impl core::marker::Send for rustnative_android::ForeignView
+impl core::marker::Sync for rustnative_android::ForeignView
+impl core::marker::Unpin for rustnative_android::ForeignView
+impl core::marker::UnsafeUnpin for rustnative_android::ForeignView
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::ForeignView
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::ForeignView
+pub struct rustnative_android::MapperContext<'a>
+pub rustnative_android::MapperContext::node: &'a rustnative_core::reconcile::snapshot::TreeNode
+pub rustnative_android::MapperContext::view: &'a rustnative_android::NativeView
+impl<'a> core::fmt::Debug for rustnative_android::MapperContext<'a>
+pub fn rustnative_android::MapperContext<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Forget for rustnative_android::MapperContext<'a>
+impl<'a> core::marker::Freeze for rustnative_android::MapperContext<'a>
+impl<'a> core::marker::Move for rustnative_android::MapperContext<'a>
+impl<'a> core::marker::Send for rustnative_android::MapperContext<'a>
+impl<'a> core::marker::Sync for rustnative_android::MapperContext<'a>
+impl<'a> core::marker::Unpin for rustnative_android::MapperContext<'a>
+impl<'a> core::marker::UnsafeUnpin for rustnative_android::MapperContext<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for rustnative_android::MapperContext<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for rustnative_android::MapperContext<'a>
+pub struct rustnative_android::MapperInfo
+pub rustnative_android::MapperInfo::mode: rustnative_android::MapperMode
+pub rustnative_android::MapperInfo::property: rustnative_android::MappedProperty
+pub rustnative_android::MapperInfo::target: rustnative_android::MapperTarget
+impl core::clone::Clone for rustnative_android::MapperInfo
+pub fn rustnative_android::MapperInfo::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_android::MapperInfo
+impl core::cmp::PartialEq for rustnative_android::MapperInfo
+pub fn rustnative_android::MapperInfo::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_android::MapperInfo
+pub fn rustnative_android::MapperInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_android::MapperInfo
+impl core::marker::Forget for rustnative_android::MapperInfo
+impl core::marker::Freeze for rustnative_android::MapperInfo
+impl core::marker::Move for rustnative_android::MapperInfo
+impl core::marker::Send for rustnative_android::MapperInfo
+impl core::marker::Sync for rustnative_android::MapperInfo
+impl core::marker::Unpin for rustnative_android::MapperInfo
+impl core::marker::UnsafeUnpin for rustnative_android::MapperInfo
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::MapperInfo
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::MapperInfo
+pub struct rustnative_android::NativeContext
+pub rustnative_android::NativeContext::node: core::option::Option<rustnative_core::identity::NodeId>
+pub rustnative_android::NativeContext::window: core::option::Option<rustnative_core::identity::WindowId>
+impl rustnative_android::NativeContext
+pub const fn rustnative_android::NativeContext::none() -> Self
+pub const fn rustnative_android::NativeContext::with_node(self, rustnative_core::identity::NodeId) -> Self
+pub const fn rustnative_android::NativeContext::with_window(self, rustnative_core::identity::WindowId) -> Self
+impl core::clone::Clone for rustnative_android::NativeContext
+pub fn rustnative_android::NativeContext::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_android::NativeContext
+impl core::cmp::PartialEq for rustnative_android::NativeContext
+pub fn rustnative_android::NativeContext::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_android::NativeContext
+pub fn rustnative_android::NativeContext::default() -> Self
+impl core::fmt::Debug for rustnative_android::NativeContext
+pub fn rustnative_android::NativeContext::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_android::NativeContext
+pub fn rustnative_android::NativeContext::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_android::NativeContext
+impl core::marker::StructuralPartialEq for rustnative_android::NativeContext
+impl core::marker::Forget for rustnative_android::NativeContext
+impl core::marker::Freeze for rustnative_android::NativeContext
+impl core::marker::Move for rustnative_android::NativeContext
+impl core::marker::Send for rustnative_android::NativeContext
+impl core::marker::Sync for rustnative_android::NativeContext
+impl core::marker::Unpin for rustnative_android::NativeContext
+impl core::marker::UnsafeUnpin for rustnative_android::NativeContext
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::NativeContext
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::NativeContext
+pub struct rustnative_android::NativeView(_)
+impl rustnative_android::NativeView
+pub unsafe fn rustnative_android::NativeView::from_raw(*mut core::ffi::c_void) -> core::option::Option<Self>
+pub fn rustnative_android::NativeView::raw(&self) -> *mut core::ffi::c_void
+impl core::clone::Clone for rustnative_android::NativeView
+pub fn rustnative_android::NativeView::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_android::NativeView
+pub fn rustnative_android::NativeView::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_android::NativeView
+impl core::marker::Freeze for rustnative_android::NativeView
+impl core::marker::Move for rustnative_android::NativeView
+impl core::marker::Send for rustnative_android::NativeView
+impl core::marker::Sync for rustnative_android::NativeView
+impl core::marker::Unpin for rustnative_android::NativeView
+impl core::marker::UnsafeUnpin for rustnative_android::NativeView
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::NativeView
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::NativeView
+pub struct rustnative_android::SpokenWords
+pub rustnative_android::SpokenWords::busy: alloc::string::String
+pub rustnative_android::SpokenWords::cell: alloc::string::String
+pub rustnative_android::SpokenWords::dialog: alloc::string::String
+pub rustnative_android::SpokenWords::link: alloc::string::String
+pub rustnative_android::SpokenWords::menu: alloc::string::String
+pub rustnative_android::SpokenWords::menu_item: alloc::string::String
+pub rustnative_android::SpokenWords::partially_checked: alloc::string::String
+pub rustnative_android::SpokenWords::required: alloc::string::String
+pub rustnative_android::SpokenWords::separator: alloc::string::String
+pub rustnative_android::SpokenWords::tab: alloc::string::String
+pub rustnative_android::SpokenWords::tab_panel: alloc::string::String
+pub rustnative_android::SpokenWords::tree: alloc::string::String
+pub rustnative_android::SpokenWords::tree_item: alloc::string::String
+impl core::clone::Clone for rustnative_android::SpokenWords
+pub fn rustnative_android::SpokenWords::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_android::SpokenWords
+impl core::cmp::PartialEq for rustnative_android::SpokenWords
+pub fn rustnative_android::SpokenWords::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_android::SpokenWords
+pub fn rustnative_android::SpokenWords::default() -> Self
+impl core::fmt::Debug for rustnative_android::SpokenWords
+pub fn rustnative_android::SpokenWords::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_android::SpokenWords
+impl core::marker::Forget for rustnative_android::SpokenWords
+impl core::marker::Freeze for rustnative_android::SpokenWords
+impl core::marker::Move for rustnative_android::SpokenWords
+impl core::marker::Send for rustnative_android::SpokenWords
+impl core::marker::Sync for rustnative_android::SpokenWords
+impl core::marker::Unpin for rustnative_android::SpokenWords
+impl core::marker::UnsafeUnpin for rustnative_android::SpokenWords
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::SpokenWords
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::SpokenWords
+pub struct rustnative_android::SurfaceHandle
+impl rustnative_android::SurfaceHandle
+pub const fn rustnative_android::SurfaceHandle::id(&self) -> rustnative_core::graphics::SurfaceId
+impl core::clone::Clone for rustnative_android::SurfaceHandle
+pub fn rustnative_android::SurfaceHandle::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_android::SurfaceHandle
+impl core::cmp::PartialEq for rustnative_android::SurfaceHandle
+pub fn rustnative_android::SurfaceHandle::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_android::SurfaceHandle
+pub fn rustnative_android::SurfaceHandle::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_android::SurfaceHandle
+pub fn rustnative_android::SurfaceHandle::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for rustnative_android::SurfaceHandle
+impl raw_window_handle::borrowed::HasDisplayHandle for rustnative_android::SurfaceHandle
+pub fn rustnative_android::SurfaceHandle::display_handle(&self) -> core::result::Result<raw_window_handle::borrowed::DisplayHandle<'_>, raw_window_handle::HandleError>
+impl raw_window_handle::borrowed::HasWindowHandle for rustnative_android::SurfaceHandle
+pub fn rustnative_android::SurfaceHandle::window_handle(&self) -> core::result::Result<raw_window_handle::borrowed::WindowHandle<'_>, raw_window_handle::HandleError>
+impl core::marker::Forget for rustnative_android::SurfaceHandle
+impl core::marker::Freeze for rustnative_android::SurfaceHandle
+impl core::marker::Move for rustnative_android::SurfaceHandle
+impl core::marker::Send for rustnative_android::SurfaceHandle
+impl core::marker::Sync for rustnative_android::SurfaceHandle
+impl core::marker::Unpin for rustnative_android::SurfaceHandle
+impl core::marker::UnsafeUnpin for rustnative_android::SurfaceHandle
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::SurfaceHandle
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::SurfaceHandle
+#[non_exhaustive] pub struct rustnative_android::UnsettledDocument
+pub rustnative_android::UnsettledDocument::new: std::path::PathBuf
+pub rustnative_android::UnsettledDocument::old: core::option::Option<std::path::PathBuf>
+pub rustnative_android::UnsettledDocument::uri: alloc::string::String
+impl rustnative_android::UnsettledDocument
+pub fn rustnative_android::UnsettledDocument::discard(self) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+impl core::clone::Clone for rustnative_android::UnsettledDocument
+pub fn rustnative_android::UnsettledDocument::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_android::UnsettledDocument
+impl core::cmp::PartialEq for rustnative_android::UnsettledDocument
+pub fn rustnative_android::UnsettledDocument::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_android::UnsettledDocument
+pub fn rustnative_android::UnsettledDocument::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_android::UnsettledDocument
+impl core::marker::Forget for rustnative_android::UnsettledDocument
+impl core::marker::Freeze for rustnative_android::UnsettledDocument
+impl core::marker::Move for rustnative_android::UnsettledDocument
+impl core::marker::Send for rustnative_android::UnsettledDocument
+impl core::marker::Sync for rustnative_android::UnsettledDocument
+impl core::marker::Unpin for rustnative_android::UnsettledDocument
+impl core::marker::UnsafeUnpin for rustnative_android::UnsettledDocument
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::UnsettledDocument
+impl core::panic::unwind_safe::UnwindSafe for rustnative_android::UnsettledDocument
+pub fn rustnative_android::active_mappers() -> alloc::vec::Vec<rustnative_android::MapperInfo>
+pub fn rustnative_android::clear_mappers()
+pub fn rustnative_android::java_vm() -> *mut core::ffi::c_void
+pub fn rustnative_android::native_surface(rustnative_core::graphics::SurfaceId) -> core::option::Option<rustnative_android::SurfaceHandle>
+pub fn rustnative_android::read_document(&str) -> core::result::Result<alloc::vec::Vec<u8>, rustnative_core::contracts::ServiceError>
+pub fn rustnative_android::register_foreign(impl core::convert::Into<alloc::string::String>, rustnative_types::geometry::Size, impl core::ops::function::Fn(&rustnative_android::NativeView) -> core::option::Option<rustnative_android::ForeignView> + 'static)
+pub fn rustnative_android::register_foreign_class(impl core::convert::Into<alloc::string::String>, rustnative_types::geometry::Size, impl core::convert::Into<alloc::string::String>)
+pub fn rustnative_android::register_mapper(&rustnative_core::affinity::UiThread, rustnative_android::MapperTarget, rustnative_android::MappedProperty, rustnative_android::MapperMode, impl core::ops::function::Fn(&rustnative_android::MapperContext<'_>) + 'static)
+pub fn rustnative_android::run_catalogue(alloc::vec::Vec<rustnative_core::preview::Preview>, &str) -> core::result::Result<(), rustnative_android::Error>
+pub fn rustnative_android::set_spoken_words(rustnative_android::SpokenWords)
+pub fn rustnative_android::unsettled_documents() -> core::result::Result<alloc::vec::Vec<rustnative_android::UnsettledDocument>, rustnative_core::contracts::ServiceError>
+pub fn rustnative_android::write_document(&str, &[u8]) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub type rustnative_android::JobHandler = fn() -> bool

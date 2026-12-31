@@ -1,0 +1,753 @@
+pub mod rustnative_windows
+pub mod rustnative_windows::crash
+pub use rustnative_windows::crash::CrashReport
+pub use rustnative_windows::crash::directory
+pub use rustnative_windows::crash::directory_in
+pub use rustnative_windows::crash::installed
+pub use rustnative_windows::crash::record_tree
+pub use rustnative_windows::crash::reports
+pub fn rustnative_windows::crash::install(&str, &str)
+pub mod rustnative_windows::isolated
+pub struct rustnative_windows::isolated::IsolatedWorker
+impl rustnative_windows::isolated::IsolatedWorker
+pub const rustnative_windows::isolated::IsolatedWorker::MAX_MESSAGE_BYTES: usize
+pub const rustnative_windows::isolated::IsolatedWorker::MAX_PROCESSES: u32
+pub fn rustnative_windows::isolated::IsolatedWorker::close_input(&mut self)
+pub fn rustnative_windows::isolated::IsolatedWorker::recv<T: serde_core::de::DeserializeOwned>(&mut self) -> core::io::error::Result<core::option::Option<T>>
+pub fn rustnative_windows::isolated::IsolatedWorker::recv_line(&mut self) -> core::io::error::Result<core::option::Option<alloc::string::String>>
+pub fn rustnative_windows::isolated::IsolatedWorker::send<T: serde_core::ser::Serialize>(&mut self, &T) -> core::io::error::Result<()>
+pub fn rustnative_windows::isolated::IsolatedWorker::spawn(&str, rustnative_windows::isolated::Sandbox) -> core::io::error::Result<Self>
+impl core::marker::Forget for rustnative_windows::isolated::IsolatedWorker
+impl core::marker::Freeze for rustnative_windows::isolated::IsolatedWorker
+impl core::marker::Move for rustnative_windows::isolated::IsolatedWorker
+impl core::marker::Send for rustnative_windows::isolated::IsolatedWorker
+impl !core::marker::Sync for rustnative_windows::isolated::IsolatedWorker
+impl core::marker::Unpin for rustnative_windows::isolated::IsolatedWorker
+impl core::marker::UnsafeUnpin for rustnative_windows::isolated::IsolatedWorker
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::isolated::IsolatedWorker
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::isolated::IsolatedWorker
+pub struct rustnative_windows::isolated::Sandbox
+pub rustnative_windows::isolated::Sandbox::memory: usize
+impl core::clone::Clone for rustnative_windows::isolated::Sandbox
+pub fn rustnative_windows::isolated::Sandbox::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_windows::isolated::Sandbox
+impl core::cmp::PartialEq for rustnative_windows::isolated::Sandbox
+pub fn rustnative_windows::isolated::Sandbox::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_windows::isolated::Sandbox
+pub fn rustnative_windows::isolated::Sandbox::default() -> Self
+impl core::fmt::Debug for rustnative_windows::isolated::Sandbox
+pub fn rustnative_windows::isolated::Sandbox::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_windows::isolated::Sandbox
+impl core::marker::StructuralPartialEq for rustnative_windows::isolated::Sandbox
+impl core::marker::Forget for rustnative_windows::isolated::Sandbox
+impl core::marker::Freeze for rustnative_windows::isolated::Sandbox
+impl core::marker::Move for rustnative_windows::isolated::Sandbox
+impl core::marker::Send for rustnative_windows::isolated::Sandbox
+impl core::marker::Sync for rustnative_windows::isolated::Sandbox
+impl core::marker::Unpin for rustnative_windows::isolated::Sandbox
+impl core::marker::UnsafeUnpin for rustnative_windows::isolated::Sandbox
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::isolated::Sandbox
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::isolated::Sandbox
+pub mod rustnative_windows::update
+pub use rustnative_windows::update::Decision
+pub use rustnative_windows::update::Installation
+pub use rustnative_windows::update::PayloadKind
+pub use rustnative_windows::update::TrustedKey
+pub use rustnative_windows::update::UpdateError
+pub use rustnative_windows::update::UpdateManifest
+pub use rustnative_windows::update::VerifiedManifest
+pub use rustnative_windows::update::Version
+pub use rustnative_windows::update::public_key
+pub enum rustnative_windows::update::Launch
+pub rustnative_windows::update::Launch::Ran
+pub rustnative_windows::update::Launch::Ran::healthy: bool
+pub rustnative_windows::update::Launch::Ran::version: rustnative_update::Version
+pub rustnative_windows::update::Launch::RolledBack
+pub rustnative_windows::update::Launch::RolledBack::from: rustnative_update::Version
+pub rustnative_windows::update::Launch::RolledBack::to: rustnative_update::Version
+impl core::clone::Clone for rustnative_windows::update::Launch
+pub fn rustnative_windows::update::Launch::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_windows::update::Launch
+impl core::cmp::PartialEq for rustnative_windows::update::Launch
+pub fn rustnative_windows::update::Launch::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_windows::update::Launch
+pub fn rustnative_windows::update::Launch::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_windows::update::Launch
+impl core::marker::Forget for rustnative_windows::update::Launch
+impl core::marker::Freeze for rustnative_windows::update::Launch
+impl core::marker::Move for rustnative_windows::update::Launch
+impl core::marker::Send for rustnative_windows::update::Launch
+impl core::marker::Sync for rustnative_windows::update::Launch
+impl core::marker::Unpin for rustnative_windows::update::Launch
+impl core::marker::UnsafeUnpin for rustnative_windows::update::Launch
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::update::Launch
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::update::Launch
+pub struct rustnative_windows::update::Launcher
+impl rustnative_windows::update::Launcher
+pub fn rustnative_windows::update::Launcher::launch(&self) -> core::result::Result<rustnative_windows::update::Launch, rustnative_update::UpdateError>
+pub fn rustnative_windows::update::Launcher::new(impl core::convert::Into<std::path::PathBuf>, &str) -> Self
+impl core::marker::Forget for rustnative_windows::update::Launcher
+impl core::marker::Freeze for rustnative_windows::update::Launcher
+impl core::marker::Move for rustnative_windows::update::Launcher
+impl core::marker::Send for rustnative_windows::update::Launcher
+impl core::marker::Sync for rustnative_windows::update::Launcher
+impl core::marker::Unpin for rustnative_windows::update::Launcher
+impl core::marker::UnsafeUnpin for rustnative_windows::update::Launcher
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::update::Launcher
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::update::Launcher
+pub struct rustnative_windows::update::Updater
+impl rustnative_windows::update::Updater
+pub fn rustnative_windows::update::Updater::activate(&self, &rustnative_update::Version) -> core::result::Result<(), rustnative_update::UpdateError>
+pub fn rustnative_windows::update::Updater::bucket(&self) -> core::result::Result<u8, rustnative_update::UpdateError>
+pub fn rustnative_windows::update::Updater::check(&self, &[u8]) -> core::result::Result<rustnative_update::Decision, rustnative_update::UpdateError>
+pub fn rustnative_windows::update::Updater::new(impl core::convert::Into<std::path::PathBuf>, &str, &[rustnative_update::TrustedKey], &str) -> core::result::Result<Self, rustnative_update::UpdateError>
+pub fn rustnative_windows::update::Updater::pin(&self, bool) -> core::result::Result<(), rustnative_update::UpdateError>
+pub fn rustnative_windows::update::Updater::stage(&self, &rustnative_update::VerifiedManifest, impl alloc::io::read::Read) -> core::result::Result<std::path::PathBuf, rustnative_update::UpdateError>
+impl core::fmt::Debug for rustnative_windows::update::Updater
+pub fn rustnative_windows::update::Updater::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_windows::update::Updater
+impl core::marker::Freeze for rustnative_windows::update::Updater
+impl core::marker::Move for rustnative_windows::update::Updater
+impl core::marker::Send for rustnative_windows::update::Updater
+impl core::marker::Sync for rustnative_windows::update::Updater
+impl core::marker::Unpin for rustnative_windows::update::Updater
+impl core::marker::UnsafeUnpin for rustnative_windows::update::Updater
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::update::Updater
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::update::Updater
+pub fn rustnative_windows::update::activate(&std::path::Path, &rustnative_update::Version) -> core::result::Result<(), rustnative_update::UpdateError>
+pub fn rustnative_windows::update::mark_interactive(&std::path::Path, &rustnative_update::Version) -> core::result::Result<(), rustnative_update::UpdateError>
+#[non_exhaustive] pub enum rustnative_windows::Error
+pub rustnative_windows::Error::ComponentPanicked
+pub rustnative_windows::Error::ComponentPanicked::context: rustnative_windows::NativeContext
+pub rustnative_windows::Error::ComponentPanicked::message: alloc::string::String
+pub rustnative_windows::Error::DuplicateNodeId
+pub rustnative_windows::Error::DuplicateNodeId::node: rustnative_core::identity::NodeId
+pub rustnative_windows::Error::ForeignUnavailable
+pub rustnative_windows::Error::ForeignUnavailable::context: rustnative_windows::NativeContext
+pub rustnative_windows::Error::ForeignUnavailable::kind: alloc::string::String
+pub rustnative_windows::Error::ForeignUnavailable::reason: &'static str
+pub rustnative_windows::Error::InstanceElevated
+pub rustnative_windows::Error::InstanceElevated::app_id: alloc::string::String
+pub rustnative_windows::Error::InstanceNotAnswering
+pub rustnative_windows::Error::InstanceNotAnswering::app_id: alloc::string::String
+pub rustnative_windows::Error::MenuCommandExhausted
+pub rustnative_windows::Error::MenuCommandExhausted::context: rustnative_windows::NativeContext
+pub rustnative_windows::Error::Reentered
+pub rustnative_windows::Error::TreeTooDeep
+pub rustnative_windows::Error::TreeTooDeep::limit: usize
+pub rustnative_windows::Error::UnsupportedHost
+pub rustnative_windows::Error::WindowsApi
+pub rustnative_windows::Error::WindowsApi::category: rustnative_windows::Win32Category
+pub rustnative_windows::Error::WindowsApi::code: u32
+pub rustnative_windows::Error::WindowsApi::context: rustnative_windows::NativeContext
+pub rustnative_windows::Error::WindowsApi::operation: &'static str
+impl rustnative_windows::Error
+pub const fn rustnative_windows::Error::category(&self) -> core::option::Option<rustnative_windows::Win32Category>
+pub const fn rustnative_windows::Error::context(&self) -> rustnative_windows::NativeContext
+impl core::clone::Clone for rustnative_windows::Error
+pub fn rustnative_windows::Error::clone(&self) -> Self
+impl core::convert::From<rustnative_core::platform::RunError<rustnative_windows::Error>> for rustnative_windows::Error
+pub fn rustnative_windows::Error::from(rustnative_core::platform::RunError<Self>) -> Self
+impl core::error::Error for rustnative_windows::Error
+impl core::fmt::Debug for rustnative_windows::Error
+pub fn rustnative_windows::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_windows::Error
+pub fn rustnative_windows::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_windows::Error
+impl core::marker::Freeze for rustnative_windows::Error
+impl core::marker::Move for rustnative_windows::Error
+impl core::marker::Send for rustnative_windows::Error
+impl core::marker::Sync for rustnative_windows::Error
+impl core::marker::Unpin for rustnative_windows::Error
+impl core::marker::UnsafeUnpin for rustnative_windows::Error
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::Error
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::Error
+#[non_exhaustive] pub enum rustnative_windows::MappedProperty
+pub rustnative_windows::MappedProperty::Accessibility
+pub rustnative_windows::MappedProperty::Style
+pub rustnative_windows::MappedProperty::Text
+pub rustnative_windows::MappedProperty::Visibility
+impl core::clone::Clone for rustnative_windows::MappedProperty
+pub fn rustnative_windows::MappedProperty::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_windows::MappedProperty
+impl core::cmp::PartialEq for rustnative_windows::MappedProperty
+pub fn rustnative_windows::MappedProperty::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_windows::MappedProperty
+pub fn rustnative_windows::MappedProperty::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_windows::MappedProperty
+pub fn rustnative_windows::MappedProperty::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_windows::MappedProperty
+impl core::marker::StructuralPartialEq for rustnative_windows::MappedProperty
+impl core::marker::Forget for rustnative_windows::MappedProperty
+impl core::marker::Freeze for rustnative_windows::MappedProperty
+impl core::marker::Move for rustnative_windows::MappedProperty
+impl core::marker::Send for rustnative_windows::MappedProperty
+impl core::marker::Sync for rustnative_windows::MappedProperty
+impl core::marker::Unpin for rustnative_windows::MappedProperty
+impl core::marker::UnsafeUnpin for rustnative_windows::MappedProperty
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::MappedProperty
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::MappedProperty
+pub enum rustnative_windows::MapperMode
+pub rustnative_windows::MapperMode::Extend
+pub rustnative_windows::MapperMode::Replace
+impl core::clone::Clone for rustnative_windows::MapperMode
+pub fn rustnative_windows::MapperMode::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_windows::MapperMode
+impl core::cmp::PartialEq for rustnative_windows::MapperMode
+pub fn rustnative_windows::MapperMode::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_windows::MapperMode
+pub fn rustnative_windows::MapperMode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_windows::MapperMode
+pub fn rustnative_windows::MapperMode::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_windows::MapperMode
+impl core::marker::StructuralPartialEq for rustnative_windows::MapperMode
+impl core::marker::Forget for rustnative_windows::MapperMode
+impl core::marker::Freeze for rustnative_windows::MapperMode
+impl core::marker::Move for rustnative_windows::MapperMode
+impl core::marker::Send for rustnative_windows::MapperMode
+impl core::marker::Sync for rustnative_windows::MapperMode
+impl core::marker::Unpin for rustnative_windows::MapperMode
+impl core::marker::UnsafeUnpin for rustnative_windows::MapperMode
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::MapperMode
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::MapperMode
+pub enum rustnative_windows::MapperTarget
+pub rustnative_windows::MapperTarget::Key(alloc::string::String)
+pub rustnative_windows::MapperTarget::Kind(rustnative_core::kind::NodeKind)
+impl core::clone::Clone for rustnative_windows::MapperTarget
+pub fn rustnative_windows::MapperTarget::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_windows::MapperTarget
+impl core::cmp::PartialEq for rustnative_windows::MapperTarget
+pub fn rustnative_windows::MapperTarget::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_windows::MapperTarget
+pub fn rustnative_windows::MapperTarget::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_windows::MapperTarget
+pub fn rustnative_windows::MapperTarget::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for rustnative_windows::MapperTarget
+impl core::marker::Forget for rustnative_windows::MapperTarget
+impl core::marker::Freeze for rustnative_windows::MapperTarget
+impl core::marker::Move for rustnative_windows::MapperTarget
+impl core::marker::Send for rustnative_windows::MapperTarget
+impl core::marker::Sync for rustnative_windows::MapperTarget
+impl core::marker::Unpin for rustnative_windows::MapperTarget
+impl core::marker::UnsafeUnpin for rustnative_windows::MapperTarget
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::MapperTarget
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::MapperTarget
+pub enum rustnative_windows::Ownership
+pub rustnative_windows::Ownership::Borrowed
+pub rustnative_windows::Ownership::Owned
+impl core::clone::Clone for rustnative_windows::Ownership
+pub fn rustnative_windows::Ownership::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_windows::Ownership
+impl core::cmp::PartialEq for rustnative_windows::Ownership
+pub fn rustnative_windows::Ownership::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_windows::Ownership
+pub fn rustnative_windows::Ownership::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_windows::Ownership
+impl core::marker::StructuralPartialEq for rustnative_windows::Ownership
+impl core::marker::Forget for rustnative_windows::Ownership
+impl core::marker::Freeze for rustnative_windows::Ownership
+impl core::marker::Move for rustnative_windows::Ownership
+impl core::marker::Send for rustnative_windows::Ownership
+impl core::marker::Sync for rustnative_windows::Ownership
+impl core::marker::Unpin for rustnative_windows::Ownership
+impl core::marker::UnsafeUnpin for rustnative_windows::Ownership
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::Ownership
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::Ownership
+#[non_exhaustive] pub enum rustnative_windows::Win32Category
+pub rustnative_windows::Win32Category::AccessDenied
+pub rustnative_windows::Win32Category::InvalidArgument
+pub rustnative_windows::Win32Category::Other
+pub rustnative_windows::Win32Category::ResourceExhausted
+impl rustnative_windows::Win32Category
+pub const fn rustnative_windows::Win32Category::describe(self) -> &'static str
+pub const fn rustnative_windows::Win32Category::of(u32) -> Self
+impl core::clone::Clone for rustnative_windows::Win32Category
+pub fn rustnative_windows::Win32Category::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_windows::Win32Category
+impl core::cmp::PartialEq for rustnative_windows::Win32Category
+pub fn rustnative_windows::Win32Category::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_windows::Win32Category
+pub fn rustnative_windows::Win32Category::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_windows::Win32Category
+impl core::marker::StructuralPartialEq for rustnative_windows::Win32Category
+impl core::marker::Forget for rustnative_windows::Win32Category
+impl core::marker::Freeze for rustnative_windows::Win32Category
+impl core::marker::Move for rustnative_windows::Win32Category
+impl core::marker::Send for rustnative_windows::Win32Category
+impl core::marker::Sync for rustnative_windows::Win32Category
+impl core::marker::Unpin for rustnative_windows::Win32Category
+impl core::marker::UnsafeUnpin for rustnative_windows::Win32Category
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::Win32Category
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::Win32Category
+pub struct rustnative_windows::EmbeddedRoot<'a>
+impl<'a> rustnative_windows::EmbeddedRoot<'a>
+pub fn rustnative_windows::EmbeddedRoot<'a>::close(&mut self) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_windows::EmbeddedRoot<'a>::error(&self) -> core::option::Option<rustnative_windows::Error>
+pub fn rustnative_windows::EmbeddedRoot<'a>::handle_message(&mut self, &windows_sys::Win32::UI::WindowsAndMessaging::MSG) -> core::result::Result<bool, rustnative_windows::Error>
+pub fn rustnative_windows::EmbeddedRoot<'a>::hwnd(&self) -> windows_sys::Win32::Foundation::HWND
+pub fn rustnative_windows::EmbeddedRoot<'a>::set_bounds(&self, i32, i32, i32, i32)
+impl core::ops::drop::Drop for rustnative_windows::EmbeddedRoot<'_>
+pub fn rustnative_windows::EmbeddedRoot<'_>::drop(&mut self)
+impl<'a> core::marker::Forget for rustnative_windows::EmbeddedRoot<'a>
+impl<'a> !core::marker::Freeze for rustnative_windows::EmbeddedRoot<'a>
+impl<'a> core::marker::Move for rustnative_windows::EmbeddedRoot<'a>
+impl<'a> !core::marker::Send for rustnative_windows::EmbeddedRoot<'a>
+impl<'a> !core::marker::Sync for rustnative_windows::EmbeddedRoot<'a>
+impl<'a> core::marker::Unpin for rustnative_windows::EmbeddedRoot<'a>
+impl<'a> core::marker::UnsafeUnpin for rustnative_windows::EmbeddedRoot<'a>
+impl<'a> !core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::EmbeddedRoot<'a>
+impl<'a> !core::panic::unwind_safe::UnwindSafe for rustnative_windows::EmbeddedRoot<'a>
+pub struct rustnative_windows::ExternalLoop<'a>
+impl<'a> rustnative_windows::ExternalLoop<'a>
+pub fn rustnative_windows::ExternalLoop<'a>::close(&mut self) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_windows::ExternalLoop<'a>::error(&self) -> core::option::Option<rustnative_windows::Error>
+pub fn rustnative_windows::ExternalLoop<'a>::finished(&self) -> core::option::Option<i32>
+pub fn rustnative_windows::ExternalLoop<'a>::handle_message(&mut self, &windows_sys::Win32::UI::WindowsAndMessaging::MSG) -> core::result::Result<bool, rustnative_windows::Error>
+pub fn rustnative_windows::ExternalLoop<'a>::window(&self, rustnative_core::identity::WindowId) -> core::option::Option<windows_sys::Win32::Foundation::HWND>
+impl<'a> core::marker::Forget for rustnative_windows::ExternalLoop<'a>
+impl<'a> !core::marker::Freeze for rustnative_windows::ExternalLoop<'a>
+impl<'a> core::marker::Move for rustnative_windows::ExternalLoop<'a>
+impl<'a> !core::marker::Send for rustnative_windows::ExternalLoop<'a>
+impl<'a> !core::marker::Sync for rustnative_windows::ExternalLoop<'a>
+impl<'a> core::marker::Unpin for rustnative_windows::ExternalLoop<'a>
+impl<'a> core::marker::UnsafeUnpin for rustnative_windows::ExternalLoop<'a>
+impl<'a> !core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::ExternalLoop<'a>
+impl<'a> !core::panic::unwind_safe::UnwindSafe for rustnative_windows::ExternalLoop<'a>
+pub struct rustnative_windows::FileStateStore(_)
+impl rustnative_windows::FileStateStore
+pub fn rustnative_windows::FileStateStore::directory(&self) -> &std::path::Path
+pub fn rustnative_windows::FileStateStore::for_app(&str) -> core::result::Result<Self, rustnative_core::contracts::ServiceError>
+pub fn rustnative_windows::FileStateStore::in_directory(impl core::convert::Into<std::path::PathBuf>) -> core::result::Result<Self, rustnative_core::contracts::ServiceError>
+impl core::clone::Clone for rustnative_windows::FileStateStore
+pub fn rustnative_windows::FileStateStore::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_windows::FileStateStore
+pub fn rustnative_windows::FileStateStore::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::persistence::store::StateStore for rustnative_windows::FileStateStore
+pub fn rustnative_windows::FileStateStore::load(&self, &str) -> core::result::Result<core::option::Option<alloc::vec::Vec<u8>>, rustnative_core::contracts::ServiceError>
+pub fn rustnative_windows::FileStateStore::load_reporting(&self, &str, &mut dyn core::ops::function::FnMut(rustnative_core::contracts::ServiceError)) -> core::result::Result<core::option::Option<alloc::vec::Vec<u8>>, rustnative_core::contracts::ServiceError>
+pub fn rustnative_windows::FileStateStore::quarantine(&self, &str) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_windows::FileStateStore::remove(&self, &str) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_windows::FileStateStore::save(&self, &str, &[u8]) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_windows::FileStateStore::update(&self, &str, &mut dyn core::ops::function::FnMut(core::option::Option<&[u8]>) -> rustnative_core::persistence::store::StateChange) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+impl core::marker::Forget for rustnative_windows::FileStateStore
+impl core::marker::Freeze for rustnative_windows::FileStateStore
+impl core::marker::Move for rustnative_windows::FileStateStore
+impl core::marker::Send for rustnative_windows::FileStateStore
+impl core::marker::Sync for rustnative_windows::FileStateStore
+impl core::marker::Unpin for rustnative_windows::FileStateStore
+impl core::marker::UnsafeUnpin for rustnative_windows::FileStateStore
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::FileStateStore
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::FileStateStore
+pub struct rustnative_windows::ForeignControl
+pub rustnative_windows::ForeignControl::hwnd: windows_sys::Win32::Foundation::HWND
+pub rustnative_windows::ForeignControl::ownership: rustnative_windows::Ownership
+impl core::clone::Clone for rustnative_windows::ForeignControl
+pub fn rustnative_windows::ForeignControl::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_windows::ForeignControl
+impl core::cmp::PartialEq for rustnative_windows::ForeignControl
+pub fn rustnative_windows::ForeignControl::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_windows::ForeignControl
+pub fn rustnative_windows::ForeignControl::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_windows::ForeignControl
+impl core::marker::StructuralPartialEq for rustnative_windows::ForeignControl
+impl core::marker::Forget for rustnative_windows::ForeignControl
+impl core::marker::Freeze for rustnative_windows::ForeignControl
+impl core::marker::Move for rustnative_windows::ForeignControl
+impl !core::marker::Send for rustnative_windows::ForeignControl
+impl !core::marker::Sync for rustnative_windows::ForeignControl
+impl core::marker::Unpin for rustnative_windows::ForeignControl
+impl core::marker::UnsafeUnpin for rustnative_windows::ForeignControl
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::ForeignControl
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::ForeignControl
+pub struct rustnative_windows::MapperContext<'a>
+pub rustnative_windows::MapperContext::hwnd: isize
+pub rustnative_windows::MapperContext::node: &'a rustnative_core::reconcile::snapshot::TreeNode
+impl<'a> core::fmt::Debug for rustnative_windows::MapperContext<'a>
+pub fn rustnative_windows::MapperContext<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Forget for rustnative_windows::MapperContext<'a>
+impl<'a> core::marker::Freeze for rustnative_windows::MapperContext<'a>
+impl<'a> core::marker::Move for rustnative_windows::MapperContext<'a>
+impl<'a> core::marker::Send for rustnative_windows::MapperContext<'a>
+impl<'a> core::marker::Sync for rustnative_windows::MapperContext<'a>
+impl<'a> core::marker::Unpin for rustnative_windows::MapperContext<'a>
+impl<'a> core::marker::UnsafeUnpin for rustnative_windows::MapperContext<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::MapperContext<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for rustnative_windows::MapperContext<'a>
+pub struct rustnative_windows::MapperInfo
+pub rustnative_windows::MapperInfo::mode: rustnative_windows::MapperMode
+pub rustnative_windows::MapperInfo::property: rustnative_windows::MappedProperty
+pub rustnative_windows::MapperInfo::target: rustnative_windows::MapperTarget
+impl core::clone::Clone for rustnative_windows::MapperInfo
+pub fn rustnative_windows::MapperInfo::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_windows::MapperInfo
+impl core::cmp::PartialEq for rustnative_windows::MapperInfo
+pub fn rustnative_windows::MapperInfo::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_windows::MapperInfo
+pub fn rustnative_windows::MapperInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_windows::MapperInfo
+impl core::marker::Forget for rustnative_windows::MapperInfo
+impl core::marker::Freeze for rustnative_windows::MapperInfo
+impl core::marker::Move for rustnative_windows::MapperInfo
+impl core::marker::Send for rustnative_windows::MapperInfo
+impl core::marker::Sync for rustnative_windows::MapperInfo
+impl core::marker::Unpin for rustnative_windows::MapperInfo
+impl core::marker::UnsafeUnpin for rustnative_windows::MapperInfo
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::MapperInfo
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::MapperInfo
+pub struct rustnative_windows::NativeContext
+pub rustnative_windows::NativeContext::handle: core::option::Option<usize>
+pub rustnative_windows::NativeContext::node: core::option::Option<rustnative_core::identity::NodeId>
+pub rustnative_windows::NativeContext::window: core::option::Option<rustnative_core::identity::WindowId>
+impl rustnative_windows::NativeContext
+pub const fn rustnative_windows::NativeContext::is_empty(&self) -> bool
+pub const fn rustnative_windows::NativeContext::none() -> Self
+pub const fn rustnative_windows::NativeContext::with_handle(self, usize) -> Self
+pub const fn rustnative_windows::NativeContext::with_node(self, rustnative_core::identity::NodeId) -> Self
+pub const fn rustnative_windows::NativeContext::with_window(self, rustnative_core::identity::WindowId) -> Self
+impl core::clone::Clone for rustnative_windows::NativeContext
+pub fn rustnative_windows::NativeContext::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_windows::NativeContext
+impl core::cmp::PartialEq for rustnative_windows::NativeContext
+pub fn rustnative_windows::NativeContext::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_windows::NativeContext
+pub fn rustnative_windows::NativeContext::default() -> Self
+impl core::fmt::Debug for rustnative_windows::NativeContext
+pub fn rustnative_windows::NativeContext::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_windows::NativeContext
+pub fn rustnative_windows::NativeContext::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_windows::NativeContext
+impl core::marker::StructuralPartialEq for rustnative_windows::NativeContext
+impl core::marker::Forget for rustnative_windows::NativeContext
+impl core::marker::Freeze for rustnative_windows::NativeContext
+impl core::marker::Move for rustnative_windows::NativeContext
+impl core::marker::Send for rustnative_windows::NativeContext
+impl core::marker::Sync for rustnative_windows::NativeContext
+impl core::marker::Unpin for rustnative_windows::NativeContext
+impl core::marker::UnsafeUnpin for rustnative_windows::NativeContext
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::NativeContext
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::NativeContext
+pub struct rustnative_windows::SurfaceHandle
+impl rustnative_windows::SurfaceHandle
+pub fn rustnative_windows::SurfaceHandle::hwnd(&self) -> isize
+impl core::clone::Clone for rustnative_windows::SurfaceHandle
+pub fn rustnative_windows::SurfaceHandle::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_windows::SurfaceHandle
+impl core::cmp::PartialEq for rustnative_windows::SurfaceHandle
+pub fn rustnative_windows::SurfaceHandle::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_windows::SurfaceHandle
+pub fn rustnative_windows::SurfaceHandle::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_windows::SurfaceHandle
+pub fn rustnative_windows::SurfaceHandle::hash<H: core::hash::Hasher>(&self, &mut H)
+impl raw_window_handle::borrowed::HasDisplayHandle for rustnative_windows::SurfaceHandle
+pub fn rustnative_windows::SurfaceHandle::display_handle(&self) -> core::result::Result<raw_window_handle::borrowed::DisplayHandle<'_>, raw_window_handle::HandleError>
+impl raw_window_handle::borrowed::HasWindowHandle for rustnative_windows::SurfaceHandle
+pub fn rustnative_windows::SurfaceHandle::window_handle(&self) -> core::result::Result<raw_window_handle::borrowed::WindowHandle<'_>, raw_window_handle::HandleError>
+impl core::marker::Forget for rustnative_windows::SurfaceHandle
+impl core::marker::Freeze for rustnative_windows::SurfaceHandle
+impl core::marker::Move for rustnative_windows::SurfaceHandle
+impl core::marker::Send for rustnative_windows::SurfaceHandle
+impl core::marker::Sync for rustnative_windows::SurfaceHandle
+impl core::marker::Unpin for rustnative_windows::SurfaceHandle
+impl core::marker::UnsafeUnpin for rustnative_windows::SurfaceHandle
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::SurfaceHandle
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::SurfaceHandle
+pub struct rustnative_windows::WicDecoder
+impl core::clone::Clone for rustnative_windows::WicDecoder
+pub fn rustnative_windows::WicDecoder::clone(&self) -> Self
+impl core::default::Default for rustnative_windows::WicDecoder
+pub fn rustnative_windows::WicDecoder::default() -> Self
+impl core::fmt::Debug for rustnative_windows::WicDecoder
+pub fn rustnative_windows::WicDecoder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_windows::WicDecoder
+impl rustnative_data::image::ImageDecoder for rustnative_windows::WicDecoder
+pub fn rustnative_windows::WicDecoder::decode(&self, &[u8], core::option::Option<(u32, u32)>) -> core::result::Result<rustnative_core::graphics::image::ImageData, rustnative_core::error::AppError>
+pub fn rustnative_windows::WicDecoder::dimensions(&self, &[u8]) -> core::option::Option<(u32, u32)>
+impl core::marker::Forget for rustnative_windows::WicDecoder
+impl core::marker::Freeze for rustnative_windows::WicDecoder
+impl core::marker::Move for rustnative_windows::WicDecoder
+impl core::marker::Send for rustnative_windows::WicDecoder
+impl core::marker::Sync for rustnative_windows::WicDecoder
+impl core::marker::Unpin for rustnative_windows::WicDecoder
+impl core::marker::UnsafeUnpin for rustnative_windows::WicDecoder
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::WicDecoder
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::WicDecoder
+pub struct rustnative_windows::WinHttp
+impl rustnative_windows::WinHttp
+pub fn rustnative_windows::WinHttp::new() -> Self
+pub fn rustnative_windows::WinHttp::with_pins(self, rustnative_core::contracts::CertificatePins) -> Self
+impl core::clone::Clone for rustnative_windows::WinHttp
+pub fn rustnative_windows::WinHttp::clone(&self) -> Self
+impl core::default::Default for rustnative_windows::WinHttp
+pub fn rustnative_windows::WinHttp::default() -> Self
+impl core::fmt::Debug for rustnative_windows::WinHttp
+pub fn rustnative_windows::WinHttp::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::contracts::HttpService for rustnative_windows::WinHttp
+pub fn rustnative_windows::WinHttp::execute<'life0, 'async_trait>(&'life0 self, rustnative_core::contracts::HttpRequest) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_core::contracts::HttpResponse, rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+impl core::marker::Forget for rustnative_windows::WinHttp
+impl core::marker::Freeze for rustnative_windows::WinHttp
+impl core::marker::Move for rustnative_windows::WinHttp
+impl core::marker::Send for rustnative_windows::WinHttp
+impl core::marker::Sync for rustnative_windows::WinHttp
+impl core::marker::Unpin for rustnative_windows::WinHttp
+impl core::marker::UnsafeUnpin for rustnative_windows::WinHttp
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::WinHttp
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::WinHttp
+pub struct rustnative_windows::WindowsClipboard
+impl core::default::Default for rustnative_windows::WindowsClipboard
+pub fn rustnative_windows::WindowsClipboard::default() -> Self
+impl core::fmt::Debug for rustnative_windows::WindowsClipboard
+pub fn rustnative_windows::WindowsClipboard::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::services::ClipboardService for rustnative_windows::WindowsClipboard
+pub fn rustnative_windows::WindowsClipboard::read_text<'life0, 'async_trait>(&'life0 self) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::option::Option<alloc::string::String>, rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_windows::WindowsClipboard::write_text<'life0, 'async_trait>(&'life0 self, alloc::string::String) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+impl core::marker::Forget for rustnative_windows::WindowsClipboard
+impl core::marker::Freeze for rustnative_windows::WindowsClipboard
+impl core::marker::Move for rustnative_windows::WindowsClipboard
+impl core::marker::Send for rustnative_windows::WindowsClipboard
+impl core::marker::Sync for rustnative_windows::WindowsClipboard
+impl core::marker::Unpin for rustnative_windows::WindowsClipboard
+impl core::marker::UnsafeUnpin for rustnative_windows::WindowsClipboard
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::WindowsClipboard
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::WindowsClipboard
+pub struct rustnative_windows::WindowsConditions
+impl core::clone::Clone for rustnative_windows::WindowsConditions
+pub fn rustnative_windows::WindowsConditions::clone(&self) -> Self
+impl core::default::Default for rustnative_windows::WindowsConditions
+pub fn rustnative_windows::WindowsConditions::default() -> Self
+impl core::fmt::Debug for rustnative_windows::WindowsConditions
+pub fn rustnative_windows::WindowsConditions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_windows::WindowsConditions
+impl rustnative_data::work::Conditions for rustnative_windows::WindowsConditions
+pub fn rustnative_windows::WindowsConditions::charging(&self) -> bool
+pub fn rustnative_windows::WindowsConditions::network(&self) -> bool
+impl core::marker::Forget for rustnative_windows::WindowsConditions
+impl core::marker::Freeze for rustnative_windows::WindowsConditions
+impl core::marker::Move for rustnative_windows::WindowsConditions
+impl core::marker::Send for rustnative_windows::WindowsConditions
+impl core::marker::Sync for rustnative_windows::WindowsConditions
+impl core::marker::Unpin for rustnative_windows::WindowsConditions
+impl core::marker::UnsafeUnpin for rustnative_windows::WindowsConditions
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::WindowsConditions
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::WindowsConditions
+pub struct rustnative_windows::WindowsFileDialogs
+impl core::default::Default for rustnative_windows::WindowsFileDialogs
+pub fn rustnative_windows::WindowsFileDialogs::default() -> Self
+impl core::fmt::Debug for rustnative_windows::WindowsFileDialogs
+pub fn rustnative_windows::WindowsFileDialogs::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::services::FileDialogService for rustnative_windows::WindowsFileDialogs
+pub fn rustnative_windows::WindowsFileDialogs::show<'life0, 'async_trait>(&'life0 self, rustnative_core::services::FileDialogRequest) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::option::Option<alloc::string::String>, rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+impl core::marker::Forget for rustnative_windows::WindowsFileDialogs
+impl core::marker::Freeze for rustnative_windows::WindowsFileDialogs
+impl core::marker::Move for rustnative_windows::WindowsFileDialogs
+impl core::marker::Send for rustnative_windows::WindowsFileDialogs
+impl core::marker::Sync for rustnative_windows::WindowsFileDialogs
+impl core::marker::Unpin for rustnative_windows::WindowsFileDialogs
+impl core::marker::UnsafeUnpin for rustnative_windows::WindowsFileDialogs
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::WindowsFileDialogs
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::WindowsFileDialogs
+pub struct rustnative_windows::WindowsLocale
+impl core::clone::Clone for rustnative_windows::WindowsLocale
+pub fn rustnative_windows::WindowsLocale::clone(&self) -> Self
+impl core::default::Default for rustnative_windows::WindowsLocale
+pub fn rustnative_windows::WindowsLocale::default() -> Self
+impl core::fmt::Debug for rustnative_windows::WindowsLocale
+pub fn rustnative_windows::WindowsLocale::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_windows::WindowsLocale
+impl rustnative_core::i18n::LocaleService for rustnative_windows::WindowsLocale
+pub fn rustnative_windows::WindowsLocale::compare(&self, &rustnative_core::environment::Locale, &str, &str) -> core::cmp::Ordering
+pub fn rustnative_windows::WindowsLocale::format_currency(&self, &rustnative_core::environment::Locale, f64, &str) -> alloc::string::String
+pub fn rustnative_windows::WindowsLocale::format_date(&self, &rustnative_core::environment::Locale, rustnative_core::i18n::Date, rustnative_core::i18n::DateStyle) -> alloc::string::String
+pub fn rustnative_windows::WindowsLocale::format_number(&self, &rustnative_core::environment::Locale, f64, u8) -> alloc::string::String
+pub fn rustnative_windows::WindowsLocale::format_time(&self, &rustnative_core::environment::Locale, rustnative_core::i18n::Time) -> alloc::string::String
+pub fn rustnative_windows::WindowsLocale::to_lower(&self, &rustnative_core::environment::Locale, &str) -> alloc::string::String
+pub fn rustnative_windows::WindowsLocale::to_upper(&self, &rustnative_core::environment::Locale, &str) -> alloc::string::String
+impl core::marker::Forget for rustnative_windows::WindowsLocale
+impl core::marker::Freeze for rustnative_windows::WindowsLocale
+impl core::marker::Move for rustnative_windows::WindowsLocale
+impl core::marker::Send for rustnative_windows::WindowsLocale
+impl core::marker::Sync for rustnative_windows::WindowsLocale
+impl core::marker::Unpin for rustnative_windows::WindowsLocale
+impl core::marker::UnsafeUnpin for rustnative_windows::WindowsLocale
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::WindowsLocale
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::WindowsLocale
+pub struct rustnative_windows::WindowsPermissions
+impl rustnative_windows::WindowsPermissions
+pub const fn rustnative_windows::WindowsPermissions::new() -> Self
+impl core::clone::Clone for rustnative_windows::WindowsPermissions
+pub fn rustnative_windows::WindowsPermissions::clone(&self) -> Self
+impl core::default::Default for rustnative_windows::WindowsPermissions
+pub fn rustnative_windows::WindowsPermissions::default() -> Self
+impl core::fmt::Debug for rustnative_windows::WindowsPermissions
+pub fn rustnative_windows::WindowsPermissions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_windows::WindowsPermissions
+impl rustnative_core::permission::PermissionService for rustnative_windows::WindowsPermissions
+pub fn rustnative_windows::WindowsPermissions::open_settings(&self, rustnative_core::permission::Permission) -> bool
+pub fn rustnative_windows::WindowsPermissions::request<'life0, 'async_trait>(&'life0 self, rustnative_core::permission::Permission) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_core::permission::PermissionState, rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_windows::WindowsPermissions::state(&self, rustnative_core::permission::Permission) -> core::result::Result<rustnative_core::permission::PermissionState, rustnative_core::contracts::ServiceError>
+impl core::marker::Forget for rustnative_windows::WindowsPermissions
+impl core::marker::Freeze for rustnative_windows::WindowsPermissions
+impl core::marker::Move for rustnative_windows::WindowsPermissions
+impl core::marker::Send for rustnative_windows::WindowsPermissions
+impl core::marker::Sync for rustnative_windows::WindowsPermissions
+impl core::marker::Unpin for rustnative_windows::WindowsPermissions
+impl core::marker::UnsafeUnpin for rustnative_windows::WindowsPermissions
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::WindowsPermissions
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::WindowsPermissions
+pub struct rustnative_windows::WindowsPlatform
+impl rustnative_windows::WindowsPlatform
+pub fn rustnative_windows::WindowsPlatform::app_id(&self) -> core::option::Option<&str>
+pub fn rustnative_windows::WindowsPlatform::embed<'a, R>(&self, windows_sys::Win32::Foundation::HWND, &'a mut rustnative_core::application::Application, impl core::ops::function::FnOnce(&mut rustnative_windows::EmbeddedRoot<'a>) -> R) -> core::result::Result<R, rustnative_windows::Error>
+pub const fn rustnative_windows::WindowsPlatform::new() -> Self
+pub fn rustnative_windows::WindowsPlatform::with_app_id(self, impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, rustnative_core::app_id::InvalidAppId>
+pub fn rustnative_windows::WindowsPlatform::with_external<'a, R>(&self, &'a mut rustnative_core::application::Application, impl core::ops::function::FnOnce(&mut rustnative_windows::ExternalLoop<'a>) -> R) -> core::result::Result<R, rustnative_windows::Error>
+impl core::clone::Clone for rustnative_windows::WindowsPlatform
+pub fn rustnative_windows::WindowsPlatform::clone(&self) -> Self
+impl core::default::Default for rustnative_windows::WindowsPlatform
+pub fn rustnative_windows::WindowsPlatform::default() -> Self
+impl core::fmt::Debug for rustnative_windows::WindowsPlatform
+pub fn rustnative_windows::WindowsPlatform::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::platform::Platform for rustnative_windows::WindowsPlatform
+pub type rustnative_windows::WindowsPlatform::Error = rustnative_windows::Error
+pub fn rustnative_windows::WindowsPlatform::capabilities(&self) -> rustnative_core::capability::PlatformCapabilities
+pub fn rustnative_windows::WindowsPlatform::native_extension(&self) -> &dyn core::any::Any
+pub fn rustnative_windows::WindowsPlatform::run(&mut self, rustnative_core::application::Application) -> core::result::Result<(), rustnative_core::platform::RunError<Self::Error>>
+pub fn rustnative_windows::WindowsPlatform::style_capabilities(&self) -> rustnative_style::capability::StyleCapabilities
+pub fn rustnative_windows::WindowsPlatform::unit_mapping(&self) -> core::option::Option<rustnative_style::capability::UnitMapping>
+impl core::marker::Forget for rustnative_windows::WindowsPlatform
+impl core::marker::Freeze for rustnative_windows::WindowsPlatform
+impl core::marker::Move for rustnative_windows::WindowsPlatform
+impl core::marker::Send for rustnative_windows::WindowsPlatform
+impl core::marker::Sync for rustnative_windows::WindowsPlatform
+impl core::marker::Unpin for rustnative_windows::WindowsPlatform
+impl core::marker::UnsafeUnpin for rustnative_windows::WindowsPlatform
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::WindowsPlatform
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::WindowsPlatform
+pub struct rustnative_windows::WindowsPrinting
+impl core::clone::Clone for rustnative_windows::WindowsPrinting
+pub fn rustnative_windows::WindowsPrinting::clone(&self) -> Self
+impl core::default::Default for rustnative_windows::WindowsPrinting
+pub fn rustnative_windows::WindowsPrinting::default() -> Self
+impl core::fmt::Debug for rustnative_windows::WindowsPrinting
+pub fn rustnative_windows::WindowsPrinting::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_windows::WindowsPrinting
+impl rustnative_core::industrial::PrintService for rustnative_windows::WindowsPrinting
+pub fn rustnative_windows::WindowsPrinting::print(&self, &rustnative_core::industrial::PrintJob) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_windows::WindowsPrinting::printers(&self) -> alloc::vec::Vec<alloc::string::String>
+impl core::marker::Forget for rustnative_windows::WindowsPrinting
+impl core::marker::Freeze for rustnative_windows::WindowsPrinting
+impl core::marker::Move for rustnative_windows::WindowsPrinting
+impl core::marker::Send for rustnative_windows::WindowsPrinting
+impl core::marker::Sync for rustnative_windows::WindowsPrinting
+impl core::marker::Unpin for rustnative_windows::WindowsPrinting
+impl core::marker::UnsafeUnpin for rustnative_windows::WindowsPrinting
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::WindowsPrinting
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::WindowsPrinting
+pub struct rustnative_windows::WindowsPush
+impl core::clone::Clone for rustnative_windows::WindowsPush
+pub fn rustnative_windows::WindowsPush::clone(&self) -> Self
+impl core::default::Default for rustnative_windows::WindowsPush
+pub fn rustnative_windows::WindowsPush::default() -> Self
+impl core::fmt::Debug for rustnative_windows::WindowsPush
+pub fn rustnative_windows::WindowsPush::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_windows::WindowsPush
+impl rustnative_core::product::PushService for rustnative_windows::WindowsPush
+pub fn rustnative_windows::WindowsPush::register<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 [alloc::string::String]) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::string::String, rustnative_core::product::Unavailable>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+impl core::marker::Forget for rustnative_windows::WindowsPush
+impl core::marker::Freeze for rustnative_windows::WindowsPush
+impl core::marker::Move for rustnative_windows::WindowsPush
+impl core::marker::Send for rustnative_windows::WindowsPush
+impl core::marker::Sync for rustnative_windows::WindowsPush
+impl core::marker::Unpin for rustnative_windows::WindowsPush
+impl core::marker::UnsafeUnpin for rustnative_windows::WindowsPush
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::WindowsPush
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::WindowsPush
+pub struct rustnative_windows::WindowsSecureStorage
+impl rustnative_windows::WindowsSecureStorage
+pub fn rustnative_windows::WindowsSecureStorage::new(&str) -> Self
+impl core::clone::Clone for rustnative_windows::WindowsSecureStorage
+pub fn rustnative_windows::WindowsSecureStorage::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_windows::WindowsSecureStorage
+pub fn rustnative_windows::WindowsSecureStorage::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::product::SecureStorage for rustnative_windows::WindowsSecureStorage
+pub fn rustnative_windows::WindowsSecureStorage::delete(&self, &str) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_windows::WindowsSecureStorage::get(&self, &str) -> core::result::Result<core::option::Option<alloc::vec::Vec<u8>>, rustnative_core::contracts::ServiceError>
+pub fn rustnative_windows::WindowsSecureStorage::put(&self, &str, &[u8]) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_windows::WindowsSecureStorage::traits(&self) -> rustnative_core::product::SecureStorageTraits
+impl core::marker::Forget for rustnative_windows::WindowsSecureStorage
+impl core::marker::Freeze for rustnative_windows::WindowsSecureStorage
+impl core::marker::Move for rustnative_windows::WindowsSecureStorage
+impl core::marker::Send for rustnative_windows::WindowsSecureStorage
+impl core::marker::Sync for rustnative_windows::WindowsSecureStorage
+impl core::marker::Unpin for rustnative_windows::WindowsSecureStorage
+impl core::marker::UnsafeUnpin for rustnative_windows::WindowsSecureStorage
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::WindowsSecureStorage
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::WindowsSecureStorage
+pub struct rustnative_windows::WindowsSerial
+impl core::clone::Clone for rustnative_windows::WindowsSerial
+pub fn rustnative_windows::WindowsSerial::clone(&self) -> Self
+impl core::default::Default for rustnative_windows::WindowsSerial
+pub fn rustnative_windows::WindowsSerial::default() -> Self
+impl core::fmt::Debug for rustnative_windows::WindowsSerial
+pub fn rustnative_windows::WindowsSerial::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_windows::WindowsSerial
+impl rustnative_core::industrial::SerialService for rustnative_windows::WindowsSerial
+pub fn rustnative_windows::WindowsSerial::open(&self, &str, rustnative_core::industrial::SerialSettings) -> core::result::Result<alloc::boxed::Box<dyn rustnative_core::industrial::SerialPort>, rustnative_core::contracts::ServiceError>
+pub fn rustnative_windows::WindowsSerial::ports(&self) -> alloc::vec::Vec<alloc::string::String>
+impl core::marker::Forget for rustnative_windows::WindowsSerial
+impl core::marker::Freeze for rustnative_windows::WindowsSerial
+impl core::marker::Move for rustnative_windows::WindowsSerial
+impl core::marker::Send for rustnative_windows::WindowsSerial
+impl core::marker::Sync for rustnative_windows::WindowsSerial
+impl core::marker::Unpin for rustnative_windows::WindowsSerial
+impl core::marker::UnsafeUnpin for rustnative_windows::WindowsSerial
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::WindowsSerial
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::WindowsSerial
+pub struct rustnative_windows::WindowsStore
+impl core::clone::Clone for rustnative_windows::WindowsStore
+pub fn rustnative_windows::WindowsStore::clone(&self) -> Self
+impl core::default::Default for rustnative_windows::WindowsStore
+pub fn rustnative_windows::WindowsStore::default() -> Self
+impl core::fmt::Debug for rustnative_windows::WindowsStore
+pub fn rustnative_windows::WindowsStore::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_windows::WindowsStore
+impl rustnative_core::product::CommerceService for rustnative_windows::WindowsStore
+pub fn rustnative_windows::WindowsStore::entitlements<'life0, 'async_trait>(&'life0 self) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::vec::Vec<rustnative_core::product::Receipt>, rustnative_core::product::Unavailable>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_windows::WindowsStore::products<'life0, 'async_trait>(&'life0 self) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::vec::Vec<rustnative_core::product::Product>, rustnative_core::product::Unavailable>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_windows::WindowsStore::purchase<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_core::product::Receipt, rustnative_core::product::Unavailable>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+impl core::marker::Forget for rustnative_windows::WindowsStore
+impl core::marker::Freeze for rustnative_windows::WindowsStore
+impl core::marker::Move for rustnative_windows::WindowsStore
+impl core::marker::Send for rustnative_windows::WindowsStore
+impl core::marker::Sync for rustnative_windows::WindowsStore
+impl core::marker::Unpin for rustnative_windows::WindowsStore
+impl core::marker::UnsafeUnpin for rustnative_windows::WindowsStore
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::WindowsStore
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::WindowsStore
+pub struct rustnative_windows::WindowsSystem
+impl rustnative_windows::WindowsSystem
+pub fn rustnative_windows::WindowsSystem::with_url_policy(self, rustnative_core::services::url_policy::UrlPolicy) -> Self
+impl core::default::Default for rustnative_windows::WindowsSystem
+pub fn rustnative_windows::WindowsSystem::default() -> Self
+impl core::fmt::Debug for rustnative_windows::WindowsSystem
+pub fn rustnative_windows::WindowsSystem::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::services::SystemService for rustnative_windows::WindowsSystem
+pub fn rustnative_windows::WindowsSystem::notify<'life0, 'async_trait>(&'life0 self, alloc::string::String, alloc::string::String) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_windows::WindowsSystem::open_url<'life0, 'async_trait>(&'life0 self, alloc::string::String) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+impl core::marker::Forget for rustnative_windows::WindowsSystem
+impl core::marker::Freeze for rustnative_windows::WindowsSystem
+impl core::marker::Move for rustnative_windows::WindowsSystem
+impl core::marker::Send for rustnative_windows::WindowsSystem
+impl core::marker::Sync for rustnative_windows::WindowsSystem
+impl core::marker::Unpin for rustnative_windows::WindowsSystem
+impl core::marker::UnsafeUnpin for rustnative_windows::WindowsSystem
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::WindowsSystem
+impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::WindowsSystem
+pub fn rustnative_windows::active_mappers() -> alloc::vec::Vec<rustnative_windows::MapperInfo>
+pub fn rustnative_windows::clear_mappers()
+pub fn rustnative_windows::native_handle(&rustnative_core::affinity::UiThread, rustnative_core::identity::WindowId, rustnative_core::identity::NodeId) -> core::option::Option<rustnative_core::handle::NativeHandle<rustnative_core::handle::Unchecked>>
+pub fn rustnative_windows::native_surface(rustnative_core::graphics::SurfaceId) -> core::option::Option<rustnative_windows::SurfaceHandle>
+pub fn rustnative_windows::native_window_handle(rustnative_core::identity::WindowId) -> core::option::Option<isize>
+pub fn rustnative_windows::register_foreign(impl core::convert::Into<alloc::string::String>, rustnative_types::geometry::Size, impl core::ops::function::Fn(windows_sys::Win32::Foundation::HWND) -> core::option::Option<rustnative_windows::ForeignControl> + 'static)
+pub fn rustnative_windows::register_mapper(&rustnative_core::affinity::UiThread, rustnative_windows::MapperTarget, rustnative_windows::MappedProperty, rustnative_windows::MapperMode, impl core::ops::function::Fn(&rustnative_windows::MapperContext<'_>) + 'static)
+pub fn rustnative_windows::run_catalogue(alloc::vec::Vec<rustnative_core::preview::Preview>, &str) -> core::result::Result<(), rustnative_windows::Error>
+pub fn rustnative_windows::validate_native_handle(&rustnative_core::affinity::UiThread, rustnative_core::identity::WindowId, rustnative_core::handle::NativeHandle<rustnative_core::handle::Unchecked>) -> core::result::Result<rustnative_core::handle::NativeHandle<rustnative_core::handle::Live>, rustnative_core::handle::StaleHandle>

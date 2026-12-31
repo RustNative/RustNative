@@ -1,0 +1,1030 @@
+pub mod rustnative_durable
+pub mod rustnative_durable::actor
+#[non_exhaustive] pub enum rustnative_durable::actor::AskError
+pub rustnative_durable::actor::AskError::Cancelled
+pub rustnative_durable::actor::AskError::MailboxFull
+pub rustnative_durable::actor::AskError::NotStarted
+pub rustnative_durable::actor::AskError::Panicked
+pub rustnative_durable::actor::AskError::Stopped
+pub rustnative_durable::actor::AskError::Storage(rustnative_durable::actor::StorageError)
+pub rustnative_durable::actor::AskError::TooManyActors(usize)
+impl core::clone::Clone for rustnative_durable::actor::AskError
+pub fn rustnative_durable::actor::AskError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_durable::actor::AskError
+impl core::cmp::PartialEq for rustnative_durable::actor::AskError
+pub fn rustnative_durable::actor::AskError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_durable::actor::AskError
+pub fn rustnative_durable::actor::AskError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for rustnative_durable::actor::AskError
+pub fn rustnative_durable::actor::AskError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_durable::actor::AskError
+pub fn rustnative_durable::actor::AskError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_durable::actor::AskError
+impl core::marker::Forget for rustnative_durable::actor::AskError
+impl core::marker::Freeze for rustnative_durable::actor::AskError
+impl core::marker::Move for rustnative_durable::actor::AskError
+impl core::marker::Send for rustnative_durable::actor::AskError
+impl core::marker::Sync for rustnative_durable::actor::AskError
+impl core::marker::Unpin for rustnative_durable::actor::AskError
+impl core::marker::UnsafeUnpin for rustnative_durable::actor::AskError
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::actor::AskError
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::actor::AskError
+pub struct rustnative_durable::actor::ActorContext
+impl rustnative_durable::actor::ActorContext
+pub fn rustnative_durable::actor::ActorContext::id(&self) -> &str
+pub const fn rustnative_durable::actor::ActorContext::new(rustnative_durable::actor::ActorId, rustnative_durable::actor::Storage) -> Self
+pub async fn rustnative_durable::actor::ActorContext::set_alarm(&self, core::time::Duration) -> core::result::Result<(), rustnative_durable::actor::StorageError>
+pub const fn rustnative_durable::actor::ActorContext::storage(&self) -> &rustnative_durable::actor::Storage
+impl core::marker::Forget for rustnative_durable::actor::ActorContext
+impl core::marker::Freeze for rustnative_durable::actor::ActorContext
+impl core::marker::Move for rustnative_durable::actor::ActorContext
+impl core::marker::Send for rustnative_durable::actor::ActorContext
+impl core::marker::Sync for rustnative_durable::actor::ActorContext
+impl core::marker::Unpin for rustnative_durable::actor::ActorContext
+impl core::marker::UnsafeUnpin for rustnative_durable::actor::ActorContext
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::actor::ActorContext
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::actor::ActorContext
+pub struct rustnative_durable::actor::LocalActorSystem<A: rustnative_durable::actor::Actor>
+impl<A: rustnative_durable::actor::Actor> rustnative_durable::actor::LocalActorSystem<A>
+pub async fn rustnative_durable::actor::LocalActorSystem<A>::ask(&self, &str, <A as rustnative_durable::actor::Actor>::Message) -> core::result::Result<<A as rustnative_durable::actor::Actor>::Reply, rustnative_durable::actor::AskError>
+pub async fn rustnative_durable::actor::LocalActorSystem<A>::fire_alarms(&self) -> core::result::Result<usize, rustnative_server::db::DbError>
+pub fn rustnative_durable::actor::LocalActorSystem<A>::limits(self, usize, usize) -> Self
+pub fn rustnative_durable::actor::LocalActorSystem<A>::new(rustnative_server::db::Db, core::time::Duration) -> core::result::Result<Self, rustnative_server::db::DbError>
+pub fn rustnative_durable::actor::LocalActorSystem<A>::running(&self) -> usize
+pub fn rustnative_durable::actor::LocalActorSystem<A>::with_clock(self, alloc::rcs::arc::Arc<core::sync::atomic::AtomicU64>) -> Self
+impl<A: rustnative_durable::actor::Actor> core::clone::Clone for rustnative_durable::actor::LocalActorSystem<A>
+pub fn rustnative_durable::actor::LocalActorSystem<A>::clone(&self) -> Self
+impl<A> core::marker::Forget for rustnative_durable::actor::LocalActorSystem<A>
+impl<A> core::marker::Freeze for rustnative_durable::actor::LocalActorSystem<A>
+impl<A> core::marker::Move for rustnative_durable::actor::LocalActorSystem<A>
+impl<A> core::marker::Send for rustnative_durable::actor::LocalActorSystem<A>
+impl<A> core::marker::Sync for rustnative_durable::actor::LocalActorSystem<A>
+impl<A> core::marker::Unpin for rustnative_durable::actor::LocalActorSystem<A>
+impl<A> core::marker::UnsafeUnpin for rustnative_durable::actor::LocalActorSystem<A>
+impl<A> !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::actor::LocalActorSystem<A>
+impl<A> !core::panic::unwind_safe::UnwindSafe for rustnative_durable::actor::LocalActorSystem<A>
+pub struct rustnative_durable::actor::SqliteBackend
+impl rustnative_durable::actor::SqliteBackend
+pub fn rustnative_durable::actor::SqliteBackend::new(rustnative_server::db::Db) -> core::result::Result<Self, rustnative_server::db::DbError>
+impl rustnative_durable::actor::Backend for rustnative_durable::actor::SqliteBackend
+pub fn rustnative_durable::actor::SqliteBackend::get<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 str, &'life2 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::option::Option<alloc::string::String>, rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
+pub fn rustnative_durable::actor::SqliteBackend::put<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, &'life3 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::actor::SqliteBackend::set_alarm<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str, i64) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+impl core::marker::Forget for rustnative_durable::actor::SqliteBackend
+impl core::marker::Freeze for rustnative_durable::actor::SqliteBackend
+impl core::marker::Move for rustnative_durable::actor::SqliteBackend
+impl core::marker::Send for rustnative_durable::actor::SqliteBackend
+impl core::marker::Sync for rustnative_durable::actor::SqliteBackend
+impl core::marker::Unpin for rustnative_durable::actor::SqliteBackend
+impl core::marker::UnsafeUnpin for rustnative_durable::actor::SqliteBackend
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::actor::SqliteBackend
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::actor::SqliteBackend
+pub struct rustnative_durable::actor::Storage
+impl rustnative_durable::actor::Storage
+pub async fn rustnative_durable::actor::Storage::get<T: serde_core::de::DeserializeOwned>(&self, &str) -> core::result::Result<core::option::Option<T>, rustnative_durable::actor::StorageError>
+pub fn rustnative_durable::actor::Storage::new(alloc::rcs::arc::Arc<dyn rustnative_durable::actor::Backend>, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn rustnative_durable::actor::Storage::put<T: serde_core::ser::Serialize>(&self, &str, &T) -> impl core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send
+impl core::clone::Clone for rustnative_durable::actor::Storage
+pub fn rustnative_durable::actor::Storage::clone(&self) -> Self
+impl core::marker::Forget for rustnative_durable::actor::Storage
+impl core::marker::Freeze for rustnative_durable::actor::Storage
+impl core::marker::Move for rustnative_durable::actor::Storage
+impl core::marker::Send for rustnative_durable::actor::Storage
+impl core::marker::Sync for rustnative_durable::actor::Storage
+impl core::marker::Unpin for rustnative_durable::actor::Storage
+impl core::marker::UnsafeUnpin for rustnative_durable::actor::Storage
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::actor::Storage
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::actor::Storage
+pub struct rustnative_durable::actor::StorageError(pub rustnative_core::error::AppError)
+impl core::clone::Clone for rustnative_durable::actor::StorageError
+pub fn rustnative_durable::actor::StorageError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_durable::actor::StorageError
+impl core::cmp::PartialEq for rustnative_durable::actor::StorageError
+pub fn rustnative_durable::actor::StorageError::eq(&self, &Self) -> bool
+impl core::convert::From<rustnative_server::db::DbError> for rustnative_durable::actor::StorageError
+pub fn rustnative_durable::actor::StorageError::from(rustnative_server::db::DbError) -> Self
+impl core::convert::From<rustnative_server::serverless::kv::KvError> for rustnative_durable::actor::StorageError
+pub fn rustnative_durable::actor::StorageError::from(rustnative_server::serverless::kv::KvError) -> Self
+impl core::error::Error for rustnative_durable::actor::StorageError
+pub fn rustnative_durable::actor::StorageError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for rustnative_durable::actor::StorageError
+pub fn rustnative_durable::actor::StorageError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_durable::actor::StorageError
+pub fn rustnative_durable::actor::StorageError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_durable::actor::StorageError
+impl core::marker::Forget for rustnative_durable::actor::StorageError
+impl core::marker::Freeze for rustnative_durable::actor::StorageError
+impl core::marker::Move for rustnative_durable::actor::StorageError
+impl core::marker::Send for rustnative_durable::actor::StorageError
+impl core::marker::Sync for rustnative_durable::actor::StorageError
+impl core::marker::Unpin for rustnative_durable::actor::StorageError
+impl core::marker::UnsafeUnpin for rustnative_durable::actor::StorageError
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::actor::StorageError
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::actor::StorageError
+pub trait rustnative_durable::actor::Actor: core::marker::Send + 'static
+pub type rustnative_durable::actor::Actor::Message: core::marker::Send + 'static
+pub type rustnative_durable::actor::Actor::Reply: core::marker::Send + 'static
+pub fn rustnative_durable::actor::Actor::alarm<'life0, 'life1, 'async_trait>(&'life0 mut self, &'life1 rustnative_durable::actor::ActorContext) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = ()> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub fn rustnative_durable::actor::Actor::handle<'life0, 'life1, 'async_trait>(&'life0 mut self, Self::Message, &'life1 rustnative_durable::actor::ActorContext) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = Self::Reply> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub fn rustnative_durable::actor::Actor::start<'life0, 'life1, 'async_trait>(&'life0 str, &'life1 rustnative_durable::actor::Storage) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<Self, rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: core::marker::Sized + 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub trait rustnative_durable::actor::Backend: core::marker::Send + core::marker::Sync + 'static
+pub fn rustnative_durable::actor::Backend::get<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 str, &'life2 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::option::Option<alloc::string::String>, rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
+pub fn rustnative_durable::actor::Backend::put<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, &'life3 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::actor::Backend::set_alarm<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str, i64) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+impl rustnative_durable::actor::Backend for rustnative_durable::actor::SqliteBackend
+pub fn rustnative_durable::actor::SqliteBackend::get<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 str, &'life2 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::option::Option<alloc::string::String>, rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
+pub fn rustnative_durable::actor::SqliteBackend::put<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, &'life3 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::actor::SqliteBackend::set_alarm<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str, i64) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+impl rustnative_durable::actor::Backend for rustnative_durable::edge::KvBackend
+pub fn rustnative_durable::edge::KvBackend::get<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 str, &'life2 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::option::Option<alloc::string::String>, rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
+pub fn rustnative_durable::edge::KvBackend::put<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, &'life3 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::edge::KvBackend::set_alarm<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str, i64) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub type rustnative_durable::actor::ActorId = alloc::string::String
+pub mod rustnative_durable::edge
+pub struct rustnative_durable::edge::EdgeAnswer
+pub rustnative_durable::edge::EdgeAnswer::body: alloc::string::String
+pub rustnative_durable::edge::EdgeAnswer::headers: alloc::vec::Vec<(&'static str, alloc::string::String)>
+pub rustnative_durable::edge::EdgeAnswer::status: u16
+impl core::clone::Clone for rustnative_durable::edge::EdgeAnswer
+pub fn rustnative_durable::edge::EdgeAnswer::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_durable::edge::EdgeAnswer
+impl core::cmp::PartialEq for rustnative_durable::edge::EdgeAnswer
+pub fn rustnative_durable::edge::EdgeAnswer::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_durable::edge::EdgeAnswer
+pub fn rustnative_durable::edge::EdgeAnswer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_durable::edge::EdgeAnswer
+impl core::marker::Forget for rustnative_durable::edge::EdgeAnswer
+impl core::marker::Freeze for rustnative_durable::edge::EdgeAnswer
+impl core::marker::Move for rustnative_durable::edge::EdgeAnswer
+impl core::marker::Send for rustnative_durable::edge::EdgeAnswer
+impl core::marker::Sync for rustnative_durable::edge::EdgeAnswer
+impl core::marker::Unpin for rustnative_durable::edge::EdgeAnswer
+impl core::marker::UnsafeUnpin for rustnative_durable::edge::EdgeAnswer
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::edge::EdgeAnswer
+impl core::panic::unwind_safe::UnwindSafe for rustnative_durable::edge::EdgeAnswer
+pub struct rustnative_durable::edge::EdgeRequest<'a>
+pub rustnative_durable::edge::EdgeRequest::authorization: core::option::Option<&'a str>
+pub rustnative_durable::edge::EdgeRequest::body: &'a [u8]
+pub rustnative_durable::edge::EdgeRequest::key: core::option::Option<&'a str>
+pub rustnative_durable::edge::EdgeRequest::method: &'a str
+pub rustnative_durable::edge::EdgeRequest::path: &'a str
+impl core::fmt::Debug for rustnative_durable::edge::EdgeRequest<'_>
+pub fn rustnative_durable::edge::EdgeRequest<'_>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::clone::Clone for rustnative_durable::edge::EdgeRequest<'a>
+pub fn rustnative_durable::edge::EdgeRequest<'a>::clone(&self) -> Self
+impl<'a> core::marker::Copy for rustnative_durable::edge::EdgeRequest<'a>
+impl<'a> core::marker::Forget for rustnative_durable::edge::EdgeRequest<'a>
+impl<'a> core::marker::Freeze for rustnative_durable::edge::EdgeRequest<'a>
+impl<'a> core::marker::Move for rustnative_durable::edge::EdgeRequest<'a>
+impl<'a> core::marker::Send for rustnative_durable::edge::EdgeRequest<'a>
+impl<'a> core::marker::Sync for rustnative_durable::edge::EdgeRequest<'a>
+impl<'a> core::marker::Unpin for rustnative_durable::edge::EdgeRequest<'a>
+impl<'a> core::marker::UnsafeUnpin for rustnative_durable::edge::EdgeRequest<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::edge::EdgeRequest<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for rustnative_durable::edge::EdgeRequest<'a>
+pub struct rustnative_durable::edge::KvBackend
+impl rustnative_durable::actor::Backend for rustnative_durable::edge::KvBackend
+pub fn rustnative_durable::edge::KvBackend::get<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 str, &'life2 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::option::Option<alloc::string::String>, rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
+pub fn rustnative_durable::edge::KvBackend::put<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, &'life3 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::edge::KvBackend::set_alarm<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str, i64) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+impl rustnative_durable::edge::AlarmClock for rustnative_durable::edge::KvBackend
+pub fn rustnative_durable::edge::KvBackend::as_backend(alloc::rcs::arc::Arc<Self>) -> alloc::rcs::arc::Arc<dyn rustnative_durable::actor::Backend>
+pub fn rustnative_durable::edge::KvBackend::due_alarm<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str, i64) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::option::Option<i64>, rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub fn rustnative_durable::edge::KvBackend::finish_alarm<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str, i64) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub fn rustnative_durable::edge::KvBackend::note<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, core::option::Option<&'life3 str>) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::edge::KvBackend::noted<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 str, &'life2 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::option::Option<alloc::string::String>, rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
+impl core::marker::Forget for rustnative_durable::edge::KvBackend
+impl core::marker::Freeze for rustnative_durable::edge::KvBackend
+impl core::marker::Move for rustnative_durable::edge::KvBackend
+impl core::marker::Send for rustnative_durable::edge::KvBackend
+impl core::marker::Sync for rustnative_durable::edge::KvBackend
+impl core::marker::Unpin for rustnative_durable::edge::KvBackend
+impl core::marker::UnsafeUnpin for rustnative_durable::edge::KvBackend
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::edge::KvBackend
+impl core::panic::unwind_safe::UnwindSafe for rustnative_durable::edge::KvBackend
+pub const rustnative_durable::edge::KEYS: usize
+pub const rustnative_durable::edge::REPLY_BYTES: usize
+pub trait rustnative_durable::edge::AlarmClock: rustnative_durable::actor::Backend
+pub fn rustnative_durable::edge::AlarmClock::as_backend(alloc::rcs::arc::Arc<Self>) -> alloc::rcs::arc::Arc<dyn rustnative_durable::actor::Backend>
+pub fn rustnative_durable::edge::AlarmClock::due_alarm<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str, i64) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::option::Option<i64>, rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub fn rustnative_durable::edge::AlarmClock::finish_alarm<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str, i64) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub fn rustnative_durable::edge::AlarmClock::note<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, core::option::Option<&'life3 str>) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::edge::AlarmClock::noted<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 str, &'life2 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::option::Option<alloc::string::String>, rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
+impl rustnative_durable::edge::AlarmClock for rustnative_durable::edge::KvBackend
+pub fn rustnative_durable::edge::KvBackend::as_backend(alloc::rcs::arc::Arc<Self>) -> alloc::rcs::arc::Arc<dyn rustnative_durable::actor::Backend>
+pub fn rustnative_durable::edge::KvBackend::due_alarm<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str, i64) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::option::Option<i64>, rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub fn rustnative_durable::edge::KvBackend::finish_alarm<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str, i64) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub fn rustnative_durable::edge::KvBackend::note<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, core::option::Option<&'life3 str>) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::edge::KvBackend::noted<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 str, &'life2 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::option::Option<alloc::string::String>, rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
+pub fn rustnative_durable::edge::answer<A>(&alloc::rcs::arc::Arc<dyn rustnative_durable::edge::AlarmClock>, &str, &rustnative_durable::edge::EdgeRequest<'_>, &rustnative_durable::edge::Authorize) -> rustnative_durable::edge::EdgeAnswer where A: rustnative_durable::actor::Actor, <A as rustnative_durable::actor::Actor>::Message: serde_core::de::DeserializeOwned, <A as rustnative_durable::actor::Actor>::Reply: serde_core::ser::Serialize
+pub type rustnative_durable::edge::Authorize = dyn core::ops::function::Fn(&str, core::option::Option<&str>) -> bool
+pub mod rustnative_durable::events
+pub struct rustnative_durable::events::BatchResult
+pub rustnative_durable::events::BatchResult::failed: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+impl core::clone::Clone for rustnative_durable::events::BatchResult
+pub fn rustnative_durable::events::BatchResult::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_durable::events::BatchResult
+impl core::cmp::PartialEq for rustnative_durable::events::BatchResult
+pub fn rustnative_durable::events::BatchResult::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_durable::events::BatchResult
+pub fn rustnative_durable::events::BatchResult::default() -> Self
+impl core::fmt::Debug for rustnative_durable::events::BatchResult
+pub fn rustnative_durable::events::BatchResult::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_durable::events::BatchResult
+impl serde_core::ser::Serialize for rustnative_durable::events::BatchResult
+pub fn rustnative_durable::events::BatchResult::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_durable::events::BatchResult
+pub fn rustnative_durable::events::BatchResult::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_durable::events::BatchResult
+impl core::marker::Freeze for rustnative_durable::events::BatchResult
+impl core::marker::Move for rustnative_durable::events::BatchResult
+impl core::marker::Send for rustnative_durable::events::BatchResult
+impl core::marker::Sync for rustnative_durable::events::BatchResult
+impl core::marker::Unpin for rustnative_durable::events::BatchResult
+impl core::marker::UnsafeUnpin for rustnative_durable::events::BatchResult
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::events::BatchResult
+impl core::panic::unwind_safe::UnwindSafe for rustnative_durable::events::BatchResult
+pub struct rustnative_durable::events::EventEnvelope
+pub rustnative_durable::events::EventEnvelope::attempt: u32
+pub rustnative_durable::events::EventEnvelope::data: serde_json::value::Value
+pub rustnative_durable::events::EventEnvelope::id: alloc::string::String
+pub rustnative_durable::events::EventEnvelope::kind: alloc::string::String
+pub rustnative_durable::events::EventEnvelope::source: alloc::string::String
+pub rustnative_durable::events::EventEnvelope::time: u64
+impl rustnative_durable::events::EventEnvelope
+pub fn rustnative_durable::events::EventEnvelope::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, serde_json::value::Value) -> Self
+impl core::clone::Clone for rustnative_durable::events::EventEnvelope
+pub fn rustnative_durable::events::EventEnvelope::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_durable::events::EventEnvelope
+pub fn rustnative_durable::events::EventEnvelope::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_durable::events::EventEnvelope
+pub fn rustnative_durable::events::EventEnvelope::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_durable::events::EventEnvelope
+impl serde_core::ser::Serialize for rustnative_durable::events::EventEnvelope
+pub fn rustnative_durable::events::EventEnvelope::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_durable::events::EventEnvelope
+pub fn rustnative_durable::events::EventEnvelope::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_durable::events::EventEnvelope
+impl core::marker::Freeze for rustnative_durable::events::EventEnvelope
+impl core::marker::Move for rustnative_durable::events::EventEnvelope
+impl core::marker::Send for rustnative_durable::events::EventEnvelope
+impl core::marker::Sync for rustnative_durable::events::EventEnvelope
+impl core::marker::Unpin for rustnative_durable::events::EventEnvelope
+impl core::marker::UnsafeUnpin for rustnative_durable::events::EventEnvelope
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::events::EventEnvelope
+impl core::panic::unwind_safe::UnwindSafe for rustnative_durable::events::EventEnvelope
+pub struct rustnative_durable::events::EventRunner
+impl rustnative_durable::events::EventRunner
+pub const fn rustnative_durable::events::EventRunner::backoff(self, core::time::Duration) -> Self
+pub fn rustnative_durable::events::EventRunner::dead_letters(&self) -> core::result::Result<alloc::vec::Vec<(rustnative_durable::events::EventEnvelope, alloc::string::String)>, rustnative_server::db::DbError>
+pub async fn rustnative_durable::events::EventRunner::expedite(&self) -> core::result::Result<(), rustnative_server::db::DbError>
+pub fn rustnative_durable::events::EventRunner::lease(self, core::time::Duration) -> Self
+pub fn rustnative_durable::events::EventRunner::new(rustnative_server::db::Db, alloc::rcs::arc::Arc<dyn rustnative_durable::events::EventHandler>, usize, u32) -> core::result::Result<Self, rustnative_server::db::DbError>
+pub async fn rustnative_durable::events::EventRunner::publish(&self, &rustnative_durable::events::EventEnvelope) -> core::result::Result<bool, rustnative_server::db::DbError>
+pub fn rustnative_durable::events::EventRunner::publish_in(&self, &rusqlite::transaction::Transaction<'_>, &rustnative_durable::events::EventEnvelope) -> core::result::Result<bool, rustnative_server::db::DbError>
+pub const fn rustnative_durable::events::EventRunner::retain(self, core::time::Duration) -> Self
+pub async fn rustnative_durable::events::EventRunner::run_batch(&self) -> core::result::Result<usize, rustnative_server::db::DbError>
+pub async fn rustnative_durable::events::EventRunner::run_until_idle(&self) -> core::result::Result<(), rustnative_server::db::DbError>
+pub fn rustnative_durable::events::EventRunner::with_clock(self, alloc::rcs::arc::Arc<core::sync::atomic::AtomicU64>) -> Self
+impl core::clone::Clone for rustnative_durable::events::EventRunner
+pub fn rustnative_durable::events::EventRunner::clone(&self) -> Self
+impl core::marker::Forget for rustnative_durable::events::EventRunner
+impl core::marker::Freeze for rustnative_durable::events::EventRunner
+impl core::marker::Move for rustnative_durable::events::EventRunner
+impl core::marker::Send for rustnative_durable::events::EventRunner
+impl core::marker::Sync for rustnative_durable::events::EventRunner
+impl core::marker::Unpin for rustnative_durable::events::EventRunner
+impl core::marker::UnsafeUnpin for rustnative_durable::events::EventRunner
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::events::EventRunner
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::events::EventRunner
+pub trait rustnative_durable::events::EventHandler: core::marker::Send + core::marker::Sync + 'static
+pub fn rustnative_durable::events::EventHandler::handle<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 [rustnative_durable::events::EventEnvelope], &'life2 rustnative_server::scope::RequestScope) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = rustnative_durable::events::BatchResult> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
+pub fn rustnative_durable::events::sqs_batch(alloc::rcs::arc::Arc<dyn rustnative_durable::events::EventHandler>) -> rustnative_server::serverless::lambda::EventHook
+pub mod rustnative_durable::operations
+#[non_exhaustive] pub enum rustnative_durable::operations::RemoteError
+pub rustnative_durable::operations::RemoteError::Header(rustnative_core::contracts::ServiceError)
+pub rustnative_durable::operations::RemoteError::NotAState(alloc::string::String)
+pub rustnative_durable::operations::RemoteError::Status
+pub rustnative_durable::operations::RemoteError::Status::id: alloc::string::String
+pub rustnative_durable::operations::RemoteError::Status::status: u16
+pub rustnative_durable::operations::RemoteError::Unreachable(rustnative_core::contracts::ServiceError)
+impl core::clone::Clone for rustnative_durable::operations::RemoteError
+pub fn rustnative_durable::operations::RemoteError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_durable::operations::RemoteError
+impl core::cmp::PartialEq for rustnative_durable::operations::RemoteError
+pub fn rustnative_durable::operations::RemoteError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_durable::operations::RemoteError
+pub fn rustnative_durable::operations::RemoteError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for rustnative_durable::operations::RemoteError
+pub fn rustnative_durable::operations::RemoteError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_durable::operations::RemoteError
+pub fn rustnative_durable::operations::RemoteError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_durable::operations::RemoteError
+impl core::marker::Forget for rustnative_durable::operations::RemoteError
+impl core::marker::Freeze for rustnative_durable::operations::RemoteError
+impl core::marker::Move for rustnative_durable::operations::RemoteError
+impl core::marker::Send for rustnative_durable::operations::RemoteError
+impl core::marker::Sync for rustnative_durable::operations::RemoteError
+impl core::marker::Unpin for rustnative_durable::operations::RemoteError
+impl core::marker::UnsafeUnpin for rustnative_durable::operations::RemoteError
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::operations::RemoteError
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::operations::RemoteError
+pub enum rustnative_durable::operations::RemoteState
+pub rustnative_durable::operations::RemoteState::Cancelled
+pub rustnative_durable::operations::RemoteState::Failed
+pub rustnative_durable::operations::RemoteState::Failed::error: alloc::string::String
+pub rustnative_durable::operations::RemoteState::Running
+pub rustnative_durable::operations::RemoteState::Running::goal: alloc::string::String
+pub rustnative_durable::operations::RemoteState::Running::progress: core::option::Option<serde_json::value::Value>
+pub rustnative_durable::operations::RemoteState::Succeeded
+pub rustnative_durable::operations::RemoteState::Succeeded::result: serde_json::value::Value
+impl rustnative_durable::operations::RemoteState
+pub const fn rustnative_durable::operations::RemoteState::is_finished(&self) -> bool
+pub fn rustnative_durable::operations::RemoteState::to_operation_state<P, R>(&self) -> core::result::Result<rustnative_data::operation::OperationState<P, R>, serde_json::error::Error> where P: serde_core::de::DeserializeOwned, R: serde_core::de::DeserializeOwned
+impl core::clone::Clone for rustnative_durable::operations::RemoteState
+pub fn rustnative_durable::operations::RemoteState::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_durable::operations::RemoteState
+pub fn rustnative_durable::operations::RemoteState::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_durable::operations::RemoteState
+pub fn rustnative_durable::operations::RemoteState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_durable::operations::RemoteState
+impl serde_core::ser::Serialize for rustnative_durable::operations::RemoteState
+pub fn rustnative_durable::operations::RemoteState::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_durable::operations::RemoteState
+pub fn rustnative_durable::operations::RemoteState::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_durable::operations::RemoteState
+impl core::marker::Freeze for rustnative_durable::operations::RemoteState
+impl core::marker::Move for rustnative_durable::operations::RemoteState
+impl core::marker::Send for rustnative_durable::operations::RemoteState
+impl core::marker::Sync for rustnative_durable::operations::RemoteState
+impl core::marker::Unpin for rustnative_durable::operations::RemoteState
+impl core::marker::UnsafeUnpin for rustnative_durable::operations::RemoteState
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::operations::RemoteState
+impl core::panic::unwind_safe::UnwindSafe for rustnative_durable::operations::RemoteState
+pub struct rustnative_durable::operations::Operations
+impl rustnative_durable::operations::Operations
+pub fn rustnative_durable::operations::Operations::cancel(&self, &str, &str) -> core::option::Option<rustnative_durable::operations::RemoteState>
+pub const fn rustnative_durable::operations::Operations::keep(self, core::time::Duration) -> Self
+pub fn rustnative_durable::operations::Operations::mount<P, O>(&self, rustnative_server::app::ServerApp, impl core::ops::function::Fn(rustnative_server::handler::MethodRouter) -> rustnative_server::handler::MethodRouter<rustnative_server::handler::Guarded>, O) -> rustnative_server::app::ServerApp where P: core::clone::Clone + core::marker::Send + core::marker::Sync + 'static, O: core::ops::function::Fn(&P) -> alloc::string::String + core::clone::Clone + core::marker::Send + core::marker::Sync + 'static
+pub fn rustnative_durable::operations::Operations::new() -> Self
+pub fn rustnative_durable::operations::Operations::start<F, Fut>(&self, &str, &str, F) -> alloc::string::String where F: core::ops::function::FnOnce(rustnative_durable::operations::Reporter) -> Fut, Fut: core::future::future::Future<Output = core::result::Result<serde_json::value::Value, rustnative_core::error::AppError>> + core::marker::Send + 'static
+pub fn rustnative_durable::operations::Operations::state(&self, &str, &str) -> core::option::Option<rustnative_durable::operations::RemoteState>
+pub fn rustnative_durable::operations::Operations::with_clock(self, alloc::rcs::arc::Arc<core::sync::atomic::AtomicU64>) -> Self
+impl core::clone::Clone for rustnative_durable::operations::Operations
+pub fn rustnative_durable::operations::Operations::clone(&self) -> Self
+impl core::default::Default for rustnative_durable::operations::Operations
+pub fn rustnative_durable::operations::Operations::default() -> Self
+impl core::marker::Forget for rustnative_durable::operations::Operations
+impl core::marker::Freeze for rustnative_durable::operations::Operations
+impl core::marker::Move for rustnative_durable::operations::Operations
+impl core::marker::Send for rustnative_durable::operations::Operations
+impl core::marker::Sync for rustnative_durable::operations::Operations
+impl core::marker::Unpin for rustnative_durable::operations::Operations
+impl core::marker::UnsafeUnpin for rustnative_durable::operations::Operations
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::operations::Operations
+impl core::panic::unwind_safe::UnwindSafe for rustnative_durable::operations::Operations
+pub struct rustnative_durable::operations::Reporter
+impl rustnative_durable::operations::Reporter
+pub fn rustnative_durable::operations::Reporter::is_cancelled(&self) -> bool
+pub fn rustnative_durable::operations::Reporter::report(&self, impl serde_core::ser::Serialize)
+impl core::clone::Clone for rustnative_durable::operations::Reporter
+pub fn rustnative_durable::operations::Reporter::clone(&self) -> Self
+impl core::marker::Forget for rustnative_durable::operations::Reporter
+impl core::marker::Freeze for rustnative_durable::operations::Reporter
+impl core::marker::Move for rustnative_durable::operations::Reporter
+impl core::marker::Send for rustnative_durable::operations::Reporter
+impl core::marker::Sync for rustnative_durable::operations::Reporter
+impl core::marker::Unpin for rustnative_durable::operations::Reporter
+impl core::marker::UnsafeUnpin for rustnative_durable::operations::Reporter
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::operations::Reporter
+impl core::panic::unwind_safe::UnwindSafe for rustnative_durable::operations::Reporter
+pub async fn rustnative_durable::operations::cancel(&dyn rustnative_core::contracts::HttpService, &str, &str, &[(&str, &str)]) -> core::result::Result<(), rustnative_durable::operations::RemoteError>
+pub async fn rustnative_durable::operations::follow(&dyn rustnative_core::contracts::HttpService, &str, &str, &[(&str, &str)], core::time::Duration, impl core::ops::function::FnMut(&rustnative_durable::operations::RemoteState)) -> core::result::Result<rustnative_durable::operations::RemoteState, rustnative_durable::operations::RemoteError>
+pub mod rustnative_durable::supervise
+pub enum rustnative_durable::supervise::WorkerEvent
+pub rustnative_durable::supervise::WorkerEvent::Failed(rustnative_core::error::AppError)
+pub rustnative_durable::supervise::WorkerEvent::Finished
+pub rustnative_durable::supervise::WorkerEvent::GaveUp
+pub rustnative_durable::supervise::WorkerEvent::Started(u32)
+impl core::clone::Clone for rustnative_durable::supervise::WorkerEvent
+pub fn rustnative_durable::supervise::WorkerEvent::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_durable::supervise::WorkerEvent
+impl core::cmp::PartialEq for rustnative_durable::supervise::WorkerEvent
+pub fn rustnative_durable::supervise::WorkerEvent::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_durable::supervise::WorkerEvent
+pub fn rustnative_durable::supervise::WorkerEvent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_durable::supervise::WorkerEvent
+impl core::marker::Forget for rustnative_durable::supervise::WorkerEvent
+impl core::marker::Freeze for rustnative_durable::supervise::WorkerEvent
+impl core::marker::Move for rustnative_durable::supervise::WorkerEvent
+impl core::marker::Send for rustnative_durable::supervise::WorkerEvent
+impl core::marker::Sync for rustnative_durable::supervise::WorkerEvent
+impl core::marker::Unpin for rustnative_durable::supervise::WorkerEvent
+impl core::marker::UnsafeUnpin for rustnative_durable::supervise::WorkerEvent
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::supervise::WorkerEvent
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::supervise::WorkerEvent
+pub async fn rustnative_durable::supervise::supervise<F, Fut>(rustnative_core::scheduler::supervise::SupervisionPolicy, F) -> alloc::vec::Vec<rustnative_durable::supervise::WorkerEvent> where F: core::ops::function::Fn() -> Fut, Fut: core::future::future::Future<Output = core::result::Result<(), rustnative_core::error::AppError>> + core::marker::Send
+pub mod rustnative_durable::workflow
+pub enum rustnative_durable::workflow::Signalled
+pub rustnative_durable::workflow::Signalled::Refused
+pub rustnative_durable::workflow::Signalled::Taken
+impl core::clone::Clone for rustnative_durable::workflow::Signalled
+pub fn rustnative_durable::workflow::Signalled::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_durable::workflow::Signalled
+impl core::cmp::PartialEq for rustnative_durable::workflow::Signalled
+pub fn rustnative_durable::workflow::Signalled::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_durable::workflow::Signalled
+pub fn rustnative_durable::workflow::Signalled::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_durable::workflow::Signalled
+impl core::marker::StructuralPartialEq for rustnative_durable::workflow::Signalled
+impl core::marker::Forget for rustnative_durable::workflow::Signalled
+impl core::marker::Freeze for rustnative_durable::workflow::Signalled
+impl core::marker::Move for rustnative_durable::workflow::Signalled
+impl core::marker::Send for rustnative_durable::workflow::Signalled
+impl core::marker::Sync for rustnative_durable::workflow::Signalled
+impl core::marker::Unpin for rustnative_durable::workflow::Signalled
+impl core::marker::UnsafeUnpin for rustnative_durable::workflow::Signalled
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::workflow::Signalled
+impl core::panic::unwind_safe::UnwindSafe for rustnative_durable::workflow::Signalled
+pub enum rustnative_durable::workflow::Status
+pub rustnative_durable::workflow::Status::Compensating(alloc::string::String)
+pub rustnative_durable::workflow::Status::Completed(alloc::string::String)
+pub rustnative_durable::workflow::Status::Failed(alloc::string::String)
+pub rustnative_durable::workflow::Status::Parked(alloc::string::String)
+pub rustnative_durable::workflow::Status::Running
+impl core::clone::Clone for rustnative_durable::workflow::Status
+pub fn rustnative_durable::workflow::Status::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_durable::workflow::Status
+impl core::cmp::PartialEq for rustnative_durable::workflow::Status
+pub fn rustnative_durable::workflow::Status::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_durable::workflow::Status
+pub fn rustnative_durable::workflow::Status::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_durable::workflow::Status
+impl core::marker::Forget for rustnative_durable::workflow::Status
+impl core::marker::Freeze for rustnative_durable::workflow::Status
+impl core::marker::Move for rustnative_durable::workflow::Status
+impl core::marker::Send for rustnative_durable::workflow::Status
+impl core::marker::Sync for rustnative_durable::workflow::Status
+impl core::marker::Unpin for rustnative_durable::workflow::Status
+impl core::marker::UnsafeUnpin for rustnative_durable::workflow::Status
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::workflow::Status
+impl core::panic::unwind_safe::UnwindSafe for rustnative_durable::workflow::Status
+pub enum rustnative_durable::workflow::WorkflowError
+pub rustnative_durable::workflow::WorkflowError::Divergence
+pub rustnative_durable::workflow::WorkflowError::Divergence::position: u64
+pub rustnative_durable::workflow::WorkflowError::Divergence::recorded: alloc::string::String
+pub rustnative_durable::workflow::WorkflowError::Divergence::requested: alloc::string::String
+pub rustnative_durable::workflow::WorkflowError::Failed(rustnative_core::error::AppError)
+pub rustnative_durable::workflow::WorkflowError::Interrupted(rustnative_core::error::AppError)
+pub rustnative_durable::workflow::WorkflowError::Suspended
+pub rustnative_durable::workflow::WorkflowError::Unreadable(alloc::string::String)
+impl core::clone::Clone for rustnative_durable::workflow::WorkflowError
+pub fn rustnative_durable::workflow::WorkflowError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_durable::workflow::WorkflowError
+impl core::cmp::PartialEq for rustnative_durable::workflow::WorkflowError
+pub fn rustnative_durable::workflow::WorkflowError::eq(&self, &Self) -> bool
+impl core::convert::From<rusqlite::error::Error> for rustnative_durable::workflow::WorkflowError
+pub fn rustnative_durable::workflow::WorkflowError::from(rusqlite::error::Error) -> Self
+impl core::convert::From<rustnative_server::db::DbError> for rustnative_durable::workflow::WorkflowError
+pub fn rustnative_durable::workflow::WorkflowError::from(rustnative_server::db::DbError) -> Self
+impl core::error::Error for rustnative_durable::workflow::WorkflowError
+pub fn rustnative_durable::workflow::WorkflowError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for rustnative_durable::workflow::WorkflowError
+pub fn rustnative_durable::workflow::WorkflowError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_durable::workflow::WorkflowError
+pub fn rustnative_durable::workflow::WorkflowError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_durable::workflow::WorkflowError
+impl core::marker::Forget for rustnative_durable::workflow::WorkflowError
+impl core::marker::Freeze for rustnative_durable::workflow::WorkflowError
+impl core::marker::Move for rustnative_durable::workflow::WorkflowError
+impl core::marker::Send for rustnative_durable::workflow::WorkflowError
+impl core::marker::Sync for rustnative_durable::workflow::WorkflowError
+impl core::marker::Unpin for rustnative_durable::workflow::WorkflowError
+impl core::marker::UnsafeUnpin for rustnative_durable::workflow::WorkflowError
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::workflow::WorkflowError
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::workflow::WorkflowError
+pub struct rustnative_durable::workflow::LocalEngine
+impl rustnative_durable::workflow::LocalEngine
+pub fn rustnative_durable::workflow::LocalEngine::new(rustnative_server::db::Db) -> core::result::Result<Self, rustnative_server::db::DbError>
+pub fn rustnative_durable::workflow::LocalEngine::register<W: rustnative_durable::workflow::Workflow>(self, W) -> Self
+pub async fn rustnative_durable::workflow::LocalEngine::resume(&self, &str) -> core::result::Result<bool, rustnative_durable::workflow::WorkflowError>
+pub const fn rustnative_durable::workflow::LocalEngine::retain(self, core::time::Duration) -> Self
+pub fn rustnative_durable::workflow::LocalEngine::signal<T: serde_core::ser::Serialize>(&self, &str, &str, &T) -> impl core::future::future::Future<Output = core::result::Result<rustnative_durable::workflow::Signalled, rustnative_durable::workflow::WorkflowError>> + core::marker::Send
+pub async fn rustnative_durable::workflow::LocalEngine::start<W: rustnative_durable::workflow::Workflow>(&self, &str, &<W as rustnative_durable::workflow::Workflow>::Input) -> core::result::Result<(), rustnative_durable::workflow::WorkflowError>
+pub fn rustnative_durable::workflow::LocalEngine::start_in<W: rustnative_durable::workflow::Workflow>(&self, &rusqlite::transaction::Transaction<'_>, &str, &<W as rustnative_durable::workflow::Workflow>::Input) -> core::result::Result<(), rustnative_durable::workflow::WorkflowError>
+pub fn rustnative_durable::workflow::LocalEngine::with_clock(self, alloc::rcs::arc::Arc<core::sync::atomic::AtomicU64>) -> Self
+pub fn rustnative_durable::workflow::LocalEngine::with_lease(self, core::time::Duration) -> Self
+impl core::clone::Clone for rustnative_durable::workflow::LocalEngine
+pub fn rustnative_durable::workflow::LocalEngine::clone(&self) -> Self
+impl rustnative_durable::workflow::WorkflowEngine for rustnative_durable::workflow::LocalEngine
+pub fn rustnative_durable::workflow::LocalEngine::run_until_idle<'life0, 'async_trait>(&'life0 self) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = ()> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_durable::workflow::LocalEngine::signal_raw<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, &'life3 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_durable::workflow::Signalled, rustnative_durable::workflow::WorkflowError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::workflow::LocalEngine::start_raw<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, &'life3 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::workflow::WorkflowError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::workflow::LocalEngine::status(&self, &str) -> core::result::Result<core::option::Option<rustnative_durable::workflow::Status>, rustnative_durable::workflow::WorkflowError>
+impl core::marker::Forget for rustnative_durable::workflow::LocalEngine
+impl core::marker::Freeze for rustnative_durable::workflow::LocalEngine
+impl core::marker::Move for rustnative_durable::workflow::LocalEngine
+impl core::marker::Send for rustnative_durable::workflow::LocalEngine
+impl core::marker::Sync for rustnative_durable::workflow::LocalEngine
+impl core::marker::Unpin for rustnative_durable::workflow::LocalEngine
+impl core::marker::UnsafeUnpin for rustnative_durable::workflow::LocalEngine
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::workflow::LocalEngine
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::workflow::LocalEngine
+pub struct rustnative_durable::workflow::WorkflowContext
+impl rustnative_durable::workflow::WorkflowContext
+pub fn rustnative_durable::workflow::WorkflowContext::compensate<F, Fut>(&mut self, &str, F) where F: core::ops::function::FnOnce(alloc::string::String) -> Fut + core::marker::Send + 'static, Fut: core::future::future::Future<Output = core::result::Result<(), rustnative_core::error::AppError>> + core::marker::Send + 'static
+pub fn rustnative_durable::workflow::WorkflowContext::id(&self) -> &str
+pub async fn rustnative_durable::workflow::WorkflowContext::now(&mut self) -> core::result::Result<u64, rustnative_durable::workflow::WorkflowError>
+pub async fn rustnative_durable::workflow::WorkflowContext::random(&mut self) -> core::result::Result<u64, rustnative_durable::workflow::WorkflowError>
+pub async fn rustnative_durable::workflow::WorkflowContext::signal<T: serde_core::ser::Serialize + serde_core::de::DeserializeOwned + core::marker::Send + 'static>(&mut self, &str) -> core::result::Result<T, rustnative_durable::workflow::WorkflowError>
+pub async fn rustnative_durable::workflow::WorkflowContext::sleep(&mut self, core::time::Duration) -> core::result::Result<(), rustnative_durable::workflow::WorkflowError>
+pub async fn rustnative_durable::workflow::WorkflowContext::step<T, F, Fut>(&mut self, &str, F) -> core::result::Result<T, rustnative_durable::workflow::WorkflowError> where T: serde_core::ser::Serialize + serde_core::de::DeserializeOwned, F: core::ops::function::FnOnce(alloc::string::String) -> Fut, Fut: core::future::future::Future<Output = core::result::Result<T, rustnative_core::error::AppError>>
+pub async fn rustnative_durable::workflow::WorkflowContext::transactional_step<T, F>(&mut self, &str, F) -> core::result::Result<T, rustnative_durable::workflow::WorkflowError> where T: serde_core::ser::Serialize + serde_core::de::DeserializeOwned + core::marker::Send + 'static, F: core::ops::function::FnOnce(&rusqlite::transaction::Transaction<'_>) -> core::result::Result<T, rustnative_core::error::AppError> + core::marker::Send + 'static
+pub async fn rustnative_durable::workflow::WorkflowContext::version(&mut self, &str, u32, u32) -> core::result::Result<u32, rustnative_durable::workflow::WorkflowError>
+impl core::marker::Forget for rustnative_durable::workflow::WorkflowContext
+impl core::marker::Freeze for rustnative_durable::workflow::WorkflowContext
+impl core::marker::Move for rustnative_durable::workflow::WorkflowContext
+impl core::marker::Send for rustnative_durable::workflow::WorkflowContext
+impl !core::marker::Sync for rustnative_durable::workflow::WorkflowContext
+impl core::marker::Unpin for rustnative_durable::workflow::WorkflowContext
+impl core::marker::UnsafeUnpin for rustnative_durable::workflow::WorkflowContext
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::workflow::WorkflowContext
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::workflow::WorkflowContext
+pub trait rustnative_durable::workflow::Workflow: core::marker::Send + core::marker::Sync + 'static
+pub type rustnative_durable::workflow::Workflow::Input: serde_core::ser::Serialize + serde_core::de::DeserializeOwned + core::marker::Send + core::marker::Sync
+pub type rustnative_durable::workflow::Workflow::Output: serde_core::ser::Serialize + serde_core::de::DeserializeOwned + core::marker::Send
+pub const rustnative_durable::workflow::Workflow::KIND: &'static str
+pub fn rustnative_durable::workflow::Workflow::run<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 mut rustnative_durable::workflow::WorkflowContext, Self::Input) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<Self::Output, rustnative_durable::workflow::WorkflowError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub trait rustnative_durable::workflow::WorkflowEngine: core::marker::Send + core::marker::Sync
+pub fn rustnative_durable::workflow::WorkflowEngine::run_until_idle<'life0, 'async_trait>(&'life0 self) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = ()> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_durable::workflow::WorkflowEngine::signal_raw<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, &'life3 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_durable::workflow::Signalled, rustnative_durable::workflow::WorkflowError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::workflow::WorkflowEngine::start_raw<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, &'life3 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::workflow::WorkflowError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::workflow::WorkflowEngine::status(&self, &str) -> core::result::Result<core::option::Option<rustnative_durable::workflow::Status>, rustnative_durable::workflow::WorkflowError>
+impl rustnative_durable::workflow::WorkflowEngine for rustnative_durable::workflow::LocalEngine
+pub fn rustnative_durable::workflow::LocalEngine::run_until_idle<'life0, 'async_trait>(&'life0 self) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = ()> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_durable::workflow::LocalEngine::signal_raw<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, &'life3 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_durable::workflow::Signalled, rustnative_durable::workflow::WorkflowError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::workflow::LocalEngine::start_raw<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, &'life3 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::workflow::WorkflowError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::workflow::LocalEngine::status(&self, &str) -> core::result::Result<core::option::Option<rustnative_durable::workflow::Status>, rustnative_durable::workflow::WorkflowError>
+#[non_exhaustive] pub enum rustnative_durable::AskError
+pub rustnative_durable::AskError::Cancelled
+pub rustnative_durable::AskError::MailboxFull
+pub rustnative_durable::AskError::NotStarted
+pub rustnative_durable::AskError::Panicked
+pub rustnative_durable::AskError::Stopped
+pub rustnative_durable::AskError::Storage(rustnative_durable::actor::StorageError)
+pub rustnative_durable::AskError::TooManyActors(usize)
+impl core::clone::Clone for rustnative_durable::actor::AskError
+pub fn rustnative_durable::actor::AskError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_durable::actor::AskError
+impl core::cmp::PartialEq for rustnative_durable::actor::AskError
+pub fn rustnative_durable::actor::AskError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_durable::actor::AskError
+pub fn rustnative_durable::actor::AskError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for rustnative_durable::actor::AskError
+pub fn rustnative_durable::actor::AskError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_durable::actor::AskError
+pub fn rustnative_durable::actor::AskError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_durable::actor::AskError
+impl core::marker::Forget for rustnative_durable::actor::AskError
+impl core::marker::Freeze for rustnative_durable::actor::AskError
+impl core::marker::Move for rustnative_durable::actor::AskError
+impl core::marker::Send for rustnative_durable::actor::AskError
+impl core::marker::Sync for rustnative_durable::actor::AskError
+impl core::marker::Unpin for rustnative_durable::actor::AskError
+impl core::marker::UnsafeUnpin for rustnative_durable::actor::AskError
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::actor::AskError
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::actor::AskError
+#[non_exhaustive] pub enum rustnative_durable::RemoteError
+pub rustnative_durable::RemoteError::Header(rustnative_core::contracts::ServiceError)
+pub rustnative_durable::RemoteError::NotAState(alloc::string::String)
+pub rustnative_durable::RemoteError::Status
+pub rustnative_durable::RemoteError::Status::id: alloc::string::String
+pub rustnative_durable::RemoteError::Status::status: u16
+pub rustnative_durable::RemoteError::Unreachable(rustnative_core::contracts::ServiceError)
+impl core::clone::Clone for rustnative_durable::operations::RemoteError
+pub fn rustnative_durable::operations::RemoteError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_durable::operations::RemoteError
+impl core::cmp::PartialEq for rustnative_durable::operations::RemoteError
+pub fn rustnative_durable::operations::RemoteError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_durable::operations::RemoteError
+pub fn rustnative_durable::operations::RemoteError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for rustnative_durable::operations::RemoteError
+pub fn rustnative_durable::operations::RemoteError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_durable::operations::RemoteError
+pub fn rustnative_durable::operations::RemoteError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_durable::operations::RemoteError
+impl core::marker::Forget for rustnative_durable::operations::RemoteError
+impl core::marker::Freeze for rustnative_durable::operations::RemoteError
+impl core::marker::Move for rustnative_durable::operations::RemoteError
+impl core::marker::Send for rustnative_durable::operations::RemoteError
+impl core::marker::Sync for rustnative_durable::operations::RemoteError
+impl core::marker::Unpin for rustnative_durable::operations::RemoteError
+impl core::marker::UnsafeUnpin for rustnative_durable::operations::RemoteError
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::operations::RemoteError
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::operations::RemoteError
+pub enum rustnative_durable::RemoteState
+pub rustnative_durable::RemoteState::Cancelled
+pub rustnative_durable::RemoteState::Failed
+pub rustnative_durable::RemoteState::Failed::error: alloc::string::String
+pub rustnative_durable::RemoteState::Running
+pub rustnative_durable::RemoteState::Running::goal: alloc::string::String
+pub rustnative_durable::RemoteState::Running::progress: core::option::Option<serde_json::value::Value>
+pub rustnative_durable::RemoteState::Succeeded
+pub rustnative_durable::RemoteState::Succeeded::result: serde_json::value::Value
+impl rustnative_durable::operations::RemoteState
+pub const fn rustnative_durable::operations::RemoteState::is_finished(&self) -> bool
+pub fn rustnative_durable::operations::RemoteState::to_operation_state<P, R>(&self) -> core::result::Result<rustnative_data::operation::OperationState<P, R>, serde_json::error::Error> where P: serde_core::de::DeserializeOwned, R: serde_core::de::DeserializeOwned
+impl core::clone::Clone for rustnative_durable::operations::RemoteState
+pub fn rustnative_durable::operations::RemoteState::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_durable::operations::RemoteState
+pub fn rustnative_durable::operations::RemoteState::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_durable::operations::RemoteState
+pub fn rustnative_durable::operations::RemoteState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_durable::operations::RemoteState
+impl serde_core::ser::Serialize for rustnative_durable::operations::RemoteState
+pub fn rustnative_durable::operations::RemoteState::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_durable::operations::RemoteState
+pub fn rustnative_durable::operations::RemoteState::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_durable::operations::RemoteState
+impl core::marker::Freeze for rustnative_durable::operations::RemoteState
+impl core::marker::Move for rustnative_durable::operations::RemoteState
+impl core::marker::Send for rustnative_durable::operations::RemoteState
+impl core::marker::Sync for rustnative_durable::operations::RemoteState
+impl core::marker::Unpin for rustnative_durable::operations::RemoteState
+impl core::marker::UnsafeUnpin for rustnative_durable::operations::RemoteState
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::operations::RemoteState
+impl core::panic::unwind_safe::UnwindSafe for rustnative_durable::operations::RemoteState
+pub enum rustnative_durable::Signalled
+pub rustnative_durable::Signalled::Refused
+pub rustnative_durable::Signalled::Taken
+impl core::clone::Clone for rustnative_durable::workflow::Signalled
+pub fn rustnative_durable::workflow::Signalled::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_durable::workflow::Signalled
+impl core::cmp::PartialEq for rustnative_durable::workflow::Signalled
+pub fn rustnative_durable::workflow::Signalled::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_durable::workflow::Signalled
+pub fn rustnative_durable::workflow::Signalled::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_durable::workflow::Signalled
+impl core::marker::StructuralPartialEq for rustnative_durable::workflow::Signalled
+impl core::marker::Forget for rustnative_durable::workflow::Signalled
+impl core::marker::Freeze for rustnative_durable::workflow::Signalled
+impl core::marker::Move for rustnative_durable::workflow::Signalled
+impl core::marker::Send for rustnative_durable::workflow::Signalled
+impl core::marker::Sync for rustnative_durable::workflow::Signalled
+impl core::marker::Unpin for rustnative_durable::workflow::Signalled
+impl core::marker::UnsafeUnpin for rustnative_durable::workflow::Signalled
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::workflow::Signalled
+impl core::panic::unwind_safe::UnwindSafe for rustnative_durable::workflow::Signalled
+pub enum rustnative_durable::Status
+pub rustnative_durable::Status::Compensating(alloc::string::String)
+pub rustnative_durable::Status::Completed(alloc::string::String)
+pub rustnative_durable::Status::Failed(alloc::string::String)
+pub rustnative_durable::Status::Parked(alloc::string::String)
+pub rustnative_durable::Status::Running
+impl core::clone::Clone for rustnative_durable::workflow::Status
+pub fn rustnative_durable::workflow::Status::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_durable::workflow::Status
+impl core::cmp::PartialEq for rustnative_durable::workflow::Status
+pub fn rustnative_durable::workflow::Status::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_durable::workflow::Status
+pub fn rustnative_durable::workflow::Status::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_durable::workflow::Status
+impl core::marker::Forget for rustnative_durable::workflow::Status
+impl core::marker::Freeze for rustnative_durable::workflow::Status
+impl core::marker::Move for rustnative_durable::workflow::Status
+impl core::marker::Send for rustnative_durable::workflow::Status
+impl core::marker::Sync for rustnative_durable::workflow::Status
+impl core::marker::Unpin for rustnative_durable::workflow::Status
+impl core::marker::UnsafeUnpin for rustnative_durable::workflow::Status
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::workflow::Status
+impl core::panic::unwind_safe::UnwindSafe for rustnative_durable::workflow::Status
+pub enum rustnative_durable::WorkerEvent
+pub rustnative_durable::WorkerEvent::Failed(rustnative_core::error::AppError)
+pub rustnative_durable::WorkerEvent::Finished
+pub rustnative_durable::WorkerEvent::GaveUp
+pub rustnative_durable::WorkerEvent::Started(u32)
+impl core::clone::Clone for rustnative_durable::supervise::WorkerEvent
+pub fn rustnative_durable::supervise::WorkerEvent::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_durable::supervise::WorkerEvent
+impl core::cmp::PartialEq for rustnative_durable::supervise::WorkerEvent
+pub fn rustnative_durable::supervise::WorkerEvent::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_durable::supervise::WorkerEvent
+pub fn rustnative_durable::supervise::WorkerEvent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_durable::supervise::WorkerEvent
+impl core::marker::Forget for rustnative_durable::supervise::WorkerEvent
+impl core::marker::Freeze for rustnative_durable::supervise::WorkerEvent
+impl core::marker::Move for rustnative_durable::supervise::WorkerEvent
+impl core::marker::Send for rustnative_durable::supervise::WorkerEvent
+impl core::marker::Sync for rustnative_durable::supervise::WorkerEvent
+impl core::marker::Unpin for rustnative_durable::supervise::WorkerEvent
+impl core::marker::UnsafeUnpin for rustnative_durable::supervise::WorkerEvent
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::supervise::WorkerEvent
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::supervise::WorkerEvent
+pub enum rustnative_durable::WorkflowError
+pub rustnative_durable::WorkflowError::Divergence
+pub rustnative_durable::WorkflowError::Divergence::position: u64
+pub rustnative_durable::WorkflowError::Divergence::recorded: alloc::string::String
+pub rustnative_durable::WorkflowError::Divergence::requested: alloc::string::String
+pub rustnative_durable::WorkflowError::Failed(rustnative_core::error::AppError)
+pub rustnative_durable::WorkflowError::Interrupted(rustnative_core::error::AppError)
+pub rustnative_durable::WorkflowError::Suspended
+pub rustnative_durable::WorkflowError::Unreadable(alloc::string::String)
+impl core::clone::Clone for rustnative_durable::workflow::WorkflowError
+pub fn rustnative_durable::workflow::WorkflowError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_durable::workflow::WorkflowError
+impl core::cmp::PartialEq for rustnative_durable::workflow::WorkflowError
+pub fn rustnative_durable::workflow::WorkflowError::eq(&self, &Self) -> bool
+impl core::convert::From<rusqlite::error::Error> for rustnative_durable::workflow::WorkflowError
+pub fn rustnative_durable::workflow::WorkflowError::from(rusqlite::error::Error) -> Self
+impl core::convert::From<rustnative_server::db::DbError> for rustnative_durable::workflow::WorkflowError
+pub fn rustnative_durable::workflow::WorkflowError::from(rustnative_server::db::DbError) -> Self
+impl core::error::Error for rustnative_durable::workflow::WorkflowError
+pub fn rustnative_durable::workflow::WorkflowError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for rustnative_durable::workflow::WorkflowError
+pub fn rustnative_durable::workflow::WorkflowError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_durable::workflow::WorkflowError
+pub fn rustnative_durable::workflow::WorkflowError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_durable::workflow::WorkflowError
+impl core::marker::Forget for rustnative_durable::workflow::WorkflowError
+impl core::marker::Freeze for rustnative_durable::workflow::WorkflowError
+impl core::marker::Move for rustnative_durable::workflow::WorkflowError
+impl core::marker::Send for rustnative_durable::workflow::WorkflowError
+impl core::marker::Sync for rustnative_durable::workflow::WorkflowError
+impl core::marker::Unpin for rustnative_durable::workflow::WorkflowError
+impl core::marker::UnsafeUnpin for rustnative_durable::workflow::WorkflowError
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::workflow::WorkflowError
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::workflow::WorkflowError
+pub struct rustnative_durable::ActorContext
+impl rustnative_durable::actor::ActorContext
+pub fn rustnative_durable::actor::ActorContext::id(&self) -> &str
+pub const fn rustnative_durable::actor::ActorContext::new(rustnative_durable::actor::ActorId, rustnative_durable::actor::Storage) -> Self
+pub async fn rustnative_durable::actor::ActorContext::set_alarm(&self, core::time::Duration) -> core::result::Result<(), rustnative_durable::actor::StorageError>
+pub const fn rustnative_durable::actor::ActorContext::storage(&self) -> &rustnative_durable::actor::Storage
+impl core::marker::Forget for rustnative_durable::actor::ActorContext
+impl core::marker::Freeze for rustnative_durable::actor::ActorContext
+impl core::marker::Move for rustnative_durable::actor::ActorContext
+impl core::marker::Send for rustnative_durable::actor::ActorContext
+impl core::marker::Sync for rustnative_durable::actor::ActorContext
+impl core::marker::Unpin for rustnative_durable::actor::ActorContext
+impl core::marker::UnsafeUnpin for rustnative_durable::actor::ActorContext
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::actor::ActorContext
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::actor::ActorContext
+pub struct rustnative_durable::BatchResult
+pub rustnative_durable::BatchResult::failed: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+impl core::clone::Clone for rustnative_durable::events::BatchResult
+pub fn rustnative_durable::events::BatchResult::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_durable::events::BatchResult
+impl core::cmp::PartialEq for rustnative_durable::events::BatchResult
+pub fn rustnative_durable::events::BatchResult::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_durable::events::BatchResult
+pub fn rustnative_durable::events::BatchResult::default() -> Self
+impl core::fmt::Debug for rustnative_durable::events::BatchResult
+pub fn rustnative_durable::events::BatchResult::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_durable::events::BatchResult
+impl serde_core::ser::Serialize for rustnative_durable::events::BatchResult
+pub fn rustnative_durable::events::BatchResult::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_durable::events::BatchResult
+pub fn rustnative_durable::events::BatchResult::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_durable::events::BatchResult
+impl core::marker::Freeze for rustnative_durable::events::BatchResult
+impl core::marker::Move for rustnative_durable::events::BatchResult
+impl core::marker::Send for rustnative_durable::events::BatchResult
+impl core::marker::Sync for rustnative_durable::events::BatchResult
+impl core::marker::Unpin for rustnative_durable::events::BatchResult
+impl core::marker::UnsafeUnpin for rustnative_durable::events::BatchResult
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::events::BatchResult
+impl core::panic::unwind_safe::UnwindSafe for rustnative_durable::events::BatchResult
+pub struct rustnative_durable::EventEnvelope
+pub rustnative_durable::EventEnvelope::attempt: u32
+pub rustnative_durable::EventEnvelope::data: serde_json::value::Value
+pub rustnative_durable::EventEnvelope::id: alloc::string::String
+pub rustnative_durable::EventEnvelope::kind: alloc::string::String
+pub rustnative_durable::EventEnvelope::source: alloc::string::String
+pub rustnative_durable::EventEnvelope::time: u64
+impl rustnative_durable::events::EventEnvelope
+pub fn rustnative_durable::events::EventEnvelope::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, serde_json::value::Value) -> Self
+impl core::clone::Clone for rustnative_durable::events::EventEnvelope
+pub fn rustnative_durable::events::EventEnvelope::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_durable::events::EventEnvelope
+pub fn rustnative_durable::events::EventEnvelope::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_durable::events::EventEnvelope
+pub fn rustnative_durable::events::EventEnvelope::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_durable::events::EventEnvelope
+impl serde_core::ser::Serialize for rustnative_durable::events::EventEnvelope
+pub fn rustnative_durable::events::EventEnvelope::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_durable::events::EventEnvelope
+pub fn rustnative_durable::events::EventEnvelope::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_durable::events::EventEnvelope
+impl core::marker::Freeze for rustnative_durable::events::EventEnvelope
+impl core::marker::Move for rustnative_durable::events::EventEnvelope
+impl core::marker::Send for rustnative_durable::events::EventEnvelope
+impl core::marker::Sync for rustnative_durable::events::EventEnvelope
+impl core::marker::Unpin for rustnative_durable::events::EventEnvelope
+impl core::marker::UnsafeUnpin for rustnative_durable::events::EventEnvelope
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::events::EventEnvelope
+impl core::panic::unwind_safe::UnwindSafe for rustnative_durable::events::EventEnvelope
+pub struct rustnative_durable::EventRunner
+impl rustnative_durable::events::EventRunner
+pub const fn rustnative_durable::events::EventRunner::backoff(self, core::time::Duration) -> Self
+pub fn rustnative_durable::events::EventRunner::dead_letters(&self) -> core::result::Result<alloc::vec::Vec<(rustnative_durable::events::EventEnvelope, alloc::string::String)>, rustnative_server::db::DbError>
+pub async fn rustnative_durable::events::EventRunner::expedite(&self) -> core::result::Result<(), rustnative_server::db::DbError>
+pub fn rustnative_durable::events::EventRunner::lease(self, core::time::Duration) -> Self
+pub fn rustnative_durable::events::EventRunner::new(rustnative_server::db::Db, alloc::rcs::arc::Arc<dyn rustnative_durable::events::EventHandler>, usize, u32) -> core::result::Result<Self, rustnative_server::db::DbError>
+pub async fn rustnative_durable::events::EventRunner::publish(&self, &rustnative_durable::events::EventEnvelope) -> core::result::Result<bool, rustnative_server::db::DbError>
+pub fn rustnative_durable::events::EventRunner::publish_in(&self, &rusqlite::transaction::Transaction<'_>, &rustnative_durable::events::EventEnvelope) -> core::result::Result<bool, rustnative_server::db::DbError>
+pub const fn rustnative_durable::events::EventRunner::retain(self, core::time::Duration) -> Self
+pub async fn rustnative_durable::events::EventRunner::run_batch(&self) -> core::result::Result<usize, rustnative_server::db::DbError>
+pub async fn rustnative_durable::events::EventRunner::run_until_idle(&self) -> core::result::Result<(), rustnative_server::db::DbError>
+pub fn rustnative_durable::events::EventRunner::with_clock(self, alloc::rcs::arc::Arc<core::sync::atomic::AtomicU64>) -> Self
+impl core::clone::Clone for rustnative_durable::events::EventRunner
+pub fn rustnative_durable::events::EventRunner::clone(&self) -> Self
+impl core::marker::Forget for rustnative_durable::events::EventRunner
+impl core::marker::Freeze for rustnative_durable::events::EventRunner
+impl core::marker::Move for rustnative_durable::events::EventRunner
+impl core::marker::Send for rustnative_durable::events::EventRunner
+impl core::marker::Sync for rustnative_durable::events::EventRunner
+impl core::marker::Unpin for rustnative_durable::events::EventRunner
+impl core::marker::UnsafeUnpin for rustnative_durable::events::EventRunner
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::events::EventRunner
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::events::EventRunner
+pub struct rustnative_durable::LocalActorSystem<A: rustnative_durable::actor::Actor>
+impl<A: rustnative_durable::actor::Actor> rustnative_durable::actor::LocalActorSystem<A>
+pub async fn rustnative_durable::actor::LocalActorSystem<A>::ask(&self, &str, <A as rustnative_durable::actor::Actor>::Message) -> core::result::Result<<A as rustnative_durable::actor::Actor>::Reply, rustnative_durable::actor::AskError>
+pub async fn rustnative_durable::actor::LocalActorSystem<A>::fire_alarms(&self) -> core::result::Result<usize, rustnative_server::db::DbError>
+pub fn rustnative_durable::actor::LocalActorSystem<A>::limits(self, usize, usize) -> Self
+pub fn rustnative_durable::actor::LocalActorSystem<A>::new(rustnative_server::db::Db, core::time::Duration) -> core::result::Result<Self, rustnative_server::db::DbError>
+pub fn rustnative_durable::actor::LocalActorSystem<A>::running(&self) -> usize
+pub fn rustnative_durable::actor::LocalActorSystem<A>::with_clock(self, alloc::rcs::arc::Arc<core::sync::atomic::AtomicU64>) -> Self
+impl<A: rustnative_durable::actor::Actor> core::clone::Clone for rustnative_durable::actor::LocalActorSystem<A>
+pub fn rustnative_durable::actor::LocalActorSystem<A>::clone(&self) -> Self
+impl<A> core::marker::Forget for rustnative_durable::actor::LocalActorSystem<A>
+impl<A> core::marker::Freeze for rustnative_durable::actor::LocalActorSystem<A>
+impl<A> core::marker::Move for rustnative_durable::actor::LocalActorSystem<A>
+impl<A> core::marker::Send for rustnative_durable::actor::LocalActorSystem<A>
+impl<A> core::marker::Sync for rustnative_durable::actor::LocalActorSystem<A>
+impl<A> core::marker::Unpin for rustnative_durable::actor::LocalActorSystem<A>
+impl<A> core::marker::UnsafeUnpin for rustnative_durable::actor::LocalActorSystem<A>
+impl<A> !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::actor::LocalActorSystem<A>
+impl<A> !core::panic::unwind_safe::UnwindSafe for rustnative_durable::actor::LocalActorSystem<A>
+pub struct rustnative_durable::LocalEngine
+impl rustnative_durable::workflow::LocalEngine
+pub fn rustnative_durable::workflow::LocalEngine::new(rustnative_server::db::Db) -> core::result::Result<Self, rustnative_server::db::DbError>
+pub fn rustnative_durable::workflow::LocalEngine::register<W: rustnative_durable::workflow::Workflow>(self, W) -> Self
+pub async fn rustnative_durable::workflow::LocalEngine::resume(&self, &str) -> core::result::Result<bool, rustnative_durable::workflow::WorkflowError>
+pub const fn rustnative_durable::workflow::LocalEngine::retain(self, core::time::Duration) -> Self
+pub fn rustnative_durable::workflow::LocalEngine::signal<T: serde_core::ser::Serialize>(&self, &str, &str, &T) -> impl core::future::future::Future<Output = core::result::Result<rustnative_durable::workflow::Signalled, rustnative_durable::workflow::WorkflowError>> + core::marker::Send
+pub async fn rustnative_durable::workflow::LocalEngine::start<W: rustnative_durable::workflow::Workflow>(&self, &str, &<W as rustnative_durable::workflow::Workflow>::Input) -> core::result::Result<(), rustnative_durable::workflow::WorkflowError>
+pub fn rustnative_durable::workflow::LocalEngine::start_in<W: rustnative_durable::workflow::Workflow>(&self, &rusqlite::transaction::Transaction<'_>, &str, &<W as rustnative_durable::workflow::Workflow>::Input) -> core::result::Result<(), rustnative_durable::workflow::WorkflowError>
+pub fn rustnative_durable::workflow::LocalEngine::with_clock(self, alloc::rcs::arc::Arc<core::sync::atomic::AtomicU64>) -> Self
+pub fn rustnative_durable::workflow::LocalEngine::with_lease(self, core::time::Duration) -> Self
+impl core::clone::Clone for rustnative_durable::workflow::LocalEngine
+pub fn rustnative_durable::workflow::LocalEngine::clone(&self) -> Self
+impl rustnative_durable::workflow::WorkflowEngine for rustnative_durable::workflow::LocalEngine
+pub fn rustnative_durable::workflow::LocalEngine::run_until_idle<'life0, 'async_trait>(&'life0 self) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = ()> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_durable::workflow::LocalEngine::signal_raw<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, &'life3 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_durable::workflow::Signalled, rustnative_durable::workflow::WorkflowError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::workflow::LocalEngine::start_raw<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, &'life3 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::workflow::WorkflowError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::workflow::LocalEngine::status(&self, &str) -> core::result::Result<core::option::Option<rustnative_durable::workflow::Status>, rustnative_durable::workflow::WorkflowError>
+impl core::marker::Forget for rustnative_durable::workflow::LocalEngine
+impl core::marker::Freeze for rustnative_durable::workflow::LocalEngine
+impl core::marker::Move for rustnative_durable::workflow::LocalEngine
+impl core::marker::Send for rustnative_durable::workflow::LocalEngine
+impl core::marker::Sync for rustnative_durable::workflow::LocalEngine
+impl core::marker::Unpin for rustnative_durable::workflow::LocalEngine
+impl core::marker::UnsafeUnpin for rustnative_durable::workflow::LocalEngine
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::workflow::LocalEngine
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::workflow::LocalEngine
+pub struct rustnative_durable::Operations
+impl rustnative_durable::operations::Operations
+pub fn rustnative_durable::operations::Operations::cancel(&self, &str, &str) -> core::option::Option<rustnative_durable::operations::RemoteState>
+pub const fn rustnative_durable::operations::Operations::keep(self, core::time::Duration) -> Self
+pub fn rustnative_durable::operations::Operations::mount<P, O>(&self, rustnative_server::app::ServerApp, impl core::ops::function::Fn(rustnative_server::handler::MethodRouter) -> rustnative_server::handler::MethodRouter<rustnative_server::handler::Guarded>, O) -> rustnative_server::app::ServerApp where P: core::clone::Clone + core::marker::Send + core::marker::Sync + 'static, O: core::ops::function::Fn(&P) -> alloc::string::String + core::clone::Clone + core::marker::Send + core::marker::Sync + 'static
+pub fn rustnative_durable::operations::Operations::new() -> Self
+pub fn rustnative_durable::operations::Operations::start<F, Fut>(&self, &str, &str, F) -> alloc::string::String where F: core::ops::function::FnOnce(rustnative_durable::operations::Reporter) -> Fut, Fut: core::future::future::Future<Output = core::result::Result<serde_json::value::Value, rustnative_core::error::AppError>> + core::marker::Send + 'static
+pub fn rustnative_durable::operations::Operations::state(&self, &str, &str) -> core::option::Option<rustnative_durable::operations::RemoteState>
+pub fn rustnative_durable::operations::Operations::with_clock(self, alloc::rcs::arc::Arc<core::sync::atomic::AtomicU64>) -> Self
+impl core::clone::Clone for rustnative_durable::operations::Operations
+pub fn rustnative_durable::operations::Operations::clone(&self) -> Self
+impl core::default::Default for rustnative_durable::operations::Operations
+pub fn rustnative_durable::operations::Operations::default() -> Self
+impl core::marker::Forget for rustnative_durable::operations::Operations
+impl core::marker::Freeze for rustnative_durable::operations::Operations
+impl core::marker::Move for rustnative_durable::operations::Operations
+impl core::marker::Send for rustnative_durable::operations::Operations
+impl core::marker::Sync for rustnative_durable::operations::Operations
+impl core::marker::Unpin for rustnative_durable::operations::Operations
+impl core::marker::UnsafeUnpin for rustnative_durable::operations::Operations
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::operations::Operations
+impl core::panic::unwind_safe::UnwindSafe for rustnative_durable::operations::Operations
+pub struct rustnative_durable::Reporter
+impl rustnative_durable::operations::Reporter
+pub fn rustnative_durable::operations::Reporter::is_cancelled(&self) -> bool
+pub fn rustnative_durable::operations::Reporter::report(&self, impl serde_core::ser::Serialize)
+impl core::clone::Clone for rustnative_durable::operations::Reporter
+pub fn rustnative_durable::operations::Reporter::clone(&self) -> Self
+impl core::marker::Forget for rustnative_durable::operations::Reporter
+impl core::marker::Freeze for rustnative_durable::operations::Reporter
+impl core::marker::Move for rustnative_durable::operations::Reporter
+impl core::marker::Send for rustnative_durable::operations::Reporter
+impl core::marker::Sync for rustnative_durable::operations::Reporter
+impl core::marker::Unpin for rustnative_durable::operations::Reporter
+impl core::marker::UnsafeUnpin for rustnative_durable::operations::Reporter
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::operations::Reporter
+impl core::panic::unwind_safe::UnwindSafe for rustnative_durable::operations::Reporter
+pub struct rustnative_durable::Storage
+impl rustnative_durable::actor::Storage
+pub async fn rustnative_durable::actor::Storage::get<T: serde_core::de::DeserializeOwned>(&self, &str) -> core::result::Result<core::option::Option<T>, rustnative_durable::actor::StorageError>
+pub fn rustnative_durable::actor::Storage::new(alloc::rcs::arc::Arc<dyn rustnative_durable::actor::Backend>, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn rustnative_durable::actor::Storage::put<T: serde_core::ser::Serialize>(&self, &str, &T) -> impl core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send
+impl core::clone::Clone for rustnative_durable::actor::Storage
+pub fn rustnative_durable::actor::Storage::clone(&self) -> Self
+impl core::marker::Forget for rustnative_durable::actor::Storage
+impl core::marker::Freeze for rustnative_durable::actor::Storage
+impl core::marker::Move for rustnative_durable::actor::Storage
+impl core::marker::Send for rustnative_durable::actor::Storage
+impl core::marker::Sync for rustnative_durable::actor::Storage
+impl core::marker::Unpin for rustnative_durable::actor::Storage
+impl core::marker::UnsafeUnpin for rustnative_durable::actor::Storage
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::actor::Storage
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::actor::Storage
+pub struct rustnative_durable::StorageError(pub rustnative_core::error::AppError)
+impl core::clone::Clone for rustnative_durable::actor::StorageError
+pub fn rustnative_durable::actor::StorageError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_durable::actor::StorageError
+impl core::cmp::PartialEq for rustnative_durable::actor::StorageError
+pub fn rustnative_durable::actor::StorageError::eq(&self, &Self) -> bool
+impl core::convert::From<rustnative_server::db::DbError> for rustnative_durable::actor::StorageError
+pub fn rustnative_durable::actor::StorageError::from(rustnative_server::db::DbError) -> Self
+impl core::convert::From<rustnative_server::serverless::kv::KvError> for rustnative_durable::actor::StorageError
+pub fn rustnative_durable::actor::StorageError::from(rustnative_server::serverless::kv::KvError) -> Self
+impl core::error::Error for rustnative_durable::actor::StorageError
+pub fn rustnative_durable::actor::StorageError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for rustnative_durable::actor::StorageError
+pub fn rustnative_durable::actor::StorageError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_durable::actor::StorageError
+pub fn rustnative_durable::actor::StorageError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_durable::actor::StorageError
+impl core::marker::Forget for rustnative_durable::actor::StorageError
+impl core::marker::Freeze for rustnative_durable::actor::StorageError
+impl core::marker::Move for rustnative_durable::actor::StorageError
+impl core::marker::Send for rustnative_durable::actor::StorageError
+impl core::marker::Sync for rustnative_durable::actor::StorageError
+impl core::marker::Unpin for rustnative_durable::actor::StorageError
+impl core::marker::UnsafeUnpin for rustnative_durable::actor::StorageError
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::actor::StorageError
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::actor::StorageError
+pub struct rustnative_durable::WorkflowContext
+impl rustnative_durable::workflow::WorkflowContext
+pub fn rustnative_durable::workflow::WorkflowContext::compensate<F, Fut>(&mut self, &str, F) where F: core::ops::function::FnOnce(alloc::string::String) -> Fut + core::marker::Send + 'static, Fut: core::future::future::Future<Output = core::result::Result<(), rustnative_core::error::AppError>> + core::marker::Send + 'static
+pub fn rustnative_durable::workflow::WorkflowContext::id(&self) -> &str
+pub async fn rustnative_durable::workflow::WorkflowContext::now(&mut self) -> core::result::Result<u64, rustnative_durable::workflow::WorkflowError>
+pub async fn rustnative_durable::workflow::WorkflowContext::random(&mut self) -> core::result::Result<u64, rustnative_durable::workflow::WorkflowError>
+pub async fn rustnative_durable::workflow::WorkflowContext::signal<T: serde_core::ser::Serialize + serde_core::de::DeserializeOwned + core::marker::Send + 'static>(&mut self, &str) -> core::result::Result<T, rustnative_durable::workflow::WorkflowError>
+pub async fn rustnative_durable::workflow::WorkflowContext::sleep(&mut self, core::time::Duration) -> core::result::Result<(), rustnative_durable::workflow::WorkflowError>
+pub async fn rustnative_durable::workflow::WorkflowContext::step<T, F, Fut>(&mut self, &str, F) -> core::result::Result<T, rustnative_durable::workflow::WorkflowError> where T: serde_core::ser::Serialize + serde_core::de::DeserializeOwned, F: core::ops::function::FnOnce(alloc::string::String) -> Fut, Fut: core::future::future::Future<Output = core::result::Result<T, rustnative_core::error::AppError>>
+pub async fn rustnative_durable::workflow::WorkflowContext::transactional_step<T, F>(&mut self, &str, F) -> core::result::Result<T, rustnative_durable::workflow::WorkflowError> where T: serde_core::ser::Serialize + serde_core::de::DeserializeOwned + core::marker::Send + 'static, F: core::ops::function::FnOnce(&rusqlite::transaction::Transaction<'_>) -> core::result::Result<T, rustnative_core::error::AppError> + core::marker::Send + 'static
+pub async fn rustnative_durable::workflow::WorkflowContext::version(&mut self, &str, u32, u32) -> core::result::Result<u32, rustnative_durable::workflow::WorkflowError>
+impl core::marker::Forget for rustnative_durable::workflow::WorkflowContext
+impl core::marker::Freeze for rustnative_durable::workflow::WorkflowContext
+impl core::marker::Move for rustnative_durable::workflow::WorkflowContext
+impl core::marker::Send for rustnative_durable::workflow::WorkflowContext
+impl !core::marker::Sync for rustnative_durable::workflow::WorkflowContext
+impl core::marker::Unpin for rustnative_durable::workflow::WorkflowContext
+impl core::marker::UnsafeUnpin for rustnative_durable::workflow::WorkflowContext
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::workflow::WorkflowContext
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::workflow::WorkflowContext
+pub trait rustnative_durable::Actor: core::marker::Send + 'static
+pub type rustnative_durable::Actor::Message: core::marker::Send + 'static
+pub type rustnative_durable::Actor::Reply: core::marker::Send + 'static
+pub fn rustnative_durable::Actor::alarm<'life0, 'life1, 'async_trait>(&'life0 mut self, &'life1 rustnative_durable::actor::ActorContext) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = ()> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub fn rustnative_durable::Actor::handle<'life0, 'life1, 'async_trait>(&'life0 mut self, Self::Message, &'life1 rustnative_durable::actor::ActorContext) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = Self::Reply> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub fn rustnative_durable::Actor::start<'life0, 'life1, 'async_trait>(&'life0 str, &'life1 rustnative_durable::actor::Storage) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<Self, rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: core::marker::Sized + 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub trait rustnative_durable::Backend: core::marker::Send + core::marker::Sync + 'static
+pub fn rustnative_durable::Backend::get<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 str, &'life2 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::option::Option<alloc::string::String>, rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
+pub fn rustnative_durable::Backend::put<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, &'life3 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::Backend::set_alarm<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str, i64) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+impl rustnative_durable::actor::Backend for rustnative_durable::actor::SqliteBackend
+pub fn rustnative_durable::actor::SqliteBackend::get<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 str, &'life2 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::option::Option<alloc::string::String>, rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
+pub fn rustnative_durable::actor::SqliteBackend::put<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, &'life3 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::actor::SqliteBackend::set_alarm<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str, i64) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+impl rustnative_durable::actor::Backend for rustnative_durable::edge::KvBackend
+pub fn rustnative_durable::edge::KvBackend::get<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 str, &'life2 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::option::Option<alloc::string::String>, rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
+pub fn rustnative_durable::edge::KvBackend::put<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, &'life3 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::edge::KvBackend::set_alarm<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str, i64) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub trait rustnative_durable::EventHandler: core::marker::Send + core::marker::Sync + 'static
+pub fn rustnative_durable::EventHandler::handle<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 [rustnative_durable::events::EventEnvelope], &'life2 rustnative_server::scope::RequestScope) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = rustnative_durable::events::BatchResult> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
+pub trait rustnative_durable::Workflow: core::marker::Send + core::marker::Sync + 'static
+pub type rustnative_durable::Workflow::Input: serde_core::ser::Serialize + serde_core::de::DeserializeOwned + core::marker::Send + core::marker::Sync
+pub type rustnative_durable::Workflow::Output: serde_core::ser::Serialize + serde_core::de::DeserializeOwned + core::marker::Send
+pub const rustnative_durable::Workflow::KIND: &'static str
+pub fn rustnative_durable::Workflow::run<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 mut rustnative_durable::workflow::WorkflowContext, Self::Input) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<Self::Output, rustnative_durable::workflow::WorkflowError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+pub trait rustnative_durable::WorkflowEngine: core::marker::Send + core::marker::Sync
+pub fn rustnative_durable::WorkflowEngine::run_until_idle<'life0, 'async_trait>(&'life0 self) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = ()> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_durable::WorkflowEngine::signal_raw<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, &'life3 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_durable::workflow::Signalled, rustnative_durable::workflow::WorkflowError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::WorkflowEngine::start_raw<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, &'life3 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::workflow::WorkflowError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::WorkflowEngine::status(&self, &str) -> core::result::Result<core::option::Option<rustnative_durable::workflow::Status>, rustnative_durable::workflow::WorkflowError>
+impl rustnative_durable::workflow::WorkflowEngine for rustnative_durable::workflow::LocalEngine
+pub fn rustnative_durable::workflow::LocalEngine::run_until_idle<'life0, 'async_trait>(&'life0 self) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = ()> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_durable::workflow::LocalEngine::signal_raw<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, &'life3 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_durable::workflow::Signalled, rustnative_durable::workflow::WorkflowError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::workflow::LocalEngine::start_raw<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, &'life3 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::workflow::WorkflowError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
+pub fn rustnative_durable::workflow::LocalEngine::status(&self, &str) -> core::result::Result<core::option::Option<rustnative_durable::workflow::Status>, rustnative_durable::workflow::WorkflowError>
+pub async fn rustnative_durable::supervise<F, Fut>(rustnative_core::scheduler::supervise::SupervisionPolicy, F) -> alloc::vec::Vec<rustnative_durable::supervise::WorkerEvent> where F: core::ops::function::Fn() -> Fut, Fut: core::future::future::Future<Output = core::result::Result<(), rustnative_core::error::AppError>> + core::marker::Send

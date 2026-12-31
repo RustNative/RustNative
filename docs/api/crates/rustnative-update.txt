@@ -1,0 +1,229 @@
+pub mod rustnative_update
+pub mod rustnative_update::package
+pub fn rustnative_update::package::stored_entries(&[u8]) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::vec::Vec<u8>)>, rustnative_update::UpdateError>
+pub enum rustnative_update::Decision
+pub rustnative_update::Decision::Incompatible
+pub rustnative_update::Decision::NotYetRolledOut
+pub rustnative_update::Decision::Pinned
+pub rustnative_update::Decision::RolledBack
+pub rustnative_update::Decision::UpToDate
+pub rustnative_update::Decision::Update(alloc::boxed::Box<rustnative_update::VerifiedManifest>)
+impl core::clone::Clone for rustnative_update::Decision
+pub fn rustnative_update::Decision::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_update::Decision
+impl core::cmp::PartialEq for rustnative_update::Decision
+pub fn rustnative_update::Decision::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_update::Decision
+pub fn rustnative_update::Decision::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_update::Decision
+impl core::marker::Forget for rustnative_update::Decision
+impl core::marker::Freeze for rustnative_update::Decision
+impl core::marker::Move for rustnative_update::Decision
+impl core::marker::Send for rustnative_update::Decision
+impl core::marker::Sync for rustnative_update::Decision
+impl core::marker::Unpin for rustnative_update::Decision
+impl core::marker::UnsafeUnpin for rustnative_update::Decision
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_update::Decision
+impl core::panic::unwind_safe::UnwindSafe for rustnative_update::Decision
+pub enum rustnative_update::PayloadKind
+pub rustnative_update::PayloadKind::Application
+pub rustnative_update::PayloadKind::Model
+pub rustnative_update::PayloadKind::Model::compatible: alloc::string::String
+pub rustnative_update::PayloadKind::Model::name: alloc::string::String
+impl core::clone::Clone for rustnative_update::PayloadKind
+pub fn rustnative_update::PayloadKind::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_update::PayloadKind
+impl core::cmp::PartialEq for rustnative_update::PayloadKind
+pub fn rustnative_update::PayloadKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_update::PayloadKind
+pub fn rustnative_update::PayloadKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_update::PayloadKind
+impl serde_core::ser::Serialize for rustnative_update::PayloadKind
+pub fn rustnative_update::PayloadKind::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_update::PayloadKind
+pub fn rustnative_update::PayloadKind::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_update::PayloadKind
+impl core::marker::Freeze for rustnative_update::PayloadKind
+impl core::marker::Move for rustnative_update::PayloadKind
+impl core::marker::Send for rustnative_update::PayloadKind
+impl core::marker::Sync for rustnative_update::PayloadKind
+impl core::marker::Unpin for rustnative_update::PayloadKind
+impl core::marker::UnsafeUnpin for rustnative_update::PayloadKind
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_update::PayloadKind
+impl core::panic::unwind_safe::UnwindSafe for rustnative_update::PayloadKind
+pub enum rustnative_update::UpdateError
+pub rustnative_update::UpdateError::BadDigest
+pub rustnative_update::UpdateError::BadManifest(alloc::string::String)
+pub rustnative_update::UpdateError::BadPackage(alloc::string::String)
+pub rustnative_update::UpdateError::BadSignature
+pub rustnative_update::UpdateError::BadVersion(alloc::string::String)
+pub rustnative_update::UpdateError::Downgrade
+pub rustnative_update::UpdateError::Downgrade::installed: alloc::string::String
+pub rustnative_update::UpdateError::Downgrade::offered: alloc::string::String
+pub rustnative_update::UpdateError::Expired
+pub rustnative_update::UpdateError::Forbidden
+pub rustnative_update::UpdateError::Io(rustnative_core::error::AppError)
+pub rustnative_update::UpdateError::WrongApplication
+pub rustnative_update::UpdateError::WrongApplication::expected: alloc::string::String
+pub rustnative_update::UpdateError::WrongApplication::found: alloc::string::String
+pub rustnative_update::UpdateError::WrongSize
+pub rustnative_update::UpdateError::WrongSize::expected: u64
+pub rustnative_update::UpdateError::WrongSize::found: u64
+impl core::clone::Clone for rustnative_update::UpdateError
+pub fn rustnative_update::UpdateError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_update::UpdateError
+impl core::cmp::PartialEq for rustnative_update::UpdateError
+pub fn rustnative_update::UpdateError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_update::UpdateError
+pub fn rustnative_update::UpdateError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for rustnative_update::UpdateError
+pub fn rustnative_update::UpdateError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_update::UpdateError
+pub fn rustnative_update::UpdateError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_update::UpdateError
+impl core::marker::Forget for rustnative_update::UpdateError
+impl core::marker::Freeze for rustnative_update::UpdateError
+impl core::marker::Move for rustnative_update::UpdateError
+impl core::marker::Send for rustnative_update::UpdateError
+impl core::marker::Sync for rustnative_update::UpdateError
+impl core::marker::Unpin for rustnative_update::UpdateError
+impl core::marker::UnsafeUnpin for rustnative_update::UpdateError
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_update::UpdateError
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_update::UpdateError
+pub struct rustnative_update::Installation
+impl rustnative_update::Installation
+pub fn rustnative_update::Installation::bucket(&self) -> core::result::Result<u8, rustnative_update::UpdateError>
+pub fn rustnative_update::Installation::check(&self, &[u8]) -> core::result::Result<rustnative_update::Decision, rustnative_update::UpdateError>
+pub fn rustnative_update::Installation::check_at(&self, &[u8], std::time::SystemTime) -> core::result::Result<rustnative_update::Decision, rustnative_update::UpdateError>
+pub fn rustnative_update::Installation::current(&self) -> &rustnative_update::Version
+pub fn rustnative_update::Installation::make_model_current(&self, &rustnative_update::VerifiedManifest) -> core::result::Result<(), rustnative_update::UpdateError>
+pub fn rustnative_update::Installation::model_directory(&self, &str) -> core::result::Result<std::path::PathBuf, rustnative_update::UpdateError>
+pub fn rustnative_update::Installation::new(impl core::convert::Into<std::path::PathBuf>, &str, &[rustnative_update::TrustedKey], &str) -> core::result::Result<Self, rustnative_update::UpdateError>
+pub fn rustnative_update::Installation::pin(&self, bool) -> core::result::Result<(), rustnative_update::UpdateError>
+pub fn rustnative_update::Installation::read_package(&self, &rustnative_update::VerifiedManifest, impl alloc::io::read::Read) -> core::result::Result<alloc::vec::Vec<u8>, rustnative_update::UpdateError>
+pub fn rustnative_update::Installation::root(&self) -> &std::path::Path
+impl core::fmt::Debug for rustnative_update::Installation
+pub fn rustnative_update::Installation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_update::Installation
+impl core::marker::Freeze for rustnative_update::Installation
+impl core::marker::Move for rustnative_update::Installation
+impl core::marker::Send for rustnative_update::Installation
+impl core::marker::Sync for rustnative_update::Installation
+impl core::marker::Unpin for rustnative_update::Installation
+impl core::marker::UnsafeUnpin for rustnative_update::Installation
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_update::Installation
+impl core::panic::unwind_safe::UnwindSafe for rustnative_update::Installation
+pub struct rustnative_update::TrustedKey
+impl rustnative_update::TrustedKey
+pub fn rustnative_update::TrustedKey::new(&str) -> core::result::Result<Self, rustnative_update::UpdateError>
+pub fn rustnative_update::TrustedKey::not_after(self, u64) -> Self
+impl core::clone::Clone for rustnative_update::TrustedKey
+pub fn rustnative_update::TrustedKey::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_update::TrustedKey
+impl core::cmp::PartialEq for rustnative_update::TrustedKey
+pub fn rustnative_update::TrustedKey::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_update::TrustedKey
+pub fn rustnative_update::TrustedKey::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_update::TrustedKey
+impl core::marker::Forget for rustnative_update::TrustedKey
+impl core::marker::Freeze for rustnative_update::TrustedKey
+impl core::marker::Move for rustnative_update::TrustedKey
+impl core::marker::Send for rustnative_update::TrustedKey
+impl core::marker::Sync for rustnative_update::TrustedKey
+impl core::marker::Unpin for rustnative_update::TrustedKey
+impl core::marker::UnsafeUnpin for rustnative_update::TrustedKey
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_update::TrustedKey
+impl core::panic::unwind_safe::UnwindSafe for rustnative_update::TrustedKey
+pub struct rustnative_update::UpdateManifest
+pub rustnative_update::UpdateManifest::app: alloc::string::String
+pub rustnative_update::UpdateManifest::expires: u64
+pub rustnative_update::UpdateManifest::payload: rustnative_update::PayloadKind
+pub rustnative_update::UpdateManifest::rollout: u8
+pub rustnative_update::UpdateManifest::sha256: alloc::string::String
+pub rustnative_update::UpdateManifest::size: u64
+pub rustnative_update::UpdateManifest::url: alloc::string::String
+pub rustnative_update::UpdateManifest::version: rustnative_update::Version
+impl rustnative_update::UpdateManifest
+pub fn rustnative_update::UpdateManifest::sign(&self, &[u8; 32]) -> alloc::vec::Vec<u8>
+impl core::clone::Clone for rustnative_update::UpdateManifest
+pub fn rustnative_update::UpdateManifest::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_update::UpdateManifest
+impl core::cmp::PartialEq for rustnative_update::UpdateManifest
+pub fn rustnative_update::UpdateManifest::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_update::UpdateManifest
+pub fn rustnative_update::UpdateManifest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_update::UpdateManifest
+impl serde_core::ser::Serialize for rustnative_update::UpdateManifest
+pub fn rustnative_update::UpdateManifest::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_update::UpdateManifest
+pub fn rustnative_update::UpdateManifest::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_update::UpdateManifest
+impl core::marker::Freeze for rustnative_update::UpdateManifest
+impl core::marker::Move for rustnative_update::UpdateManifest
+impl core::marker::Send for rustnative_update::UpdateManifest
+impl core::marker::Sync for rustnative_update::UpdateManifest
+impl core::marker::Unpin for rustnative_update::UpdateManifest
+impl core::marker::UnsafeUnpin for rustnative_update::UpdateManifest
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_update::UpdateManifest
+impl core::panic::unwind_safe::UnwindSafe for rustnative_update::UpdateManifest
+pub struct rustnative_update::VerifiedManifest
+impl rustnative_update::VerifiedManifest
+pub fn rustnative_update::VerifiedManifest::read_package(&self, impl alloc::io::read::Read) -> core::result::Result<alloc::vec::Vec<u8>, rustnative_update::UpdateError>
+pub fn rustnative_update::VerifiedManifest::verify_package(&self, &[u8]) -> core::result::Result<(), rustnative_update::UpdateError>
+impl core::clone::Clone for rustnative_update::VerifiedManifest
+pub fn rustnative_update::VerifiedManifest::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_update::VerifiedManifest
+impl core::cmp::PartialEq for rustnative_update::VerifiedManifest
+pub fn rustnative_update::VerifiedManifest::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_update::VerifiedManifest
+pub fn rustnative_update::VerifiedManifest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_update::VerifiedManifest
+impl core::ops::deref::Deref for rustnative_update::VerifiedManifest
+pub type rustnative_update::VerifiedManifest::Target = rustnative_update::UpdateManifest
+pub fn rustnative_update::VerifiedManifest::deref(&self) -> &rustnative_update::UpdateManifest
+impl core::marker::Forget for rustnative_update::VerifiedManifest
+impl core::marker::Freeze for rustnative_update::VerifiedManifest
+impl core::marker::Move for rustnative_update::VerifiedManifest
+impl core::marker::Send for rustnative_update::VerifiedManifest
+impl core::marker::Sync for rustnative_update::VerifiedManifest
+impl core::marker::Unpin for rustnative_update::VerifiedManifest
+impl core::marker::UnsafeUnpin for rustnative_update::VerifiedManifest
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_update::VerifiedManifest
+impl core::panic::unwind_safe::UnwindSafe for rustnative_update::VerifiedManifest
+pub struct rustnative_update::Version
+impl rustnative_update::Version
+pub fn rustnative_update::Version::as_str(&self) -> &str
+pub fn rustnative_update::Version::from_legacy(&str) -> Self
+pub fn rustnative_update::Version::precedence(&self, &Self) -> core::cmp::Ordering
+impl core::clone::Clone for rustnative_update::Version
+pub fn rustnative_update::Version::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_update::Version
+impl core::cmp::PartialEq for rustnative_update::Version
+pub fn rustnative_update::Version::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_update::Version
+pub fn rustnative_update::Version::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_update::Version
+pub fn rustnative_update::Version::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_update::Version
+pub fn rustnative_update::Version::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for rustnative_update::Version
+impl core::str::traits::FromStr for rustnative_update::Version
+pub type rustnative_update::Version::Err = rustnative_update::UpdateError
+pub fn rustnative_update::Version::from_str(&str) -> core::result::Result<Self, rustnative_update::UpdateError>
+impl serde_core::ser::Serialize for rustnative_update::Version
+pub fn rustnative_update::Version::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_update::Version
+pub fn rustnative_update::Version::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+impl core::marker::Forget for rustnative_update::Version
+impl core::marker::Freeze for rustnative_update::Version
+impl core::marker::Move for rustnative_update::Version
+impl core::marker::Send for rustnative_update::Version
+impl core::marker::Sync for rustnative_update::Version
+impl core::marker::Unpin for rustnative_update::Version
+impl core::marker::UnsafeUnpin for rustnative_update::Version
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_update::Version
+impl core::panic::unwind_safe::UnwindSafe for rustnative_update::Version
+pub fn rustnative_update::public_key(&[u8; 32]) -> alloc::string::String
+pub fn rustnative_update::read_version_record(&std::path::Path, &std::path::Path) -> core::result::Result<core::option::Option<rustnative_update::Version>, rustnative_update::UpdateError>
+pub fn rustnative_update::sha256_hex(&[u8]) -> alloc::string::String
+pub fn rustnative_update::write_atomically(&std::path::Path, &[u8]) -> core::result::Result<(), rustnative_update::UpdateError>

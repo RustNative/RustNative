@@ -1,0 +1,3 @@
+pub mod rustnative_web_macros
+pub proc macro rustnative_web_macros::#[client]
+pub proc macro rustnative_web_macros::#[server]

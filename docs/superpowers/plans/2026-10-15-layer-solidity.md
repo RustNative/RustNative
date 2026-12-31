@@ -1063,8 +1063,9 @@ All four realize the core's tree on a host. They share one indicator set (L6.0, 
 >
 > By reading: a box is ticked where the code and its test are in the tree and say what the step says. **CI has not run on this work yet**, so no tick means that a job was green. What needs a run of CI, a device or a person is owed, and [`OWED.md`](layer-solidity/OWED.md) names it. A step that only says "commit" is ticked with the steps it belongs to.
 >
-> **Five boxes stay open.** All wait for CI:
-> - Task 1.12, four of its steps: the public API's snapshots and the sealing audit. CI's `public-api` job makes the first ones, which are then committed by hand, and the audit is seeded from them. This is the first run of CI and not a step before the push. `docs/api/framework.json` is current, and a test holds it to that.
+> **Three boxes stay open:**
+> - Task 1.12, step 2: CI's `public-api` job made the first snapshots and was red, as none were committed. It has still to be green with them.
+> - Task 1.12, step 4: the audit is there and gates new items, but none of its 453 rows is decided.
 > - Task 1.14, step 4: Miri and ThreadSanitizer block only after green runs, and they have not run.
 >
 > **These steps were done otherwise than they are written.** They are ticked, and what differs is this:
@@ -1550,11 +1551,11 @@ fn no_backend_depends_on_another_backend() {
 
 **Files:** Create `docs/api/crates/<crate>.txt` per published crate; `tools/ratchets/sealing.py`; CI job `public-api` (nightly toolchain for rustdoc JSON).
 
-- [ ] **Step 1:** `cargo install cargo-public-api --locked`; for each published crate: `cargo +nightly public-api -p <crate> --simplified > docs/api/crates/<crate>.txt`.
+- [x] **Step 1:** `cargo install cargo-public-api --locked`; for each published crate: `cargo +nightly public-api -p <crate> --simplified > docs/api/crates/<crate>.txt`.
 - [ ] **Step 2:** CI `public-api`: regenerate and `git diff --exit-code docs/api/crates`; the failure message says "public API changed: regenerate with … and bump the version if breaking".
 - [x] **Step 3:** `cargo semver-checks` job, enabled after the first `v0.1.0` tag (until then the snapshot diff is the gate). Record the activation in `docs/stability.md` (exists? if not, part of M52).
 - [ ] **Step 4:** `sealing.py`: from the snapshot text, list `pub enum` lines not preceded by `#[non_exhaustive]` and `pub trait` lines not marked sealed (convention: a `Sealed` supertrait from a private module); output as a review list in `docs/api/sealing-audit.md`; decisions are made per item (some enums are deliberately exhaustive — e.g. `PointerPhase`); the script then gates *new* unsealed items only (ratchet by name list).
-- [ ] **Step 5: Commit** `Public API: per-crate snapshots diffed in CI, and the sealing audit`.
+- [x] **Step 5: Commit** `Public API: per-crate snapshots diffed in CI, and the sealing audit`.
 
 ### Task 1.13: Supply chain (U14, L11.10)
 

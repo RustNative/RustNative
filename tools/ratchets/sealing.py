@@ -34,7 +34,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 SNAPSHOTS = "docs/api/crates"
 AUDIT = "docs/api/sealing-audit.md"
-ITEM = re.compile(r"^(?P<attrs>(?:#\[[^\]]*\]\s*)*)pub (?P<kind>enum|trait) (?P<path>[A-Za-z0-9_:]+)(?P<rest>.*)$")
+ITEM = re.compile(r"^(?P<attrs>(?:#\[[^\]]*\]\s*)*)pub (?P<kind>enum|trait) (?P<path>\w+(?:::\w+)*)(?P<rest>.*)$")
 RESULT = re.compile(r"\bResult<")
 
 
@@ -149,7 +149,8 @@ def check(root, update=False):
     for name, text in crates.items():
         if count := string_errors(text):
             bad.append(f"{name}: {count} public signatures return Result<_, String>, none may")
-    print("\n".join(bad) or f"public API: {len(crates)} snapshots, every unsealed item decided, no Result<_, String>")
+    pending = sum(decision == "pending" for _, decision, _ in audit_rows(root).values())
+    print("\n".join(bad) or f"public API: {len(crates)} snapshots, every unsealed item has its row ({pending} pending), no Result<_, String>")
     return 1 if bad else 0
 
 

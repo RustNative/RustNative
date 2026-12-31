@@ -1,0 +1,1767 @@
+pub mod rustnative_style
+pub use rustnative_style::Color
+pub mod rustnative_style::capability
+pub enum rustnative_style::capability::StyleSupport
+pub rustnative_style::capability::StyleSupport::Approximated(&'static str)
+pub rustnative_style::capability::StyleSupport::Realized
+pub rustnative_style::capability::StyleSupport::Unavailable(&'static str)
+impl core::clone::Clone for rustnative_style::capability::StyleSupport
+pub fn rustnative_style::capability::StyleSupport::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::capability::StyleSupport
+impl core::cmp::PartialEq for rustnative_style::capability::StyleSupport
+pub fn rustnative_style::capability::StyleSupport::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::capability::StyleSupport
+pub fn rustnative_style::capability::StyleSupport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::capability::StyleSupport
+pub fn rustnative_style::capability::StyleSupport::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::capability::StyleSupport
+impl core::marker::StructuralPartialEq for rustnative_style::capability::StyleSupport
+impl core::marker::Forget for rustnative_style::capability::StyleSupport
+impl core::marker::Freeze for rustnative_style::capability::StyleSupport
+impl core::marker::Move for rustnative_style::capability::StyleSupport
+impl core::marker::Send for rustnative_style::capability::StyleSupport
+impl core::marker::Sync for rustnative_style::capability::StyleSupport
+impl core::marker::Unpin for rustnative_style::capability::StyleSupport
+impl core::marker::UnsafeUnpin for rustnative_style::capability::StyleSupport
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::capability::StyleSupport
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::capability::StyleSupport
+pub struct rustnative_style::capability::StyleCapabilities
+pub rustnative_style::capability::StyleCapabilities::backend: &'static str
+impl rustnative_style::capability::StyleCapabilities
+pub const rustnative_style::capability::StyleCapabilities::NONE: Self
+pub const fn rustnative_style::capability::StyleCapabilities::new(&'static str, &'static [(rustnative_style::model::StyleProperty, rustnative_style::capability::StyleSupport)]) -> Self
+pub fn rustnative_style::capability::StyleCapabilities::rows(&self) -> impl core::iter::traits::iterator::Iterator<Item = (rustnative_style::model::StyleProperty, rustnative_style::capability::StyleSupport)> + '_
+pub fn rustnative_style::capability::StyleCapabilities::support(&self, rustnative_style::model::StyleProperty) -> rustnative_style::capability::StyleSupport
+impl core::clone::Clone for rustnative_style::capability::StyleCapabilities
+pub fn rustnative_style::capability::StyleCapabilities::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::capability::StyleCapabilities
+impl core::cmp::PartialEq for rustnative_style::capability::StyleCapabilities
+pub fn rustnative_style::capability::StyleCapabilities::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::capability::StyleCapabilities
+pub fn rustnative_style::capability::StyleCapabilities::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_style::capability::StyleCapabilities
+impl core::marker::StructuralPartialEq for rustnative_style::capability::StyleCapabilities
+impl core::marker::Forget for rustnative_style::capability::StyleCapabilities
+impl core::marker::Freeze for rustnative_style::capability::StyleCapabilities
+impl core::marker::Move for rustnative_style::capability::StyleCapabilities
+impl core::marker::Send for rustnative_style::capability::StyleCapabilities
+impl core::marker::Sync for rustnative_style::capability::StyleCapabilities
+impl core::marker::Unpin for rustnative_style::capability::StyleCapabilities
+impl core::marker::UnsafeUnpin for rustnative_style::capability::StyleCapabilities
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::capability::StyleCapabilities
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::capability::StyleCapabilities
+pub struct rustnative_style::capability::UnitMapping
+pub rustnative_style::capability::UnitMapping::backend: &'static str
+pub rustnative_style::capability::UnitMapping::host_unit: &'static str
+pub rustnative_style::capability::UnitMapping::pixel: &'static str
+pub rustnative_style::capability::UnitMapping::rem: &'static str
+pub rustnative_style::capability::UnitMapping::rounding: &'static str
+impl core::clone::Clone for rustnative_style::capability::UnitMapping
+pub fn rustnative_style::capability::UnitMapping::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::capability::UnitMapping
+impl core::cmp::PartialEq for rustnative_style::capability::UnitMapping
+pub fn rustnative_style::capability::UnitMapping::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::capability::UnitMapping
+pub fn rustnative_style::capability::UnitMapping::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_style::capability::UnitMapping
+impl core::marker::StructuralPartialEq for rustnative_style::capability::UnitMapping
+impl core::marker::Forget for rustnative_style::capability::UnitMapping
+impl core::marker::Freeze for rustnative_style::capability::UnitMapping
+impl core::marker::Move for rustnative_style::capability::UnitMapping
+impl core::marker::Send for rustnative_style::capability::UnitMapping
+impl core::marker::Sync for rustnative_style::capability::UnitMapping
+impl core::marker::Unpin for rustnative_style::capability::UnitMapping
+impl core::marker::UnsafeUnpin for rustnative_style::capability::UnitMapping
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::capability::UnitMapping
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::capability::UnitMapping
+pub const rustnative_style::capability::ANDROID: rustnative_style::capability::StyleCapabilities
+pub const rustnative_style::capability::ANDROID_UNITS: rustnative_style::capability::UnitMapping
+pub const rustnative_style::capability::HEADLESS: rustnative_style::capability::StyleCapabilities
+pub const rustnative_style::capability::HEADLESS_UNITS: rustnative_style::capability::UnitMapping
+pub const rustnative_style::capability::LINUX: rustnative_style::capability::StyleCapabilities
+pub const rustnative_style::capability::LINUX_UNITS: rustnative_style::capability::UnitMapping
+pub const rustnative_style::capability::TUI: rustnative_style::capability::StyleCapabilities
+pub const rustnative_style::capability::TUI_UNITS: rustnative_style::capability::UnitMapping
+pub const rustnative_style::capability::WEB: rustnative_style::capability::StyleCapabilities
+pub const rustnative_style::capability::WEB_UNITS: rustnative_style::capability::UnitMapping
+pub const rustnative_style::capability::WINDOWS: rustnative_style::capability::StyleCapabilities
+pub const rustnative_style::capability::WINDOWS_UNITS: rustnative_style::capability::UnitMapping
+pub mod rustnative_style::color
+pub enum rustnative_style::color::ParsedColor
+pub rustnative_style::color::ParsedColor::Faded(alloc::string::String, u8)
+pub rustnative_style::color::ParsedColor::Literal(rustnative_types::color::Color)
+pub rustnative_style::color::ParsedColor::Token(alloc::string::String)
+impl core::clone::Clone for rustnative_style::color::ParsedColor
+pub fn rustnative_style::color::ParsedColor::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::color::ParsedColor
+impl core::cmp::PartialEq for rustnative_style::color::ParsedColor
+pub fn rustnative_style::color::ParsedColor::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::color::ParsedColor
+pub fn rustnative_style::color::ParsedColor::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_style::color::ParsedColor
+impl core::marker::Forget for rustnative_style::color::ParsedColor
+impl core::marker::Freeze for rustnative_style::color::ParsedColor
+impl core::marker::Move for rustnative_style::color::ParsedColor
+impl core::marker::Send for rustnative_style::color::ParsedColor
+impl core::marker::Sync for rustnative_style::color::ParsedColor
+impl core::marker::Unpin for rustnative_style::color::ParsedColor
+impl core::marker::UnsafeUnpin for rustnative_style::color::ParsedColor
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::color::ParsedColor
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::color::ParsedColor
+pub fn rustnative_style::color::from_linear([f64; 3], f64) -> rustnative_types::color::Color
+pub fn rustnative_style::color::linear_srgb_to_oklab([f64; 3]) -> [f64; 3]
+pub fn rustnative_style::color::oklab_to_linear_srgb([f64; 3]) -> [f64; 3]
+pub fn rustnative_style::color::parse_color(&str) -> core::result::Result<rustnative_style::color::ParsedColor, rustnative_style::sheet::StyleError>
+pub fn rustnative_style::color::to_linear(rustnative_types::color::Color) -> [f64; 3]
+pub mod rustnative_style::design_tokens
+#[non_exhaustive] pub enum rustnative_style::design_tokens::ImportError
+pub rustnative_style::design_tokens::ImportError::NotJson(serde_json::error::Error)
+impl core::error::Error for rustnative_style::design_tokens::ImportError
+pub fn rustnative_style::design_tokens::ImportError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for rustnative_style::design_tokens::ImportError
+pub fn rustnative_style::design_tokens::ImportError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::design_tokens::ImportError
+pub fn rustnative_style::design_tokens::ImportError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_style::design_tokens::ImportError
+impl core::marker::Freeze for rustnative_style::design_tokens::ImportError
+impl core::marker::Move for rustnative_style::design_tokens::ImportError
+impl core::marker::Send for rustnative_style::design_tokens::ImportError
+impl core::marker::Sync for rustnative_style::design_tokens::ImportError
+impl core::marker::Unpin for rustnative_style::design_tokens::ImportError
+impl core::marker::UnsafeUnpin for rustnative_style::design_tokens::ImportError
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_style::design_tokens::ImportError
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_style::design_tokens::ImportError
+pub struct rustnative_style::design_tokens::Imported
+pub rustnative_style::design_tokens::Imported::css: alloc::string::String
+pub rustnative_style::design_tokens::Imported::host_roles: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+pub rustnative_style::design_tokens::Imported::warnings: alloc::vec::Vec<alloc::string::String>
+impl core::clone::Clone for rustnative_style::design_tokens::Imported
+pub fn rustnative_style::design_tokens::Imported::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::design_tokens::Imported
+impl core::cmp::PartialEq for rustnative_style::design_tokens::Imported
+pub fn rustnative_style::design_tokens::Imported::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_style::design_tokens::Imported
+pub fn rustnative_style::design_tokens::Imported::default() -> Self
+impl core::fmt::Debug for rustnative_style::design_tokens::Imported
+pub fn rustnative_style::design_tokens::Imported::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_style::design_tokens::Imported
+impl core::marker::Forget for rustnative_style::design_tokens::Imported
+impl core::marker::Freeze for rustnative_style::design_tokens::Imported
+impl core::marker::Move for rustnative_style::design_tokens::Imported
+impl core::marker::Send for rustnative_style::design_tokens::Imported
+impl core::marker::Sync for rustnative_style::design_tokens::Imported
+impl core::marker::Unpin for rustnative_style::design_tokens::Imported
+impl core::marker::UnsafeUnpin for rustnative_style::design_tokens::Imported
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::design_tokens::Imported
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::design_tokens::Imported
+pub const rustnative_style::design_tokens::BEGIN: &str
+pub const rustnative_style::design_tokens::END: &str
+pub const rustnative_style::design_tokens::HOST_ROLES: [&str; 8]
+pub fn rustnative_style::design_tokens::host_roles(&str) -> alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+pub fn rustnative_style::design_tokens::import(&str) -> core::result::Result<rustnative_style::design_tokens::Imported, rustnative_style::design_tokens::ImportError>
+pub fn rustnative_style::design_tokens::replace_block(&str, &str) -> alloc::string::String
+pub mod rustnative_style::family
+pub enum rustnative_style::family::FontFamily
+pub rustnative_style::family::FontFamily::Generic(&'static str)
+pub rustnative_style::family::FontFamily::Named(alloc::string::String)
+impl rustnative_style::family::FontFamily
+pub fn rustnative_style::family::FontFamily::css(&self) -> alloc::string::String
+pub fn rustnative_style::family::FontFamily::of(&str) -> Self
+impl core::clone::Clone for rustnative_style::family::FontFamily
+pub fn rustnative_style::family::FontFamily::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::family::FontFamily
+impl core::cmp::PartialEq for rustnative_style::family::FontFamily
+pub fn rustnative_style::family::FontFamily::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::family::FontFamily
+pub fn rustnative_style::family::FontFamily::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::family::FontFamily
+pub fn rustnative_style::family::FontFamily::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::family::FontFamily
+pub fn rustnative_style::family::FontFamily::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for rustnative_style::family::FontFamily
+impl core::marker::Forget for rustnative_style::family::FontFamily
+impl core::marker::Freeze for rustnative_style::family::FontFamily
+impl core::marker::Move for rustnative_style::family::FontFamily
+impl core::marker::Send for rustnative_style::family::FontFamily
+impl core::marker::Sync for rustnative_style::family::FontFamily
+impl core::marker::Unpin for rustnative_style::family::FontFamily
+impl core::marker::UnsafeUnpin for rustnative_style::family::FontFamily
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::family::FontFamily
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::family::FontFamily
+pub const rustnative_style::family::GENERIC_FAMILIES: [&str; 10]
+pub fn rustnative_style::family::families_css(&[rustnative_style::family::FontFamily]) -> alloc::string::String
+pub fn rustnative_style::family::first_family(&str) -> core::option::Option<rustnative_style::family::FontFamily>
+pub fn rustnative_style::family::parse_families(&str) -> core::result::Result<alloc::vec::Vec<rustnative_style::family::FontFamily>, rustnative_style::sheet::StyleError>
+pub mod rustnative_style::model
+pub use rustnative_style::model::Color
+pub enum rustnative_style::model::Direction
+pub rustnative_style::model::Direction::Ltr
+pub rustnative_style::model::Direction::Rtl
+impl core::clone::Clone for rustnative_style::model::Direction
+pub fn rustnative_style::model::Direction::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::Direction
+impl core::cmp::PartialEq for rustnative_style::model::Direction
+pub fn rustnative_style::model::Direction::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_style::model::Direction
+pub fn rustnative_style::model::Direction::default() -> Self
+impl core::fmt::Debug for rustnative_style::model::Direction
+pub fn rustnative_style::model::Direction::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::Direction
+pub fn rustnative_style::model::Direction::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::Direction
+impl core::marker::StructuralPartialEq for rustnative_style::model::Direction
+impl core::marker::Forget for rustnative_style::model::Direction
+impl core::marker::Freeze for rustnative_style::model::Direction
+impl core::marker::Move for rustnative_style::model::Direction
+impl core::marker::Send for rustnative_style::model::Direction
+impl core::marker::Sync for rustnative_style::model::Direction
+impl core::marker::Unpin for rustnative_style::model::Direction
+impl core::marker::UnsafeUnpin for rustnative_style::model::Direction
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::Direction
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::Direction
+pub enum rustnative_style::model::Keyword
+pub rustnative_style::model::Keyword::Auto
+pub rustnative_style::model::Keyword::Center
+pub rustnative_style::model::Keyword::Clip
+pub rustnative_style::model::Keyword::End
+pub rustnative_style::model::Keyword::Fill
+pub rustnative_style::model::Keyword::Hidden
+pub rustnative_style::model::Keyword::Scroll
+pub rustnative_style::model::Keyword::Shown
+pub rustnative_style::model::Keyword::Start
+pub rustnative_style::model::Keyword::Stretch
+pub rustnative_style::model::Keyword::Visible
+impl rustnative_style::model::Keyword
+pub const fn rustnative_style::model::Keyword::css(self) -> &'static str
+impl core::clone::Clone for rustnative_style::model::Keyword
+pub fn rustnative_style::model::Keyword::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::Keyword
+impl core::cmp::PartialEq for rustnative_style::model::Keyword
+pub fn rustnative_style::model::Keyword::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::model::Keyword
+pub fn rustnative_style::model::Keyword::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::Keyword
+pub fn rustnative_style::model::Keyword::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::Keyword
+impl core::marker::StructuralPartialEq for rustnative_style::model::Keyword
+impl core::marker::Forget for rustnative_style::model::Keyword
+impl core::marker::Freeze for rustnative_style::model::Keyword
+impl core::marker::Move for rustnative_style::model::Keyword
+impl core::marker::Send for rustnative_style::model::Keyword
+impl core::marker::Sync for rustnative_style::model::Keyword
+impl core::marker::Unpin for rustnative_style::model::Keyword
+impl core::marker::UnsafeUnpin for rustnative_style::model::Keyword
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::Keyword
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::Keyword
+pub enum rustnative_style::model::Length
+pub rustnative_style::model::Length::Em(rustnative_style::model::Fixed)
+pub rustnative_style::model::Length::Px(rustnative_style::model::Fixed)
+pub rustnative_style::model::Length::Rem(rustnative_style::model::Fixed)
+impl rustnative_style::model::Length
+pub const rustnative_style::model::Length::ZERO: Self
+pub fn rustnative_style::model::Length::is_negative(self) -> bool
+pub fn rustnative_style::model::Length::scaled(self, rustnative_style::model::Fixed) -> Self
+pub fn rustnative_style::model::Length::to_px(self, f64, f64) -> i32
+pub fn rustnative_style::model::Length::to_px_f64(self, f64, f64) -> f64
+impl core::clone::Clone for rustnative_style::model::Length
+pub fn rustnative_style::model::Length::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::Length
+impl core::cmp::PartialEq for rustnative_style::model::Length
+pub fn rustnative_style::model::Length::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::model::Length
+pub fn rustnative_style::model::Length::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::model::Length
+pub fn rustnative_style::model::Length::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::Length
+pub fn rustnative_style::model::Length::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::Length
+impl core::marker::StructuralPartialEq for rustnative_style::model::Length
+impl core::marker::Forget for rustnative_style::model::Length
+impl core::marker::Freeze for rustnative_style::model::Length
+impl core::marker::Move for rustnative_style::model::Length
+impl core::marker::Send for rustnative_style::model::Length
+impl core::marker::Sync for rustnative_style::model::Length
+impl core::marker::Unpin for rustnative_style::model::Length
+impl core::marker::UnsafeUnpin for rustnative_style::model::Length
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::Length
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::Length
+pub enum rustnative_style::model::Pointer
+pub rustnative_style::model::Pointer::Coarse
+pub rustnative_style::model::Pointer::Fine
+impl core::clone::Clone for rustnative_style::model::Pointer
+pub fn rustnative_style::model::Pointer::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::Pointer
+impl core::cmp::PartialEq for rustnative_style::model::Pointer
+pub fn rustnative_style::model::Pointer::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_style::model::Pointer
+pub fn rustnative_style::model::Pointer::default() -> Self
+impl core::fmt::Debug for rustnative_style::model::Pointer
+pub fn rustnative_style::model::Pointer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::Pointer
+pub fn rustnative_style::model::Pointer::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::Pointer
+impl core::marker::StructuralPartialEq for rustnative_style::model::Pointer
+impl core::marker::Forget for rustnative_style::model::Pointer
+impl core::marker::Freeze for rustnative_style::model::Pointer
+impl core::marker::Move for rustnative_style::model::Pointer
+impl core::marker::Send for rustnative_style::model::Pointer
+impl core::marker::Sync for rustnative_style::model::Pointer
+impl core::marker::Unpin for rustnative_style::model::Pointer
+impl core::marker::UnsafeUnpin for rustnative_style::model::Pointer
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::Pointer
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::Pointer
+pub enum rustnative_style::model::Scheme
+pub rustnative_style::model::Scheme::Dark
+pub rustnative_style::model::Scheme::Light
+impl core::clone::Clone for rustnative_style::model::Scheme
+pub fn rustnative_style::model::Scheme::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::Scheme
+impl core::cmp::PartialEq for rustnative_style::model::Scheme
+pub fn rustnative_style::model::Scheme::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_style::model::Scheme
+pub fn rustnative_style::model::Scheme::default() -> Self
+impl core::fmt::Debug for rustnative_style::model::Scheme
+pub fn rustnative_style::model::Scheme::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::Scheme
+pub fn rustnative_style::model::Scheme::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::Scheme
+impl core::marker::StructuralPartialEq for rustnative_style::model::Scheme
+impl core::marker::Forget for rustnative_style::model::Scheme
+impl core::marker::Freeze for rustnative_style::model::Scheme
+impl core::marker::Move for rustnative_style::model::Scheme
+impl core::marker::Send for rustnative_style::model::Scheme
+impl core::marker::Sync for rustnative_style::model::Scheme
+impl core::marker::Unpin for rustnative_style::model::Scheme
+impl core::marker::UnsafeUnpin for rustnative_style::model::Scheme
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::Scheme
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::Scheme
+pub enum rustnative_style::model::SetKind
+pub rustnative_style::model::SetKind::Classes
+pub rustnative_style::model::SetKind::Declarations
+impl core::clone::Clone for rustnative_style::model::SetKind
+pub fn rustnative_style::model::SetKind::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::SetKind
+impl core::cmp::PartialEq for rustnative_style::model::SetKind
+pub fn rustnative_style::model::SetKind::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_style::model::SetKind
+pub fn rustnative_style::model::SetKind::default() -> Self
+impl core::fmt::Debug for rustnative_style::model::SetKind
+pub fn rustnative_style::model::SetKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::SetKind
+pub fn rustnative_style::model::SetKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::SetKind
+impl core::marker::StructuralPartialEq for rustnative_style::model::SetKind
+impl core::marker::Forget for rustnative_style::model::SetKind
+impl core::marker::Freeze for rustnative_style::model::SetKind
+impl core::marker::Move for rustnative_style::model::SetKind
+impl core::marker::Send for rustnative_style::model::SetKind
+impl core::marker::Sync for rustnative_style::model::SetKind
+impl core::marker::Unpin for rustnative_style::model::SetKind
+impl core::marker::UnsafeUnpin for rustnative_style::model::SetKind
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::SetKind
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::SetKind
+pub enum rustnative_style::model::State
+pub rustnative_style::model::State::Active
+pub rustnative_style::model::State::Disabled
+pub rustnative_style::model::State::Focus
+pub rustnative_style::model::State::FocusVisible
+pub rustnative_style::model::State::Hover
+impl rustnative_style::model::State
+pub const fn rustnative_style::model::State::variant(self) -> &'static str
+impl core::clone::Clone for rustnative_style::model::State
+pub fn rustnative_style::model::State::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::State
+impl core::cmp::PartialEq for rustnative_style::model::State
+pub fn rustnative_style::model::State::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::model::State
+pub fn rustnative_style::model::State::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::State
+pub fn rustnative_style::model::State::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::State
+impl core::marker::StructuralPartialEq for rustnative_style::model::State
+impl core::marker::Forget for rustnative_style::model::State
+impl core::marker::Freeze for rustnative_style::model::State
+impl core::marker::Move for rustnative_style::model::State
+impl core::marker::Send for rustnative_style::model::State
+impl core::marker::Sync for rustnative_style::model::State
+impl core::marker::Unpin for rustnative_style::model::State
+impl core::marker::UnsafeUnpin for rustnative_style::model::State
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::State
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::State
+pub enum rustnative_style::model::StyleProperty
+pub rustnative_style::model::StyleProperty::AlignItems
+pub rustnative_style::model::StyleProperty::AlignSelf
+pub rustnative_style::model::StyleProperty::Background
+pub rustnative_style::model::StyleProperty::BorderColor
+pub rustnative_style::model::StyleProperty::BorderRadius
+pub rustnative_style::model::StyleProperty::Display
+pub rustnative_style::model::StyleProperty::FontFamily
+pub rustnative_style::model::StyleProperty::FontSize
+pub rustnative_style::model::StyleProperty::FontWeight
+pub rustnative_style::model::StyleProperty::Foreground
+pub rustnative_style::model::StyleProperty::Gap
+pub rustnative_style::model::StyleProperty::Height
+pub rustnative_style::model::StyleProperty::MarginBottom
+pub rustnative_style::model::StyleProperty::MarginEnd
+pub rustnative_style::model::StyleProperty::MarginStart
+pub rustnative_style::model::StyleProperty::MarginTop
+pub rustnative_style::model::StyleProperty::MaxHeight
+pub rustnative_style::model::StyleProperty::MaxWidth
+pub rustnative_style::model::StyleProperty::MinHeight
+pub rustnative_style::model::StyleProperty::MinWidth
+pub rustnative_style::model::StyleProperty::Opacity
+pub rustnative_style::model::StyleProperty::Overflow
+pub rustnative_style::model::StyleProperty::PaddingBottom
+pub rustnative_style::model::StyleProperty::PaddingEnd
+pub rustnative_style::model::StyleProperty::PaddingStart
+pub rustnative_style::model::StyleProperty::PaddingTop
+pub rustnative_style::model::StyleProperty::Shadow
+pub rustnative_style::model::StyleProperty::Width
+impl rustnative_style::model::StyleProperty
+pub const rustnative_style::model::StyleProperty::ALL: &'static [Self]
+pub const fn rustnative_style::model::StyleProperty::css_name(self) -> &'static str
+pub const fn rustnative_style::model::StyleProperty::is_signed(self) -> bool
+pub const fn rustnative_style::model::StyleProperty::is_visual(self) -> bool
+pub const fn rustnative_style::model::StyleProperty::kind(self) -> rustnative_style::model::ValueKind
+impl core::clone::Clone for rustnative_style::model::StyleProperty
+pub fn rustnative_style::model::StyleProperty::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::StyleProperty
+impl core::cmp::Ord for rustnative_style::model::StyleProperty
+pub fn rustnative_style::model::StyleProperty::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for rustnative_style::model::StyleProperty
+pub fn rustnative_style::model::StyleProperty::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for rustnative_style::model::StyleProperty
+pub fn rustnative_style::model::StyleProperty::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for rustnative_style::model::StyleProperty
+pub fn rustnative_style::model::StyleProperty::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::model::StyleProperty
+pub fn rustnative_style::model::StyleProperty::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::StyleProperty
+pub fn rustnative_style::model::StyleProperty::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::StyleProperty
+impl core::marker::StructuralPartialEq for rustnative_style::model::StyleProperty
+impl core::marker::Forget for rustnative_style::model::StyleProperty
+impl core::marker::Freeze for rustnative_style::model::StyleProperty
+impl core::marker::Move for rustnative_style::model::StyleProperty
+impl core::marker::Send for rustnative_style::model::StyleProperty
+impl core::marker::Sync for rustnative_style::model::StyleProperty
+impl core::marker::Unpin for rustnative_style::model::StyleProperty
+impl core::marker::UnsafeUnpin for rustnative_style::model::StyleProperty
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::StyleProperty
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::StyleProperty
+pub enum rustnative_style::model::StyleValue
+pub rustnative_style::model::StyleValue::Color(rustnative_types::color::Color)
+pub rustnative_style::model::StyleValue::Computed(rustnative_style::model::Length)
+pub rustnative_style::model::StyleValue::Faded(alloc::borrow::Cow<'static, str>, u8)
+pub rustnative_style::model::StyleValue::Family(alloc::borrow::Cow<'static, str>)
+pub rustnative_style::model::StyleValue::Keyword(rustnative_style::model::Keyword)
+pub rustnative_style::model::StyleValue::Length(rustnative_style::model::Length)
+pub rustnative_style::model::StyleValue::Number(rustnative_style::model::Fixed)
+pub rustnative_style::model::StyleValue::Scaled(alloc::borrow::Cow<'static, str>, rustnative_style::model::Fixed)
+pub rustnative_style::model::StyleValue::Shadow(alloc::borrow::Cow<'static, [rustnative_style::model::ShadowLayer]>)
+pub rustnative_style::model::StyleValue::Token(alloc::borrow::Cow<'static, str>)
+impl rustnative_style::model::StyleValue
+pub fn rustnative_style::model::StyleValue::token(&self) -> core::option::Option<&str>
+impl core::clone::Clone for rustnative_style::model::StyleValue
+pub fn rustnative_style::model::StyleValue::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::StyleValue
+impl core::cmp::PartialEq for rustnative_style::model::StyleValue
+pub fn rustnative_style::model::StyleValue::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::model::StyleValue
+pub fn rustnative_style::model::StyleValue::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::model::StyleValue
+pub fn rustnative_style::model::StyleValue::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::StyleValue
+pub fn rustnative_style::model::StyleValue::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for rustnative_style::model::StyleValue
+impl core::marker::Forget for rustnative_style::model::StyleValue
+impl core::marker::Freeze for rustnative_style::model::StyleValue
+impl core::marker::Move for rustnative_style::model::StyleValue
+impl core::marker::Send for rustnative_style::model::StyleValue
+impl core::marker::Sync for rustnative_style::model::StyleValue
+impl core::marker::Unpin for rustnative_style::model::StyleValue
+impl core::marker::UnsafeUnpin for rustnative_style::model::StyleValue
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::StyleValue
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::StyleValue
+pub enum rustnative_style::model::ValueKind
+pub rustnative_style::model::ValueKind::Alignment
+pub rustnative_style::model::ValueKind::Color
+pub rustnative_style::model::ValueKind::Display
+pub rustnative_style::model::ValueKind::Family
+pub rustnative_style::model::ValueKind::Length
+pub rustnative_style::model::ValueKind::Overflow
+pub rustnative_style::model::ValueKind::Ratio
+pub rustnative_style::model::ValueKind::SelfAlignment
+pub rustnative_style::model::ValueKind::Shadow
+pub rustnative_style::model::ValueKind::Size
+pub rustnative_style::model::ValueKind::Weight
+impl core::clone::Clone for rustnative_style::model::ValueKind
+pub fn rustnative_style::model::ValueKind::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::ValueKind
+impl core::cmp::PartialEq for rustnative_style::model::ValueKind
+pub fn rustnative_style::model::ValueKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::model::ValueKind
+pub fn rustnative_style::model::ValueKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::ValueKind
+pub fn rustnative_style::model::ValueKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::ValueKind
+impl core::marker::StructuralPartialEq for rustnative_style::model::ValueKind
+impl core::marker::Forget for rustnative_style::model::ValueKind
+impl core::marker::Freeze for rustnative_style::model::ValueKind
+impl core::marker::Move for rustnative_style::model::ValueKind
+impl core::marker::Send for rustnative_style::model::ValueKind
+impl core::marker::Sync for rustnative_style::model::ValueKind
+impl core::marker::Unpin for rustnative_style::model::ValueKind
+impl core::marker::UnsafeUnpin for rustnative_style::model::ValueKind
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::ValueKind
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::ValueKind
+pub struct rustnative_style::model::Condition
+pub rustnative_style::model::Condition::direction: core::option::Option<rustnative_style::model::Direction>
+pub rustnative_style::model::Condition::min_width: core::option::Option<u32>
+pub rustnative_style::model::Condition::pointer: core::option::Option<rustnative_style::model::Pointer>
+pub rustnative_style::model::Condition::reduced_motion: core::option::Option<bool>
+pub rustnative_style::model::Condition::scheme: core::option::Option<rustnative_style::model::Scheme>
+pub rustnative_style::model::Condition::state: core::option::Option<rustnative_style::model::State>
+impl rustnative_style::model::Condition
+pub const rustnative_style::model::Condition::ALWAYS: Self
+pub fn rustnative_style::model::Condition::and(self, Self) -> core::option::Option<Self>
+pub fn rustnative_style::model::Condition::holds_in(&self, &rustnative_style::model::ConditionEnv) -> bool
+pub fn rustnative_style::model::Condition::precedence(&self) -> [u64; 6]
+pub const fn rustnative_style::model::Condition::reads_environment(&self) -> bool
+impl core::clone::Clone for rustnative_style::model::Condition
+pub fn rustnative_style::model::Condition::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::Condition
+impl core::cmp::PartialEq for rustnative_style::model::Condition
+pub fn rustnative_style::model::Condition::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_style::model::Condition
+pub fn rustnative_style::model::Condition::default() -> Self
+impl core::fmt::Debug for rustnative_style::model::Condition
+pub fn rustnative_style::model::Condition::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::model::Condition
+pub fn rustnative_style::model::Condition::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::Condition
+pub fn rustnative_style::model::Condition::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::Condition
+impl core::marker::StructuralPartialEq for rustnative_style::model::Condition
+impl core::marker::Forget for rustnative_style::model::Condition
+impl core::marker::Freeze for rustnative_style::model::Condition
+impl core::marker::Move for rustnative_style::model::Condition
+impl core::marker::Send for rustnative_style::model::Condition
+impl core::marker::Sync for rustnative_style::model::Condition
+impl core::marker::Unpin for rustnative_style::model::Condition
+impl core::marker::UnsafeUnpin for rustnative_style::model::Condition
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::Condition
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::Condition
+pub struct rustnative_style::model::ConditionEnv
+pub rustnative_style::model::ConditionEnv::direction: rustnative_style::model::Direction
+pub rustnative_style::model::ConditionEnv::pointer: rustnative_style::model::Pointer
+pub rustnative_style::model::ConditionEnv::reduced_motion: bool
+pub rustnative_style::model::ConditionEnv::scheme: rustnative_style::model::Scheme
+pub rustnative_style::model::ConditionEnv::width: u32
+impl core::clone::Clone for rustnative_style::model::ConditionEnv
+pub fn rustnative_style::model::ConditionEnv::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::ConditionEnv
+impl core::cmp::PartialEq for rustnative_style::model::ConditionEnv
+pub fn rustnative_style::model::ConditionEnv::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_style::model::ConditionEnv
+pub fn rustnative_style::model::ConditionEnv::default() -> Self
+impl core::fmt::Debug for rustnative_style::model::ConditionEnv
+pub fn rustnative_style::model::ConditionEnv::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_style::model::ConditionEnv
+impl core::marker::StructuralPartialEq for rustnative_style::model::ConditionEnv
+impl core::marker::Forget for rustnative_style::model::ConditionEnv
+impl core::marker::Freeze for rustnative_style::model::ConditionEnv
+impl core::marker::Move for rustnative_style::model::ConditionEnv
+impl core::marker::Send for rustnative_style::model::ConditionEnv
+impl core::marker::Sync for rustnative_style::model::ConditionEnv
+impl core::marker::Unpin for rustnative_style::model::ConditionEnv
+impl core::marker::UnsafeUnpin for rustnative_style::model::ConditionEnv
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::ConditionEnv
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::ConditionEnv
+pub struct rustnative_style::model::ConditionalDeclaration
+pub rustnative_style::model::ConditionalDeclaration::condition: rustnative_style::model::Condition
+pub rustnative_style::model::ConditionalDeclaration::declaration: rustnative_style::model::Declaration
+impl core::clone::Clone for rustnative_style::model::ConditionalDeclaration
+pub fn rustnative_style::model::ConditionalDeclaration::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::ConditionalDeclaration
+impl core::cmp::PartialEq for rustnative_style::model::ConditionalDeclaration
+pub fn rustnative_style::model::ConditionalDeclaration::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::model::ConditionalDeclaration
+pub fn rustnative_style::model::ConditionalDeclaration::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::model::ConditionalDeclaration
+pub fn rustnative_style::model::ConditionalDeclaration::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::ConditionalDeclaration
+pub fn rustnative_style::model::ConditionalDeclaration::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for rustnative_style::model::ConditionalDeclaration
+impl core::marker::Forget for rustnative_style::model::ConditionalDeclaration
+impl core::marker::Freeze for rustnative_style::model::ConditionalDeclaration
+impl core::marker::Move for rustnative_style::model::ConditionalDeclaration
+impl core::marker::Send for rustnative_style::model::ConditionalDeclaration
+impl core::marker::Sync for rustnative_style::model::ConditionalDeclaration
+impl core::marker::Unpin for rustnative_style::model::ConditionalDeclaration
+impl core::marker::UnsafeUnpin for rustnative_style::model::ConditionalDeclaration
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::ConditionalDeclaration
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::ConditionalDeclaration
+pub struct rustnative_style::model::Declaration
+pub rustnative_style::model::Declaration::property: rustnative_style::model::StyleProperty
+pub rustnative_style::model::Declaration::value: rustnative_style::model::StyleValue
+impl core::clone::Clone for rustnative_style::model::Declaration
+pub fn rustnative_style::model::Declaration::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::Declaration
+impl core::cmp::PartialEq for rustnative_style::model::Declaration
+pub fn rustnative_style::model::Declaration::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::model::Declaration
+pub fn rustnative_style::model::Declaration::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::model::Declaration
+pub fn rustnative_style::model::Declaration::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::Declaration
+pub fn rustnative_style::model::Declaration::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for rustnative_style::model::Declaration
+impl core::marker::Forget for rustnative_style::model::Declaration
+impl core::marker::Freeze for rustnative_style::model::Declaration
+impl core::marker::Move for rustnative_style::model::Declaration
+impl core::marker::Send for rustnative_style::model::Declaration
+impl core::marker::Sync for rustnative_style::model::Declaration
+impl core::marker::Unpin for rustnative_style::model::Declaration
+impl core::marker::UnsafeUnpin for rustnative_style::model::Declaration
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::Declaration
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::Declaration
+pub struct rustnative_style::model::DeclarationSet
+impl rustnative_style::model::DeclarationSet
+pub const rustnative_style::model::DeclarationSet::EMPTY: Self
+pub fn rustnative_style::model::DeclarationSet::applied(self) -> alloc::vec::Vec<(usize, &'static rustnative_style::model::ConditionalDeclaration)>
+pub const fn rustnative_style::model::DeclarationSet::declarations(self) -> &'static [rustnative_style::model::ConditionalDeclaration]
+pub const fn rustnative_style::model::DeclarationSet::from_sources(&'static [rustnative_style::model::ConditionalDeclaration], &'static [&'static str], rustnative_style::model::SetKind) -> Self
+pub const fn rustnative_style::model::DeclarationSet::from_static(&'static [rustnative_style::model::ConditionalDeclaration]) -> Self
+pub const fn rustnative_style::model::DeclarationSet::kind(self) -> rustnative_style::model::SetKind
+pub fn rustnative_style::model::DeclarationSet::reads_environment(self) -> bool
+pub fn rustnative_style::model::DeclarationSet::source(self, usize) -> core::option::Option<&'static str>
+impl core::clone::Clone for rustnative_style::model::DeclarationSet
+pub fn rustnative_style::model::DeclarationSet::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::DeclarationSet
+impl core::cmp::PartialEq for rustnative_style::model::DeclarationSet
+pub fn rustnative_style::model::DeclarationSet::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_style::model::DeclarationSet
+pub fn rustnative_style::model::DeclarationSet::default() -> Self
+impl core::fmt::Debug for rustnative_style::model::DeclarationSet
+pub fn rustnative_style::model::DeclarationSet::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::model::DeclarationSet
+pub fn rustnative_style::model::DeclarationSet::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::DeclarationSet
+pub fn rustnative_style::model::DeclarationSet::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::DeclarationSet
+impl core::marker::StructuralPartialEq for rustnative_style::model::DeclarationSet
+impl core::marker::Forget for rustnative_style::model::DeclarationSet
+impl core::marker::Freeze for rustnative_style::model::DeclarationSet
+impl core::marker::Move for rustnative_style::model::DeclarationSet
+impl core::marker::Send for rustnative_style::model::DeclarationSet
+impl core::marker::Sync for rustnative_style::model::DeclarationSet
+impl core::marker::Unpin for rustnative_style::model::DeclarationSet
+impl core::marker::UnsafeUnpin for rustnative_style::model::DeclarationSet
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::DeclarationSet
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::DeclarationSet
+pub struct rustnative_style::model::Fixed(_)
+impl rustnative_style::model::Fixed
+pub const rustnative_style::model::Fixed::ONE: Self
+pub const rustnative_style::model::Fixed::ZERO: Self
+pub fn rustnative_style::model::Fixed::from_f64(f64) -> Self
+pub const fn rustnative_style::model::Fixed::from_int(i32) -> Self
+pub const fn rustnative_style::model::Fixed::from_milli(i32) -> Self
+pub const fn rustnative_style::model::Fixed::milli(self) -> i32
+pub fn rustnative_style::model::Fixed::to_f64(self) -> f64
+impl core::clone::Clone for rustnative_style::model::Fixed
+pub fn rustnative_style::model::Fixed::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::Fixed
+impl core::cmp::Ord for rustnative_style::model::Fixed
+pub fn rustnative_style::model::Fixed::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for rustnative_style::model::Fixed
+pub fn rustnative_style::model::Fixed::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for rustnative_style::model::Fixed
+pub fn rustnative_style::model::Fixed::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::default::Default for rustnative_style::model::Fixed
+pub fn rustnative_style::model::Fixed::default() -> Self
+impl core::fmt::Debug for rustnative_style::model::Fixed
+pub fn rustnative_style::model::Fixed::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::model::Fixed
+pub fn rustnative_style::model::Fixed::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::Fixed
+pub fn rustnative_style::model::Fixed::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::Fixed
+impl core::marker::StructuralPartialEq for rustnative_style::model::Fixed
+impl core::marker::Forget for rustnative_style::model::Fixed
+impl core::marker::Freeze for rustnative_style::model::Fixed
+impl core::marker::Move for rustnative_style::model::Fixed
+impl core::marker::Send for rustnative_style::model::Fixed
+impl core::marker::Sync for rustnative_style::model::Fixed
+impl core::marker::Unpin for rustnative_style::model::Fixed
+impl core::marker::UnsafeUnpin for rustnative_style::model::Fixed
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::Fixed
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::Fixed
+pub struct rustnative_style::model::ShadowLayer
+pub rustnative_style::model::ShadowLayer::blur: rustnative_style::model::Fixed
+pub rustnative_style::model::ShadowLayer::color: rustnative_types::color::Color
+pub rustnative_style::model::ShadowLayer::inset: bool
+pub rustnative_style::model::ShadowLayer::spread: rustnative_style::model::Fixed
+pub rustnative_style::model::ShadowLayer::x: rustnative_style::model::Fixed
+pub rustnative_style::model::ShadowLayer::y: rustnative_style::model::Fixed
+impl core::clone::Clone for rustnative_style::model::ShadowLayer
+pub fn rustnative_style::model::ShadowLayer::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::ShadowLayer
+impl core::cmp::PartialEq for rustnative_style::model::ShadowLayer
+pub fn rustnative_style::model::ShadowLayer::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::model::ShadowLayer
+pub fn rustnative_style::model::ShadowLayer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::model::ShadowLayer
+pub fn rustnative_style::model::ShadowLayer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::ShadowLayer
+pub fn rustnative_style::model::ShadowLayer::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::ShadowLayer
+impl core::marker::StructuralPartialEq for rustnative_style::model::ShadowLayer
+impl core::marker::Forget for rustnative_style::model::ShadowLayer
+impl core::marker::Freeze for rustnative_style::model::ShadowLayer
+impl core::marker::Move for rustnative_style::model::ShadowLayer
+impl core::marker::Send for rustnative_style::model::ShadowLayer
+impl core::marker::Sync for rustnative_style::model::ShadowLayer
+impl core::marker::Unpin for rustnative_style::model::ShadowLayer
+impl core::marker::UnsafeUnpin for rustnative_style::model::ShadowLayer
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::ShadowLayer
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::ShadowLayer
+pub fn rustnative_style::model::hex(rustnative_types::color::Color) -> alloc::string::String
+pub fn rustnative_style::model::round_to_i32(f64) -> i32
+pub mod rustnative_style::schema
+pub struct rustnative_style::schema::OtherSchema
+impl core::clone::Clone for rustnative_style::schema::OtherSchema
+pub fn rustnative_style::schema::OtherSchema::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::schema::OtherSchema
+impl core::cmp::PartialEq for rustnative_style::schema::OtherSchema
+pub fn rustnative_style::schema::OtherSchema::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_style::schema::OtherSchema
+impl core::fmt::Debug for rustnative_style::schema::OtherSchema
+pub fn rustnative_style::schema::OtherSchema::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::schema::OtherSchema
+pub fn rustnative_style::schema::OtherSchema::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_style::schema::OtherSchema
+impl core::marker::Forget for rustnative_style::schema::OtherSchema
+impl core::marker::Freeze for rustnative_style::schema::OtherSchema
+impl core::marker::Move for rustnative_style::schema::OtherSchema
+impl core::marker::Send for rustnative_style::schema::OtherSchema
+impl core::marker::Sync for rustnative_style::schema::OtherSchema
+impl core::marker::Unpin for rustnative_style::schema::OtherSchema
+impl core::marker::UnsafeUnpin for rustnative_style::schema::OtherSchema
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::schema::OtherSchema
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::schema::OtherSchema
+pub const rustnative_style::schema::SCHEMA: u32
+pub fn rustnative_style::schema::check(&'static str, core::option::Option<impl core::fmt::Display>) -> core::result::Result<(), rustnative_style::schema::OtherSchema>
+pub mod rustnative_style::sheet
+pub enum rustnative_style::sheet::Item
+pub rustnative_style::sheet::Item::CustomVariant
+pub rustnative_style::sheet::Item::CustomVariant::condition: alloc::string::String
+pub rustnative_style::sheet::Item::CustomVariant::name: alloc::string::String
+pub rustnative_style::sheet::Item::CustomVariant::range: core::ops::range::Range<usize>
+pub rustnative_style::sheet::Item::Theme
+pub rustnative_style::sheet::Item::Theme::inline: bool
+pub rustnative_style::sheet::Item::Theme::tokens: alloc::vec::Vec<rustnative_style::sheet::TokenDecl>
+pub rustnative_style::sheet::Item::Utility
+pub rustnative_style::sheet::Item::Utility::items: alloc::vec::Vec<rustnative_style::sheet::UtilityItem>
+pub rustnative_style::sheet::Item::Utility::name: alloc::string::String
+pub rustnative_style::sheet::Item::Utility::range: core::ops::range::Range<usize>
+impl core::clone::Clone for rustnative_style::sheet::Item
+pub fn rustnative_style::sheet::Item::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::sheet::Item
+impl core::cmp::PartialEq for rustnative_style::sheet::Item
+pub fn rustnative_style::sheet::Item::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::sheet::Item
+pub fn rustnative_style::sheet::Item::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_style::sheet::Item
+impl core::marker::Forget for rustnative_style::sheet::Item
+impl core::marker::Freeze for rustnative_style::sheet::Item
+impl core::marker::Move for rustnative_style::sheet::Item
+impl core::marker::Send for rustnative_style::sheet::Item
+impl core::marker::Sync for rustnative_style::sheet::Item
+impl core::marker::Unpin for rustnative_style::sheet::Item
+impl core::marker::UnsafeUnpin for rustnative_style::sheet::Item
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::sheet::Item
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::sheet::Item
+pub enum rustnative_style::sheet::UtilityItem
+pub rustnative_style::sheet::UtilityItem::Apply
+pub rustnative_style::sheet::UtilityItem::Apply::classes: alloc::string::String
+pub rustnative_style::sheet::UtilityItem::Apply::range: core::ops::range::Range<usize>
+pub rustnative_style::sheet::UtilityItem::Declaration
+pub rustnative_style::sheet::UtilityItem::Declaration::name: alloc::string::String
+pub rustnative_style::sheet::UtilityItem::Declaration::range: core::ops::range::Range<usize>
+pub rustnative_style::sheet::UtilityItem::Declaration::value: alloc::string::String
+impl core::clone::Clone for rustnative_style::sheet::UtilityItem
+pub fn rustnative_style::sheet::UtilityItem::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::sheet::UtilityItem
+impl core::cmp::PartialEq for rustnative_style::sheet::UtilityItem
+pub fn rustnative_style::sheet::UtilityItem::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::sheet::UtilityItem
+pub fn rustnative_style::sheet::UtilityItem::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_style::sheet::UtilityItem
+impl core::marker::Forget for rustnative_style::sheet::UtilityItem
+impl core::marker::Freeze for rustnative_style::sheet::UtilityItem
+impl core::marker::Move for rustnative_style::sheet::UtilityItem
+impl core::marker::Send for rustnative_style::sheet::UtilityItem
+impl core::marker::Sync for rustnative_style::sheet::UtilityItem
+impl core::marker::Unpin for rustnative_style::sheet::UtilityItem
+impl core::marker::UnsafeUnpin for rustnative_style::sheet::UtilityItem
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::sheet::UtilityItem
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::sheet::UtilityItem
+pub struct rustnative_style::sheet::Sheet
+pub rustnative_style::sheet::Sheet::items: alloc::vec::Vec<rustnative_style::sheet::Item>
+impl core::clone::Clone for rustnative_style::sheet::Sheet
+pub fn rustnative_style::sheet::Sheet::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::sheet::Sheet
+impl core::cmp::PartialEq for rustnative_style::sheet::Sheet
+pub fn rustnative_style::sheet::Sheet::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_style::sheet::Sheet
+pub fn rustnative_style::sheet::Sheet::default() -> Self
+impl core::fmt::Debug for rustnative_style::sheet::Sheet
+pub fn rustnative_style::sheet::Sheet::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_style::sheet::Sheet
+impl core::marker::Forget for rustnative_style::sheet::Sheet
+impl core::marker::Freeze for rustnative_style::sheet::Sheet
+impl core::marker::Move for rustnative_style::sheet::Sheet
+impl core::marker::Send for rustnative_style::sheet::Sheet
+impl core::marker::Sync for rustnative_style::sheet::Sheet
+impl core::marker::Unpin for rustnative_style::sheet::Sheet
+impl core::marker::UnsafeUnpin for rustnative_style::sheet::Sheet
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::sheet::Sheet
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::sheet::Sheet
+pub struct rustnative_style::sheet::StyleError
+pub rustnative_style::sheet::StyleError::message: alloc::string::String
+pub rustnative_style::sheet::StyleError::range: core::ops::range::Range<usize>
+impl rustnative_style::sheet::StyleError
+pub fn rustnative_style::sheet::StyleError::line_column(&self, &str) -> (usize, usize)
+impl core::clone::Clone for rustnative_style::sheet::StyleError
+pub fn rustnative_style::sheet::StyleError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::sheet::StyleError
+impl core::cmp::PartialEq for rustnative_style::sheet::StyleError
+pub fn rustnative_style::sheet::StyleError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_style::sheet::StyleError
+impl core::fmt::Debug for rustnative_style::sheet::StyleError
+pub fn rustnative_style::sheet::StyleError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::sheet::StyleError
+pub fn rustnative_style::sheet::StyleError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_style::sheet::StyleError
+impl core::marker::Forget for rustnative_style::sheet::StyleError
+impl core::marker::Freeze for rustnative_style::sheet::StyleError
+impl core::marker::Move for rustnative_style::sheet::StyleError
+impl core::marker::Send for rustnative_style::sheet::StyleError
+impl core::marker::Sync for rustnative_style::sheet::StyleError
+impl core::marker::Unpin for rustnative_style::sheet::StyleError
+impl core::marker::UnsafeUnpin for rustnative_style::sheet::StyleError
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::sheet::StyleError
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::sheet::StyleError
+pub struct rustnative_style::sheet::StyleErrors(_)
+impl rustnative_style::sheet::StyleErrors
+pub fn rustnative_style::sheet::StyleErrors::errors(&self) -> &[rustnative_style::sheet::StyleError]
+impl core::clone::Clone for rustnative_style::sheet::StyleErrors
+pub fn rustnative_style::sheet::StyleErrors::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::sheet::StyleErrors
+impl core::cmp::PartialEq for rustnative_style::sheet::StyleErrors
+pub fn rustnative_style::sheet::StyleErrors::eq(&self, &Self) -> bool
+impl core::convert::From<alloc::vec::Vec<rustnative_style::sheet::StyleError>> for rustnative_style::sheet::StyleErrors
+pub fn rustnative_style::sheet::StyleErrors::from(alloc::vec::Vec<rustnative_style::sheet::StyleError>) -> Self
+impl core::error::Error for rustnative_style::sheet::StyleErrors
+impl core::fmt::Debug for rustnative_style::sheet::StyleErrors
+pub fn rustnative_style::sheet::StyleErrors::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::sheet::StyleErrors
+pub fn rustnative_style::sheet::StyleErrors::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_style::sheet::StyleErrors
+impl core::marker::Forget for rustnative_style::sheet::StyleErrors
+impl core::marker::Freeze for rustnative_style::sheet::StyleErrors
+impl core::marker::Move for rustnative_style::sheet::StyleErrors
+impl core::marker::Send for rustnative_style::sheet::StyleErrors
+impl core::marker::Sync for rustnative_style::sheet::StyleErrors
+impl core::marker::Unpin for rustnative_style::sheet::StyleErrors
+impl core::marker::UnsafeUnpin for rustnative_style::sheet::StyleErrors
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::sheet::StyleErrors
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::sheet::StyleErrors
+pub struct rustnative_style::sheet::TokenDecl
+pub rustnative_style::sheet::TokenDecl::name: alloc::string::String
+pub rustnative_style::sheet::TokenDecl::range: core::ops::range::Range<usize>
+pub rustnative_style::sheet::TokenDecl::value: alloc::string::String
+impl core::clone::Clone for rustnative_style::sheet::TokenDecl
+pub fn rustnative_style::sheet::TokenDecl::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::sheet::TokenDecl
+impl core::cmp::PartialEq for rustnative_style::sheet::TokenDecl
+pub fn rustnative_style::sheet::TokenDecl::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::sheet::TokenDecl
+pub fn rustnative_style::sheet::TokenDecl::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_style::sheet::TokenDecl
+impl core::marker::Forget for rustnative_style::sheet::TokenDecl
+impl core::marker::Freeze for rustnative_style::sheet::TokenDecl
+impl core::marker::Move for rustnative_style::sheet::TokenDecl
+impl core::marker::Send for rustnative_style::sheet::TokenDecl
+impl core::marker::Sync for rustnative_style::sheet::TokenDecl
+impl core::marker::Unpin for rustnative_style::sheet::TokenDecl
+impl core::marker::UnsafeUnpin for rustnative_style::sheet::TokenDecl
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::sheet::TokenDecl
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::sheet::TokenDecl
+pub fn rustnative_style::sheet::parse(&str) -> core::result::Result<rustnative_style::sheet::Sheet, alloc::vec::Vec<rustnative_style::sheet::StyleError>>
+pub mod rustnative_style::value
+pub const rustnative_style::value::MAX_NESTING: usize
+pub fn rustnative_style::value::function(&str) -> core::option::Option<(&str, &str)>
+pub fn rustnative_style::value::parse_shadow(&str) -> core::result::Result<alloc::vec::Vec<rustnative_style::model::ShadowLayer>, rustnative_style::sheet::StyleError>
+pub fn rustnative_style::value::parse_value(rustnative_style::model::ValueKind, &str) -> core::result::Result<rustnative_style::model::StyleValue, rustnative_style::sheet::StyleError>
+pub fn rustnative_style::value::token_kind(&str) -> core::option::Option<rustnative_style::model::ValueKind>
+pub fn rustnative_style::value::type_token(&str, &str) -> core::option::Option<rustnative_style::model::StyleValue>
+pub fn rustnative_style::value::var_name(&str) -> core::option::Option<&str>
+pub mod rustnative_style::vocabulary
+pub struct rustnative_style::vocabulary::ProjectTheme
+pub rustnative_style::vocabulary::ProjectTheme::cleared: alloc::vec::Vec<alloc::string::String>
+pub rustnative_style::vocabulary::ProjectTheme::removed: alloc::vec::Vec<alloc::string::String>
+pub rustnative_style::vocabulary::ProjectTheme::set: alloc::vec::Vec<(alloc::string::String, rustnative_style::model::StyleValue)>
+impl rustnative_style::vocabulary::ProjectTheme
+pub fn rustnative_style::vocabulary::ProjectTheme::apply(&self, rustnative_style::TokenTable) -> rustnative_style::TokenTable
+impl core::clone::Clone for rustnative_style::vocabulary::ProjectTheme
+pub fn rustnative_style::vocabulary::ProjectTheme::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::vocabulary::ProjectTheme
+impl core::cmp::PartialEq for rustnative_style::vocabulary::ProjectTheme
+pub fn rustnative_style::vocabulary::ProjectTheme::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_style::vocabulary::ProjectTheme
+pub fn rustnative_style::vocabulary::ProjectTheme::default() -> Self
+impl core::fmt::Debug for rustnative_style::vocabulary::ProjectTheme
+pub fn rustnative_style::vocabulary::ProjectTheme::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_style::vocabulary::ProjectTheme
+impl core::marker::Forget for rustnative_style::vocabulary::ProjectTheme
+impl core::marker::Freeze for rustnative_style::vocabulary::ProjectTheme
+impl core::marker::Move for rustnative_style::vocabulary::ProjectTheme
+impl core::marker::Send for rustnative_style::vocabulary::ProjectTheme
+impl core::marker::Sync for rustnative_style::vocabulary::ProjectTheme
+impl core::marker::Unpin for rustnative_style::vocabulary::ProjectTheme
+impl core::marker::UnsafeUnpin for rustnative_style::vocabulary::ProjectTheme
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::vocabulary::ProjectTheme
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::vocabulary::ProjectTheme
+pub struct rustnative_style::vocabulary::Vocabulary
+impl rustnative_style::vocabulary::Vocabulary
+pub fn rustnative_style::vocabulary::Vocabulary::class_names(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn rustnative_style::vocabulary::Vocabulary::defaults() -> Self
+pub fn rustnative_style::vocabulary::Vocabulary::project_theme(&self) -> rustnative_style::vocabulary::ProjectTheme
+pub fn rustnative_style::vocabulary::Vocabulary::resolve_classes(&self, &str) -> core::result::Result<alloc::vec::Vec<rustnative_style::model::ConditionalDeclaration>, alloc::vec::Vec<rustnative_style::sheet::StyleError>>
+pub fn rustnative_style::vocabulary::Vocabulary::resolve_classes_sourced(&self, &str) -> core::result::Result<alloc::vec::Vec<(rustnative_style::model::ConditionalDeclaration, core::ops::range::Range<usize>)>, alloc::vec::Vec<rustnative_style::sheet::StyleError>>
+pub fn rustnative_style::vocabulary::Vocabulary::resolve_declarations(&self, &str) -> core::result::Result<alloc::vec::Vec<rustnative_style::model::ConditionalDeclaration>, alloc::vec::Vec<rustnative_style::sheet::StyleError>>
+pub fn rustnative_style::vocabulary::Vocabulary::resolve_declarations_sourced(&self, &str) -> core::result::Result<alloc::vec::Vec<(rustnative_style::model::ConditionalDeclaration, core::ops::range::Range<usize>)>, alloc::vec::Vec<rustnative_style::sheet::StyleError>>
+pub fn rustnative_style::vocabulary::Vocabulary::token_names(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
+pub fn rustnative_style::vocabulary::Vocabulary::token_table(&self) -> rustnative_style::TokenTable
+pub fn rustnative_style::vocabulary::Vocabulary::variant_names(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn rustnative_style::vocabulary::Vocabulary::with_style_file(&str) -> core::result::Result<Self, alloc::vec::Vec<rustnative_style::sheet::StyleError>>
+impl core::clone::Clone for rustnative_style::vocabulary::Vocabulary
+pub fn rustnative_style::vocabulary::Vocabulary::clone(&self) -> Self
+impl core::default::Default for rustnative_style::vocabulary::Vocabulary
+pub fn rustnative_style::vocabulary::Vocabulary::default() -> Self
+impl core::fmt::Debug for rustnative_style::vocabulary::Vocabulary
+pub fn rustnative_style::vocabulary::Vocabulary::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_style::vocabulary::Vocabulary
+impl core::marker::Freeze for rustnative_style::vocabulary::Vocabulary
+impl core::marker::Move for rustnative_style::vocabulary::Vocabulary
+impl core::marker::Send for rustnative_style::vocabulary::Vocabulary
+impl core::marker::Sync for rustnative_style::vocabulary::Vocabulary
+impl core::marker::Unpin for rustnative_style::vocabulary::Vocabulary
+impl core::marker::UnsafeUnpin for rustnative_style::vocabulary::Vocabulary
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::vocabulary::Vocabulary
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::vocabulary::Vocabulary
+pub const rustnative_style::vocabulary::DEFAULT_THEME: &str
+pub const rustnative_style::vocabulary::TAILWIND_VERSION: &str
+pub fn rustnative_style::vocabulary::faded(rustnative_types::color::Color, u8) -> rustnative_types::color::Color
+pub fn rustnative_style::vocabulary::nearest<'a>(&str, impl core::iter::traits::iterator::Iterator<Item = &'a str>) -> core::option::Option<&'a str>
+pub mod rustnative_style::web
+pub enum rustnative_style::web::SizeValue
+pub rustnative_style::web::SizeValue::Auto
+pub rustnative_style::web::SizeValue::Fill
+pub rustnative_style::web::SizeValue::Length(alloc::string::String)
+impl core::clone::Clone for rustnative_style::web::SizeValue
+pub fn rustnative_style::web::SizeValue::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::web::SizeValue
+impl core::cmp::PartialEq for rustnative_style::web::SizeValue
+pub fn rustnative_style::web::SizeValue::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::web::SizeValue
+pub fn rustnative_style::web::SizeValue::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_style::web::SizeValue
+impl core::marker::Forget for rustnative_style::web::SizeValue
+impl core::marker::Freeze for rustnative_style::web::SizeValue
+impl core::marker::Move for rustnative_style::web::SizeValue
+impl core::marker::Send for rustnative_style::web::SizeValue
+impl core::marker::Sync for rustnative_style::web::SizeValue
+impl core::marker::Unpin for rustnative_style::web::SizeValue
+impl core::marker::UnsafeUnpin for rustnative_style::web::SizeValue
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::web::SizeValue
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::web::SizeValue
+pub fn rustnative_style::web::class_name(&str, &str) -> alloc::string::String
+pub fn rustnative_style::web::condition_css(&rustnative_style::model::Condition) -> (alloc::vec::Vec<alloc::string::String>, alloc::string::String)
+pub fn rustnative_style::web::condition_json(&rustnative_style::model::Condition) -> serde_json::value::Value
+pub fn rustnative_style::web::conjunctions(impl core::iter::traits::collect::IntoIterator<Item = rustnative_style::model::Condition>) -> alloc::vec::Vec<rustnative_style::model::Condition>
+pub fn rustnative_style::web::css_string(&str) -> alloc::string::String
+pub fn rustnative_style::web::custom_property(&str) -> alloc::string::String
+pub fn rustnative_style::web::cyrb53(&str) -> u64
+pub fn rustnative_style::web::declaration_rules(rustnative_style::model::DeclarationSet) -> core::option::Option<alloc::string::String>
+pub fn rustnative_style::web::font_families(&str) -> alloc::string::String
+pub fn rustnative_style::web::font_size(&str) -> alloc::string::String
+pub fn rustnative_style::web::grouped<'a>(impl core::iter::traits::iterator::Iterator<Item = &'a rustnative_style::model::ConditionalDeclaration>) -> alloc::vec::Vec<(rustnative_style::model::Condition, alloc::vec::Vec<&'a rustnative_style::model::ConditionalDeclaration>)>
+pub fn rustnative_style::web::implies(&rustnative_style::model::Condition, &rustnative_style::model::Condition) -> bool
+pub const fn rustnative_style::web::is_contextual(rustnative_style::model::StyleProperty) -> bool
+pub fn rustnative_style::web::is_inert_value(&str) -> bool
+pub fn rustnative_style::web::node_declaration_rules(&[rustnative_style::model::DeclarationSet]) -> core::option::Option<alloc::string::String>
+pub const fn rustnative_style::web::overflow_css(rustnative_style::model::Keyword) -> (&'static str, &'static str)
+pub fn rustnative_style::web::rule_css(&str, &str, &str) -> alloc::string::String
+pub fn rustnative_style::web::set_descriptor(rustnative_style::model::DeclarationSet) -> serde_json::value::Value
+pub fn rustnative_style::web::size_value(&rustnative_style::model::StyleValue) -> core::option::Option<rustnative_style::web::SizeValue>
+pub fn rustnative_style::web::value_css(rustnative_style::model::StyleProperty, &rustnative_style::model::StyleValue) -> alloc::string::String
+pub fn rustnative_style::web::wrap(&mut alloc::string::String, &[alloc::string::String], &str, &str)
+pub enum rustnative_style::Direction
+pub rustnative_style::Direction::Ltr
+pub rustnative_style::Direction::Rtl
+impl core::clone::Clone for rustnative_style::model::Direction
+pub fn rustnative_style::model::Direction::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::Direction
+impl core::cmp::PartialEq for rustnative_style::model::Direction
+pub fn rustnative_style::model::Direction::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_style::model::Direction
+pub fn rustnative_style::model::Direction::default() -> Self
+impl core::fmt::Debug for rustnative_style::model::Direction
+pub fn rustnative_style::model::Direction::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::Direction
+pub fn rustnative_style::model::Direction::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::Direction
+impl core::marker::StructuralPartialEq for rustnative_style::model::Direction
+impl core::marker::Forget for rustnative_style::model::Direction
+impl core::marker::Freeze for rustnative_style::model::Direction
+impl core::marker::Move for rustnative_style::model::Direction
+impl core::marker::Send for rustnative_style::model::Direction
+impl core::marker::Sync for rustnative_style::model::Direction
+impl core::marker::Unpin for rustnative_style::model::Direction
+impl core::marker::UnsafeUnpin for rustnative_style::model::Direction
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::Direction
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::Direction
+pub enum rustnative_style::Keyword
+pub rustnative_style::Keyword::Auto
+pub rustnative_style::Keyword::Center
+pub rustnative_style::Keyword::Clip
+pub rustnative_style::Keyword::End
+pub rustnative_style::Keyword::Fill
+pub rustnative_style::Keyword::Hidden
+pub rustnative_style::Keyword::Scroll
+pub rustnative_style::Keyword::Shown
+pub rustnative_style::Keyword::Start
+pub rustnative_style::Keyword::Stretch
+pub rustnative_style::Keyword::Visible
+impl rustnative_style::model::Keyword
+pub const fn rustnative_style::model::Keyword::css(self) -> &'static str
+impl core::clone::Clone for rustnative_style::model::Keyword
+pub fn rustnative_style::model::Keyword::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::Keyword
+impl core::cmp::PartialEq for rustnative_style::model::Keyword
+pub fn rustnative_style::model::Keyword::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::model::Keyword
+pub fn rustnative_style::model::Keyword::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::Keyword
+pub fn rustnative_style::model::Keyword::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::Keyword
+impl core::marker::StructuralPartialEq for rustnative_style::model::Keyword
+impl core::marker::Forget for rustnative_style::model::Keyword
+impl core::marker::Freeze for rustnative_style::model::Keyword
+impl core::marker::Move for rustnative_style::model::Keyword
+impl core::marker::Send for rustnative_style::model::Keyword
+impl core::marker::Sync for rustnative_style::model::Keyword
+impl core::marker::Unpin for rustnative_style::model::Keyword
+impl core::marker::UnsafeUnpin for rustnative_style::model::Keyword
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::Keyword
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::Keyword
+pub enum rustnative_style::Length
+pub rustnative_style::Length::Em(rustnative_style::model::Fixed)
+pub rustnative_style::Length::Px(rustnative_style::model::Fixed)
+pub rustnative_style::Length::Rem(rustnative_style::model::Fixed)
+impl rustnative_style::model::Length
+pub const rustnative_style::model::Length::ZERO: Self
+pub fn rustnative_style::model::Length::is_negative(self) -> bool
+pub fn rustnative_style::model::Length::scaled(self, rustnative_style::model::Fixed) -> Self
+pub fn rustnative_style::model::Length::to_px(self, f64, f64) -> i32
+pub fn rustnative_style::model::Length::to_px_f64(self, f64, f64) -> f64
+impl core::clone::Clone for rustnative_style::model::Length
+pub fn rustnative_style::model::Length::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::Length
+impl core::cmp::PartialEq for rustnative_style::model::Length
+pub fn rustnative_style::model::Length::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::model::Length
+pub fn rustnative_style::model::Length::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::model::Length
+pub fn rustnative_style::model::Length::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::Length
+pub fn rustnative_style::model::Length::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::Length
+impl core::marker::StructuralPartialEq for rustnative_style::model::Length
+impl core::marker::Forget for rustnative_style::model::Length
+impl core::marker::Freeze for rustnative_style::model::Length
+impl core::marker::Move for rustnative_style::model::Length
+impl core::marker::Send for rustnative_style::model::Length
+impl core::marker::Sync for rustnative_style::model::Length
+impl core::marker::Unpin for rustnative_style::model::Length
+impl core::marker::UnsafeUnpin for rustnative_style::model::Length
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::Length
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::Length
+pub enum rustnative_style::Pointer
+pub rustnative_style::Pointer::Coarse
+pub rustnative_style::Pointer::Fine
+impl core::clone::Clone for rustnative_style::model::Pointer
+pub fn rustnative_style::model::Pointer::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::Pointer
+impl core::cmp::PartialEq for rustnative_style::model::Pointer
+pub fn rustnative_style::model::Pointer::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_style::model::Pointer
+pub fn rustnative_style::model::Pointer::default() -> Self
+impl core::fmt::Debug for rustnative_style::model::Pointer
+pub fn rustnative_style::model::Pointer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::Pointer
+pub fn rustnative_style::model::Pointer::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::Pointer
+impl core::marker::StructuralPartialEq for rustnative_style::model::Pointer
+impl core::marker::Forget for rustnative_style::model::Pointer
+impl core::marker::Freeze for rustnative_style::model::Pointer
+impl core::marker::Move for rustnative_style::model::Pointer
+impl core::marker::Send for rustnative_style::model::Pointer
+impl core::marker::Sync for rustnative_style::model::Pointer
+impl core::marker::Unpin for rustnative_style::model::Pointer
+impl core::marker::UnsafeUnpin for rustnative_style::model::Pointer
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::Pointer
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::Pointer
+pub enum rustnative_style::Scheme
+pub rustnative_style::Scheme::Dark
+pub rustnative_style::Scheme::Light
+impl core::clone::Clone for rustnative_style::model::Scheme
+pub fn rustnative_style::model::Scheme::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::Scheme
+impl core::cmp::PartialEq for rustnative_style::model::Scheme
+pub fn rustnative_style::model::Scheme::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_style::model::Scheme
+pub fn rustnative_style::model::Scheme::default() -> Self
+impl core::fmt::Debug for rustnative_style::model::Scheme
+pub fn rustnative_style::model::Scheme::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::Scheme
+pub fn rustnative_style::model::Scheme::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::Scheme
+impl core::marker::StructuralPartialEq for rustnative_style::model::Scheme
+impl core::marker::Forget for rustnative_style::model::Scheme
+impl core::marker::Freeze for rustnative_style::model::Scheme
+impl core::marker::Move for rustnative_style::model::Scheme
+impl core::marker::Send for rustnative_style::model::Scheme
+impl core::marker::Sync for rustnative_style::model::Scheme
+impl core::marker::Unpin for rustnative_style::model::Scheme
+impl core::marker::UnsafeUnpin for rustnative_style::model::Scheme
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::Scheme
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::Scheme
+pub enum rustnative_style::SetKind
+pub rustnative_style::SetKind::Classes
+pub rustnative_style::SetKind::Declarations
+impl core::clone::Clone for rustnative_style::model::SetKind
+pub fn rustnative_style::model::SetKind::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::SetKind
+impl core::cmp::PartialEq for rustnative_style::model::SetKind
+pub fn rustnative_style::model::SetKind::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_style::model::SetKind
+pub fn rustnative_style::model::SetKind::default() -> Self
+impl core::fmt::Debug for rustnative_style::model::SetKind
+pub fn rustnative_style::model::SetKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::SetKind
+pub fn rustnative_style::model::SetKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::SetKind
+impl core::marker::StructuralPartialEq for rustnative_style::model::SetKind
+impl core::marker::Forget for rustnative_style::model::SetKind
+impl core::marker::Freeze for rustnative_style::model::SetKind
+impl core::marker::Move for rustnative_style::model::SetKind
+impl core::marker::Send for rustnative_style::model::SetKind
+impl core::marker::Sync for rustnative_style::model::SetKind
+impl core::marker::Unpin for rustnative_style::model::SetKind
+impl core::marker::UnsafeUnpin for rustnative_style::model::SetKind
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::SetKind
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::SetKind
+pub enum rustnative_style::State
+pub rustnative_style::State::Active
+pub rustnative_style::State::Disabled
+pub rustnative_style::State::Focus
+pub rustnative_style::State::FocusVisible
+pub rustnative_style::State::Hover
+impl rustnative_style::model::State
+pub const fn rustnative_style::model::State::variant(self) -> &'static str
+impl core::clone::Clone for rustnative_style::model::State
+pub fn rustnative_style::model::State::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::State
+impl core::cmp::PartialEq for rustnative_style::model::State
+pub fn rustnative_style::model::State::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::model::State
+pub fn rustnative_style::model::State::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::State
+pub fn rustnative_style::model::State::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::State
+impl core::marker::StructuralPartialEq for rustnative_style::model::State
+impl core::marker::Forget for rustnative_style::model::State
+impl core::marker::Freeze for rustnative_style::model::State
+impl core::marker::Move for rustnative_style::model::State
+impl core::marker::Send for rustnative_style::model::State
+impl core::marker::Sync for rustnative_style::model::State
+impl core::marker::Unpin for rustnative_style::model::State
+impl core::marker::UnsafeUnpin for rustnative_style::model::State
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::State
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::State
+pub enum rustnative_style::StyleProperty
+pub rustnative_style::StyleProperty::AlignItems
+pub rustnative_style::StyleProperty::AlignSelf
+pub rustnative_style::StyleProperty::Background
+pub rustnative_style::StyleProperty::BorderColor
+pub rustnative_style::StyleProperty::BorderRadius
+pub rustnative_style::StyleProperty::Display
+pub rustnative_style::StyleProperty::FontFamily
+pub rustnative_style::StyleProperty::FontSize
+pub rustnative_style::StyleProperty::FontWeight
+pub rustnative_style::StyleProperty::Foreground
+pub rustnative_style::StyleProperty::Gap
+pub rustnative_style::StyleProperty::Height
+pub rustnative_style::StyleProperty::MarginBottom
+pub rustnative_style::StyleProperty::MarginEnd
+pub rustnative_style::StyleProperty::MarginStart
+pub rustnative_style::StyleProperty::MarginTop
+pub rustnative_style::StyleProperty::MaxHeight
+pub rustnative_style::StyleProperty::MaxWidth
+pub rustnative_style::StyleProperty::MinHeight
+pub rustnative_style::StyleProperty::MinWidth
+pub rustnative_style::StyleProperty::Opacity
+pub rustnative_style::StyleProperty::Overflow
+pub rustnative_style::StyleProperty::PaddingBottom
+pub rustnative_style::StyleProperty::PaddingEnd
+pub rustnative_style::StyleProperty::PaddingStart
+pub rustnative_style::StyleProperty::PaddingTop
+pub rustnative_style::StyleProperty::Shadow
+pub rustnative_style::StyleProperty::Width
+impl rustnative_style::model::StyleProperty
+pub const rustnative_style::model::StyleProperty::ALL: &'static [Self]
+pub const fn rustnative_style::model::StyleProperty::css_name(self) -> &'static str
+pub const fn rustnative_style::model::StyleProperty::is_signed(self) -> bool
+pub const fn rustnative_style::model::StyleProperty::is_visual(self) -> bool
+pub const fn rustnative_style::model::StyleProperty::kind(self) -> rustnative_style::model::ValueKind
+impl core::clone::Clone for rustnative_style::model::StyleProperty
+pub fn rustnative_style::model::StyleProperty::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::StyleProperty
+impl core::cmp::Ord for rustnative_style::model::StyleProperty
+pub fn rustnative_style::model::StyleProperty::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for rustnative_style::model::StyleProperty
+pub fn rustnative_style::model::StyleProperty::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for rustnative_style::model::StyleProperty
+pub fn rustnative_style::model::StyleProperty::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for rustnative_style::model::StyleProperty
+pub fn rustnative_style::model::StyleProperty::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::model::StyleProperty
+pub fn rustnative_style::model::StyleProperty::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::StyleProperty
+pub fn rustnative_style::model::StyleProperty::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::StyleProperty
+impl core::marker::StructuralPartialEq for rustnative_style::model::StyleProperty
+impl core::marker::Forget for rustnative_style::model::StyleProperty
+impl core::marker::Freeze for rustnative_style::model::StyleProperty
+impl core::marker::Move for rustnative_style::model::StyleProperty
+impl core::marker::Send for rustnative_style::model::StyleProperty
+impl core::marker::Sync for rustnative_style::model::StyleProperty
+impl core::marker::Unpin for rustnative_style::model::StyleProperty
+impl core::marker::UnsafeUnpin for rustnative_style::model::StyleProperty
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::StyleProperty
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::StyleProperty
+pub enum rustnative_style::StyleSupport
+pub rustnative_style::StyleSupport::Approximated(&'static str)
+pub rustnative_style::StyleSupport::Realized
+pub rustnative_style::StyleSupport::Unavailable(&'static str)
+impl core::clone::Clone for rustnative_style::capability::StyleSupport
+pub fn rustnative_style::capability::StyleSupport::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::capability::StyleSupport
+impl core::cmp::PartialEq for rustnative_style::capability::StyleSupport
+pub fn rustnative_style::capability::StyleSupport::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::capability::StyleSupport
+pub fn rustnative_style::capability::StyleSupport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::capability::StyleSupport
+pub fn rustnative_style::capability::StyleSupport::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::capability::StyleSupport
+impl core::marker::StructuralPartialEq for rustnative_style::capability::StyleSupport
+impl core::marker::Forget for rustnative_style::capability::StyleSupport
+impl core::marker::Freeze for rustnative_style::capability::StyleSupport
+impl core::marker::Move for rustnative_style::capability::StyleSupport
+impl core::marker::Send for rustnative_style::capability::StyleSupport
+impl core::marker::Sync for rustnative_style::capability::StyleSupport
+impl core::marker::Unpin for rustnative_style::capability::StyleSupport
+impl core::marker::UnsafeUnpin for rustnative_style::capability::StyleSupport
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::capability::StyleSupport
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::capability::StyleSupport
+pub enum rustnative_style::StyleValue
+pub rustnative_style::StyleValue::Color(rustnative_types::color::Color)
+pub rustnative_style::StyleValue::Computed(rustnative_style::model::Length)
+pub rustnative_style::StyleValue::Faded(alloc::borrow::Cow<'static, str>, u8)
+pub rustnative_style::StyleValue::Family(alloc::borrow::Cow<'static, str>)
+pub rustnative_style::StyleValue::Keyword(rustnative_style::model::Keyword)
+pub rustnative_style::StyleValue::Length(rustnative_style::model::Length)
+pub rustnative_style::StyleValue::Number(rustnative_style::model::Fixed)
+pub rustnative_style::StyleValue::Scaled(alloc::borrow::Cow<'static, str>, rustnative_style::model::Fixed)
+pub rustnative_style::StyleValue::Shadow(alloc::borrow::Cow<'static, [rustnative_style::model::ShadowLayer]>)
+pub rustnative_style::StyleValue::Token(alloc::borrow::Cow<'static, str>)
+impl rustnative_style::model::StyleValue
+pub fn rustnative_style::model::StyleValue::token(&self) -> core::option::Option<&str>
+impl core::clone::Clone for rustnative_style::model::StyleValue
+pub fn rustnative_style::model::StyleValue::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::StyleValue
+impl core::cmp::PartialEq for rustnative_style::model::StyleValue
+pub fn rustnative_style::model::StyleValue::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::model::StyleValue
+pub fn rustnative_style::model::StyleValue::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::model::StyleValue
+pub fn rustnative_style::model::StyleValue::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::StyleValue
+pub fn rustnative_style::model::StyleValue::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for rustnative_style::model::StyleValue
+impl core::marker::Forget for rustnative_style::model::StyleValue
+impl core::marker::Freeze for rustnative_style::model::StyleValue
+impl core::marker::Move for rustnative_style::model::StyleValue
+impl core::marker::Send for rustnative_style::model::StyleValue
+impl core::marker::Sync for rustnative_style::model::StyleValue
+impl core::marker::Unpin for rustnative_style::model::StyleValue
+impl core::marker::UnsafeUnpin for rustnative_style::model::StyleValue
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::StyleValue
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::StyleValue
+pub enum rustnative_style::ValueKind
+pub rustnative_style::ValueKind::Alignment
+pub rustnative_style::ValueKind::Color
+pub rustnative_style::ValueKind::Display
+pub rustnative_style::ValueKind::Family
+pub rustnative_style::ValueKind::Length
+pub rustnative_style::ValueKind::Overflow
+pub rustnative_style::ValueKind::Ratio
+pub rustnative_style::ValueKind::SelfAlignment
+pub rustnative_style::ValueKind::Shadow
+pub rustnative_style::ValueKind::Size
+pub rustnative_style::ValueKind::Weight
+impl core::clone::Clone for rustnative_style::model::ValueKind
+pub fn rustnative_style::model::ValueKind::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::ValueKind
+impl core::cmp::PartialEq for rustnative_style::model::ValueKind
+pub fn rustnative_style::model::ValueKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::model::ValueKind
+pub fn rustnative_style::model::ValueKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::ValueKind
+pub fn rustnative_style::model::ValueKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::ValueKind
+impl core::marker::StructuralPartialEq for rustnative_style::model::ValueKind
+impl core::marker::Forget for rustnative_style::model::ValueKind
+impl core::marker::Freeze for rustnative_style::model::ValueKind
+impl core::marker::Move for rustnative_style::model::ValueKind
+impl core::marker::Send for rustnative_style::model::ValueKind
+impl core::marker::Sync for rustnative_style::model::ValueKind
+impl core::marker::Unpin for rustnative_style::model::ValueKind
+impl core::marker::UnsafeUnpin for rustnative_style::model::ValueKind
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::ValueKind
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::ValueKind
+pub struct rustnative_style::Condition
+pub rustnative_style::Condition::direction: core::option::Option<rustnative_style::model::Direction>
+pub rustnative_style::Condition::min_width: core::option::Option<u32>
+pub rustnative_style::Condition::pointer: core::option::Option<rustnative_style::model::Pointer>
+pub rustnative_style::Condition::reduced_motion: core::option::Option<bool>
+pub rustnative_style::Condition::scheme: core::option::Option<rustnative_style::model::Scheme>
+pub rustnative_style::Condition::state: core::option::Option<rustnative_style::model::State>
+impl rustnative_style::model::Condition
+pub const rustnative_style::model::Condition::ALWAYS: Self
+pub fn rustnative_style::model::Condition::and(self, Self) -> core::option::Option<Self>
+pub fn rustnative_style::model::Condition::holds_in(&self, &rustnative_style::model::ConditionEnv) -> bool
+pub fn rustnative_style::model::Condition::precedence(&self) -> [u64; 6]
+pub const fn rustnative_style::model::Condition::reads_environment(&self) -> bool
+impl core::clone::Clone for rustnative_style::model::Condition
+pub fn rustnative_style::model::Condition::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::Condition
+impl core::cmp::PartialEq for rustnative_style::model::Condition
+pub fn rustnative_style::model::Condition::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_style::model::Condition
+pub fn rustnative_style::model::Condition::default() -> Self
+impl core::fmt::Debug for rustnative_style::model::Condition
+pub fn rustnative_style::model::Condition::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::model::Condition
+pub fn rustnative_style::model::Condition::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::Condition
+pub fn rustnative_style::model::Condition::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::Condition
+impl core::marker::StructuralPartialEq for rustnative_style::model::Condition
+impl core::marker::Forget for rustnative_style::model::Condition
+impl core::marker::Freeze for rustnative_style::model::Condition
+impl core::marker::Move for rustnative_style::model::Condition
+impl core::marker::Send for rustnative_style::model::Condition
+impl core::marker::Sync for rustnative_style::model::Condition
+impl core::marker::Unpin for rustnative_style::model::Condition
+impl core::marker::UnsafeUnpin for rustnative_style::model::Condition
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::Condition
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::Condition
+pub struct rustnative_style::ConditionEnv
+pub rustnative_style::ConditionEnv::direction: rustnative_style::model::Direction
+pub rustnative_style::ConditionEnv::pointer: rustnative_style::model::Pointer
+pub rustnative_style::ConditionEnv::reduced_motion: bool
+pub rustnative_style::ConditionEnv::scheme: rustnative_style::model::Scheme
+pub rustnative_style::ConditionEnv::width: u32
+impl core::clone::Clone for rustnative_style::model::ConditionEnv
+pub fn rustnative_style::model::ConditionEnv::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::ConditionEnv
+impl core::cmp::PartialEq for rustnative_style::model::ConditionEnv
+pub fn rustnative_style::model::ConditionEnv::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_style::model::ConditionEnv
+pub fn rustnative_style::model::ConditionEnv::default() -> Self
+impl core::fmt::Debug for rustnative_style::model::ConditionEnv
+pub fn rustnative_style::model::ConditionEnv::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_style::model::ConditionEnv
+impl core::marker::StructuralPartialEq for rustnative_style::model::ConditionEnv
+impl core::marker::Forget for rustnative_style::model::ConditionEnv
+impl core::marker::Freeze for rustnative_style::model::ConditionEnv
+impl core::marker::Move for rustnative_style::model::ConditionEnv
+impl core::marker::Send for rustnative_style::model::ConditionEnv
+impl core::marker::Sync for rustnative_style::model::ConditionEnv
+impl core::marker::Unpin for rustnative_style::model::ConditionEnv
+impl core::marker::UnsafeUnpin for rustnative_style::model::ConditionEnv
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::ConditionEnv
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::ConditionEnv
+pub struct rustnative_style::ConditionalDeclaration
+pub rustnative_style::ConditionalDeclaration::condition: rustnative_style::model::Condition
+pub rustnative_style::ConditionalDeclaration::declaration: rustnative_style::model::Declaration
+impl core::clone::Clone for rustnative_style::model::ConditionalDeclaration
+pub fn rustnative_style::model::ConditionalDeclaration::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::ConditionalDeclaration
+impl core::cmp::PartialEq for rustnative_style::model::ConditionalDeclaration
+pub fn rustnative_style::model::ConditionalDeclaration::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::model::ConditionalDeclaration
+pub fn rustnative_style::model::ConditionalDeclaration::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::model::ConditionalDeclaration
+pub fn rustnative_style::model::ConditionalDeclaration::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::ConditionalDeclaration
+pub fn rustnative_style::model::ConditionalDeclaration::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for rustnative_style::model::ConditionalDeclaration
+impl core::marker::Forget for rustnative_style::model::ConditionalDeclaration
+impl core::marker::Freeze for rustnative_style::model::ConditionalDeclaration
+impl core::marker::Move for rustnative_style::model::ConditionalDeclaration
+impl core::marker::Send for rustnative_style::model::ConditionalDeclaration
+impl core::marker::Sync for rustnative_style::model::ConditionalDeclaration
+impl core::marker::Unpin for rustnative_style::model::ConditionalDeclaration
+impl core::marker::UnsafeUnpin for rustnative_style::model::ConditionalDeclaration
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::ConditionalDeclaration
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::ConditionalDeclaration
+pub struct rustnative_style::Declaration
+pub rustnative_style::Declaration::property: rustnative_style::model::StyleProperty
+pub rustnative_style::Declaration::value: rustnative_style::model::StyleValue
+impl core::clone::Clone for rustnative_style::model::Declaration
+pub fn rustnative_style::model::Declaration::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::Declaration
+impl core::cmp::PartialEq for rustnative_style::model::Declaration
+pub fn rustnative_style::model::Declaration::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::model::Declaration
+pub fn rustnative_style::model::Declaration::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::model::Declaration
+pub fn rustnative_style::model::Declaration::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::Declaration
+pub fn rustnative_style::model::Declaration::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for rustnative_style::model::Declaration
+impl core::marker::Forget for rustnative_style::model::Declaration
+impl core::marker::Freeze for rustnative_style::model::Declaration
+impl core::marker::Move for rustnative_style::model::Declaration
+impl core::marker::Send for rustnative_style::model::Declaration
+impl core::marker::Sync for rustnative_style::model::Declaration
+impl core::marker::Unpin for rustnative_style::model::Declaration
+impl core::marker::UnsafeUnpin for rustnative_style::model::Declaration
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::Declaration
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::Declaration
+pub struct rustnative_style::DeclarationSet
+impl rustnative_style::model::DeclarationSet
+pub const rustnative_style::model::DeclarationSet::EMPTY: Self
+pub fn rustnative_style::model::DeclarationSet::applied(self) -> alloc::vec::Vec<(usize, &'static rustnative_style::model::ConditionalDeclaration)>
+pub const fn rustnative_style::model::DeclarationSet::declarations(self) -> &'static [rustnative_style::model::ConditionalDeclaration]
+pub const fn rustnative_style::model::DeclarationSet::from_sources(&'static [rustnative_style::model::ConditionalDeclaration], &'static [&'static str], rustnative_style::model::SetKind) -> Self
+pub const fn rustnative_style::model::DeclarationSet::from_static(&'static [rustnative_style::model::ConditionalDeclaration]) -> Self
+pub const fn rustnative_style::model::DeclarationSet::kind(self) -> rustnative_style::model::SetKind
+pub fn rustnative_style::model::DeclarationSet::reads_environment(self) -> bool
+pub fn rustnative_style::model::DeclarationSet::source(self, usize) -> core::option::Option<&'static str>
+impl core::clone::Clone for rustnative_style::model::DeclarationSet
+pub fn rustnative_style::model::DeclarationSet::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::DeclarationSet
+impl core::cmp::PartialEq for rustnative_style::model::DeclarationSet
+pub fn rustnative_style::model::DeclarationSet::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_style::model::DeclarationSet
+pub fn rustnative_style::model::DeclarationSet::default() -> Self
+impl core::fmt::Debug for rustnative_style::model::DeclarationSet
+pub fn rustnative_style::model::DeclarationSet::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::model::DeclarationSet
+pub fn rustnative_style::model::DeclarationSet::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::DeclarationSet
+pub fn rustnative_style::model::DeclarationSet::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::DeclarationSet
+impl core::marker::StructuralPartialEq for rustnative_style::model::DeclarationSet
+impl core::marker::Forget for rustnative_style::model::DeclarationSet
+impl core::marker::Freeze for rustnative_style::model::DeclarationSet
+impl core::marker::Move for rustnative_style::model::DeclarationSet
+impl core::marker::Send for rustnative_style::model::DeclarationSet
+impl core::marker::Sync for rustnative_style::model::DeclarationSet
+impl core::marker::Unpin for rustnative_style::model::DeclarationSet
+impl core::marker::UnsafeUnpin for rustnative_style::model::DeclarationSet
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::DeclarationSet
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::DeclarationSet
+pub struct rustnative_style::Fixed(_)
+impl rustnative_style::model::Fixed
+pub const rustnative_style::model::Fixed::ONE: Self
+pub const rustnative_style::model::Fixed::ZERO: Self
+pub fn rustnative_style::model::Fixed::from_f64(f64) -> Self
+pub const fn rustnative_style::model::Fixed::from_int(i32) -> Self
+pub const fn rustnative_style::model::Fixed::from_milli(i32) -> Self
+pub const fn rustnative_style::model::Fixed::milli(self) -> i32
+pub fn rustnative_style::model::Fixed::to_f64(self) -> f64
+impl core::clone::Clone for rustnative_style::model::Fixed
+pub fn rustnative_style::model::Fixed::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::Fixed
+impl core::cmp::Ord for rustnative_style::model::Fixed
+pub fn rustnative_style::model::Fixed::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for rustnative_style::model::Fixed
+pub fn rustnative_style::model::Fixed::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for rustnative_style::model::Fixed
+pub fn rustnative_style::model::Fixed::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::default::Default for rustnative_style::model::Fixed
+pub fn rustnative_style::model::Fixed::default() -> Self
+impl core::fmt::Debug for rustnative_style::model::Fixed
+pub fn rustnative_style::model::Fixed::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::model::Fixed
+pub fn rustnative_style::model::Fixed::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::Fixed
+pub fn rustnative_style::model::Fixed::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::Fixed
+impl core::marker::StructuralPartialEq for rustnative_style::model::Fixed
+impl core::marker::Forget for rustnative_style::model::Fixed
+impl core::marker::Freeze for rustnative_style::model::Fixed
+impl core::marker::Move for rustnative_style::model::Fixed
+impl core::marker::Send for rustnative_style::model::Fixed
+impl core::marker::Sync for rustnative_style::model::Fixed
+impl core::marker::Unpin for rustnative_style::model::Fixed
+impl core::marker::UnsafeUnpin for rustnative_style::model::Fixed
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::Fixed
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::Fixed
+pub struct rustnative_style::ProjectTheme
+pub rustnative_style::ProjectTheme::cleared: alloc::vec::Vec<alloc::string::String>
+pub rustnative_style::ProjectTheme::removed: alloc::vec::Vec<alloc::string::String>
+pub rustnative_style::ProjectTheme::set: alloc::vec::Vec<(alloc::string::String, rustnative_style::model::StyleValue)>
+impl rustnative_style::vocabulary::ProjectTheme
+pub fn rustnative_style::vocabulary::ProjectTheme::apply(&self, rustnative_style::TokenTable) -> rustnative_style::TokenTable
+impl core::clone::Clone for rustnative_style::vocabulary::ProjectTheme
+pub fn rustnative_style::vocabulary::ProjectTheme::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::vocabulary::ProjectTheme
+impl core::cmp::PartialEq for rustnative_style::vocabulary::ProjectTheme
+pub fn rustnative_style::vocabulary::ProjectTheme::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_style::vocabulary::ProjectTheme
+pub fn rustnative_style::vocabulary::ProjectTheme::default() -> Self
+impl core::fmt::Debug for rustnative_style::vocabulary::ProjectTheme
+pub fn rustnative_style::vocabulary::ProjectTheme::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_style::vocabulary::ProjectTheme
+impl core::marker::Forget for rustnative_style::vocabulary::ProjectTheme
+impl core::marker::Freeze for rustnative_style::vocabulary::ProjectTheme
+impl core::marker::Move for rustnative_style::vocabulary::ProjectTheme
+impl core::marker::Send for rustnative_style::vocabulary::ProjectTheme
+impl core::marker::Sync for rustnative_style::vocabulary::ProjectTheme
+impl core::marker::Unpin for rustnative_style::vocabulary::ProjectTheme
+impl core::marker::UnsafeUnpin for rustnative_style::vocabulary::ProjectTheme
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::vocabulary::ProjectTheme
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::vocabulary::ProjectTheme
+pub struct rustnative_style::ShadowLayer
+pub rustnative_style::ShadowLayer::blur: rustnative_style::model::Fixed
+pub rustnative_style::ShadowLayer::color: rustnative_types::color::Color
+pub rustnative_style::ShadowLayer::inset: bool
+pub rustnative_style::ShadowLayer::spread: rustnative_style::model::Fixed
+pub rustnative_style::ShadowLayer::x: rustnative_style::model::Fixed
+pub rustnative_style::ShadowLayer::y: rustnative_style::model::Fixed
+impl core::clone::Clone for rustnative_style::model::ShadowLayer
+pub fn rustnative_style::model::ShadowLayer::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::model::ShadowLayer
+impl core::cmp::PartialEq for rustnative_style::model::ShadowLayer
+pub fn rustnative_style::model::ShadowLayer::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::model::ShadowLayer
+pub fn rustnative_style::model::ShadowLayer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::model::ShadowLayer
+pub fn rustnative_style::model::ShadowLayer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_style::model::ShadowLayer
+pub fn rustnative_style::model::ShadowLayer::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_style::model::ShadowLayer
+impl core::marker::StructuralPartialEq for rustnative_style::model::ShadowLayer
+impl core::marker::Forget for rustnative_style::model::ShadowLayer
+impl core::marker::Freeze for rustnative_style::model::ShadowLayer
+impl core::marker::Move for rustnative_style::model::ShadowLayer
+impl core::marker::Send for rustnative_style::model::ShadowLayer
+impl core::marker::Sync for rustnative_style::model::ShadowLayer
+impl core::marker::Unpin for rustnative_style::model::ShadowLayer
+impl core::marker::UnsafeUnpin for rustnative_style::model::ShadowLayer
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::ShadowLayer
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::ShadowLayer
+pub struct rustnative_style::StyleCapabilities
+pub rustnative_style::StyleCapabilities::backend: &'static str
+impl rustnative_style::capability::StyleCapabilities
+pub const rustnative_style::capability::StyleCapabilities::NONE: Self
+pub const fn rustnative_style::capability::StyleCapabilities::new(&'static str, &'static [(rustnative_style::model::StyleProperty, rustnative_style::capability::StyleSupport)]) -> Self
+pub fn rustnative_style::capability::StyleCapabilities::rows(&self) -> impl core::iter::traits::iterator::Iterator<Item = (rustnative_style::model::StyleProperty, rustnative_style::capability::StyleSupport)> + '_
+pub fn rustnative_style::capability::StyleCapabilities::support(&self, rustnative_style::model::StyleProperty) -> rustnative_style::capability::StyleSupport
+impl core::clone::Clone for rustnative_style::capability::StyleCapabilities
+pub fn rustnative_style::capability::StyleCapabilities::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::capability::StyleCapabilities
+impl core::cmp::PartialEq for rustnative_style::capability::StyleCapabilities
+pub fn rustnative_style::capability::StyleCapabilities::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::capability::StyleCapabilities
+pub fn rustnative_style::capability::StyleCapabilities::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_style::capability::StyleCapabilities
+impl core::marker::StructuralPartialEq for rustnative_style::capability::StyleCapabilities
+impl core::marker::Forget for rustnative_style::capability::StyleCapabilities
+impl core::marker::Freeze for rustnative_style::capability::StyleCapabilities
+impl core::marker::Move for rustnative_style::capability::StyleCapabilities
+impl core::marker::Send for rustnative_style::capability::StyleCapabilities
+impl core::marker::Sync for rustnative_style::capability::StyleCapabilities
+impl core::marker::Unpin for rustnative_style::capability::StyleCapabilities
+impl core::marker::UnsafeUnpin for rustnative_style::capability::StyleCapabilities
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::capability::StyleCapabilities
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::capability::StyleCapabilities
+pub struct rustnative_style::StyleError
+pub rustnative_style::StyleError::message: alloc::string::String
+pub rustnative_style::StyleError::range: core::ops::range::Range<usize>
+impl rustnative_style::sheet::StyleError
+pub fn rustnative_style::sheet::StyleError::line_column(&self, &str) -> (usize, usize)
+impl core::clone::Clone for rustnative_style::sheet::StyleError
+pub fn rustnative_style::sheet::StyleError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::sheet::StyleError
+impl core::cmp::PartialEq for rustnative_style::sheet::StyleError
+pub fn rustnative_style::sheet::StyleError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_style::sheet::StyleError
+impl core::fmt::Debug for rustnative_style::sheet::StyleError
+pub fn rustnative_style::sheet::StyleError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::sheet::StyleError
+pub fn rustnative_style::sheet::StyleError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_style::sheet::StyleError
+impl core::marker::Forget for rustnative_style::sheet::StyleError
+impl core::marker::Freeze for rustnative_style::sheet::StyleError
+impl core::marker::Move for rustnative_style::sheet::StyleError
+impl core::marker::Send for rustnative_style::sheet::StyleError
+impl core::marker::Sync for rustnative_style::sheet::StyleError
+impl core::marker::Unpin for rustnative_style::sheet::StyleError
+impl core::marker::UnsafeUnpin for rustnative_style::sheet::StyleError
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::sheet::StyleError
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::sheet::StyleError
+pub struct rustnative_style::StyleErrors(_)
+impl rustnative_style::sheet::StyleErrors
+pub fn rustnative_style::sheet::StyleErrors::errors(&self) -> &[rustnative_style::sheet::StyleError]
+impl core::clone::Clone for rustnative_style::sheet::StyleErrors
+pub fn rustnative_style::sheet::StyleErrors::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::sheet::StyleErrors
+impl core::cmp::PartialEq for rustnative_style::sheet::StyleErrors
+pub fn rustnative_style::sheet::StyleErrors::eq(&self, &Self) -> bool
+impl core::convert::From<alloc::vec::Vec<rustnative_style::sheet::StyleError>> for rustnative_style::sheet::StyleErrors
+pub fn rustnative_style::sheet::StyleErrors::from(alloc::vec::Vec<rustnative_style::sheet::StyleError>) -> Self
+impl core::error::Error for rustnative_style::sheet::StyleErrors
+impl core::fmt::Debug for rustnative_style::sheet::StyleErrors
+pub fn rustnative_style::sheet::StyleErrors::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_style::sheet::StyleErrors
+pub fn rustnative_style::sheet::StyleErrors::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_style::sheet::StyleErrors
+impl core::marker::Forget for rustnative_style::sheet::StyleErrors
+impl core::marker::Freeze for rustnative_style::sheet::StyleErrors
+impl core::marker::Move for rustnative_style::sheet::StyleErrors
+impl core::marker::Send for rustnative_style::sheet::StyleErrors
+impl core::marker::Sync for rustnative_style::sheet::StyleErrors
+impl core::marker::Unpin for rustnative_style::sheet::StyleErrors
+impl core::marker::UnsafeUnpin for rustnative_style::sheet::StyleErrors
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::sheet::StyleErrors
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::sheet::StyleErrors
+pub struct rustnative_style::TokenTable
+impl rustnative_style::TokenTable
+pub fn rustnative_style::TokenTable::defaults() -> Self
+pub fn rustnative_style::TokenTable::empty() -> Self
+pub fn rustnative_style::TokenTable::get(&self, &str) -> core::option::Option<&rustnative_style::model::StyleValue>
+pub fn rustnative_style::TokenTable::insert(&mut self, impl core::convert::Into<alloc::borrow::Cow<'static, str>>, rustnative_style::model::StyleValue)
+pub fn rustnative_style::TokenTable::is_empty(&self) -> bool
+pub fn rustnative_style::TokenTable::iter(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&str, &rustnative_style::model::StyleValue)>
+pub fn rustnative_style::TokenTable::len(&self) -> usize
+pub fn rustnative_style::TokenTable::length(&self, &rustnative_style::model::StyleValue) -> core::option::Option<rustnative_style::model::Length>
+pub fn rustnative_style::TokenTable::resolve(&self, &rustnative_style::model::StyleValue) -> core::option::Option<rustnative_style::model::StyleValue>
+pub fn rustnative_style::TokenTable::resolve_for(&self, rustnative_style::model::StyleProperty, &rustnative_style::model::StyleValue) -> core::option::Option<rustnative_style::model::StyleValue>
+pub fn rustnative_style::TokenTable::with(self, impl core::convert::Into<alloc::borrow::Cow<'static, str>>, rustnative_style::model::StyleValue) -> Self
+pub fn rustnative_style::TokenTable::without(self, &str) -> Self
+pub fn rustnative_style::TokenTable::without_namespace(self, &str) -> Self
+impl core::clone::Clone for rustnative_style::TokenTable
+pub fn rustnative_style::TokenTable::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::TokenTable
+impl core::cmp::PartialEq for rustnative_style::TokenTable
+pub fn rustnative_style::TokenTable::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_style::TokenTable
+pub fn rustnative_style::TokenTable::default() -> Self
+impl core::fmt::Debug for rustnative_style::TokenTable
+pub fn rustnative_style::TokenTable::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_style::TokenTable
+impl core::marker::Forget for rustnative_style::TokenTable
+impl core::marker::Freeze for rustnative_style::TokenTable
+impl core::marker::Move for rustnative_style::TokenTable
+impl core::marker::Send for rustnative_style::TokenTable
+impl core::marker::Sync for rustnative_style::TokenTable
+impl core::marker::Unpin for rustnative_style::TokenTable
+impl core::marker::UnsafeUnpin for rustnative_style::TokenTable
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::TokenTable
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::TokenTable
+pub struct rustnative_style::UnitMapping
+pub rustnative_style::UnitMapping::backend: &'static str
+pub rustnative_style::UnitMapping::host_unit: &'static str
+pub rustnative_style::UnitMapping::pixel: &'static str
+pub rustnative_style::UnitMapping::rem: &'static str
+pub rustnative_style::UnitMapping::rounding: &'static str
+impl core::clone::Clone for rustnative_style::capability::UnitMapping
+pub fn rustnative_style::capability::UnitMapping::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_style::capability::UnitMapping
+impl core::cmp::PartialEq for rustnative_style::capability::UnitMapping
+pub fn rustnative_style::capability::UnitMapping::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_style::capability::UnitMapping
+pub fn rustnative_style::capability::UnitMapping::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_style::capability::UnitMapping
+impl core::marker::StructuralPartialEq for rustnative_style::capability::UnitMapping
+impl core::marker::Forget for rustnative_style::capability::UnitMapping
+impl core::marker::Freeze for rustnative_style::capability::UnitMapping
+impl core::marker::Move for rustnative_style::capability::UnitMapping
+impl core::marker::Send for rustnative_style::capability::UnitMapping
+impl core::marker::Sync for rustnative_style::capability::UnitMapping
+impl core::marker::Unpin for rustnative_style::capability::UnitMapping
+impl core::marker::UnsafeUnpin for rustnative_style::capability::UnitMapping
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::capability::UnitMapping
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::capability::UnitMapping
+pub struct rustnative_style::Vocabulary
+impl rustnative_style::vocabulary::Vocabulary
+pub fn rustnative_style::vocabulary::Vocabulary::class_names(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn rustnative_style::vocabulary::Vocabulary::defaults() -> Self
+pub fn rustnative_style::vocabulary::Vocabulary::project_theme(&self) -> rustnative_style::vocabulary::ProjectTheme
+pub fn rustnative_style::vocabulary::Vocabulary::resolve_classes(&self, &str) -> core::result::Result<alloc::vec::Vec<rustnative_style::model::ConditionalDeclaration>, alloc::vec::Vec<rustnative_style::sheet::StyleError>>
+pub fn rustnative_style::vocabulary::Vocabulary::resolve_classes_sourced(&self, &str) -> core::result::Result<alloc::vec::Vec<(rustnative_style::model::ConditionalDeclaration, core::ops::range::Range<usize>)>, alloc::vec::Vec<rustnative_style::sheet::StyleError>>
+pub fn rustnative_style::vocabulary::Vocabulary::resolve_declarations(&self, &str) -> core::result::Result<alloc::vec::Vec<rustnative_style::model::ConditionalDeclaration>, alloc::vec::Vec<rustnative_style::sheet::StyleError>>
+pub fn rustnative_style::vocabulary::Vocabulary::resolve_declarations_sourced(&self, &str) -> core::result::Result<alloc::vec::Vec<(rustnative_style::model::ConditionalDeclaration, core::ops::range::Range<usize>)>, alloc::vec::Vec<rustnative_style::sheet::StyleError>>
+pub fn rustnative_style::vocabulary::Vocabulary::token_names(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
+pub fn rustnative_style::vocabulary::Vocabulary::token_table(&self) -> rustnative_style::TokenTable
+pub fn rustnative_style::vocabulary::Vocabulary::variant_names(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn rustnative_style::vocabulary::Vocabulary::with_style_file(&str) -> core::result::Result<Self, alloc::vec::Vec<rustnative_style::sheet::StyleError>>
+impl core::clone::Clone for rustnative_style::vocabulary::Vocabulary
+pub fn rustnative_style::vocabulary::Vocabulary::clone(&self) -> Self
+impl core::default::Default for rustnative_style::vocabulary::Vocabulary
+pub fn rustnative_style::vocabulary::Vocabulary::default() -> Self
+impl core::fmt::Debug for rustnative_style::vocabulary::Vocabulary
+pub fn rustnative_style::vocabulary::Vocabulary::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_style::vocabulary::Vocabulary
+impl core::marker::Freeze for rustnative_style::vocabulary::Vocabulary
+impl core::marker::Move for rustnative_style::vocabulary::Vocabulary
+impl core::marker::Send for rustnative_style::vocabulary::Vocabulary
+impl core::marker::Sync for rustnative_style::vocabulary::Vocabulary
+impl core::marker::Unpin for rustnative_style::vocabulary::Vocabulary
+impl core::marker::UnsafeUnpin for rustnative_style::vocabulary::Vocabulary
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::vocabulary::Vocabulary
+impl core::panic::unwind_safe::UnwindSafe for rustnative_style::vocabulary::Vocabulary
+pub const rustnative_style::ANDROID: rustnative_style::capability::StyleCapabilities
+pub const rustnative_style::ANDROID_UNITS: rustnative_style::capability::UnitMapping
+pub const rustnative_style::DEFAULT_THEME: &str
+pub const rustnative_style::HEADLESS: rustnative_style::capability::StyleCapabilities
+pub const rustnative_style::HEADLESS_UNITS: rustnative_style::capability::UnitMapping
+pub const rustnative_style::LINUX: rustnative_style::capability::StyleCapabilities
+pub const rustnative_style::LINUX_UNITS: rustnative_style::capability::UnitMapping
+pub const rustnative_style::TAILWIND_VERSION: &str
+pub const rustnative_style::TUI: rustnative_style::capability::StyleCapabilities
+pub const rustnative_style::TUI_UNITS: rustnative_style::capability::UnitMapping
+pub const rustnative_style::WEB: rustnative_style::capability::StyleCapabilities
+pub const rustnative_style::WEB_UNITS: rustnative_style::capability::UnitMapping
+pub const rustnative_style::WINDOWS: rustnative_style::capability::StyleCapabilities
+pub const rustnative_style::WINDOWS_UNITS: rustnative_style::capability::UnitMapping

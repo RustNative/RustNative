@@ -1,0 +1,939 @@
+pub mod rustnative_observe
+pub mod rustnative_observe::conventions
+pub const rustnative_observe::conventions::COMPONENT: &str
+pub const rustnative_observe::conventions::EXPORTED: &[&str]
+pub const rustnative_observe::conventions::HTTP_METHOD: &str
+pub const rustnative_observe::conventions::HTTP_ROUTE: &str
+pub const rustnative_observe::conventions::HTTP_STATUS: &str
+pub const rustnative_observe::conventions::JOB_ATTEMPT: &str
+pub const rustnative_observe::conventions::JOB_KIND: &str
+pub const rustnative_observe::conventions::LEFT_OUT: &str
+pub const rustnative_observe::conventions::LOST: &str
+pub const rustnative_observe::conventions::RENDER_REASON: &str
+pub const rustnative_observe::conventions::SERVER_ADDRESS: &str
+pub const rustnative_observe::conventions::SERVICE: &str
+pub const rustnative_observe::conventions::TASK_OWNER: &str
+pub const rustnative_observe::conventions::URL_TEMPLATE: &str
+pub fn rustnative_observe::conventions::host_of(&str) -> core::option::Option<&str>
+pub mod rustnative_observe::export
+pub struct rustnative_observe::export::FileExporter
+impl rustnative_observe::export::FileExporter
+pub fn rustnative_observe::export::FileExporter::flush(&self, core::time::Duration) -> bool
+pub fn rustnative_observe::export::FileExporter::lost(&self) -> u64
+pub fn rustnative_observe::export::FileExporter::open(impl core::convert::AsRef<std::path::Path>, u64) -> core::io::error::Result<Self>
+impl rustnative_observe::export::Exporter for rustnative_observe::export::FileExporter
+pub fn rustnative_observe::export::FileExporter::log(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::LogRecord)
+pub fn rustnative_observe::export::FileExporter::span(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::SpanRecord)
+impl core::marker::Forget for rustnative_observe::export::FileExporter
+impl !core::marker::Freeze for rustnative_observe::export::FileExporter
+impl core::marker::Move for rustnative_observe::export::FileExporter
+impl core::marker::Send for rustnative_observe::export::FileExporter
+impl core::marker::Sync for rustnative_observe::export::FileExporter
+impl core::marker::Unpin for rustnative_observe::export::FileExporter
+impl core::marker::UnsafeUnpin for rustnative_observe::export::FileExporter
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::export::FileExporter
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_observe::export::FileExporter
+pub struct rustnative_observe::export::Flushed
+pub rustnative_observe::export::Flushed::accepted: usize
+pub rustnative_observe::export::Flushed::failure: core::option::Option<alloc::string::String>
+pub rustnative_observe::export::Flushed::held: usize
+pub rustnative_observe::export::Flushed::lost: usize
+pub rustnative_observe::export::Flushed::refused: usize
+impl rustnative_observe::Flushed
+pub const fn rustnative_observe::Flushed::is_complete(&self) -> bool
+impl core::clone::Clone for rustnative_observe::Flushed
+pub fn rustnative_observe::Flushed::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_observe::Flushed
+impl core::cmp::PartialEq for rustnative_observe::Flushed
+pub fn rustnative_observe::Flushed::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_observe::Flushed
+pub fn rustnative_observe::Flushed::default() -> Self
+impl core::fmt::Debug for rustnative_observe::Flushed
+pub fn rustnative_observe::Flushed::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_observe::Flushed
+impl core::marker::Forget for rustnative_observe::Flushed
+impl core::marker::Freeze for rustnative_observe::Flushed
+impl core::marker::Move for rustnative_observe::Flushed
+impl core::marker::Send for rustnative_observe::Flushed
+impl core::marker::Sync for rustnative_observe::Flushed
+impl core::marker::Unpin for rustnative_observe::Flushed
+impl core::marker::UnsafeUnpin for rustnative_observe::Flushed
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::Flushed
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::Flushed
+pub struct rustnative_observe::export::OtlpExporter
+impl rustnative_observe::OtlpExporter
+pub async fn rustnative_observe::OtlpExporter::flush(&self, core::time::Duration) -> rustnative_observe::Flushed
+pub fn rustnative_observe::OtlpExporter::lost(&self) -> u64
+pub fn rustnative_observe::OtlpExporter::new(alloc::rcs::arc::Arc<dyn rustnative_core::contracts::HttpService>, &str, &rustnative_observe::trace::Telemetry, alloc::rcs::arc::Arc<dyn rustnative_core::scheduler::executor::Executor>, usize) -> Self
+pub fn rustnative_observe::OtlpExporter::seeded(self, u64) -> Self
+impl core::clone::Clone for rustnative_observe::OtlpExporter
+pub fn rustnative_observe::OtlpExporter::clone(&self) -> Self
+impl rustnative_observe::export::Exporter for rustnative_observe::OtlpExporter
+pub fn rustnative_observe::OtlpExporter::log(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::LogRecord)
+pub fn rustnative_observe::OtlpExporter::span(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::SpanRecord)
+impl core::marker::Forget for rustnative_observe::OtlpExporter
+impl core::marker::Freeze for rustnative_observe::OtlpExporter
+impl core::marker::Move for rustnative_observe::OtlpExporter
+impl core::marker::Send for rustnative_observe::OtlpExporter
+impl core::marker::Sync for rustnative_observe::OtlpExporter
+impl core::marker::Unpin for rustnative_observe::OtlpExporter
+impl core::marker::UnsafeUnpin for rustnative_observe::OtlpExporter
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::OtlpExporter
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_observe::OtlpExporter
+pub struct rustnative_observe::export::StdoutExporter
+impl rustnative_observe::export::StdoutExporter
+pub fn rustnative_observe::export::StdoutExporter::flush(&self, core::time::Duration) -> bool
+pub fn rustnative_observe::export::StdoutExporter::lost(&self) -> u64
+pub fn rustnative_observe::export::StdoutExporter::new() -> core::io::error::Result<Self>
+impl rustnative_observe::export::Exporter for rustnative_observe::export::StdoutExporter
+pub fn rustnative_observe::export::StdoutExporter::log(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::LogRecord)
+pub fn rustnative_observe::export::StdoutExporter::span(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::SpanRecord)
+impl core::marker::Forget for rustnative_observe::export::StdoutExporter
+impl !core::marker::Freeze for rustnative_observe::export::StdoutExporter
+impl core::marker::Move for rustnative_observe::export::StdoutExporter
+impl core::marker::Send for rustnative_observe::export::StdoutExporter
+impl core::marker::Sync for rustnative_observe::export::StdoutExporter
+impl core::marker::Unpin for rustnative_observe::export::StdoutExporter
+impl core::marker::UnsafeUnpin for rustnative_observe::export::StdoutExporter
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::export::StdoutExporter
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_observe::export::StdoutExporter
+pub trait rustnative_observe::export::Exporter: core::marker::Send + core::marker::Sync
+pub fn rustnative_observe::export::Exporter::log(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::LogRecord)
+pub fn rustnative_observe::export::Exporter::span(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::SpanRecord)
+impl rustnative_observe::export::Exporter for rustnative_observe::OtlpExporter
+pub fn rustnative_observe::OtlpExporter::log(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::LogRecord)
+pub fn rustnative_observe::OtlpExporter::span(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::SpanRecord)
+impl rustnative_observe::export::Exporter for rustnative_observe::export::FileExporter
+pub fn rustnative_observe::export::FileExporter::log(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::LogRecord)
+pub fn rustnative_observe::export::FileExporter::span(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::SpanRecord)
+impl rustnative_observe::export::Exporter for rustnative_observe::export::StdoutExporter
+pub fn rustnative_observe::export::StdoutExporter::log(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::LogRecord)
+pub fn rustnative_observe::export::StdoutExporter::span(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::SpanRecord)
+impl rustnative_observe::export::Exporter for rustnative_observe::memory::MemoryExporter
+pub fn rustnative_observe::memory::MemoryExporter::log(&self, &str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::LogRecord)
+pub fn rustnative_observe::memory::MemoryExporter::span(&self, &str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::SpanRecord)
+impl<E: rustnative_observe::export::Exporter + ?core::marker::Sized> rustnative_observe::export::Exporter for alloc::rcs::arc::Arc<E>
+pub fn alloc::rcs::arc::Arc<E>::log(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::LogRecord)
+pub fn alloc::rcs::arc::Arc<E>::span(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::SpanRecord)
+pub fn rustnative_observe::export::otlp_logs(&[(alloc::string::String, rustnative_observe::trace::LogRecord)]) -> serde_json::value::Value
+pub fn rustnative_observe::export::otlp_traces(&[(alloc::string::String, rustnative_observe::trace::SpanRecord)]) -> serde_json::value::Value
+pub mod rustnative_observe::memory
+pub struct rustnative_observe::memory::MemoryExporter
+impl rustnative_observe::memory::MemoryExporter
+pub fn rustnative_observe::memory::MemoryExporter::logs(&self) -> alloc::vec::Vec<rustnative_observe::trace::LogRecord>
+pub fn rustnative_observe::memory::MemoryExporter::spans(&self) -> alloc::vec::Vec<rustnative_observe::trace::SpanRecord>
+impl core::clone::Clone for rustnative_observe::memory::MemoryExporter
+pub fn rustnative_observe::memory::MemoryExporter::clone(&self) -> Self
+impl core::default::Default for rustnative_observe::memory::MemoryExporter
+pub fn rustnative_observe::memory::MemoryExporter::default() -> Self
+impl core::fmt::Debug for rustnative_observe::memory::MemoryExporter
+pub fn rustnative_observe::memory::MemoryExporter::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_observe::export::Exporter for rustnative_observe::memory::MemoryExporter
+pub fn rustnative_observe::memory::MemoryExporter::log(&self, &str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::LogRecord)
+pub fn rustnative_observe::memory::MemoryExporter::span(&self, &str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::SpanRecord)
+impl core::marker::Forget for rustnative_observe::memory::MemoryExporter
+impl core::marker::Freeze for rustnative_observe::memory::MemoryExporter
+impl core::marker::Move for rustnative_observe::memory::MemoryExporter
+impl core::marker::Send for rustnative_observe::memory::MemoryExporter
+impl core::marker::Sync for rustnative_observe::memory::MemoryExporter
+impl core::marker::Unpin for rustnative_observe::memory::MemoryExporter
+impl core::marker::UnsafeUnpin for rustnative_observe::memory::MemoryExporter
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::memory::MemoryExporter
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::memory::MemoryExporter
+pub mod rustnative_observe::metrics
+pub struct rustnative_observe::metrics::Counter(_)
+impl rustnative_observe::metrics::Counter
+pub fn rustnative_observe::metrics::Counter::add(&self, u64)
+pub fn rustnative_observe::metrics::Counter::get(&self) -> u64
+impl core::clone::Clone for rustnative_observe::metrics::Counter
+pub fn rustnative_observe::metrics::Counter::clone(&self) -> Self
+impl core::default::Default for rustnative_observe::metrics::Counter
+pub fn rustnative_observe::metrics::Counter::default() -> Self
+impl core::fmt::Debug for rustnative_observe::metrics::Counter
+pub fn rustnative_observe::metrics::Counter::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_observe::metrics::Counter
+impl core::marker::Freeze for rustnative_observe::metrics::Counter
+impl core::marker::Move for rustnative_observe::metrics::Counter
+impl core::marker::Send for rustnative_observe::metrics::Counter
+impl core::marker::Sync for rustnative_observe::metrics::Counter
+impl core::marker::Unpin for rustnative_observe::metrics::Counter
+impl core::marker::UnsafeUnpin for rustnative_observe::metrics::Counter
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::metrics::Counter
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::metrics::Counter
+pub struct rustnative_observe::metrics::Histogram
+impl rustnative_observe::metrics::Histogram
+pub fn rustnative_observe::metrics::Histogram::count(&self) -> u64
+pub fn rustnative_observe::metrics::Histogram::new(&[f64]) -> Self
+pub fn rustnative_observe::metrics::Histogram::record(&self, f64)
+impl core::clone::Clone for rustnative_observe::metrics::Histogram
+pub fn rustnative_observe::metrics::Histogram::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_observe::metrics::Histogram
+pub fn rustnative_observe::metrics::Histogram::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_observe::metrics::Histogram
+impl core::marker::Freeze for rustnative_observe::metrics::Histogram
+impl core::marker::Move for rustnative_observe::metrics::Histogram
+impl core::marker::Send for rustnative_observe::metrics::Histogram
+impl core::marker::Sync for rustnative_observe::metrics::Histogram
+impl core::marker::Unpin for rustnative_observe::metrics::Histogram
+impl core::marker::UnsafeUnpin for rustnative_observe::metrics::Histogram
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::metrics::Histogram
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::metrics::Histogram
+pub struct rustnative_observe::metrics::MetricError
+impl core::clone::Clone for rustnative_observe::metrics::MetricError
+pub fn rustnative_observe::metrics::MetricError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_observe::metrics::MetricError
+impl core::cmp::PartialEq for rustnative_observe::metrics::MetricError
+pub fn rustnative_observe::metrics::MetricError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_observe::metrics::MetricError
+impl core::fmt::Debug for rustnative_observe::metrics::MetricError
+pub fn rustnative_observe::metrics::MetricError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_observe::metrics::MetricError
+pub fn rustnative_observe::metrics::MetricError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_observe::metrics::MetricError
+impl core::marker::Forget for rustnative_observe::metrics::MetricError
+impl core::marker::Freeze for rustnative_observe::metrics::MetricError
+impl core::marker::Move for rustnative_observe::metrics::MetricError
+impl core::marker::Send for rustnative_observe::metrics::MetricError
+impl core::marker::Sync for rustnative_observe::metrics::MetricError
+impl core::marker::Unpin for rustnative_observe::metrics::MetricError
+impl core::marker::UnsafeUnpin for rustnative_observe::metrics::MetricError
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::metrics::MetricError
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::metrics::MetricError
+pub struct rustnative_observe::metrics::Metrics
+impl rustnative_observe::metrics::Metrics
+pub fn rustnative_observe::metrics::Metrics::counter(&self, &'static str, &[rustnative_observe::metrics::Label]) -> core::result::Result<rustnative_observe::metrics::Counter, rustnative_observe::metrics::MetricError>
+pub fn rustnative_observe::metrics::Metrics::histogram(&self, &'static str, &[rustnative_observe::metrics::Label], &[f64]) -> core::result::Result<rustnative_observe::metrics::Histogram, rustnative_observe::metrics::MetricError>
+pub fn rustnative_observe::metrics::Metrics::new() -> Self
+pub fn rustnative_observe::metrics::Metrics::prometheus(&self) -> alloc::string::String
+impl core::clone::Clone for rustnative_observe::metrics::Metrics
+pub fn rustnative_observe::metrics::Metrics::clone(&self) -> Self
+impl core::default::Default for rustnative_observe::metrics::Metrics
+pub fn rustnative_observe::metrics::Metrics::default() -> Self
+impl core::fmt::Debug for rustnative_observe::metrics::Metrics
+pub fn rustnative_observe::metrics::Metrics::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_observe::metrics::Metrics
+impl core::marker::Freeze for rustnative_observe::metrics::Metrics
+impl core::marker::Move for rustnative_observe::metrics::Metrics
+impl core::marker::Send for rustnative_observe::metrics::Metrics
+impl core::marker::Sync for rustnative_observe::metrics::Metrics
+impl core::marker::Unpin for rustnative_observe::metrics::Metrics
+impl core::marker::UnsafeUnpin for rustnative_observe::metrics::Metrics
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::metrics::Metrics
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::metrics::Metrics
+pub const rustnative_observe::metrics::MAX_SERIES: usize
+pub const rustnative_observe::metrics::OVERFLOW: rustnative_observe::metrics::Label
+pub type rustnative_observe::metrics::Label = (&'static str, &'static str)
+pub mod rustnative_observe::trace
+pub enum rustnative_observe::trace::Level
+pub rustnative_observe::trace::Level::Debug
+pub rustnative_observe::trace::Level::Error
+pub rustnative_observe::trace::Level::Info
+pub rustnative_observe::trace::Level::Warn
+impl core::clone::Clone for rustnative_observe::trace::Level
+pub fn rustnative_observe::trace::Level::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_observe::trace::Level
+impl core::cmp::Ord for rustnative_observe::trace::Level
+pub fn rustnative_observe::trace::Level::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for rustnative_observe::trace::Level
+pub fn rustnative_observe::trace::Level::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for rustnative_observe::trace::Level
+pub fn rustnative_observe::trace::Level::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for rustnative_observe::trace::Level
+pub fn rustnative_observe::trace::Level::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_observe::trace::Level
+impl core::marker::StructuralPartialEq for rustnative_observe::trace::Level
+impl serde_core::ser::Serialize for rustnative_observe::trace::Level
+pub fn rustnative_observe::trace::Level::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_observe::trace::Level
+pub fn rustnative_observe::trace::Level::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_observe::trace::Level
+impl core::marker::Freeze for rustnative_observe::trace::Level
+impl core::marker::Move for rustnative_observe::trace::Level
+impl core::marker::Send for rustnative_observe::trace::Level
+impl core::marker::Sync for rustnative_observe::trace::Level
+impl core::marker::Unpin for rustnative_observe::trace::Level
+impl core::marker::UnsafeUnpin for rustnative_observe::trace::Level
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::Level
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::Level
+pub enum rustnative_observe::trace::SpanKind
+pub rustnative_observe::trace::SpanKind::Client
+pub rustnative_observe::trace::SpanKind::Internal
+pub rustnative_observe::trace::SpanKind::Server
+impl core::clone::Clone for rustnative_observe::trace::SpanKind
+pub fn rustnative_observe::trace::SpanKind::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_observe::trace::SpanKind
+impl core::cmp::PartialEq for rustnative_observe::trace::SpanKind
+pub fn rustnative_observe::trace::SpanKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_observe::trace::SpanKind
+pub fn rustnative_observe::trace::SpanKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_observe::trace::SpanKind
+impl core::marker::StructuralPartialEq for rustnative_observe::trace::SpanKind
+impl serde_core::ser::Serialize for rustnative_observe::trace::SpanKind
+pub fn rustnative_observe::trace::SpanKind::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_observe::trace::SpanKind
+pub fn rustnative_observe::trace::SpanKind::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_observe::trace::SpanKind
+impl core::marker::Freeze for rustnative_observe::trace::SpanKind
+impl core::marker::Move for rustnative_observe::trace::SpanKind
+impl core::marker::Send for rustnative_observe::trace::SpanKind
+impl core::marker::Sync for rustnative_observe::trace::SpanKind
+impl core::marker::Unpin for rustnative_observe::trace::SpanKind
+impl core::marker::UnsafeUnpin for rustnative_observe::trace::SpanKind
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::SpanKind
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::SpanKind
+pub struct rustnative_observe::trace::ActiveSpan
+impl rustnative_observe::trace::ActiveSpan
+pub fn rustnative_observe::trace::ActiveSpan::attribute(self, &'static str, impl core::convert::Into<serde_json::value::Value>) -> Self
+pub const fn rustnative_observe::trace::ActiveSpan::context(&self) -> core::option::Option<&rustnative_observe::trace::SpanContext>
+pub fn rustnative_observe::trace::ActiveSpan::fail(&self, &'static str)
+pub fn rustnative_observe::trace::ActiveSpan::set(&self, &'static str, impl core::convert::Into<serde_json::value::Value>)
+impl core::ops::drop::Drop for rustnative_observe::trace::ActiveSpan
+pub fn rustnative_observe::trace::ActiveSpan::drop(&mut self)
+impl core::marker::Forget for rustnative_observe::trace::ActiveSpan
+impl !core::marker::Freeze for rustnative_observe::trace::ActiveSpan
+impl core::marker::Move for rustnative_observe::trace::ActiveSpan
+impl core::marker::Send for rustnative_observe::trace::ActiveSpan
+impl core::marker::Sync for rustnative_observe::trace::ActiveSpan
+impl core::marker::Unpin for rustnative_observe::trace::ActiveSpan
+impl core::marker::UnsafeUnpin for rustnative_observe::trace::ActiveSpan
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::ActiveSpan
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::ActiveSpan
+pub struct rustnative_observe::trace::Consent
+impl rustnative_observe::trace::Consent
+pub fn rustnative_observe::trace::Consent::is_current(&self) -> bool
+impl core::clone::Clone for rustnative_observe::trace::Consent
+pub fn rustnative_observe::trace::Consent::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_observe::trace::Consent
+impl core::cmp::PartialEq for rustnative_observe::trace::Consent
+pub fn rustnative_observe::trace::Consent::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_observe::trace::Consent
+pub fn rustnative_observe::trace::Consent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_observe::trace::Consent
+impl core::marker::Freeze for rustnative_observe::trace::Consent
+impl core::marker::Move for rustnative_observe::trace::Consent
+impl core::marker::Send for rustnative_observe::trace::Consent
+impl core::marker::Sync for rustnative_observe::trace::Consent
+impl core::marker::Unpin for rustnative_observe::trace::Consent
+impl core::marker::UnsafeUnpin for rustnative_observe::trace::Consent
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::Consent
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::Consent
+pub struct rustnative_observe::trace::LogRecord
+pub rustnative_observe::trace::LogRecord::attributes: alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value>
+pub rustnative_observe::trace::LogRecord::body: alloc::string::String
+pub rustnative_observe::trace::LogRecord::level: rustnative_observe::trace::Level
+pub rustnative_observe::trace::LogRecord::span_id: core::option::Option<alloc::string::String>
+pub rustnative_observe::trace::LogRecord::time_ns: u64
+pub rustnative_observe::trace::LogRecord::trace_id: core::option::Option<alloc::string::String>
+impl core::clone::Clone for rustnative_observe::trace::LogRecord
+pub fn rustnative_observe::trace::LogRecord::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_observe::trace::LogRecord
+pub fn rustnative_observe::trace::LogRecord::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_observe::trace::LogRecord
+pub fn rustnative_observe::trace::LogRecord::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_observe::trace::LogRecord
+impl serde_core::ser::Serialize for rustnative_observe::trace::LogRecord
+pub fn rustnative_observe::trace::LogRecord::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_observe::trace::LogRecord
+pub fn rustnative_observe::trace::LogRecord::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_observe::trace::LogRecord
+impl core::marker::Freeze for rustnative_observe::trace::LogRecord
+impl core::marker::Move for rustnative_observe::trace::LogRecord
+impl core::marker::Send for rustnative_observe::trace::LogRecord
+impl core::marker::Sync for rustnative_observe::trace::LogRecord
+impl core::marker::Unpin for rustnative_observe::trace::LogRecord
+impl core::marker::UnsafeUnpin for rustnative_observe::trace::LogRecord
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::LogRecord
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::LogRecord
+#[non_exhaustive] pub struct rustnative_observe::trace::NotATraceparent
+impl core::clone::Clone for rustnative_observe::trace::NotATraceparent
+pub fn rustnative_observe::trace::NotATraceparent::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_observe::trace::NotATraceparent
+impl core::cmp::PartialEq for rustnative_observe::trace::NotATraceparent
+pub fn rustnative_observe::trace::NotATraceparent::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_observe::trace::NotATraceparent
+impl core::fmt::Debug for rustnative_observe::trace::NotATraceparent
+pub fn rustnative_observe::trace::NotATraceparent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_observe::trace::NotATraceparent
+pub fn rustnative_observe::trace::NotATraceparent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_observe::trace::NotATraceparent
+impl core::marker::StructuralPartialEq for rustnative_observe::trace::NotATraceparent
+impl core::marker::Forget for rustnative_observe::trace::NotATraceparent
+impl core::marker::Freeze for rustnative_observe::trace::NotATraceparent
+impl core::marker::Move for rustnative_observe::trace::NotATraceparent
+impl core::marker::Send for rustnative_observe::trace::NotATraceparent
+impl core::marker::Sync for rustnative_observe::trace::NotATraceparent
+impl core::marker::Unpin for rustnative_observe::trace::NotATraceparent
+impl core::marker::UnsafeUnpin for rustnative_observe::trace::NotATraceparent
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::NotATraceparent
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::NotATraceparent
+pub struct rustnative_observe::trace::SpanContext
+impl rustnative_observe::trace::SpanContext
+pub fn rustnative_observe::trace::SpanContext::from_traceparent(&str) -> core::option::Option<Self>
+pub const fn rustnative_observe::trace::SpanContext::sampled(&self) -> bool
+pub fn rustnative_observe::trace::SpanContext::span_id(&self) -> &str
+pub fn rustnative_observe::trace::SpanContext::trace_id(&self) -> &str
+pub fn rustnative_observe::trace::SpanContext::traceparent(&self) -> alloc::string::String
+impl core::clone::Clone for rustnative_observe::trace::SpanContext
+pub fn rustnative_observe::trace::SpanContext::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_observe::trace::SpanContext
+impl core::cmp::PartialEq for rustnative_observe::trace::SpanContext
+pub fn rustnative_observe::trace::SpanContext::eq(&self, &Self) -> bool
+impl core::convert::From<rustnative_observe::trace::SpanContext> for alloc::string::String
+pub fn alloc::string::String::from(rustnative_observe::trace::SpanContext) -> Self
+impl core::convert::TryFrom<alloc::string::String> for rustnative_observe::trace::SpanContext
+pub type rustnative_observe::trace::SpanContext::Error = rustnative_observe::trace::NotATraceparent
+pub fn rustnative_observe::trace::SpanContext::try_from(alloc::string::String) -> core::result::Result<Self, Self::Error>
+impl core::fmt::Debug for rustnative_observe::trace::SpanContext
+pub fn rustnative_observe::trace::SpanContext::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_observe::trace::SpanContext
+impl serde_core::ser::Serialize for rustnative_observe::trace::SpanContext
+pub fn rustnative_observe::trace::SpanContext::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_observe::trace::SpanContext
+pub fn rustnative_observe::trace::SpanContext::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_observe::trace::SpanContext
+impl core::marker::Freeze for rustnative_observe::trace::SpanContext
+impl core::marker::Move for rustnative_observe::trace::SpanContext
+impl core::marker::Send for rustnative_observe::trace::SpanContext
+impl core::marker::Sync for rustnative_observe::trace::SpanContext
+impl core::marker::Unpin for rustnative_observe::trace::SpanContext
+impl core::marker::UnsafeUnpin for rustnative_observe::trace::SpanContext
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::SpanContext
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::SpanContext
+pub struct rustnative_observe::trace::SpanRecord
+pub rustnative_observe::trace::SpanRecord::attributes: alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value>
+pub rustnative_observe::trace::SpanRecord::end_ns: u64
+pub rustnative_observe::trace::SpanRecord::error: core::option::Option<alloc::string::String>
+pub rustnative_observe::trace::SpanRecord::kind: rustnative_observe::trace::SpanKind
+pub rustnative_observe::trace::SpanRecord::name: alloc::string::String
+pub rustnative_observe::trace::SpanRecord::parent_id: core::option::Option<alloc::string::String>
+pub rustnative_observe::trace::SpanRecord::span_id: alloc::string::String
+pub rustnative_observe::trace::SpanRecord::start_ns: u64
+pub rustnative_observe::trace::SpanRecord::trace_id: alloc::string::String
+impl core::clone::Clone for rustnative_observe::trace::SpanRecord
+pub fn rustnative_observe::trace::SpanRecord::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_observe::trace::SpanRecord
+pub fn rustnative_observe::trace::SpanRecord::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_observe::trace::SpanRecord
+pub fn rustnative_observe::trace::SpanRecord::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_observe::trace::SpanRecord
+impl serde_core::ser::Serialize for rustnative_observe::trace::SpanRecord
+pub fn rustnative_observe::trace::SpanRecord::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_observe::trace::SpanRecord
+pub fn rustnative_observe::trace::SpanRecord::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_observe::trace::SpanRecord
+impl core::marker::Freeze for rustnative_observe::trace::SpanRecord
+impl core::marker::Move for rustnative_observe::trace::SpanRecord
+impl core::marker::Send for rustnative_observe::trace::SpanRecord
+impl core::marker::Sync for rustnative_observe::trace::SpanRecord
+impl core::marker::Unpin for rustnative_observe::trace::SpanRecord
+impl core::marker::UnsafeUnpin for rustnative_observe::trace::SpanRecord
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::SpanRecord
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::SpanRecord
+pub struct rustnative_observe::trace::Telemetry
+impl rustnative_observe::trace::Telemetry
+pub fn rustnative_observe::trace::Telemetry::consented(&self) -> bool
+pub fn rustnative_observe::trace::Telemetry::from_state(core::option::Option<&serde_json::value::Value>) -> Self
+pub fn rustnative_observe::trace::Telemetry::given(&self) -> core::option::Option<rustnative_observe::trace::Consent>
+pub fn rustnative_observe::trace::Telemetry::granted() -> Self
+pub fn rustnative_observe::trace::Telemetry::set_consent(&self, bool)
+pub fn rustnative_observe::trace::Telemetry::to_state(&self) -> serde_json::value::Value
+impl core::clone::Clone for rustnative_observe::trace::Telemetry
+pub fn rustnative_observe::trace::Telemetry::clone(&self) -> Self
+impl core::default::Default for rustnative_observe::trace::Telemetry
+pub fn rustnative_observe::trace::Telemetry::default() -> Self
+impl core::fmt::Debug for rustnative_observe::trace::Telemetry
+pub fn rustnative_observe::trace::Telemetry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_observe::trace::Telemetry
+impl core::marker::Freeze for rustnative_observe::trace::Telemetry
+impl core::marker::Move for rustnative_observe::trace::Telemetry
+impl core::marker::Send for rustnative_observe::trace::Telemetry
+impl core::marker::Sync for rustnative_observe::trace::Telemetry
+impl core::marker::Unpin for rustnative_observe::trace::Telemetry
+impl core::marker::UnsafeUnpin for rustnative_observe::trace::Telemetry
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::Telemetry
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::Telemetry
+pub struct rustnative_observe::trace::TracedHttp
+impl rustnative_observe::trace::TracedHttp
+pub fn rustnative_observe::trace::TracedHttp::new(alloc::rcs::arc::Arc<dyn rustnative_core::contracts::HttpService>, rustnative_observe::trace::Tracer) -> Self
+pub fn rustnative_observe::trace::TracedHttp::route(&self, &'static str) -> Self
+pub fn rustnative_observe::trace::TracedHttp::within(&self, core::option::Option<rustnative_observe::trace::SpanContext>) -> Self
+impl core::clone::Clone for rustnative_observe::trace::TracedHttp
+pub fn rustnative_observe::trace::TracedHttp::clone(&self) -> Self
+impl rustnative_core::contracts::HttpService for rustnative_observe::trace::TracedHttp
+pub fn rustnative_observe::trace::TracedHttp::execute<'life0, 'async_trait>(&'life0 self, rustnative_core::contracts::HttpRequest) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_core::contracts::HttpResponse, rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+impl core::marker::Forget for rustnative_observe::trace::TracedHttp
+impl core::marker::Freeze for rustnative_observe::trace::TracedHttp
+impl core::marker::Move for rustnative_observe::trace::TracedHttp
+impl core::marker::Send for rustnative_observe::trace::TracedHttp
+impl core::marker::Sync for rustnative_observe::trace::TracedHttp
+impl core::marker::Unpin for rustnative_observe::trace::TracedHttp
+impl core::marker::UnsafeUnpin for rustnative_observe::trace::TracedHttp
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::TracedHttp
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::TracedHttp
+pub struct rustnative_observe::trace::Tracer
+impl rustnative_observe::trace::Tracer
+pub fn rustnative_observe::trace::Tracer::allowing(self, &[&'static str]) -> Self
+pub fn rustnative_observe::trace::Tracer::left_out(&self) -> u64
+pub fn rustnative_observe::trace::Tracer::log(&self, rustnative_observe::trace::Level, &'static str, &[(&'static str, serde_json::value::Value)], core::option::Option<&rustnative_observe::trace::SpanContext>)
+pub fn rustnative_observe::trace::Tracer::lost(&self) -> u64
+pub fn rustnative_observe::trace::Tracer::new(&'static str, &rustnative_observe::trace::Telemetry, alloc::vec::Vec<alloc::boxed::Box<dyn rustnative_observe::export::Exporter>>) -> Self
+pub fn rustnative_observe::trace::Tracer::service(&self) -> &'static str
+pub fn rustnative_observe::trace::Tracer::span(&self, &'static str, core::option::Option<&rustnative_observe::trace::SpanContext>) -> rustnative_observe::trace::ActiveSpan
+pub fn rustnative_observe::trace::Tracer::span_of_kind(&self, &'static str, rustnative_observe::trace::SpanKind, core::option::Option<&rustnative_observe::trace::SpanContext>) -> rustnative_observe::trace::ActiveSpan
+impl core::clone::Clone for rustnative_observe::trace::Tracer
+pub fn rustnative_observe::trace::Tracer::clone(&self) -> Self
+impl core::marker::Forget for rustnative_observe::trace::Tracer
+impl core::marker::Freeze for rustnative_observe::trace::Tracer
+impl core::marker::Move for rustnative_observe::trace::Tracer
+impl core::marker::Send for rustnative_observe::trace::Tracer
+impl core::marker::Sync for rustnative_observe::trace::Tracer
+impl core::marker::Unpin for rustnative_observe::trace::Tracer
+impl core::marker::UnsafeUnpin for rustnative_observe::trace::Tracer
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::Tracer
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::Tracer
+pub const rustnative_observe::trace::MAX_TEXT: usize
+pub enum rustnative_observe::Level
+pub rustnative_observe::Level::Debug
+pub rustnative_observe::Level::Error
+pub rustnative_observe::Level::Info
+pub rustnative_observe::Level::Warn
+impl core::clone::Clone for rustnative_observe::trace::Level
+pub fn rustnative_observe::trace::Level::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_observe::trace::Level
+impl core::cmp::Ord for rustnative_observe::trace::Level
+pub fn rustnative_observe::trace::Level::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for rustnative_observe::trace::Level
+pub fn rustnative_observe::trace::Level::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for rustnative_observe::trace::Level
+pub fn rustnative_observe::trace::Level::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for rustnative_observe::trace::Level
+pub fn rustnative_observe::trace::Level::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_observe::trace::Level
+impl core::marker::StructuralPartialEq for rustnative_observe::trace::Level
+impl serde_core::ser::Serialize for rustnative_observe::trace::Level
+pub fn rustnative_observe::trace::Level::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_observe::trace::Level
+pub fn rustnative_observe::trace::Level::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_observe::trace::Level
+impl core::marker::Freeze for rustnative_observe::trace::Level
+impl core::marker::Move for rustnative_observe::trace::Level
+impl core::marker::Send for rustnative_observe::trace::Level
+impl core::marker::Sync for rustnative_observe::trace::Level
+impl core::marker::Unpin for rustnative_observe::trace::Level
+impl core::marker::UnsafeUnpin for rustnative_observe::trace::Level
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::Level
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::Level
+pub enum rustnative_observe::SpanKind
+pub rustnative_observe::SpanKind::Client
+pub rustnative_observe::SpanKind::Internal
+pub rustnative_observe::SpanKind::Server
+impl core::clone::Clone for rustnative_observe::trace::SpanKind
+pub fn rustnative_observe::trace::SpanKind::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_observe::trace::SpanKind
+impl core::cmp::PartialEq for rustnative_observe::trace::SpanKind
+pub fn rustnative_observe::trace::SpanKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_observe::trace::SpanKind
+pub fn rustnative_observe::trace::SpanKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_observe::trace::SpanKind
+impl core::marker::StructuralPartialEq for rustnative_observe::trace::SpanKind
+impl serde_core::ser::Serialize for rustnative_observe::trace::SpanKind
+pub fn rustnative_observe::trace::SpanKind::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_observe::trace::SpanKind
+pub fn rustnative_observe::trace::SpanKind::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_observe::trace::SpanKind
+impl core::marker::Freeze for rustnative_observe::trace::SpanKind
+impl core::marker::Move for rustnative_observe::trace::SpanKind
+impl core::marker::Send for rustnative_observe::trace::SpanKind
+impl core::marker::Sync for rustnative_observe::trace::SpanKind
+impl core::marker::Unpin for rustnative_observe::trace::SpanKind
+impl core::marker::UnsafeUnpin for rustnative_observe::trace::SpanKind
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::SpanKind
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::SpanKind
+pub struct rustnative_observe::ActiveSpan
+impl rustnative_observe::trace::ActiveSpan
+pub fn rustnative_observe::trace::ActiveSpan::attribute(self, &'static str, impl core::convert::Into<serde_json::value::Value>) -> Self
+pub const fn rustnative_observe::trace::ActiveSpan::context(&self) -> core::option::Option<&rustnative_observe::trace::SpanContext>
+pub fn rustnative_observe::trace::ActiveSpan::fail(&self, &'static str)
+pub fn rustnative_observe::trace::ActiveSpan::set(&self, &'static str, impl core::convert::Into<serde_json::value::Value>)
+impl core::ops::drop::Drop for rustnative_observe::trace::ActiveSpan
+pub fn rustnative_observe::trace::ActiveSpan::drop(&mut self)
+impl core::marker::Forget for rustnative_observe::trace::ActiveSpan
+impl !core::marker::Freeze for rustnative_observe::trace::ActiveSpan
+impl core::marker::Move for rustnative_observe::trace::ActiveSpan
+impl core::marker::Send for rustnative_observe::trace::ActiveSpan
+impl core::marker::Sync for rustnative_observe::trace::ActiveSpan
+impl core::marker::Unpin for rustnative_observe::trace::ActiveSpan
+impl core::marker::UnsafeUnpin for rustnative_observe::trace::ActiveSpan
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::ActiveSpan
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::ActiveSpan
+pub struct rustnative_observe::Consent
+impl rustnative_observe::trace::Consent
+pub fn rustnative_observe::trace::Consent::is_current(&self) -> bool
+impl core::clone::Clone for rustnative_observe::trace::Consent
+pub fn rustnative_observe::trace::Consent::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_observe::trace::Consent
+impl core::cmp::PartialEq for rustnative_observe::trace::Consent
+pub fn rustnative_observe::trace::Consent::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_observe::trace::Consent
+pub fn rustnative_observe::trace::Consent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_observe::trace::Consent
+impl core::marker::Freeze for rustnative_observe::trace::Consent
+impl core::marker::Move for rustnative_observe::trace::Consent
+impl core::marker::Send for rustnative_observe::trace::Consent
+impl core::marker::Sync for rustnative_observe::trace::Consent
+impl core::marker::Unpin for rustnative_observe::trace::Consent
+impl core::marker::UnsafeUnpin for rustnative_observe::trace::Consent
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::Consent
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::Consent
+pub struct rustnative_observe::Counter(_)
+impl rustnative_observe::metrics::Counter
+pub fn rustnative_observe::metrics::Counter::add(&self, u64)
+pub fn rustnative_observe::metrics::Counter::get(&self) -> u64
+impl core::clone::Clone for rustnative_observe::metrics::Counter
+pub fn rustnative_observe::metrics::Counter::clone(&self) -> Self
+impl core::default::Default for rustnative_observe::metrics::Counter
+pub fn rustnative_observe::metrics::Counter::default() -> Self
+impl core::fmt::Debug for rustnative_observe::metrics::Counter
+pub fn rustnative_observe::metrics::Counter::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_observe::metrics::Counter
+impl core::marker::Freeze for rustnative_observe::metrics::Counter
+impl core::marker::Move for rustnative_observe::metrics::Counter
+impl core::marker::Send for rustnative_observe::metrics::Counter
+impl core::marker::Sync for rustnative_observe::metrics::Counter
+impl core::marker::Unpin for rustnative_observe::metrics::Counter
+impl core::marker::UnsafeUnpin for rustnative_observe::metrics::Counter
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::metrics::Counter
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::metrics::Counter
+pub struct rustnative_observe::FileExporter
+impl rustnative_observe::export::FileExporter
+pub fn rustnative_observe::export::FileExporter::flush(&self, core::time::Duration) -> bool
+pub fn rustnative_observe::export::FileExporter::lost(&self) -> u64
+pub fn rustnative_observe::export::FileExporter::open(impl core::convert::AsRef<std::path::Path>, u64) -> core::io::error::Result<Self>
+impl rustnative_observe::export::Exporter for rustnative_observe::export::FileExporter
+pub fn rustnative_observe::export::FileExporter::log(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::LogRecord)
+pub fn rustnative_observe::export::FileExporter::span(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::SpanRecord)
+impl core::marker::Forget for rustnative_observe::export::FileExporter
+impl !core::marker::Freeze for rustnative_observe::export::FileExporter
+impl core::marker::Move for rustnative_observe::export::FileExporter
+impl core::marker::Send for rustnative_observe::export::FileExporter
+impl core::marker::Sync for rustnative_observe::export::FileExporter
+impl core::marker::Unpin for rustnative_observe::export::FileExporter
+impl core::marker::UnsafeUnpin for rustnative_observe::export::FileExporter
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::export::FileExporter
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_observe::export::FileExporter
+pub struct rustnative_observe::Flushed
+pub rustnative_observe::Flushed::accepted: usize
+pub rustnative_observe::Flushed::failure: core::option::Option<alloc::string::String>
+pub rustnative_observe::Flushed::held: usize
+pub rustnative_observe::Flushed::lost: usize
+pub rustnative_observe::Flushed::refused: usize
+impl rustnative_observe::Flushed
+pub const fn rustnative_observe::Flushed::is_complete(&self) -> bool
+impl core::clone::Clone for rustnative_observe::Flushed
+pub fn rustnative_observe::Flushed::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_observe::Flushed
+impl core::cmp::PartialEq for rustnative_observe::Flushed
+pub fn rustnative_observe::Flushed::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_observe::Flushed
+pub fn rustnative_observe::Flushed::default() -> Self
+impl core::fmt::Debug for rustnative_observe::Flushed
+pub fn rustnative_observe::Flushed::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_observe::Flushed
+impl core::marker::Forget for rustnative_observe::Flushed
+impl core::marker::Freeze for rustnative_observe::Flushed
+impl core::marker::Move for rustnative_observe::Flushed
+impl core::marker::Send for rustnative_observe::Flushed
+impl core::marker::Sync for rustnative_observe::Flushed
+impl core::marker::Unpin for rustnative_observe::Flushed
+impl core::marker::UnsafeUnpin for rustnative_observe::Flushed
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::Flushed
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::Flushed
+pub struct rustnative_observe::Histogram
+impl rustnative_observe::metrics::Histogram
+pub fn rustnative_observe::metrics::Histogram::count(&self) -> u64
+pub fn rustnative_observe::metrics::Histogram::new(&[f64]) -> Self
+pub fn rustnative_observe::metrics::Histogram::record(&self, f64)
+impl core::clone::Clone for rustnative_observe::metrics::Histogram
+pub fn rustnative_observe::metrics::Histogram::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_observe::metrics::Histogram
+pub fn rustnative_observe::metrics::Histogram::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_observe::metrics::Histogram
+impl core::marker::Freeze for rustnative_observe::metrics::Histogram
+impl core::marker::Move for rustnative_observe::metrics::Histogram
+impl core::marker::Send for rustnative_observe::metrics::Histogram
+impl core::marker::Sync for rustnative_observe::metrics::Histogram
+impl core::marker::Unpin for rustnative_observe::metrics::Histogram
+impl core::marker::UnsafeUnpin for rustnative_observe::metrics::Histogram
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::metrics::Histogram
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::metrics::Histogram
+pub struct rustnative_observe::LogRecord
+pub rustnative_observe::LogRecord::attributes: alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value>
+pub rustnative_observe::LogRecord::body: alloc::string::String
+pub rustnative_observe::LogRecord::level: rustnative_observe::trace::Level
+pub rustnative_observe::LogRecord::span_id: core::option::Option<alloc::string::String>
+pub rustnative_observe::LogRecord::time_ns: u64
+pub rustnative_observe::LogRecord::trace_id: core::option::Option<alloc::string::String>
+impl core::clone::Clone for rustnative_observe::trace::LogRecord
+pub fn rustnative_observe::trace::LogRecord::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_observe::trace::LogRecord
+pub fn rustnative_observe::trace::LogRecord::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_observe::trace::LogRecord
+pub fn rustnative_observe::trace::LogRecord::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_observe::trace::LogRecord
+impl serde_core::ser::Serialize for rustnative_observe::trace::LogRecord
+pub fn rustnative_observe::trace::LogRecord::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_observe::trace::LogRecord
+pub fn rustnative_observe::trace::LogRecord::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_observe::trace::LogRecord
+impl core::marker::Freeze for rustnative_observe::trace::LogRecord
+impl core::marker::Move for rustnative_observe::trace::LogRecord
+impl core::marker::Send for rustnative_observe::trace::LogRecord
+impl core::marker::Sync for rustnative_observe::trace::LogRecord
+impl core::marker::Unpin for rustnative_observe::trace::LogRecord
+impl core::marker::UnsafeUnpin for rustnative_observe::trace::LogRecord
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::LogRecord
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::LogRecord
+pub struct rustnative_observe::MetricError
+impl core::clone::Clone for rustnative_observe::metrics::MetricError
+pub fn rustnative_observe::metrics::MetricError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_observe::metrics::MetricError
+impl core::cmp::PartialEq for rustnative_observe::metrics::MetricError
+pub fn rustnative_observe::metrics::MetricError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_observe::metrics::MetricError
+impl core::fmt::Debug for rustnative_observe::metrics::MetricError
+pub fn rustnative_observe::metrics::MetricError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_observe::metrics::MetricError
+pub fn rustnative_observe::metrics::MetricError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_observe::metrics::MetricError
+impl core::marker::Forget for rustnative_observe::metrics::MetricError
+impl core::marker::Freeze for rustnative_observe::metrics::MetricError
+impl core::marker::Move for rustnative_observe::metrics::MetricError
+impl core::marker::Send for rustnative_observe::metrics::MetricError
+impl core::marker::Sync for rustnative_observe::metrics::MetricError
+impl core::marker::Unpin for rustnative_observe::metrics::MetricError
+impl core::marker::UnsafeUnpin for rustnative_observe::metrics::MetricError
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::metrics::MetricError
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::metrics::MetricError
+pub struct rustnative_observe::Metrics
+impl rustnative_observe::metrics::Metrics
+pub fn rustnative_observe::metrics::Metrics::counter(&self, &'static str, &[rustnative_observe::metrics::Label]) -> core::result::Result<rustnative_observe::metrics::Counter, rustnative_observe::metrics::MetricError>
+pub fn rustnative_observe::metrics::Metrics::histogram(&self, &'static str, &[rustnative_observe::metrics::Label], &[f64]) -> core::result::Result<rustnative_observe::metrics::Histogram, rustnative_observe::metrics::MetricError>
+pub fn rustnative_observe::metrics::Metrics::new() -> Self
+pub fn rustnative_observe::metrics::Metrics::prometheus(&self) -> alloc::string::String
+impl core::clone::Clone for rustnative_observe::metrics::Metrics
+pub fn rustnative_observe::metrics::Metrics::clone(&self) -> Self
+impl core::default::Default for rustnative_observe::metrics::Metrics
+pub fn rustnative_observe::metrics::Metrics::default() -> Self
+impl core::fmt::Debug for rustnative_observe::metrics::Metrics
+pub fn rustnative_observe::metrics::Metrics::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_observe::metrics::Metrics
+impl core::marker::Freeze for rustnative_observe::metrics::Metrics
+impl core::marker::Move for rustnative_observe::metrics::Metrics
+impl core::marker::Send for rustnative_observe::metrics::Metrics
+impl core::marker::Sync for rustnative_observe::metrics::Metrics
+impl core::marker::Unpin for rustnative_observe::metrics::Metrics
+impl core::marker::UnsafeUnpin for rustnative_observe::metrics::Metrics
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::metrics::Metrics
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::metrics::Metrics
+#[non_exhaustive] pub struct rustnative_observe::NotATraceparent
+impl core::clone::Clone for rustnative_observe::trace::NotATraceparent
+pub fn rustnative_observe::trace::NotATraceparent::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_observe::trace::NotATraceparent
+impl core::cmp::PartialEq for rustnative_observe::trace::NotATraceparent
+pub fn rustnative_observe::trace::NotATraceparent::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_observe::trace::NotATraceparent
+impl core::fmt::Debug for rustnative_observe::trace::NotATraceparent
+pub fn rustnative_observe::trace::NotATraceparent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_observe::trace::NotATraceparent
+pub fn rustnative_observe::trace::NotATraceparent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_observe::trace::NotATraceparent
+impl core::marker::StructuralPartialEq for rustnative_observe::trace::NotATraceparent
+impl core::marker::Forget for rustnative_observe::trace::NotATraceparent
+impl core::marker::Freeze for rustnative_observe::trace::NotATraceparent
+impl core::marker::Move for rustnative_observe::trace::NotATraceparent
+impl core::marker::Send for rustnative_observe::trace::NotATraceparent
+impl core::marker::Sync for rustnative_observe::trace::NotATraceparent
+impl core::marker::Unpin for rustnative_observe::trace::NotATraceparent
+impl core::marker::UnsafeUnpin for rustnative_observe::trace::NotATraceparent
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::NotATraceparent
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::NotATraceparent
+pub struct rustnative_observe::OtlpExporter
+impl rustnative_observe::OtlpExporter
+pub async fn rustnative_observe::OtlpExporter::flush(&self, core::time::Duration) -> rustnative_observe::Flushed
+pub fn rustnative_observe::OtlpExporter::lost(&self) -> u64
+pub fn rustnative_observe::OtlpExporter::new(alloc::rcs::arc::Arc<dyn rustnative_core::contracts::HttpService>, &str, &rustnative_observe::trace::Telemetry, alloc::rcs::arc::Arc<dyn rustnative_core::scheduler::executor::Executor>, usize) -> Self
+pub fn rustnative_observe::OtlpExporter::seeded(self, u64) -> Self
+impl core::clone::Clone for rustnative_observe::OtlpExporter
+pub fn rustnative_observe::OtlpExporter::clone(&self) -> Self
+impl rustnative_observe::export::Exporter for rustnative_observe::OtlpExporter
+pub fn rustnative_observe::OtlpExporter::log(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::LogRecord)
+pub fn rustnative_observe::OtlpExporter::span(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::SpanRecord)
+impl core::marker::Forget for rustnative_observe::OtlpExporter
+impl core::marker::Freeze for rustnative_observe::OtlpExporter
+impl core::marker::Move for rustnative_observe::OtlpExporter
+impl core::marker::Send for rustnative_observe::OtlpExporter
+impl core::marker::Sync for rustnative_observe::OtlpExporter
+impl core::marker::Unpin for rustnative_observe::OtlpExporter
+impl core::marker::UnsafeUnpin for rustnative_observe::OtlpExporter
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::OtlpExporter
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_observe::OtlpExporter
+pub struct rustnative_observe::SpanContext
+impl rustnative_observe::trace::SpanContext
+pub fn rustnative_observe::trace::SpanContext::from_traceparent(&str) -> core::option::Option<Self>
+pub const fn rustnative_observe::trace::SpanContext::sampled(&self) -> bool
+pub fn rustnative_observe::trace::SpanContext::span_id(&self) -> &str
+pub fn rustnative_observe::trace::SpanContext::trace_id(&self) -> &str
+pub fn rustnative_observe::trace::SpanContext::traceparent(&self) -> alloc::string::String
+impl core::clone::Clone for rustnative_observe::trace::SpanContext
+pub fn rustnative_observe::trace::SpanContext::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_observe::trace::SpanContext
+impl core::cmp::PartialEq for rustnative_observe::trace::SpanContext
+pub fn rustnative_observe::trace::SpanContext::eq(&self, &Self) -> bool
+impl core::convert::From<rustnative_observe::trace::SpanContext> for alloc::string::String
+pub fn alloc::string::String::from(rustnative_observe::trace::SpanContext) -> Self
+impl core::convert::TryFrom<alloc::string::String> for rustnative_observe::trace::SpanContext
+pub type rustnative_observe::trace::SpanContext::Error = rustnative_observe::trace::NotATraceparent
+pub fn rustnative_observe::trace::SpanContext::try_from(alloc::string::String) -> core::result::Result<Self, Self::Error>
+impl core::fmt::Debug for rustnative_observe::trace::SpanContext
+pub fn rustnative_observe::trace::SpanContext::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_observe::trace::SpanContext
+impl serde_core::ser::Serialize for rustnative_observe::trace::SpanContext
+pub fn rustnative_observe::trace::SpanContext::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_observe::trace::SpanContext
+pub fn rustnative_observe::trace::SpanContext::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_observe::trace::SpanContext
+impl core::marker::Freeze for rustnative_observe::trace::SpanContext
+impl core::marker::Move for rustnative_observe::trace::SpanContext
+impl core::marker::Send for rustnative_observe::trace::SpanContext
+impl core::marker::Sync for rustnative_observe::trace::SpanContext
+impl core::marker::Unpin for rustnative_observe::trace::SpanContext
+impl core::marker::UnsafeUnpin for rustnative_observe::trace::SpanContext
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::SpanContext
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::SpanContext
+pub struct rustnative_observe::SpanRecord
+pub rustnative_observe::SpanRecord::attributes: alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value>
+pub rustnative_observe::SpanRecord::end_ns: u64
+pub rustnative_observe::SpanRecord::error: core::option::Option<alloc::string::String>
+pub rustnative_observe::SpanRecord::kind: rustnative_observe::trace::SpanKind
+pub rustnative_observe::SpanRecord::name: alloc::string::String
+pub rustnative_observe::SpanRecord::parent_id: core::option::Option<alloc::string::String>
+pub rustnative_observe::SpanRecord::span_id: alloc::string::String
+pub rustnative_observe::SpanRecord::start_ns: u64
+pub rustnative_observe::SpanRecord::trace_id: alloc::string::String
+impl core::clone::Clone for rustnative_observe::trace::SpanRecord
+pub fn rustnative_observe::trace::SpanRecord::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_observe::trace::SpanRecord
+pub fn rustnative_observe::trace::SpanRecord::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_observe::trace::SpanRecord
+pub fn rustnative_observe::trace::SpanRecord::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_observe::trace::SpanRecord
+impl serde_core::ser::Serialize for rustnative_observe::trace::SpanRecord
+pub fn rustnative_observe::trace::SpanRecord::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_observe::trace::SpanRecord
+pub fn rustnative_observe::trace::SpanRecord::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_observe::trace::SpanRecord
+impl core::marker::Freeze for rustnative_observe::trace::SpanRecord
+impl core::marker::Move for rustnative_observe::trace::SpanRecord
+impl core::marker::Send for rustnative_observe::trace::SpanRecord
+impl core::marker::Sync for rustnative_observe::trace::SpanRecord
+impl core::marker::Unpin for rustnative_observe::trace::SpanRecord
+impl core::marker::UnsafeUnpin for rustnative_observe::trace::SpanRecord
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::SpanRecord
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::SpanRecord
+pub struct rustnative_observe::StdoutExporter
+impl rustnative_observe::export::StdoutExporter
+pub fn rustnative_observe::export::StdoutExporter::flush(&self, core::time::Duration) -> bool
+pub fn rustnative_observe::export::StdoutExporter::lost(&self) -> u64
+pub fn rustnative_observe::export::StdoutExporter::new() -> core::io::error::Result<Self>
+impl rustnative_observe::export::Exporter for rustnative_observe::export::StdoutExporter
+pub fn rustnative_observe::export::StdoutExporter::log(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::LogRecord)
+pub fn rustnative_observe::export::StdoutExporter::span(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::SpanRecord)
+impl core::marker::Forget for rustnative_observe::export::StdoutExporter
+impl !core::marker::Freeze for rustnative_observe::export::StdoutExporter
+impl core::marker::Move for rustnative_observe::export::StdoutExporter
+impl core::marker::Send for rustnative_observe::export::StdoutExporter
+impl core::marker::Sync for rustnative_observe::export::StdoutExporter
+impl core::marker::Unpin for rustnative_observe::export::StdoutExporter
+impl core::marker::UnsafeUnpin for rustnative_observe::export::StdoutExporter
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::export::StdoutExporter
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_observe::export::StdoutExporter
+pub struct rustnative_observe::Telemetry
+impl rustnative_observe::trace::Telemetry
+pub fn rustnative_observe::trace::Telemetry::consented(&self) -> bool
+pub fn rustnative_observe::trace::Telemetry::from_state(core::option::Option<&serde_json::value::Value>) -> Self
+pub fn rustnative_observe::trace::Telemetry::given(&self) -> core::option::Option<rustnative_observe::trace::Consent>
+pub fn rustnative_observe::trace::Telemetry::granted() -> Self
+pub fn rustnative_observe::trace::Telemetry::set_consent(&self, bool)
+pub fn rustnative_observe::trace::Telemetry::to_state(&self) -> serde_json::value::Value
+impl core::clone::Clone for rustnative_observe::trace::Telemetry
+pub fn rustnative_observe::trace::Telemetry::clone(&self) -> Self
+impl core::default::Default for rustnative_observe::trace::Telemetry
+pub fn rustnative_observe::trace::Telemetry::default() -> Self
+impl core::fmt::Debug for rustnative_observe::trace::Telemetry
+pub fn rustnative_observe::trace::Telemetry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_observe::trace::Telemetry
+impl core::marker::Freeze for rustnative_observe::trace::Telemetry
+impl core::marker::Move for rustnative_observe::trace::Telemetry
+impl core::marker::Send for rustnative_observe::trace::Telemetry
+impl core::marker::Sync for rustnative_observe::trace::Telemetry
+impl core::marker::Unpin for rustnative_observe::trace::Telemetry
+impl core::marker::UnsafeUnpin for rustnative_observe::trace::Telemetry
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::Telemetry
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::Telemetry
+pub struct rustnative_observe::TracedHttp
+impl rustnative_observe::trace::TracedHttp
+pub fn rustnative_observe::trace::TracedHttp::new(alloc::rcs::arc::Arc<dyn rustnative_core::contracts::HttpService>, rustnative_observe::trace::Tracer) -> Self
+pub fn rustnative_observe::trace::TracedHttp::route(&self, &'static str) -> Self
+pub fn rustnative_observe::trace::TracedHttp::within(&self, core::option::Option<rustnative_observe::trace::SpanContext>) -> Self
+impl core::clone::Clone for rustnative_observe::trace::TracedHttp
+pub fn rustnative_observe::trace::TracedHttp::clone(&self) -> Self
+impl rustnative_core::contracts::HttpService for rustnative_observe::trace::TracedHttp
+pub fn rustnative_observe::trace::TracedHttp::execute<'life0, 'async_trait>(&'life0 self, rustnative_core::contracts::HttpRequest) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_core::contracts::HttpResponse, rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+impl core::marker::Forget for rustnative_observe::trace::TracedHttp
+impl core::marker::Freeze for rustnative_observe::trace::TracedHttp
+impl core::marker::Move for rustnative_observe::trace::TracedHttp
+impl core::marker::Send for rustnative_observe::trace::TracedHttp
+impl core::marker::Sync for rustnative_observe::trace::TracedHttp
+impl core::marker::Unpin for rustnative_observe::trace::TracedHttp
+impl core::marker::UnsafeUnpin for rustnative_observe::trace::TracedHttp
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::TracedHttp
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::TracedHttp
+pub struct rustnative_observe::Tracer
+impl rustnative_observe::trace::Tracer
+pub fn rustnative_observe::trace::Tracer::allowing(self, &[&'static str]) -> Self
+pub fn rustnative_observe::trace::Tracer::left_out(&self) -> u64
+pub fn rustnative_observe::trace::Tracer::log(&self, rustnative_observe::trace::Level, &'static str, &[(&'static str, serde_json::value::Value)], core::option::Option<&rustnative_observe::trace::SpanContext>)
+pub fn rustnative_observe::trace::Tracer::lost(&self) -> u64
+pub fn rustnative_observe::trace::Tracer::new(&'static str, &rustnative_observe::trace::Telemetry, alloc::vec::Vec<alloc::boxed::Box<dyn rustnative_observe::export::Exporter>>) -> Self
+pub fn rustnative_observe::trace::Tracer::service(&self) -> &'static str
+pub fn rustnative_observe::trace::Tracer::span(&self, &'static str, core::option::Option<&rustnative_observe::trace::SpanContext>) -> rustnative_observe::trace::ActiveSpan
+pub fn rustnative_observe::trace::Tracer::span_of_kind(&self, &'static str, rustnative_observe::trace::SpanKind, core::option::Option<&rustnative_observe::trace::SpanContext>) -> rustnative_observe::trace::ActiveSpan
+impl core::clone::Clone for rustnative_observe::trace::Tracer
+pub fn rustnative_observe::trace::Tracer::clone(&self) -> Self
+impl core::marker::Forget for rustnative_observe::trace::Tracer
+impl core::marker::Freeze for rustnative_observe::trace::Tracer
+impl core::marker::Move for rustnative_observe::trace::Tracer
+impl core::marker::Send for rustnative_observe::trace::Tracer
+impl core::marker::Sync for rustnative_observe::trace::Tracer
+impl core::marker::Unpin for rustnative_observe::trace::Tracer
+impl core::marker::UnsafeUnpin for rustnative_observe::trace::Tracer
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::Tracer
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::Tracer
+pub trait rustnative_observe::Exporter: core::marker::Send + core::marker::Sync
+pub fn rustnative_observe::Exporter::log(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::LogRecord)
+pub fn rustnative_observe::Exporter::span(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::SpanRecord)
+impl rustnative_observe::export::Exporter for rustnative_observe::OtlpExporter
+pub fn rustnative_observe::OtlpExporter::log(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::LogRecord)
+pub fn rustnative_observe::OtlpExporter::span(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::SpanRecord)
+impl rustnative_observe::export::Exporter for rustnative_observe::export::FileExporter
+pub fn rustnative_observe::export::FileExporter::log(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::LogRecord)
+pub fn rustnative_observe::export::FileExporter::span(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::SpanRecord)
+impl rustnative_observe::export::Exporter for rustnative_observe::export::StdoutExporter
+pub fn rustnative_observe::export::StdoutExporter::log(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::LogRecord)
+pub fn rustnative_observe::export::StdoutExporter::span(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::SpanRecord)
+impl rustnative_observe::export::Exporter for rustnative_observe::memory::MemoryExporter
+pub fn rustnative_observe::memory::MemoryExporter::log(&self, &str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::LogRecord)
+pub fn rustnative_observe::memory::MemoryExporter::span(&self, &str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::SpanRecord)
+impl<E: rustnative_observe::export::Exporter + ?core::marker::Sized> rustnative_observe::export::Exporter for alloc::rcs::arc::Arc<E>
+pub fn alloc::rcs::arc::Arc<E>::log(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::LogRecord)
+pub fn alloc::rcs::arc::Arc<E>::span(&self, &'static str, &rustnative_observe::trace::Consent, &rustnative_observe::trace::SpanRecord)

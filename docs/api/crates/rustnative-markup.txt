@@ -1,0 +1,753 @@
+pub mod rustnative_markup
+pub mod rustnative_markup::ast
+pub enum rustnative_markup::ast::AttrValue
+pub rustnative_markup::ast::AttrValue::Expr(syn::expr::Expr)
+pub rustnative_markup::ast::AttrValue::Flag
+pub rustnative_markup::ast::AttrValue::Lit(syn::lit::Lit)
+impl rustnative_markup::ast::AttrValue
+pub fn rustnative_markup::ast::AttrValue::span(&self) -> proc_macro2::Span
+impl core::clone::Clone for rustnative_markup::ast::AttrValue
+pub fn rustnative_markup::ast::AttrValue::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_markup::ast::AttrValue
+pub fn rustnative_markup::ast::AttrValue::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_markup::ast::AttrValue
+impl core::marker::Freeze for rustnative_markup::ast::AttrValue
+impl core::marker::Move for rustnative_markup::ast::AttrValue
+impl !core::marker::Send for rustnative_markup::ast::AttrValue
+impl !core::marker::Sync for rustnative_markup::ast::AttrValue
+impl core::marker::Unpin for rustnative_markup::ast::AttrValue
+impl core::marker::UnsafeUnpin for rustnative_markup::ast::AttrValue
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::ast::AttrValue
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::ast::AttrValue
+pub enum rustnative_markup::ast::Child
+pub rustnative_markup::ast::Child::Element(rustnative_markup::ast::Element)
+pub rustnative_markup::ast::Child::Expr(syn::expr::Expr)
+pub rustnative_markup::ast::Child::For
+pub rustnative_markup::ast::Child::For::body: alloc::vec::Vec<rustnative_markup::ast::Child>
+pub rustnative_markup::ast::Child::For::expr: syn::expr::Expr
+pub rustnative_markup::ast::Child::For::pat: syn::pat::Pat
+pub rustnative_markup::ast::Child::Fragment(alloc::vec::Vec<rustnative_markup::ast::Child>)
+pub rustnative_markup::ast::Child::If(rustnative_markup::ast::IfChild)
+pub rustnative_markup::ast::Child::Match
+pub rustnative_markup::ast::Child::Match::arms: alloc::vec::Vec<rustnative_markup::ast::MatchArm>
+pub rustnative_markup::ast::Child::Match::expr: syn::expr::Expr
+impl core::clone::Clone for rustnative_markup::ast::Child
+pub fn rustnative_markup::ast::Child::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_markup::ast::Child
+pub fn rustnative_markup::ast::Child::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_markup::ast::Child
+impl core::marker::Freeze for rustnative_markup::ast::Child
+impl core::marker::Move for rustnative_markup::ast::Child
+impl !core::marker::Send for rustnative_markup::ast::Child
+impl !core::marker::Sync for rustnative_markup::ast::Child
+impl core::marker::Unpin for rustnative_markup::ast::Child
+impl core::marker::UnsafeUnpin for rustnative_markup::ast::Child
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::ast::Child
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::ast::Child
+pub enum rustnative_markup::ast::ElseBranch
+pub rustnative_markup::ast::ElseBranch::Block(alloc::vec::Vec<rustnative_markup::ast::Child>)
+pub rustnative_markup::ast::ElseBranch::If(rustnative_markup::ast::IfChild)
+impl core::clone::Clone for rustnative_markup::ast::ElseBranch
+pub fn rustnative_markup::ast::ElseBranch::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_markup::ast::ElseBranch
+pub fn rustnative_markup::ast::ElseBranch::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_markup::ast::ElseBranch
+impl core::marker::Freeze for rustnative_markup::ast::ElseBranch
+impl core::marker::Move for rustnative_markup::ast::ElseBranch
+impl !core::marker::Send for rustnative_markup::ast::ElseBranch
+impl !core::marker::Sync for rustnative_markup::ast::ElseBranch
+impl core::marker::Unpin for rustnative_markup::ast::ElseBranch
+impl core::marker::UnsafeUnpin for rustnative_markup::ast::ElseBranch
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::ast::ElseBranch
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::ast::ElseBranch
+pub struct rustnative_markup::ast::Attr
+pub rustnative_markup::ast::Attr::name: proc_macro2::Ident
+pub rustnative_markup::ast::Attr::value: rustnative_markup::ast::AttrValue
+impl core::clone::Clone for rustnative_markup::ast::Attr
+pub fn rustnative_markup::ast::Attr::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_markup::ast::Attr
+pub fn rustnative_markup::ast::Attr::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_markup::ast::Attr
+impl core::marker::Freeze for rustnative_markup::ast::Attr
+impl core::marker::Move for rustnative_markup::ast::Attr
+impl !core::marker::Send for rustnative_markup::ast::Attr
+impl !core::marker::Sync for rustnative_markup::ast::Attr
+impl core::marker::Unpin for rustnative_markup::ast::Attr
+impl core::marker::UnsafeUnpin for rustnative_markup::ast::Attr
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::ast::Attr
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::ast::Attr
+pub struct rustnative_markup::ast::Element
+pub rustnative_markup::ast::Element::attrs: alloc::vec::Vec<rustnative_markup::ast::Attr>
+pub rustnative_markup::ast::Element::children: alloc::vec::Vec<rustnative_markup::ast::Child>
+pub rustnative_markup::ast::Element::close_span: proc_macro2::Span
+pub rustnative_markup::ast::Element::name: syn::path::Path
+pub rustnative_markup::ast::Element::open_span: proc_macro2::Span
+pub rustnative_markup::ast::Element::self_closing: bool
+pub rustnative_markup::ast::Element::spreads: alloc::vec::Vec<syn::expr::Expr>
+impl rustnative_markup::ast::Element
+pub fn rustnative_markup::ast::Element::attr(&self, &str) -> core::option::Option<&rustnative_markup::ast::Attr>
+pub fn rustnative_markup::ast::Element::name_string(&self) -> alloc::string::String
+impl core::clone::Clone for rustnative_markup::ast::Element
+pub fn rustnative_markup::ast::Element::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_markup::ast::Element
+pub fn rustnative_markup::ast::Element::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_markup::ast::Element
+impl core::marker::Freeze for rustnative_markup::ast::Element
+impl core::marker::Move for rustnative_markup::ast::Element
+impl !core::marker::Send for rustnative_markup::ast::Element
+impl !core::marker::Sync for rustnative_markup::ast::Element
+impl core::marker::Unpin for rustnative_markup::ast::Element
+impl core::marker::UnsafeUnpin for rustnative_markup::ast::Element
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::ast::Element
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::ast::Element
+pub struct rustnative_markup::ast::IfChild
+pub rustnative_markup::ast::IfChild::cond: syn::expr::Expr
+pub rustnative_markup::ast::IfChild::otherwise: core::option::Option<alloc::boxed::Box<rustnative_markup::ast::ElseBranch>>
+pub rustnative_markup::ast::IfChild::then: alloc::vec::Vec<rustnative_markup::ast::Child>
+impl core::clone::Clone for rustnative_markup::ast::IfChild
+pub fn rustnative_markup::ast::IfChild::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_markup::ast::IfChild
+pub fn rustnative_markup::ast::IfChild::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_markup::ast::IfChild
+impl core::marker::Freeze for rustnative_markup::ast::IfChild
+impl core::marker::Move for rustnative_markup::ast::IfChild
+impl !core::marker::Send for rustnative_markup::ast::IfChild
+impl !core::marker::Sync for rustnative_markup::ast::IfChild
+impl core::marker::Unpin for rustnative_markup::ast::IfChild
+impl core::marker::UnsafeUnpin for rustnative_markup::ast::IfChild
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::ast::IfChild
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::ast::IfChild
+pub struct rustnative_markup::ast::Markup
+pub rustnative_markup::ast::Markup::context: core::option::Option<syn::expr::Expr>
+pub rustnative_markup::ast::Markup::root: rustnative_markup::ast::Element
+impl core::clone::Clone for rustnative_markup::ast::Markup
+pub fn rustnative_markup::ast::Markup::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_markup::ast::Markup
+pub fn rustnative_markup::ast::Markup::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_markup::ast::Markup
+impl core::marker::Freeze for rustnative_markup::ast::Markup
+impl core::marker::Move for rustnative_markup::ast::Markup
+impl !core::marker::Send for rustnative_markup::ast::Markup
+impl !core::marker::Sync for rustnative_markup::ast::Markup
+impl core::marker::Unpin for rustnative_markup::ast::Markup
+impl core::marker::UnsafeUnpin for rustnative_markup::ast::Markup
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::ast::Markup
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::ast::Markup
+pub struct rustnative_markup::ast::MatchArm
+pub rustnative_markup::ast::MatchArm::body: alloc::vec::Vec<rustnative_markup::ast::Child>
+pub rustnative_markup::ast::MatchArm::guard: core::option::Option<syn::expr::Expr>
+pub rustnative_markup::ast::MatchArm::pat: syn::pat::Pat
+impl core::clone::Clone for rustnative_markup::ast::MatchArm
+pub fn rustnative_markup::ast::MatchArm::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_markup::ast::MatchArm
+pub fn rustnative_markup::ast::MatchArm::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_markup::ast::MatchArm
+impl core::marker::Freeze for rustnative_markup::ast::MatchArm
+impl core::marker::Move for rustnative_markup::ast::MatchArm
+impl !core::marker::Send for rustnative_markup::ast::MatchArm
+impl !core::marker::Sync for rustnative_markup::ast::MatchArm
+impl core::marker::Unpin for rustnative_markup::ast::MatchArm
+impl core::marker::UnsafeUnpin for rustnative_markup::ast::MatchArm
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::ast::MatchArm
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::ast::MatchArm
+pub fn rustnative_markup::ast::contains_component(&rustnative_markup::ast::Element) -> bool
+pub fn rustnative_markup::ast::first_component(&rustnative_markup::ast::Element) -> core::option::Option<&rustnative_markup::ast::Element>
+pub fn rustnative_markup::ast::rust_expressions(&rustnative_markup::ast::Element) -> alloc::vec::Vec<&syn::expr::Expr>
+pub mod rustnative_markup::format
+pub struct rustnative_markup::format::Comment<'a>
+pub rustnative_markup::format::Comment::end: usize
+pub rustnative_markup::format::Comment::start: usize
+pub rustnative_markup::format::Comment::text: &'a str
+pub rustnative_markup::format::Comment::trailing: bool
+impl<'a> core::clone::Clone for rustnative_markup::format::Comment<'a>
+pub fn rustnative_markup::format::Comment<'a>::clone(&self) -> Self
+impl<'a> core::cmp::Eq for rustnative_markup::format::Comment<'a>
+impl<'a> core::cmp::PartialEq for rustnative_markup::format::Comment<'a>
+pub fn rustnative_markup::format::Comment<'a>::eq(&self, &Self) -> bool
+impl<'a> core::fmt::Debug for rustnative_markup::format::Comment<'a>
+pub fn rustnative_markup::format::Comment<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::StructuralPartialEq for rustnative_markup::format::Comment<'a>
+impl<'a> core::marker::Forget for rustnative_markup::format::Comment<'a>
+impl<'a> core::marker::Freeze for rustnative_markup::format::Comment<'a>
+impl<'a> core::marker::Move for rustnative_markup::format::Comment<'a>
+impl<'a> core::marker::Send for rustnative_markup::format::Comment<'a>
+impl<'a> core::marker::Sync for rustnative_markup::format::Comment<'a>
+impl<'a> core::marker::Unpin for rustnative_markup::format::Comment<'a>
+impl<'a> core::marker::UnsafeUnpin for rustnative_markup::format::Comment<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::format::Comment<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for rustnative_markup::format::Comment<'a>
+pub const rustnative_markup::format::MAX_WIDTH: usize
+pub fn rustnative_markup::format::comments(&str) -> core::option::Option<alloc::vec::Vec<rustnative_markup::format::Comment<'_>>>
+pub fn rustnative_markup::format::element_span(&rustnative_markup::ast::Element) -> proc_macro2::Span
+pub fn rustnative_markup::format::format_element_at(&rustnative_markup::ast::Element, &str, usize) -> alloc::string::String
+pub fn rustnative_markup::format::format_markup(&rustnative_markup::ast::Markup, &str, usize) -> alloc::string::String
+pub fn rustnative_markup::format::format_markup_within(&rustnative_markup::ast::Markup, &str, core::ops::range::Range<usize>, usize) -> alloc::string::String
+pub mod rustnative_markup::incremental
+pub struct rustnative_markup::incremental::Lowering
+impl rustnative_markup::incremental::Lowering
+pub fn rustnative_markup::incremental::Lowering::new(&str, rustnative_markup::rsx_file::CompileOptions) -> core::result::Result<Self, alloc::vec::Vec<rustnative_markup::rsx_file::RsxError>>
+pub fn rustnative_markup::incremental::Lowering::output(&self) -> rustnative_markup::rsx_file::RsxOutput
+pub fn rustnative_markup::incremental::Lowering::update(&mut self, &str) -> core::result::Result<(), alloc::vec::Vec<rustnative_markup::rsx_file::RsxError>>
+impl core::clone::Clone for rustnative_markup::incremental::Lowering
+pub fn rustnative_markup::incremental::Lowering::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_markup::incremental::Lowering
+pub fn rustnative_markup::incremental::Lowering::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_markup::incremental::Lowering
+impl core::marker::Freeze for rustnative_markup::incremental::Lowering
+impl core::marker::Move for rustnative_markup::incremental::Lowering
+impl core::marker::Send for rustnative_markup::incremental::Lowering
+impl core::marker::Sync for rustnative_markup::incremental::Lowering
+impl core::marker::Unpin for rustnative_markup::incremental::Lowering
+impl core::marker::UnsafeUnpin for rustnative_markup::incremental::Lowering
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::incremental::Lowering
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::incremental::Lowering
+pub mod rustnative_markup::lower
+pub fn rustnative_markup::lower::lower(&rustnative_markup::ast::Markup) -> syn::error::Result<proc_macro2::TokenStream>
+pub mod rustnative_markup::parse
+pub const rustnative_markup::parse::MAX_DEPTH: usize
+pub const rustnative_markup::parse::RUST_GROUP_COST: usize
+pub fn rustnative_markup::parse::parse_leading_element(proc_macro2::TokenStream) -> syn::error::Result<(rustnative_markup::ast::Element, proc_macro2::TokenStream)>
+pub fn rustnative_markup::parse::parse_markup(proc_macro2::TokenStream) -> syn::error::Result<rustnative_markup::ast::Markup>
+pub mod rustnative_markup::rsx_file
+pub struct rustnative_markup::rsx_file::CompileOptions
+pub rustnative_markup::rsx_file::CompileOptions::source_path: std::path::PathBuf
+pub rustnative_markup::rsx_file::CompileOptions::src_root: std::path::PathBuf
+pub rustnative_markup::rsx_file::CompileOptions::wrapper: core::option::Option<alloc::string::String>
+impl core::clone::Clone for rustnative_markup::rsx_file::CompileOptions
+pub fn rustnative_markup::rsx_file::CompileOptions::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_markup::rsx_file::CompileOptions
+pub fn rustnative_markup::rsx_file::CompileOptions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_markup::rsx_file::CompileOptions
+impl core::marker::Freeze for rustnative_markup::rsx_file::CompileOptions
+impl core::marker::Move for rustnative_markup::rsx_file::CompileOptions
+impl core::marker::Send for rustnative_markup::rsx_file::CompileOptions
+impl core::marker::Sync for rustnative_markup::rsx_file::CompileOptions
+impl core::marker::Unpin for rustnative_markup::rsx_file::CompileOptions
+impl core::marker::UnsafeUnpin for rustnative_markup::rsx_file::CompileOptions
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::rsx_file::CompileOptions
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::rsx_file::CompileOptions
+pub struct rustnative_markup::rsx_file::RsxError
+pub rustnative_markup::rsx_file::RsxError::column: usize
+pub rustnative_markup::rsx_file::RsxError::line: usize
+pub rustnative_markup::rsx_file::RsxError::message: alloc::string::String
+impl core::clone::Clone for rustnative_markup::rsx_file::RsxError
+pub fn rustnative_markup::rsx_file::RsxError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_markup::rsx_file::RsxError
+impl core::cmp::PartialEq for rustnative_markup::rsx_file::RsxError
+pub fn rustnative_markup::rsx_file::RsxError::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_markup::rsx_file::RsxError
+pub fn rustnative_markup::rsx_file::RsxError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_markup::rsx_file::RsxError
+pub fn rustnative_markup::rsx_file::RsxError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_markup::rsx_file::RsxError
+impl core::marker::Forget for rustnative_markup::rsx_file::RsxError
+impl core::marker::Freeze for rustnative_markup::rsx_file::RsxError
+impl core::marker::Move for rustnative_markup::rsx_file::RsxError
+impl core::marker::Send for rustnative_markup::rsx_file::RsxError
+impl core::marker::Sync for rustnative_markup::rsx_file::RsxError
+impl core::marker::Unpin for rustnative_markup::rsx_file::RsxError
+impl core::marker::UnsafeUnpin for rustnative_markup::rsx_file::RsxError
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::rsx_file::RsxError
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::rsx_file::RsxError
+pub struct rustnative_markup::rsx_file::RsxOutput
+pub rustnative_markup::rsx_file::RsxOutput::code: alloc::string::String
+pub rustnative_markup::rsx_file::RsxOutput::map: rustnative_markup::rsx_file::SourceMap
+impl core::clone::Clone for rustnative_markup::rsx_file::RsxOutput
+pub fn rustnative_markup::rsx_file::RsxOutput::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_markup::rsx_file::RsxOutput
+impl core::cmp::PartialEq for rustnative_markup::rsx_file::RsxOutput
+pub fn rustnative_markup::rsx_file::RsxOutput::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_markup::rsx_file::RsxOutput
+pub fn rustnative_markup::rsx_file::RsxOutput::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_markup::rsx_file::RsxOutput
+impl core::marker::Forget for rustnative_markup::rsx_file::RsxOutput
+impl core::marker::Freeze for rustnative_markup::rsx_file::RsxOutput
+impl core::marker::Move for rustnative_markup::rsx_file::RsxOutput
+impl core::marker::Send for rustnative_markup::rsx_file::RsxOutput
+impl core::marker::Sync for rustnative_markup::rsx_file::RsxOutput
+impl core::marker::Unpin for rustnative_markup::rsx_file::RsxOutput
+impl core::marker::UnsafeUnpin for rustnative_markup::rsx_file::RsxOutput
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::rsx_file::RsxOutput
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::rsx_file::RsxOutput
+pub struct rustnative_markup::rsx_file::SourceMap
+pub rustnative_markup::rsx_file::SourceMap::lines: alloc::collections::btree::map::BTreeMap<usize, alloc::vec::Vec<(usize, isize)>>
+pub rustnative_markup::rsx_file::SourceMap::source: alloc::string::String
+impl rustnative_markup::rsx_file::SourceMap
+pub fn rustnative_markup::rsx_file::SourceMap::from_json(&str) -> core::option::Option<Self>
+pub fn rustnative_markup::rsx_file::SourceMap::to_json(&self) -> alloc::string::String
+pub fn rustnative_markup::rsx_file::SourceMap::to_lowered(&self, usize, usize) -> (usize, usize)
+pub fn rustnative_markup::rsx_file::SourceMap::to_source(&self, usize, usize) -> (usize, usize)
+impl core::clone::Clone for rustnative_markup::rsx_file::SourceMap
+pub fn rustnative_markup::rsx_file::SourceMap::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_markup::rsx_file::SourceMap
+impl core::cmp::PartialEq for rustnative_markup::rsx_file::SourceMap
+pub fn rustnative_markup::rsx_file::SourceMap::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_markup::rsx_file::SourceMap
+pub fn rustnative_markup::rsx_file::SourceMap::default() -> Self
+impl core::fmt::Debug for rustnative_markup::rsx_file::SourceMap
+pub fn rustnative_markup::rsx_file::SourceMap::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_markup::rsx_file::SourceMap
+impl serde_core::ser::Serialize for rustnative_markup::rsx_file::SourceMap
+pub fn rustnative_markup::rsx_file::SourceMap::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_markup::rsx_file::SourceMap
+pub fn rustnative_markup::rsx_file::SourceMap::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_markup::rsx_file::SourceMap
+impl core::marker::Freeze for rustnative_markup::rsx_file::SourceMap
+impl core::marker::Move for rustnative_markup::rsx_file::SourceMap
+impl core::marker::Send for rustnative_markup::rsx_file::SourceMap
+impl core::marker::Sync for rustnative_markup::rsx_file::SourceMap
+impl core::marker::Unpin for rustnative_markup::rsx_file::SourceMap
+impl core::marker::UnsafeUnpin for rustnative_markup::rsx_file::SourceMap
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::rsx_file::SourceMap
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::rsx_file::SourceMap
+pub fn rustnative_markup::rsx_file::compile(&str, &rustnative_markup::rsx_file::CompileOptions) -> core::result::Result<rustnative_markup::rsx_file::RsxOutput, alloc::vec::Vec<rustnative_markup::rsx_file::RsxError>>
+pub mod rustnative_markup::table
+pub enum rustnative_markup::table::AttrKind
+pub rustnative_markup::table::AttrKind::Argument
+pub rustnative_markup::table::AttrKind::Container
+pub rustnative_markup::table::AttrKind::Key
+pub rustnative_markup::table::AttrKind::Layout
+pub rustnative_markup::table::AttrKind::Modifier
+impl core::clone::Clone for rustnative_markup::table::AttrKind
+pub fn rustnative_markup::table::AttrKind::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_markup::table::AttrKind
+impl core::cmp::PartialEq for rustnative_markup::table::AttrKind
+pub fn rustnative_markup::table::AttrKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_markup::table::AttrKind
+pub fn rustnative_markup::table::AttrKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_markup::table::AttrKind
+impl core::marker::StructuralPartialEq for rustnative_markup::table::AttrKind
+impl core::marker::Forget for rustnative_markup::table::AttrKind
+impl core::marker::Freeze for rustnative_markup::table::AttrKind
+impl core::marker::Move for rustnative_markup::table::AttrKind
+impl core::marker::Send for rustnative_markup::table::AttrKind
+impl core::marker::Sync for rustnative_markup::table::AttrKind
+impl core::marker::Unpin for rustnative_markup::table::AttrKind
+impl core::marker::UnsafeUnpin for rustnative_markup::table::AttrKind
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::table::AttrKind
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::table::AttrKind
+pub enum rustnative_markup::table::Constructor
+pub rustnative_markup::table::Constructor::Button
+pub rustnative_markup::table::Constructor::Canvas
+pub rustnative_markup::table::Constructor::Checkbox
+pub rustnative_markup::table::Constructor::Column
+pub rustnative_markup::table::Constructor::DatePicker
+pub rustnative_markup::table::Constructor::Foreign
+pub rustnative_markup::table::Constructor::Grid
+pub rustnative_markup::table::Constructor::Image
+pub rustnative_markup::table::Constructor::Label
+pub rustnative_markup::table::Constructor::Link
+pub rustnative_markup::table::Constructor::ListBox
+pub rustnative_markup::table::Constructor::MultilineText
+pub rustnative_markup::table::Constructor::Progress
+pub rustnative_markup::table::Constructor::Radio
+pub rustnative_markup::table::Constructor::Row
+pub rustnative_markup::table::Constructor::Select
+pub rustnative_markup::table::Constructor::Separator
+pub rustnative_markup::table::Constructor::Slider
+pub rustnative_markup::table::Constructor::Spinner
+pub rustnative_markup::table::Constructor::Surface
+pub rustnative_markup::table::Constructor::TabBar
+pub rustnative_markup::table::Constructor::TextInput
+pub rustnative_markup::table::Constructor::Toggle
+pub rustnative_markup::table::Constructor::VirtualList
+impl core::clone::Clone for rustnative_markup::table::Constructor
+pub fn rustnative_markup::table::Constructor::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_markup::table::Constructor
+impl core::cmp::PartialEq for rustnative_markup::table::Constructor
+pub fn rustnative_markup::table::Constructor::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_markup::table::Constructor
+pub fn rustnative_markup::table::Constructor::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_markup::table::Constructor
+impl core::marker::StructuralPartialEq for rustnative_markup::table::Constructor
+impl core::marker::Forget for rustnative_markup::table::Constructor
+impl core::marker::Freeze for rustnative_markup::table::Constructor
+impl core::marker::Move for rustnative_markup::table::Constructor
+impl core::marker::Send for rustnative_markup::table::Constructor
+impl core::marker::Sync for rustnative_markup::table::Constructor
+impl core::marker::Unpin for rustnative_markup::table::Constructor
+impl core::marker::UnsafeUnpin for rustnative_markup::table::Constructor
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::table::Constructor
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::table::Constructor
+pub struct rustnative_markup::table::AttrSpec
+pub rustnative_markup::table::AttrSpec::flag: bool
+pub rustnative_markup::table::AttrSpec::kind: rustnative_markup::table::AttrKind
+pub rustnative_markup::table::AttrSpec::method: &'static str
+pub rustnative_markup::table::AttrSpec::name: &'static str
+pub rustnative_markup::table::AttrSpec::required: bool
+impl core::clone::Clone for rustnative_markup::table::AttrSpec
+pub fn rustnative_markup::table::AttrSpec::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_markup::table::AttrSpec
+impl core::cmp::PartialEq for rustnative_markup::table::AttrSpec
+pub fn rustnative_markup::table::AttrSpec::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_markup::table::AttrSpec
+pub fn rustnative_markup::table::AttrSpec::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_markup::table::AttrSpec
+impl core::marker::StructuralPartialEq for rustnative_markup::table::AttrSpec
+impl core::marker::Forget for rustnative_markup::table::AttrSpec
+impl core::marker::Freeze for rustnative_markup::table::AttrSpec
+impl core::marker::Move for rustnative_markup::table::AttrSpec
+impl core::marker::Send for rustnative_markup::table::AttrSpec
+impl core::marker::Sync for rustnative_markup::table::AttrSpec
+impl core::marker::Unpin for rustnative_markup::table::AttrSpec
+impl core::marker::UnsafeUnpin for rustnative_markup::table::AttrSpec
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::table::AttrSpec
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::table::AttrSpec
+pub struct rustnative_markup::table::ElementSpec
+pub rustnative_markup::table::ElementSpec::attrs: alloc::vec::Vec<rustnative_markup::table::AttrSpec>
+pub rustnative_markup::table::ElementSpec::children: bool
+pub rustnative_markup::table::ElementSpec::constructor: rustnative_markup::table::Constructor
+pub rustnative_markup::table::ElementSpec::name: &'static str
+impl core::clone::Clone for rustnative_markup::table::ElementSpec
+pub fn rustnative_markup::table::ElementSpec::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_markup::table::ElementSpec
+impl core::cmp::PartialEq for rustnative_markup::table::ElementSpec
+pub fn rustnative_markup::table::ElementSpec::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_markup::table::ElementSpec
+pub fn rustnative_markup::table::ElementSpec::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_markup::table::ElementSpec
+impl core::marker::Forget for rustnative_markup::table::ElementSpec
+impl core::marker::Freeze for rustnative_markup::table::ElementSpec
+impl core::marker::Move for rustnative_markup::table::ElementSpec
+impl core::marker::Send for rustnative_markup::table::ElementSpec
+impl core::marker::Sync for rustnative_markup::table::ElementSpec
+impl core::marker::Unpin for rustnative_markup::table::ElementSpec
+impl core::marker::UnsafeUnpin for rustnative_markup::table::ElementSpec
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::table::ElementSpec
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::table::ElementSpec
+pub fn rustnative_markup::table::element_spec(&str) -> core::option::Option<rustnative_markup::table::ElementSpec>
+pub fn rustnative_markup::table::element_table() -> alloc::vec::Vec<rustnative_markup::table::ElementSpec>
+pub fn rustnative_markup::table::is_builtin(&str) -> bool
+pub fn rustnative_markup::table::nearest<'a>(&str, impl core::iter::traits::collect::IntoIterator<Item = &'a str>) -> core::option::Option<&'a str>
+pub enum rustnative_markup::AttrKind
+pub rustnative_markup::AttrKind::Argument
+pub rustnative_markup::AttrKind::Container
+pub rustnative_markup::AttrKind::Key
+pub rustnative_markup::AttrKind::Layout
+pub rustnative_markup::AttrKind::Modifier
+impl core::clone::Clone for rustnative_markup::table::AttrKind
+pub fn rustnative_markup::table::AttrKind::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_markup::table::AttrKind
+impl core::cmp::PartialEq for rustnative_markup::table::AttrKind
+pub fn rustnative_markup::table::AttrKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_markup::table::AttrKind
+pub fn rustnative_markup::table::AttrKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_markup::table::AttrKind
+impl core::marker::StructuralPartialEq for rustnative_markup::table::AttrKind
+impl core::marker::Forget for rustnative_markup::table::AttrKind
+impl core::marker::Freeze for rustnative_markup::table::AttrKind
+impl core::marker::Move for rustnative_markup::table::AttrKind
+impl core::marker::Send for rustnative_markup::table::AttrKind
+impl core::marker::Sync for rustnative_markup::table::AttrKind
+impl core::marker::Unpin for rustnative_markup::table::AttrKind
+impl core::marker::UnsafeUnpin for rustnative_markup::table::AttrKind
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::table::AttrKind
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::table::AttrKind
+pub enum rustnative_markup::AttrValue
+pub rustnative_markup::AttrValue::Expr(syn::expr::Expr)
+pub rustnative_markup::AttrValue::Flag
+pub rustnative_markup::AttrValue::Lit(syn::lit::Lit)
+impl rustnative_markup::ast::AttrValue
+pub fn rustnative_markup::ast::AttrValue::span(&self) -> proc_macro2::Span
+impl core::clone::Clone for rustnative_markup::ast::AttrValue
+pub fn rustnative_markup::ast::AttrValue::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_markup::ast::AttrValue
+pub fn rustnative_markup::ast::AttrValue::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_markup::ast::AttrValue
+impl core::marker::Freeze for rustnative_markup::ast::AttrValue
+impl core::marker::Move for rustnative_markup::ast::AttrValue
+impl !core::marker::Send for rustnative_markup::ast::AttrValue
+impl !core::marker::Sync for rustnative_markup::ast::AttrValue
+impl core::marker::Unpin for rustnative_markup::ast::AttrValue
+impl core::marker::UnsafeUnpin for rustnative_markup::ast::AttrValue
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::ast::AttrValue
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::ast::AttrValue
+pub enum rustnative_markup::Child
+pub rustnative_markup::Child::Element(rustnative_markup::ast::Element)
+pub rustnative_markup::Child::Expr(syn::expr::Expr)
+pub rustnative_markup::Child::For
+pub rustnative_markup::Child::For::body: alloc::vec::Vec<rustnative_markup::ast::Child>
+pub rustnative_markup::Child::For::expr: syn::expr::Expr
+pub rustnative_markup::Child::For::pat: syn::pat::Pat
+pub rustnative_markup::Child::Fragment(alloc::vec::Vec<rustnative_markup::ast::Child>)
+pub rustnative_markup::Child::If(rustnative_markup::ast::IfChild)
+pub rustnative_markup::Child::Match
+pub rustnative_markup::Child::Match::arms: alloc::vec::Vec<rustnative_markup::ast::MatchArm>
+pub rustnative_markup::Child::Match::expr: syn::expr::Expr
+impl core::clone::Clone for rustnative_markup::ast::Child
+pub fn rustnative_markup::ast::Child::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_markup::ast::Child
+pub fn rustnative_markup::ast::Child::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_markup::ast::Child
+impl core::marker::Freeze for rustnative_markup::ast::Child
+impl core::marker::Move for rustnative_markup::ast::Child
+impl !core::marker::Send for rustnative_markup::ast::Child
+impl !core::marker::Sync for rustnative_markup::ast::Child
+impl core::marker::Unpin for rustnative_markup::ast::Child
+impl core::marker::UnsafeUnpin for rustnative_markup::ast::Child
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::ast::Child
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::ast::Child
+pub enum rustnative_markup::Constructor
+pub rustnative_markup::Constructor::Button
+pub rustnative_markup::Constructor::Canvas
+pub rustnative_markup::Constructor::Checkbox
+pub rustnative_markup::Constructor::Column
+pub rustnative_markup::Constructor::DatePicker
+pub rustnative_markup::Constructor::Foreign
+pub rustnative_markup::Constructor::Grid
+pub rustnative_markup::Constructor::Image
+pub rustnative_markup::Constructor::Label
+pub rustnative_markup::Constructor::Link
+pub rustnative_markup::Constructor::ListBox
+pub rustnative_markup::Constructor::MultilineText
+pub rustnative_markup::Constructor::Progress
+pub rustnative_markup::Constructor::Radio
+pub rustnative_markup::Constructor::Row
+pub rustnative_markup::Constructor::Select
+pub rustnative_markup::Constructor::Separator
+pub rustnative_markup::Constructor::Slider
+pub rustnative_markup::Constructor::Spinner
+pub rustnative_markup::Constructor::Surface
+pub rustnative_markup::Constructor::TabBar
+pub rustnative_markup::Constructor::TextInput
+pub rustnative_markup::Constructor::Toggle
+pub rustnative_markup::Constructor::VirtualList
+impl core::clone::Clone for rustnative_markup::table::Constructor
+pub fn rustnative_markup::table::Constructor::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_markup::table::Constructor
+impl core::cmp::PartialEq for rustnative_markup::table::Constructor
+pub fn rustnative_markup::table::Constructor::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_markup::table::Constructor
+pub fn rustnative_markup::table::Constructor::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_markup::table::Constructor
+impl core::marker::StructuralPartialEq for rustnative_markup::table::Constructor
+impl core::marker::Forget for rustnative_markup::table::Constructor
+impl core::marker::Freeze for rustnative_markup::table::Constructor
+impl core::marker::Move for rustnative_markup::table::Constructor
+impl core::marker::Send for rustnative_markup::table::Constructor
+impl core::marker::Sync for rustnative_markup::table::Constructor
+impl core::marker::Unpin for rustnative_markup::table::Constructor
+impl core::marker::UnsafeUnpin for rustnative_markup::table::Constructor
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::table::Constructor
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::table::Constructor
+pub struct rustnative_markup::Attr
+pub rustnative_markup::Attr::name: proc_macro2::Ident
+pub rustnative_markup::Attr::value: rustnative_markup::ast::AttrValue
+impl core::clone::Clone for rustnative_markup::ast::Attr
+pub fn rustnative_markup::ast::Attr::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_markup::ast::Attr
+pub fn rustnative_markup::ast::Attr::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_markup::ast::Attr
+impl core::marker::Freeze for rustnative_markup::ast::Attr
+impl core::marker::Move for rustnative_markup::ast::Attr
+impl !core::marker::Send for rustnative_markup::ast::Attr
+impl !core::marker::Sync for rustnative_markup::ast::Attr
+impl core::marker::Unpin for rustnative_markup::ast::Attr
+impl core::marker::UnsafeUnpin for rustnative_markup::ast::Attr
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::ast::Attr
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::ast::Attr
+pub struct rustnative_markup::AttrSpec
+pub rustnative_markup::AttrSpec::flag: bool
+pub rustnative_markup::AttrSpec::kind: rustnative_markup::table::AttrKind
+pub rustnative_markup::AttrSpec::method: &'static str
+pub rustnative_markup::AttrSpec::name: &'static str
+pub rustnative_markup::AttrSpec::required: bool
+impl core::clone::Clone for rustnative_markup::table::AttrSpec
+pub fn rustnative_markup::table::AttrSpec::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_markup::table::AttrSpec
+impl core::cmp::PartialEq for rustnative_markup::table::AttrSpec
+pub fn rustnative_markup::table::AttrSpec::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_markup::table::AttrSpec
+pub fn rustnative_markup::table::AttrSpec::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_markup::table::AttrSpec
+impl core::marker::StructuralPartialEq for rustnative_markup::table::AttrSpec
+impl core::marker::Forget for rustnative_markup::table::AttrSpec
+impl core::marker::Freeze for rustnative_markup::table::AttrSpec
+impl core::marker::Move for rustnative_markup::table::AttrSpec
+impl core::marker::Send for rustnative_markup::table::AttrSpec
+impl core::marker::Sync for rustnative_markup::table::AttrSpec
+impl core::marker::Unpin for rustnative_markup::table::AttrSpec
+impl core::marker::UnsafeUnpin for rustnative_markup::table::AttrSpec
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::table::AttrSpec
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::table::AttrSpec
+pub struct rustnative_markup::CompileOptions
+pub rustnative_markup::CompileOptions::source_path: std::path::PathBuf
+pub rustnative_markup::CompileOptions::src_root: std::path::PathBuf
+pub rustnative_markup::CompileOptions::wrapper: core::option::Option<alloc::string::String>
+impl core::clone::Clone for rustnative_markup::rsx_file::CompileOptions
+pub fn rustnative_markup::rsx_file::CompileOptions::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_markup::rsx_file::CompileOptions
+pub fn rustnative_markup::rsx_file::CompileOptions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_markup::rsx_file::CompileOptions
+impl core::marker::Freeze for rustnative_markup::rsx_file::CompileOptions
+impl core::marker::Move for rustnative_markup::rsx_file::CompileOptions
+impl core::marker::Send for rustnative_markup::rsx_file::CompileOptions
+impl core::marker::Sync for rustnative_markup::rsx_file::CompileOptions
+impl core::marker::Unpin for rustnative_markup::rsx_file::CompileOptions
+impl core::marker::UnsafeUnpin for rustnative_markup::rsx_file::CompileOptions
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::rsx_file::CompileOptions
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::rsx_file::CompileOptions
+pub struct rustnative_markup::Element
+pub rustnative_markup::Element::attrs: alloc::vec::Vec<rustnative_markup::ast::Attr>
+pub rustnative_markup::Element::children: alloc::vec::Vec<rustnative_markup::ast::Child>
+pub rustnative_markup::Element::close_span: proc_macro2::Span
+pub rustnative_markup::Element::name: syn::path::Path
+pub rustnative_markup::Element::open_span: proc_macro2::Span
+pub rustnative_markup::Element::self_closing: bool
+pub rustnative_markup::Element::spreads: alloc::vec::Vec<syn::expr::Expr>
+impl rustnative_markup::ast::Element
+pub fn rustnative_markup::ast::Element::attr(&self, &str) -> core::option::Option<&rustnative_markup::ast::Attr>
+pub fn rustnative_markup::ast::Element::name_string(&self) -> alloc::string::String
+impl core::clone::Clone for rustnative_markup::ast::Element
+pub fn rustnative_markup::ast::Element::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_markup::ast::Element
+pub fn rustnative_markup::ast::Element::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_markup::ast::Element
+impl core::marker::Freeze for rustnative_markup::ast::Element
+impl core::marker::Move for rustnative_markup::ast::Element
+impl !core::marker::Send for rustnative_markup::ast::Element
+impl !core::marker::Sync for rustnative_markup::ast::Element
+impl core::marker::Unpin for rustnative_markup::ast::Element
+impl core::marker::UnsafeUnpin for rustnative_markup::ast::Element
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::ast::Element
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::ast::Element
+pub struct rustnative_markup::ElementSpec
+pub rustnative_markup::ElementSpec::attrs: alloc::vec::Vec<rustnative_markup::table::AttrSpec>
+pub rustnative_markup::ElementSpec::children: bool
+pub rustnative_markup::ElementSpec::constructor: rustnative_markup::table::Constructor
+pub rustnative_markup::ElementSpec::name: &'static str
+impl core::clone::Clone for rustnative_markup::table::ElementSpec
+pub fn rustnative_markup::table::ElementSpec::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_markup::table::ElementSpec
+impl core::cmp::PartialEq for rustnative_markup::table::ElementSpec
+pub fn rustnative_markup::table::ElementSpec::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_markup::table::ElementSpec
+pub fn rustnative_markup::table::ElementSpec::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_markup::table::ElementSpec
+impl core::marker::Forget for rustnative_markup::table::ElementSpec
+impl core::marker::Freeze for rustnative_markup::table::ElementSpec
+impl core::marker::Move for rustnative_markup::table::ElementSpec
+impl core::marker::Send for rustnative_markup::table::ElementSpec
+impl core::marker::Sync for rustnative_markup::table::ElementSpec
+impl core::marker::Unpin for rustnative_markup::table::ElementSpec
+impl core::marker::UnsafeUnpin for rustnative_markup::table::ElementSpec
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::table::ElementSpec
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::table::ElementSpec
+pub struct rustnative_markup::Lowering
+impl rustnative_markup::incremental::Lowering
+pub fn rustnative_markup::incremental::Lowering::new(&str, rustnative_markup::rsx_file::CompileOptions) -> core::result::Result<Self, alloc::vec::Vec<rustnative_markup::rsx_file::RsxError>>
+pub fn rustnative_markup::incremental::Lowering::output(&self) -> rustnative_markup::rsx_file::RsxOutput
+pub fn rustnative_markup::incremental::Lowering::update(&mut self, &str) -> core::result::Result<(), alloc::vec::Vec<rustnative_markup::rsx_file::RsxError>>
+impl core::clone::Clone for rustnative_markup::incremental::Lowering
+pub fn rustnative_markup::incremental::Lowering::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_markup::incremental::Lowering
+pub fn rustnative_markup::incremental::Lowering::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_markup::incremental::Lowering
+impl core::marker::Freeze for rustnative_markup::incremental::Lowering
+impl core::marker::Move for rustnative_markup::incremental::Lowering
+impl core::marker::Send for rustnative_markup::incremental::Lowering
+impl core::marker::Sync for rustnative_markup::incremental::Lowering
+impl core::marker::Unpin for rustnative_markup::incremental::Lowering
+impl core::marker::UnsafeUnpin for rustnative_markup::incremental::Lowering
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::incremental::Lowering
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::incremental::Lowering
+pub struct rustnative_markup::Markup
+pub rustnative_markup::Markup::context: core::option::Option<syn::expr::Expr>
+pub rustnative_markup::Markup::root: rustnative_markup::ast::Element
+impl core::clone::Clone for rustnative_markup::ast::Markup
+pub fn rustnative_markup::ast::Markup::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_markup::ast::Markup
+pub fn rustnative_markup::ast::Markup::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_markup::ast::Markup
+impl core::marker::Freeze for rustnative_markup::ast::Markup
+impl core::marker::Move for rustnative_markup::ast::Markup
+impl !core::marker::Send for rustnative_markup::ast::Markup
+impl !core::marker::Sync for rustnative_markup::ast::Markup
+impl core::marker::Unpin for rustnative_markup::ast::Markup
+impl core::marker::UnsafeUnpin for rustnative_markup::ast::Markup
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::ast::Markup
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::ast::Markup
+pub struct rustnative_markup::RsxError
+pub rustnative_markup::RsxError::column: usize
+pub rustnative_markup::RsxError::line: usize
+pub rustnative_markup::RsxError::message: alloc::string::String
+impl core::clone::Clone for rustnative_markup::rsx_file::RsxError
+pub fn rustnative_markup::rsx_file::RsxError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_markup::rsx_file::RsxError
+impl core::cmp::PartialEq for rustnative_markup::rsx_file::RsxError
+pub fn rustnative_markup::rsx_file::RsxError::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_markup::rsx_file::RsxError
+pub fn rustnative_markup::rsx_file::RsxError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_markup::rsx_file::RsxError
+pub fn rustnative_markup::rsx_file::RsxError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_markup::rsx_file::RsxError
+impl core::marker::Forget for rustnative_markup::rsx_file::RsxError
+impl core::marker::Freeze for rustnative_markup::rsx_file::RsxError
+impl core::marker::Move for rustnative_markup::rsx_file::RsxError
+impl core::marker::Send for rustnative_markup::rsx_file::RsxError
+impl core::marker::Sync for rustnative_markup::rsx_file::RsxError
+impl core::marker::Unpin for rustnative_markup::rsx_file::RsxError
+impl core::marker::UnsafeUnpin for rustnative_markup::rsx_file::RsxError
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::rsx_file::RsxError
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::rsx_file::RsxError
+pub struct rustnative_markup::RsxOutput
+pub rustnative_markup::RsxOutput::code: alloc::string::String
+pub rustnative_markup::RsxOutput::map: rustnative_markup::rsx_file::SourceMap
+impl core::clone::Clone for rustnative_markup::rsx_file::RsxOutput
+pub fn rustnative_markup::rsx_file::RsxOutput::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_markup::rsx_file::RsxOutput
+impl core::cmp::PartialEq for rustnative_markup::rsx_file::RsxOutput
+pub fn rustnative_markup::rsx_file::RsxOutput::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_markup::rsx_file::RsxOutput
+pub fn rustnative_markup::rsx_file::RsxOutput::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_markup::rsx_file::RsxOutput
+impl core::marker::Forget for rustnative_markup::rsx_file::RsxOutput
+impl core::marker::Freeze for rustnative_markup::rsx_file::RsxOutput
+impl core::marker::Move for rustnative_markup::rsx_file::RsxOutput
+impl core::marker::Send for rustnative_markup::rsx_file::RsxOutput
+impl core::marker::Sync for rustnative_markup::rsx_file::RsxOutput
+impl core::marker::Unpin for rustnative_markup::rsx_file::RsxOutput
+impl core::marker::UnsafeUnpin for rustnative_markup::rsx_file::RsxOutput
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::rsx_file::RsxOutput
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::rsx_file::RsxOutput
+pub struct rustnative_markup::SourceMap
+pub rustnative_markup::SourceMap::lines: alloc::collections::btree::map::BTreeMap<usize, alloc::vec::Vec<(usize, isize)>>
+pub rustnative_markup::SourceMap::source: alloc::string::String
+impl rustnative_markup::rsx_file::SourceMap
+pub fn rustnative_markup::rsx_file::SourceMap::from_json(&str) -> core::option::Option<Self>
+pub fn rustnative_markup::rsx_file::SourceMap::to_json(&self) -> alloc::string::String
+pub fn rustnative_markup::rsx_file::SourceMap::to_lowered(&self, usize, usize) -> (usize, usize)
+pub fn rustnative_markup::rsx_file::SourceMap::to_source(&self, usize, usize) -> (usize, usize)
+impl core::clone::Clone for rustnative_markup::rsx_file::SourceMap
+pub fn rustnative_markup::rsx_file::SourceMap::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_markup::rsx_file::SourceMap
+impl core::cmp::PartialEq for rustnative_markup::rsx_file::SourceMap
+pub fn rustnative_markup::rsx_file::SourceMap::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_markup::rsx_file::SourceMap
+pub fn rustnative_markup::rsx_file::SourceMap::default() -> Self
+impl core::fmt::Debug for rustnative_markup::rsx_file::SourceMap
+pub fn rustnative_markup::rsx_file::SourceMap::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_markup::rsx_file::SourceMap
+impl serde_core::ser::Serialize for rustnative_markup::rsx_file::SourceMap
+pub fn rustnative_markup::rsx_file::SourceMap::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for rustnative_markup::rsx_file::SourceMap
+pub fn rustnative_markup::rsx_file::SourceMap::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Forget for rustnative_markup::rsx_file::SourceMap
+impl core::marker::Freeze for rustnative_markup::rsx_file::SourceMap
+impl core::marker::Move for rustnative_markup::rsx_file::SourceMap
+impl core::marker::Send for rustnative_markup::rsx_file::SourceMap
+impl core::marker::Sync for rustnative_markup::rsx_file::SourceMap
+impl core::marker::Unpin for rustnative_markup::rsx_file::SourceMap
+impl core::marker::UnsafeUnpin for rustnative_markup::rsx_file::SourceMap
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::rsx_file::SourceMap
+impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::rsx_file::SourceMap
+pub const rustnative_markup::MAX_DEPTH: usize
+pub fn rustnative_markup::compile(&str, &rustnative_markup::rsx_file::CompileOptions) -> core::result::Result<rustnative_markup::rsx_file::RsxOutput, alloc::vec::Vec<rustnative_markup::rsx_file::RsxError>>
+pub fn rustnative_markup::element_spec(&str) -> core::option::Option<rustnative_markup::table::ElementSpec>
+pub fn rustnative_markup::element_table() -> alloc::vec::Vec<rustnative_markup::table::ElementSpec>
+pub fn rustnative_markup::expand(proc_macro2::TokenStream) -> syn::error::Result<proc_macro2::TokenStream>
+pub fn rustnative_markup::format_element_at(&rustnative_markup::ast::Element, &str, usize) -> alloc::string::String
+pub fn rustnative_markup::format_markup(&rustnative_markup::ast::Markup, &str, usize) -> alloc::string::String
+pub fn rustnative_markup::lower(&rustnative_markup::ast::Markup) -> syn::error::Result<proc_macro2::TokenStream>
+pub fn rustnative_markup::parse_leading_element(proc_macro2::TokenStream) -> syn::error::Result<(rustnative_markup::ast::Element, proc_macro2::TokenStream)>
+pub fn rustnative_markup::parse_markup(proc_macro2::TokenStream) -> syn::error::Result<rustnative_markup::ast::Markup>

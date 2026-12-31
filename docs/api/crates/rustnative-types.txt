@@ -1,0 +1,634 @@
+pub mod rustnative_types
+pub mod rustnative_types::color
+pub struct rustnative_types::color::Color
+pub rustnative_types::color::Color::alpha: u8
+pub rustnative_types::color::Color::blue: u8
+pub rustnative_types::color::Color::green: u8
+pub rustnative_types::color::Color::red: u8
+impl rustnative_types::color::Color
+pub const fn rustnative_types::color::Color::from_rgb_u32(u32) -> core::option::Option<Self>
+pub const fn rustnative_types::color::Color::from_rgba_u32(u32) -> Self
+pub const fn rustnative_types::color::Color::rgb(u8, u8, u8) -> Self
+pub const fn rustnative_types::color::Color::rgba(u8, u8, u8, u8) -> Self
+impl core::clone::Clone for rustnative_types::color::Color
+pub fn rustnative_types::color::Color::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_types::color::Color
+impl core::cmp::PartialEq for rustnative_types::color::Color
+pub fn rustnative_types::color::Color::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_types::color::Color
+pub fn rustnative_types::color::Color::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_types::color::Color
+pub fn rustnative_types::color::Color::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_types::color::Color
+impl core::marker::StructuralPartialEq for rustnative_types::color::Color
+impl core::marker::Forget for rustnative_types::color::Color
+impl core::marker::Freeze for rustnative_types::color::Color
+impl core::marker::Move for rustnative_types::color::Color
+impl core::marker::Send for rustnative_types::color::Color
+impl core::marker::Sync for rustnative_types::color::Color
+impl core::marker::Unpin for rustnative_types::color::Color
+impl core::marker::UnsafeUnpin for rustnative_types::color::Color
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_types::color::Color
+impl core::panic::unwind_safe::UnwindSafe for rustnative_types::color::Color
+pub mod rustnative_types::geometry
+pub enum rustnative_types::geometry::Alignment
+pub rustnative_types::geometry::Alignment::Center
+pub rustnative_types::geometry::Alignment::End
+pub rustnative_types::geometry::Alignment::Start
+pub rustnative_types::geometry::Alignment::Stretch
+impl core::clone::Clone for rustnative_types::geometry::Alignment
+pub fn rustnative_types::geometry::Alignment::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_types::geometry::Alignment
+impl core::cmp::PartialEq for rustnative_types::geometry::Alignment
+pub fn rustnative_types::geometry::Alignment::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_types::geometry::Alignment
+pub fn rustnative_types::geometry::Alignment::default() -> Self
+impl core::fmt::Debug for rustnative_types::geometry::Alignment
+pub fn rustnative_types::geometry::Alignment::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_types::geometry::Alignment
+impl core::marker::StructuralPartialEq for rustnative_types::geometry::Alignment
+impl core::marker::Forget for rustnative_types::geometry::Alignment
+impl core::marker::Freeze for rustnative_types::geometry::Alignment
+impl core::marker::Move for rustnative_types::geometry::Alignment
+impl core::marker::Send for rustnative_types::geometry::Alignment
+impl core::marker::Sync for rustnative_types::geometry::Alignment
+impl core::marker::Unpin for rustnative_types::geometry::Alignment
+impl core::marker::UnsafeUnpin for rustnative_types::geometry::Alignment
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_types::geometry::Alignment
+impl core::panic::unwind_safe::UnwindSafe for rustnative_types::geometry::Alignment
+pub enum rustnative_types::geometry::LayoutDirection
+pub rustnative_types::geometry::LayoutDirection::Ltr
+pub rustnative_types::geometry::LayoutDirection::Rtl
+impl rustnative_types::geometry::LayoutDirection
+pub const fn rustnative_types::geometry::LayoutDirection::is_rtl(self) -> bool
+impl core::clone::Clone for rustnative_types::geometry::LayoutDirection
+pub fn rustnative_types::geometry::LayoutDirection::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_types::geometry::LayoutDirection
+impl core::cmp::PartialEq for rustnative_types::geometry::LayoutDirection
+pub fn rustnative_types::geometry::LayoutDirection::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_types::geometry::LayoutDirection
+pub fn rustnative_types::geometry::LayoutDirection::default() -> Self
+impl core::fmt::Debug for rustnative_types::geometry::LayoutDirection
+pub fn rustnative_types::geometry::LayoutDirection::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_types::geometry::LayoutDirection
+pub fn rustnative_types::geometry::LayoutDirection::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_types::geometry::LayoutDirection
+impl core::marker::StructuralPartialEq for rustnative_types::geometry::LayoutDirection
+impl core::marker::Forget for rustnative_types::geometry::LayoutDirection
+impl core::marker::Freeze for rustnative_types::geometry::LayoutDirection
+impl core::marker::Move for rustnative_types::geometry::LayoutDirection
+impl core::marker::Send for rustnative_types::geometry::LayoutDirection
+impl core::marker::Sync for rustnative_types::geometry::LayoutDirection
+impl core::marker::Unpin for rustnative_types::geometry::LayoutDirection
+impl core::marker::UnsafeUnpin for rustnative_types::geometry::LayoutDirection
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_types::geometry::LayoutDirection
+impl core::panic::unwind_safe::UnwindSafe for rustnative_types::geometry::LayoutDirection
+pub enum rustnative_types::geometry::Overflow
+pub rustnative_types::geometry::Overflow::Clip
+pub rustnative_types::geometry::Overflow::Scroll
+pub rustnative_types::geometry::Overflow::Visible
+impl core::clone::Clone for rustnative_types::geometry::Overflow
+pub fn rustnative_types::geometry::Overflow::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_types::geometry::Overflow
+impl core::cmp::PartialEq for rustnative_types::geometry::Overflow
+pub fn rustnative_types::geometry::Overflow::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_types::geometry::Overflow
+pub fn rustnative_types::geometry::Overflow::default() -> Self
+impl core::fmt::Debug for rustnative_types::geometry::Overflow
+pub fn rustnative_types::geometry::Overflow::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_types::geometry::Overflow
+impl core::marker::StructuralPartialEq for rustnative_types::geometry::Overflow
+impl core::marker::Forget for rustnative_types::geometry::Overflow
+impl core::marker::Freeze for rustnative_types::geometry::Overflow
+impl core::marker::Move for rustnative_types::geometry::Overflow
+impl core::marker::Send for rustnative_types::geometry::Overflow
+impl core::marker::Sync for rustnative_types::geometry::Overflow
+impl core::marker::Unpin for rustnative_types::geometry::Overflow
+impl core::marker::UnsafeUnpin for rustnative_types::geometry::Overflow
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_types::geometry::Overflow
+impl core::panic::unwind_safe::UnwindSafe for rustnative_types::geometry::Overflow
+pub enum rustnative_types::geometry::SizeMode
+pub rustnative_types::geometry::SizeMode::Auto
+pub rustnative_types::geometry::SizeMode::Fill
+pub rustnative_types::geometry::SizeMode::Fixed(u32)
+impl rustnative_types::geometry::SizeMode
+pub const fn rustnative_types::geometry::SizeMode::px(u32) -> i32
+impl core::clone::Clone for rustnative_types::geometry::SizeMode
+pub fn rustnative_types::geometry::SizeMode::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_types::geometry::SizeMode
+impl core::cmp::PartialEq for rustnative_types::geometry::SizeMode
+pub fn rustnative_types::geometry::SizeMode::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_types::geometry::SizeMode
+pub fn rustnative_types::geometry::SizeMode::default() -> Self
+impl core::fmt::Debug for rustnative_types::geometry::SizeMode
+pub fn rustnative_types::geometry::SizeMode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_types::geometry::SizeMode
+impl core::marker::StructuralPartialEq for rustnative_types::geometry::SizeMode
+impl core::marker::Forget for rustnative_types::geometry::SizeMode
+impl core::marker::Freeze for rustnative_types::geometry::SizeMode
+impl core::marker::Move for rustnative_types::geometry::SizeMode
+impl core::marker::Send for rustnative_types::geometry::SizeMode
+impl core::marker::Sync for rustnative_types::geometry::SizeMode
+impl core::marker::Unpin for rustnative_types::geometry::SizeMode
+impl core::marker::UnsafeUnpin for rustnative_types::geometry::SizeMode
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_types::geometry::SizeMode
+impl core::panic::unwind_safe::UnwindSafe for rustnative_types::geometry::SizeMode
+pub struct rustnative_types::geometry::EdgeInsets
+pub rustnative_types::geometry::EdgeInsets::bottom: u32
+pub rustnative_types::geometry::EdgeInsets::end: u32
+pub rustnative_types::geometry::EdgeInsets::start: u32
+pub rustnative_types::geometry::EdgeInsets::top: u32
+impl rustnative_types::geometry::EdgeInsets
+pub const fn rustnative_types::geometry::EdgeInsets::all(u32) -> Self
+pub const fn rustnative_types::geometry::EdgeInsets::horizontal(self) -> u32
+pub const fn rustnative_types::geometry::EdgeInsets::left(self, rustnative_types::geometry::LayoutDirection) -> u32
+pub const fn rustnative_types::geometry::EdgeInsets::logical(u32, u32, u32, u32) -> Self
+pub const fn rustnative_types::geometry::EdgeInsets::right(self, rustnative_types::geometry::LayoutDirection) -> u32
+pub const fn rustnative_types::geometry::EdgeInsets::symmetric(u32, u32) -> Self
+pub const fn rustnative_types::geometry::EdgeInsets::vertical(self) -> u32
+impl core::clone::Clone for rustnative_types::geometry::EdgeInsets
+pub fn rustnative_types::geometry::EdgeInsets::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_types::geometry::EdgeInsets
+impl core::cmp::PartialEq for rustnative_types::geometry::EdgeInsets
+pub fn rustnative_types::geometry::EdgeInsets::eq(&self, &Self) -> bool
+impl core::convert::From<rustnative_types::geometry::EdgeInsets> for rustnative_types::geometry::Margin
+pub fn rustnative_types::geometry::Margin::from(rustnative_types::geometry::EdgeInsets) -> Self
+impl core::default::Default for rustnative_types::geometry::EdgeInsets
+pub fn rustnative_types::geometry::EdgeInsets::default() -> Self
+impl core::fmt::Debug for rustnative_types::geometry::EdgeInsets
+pub fn rustnative_types::geometry::EdgeInsets::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_types::geometry::EdgeInsets
+impl core::marker::StructuralPartialEq for rustnative_types::geometry::EdgeInsets
+impl core::marker::Forget for rustnative_types::geometry::EdgeInsets
+impl core::marker::Freeze for rustnative_types::geometry::EdgeInsets
+impl core::marker::Move for rustnative_types::geometry::EdgeInsets
+impl core::marker::Send for rustnative_types::geometry::EdgeInsets
+impl core::marker::Sync for rustnative_types::geometry::EdgeInsets
+impl core::marker::Unpin for rustnative_types::geometry::EdgeInsets
+impl core::marker::UnsafeUnpin for rustnative_types::geometry::EdgeInsets
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_types::geometry::EdgeInsets
+impl core::panic::unwind_safe::UnwindSafe for rustnative_types::geometry::EdgeInsets
+pub struct rustnative_types::geometry::Margin
+pub rustnative_types::geometry::Margin::bottom: i32
+pub rustnative_types::geometry::Margin::end: i32
+pub rustnative_types::geometry::Margin::start: i32
+pub rustnative_types::geometry::Margin::top: i32
+impl rustnative_types::geometry::Margin
+pub const fn rustnative_types::geometry::Margin::all(i32) -> Self
+pub const fn rustnative_types::geometry::Margin::horizontal(self) -> i32
+pub const fn rustnative_types::geometry::Margin::left(self, rustnative_types::geometry::LayoutDirection) -> i32
+pub const fn rustnative_types::geometry::Margin::logical(i32, i32, i32, i32) -> Self
+pub const fn rustnative_types::geometry::Margin::right(self, rustnative_types::geometry::LayoutDirection) -> i32
+pub const fn rustnative_types::geometry::Margin::symmetric(i32, i32) -> Self
+pub const fn rustnative_types::geometry::Margin::vertical(self) -> i32
+impl core::clone::Clone for rustnative_types::geometry::Margin
+pub fn rustnative_types::geometry::Margin::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_types::geometry::Margin
+impl core::cmp::PartialEq for rustnative_types::geometry::Margin
+pub fn rustnative_types::geometry::Margin::eq(&self, &Self) -> bool
+impl core::convert::From<rustnative_types::geometry::EdgeInsets> for rustnative_types::geometry::Margin
+pub fn rustnative_types::geometry::Margin::from(rustnative_types::geometry::EdgeInsets) -> Self
+impl core::default::Default for rustnative_types::geometry::Margin
+pub fn rustnative_types::geometry::Margin::default() -> Self
+impl core::fmt::Debug for rustnative_types::geometry::Margin
+pub fn rustnative_types::geometry::Margin::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_types::geometry::Margin
+impl core::marker::StructuralPartialEq for rustnative_types::geometry::Margin
+impl core::marker::Forget for rustnative_types::geometry::Margin
+impl core::marker::Freeze for rustnative_types::geometry::Margin
+impl core::marker::Move for rustnative_types::geometry::Margin
+impl core::marker::Send for rustnative_types::geometry::Margin
+impl core::marker::Sync for rustnative_types::geometry::Margin
+impl core::marker::Unpin for rustnative_types::geometry::Margin
+impl core::marker::UnsafeUnpin for rustnative_types::geometry::Margin
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_types::geometry::Margin
+impl core::panic::unwind_safe::UnwindSafe for rustnative_types::geometry::Margin
+pub struct rustnative_types::geometry::Point
+pub rustnative_types::geometry::Point::x: i32
+pub rustnative_types::geometry::Point::y: i32
+impl rustnative_types::geometry::Point
+pub const fn rustnative_types::geometry::Point::moved_by(self, Self) -> Self
+pub const fn rustnative_types::geometry::Point::new(i32, i32) -> Self
+impl core::clone::Clone for rustnative_types::geometry::Point
+pub fn rustnative_types::geometry::Point::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_types::geometry::Point
+impl core::cmp::PartialEq for rustnative_types::geometry::Point
+pub fn rustnative_types::geometry::Point::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_types::geometry::Point
+pub fn rustnative_types::geometry::Point::default() -> Self
+impl core::fmt::Debug for rustnative_types::geometry::Point
+pub fn rustnative_types::geometry::Point::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_types::geometry::Point
+impl core::marker::StructuralPartialEq for rustnative_types::geometry::Point
+impl core::marker::Forget for rustnative_types::geometry::Point
+impl core::marker::Freeze for rustnative_types::geometry::Point
+impl core::marker::Move for rustnative_types::geometry::Point
+impl core::marker::Send for rustnative_types::geometry::Point
+impl core::marker::Sync for rustnative_types::geometry::Point
+impl core::marker::Unpin for rustnative_types::geometry::Point
+impl core::marker::UnsafeUnpin for rustnative_types::geometry::Point
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_types::geometry::Point
+impl core::panic::unwind_safe::UnwindSafe for rustnative_types::geometry::Point
+pub struct rustnative_types::geometry::Rect
+pub rustnative_types::geometry::Rect::height: i32
+pub rustnative_types::geometry::Rect::width: i32
+pub rustnative_types::geometry::Rect::x: i32
+pub rustnative_types::geometry::Rect::y: i32
+impl rustnative_types::geometry::Rect
+pub fn rustnative_types::geometry::Rect::intersection(self, Self) -> Self
+pub const fn rustnative_types::geometry::Rect::new(i32, i32, i32, i32) -> Self
+pub const fn rustnative_types::geometry::Rect::size(self) -> rustnative_types::geometry::Size
+impl core::clone::Clone for rustnative_types::geometry::Rect
+pub fn rustnative_types::geometry::Rect::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_types::geometry::Rect
+impl core::cmp::PartialEq for rustnative_types::geometry::Rect
+pub fn rustnative_types::geometry::Rect::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_types::geometry::Rect
+pub fn rustnative_types::geometry::Rect::default() -> Self
+impl core::fmt::Debug for rustnative_types::geometry::Rect
+pub fn rustnative_types::geometry::Rect::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_types::geometry::Rect
+impl core::marker::StructuralPartialEq for rustnative_types::geometry::Rect
+impl core::marker::Forget for rustnative_types::geometry::Rect
+impl core::marker::Freeze for rustnative_types::geometry::Rect
+impl core::marker::Move for rustnative_types::geometry::Rect
+impl core::marker::Send for rustnative_types::geometry::Rect
+impl core::marker::Sync for rustnative_types::geometry::Rect
+impl core::marker::Unpin for rustnative_types::geometry::Rect
+impl core::marker::UnsafeUnpin for rustnative_types::geometry::Rect
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_types::geometry::Rect
+impl core::panic::unwind_safe::UnwindSafe for rustnative_types::geometry::Rect
+pub struct rustnative_types::geometry::Size
+pub rustnative_types::geometry::Size::height: u32
+pub rustnative_types::geometry::Size::width: u32
+impl rustnative_types::geometry::Size
+pub const fn rustnative_types::geometry::Size::new(u32, u32) -> Self
+impl core::clone::Clone for rustnative_types::geometry::Size
+pub fn rustnative_types::geometry::Size::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_types::geometry::Size
+impl core::cmp::PartialEq for rustnative_types::geometry::Size
+pub fn rustnative_types::geometry::Size::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_types::geometry::Size
+pub fn rustnative_types::geometry::Size::default() -> Self
+impl core::fmt::Debug for rustnative_types::geometry::Size
+pub fn rustnative_types::geometry::Size::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_types::geometry::Size
+impl core::marker::StructuralPartialEq for rustnative_types::geometry::Size
+impl core::marker::Forget for rustnative_types::geometry::Size
+impl core::marker::Freeze for rustnative_types::geometry::Size
+impl core::marker::Move for rustnative_types::geometry::Size
+impl core::marker::Send for rustnative_types::geometry::Size
+impl core::marker::Sync for rustnative_types::geometry::Size
+impl core::marker::Unpin for rustnative_types::geometry::Size
+impl core::marker::UnsafeUnpin for rustnative_types::geometry::Size
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_types::geometry::Size
+impl core::panic::unwind_safe::UnwindSafe for rustnative_types::geometry::Size
+pub mod rustnative_types::scalar
+pub struct rustnative_types::scalar::Scalar(_)
+impl rustnative_types::scalar::Scalar
+pub const rustnative_types::scalar::Scalar::ONE: Self
+pub const rustnative_types::scalar::Scalar::ZERO: Self
+pub const fn rustnative_types::scalar::Scalar::get(self) -> f32
+pub fn rustnative_types::scalar::Scalar::new(f32) -> Self
+impl core::clone::Clone for rustnative_types::scalar::Scalar
+pub fn rustnative_types::scalar::Scalar::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_types::scalar::Scalar
+impl core::cmp::Ord for rustnative_types::scalar::Scalar
+pub fn rustnative_types::scalar::Scalar::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for rustnative_types::scalar::Scalar
+pub fn rustnative_types::scalar::Scalar::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for rustnative_types::scalar::Scalar
+pub fn rustnative_types::scalar::Scalar::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::convert::From<f32> for rustnative_types::scalar::Scalar
+pub fn rustnative_types::scalar::Scalar::from(f32) -> Self
+impl core::default::Default for rustnative_types::scalar::Scalar
+pub fn rustnative_types::scalar::Scalar::default() -> Self
+impl core::fmt::Debug for rustnative_types::scalar::Scalar
+pub fn rustnative_types::scalar::Scalar::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_types::scalar::Scalar
+pub fn rustnative_types::scalar::Scalar::hash<H: core::hash::Hasher>(&self, &mut H)
+impl core::marker::Copy for rustnative_types::scalar::Scalar
+impl core::marker::Forget for rustnative_types::scalar::Scalar
+impl core::marker::Freeze for rustnative_types::scalar::Scalar
+impl core::marker::Move for rustnative_types::scalar::Scalar
+impl core::marker::Send for rustnative_types::scalar::Scalar
+impl core::marker::Sync for rustnative_types::scalar::Scalar
+impl core::marker::Unpin for rustnative_types::scalar::Scalar
+impl core::marker::UnsafeUnpin for rustnative_types::scalar::Scalar
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_types::scalar::Scalar
+impl core::panic::unwind_safe::UnwindSafe for rustnative_types::scalar::Scalar
+pub enum rustnative_types::Alignment
+pub rustnative_types::Alignment::Center
+pub rustnative_types::Alignment::End
+pub rustnative_types::Alignment::Start
+pub rustnative_types::Alignment::Stretch
+impl core::clone::Clone for rustnative_types::geometry::Alignment
+pub fn rustnative_types::geometry::Alignment::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_types::geometry::Alignment
+impl core::cmp::PartialEq for rustnative_types::geometry::Alignment
+pub fn rustnative_types::geometry::Alignment::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_types::geometry::Alignment
+pub fn rustnative_types::geometry::Alignment::default() -> Self
+impl core::fmt::Debug for rustnative_types::geometry::Alignment
+pub fn rustnative_types::geometry::Alignment::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_types::geometry::Alignment
+impl core::marker::StructuralPartialEq for rustnative_types::geometry::Alignment
+impl core::marker::Forget for rustnative_types::geometry::Alignment
+impl core::marker::Freeze for rustnative_types::geometry::Alignment
+impl core::marker::Move for rustnative_types::geometry::Alignment
+impl core::marker::Send for rustnative_types::geometry::Alignment
+impl core::marker::Sync for rustnative_types::geometry::Alignment
+impl core::marker::Unpin for rustnative_types::geometry::Alignment
+impl core::marker::UnsafeUnpin for rustnative_types::geometry::Alignment
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_types::geometry::Alignment
+impl core::panic::unwind_safe::UnwindSafe for rustnative_types::geometry::Alignment
+pub enum rustnative_types::LayoutDirection
+pub rustnative_types::LayoutDirection::Ltr
+pub rustnative_types::LayoutDirection::Rtl
+impl rustnative_types::geometry::LayoutDirection
+pub const fn rustnative_types::geometry::LayoutDirection::is_rtl(self) -> bool
+impl core::clone::Clone for rustnative_types::geometry::LayoutDirection
+pub fn rustnative_types::geometry::LayoutDirection::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_types::geometry::LayoutDirection
+impl core::cmp::PartialEq for rustnative_types::geometry::LayoutDirection
+pub fn rustnative_types::geometry::LayoutDirection::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_types::geometry::LayoutDirection
+pub fn rustnative_types::geometry::LayoutDirection::default() -> Self
+impl core::fmt::Debug for rustnative_types::geometry::LayoutDirection
+pub fn rustnative_types::geometry::LayoutDirection::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_types::geometry::LayoutDirection
+pub fn rustnative_types::geometry::LayoutDirection::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_types::geometry::LayoutDirection
+impl core::marker::StructuralPartialEq for rustnative_types::geometry::LayoutDirection
+impl core::marker::Forget for rustnative_types::geometry::LayoutDirection
+impl core::marker::Freeze for rustnative_types::geometry::LayoutDirection
+impl core::marker::Move for rustnative_types::geometry::LayoutDirection
+impl core::marker::Send for rustnative_types::geometry::LayoutDirection
+impl core::marker::Sync for rustnative_types::geometry::LayoutDirection
+impl core::marker::Unpin for rustnative_types::geometry::LayoutDirection
+impl core::marker::UnsafeUnpin for rustnative_types::geometry::LayoutDirection
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_types::geometry::LayoutDirection
+impl core::panic::unwind_safe::UnwindSafe for rustnative_types::geometry::LayoutDirection
+pub enum rustnative_types::Overflow
+pub rustnative_types::Overflow::Clip
+pub rustnative_types::Overflow::Scroll
+pub rustnative_types::Overflow::Visible
+impl core::clone::Clone for rustnative_types::geometry::Overflow
+pub fn rustnative_types::geometry::Overflow::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_types::geometry::Overflow
+impl core::cmp::PartialEq for rustnative_types::geometry::Overflow
+pub fn rustnative_types::geometry::Overflow::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_types::geometry::Overflow
+pub fn rustnative_types::geometry::Overflow::default() -> Self
+impl core::fmt::Debug for rustnative_types::geometry::Overflow
+pub fn rustnative_types::geometry::Overflow::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_types::geometry::Overflow
+impl core::marker::StructuralPartialEq for rustnative_types::geometry::Overflow
+impl core::marker::Forget for rustnative_types::geometry::Overflow
+impl core::marker::Freeze for rustnative_types::geometry::Overflow
+impl core::marker::Move for rustnative_types::geometry::Overflow
+impl core::marker::Send for rustnative_types::geometry::Overflow
+impl core::marker::Sync for rustnative_types::geometry::Overflow
+impl core::marker::Unpin for rustnative_types::geometry::Overflow
+impl core::marker::UnsafeUnpin for rustnative_types::geometry::Overflow
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_types::geometry::Overflow
+impl core::panic::unwind_safe::UnwindSafe for rustnative_types::geometry::Overflow
+pub enum rustnative_types::SizeMode
+pub rustnative_types::SizeMode::Auto
+pub rustnative_types::SizeMode::Fill
+pub rustnative_types::SizeMode::Fixed(u32)
+impl rustnative_types::geometry::SizeMode
+pub const fn rustnative_types::geometry::SizeMode::px(u32) -> i32
+impl core::clone::Clone for rustnative_types::geometry::SizeMode
+pub fn rustnative_types::geometry::SizeMode::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_types::geometry::SizeMode
+impl core::cmp::PartialEq for rustnative_types::geometry::SizeMode
+pub fn rustnative_types::geometry::SizeMode::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_types::geometry::SizeMode
+pub fn rustnative_types::geometry::SizeMode::default() -> Self
+impl core::fmt::Debug for rustnative_types::geometry::SizeMode
+pub fn rustnative_types::geometry::SizeMode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_types::geometry::SizeMode
+impl core::marker::StructuralPartialEq for rustnative_types::geometry::SizeMode
+impl core::marker::Forget for rustnative_types::geometry::SizeMode
+impl core::marker::Freeze for rustnative_types::geometry::SizeMode
+impl core::marker::Move for rustnative_types::geometry::SizeMode
+impl core::marker::Send for rustnative_types::geometry::SizeMode
+impl core::marker::Sync for rustnative_types::geometry::SizeMode
+impl core::marker::Unpin for rustnative_types::geometry::SizeMode
+impl core::marker::UnsafeUnpin for rustnative_types::geometry::SizeMode
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_types::geometry::SizeMode
+impl core::panic::unwind_safe::UnwindSafe for rustnative_types::geometry::SizeMode
+pub struct rustnative_types::Color
+pub rustnative_types::Color::alpha: u8
+pub rustnative_types::Color::blue: u8
+pub rustnative_types::Color::green: u8
+pub rustnative_types::Color::red: u8
+impl rustnative_types::color::Color
+pub const fn rustnative_types::color::Color::from_rgb_u32(u32) -> core::option::Option<Self>
+pub const fn rustnative_types::color::Color::from_rgba_u32(u32) -> Self
+pub const fn rustnative_types::color::Color::rgb(u8, u8, u8) -> Self
+pub const fn rustnative_types::color::Color::rgba(u8, u8, u8, u8) -> Self
+impl core::clone::Clone for rustnative_types::color::Color
+pub fn rustnative_types::color::Color::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_types::color::Color
+impl core::cmp::PartialEq for rustnative_types::color::Color
+pub fn rustnative_types::color::Color::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_types::color::Color
+pub fn rustnative_types::color::Color::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_types::color::Color
+pub fn rustnative_types::color::Color::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_types::color::Color
+impl core::marker::StructuralPartialEq for rustnative_types::color::Color
+impl core::marker::Forget for rustnative_types::color::Color
+impl core::marker::Freeze for rustnative_types::color::Color
+impl core::marker::Move for rustnative_types::color::Color
+impl core::marker::Send for rustnative_types::color::Color
+impl core::marker::Sync for rustnative_types::color::Color
+impl core::marker::Unpin for rustnative_types::color::Color
+impl core::marker::UnsafeUnpin for rustnative_types::color::Color
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_types::color::Color
+impl core::panic::unwind_safe::UnwindSafe for rustnative_types::color::Color
+pub struct rustnative_types::EdgeInsets
+pub rustnative_types::EdgeInsets::bottom: u32
+pub rustnative_types::EdgeInsets::end: u32
+pub rustnative_types::EdgeInsets::start: u32
+pub rustnative_types::EdgeInsets::top: u32
+impl rustnative_types::geometry::EdgeInsets
+pub const fn rustnative_types::geometry::EdgeInsets::all(u32) -> Self
+pub const fn rustnative_types::geometry::EdgeInsets::horizontal(self) -> u32
+pub const fn rustnative_types::geometry::EdgeInsets::left(self, rustnative_types::geometry::LayoutDirection) -> u32
+pub const fn rustnative_types::geometry::EdgeInsets::logical(u32, u32, u32, u32) -> Self
+pub const fn rustnative_types::geometry::EdgeInsets::right(self, rustnative_types::geometry::LayoutDirection) -> u32
+pub const fn rustnative_types::geometry::EdgeInsets::symmetric(u32, u32) -> Self
+pub const fn rustnative_types::geometry::EdgeInsets::vertical(self) -> u32
+impl core::clone::Clone for rustnative_types::geometry::EdgeInsets
+pub fn rustnative_types::geometry::EdgeInsets::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_types::geometry::EdgeInsets
+impl core::cmp::PartialEq for rustnative_types::geometry::EdgeInsets
+pub fn rustnative_types::geometry::EdgeInsets::eq(&self, &Self) -> bool
+impl core::convert::From<rustnative_types::geometry::EdgeInsets> for rustnative_types::geometry::Margin
+pub fn rustnative_types::geometry::Margin::from(rustnative_types::geometry::EdgeInsets) -> Self
+impl core::default::Default for rustnative_types::geometry::EdgeInsets
+pub fn rustnative_types::geometry::EdgeInsets::default() -> Self
+impl core::fmt::Debug for rustnative_types::geometry::EdgeInsets
+pub fn rustnative_types::geometry::EdgeInsets::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_types::geometry::EdgeInsets
+impl core::marker::StructuralPartialEq for rustnative_types::geometry::EdgeInsets
+impl core::marker::Forget for rustnative_types::geometry::EdgeInsets
+impl core::marker::Freeze for rustnative_types::geometry::EdgeInsets
+impl core::marker::Move for rustnative_types::geometry::EdgeInsets
+impl core::marker::Send for rustnative_types::geometry::EdgeInsets
+impl core::marker::Sync for rustnative_types::geometry::EdgeInsets
+impl core::marker::Unpin for rustnative_types::geometry::EdgeInsets
+impl core::marker::UnsafeUnpin for rustnative_types::geometry::EdgeInsets
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_types::geometry::EdgeInsets
+impl core::panic::unwind_safe::UnwindSafe for rustnative_types::geometry::EdgeInsets
+pub struct rustnative_types::Margin
+pub rustnative_types::Margin::bottom: i32
+pub rustnative_types::Margin::end: i32
+pub rustnative_types::Margin::start: i32
+pub rustnative_types::Margin::top: i32
+impl rustnative_types::geometry::Margin
+pub const fn rustnative_types::geometry::Margin::all(i32) -> Self
+pub const fn rustnative_types::geometry::Margin::horizontal(self) -> i32
+pub const fn rustnative_types::geometry::Margin::left(self, rustnative_types::geometry::LayoutDirection) -> i32
+pub const fn rustnative_types::geometry::Margin::logical(i32, i32, i32, i32) -> Self
+pub const fn rustnative_types::geometry::Margin::right(self, rustnative_types::geometry::LayoutDirection) -> i32
+pub const fn rustnative_types::geometry::Margin::symmetric(i32, i32) -> Self
+pub const fn rustnative_types::geometry::Margin::vertical(self) -> i32
+impl core::clone::Clone for rustnative_types::geometry::Margin
+pub fn rustnative_types::geometry::Margin::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_types::geometry::Margin
+impl core::cmp::PartialEq for rustnative_types::geometry::Margin
+pub fn rustnative_types::geometry::Margin::eq(&self, &Self) -> bool
+impl core::convert::From<rustnative_types::geometry::EdgeInsets> for rustnative_types::geometry::Margin
+pub fn rustnative_types::geometry::Margin::from(rustnative_types::geometry::EdgeInsets) -> Self
+impl core::default::Default for rustnative_types::geometry::Margin
+pub fn rustnative_types::geometry::Margin::default() -> Self
+impl core::fmt::Debug for rustnative_types::geometry::Margin
+pub fn rustnative_types::geometry::Margin::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_types::geometry::Margin
+impl core::marker::StructuralPartialEq for rustnative_types::geometry::Margin
+impl core::marker::Forget for rustnative_types::geometry::Margin
+impl core::marker::Freeze for rustnative_types::geometry::Margin
+impl core::marker::Move for rustnative_types::geometry::Margin
+impl core::marker::Send for rustnative_types::geometry::Margin
+impl core::marker::Sync for rustnative_types::geometry::Margin
+impl core::marker::Unpin for rustnative_types::geometry::Margin
+impl core::marker::UnsafeUnpin for rustnative_types::geometry::Margin
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_types::geometry::Margin
+impl core::panic::unwind_safe::UnwindSafe for rustnative_types::geometry::Margin
+pub struct rustnative_types::Point
+pub rustnative_types::Point::x: i32
+pub rustnative_types::Point::y: i32
+impl rustnative_types::geometry::Point
+pub const fn rustnative_types::geometry::Point::moved_by(self, Self) -> Self
+pub const fn rustnative_types::geometry::Point::new(i32, i32) -> Self
+impl core::clone::Clone for rustnative_types::geometry::Point
+pub fn rustnative_types::geometry::Point::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_types::geometry::Point
+impl core::cmp::PartialEq for rustnative_types::geometry::Point
+pub fn rustnative_types::geometry::Point::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_types::geometry::Point
+pub fn rustnative_types::geometry::Point::default() -> Self
+impl core::fmt::Debug for rustnative_types::geometry::Point
+pub fn rustnative_types::geometry::Point::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_types::geometry::Point
+impl core::marker::StructuralPartialEq for rustnative_types::geometry::Point
+impl core::marker::Forget for rustnative_types::geometry::Point
+impl core::marker::Freeze for rustnative_types::geometry::Point
+impl core::marker::Move for rustnative_types::geometry::Point
+impl core::marker::Send for rustnative_types::geometry::Point
+impl core::marker::Sync for rustnative_types::geometry::Point
+impl core::marker::Unpin for rustnative_types::geometry::Point
+impl core::marker::UnsafeUnpin for rustnative_types::geometry::Point
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_types::geometry::Point
+impl core::panic::unwind_safe::UnwindSafe for rustnative_types::geometry::Point
+pub struct rustnative_types::Rect
+pub rustnative_types::Rect::height: i32
+pub rustnative_types::Rect::width: i32
+pub rustnative_types::Rect::x: i32
+pub rustnative_types::Rect::y: i32
+impl rustnative_types::geometry::Rect
+pub fn rustnative_types::geometry::Rect::intersection(self, Self) -> Self
+pub const fn rustnative_types::geometry::Rect::new(i32, i32, i32, i32) -> Self
+pub const fn rustnative_types::geometry::Rect::size(self) -> rustnative_types::geometry::Size
+impl core::clone::Clone for rustnative_types::geometry::Rect
+pub fn rustnative_types::geometry::Rect::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_types::geometry::Rect
+impl core::cmp::PartialEq for rustnative_types::geometry::Rect
+pub fn rustnative_types::geometry::Rect::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_types::geometry::Rect
+pub fn rustnative_types::geometry::Rect::default() -> Self
+impl core::fmt::Debug for rustnative_types::geometry::Rect
+pub fn rustnative_types::geometry::Rect::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_types::geometry::Rect
+impl core::marker::StructuralPartialEq for rustnative_types::geometry::Rect
+impl core::marker::Forget for rustnative_types::geometry::Rect
+impl core::marker::Freeze for rustnative_types::geometry::Rect
+impl core::marker::Move for rustnative_types::geometry::Rect
+impl core::marker::Send for rustnative_types::geometry::Rect
+impl core::marker::Sync for rustnative_types::geometry::Rect
+impl core::marker::Unpin for rustnative_types::geometry::Rect
+impl core::marker::UnsafeUnpin for rustnative_types::geometry::Rect
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_types::geometry::Rect
+impl core::panic::unwind_safe::UnwindSafe for rustnative_types::geometry::Rect
+pub struct rustnative_types::Scalar(_)
+impl rustnative_types::scalar::Scalar
+pub const rustnative_types::scalar::Scalar::ONE: Self
+pub const rustnative_types::scalar::Scalar::ZERO: Self
+pub const fn rustnative_types::scalar::Scalar::get(self) -> f32
+pub fn rustnative_types::scalar::Scalar::new(f32) -> Self
+impl core::clone::Clone for rustnative_types::scalar::Scalar
+pub fn rustnative_types::scalar::Scalar::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_types::scalar::Scalar
+impl core::cmp::Ord for rustnative_types::scalar::Scalar
+pub fn rustnative_types::scalar::Scalar::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for rustnative_types::scalar::Scalar
+pub fn rustnative_types::scalar::Scalar::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for rustnative_types::scalar::Scalar
+pub fn rustnative_types::scalar::Scalar::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::convert::From<f32> for rustnative_types::scalar::Scalar
+pub fn rustnative_types::scalar::Scalar::from(f32) -> Self
+impl core::default::Default for rustnative_types::scalar::Scalar
+pub fn rustnative_types::scalar::Scalar::default() -> Self
+impl core::fmt::Debug for rustnative_types::scalar::Scalar
+pub fn rustnative_types::scalar::Scalar::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_types::scalar::Scalar
+pub fn rustnative_types::scalar::Scalar::hash<H: core::hash::Hasher>(&self, &mut H)
+impl core::marker::Copy for rustnative_types::scalar::Scalar
+impl core::marker::Forget for rustnative_types::scalar::Scalar
+impl core::marker::Freeze for rustnative_types::scalar::Scalar
+impl core::marker::Move for rustnative_types::scalar::Scalar
+impl core::marker::Send for rustnative_types::scalar::Scalar
+impl core::marker::Sync for rustnative_types::scalar::Scalar
+impl core::marker::Unpin for rustnative_types::scalar::Scalar
+impl core::marker::UnsafeUnpin for rustnative_types::scalar::Scalar
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_types::scalar::Scalar
+impl core::panic::unwind_safe::UnwindSafe for rustnative_types::scalar::Scalar
+pub struct rustnative_types::Size
+pub rustnative_types::Size::height: u32
+pub rustnative_types::Size::width: u32
+impl rustnative_types::geometry::Size
+pub const fn rustnative_types::geometry::Size::new(u32, u32) -> Self
+impl core::clone::Clone for rustnative_types::geometry::Size
+pub fn rustnative_types::geometry::Size::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_types::geometry::Size
+impl core::cmp::PartialEq for rustnative_types::geometry::Size
+pub fn rustnative_types::geometry::Size::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_types::geometry::Size
+pub fn rustnative_types::geometry::Size::default() -> Self
+impl core::fmt::Debug for rustnative_types::geometry::Size
+pub fn rustnative_types::geometry::Size::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_types::geometry::Size
+impl core::marker::StructuralPartialEq for rustnative_types::geometry::Size
+impl core::marker::Forget for rustnative_types::geometry::Size
+impl core::marker::Freeze for rustnative_types::geometry::Size
+impl core::marker::Move for rustnative_types::geometry::Size
+impl core::marker::Send for rustnative_types::geometry::Size
+impl core::marker::Sync for rustnative_types::geometry::Size
+impl core::marker::Unpin for rustnative_types::geometry::Size
+impl core::marker::UnsafeUnpin for rustnative_types::geometry::Size
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_types::geometry::Size
+impl core::panic::unwind_safe::UnwindSafe for rustnative_types::geometry::Size

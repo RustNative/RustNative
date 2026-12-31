@@ -1,0 +1,85 @@
+pub mod rustnative_host
+pub use rustnative_host::HostPlatform
+pub use rustnative_host::InvalidAppId
+pub use rustnative_host::Platform
+pub struct rustnative_host::AppIdentity
+pub rustnative_host::AppIdentity::display_name: alloc::string::String
+impl rustnative_host::AppIdentity
+pub fn rustnative_host::AppIdentity::id(&self) -> &str
+pub fn rustnative_host::AppIdentity::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, rustnative_core::app_id::InvalidAppId>
+impl core::clone::Clone for rustnative_host::AppIdentity
+pub fn rustnative_host::AppIdentity::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_host::AppIdentity
+impl core::cmp::PartialEq for rustnative_host::AppIdentity
+pub fn rustnative_host::AppIdentity::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_host::AppIdentity
+pub fn rustnative_host::AppIdentity::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_host::AppIdentity
+impl core::marker::Forget for rustnative_host::AppIdentity
+impl core::marker::Freeze for rustnative_host::AppIdentity
+impl core::marker::Move for rustnative_host::AppIdentity
+impl core::marker::Send for rustnative_host::AppIdentity
+impl core::marker::Sync for rustnative_host::AppIdentity
+impl core::marker::Unpin for rustnative_host::AppIdentity
+impl core::marker::UnsafeUnpin for rustnative_host::AppIdentity
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_host::AppIdentity
+impl core::panic::unwind_safe::UnwindSafe for rustnative_host::AppIdentity
+pub struct rustnative_host::NoBackend
+impl rustnative_host::NoBackend
+pub fn rustnative_host::NoBackend::app_id(&self) -> core::option::Option<&str>
+pub const fn rustnative_host::NoBackend::missing() -> &'static str
+pub const fn rustnative_host::NoBackend::new() -> Self
+pub fn rustnative_host::NoBackend::with_app_id(self, impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, rustnative_core::app_id::InvalidAppId>
+impl core::clone::Clone for rustnative_host::NoBackend
+pub fn rustnative_host::NoBackend::clone(&self) -> Self
+impl core::default::Default for rustnative_host::NoBackend
+pub fn rustnative_host::NoBackend::default() -> Self
+impl core::fmt::Debug for rustnative_host::NoBackend
+pub fn rustnative_host::NoBackend::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::platform::Platform for rustnative_host::NoBackend
+pub type rustnative_host::NoBackend::Error = rustnative_host::NoBackendError
+pub fn rustnative_host::NoBackend::native_extension(&self) -> &dyn core::any::Any
+pub fn rustnative_host::NoBackend::run(&mut self, rustnative_core::application::Application) -> core::result::Result<(), rustnative_core::platform::RunError<Self::Error>>
+impl core::marker::Forget for rustnative_host::NoBackend
+impl core::marker::Freeze for rustnative_host::NoBackend
+impl core::marker::Move for rustnative_host::NoBackend
+impl core::marker::Send for rustnative_host::NoBackend
+impl core::marker::Sync for rustnative_host::NoBackend
+impl core::marker::Unpin for rustnative_host::NoBackend
+impl core::marker::UnsafeUnpin for rustnative_host::NoBackend
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_host::NoBackend
+impl core::panic::unwind_safe::UnwindSafe for rustnative_host::NoBackend
+pub struct rustnative_host::NoBackendError
+impl core::clone::Clone for rustnative_host::NoBackendError
+pub fn rustnative_host::NoBackendError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_host::NoBackendError
+impl core::cmp::PartialEq for rustnative_host::NoBackendError
+pub fn rustnative_host::NoBackendError::eq(&self, &Self) -> bool
+impl core::convert::From<rustnative_core::platform::RunError<rustnative_host::NoBackendError>> for rustnative_host::NoBackendError
+pub fn rustnative_host::NoBackendError::from(rustnative_core::platform::RunError<Self>) -> Self
+impl core::error::Error for rustnative_host::NoBackendError
+impl core::fmt::Debug for rustnative_host::NoBackendError
+pub fn rustnative_host::NoBackendError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_host::NoBackendError
+pub fn rustnative_host::NoBackendError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_host::NoBackendError
+impl core::marker::StructuralPartialEq for rustnative_host::NoBackendError
+impl core::marker::Forget for rustnative_host::NoBackendError
+impl core::marker::Freeze for rustnative_host::NoBackendError
+impl core::marker::Move for rustnative_host::NoBackendError
+impl core::marker::Send for rustnative_host::NoBackendError
+impl core::marker::Sync for rustnative_host::NoBackendError
+impl core::marker::Unpin for rustnative_host::NoBackendError
+impl core::marker::UnsafeUnpin for rustnative_host::NoBackendError
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_host::NoBackendError
+impl core::panic::unwind_safe::UnwindSafe for rustnative_host::NoBackendError
+pub fn rustnative_host::conditions() -> alloc::rcs::arc::Arc<dyn rustnative_data::work::Conditions>
+pub fn rustnative_host::image_decoder() -> alloc::rcs::arc::Arc<dyn rustnative_data::image::ImageDecoder>
+pub fn rustnative_host::install_crash_capture(&rustnative_host::AppIdentity, &str) -> bool
+pub fn rustnative_host::platform(&rustnative_host::AppIdentity) -> rustnative_linux::platform::LinuxPlatform
+pub fn rustnative_host::run(rustnative_core::application::Application, &rustnative_host::AppIdentity) -> core::result::Result<(), rustnative_core::platform::RunError<<rustnative_linux::platform::LinuxPlatform as rustnative_core::platform::Platform>::Error>>
+pub fn rustnative_host::run_catalogue(alloc::vec::Vec<rustnative_core::preview::Preview>, &str) -> core::result::Result<(), <rustnative_linux::platform::LinuxPlatform as rustnative_core::platform::Platform>::Error>
+pub fn rustnative_host::services(&rustnative_host::AppIdentity) -> core::result::Result<rustnative_core::services::Services, rustnative_core::contracts::ServiceError>
+pub fn rustnative_host::terminal(&rustnative_host::AppIdentity) -> rustnative_tui::platform::TuiPlatform
+pub fn rustnative_host::terminal_services(&rustnative_host::AppIdentity, &rustnative_tui::platform::TuiPlatform) -> core::result::Result<rustnative_core::services::Services, rustnative_core::contracts::ServiceError>
+pub fn rustnative_host::wants_terminal() -> bool

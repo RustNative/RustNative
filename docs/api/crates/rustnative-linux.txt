@@ -1,0 +1,1034 @@
+pub mod rustnative_linux
+pub mod rustnative_linux::desktop
+pub mod rustnative_linux::desktop::locale
+pub fn rustnative_linux::desktop::locale::bcp47(&str) -> core::option::Option<alloc::string::String>
+pub fn rustnative_linux::desktop::locale::current() -> rustnative_core::environment::Locale
+pub fn rustnative_linux::desktop::locale::from_environment(impl core::ops::function::Fn(&str) -> core::option::Option<alloc::string::String>) -> core::option::Option<rustnative_core::environment::Locale>
+pub mod rustnative_linux::desktop::notifications
+pub enum rustnative_linux::desktop::notifications::Delivered
+pub rustnative_linux::desktop::notifications::Delivered::Portal(alloc::string::String)
+pub rustnative_linux::desktop::notifications::Delivered::Server(u32)
+impl core::clone::Clone for rustnative_linux::desktop::notifications::Delivered
+pub fn rustnative_linux::desktop::notifications::Delivered::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_linux::desktop::notifications::Delivered
+impl core::cmp::PartialEq for rustnative_linux::desktop::notifications::Delivered
+pub fn rustnative_linux::desktop::notifications::Delivered::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_linux::desktop::notifications::Delivered
+pub fn rustnative_linux::desktop::notifications::Delivered::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_linux::desktop::notifications::Delivered
+impl core::marker::Forget for rustnative_linux::desktop::notifications::Delivered
+impl core::marker::Freeze for rustnative_linux::desktop::notifications::Delivered
+impl core::marker::Move for rustnative_linux::desktop::notifications::Delivered
+impl core::marker::Send for rustnative_linux::desktop::notifications::Delivered
+impl core::marker::Sync for rustnative_linux::desktop::notifications::Delivered
+impl core::marker::Unpin for rustnative_linux::desktop::notifications::Delivered
+impl core::marker::UnsafeUnpin for rustnative_linux::desktop::notifications::Delivered
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::desktop::notifications::Delivered
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::desktop::notifications::Delivered
+pub async fn rustnative_linux::desktop::notifications::notify(&str, &str, &str, core::option::Option<alloc::boxed::Box<dyn core::ops::function::Fn()>>) -> core::result::Result<rustnative_linux::desktop::notifications::Delivered, rustnative_linux::desktop::DesktopError>
+pub mod rustnative_linux::desktop::open_uri
+pub enum rustnative_linux::desktop::open_uri::Opened
+pub rustnative_linux::desktop::open_uri::Opened::DefaultHandler
+pub rustnative_linux::desktop::open_uri::Opened::Portal
+impl core::clone::Clone for rustnative_linux::desktop::open_uri::Opened
+pub fn rustnative_linux::desktop::open_uri::Opened::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_linux::desktop::open_uri::Opened
+impl core::cmp::PartialEq for rustnative_linux::desktop::open_uri::Opened
+pub fn rustnative_linux::desktop::open_uri::Opened::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_linux::desktop::open_uri::Opened
+pub fn rustnative_linux::desktop::open_uri::Opened::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_linux::desktop::open_uri::Opened
+impl core::marker::StructuralPartialEq for rustnative_linux::desktop::open_uri::Opened
+impl core::marker::Forget for rustnative_linux::desktop::open_uri::Opened
+impl core::marker::Freeze for rustnative_linux::desktop::open_uri::Opened
+impl core::marker::Move for rustnative_linux::desktop::open_uri::Opened
+impl core::marker::Send for rustnative_linux::desktop::open_uri::Opened
+impl core::marker::Sync for rustnative_linux::desktop::open_uri::Opened
+impl core::marker::Unpin for rustnative_linux::desktop::open_uri::Opened
+impl core::marker::UnsafeUnpin for rustnative_linux::desktop::open_uri::Opened
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::desktop::open_uri::Opened
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::desktop::open_uri::Opened
+pub async fn rustnative_linux::desktop::open_uri::open(&str, &rustnative_core::services::url_policy::UrlPolicy) -> core::result::Result<rustnative_linux::desktop::open_uri::Opened, rustnative_linux::desktop::DesktopError>
+pub mod rustnative_linux::desktop::portal
+pub enum rustnative_linux::desktop::portal::Response
+pub rustnative_linux::desktop::portal::Response::Denied
+pub rustnative_linux::desktop::portal::Response::Ended
+pub rustnative_linux::desktop::portal::Response::Granted(std::collections::hash::map::HashMap<alloc::string::String, glib::variant::Variant>)
+impl core::clone::Clone for rustnative_linux::desktop::portal::Response
+pub fn rustnative_linux::desktop::portal::Response::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_linux::desktop::portal::Response
+pub fn rustnative_linux::desktop::portal::Response::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_linux::desktop::portal::Response
+pub fn rustnative_linux::desktop::portal::Response::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_linux::desktop::portal::Response
+impl core::marker::Forget for rustnative_linux::desktop::portal::Response
+impl core::marker::Freeze for rustnative_linux::desktop::portal::Response
+impl core::marker::Move for rustnative_linux::desktop::portal::Response
+impl core::marker::Send for rustnative_linux::desktop::portal::Response
+impl core::marker::Sync for rustnative_linux::desktop::portal::Response
+impl core::marker::Unpin for rustnative_linux::desktop::portal::Response
+impl core::marker::UnsafeUnpin for rustnative_linux::desktop::portal::Response
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::desktop::portal::Response
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::desktop::portal::Response
+pub const rustnative_linux::desktop::portal::PATH: &str
+pub const rustnative_linux::desktop::portal::PORTAL: &str
+pub async fn rustnative_linux::desktop::portal::request(&str, &str, impl core::ops::function::FnOnce(&str) -> glib::variant::Variant) -> core::result::Result<rustnative_linux::desktop::portal::Response, rustnative_linux::desktop::DesktopError>
+pub fn rustnative_linux::desktop::portal::request_path(&gio::auto::dbus_connection::DBusConnection, &str) -> alloc::string::String
+pub fn rustnative_linux::desktop::portal::sandboxed() -> bool
+pub mod rustnative_linux::desktop::settings
+pub struct rustnative_linux::desktop::settings::PortalTraits
+pub rustnative_linux::desktop::settings::PortalTraits::accent: core::option::Option<rustnative_types::color::Color>
+pub rustnative_linux::desktop::settings::PortalTraits::contrast: core::option::Option<rustnative_core::environment::Contrast>
+pub rustnative_linux::desktop::settings::PortalTraits::motion: core::option::Option<rustnative_core::motion::MotionPreference>
+pub rustnative_linux::desktop::settings::PortalTraits::scheme: core::option::Option<rustnative_core::environment::ColorScheme>
+pub rustnative_linux::desktop::settings::PortalTraits::text_scale: core::option::Option<f32>
+impl core::clone::Clone for rustnative_linux::desktop::settings::PortalTraits
+pub fn rustnative_linux::desktop::settings::PortalTraits::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_linux::desktop::settings::PortalTraits
+pub fn rustnative_linux::desktop::settings::PortalTraits::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_linux::desktop::settings::PortalTraits
+pub fn rustnative_linux::desktop::settings::PortalTraits::default() -> Self
+impl core::fmt::Debug for rustnative_linux::desktop::settings::PortalTraits
+pub fn rustnative_linux::desktop::settings::PortalTraits::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_linux::desktop::settings::PortalTraits
+impl core::marker::StructuralPartialEq for rustnative_linux::desktop::settings::PortalTraits
+impl core::marker::Forget for rustnative_linux::desktop::settings::PortalTraits
+impl core::marker::Freeze for rustnative_linux::desktop::settings::PortalTraits
+impl core::marker::Move for rustnative_linux::desktop::settings::PortalTraits
+impl core::marker::Send for rustnative_linux::desktop::settings::PortalTraits
+impl core::marker::Sync for rustnative_linux::desktop::settings::PortalTraits
+impl core::marker::Unpin for rustnative_linux::desktop::settings::PortalTraits
+impl core::marker::UnsafeUnpin for rustnative_linux::desktop::settings::PortalTraits
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::desktop::settings::PortalTraits
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::desktop::settings::PortalTraits
+pub struct rustnative_linux::desktop::settings::SettingsPortal
+impl rustnative_linux::desktop::settings::SettingsPortal
+pub fn rustnative_linux::desktop::settings::SettingsPortal::connect() -> Self
+pub fn rustnative_linux::desktop::settings::SettingsPortal::connect_changed(&self, impl core::ops::function::Fn() + 'static)
+pub fn rustnative_linux::desktop::settings::SettingsPortal::is_available(&self) -> bool
+pub fn rustnative_linux::desktop::settings::SettingsPortal::read(&self, &str, &str) -> core::option::Option<glib::variant::Variant>
+pub fn rustnative_linux::desktop::settings::SettingsPortal::traits(&self) -> rustnative_linux::desktop::settings::PortalTraits
+impl core::fmt::Debug for rustnative_linux::desktop::settings::SettingsPortal
+pub fn rustnative_linux::desktop::settings::SettingsPortal::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_linux::desktop::settings::SettingsPortal
+impl core::marker::Freeze for rustnative_linux::desktop::settings::SettingsPortal
+impl core::marker::Move for rustnative_linux::desktop::settings::SettingsPortal
+impl core::marker::Send for rustnative_linux::desktop::settings::SettingsPortal
+impl core::marker::Sync for rustnative_linux::desktop::settings::SettingsPortal
+impl core::marker::Unpin for rustnative_linux::desktop::settings::SettingsPortal
+impl core::marker::UnsafeUnpin for rustnative_linux::desktop::settings::SettingsPortal
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::desktop::settings::SettingsPortal
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::desktop::settings::SettingsPortal
+pub mod rustnative_linux::desktop::single_instance
+pub enum rustnative_linux::desktop::single_instance::Claim
+pub rustnative_linux::desktop::single_instance::Claim::AlreadyRunning
+pub rustnative_linux::desktop::single_instance::Claim::First(rustnative_linux::desktop::single_instance::Instance)
+pub rustnative_linux::desktop::single_instance::Claim::Unavailable
+impl core::fmt::Debug for rustnative_linux::desktop::single_instance::Claim
+pub fn rustnative_linux::desktop::single_instance::Claim::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_linux::desktop::single_instance::Claim
+impl core::marker::Freeze for rustnative_linux::desktop::single_instance::Claim
+impl core::marker::Move for rustnative_linux::desktop::single_instance::Claim
+impl core::marker::Send for rustnative_linux::desktop::single_instance::Claim
+impl !core::marker::Sync for rustnative_linux::desktop::single_instance::Claim
+impl core::marker::Unpin for rustnative_linux::desktop::single_instance::Claim
+impl core::marker::UnsafeUnpin for rustnative_linux::desktop::single_instance::Claim
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::desktop::single_instance::Claim
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_linux::desktop::single_instance::Claim
+pub struct rustnative_linux::desktop::single_instance::Activation
+pub rustnative_linux::desktop::single_instance::Activation::token: core::option::Option<alloc::string::String>
+pub rustnative_linux::desktop::single_instance::Activation::url: core::option::Option<alloc::string::String>
+impl core::clone::Clone for rustnative_linux::desktop::single_instance::Activation
+pub fn rustnative_linux::desktop::single_instance::Activation::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_linux::desktop::single_instance::Activation
+impl core::cmp::PartialEq for rustnative_linux::desktop::single_instance::Activation
+pub fn rustnative_linux::desktop::single_instance::Activation::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_linux::desktop::single_instance::Activation
+pub fn rustnative_linux::desktop::single_instance::Activation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_linux::desktop::single_instance::Activation
+impl core::marker::Forget for rustnative_linux::desktop::single_instance::Activation
+impl core::marker::Freeze for rustnative_linux::desktop::single_instance::Activation
+impl core::marker::Move for rustnative_linux::desktop::single_instance::Activation
+impl core::marker::Send for rustnative_linux::desktop::single_instance::Activation
+impl core::marker::Sync for rustnative_linux::desktop::single_instance::Activation
+impl core::marker::Unpin for rustnative_linux::desktop::single_instance::Activation
+impl core::marker::UnsafeUnpin for rustnative_linux::desktop::single_instance::Activation
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::desktop::single_instance::Activation
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::desktop::single_instance::Activation
+pub struct rustnative_linux::desktop::single_instance::Instance
+impl core::fmt::Debug for rustnative_linux::desktop::single_instance::Instance
+pub fn rustnative_linux::desktop::single_instance::Instance::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_linux::desktop::single_instance::Instance
+impl core::marker::Freeze for rustnative_linux::desktop::single_instance::Instance
+impl core::marker::Move for rustnative_linux::desktop::single_instance::Instance
+impl core::marker::Send for rustnative_linux::desktop::single_instance::Instance
+impl !core::marker::Sync for rustnative_linux::desktop::single_instance::Instance
+impl core::marker::Unpin for rustnative_linux::desktop::single_instance::Instance
+impl core::marker::UnsafeUnpin for rustnative_linux::desktop::single_instance::Instance
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::desktop::single_instance::Instance
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_linux::desktop::single_instance::Instance
+pub fn rustnative_linux::desktop::single_instance::claim(&str, impl core::ops::function::Fn(rustnative_linux::desktop::single_instance::Activation) + 'static) -> rustnative_linux::desktop::single_instance::Claim
+pub fn rustnative_linux::desktop::single_instance::forward(&str, core::option::Option<&str>, core::option::Option<&str>) -> bool
+pub fn rustnative_linux::desktop::single_instance::is_bus_name(&str) -> bool
+pub fn rustnative_linux::desktop::single_instance::launch_token() -> core::option::Option<alloc::string::String>
+pub fn rustnative_linux::desktop::single_instance::object_path(&str) -> alloc::string::String
+pub mod rustnative_linux::desktop::tray
+pub struct rustnative_linux::desktop::tray::Tray
+impl rustnative_linux::desktop::tray::Tray
+pub fn rustnative_linux::desktop::tray::Tray::show(&str, &str, &str, alloc::vec::Vec<(alloc::string::String, alloc::string::String)>, impl core::ops::function::Fn(alloc::string::String) + 'static, impl core::ops::function::FnOnce(rustnative_linux::desktop::DesktopError) + 'static) -> core::result::Result<Self, rustnative_linux::desktop::DesktopError>
+pub fn rustnative_linux::desktop::tray::Tray::update(&self, &str, alloc::vec::Vec<(alloc::string::String, alloc::string::String)>)
+impl core::fmt::Debug for rustnative_linux::desktop::tray::Tray
+pub fn rustnative_linux::desktop::tray::Tray::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_linux::desktop::tray::Tray
+impl core::marker::Freeze for rustnative_linux::desktop::tray::Tray
+impl core::marker::Move for rustnative_linux::desktop::tray::Tray
+impl !core::marker::Send for rustnative_linux::desktop::tray::Tray
+impl !core::marker::Sync for rustnative_linux::desktop::tray::Tray
+impl core::marker::Unpin for rustnative_linux::desktop::tray::Tray
+impl core::marker::UnsafeUnpin for rustnative_linux::desktop::tray::Tray
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::desktop::tray::Tray
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_linux::desktop::tray::Tray
+pub fn rustnative_linux::desktop::tray::available() -> bool
+pub fn rustnative_linux::desktop::tray::set_progress(&str, core::option::Option<f32>)
+#[non_exhaustive] pub enum rustnative_linux::desktop::DesktopEnvironment
+pub rustnative_linux::desktop::DesktopEnvironment::Budgie
+pub rustnative_linux::desktop::DesktopEnvironment::Cinnamon
+pub rustnative_linux::desktop::DesktopEnvironment::Gnome
+pub rustnative_linux::desktop::DesktopEnvironment::Hyprland
+pub rustnative_linux::desktop::DesktopEnvironment::Kde
+pub rustnative_linux::desktop::DesktopEnvironment::Lxqt
+pub rustnative_linux::desktop::DesktopEnvironment::Mate
+pub rustnative_linux::desktop::DesktopEnvironment::Other(alloc::string::String)
+pub rustnative_linux::desktop::DesktopEnvironment::Sway
+pub rustnative_linux::desktop::DesktopEnvironment::Unknown
+pub rustnative_linux::desktop::DesktopEnvironment::Wslg
+pub rustnative_linux::desktop::DesktopEnvironment::Xfce
+impl rustnative_linux::DesktopEnvironment
+pub fn rustnative_linux::DesktopEnvironment::from_names(&str) -> Self
+pub fn rustnative_linux::DesktopEnvironment::name(&self) -> &str
+impl core::clone::Clone for rustnative_linux::DesktopEnvironment
+pub fn rustnative_linux::DesktopEnvironment::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_linux::DesktopEnvironment
+impl core::cmp::PartialEq for rustnative_linux::DesktopEnvironment
+pub fn rustnative_linux::DesktopEnvironment::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_linux::DesktopEnvironment
+pub fn rustnative_linux::DesktopEnvironment::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_linux::DesktopEnvironment
+pub fn rustnative_linux::DesktopEnvironment::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for rustnative_linux::DesktopEnvironment
+impl core::marker::Forget for rustnative_linux::DesktopEnvironment
+impl core::marker::Freeze for rustnative_linux::DesktopEnvironment
+impl core::marker::Move for rustnative_linux::DesktopEnvironment
+impl core::marker::Send for rustnative_linux::DesktopEnvironment
+impl core::marker::Sync for rustnative_linux::DesktopEnvironment
+impl core::marker::Unpin for rustnative_linux::DesktopEnvironment
+impl core::marker::UnsafeUnpin for rustnative_linux::DesktopEnvironment
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::DesktopEnvironment
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::DesktopEnvironment
+#[non_exhaustive] pub enum rustnative_linux::desktop::DesktopError
+pub rustnative_linux::desktop::DesktopError::Bus(glib::error::Error)
+pub rustnative_linux::desktop::DesktopError::MaybeOpened(glib::error::Error)
+pub rustnative_linux::desktop::DesktopError::NoAnswer(core::time::Duration)
+pub rustnative_linux::desktop::DesktopError::NoRequest
+pub rustnative_linux::desktop::DesktopError::NoRequest::cause: alloc::boxed::Box<rustnative_linux::desktop::DesktopError>
+pub rustnative_linux::desktop::DesktopError::NoRequest::interface: alloc::string::String
+pub rustnative_linux::desktop::DesktopError::NoRequest::method: alloc::string::String
+pub rustnative_linux::desktop::DesktopError::NoSession
+pub rustnative_linux::desktop::DesktopError::NoSession::cause: alloc::boxed::Box<rustnative_linux::desktop::DesktopError>
+pub rustnative_linux::desktop::DesktopError::NoSession::interface: alloc::string::String
+pub rustnative_linux::desktop::DesktopError::NoTrayHost(glib::error::Error)
+pub rustnative_linux::desktop::DesktopError::NotNotified(alloc::boxed::Box<rustnative_linux::desktop::DesktopError>)
+pub rustnative_linux::desktop::DesktopError::NotOpened(glib::error::Error)
+pub rustnative_linux::desktop::DesktopError::Policy(rustnative_core::contracts::ServiceError)
+pub rustnative_linux::desktop::DesktopError::PortalStopped
+pub rustnative_linux::desktop::DesktopError::TrayNameTaken
+pub rustnative_linux::desktop::DesktopError::UnexpectedAnswer
+impl core::clone::Clone for rustnative_linux::desktop::DesktopError
+pub fn rustnative_linux::desktop::DesktopError::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_linux::desktop::DesktopError
+pub fn rustnative_linux::desktop::DesktopError::eq(&self, &Self) -> bool
+impl core::convert::From<glib::error::Error> for rustnative_linux::desktop::DesktopError
+pub fn rustnative_linux::desktop::DesktopError::from(glib::error::Error) -> Self
+impl core::error::Error for rustnative_linux::desktop::DesktopError
+pub fn rustnative_linux::desktop::DesktopError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for rustnative_linux::desktop::DesktopError
+pub fn rustnative_linux::desktop::DesktopError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_linux::desktop::DesktopError
+pub fn rustnative_linux::desktop::DesktopError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_linux::desktop::DesktopError
+impl core::marker::Forget for rustnative_linux::desktop::DesktopError
+impl core::marker::Freeze for rustnative_linux::desktop::DesktopError
+impl core::marker::Move for rustnative_linux::desktop::DesktopError
+impl core::marker::Send for rustnative_linux::desktop::DesktopError
+impl core::marker::Sync for rustnative_linux::desktop::DesktopError
+impl core::marker::Unpin for rustnative_linux::desktop::DesktopError
+impl core::marker::UnsafeUnpin for rustnative_linux::desktop::DesktopError
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::desktop::DesktopError
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_linux::desktop::DesktopError
+pub enum rustnative_linux::desktop::DisplayServer
+pub rustnative_linux::desktop::DisplayServer::Wayland
+pub rustnative_linux::desktop::DisplayServer::X11
+impl core::clone::Clone for rustnative_linux::DisplayServer
+pub fn rustnative_linux::DisplayServer::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_linux::DisplayServer
+impl core::cmp::PartialEq for rustnative_linux::DisplayServer
+pub fn rustnative_linux::DisplayServer::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_linux::DisplayServer
+pub fn rustnative_linux::DisplayServer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_linux::DisplayServer
+pub fn rustnative_linux::DisplayServer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_linux::DisplayServer
+pub fn rustnative_linux::DisplayServer::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_linux::DisplayServer
+impl core::marker::StructuralPartialEq for rustnative_linux::DisplayServer
+impl core::marker::Forget for rustnative_linux::DisplayServer
+impl core::marker::Freeze for rustnative_linux::DisplayServer
+impl core::marker::Move for rustnative_linux::DisplayServer
+impl core::marker::Send for rustnative_linux::DisplayServer
+impl core::marker::Sync for rustnative_linux::DisplayServer
+impl core::marker::Unpin for rustnative_linux::DisplayServer
+impl core::marker::UnsafeUnpin for rustnative_linux::DisplayServer
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::DisplayServer
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::DisplayServer
+pub struct rustnative_linux::desktop::Session
+impl rustnative_linux::Session
+pub const fn rustnative_linux::Session::desktop(&self) -> &rustnative_linux::DesktopEnvironment
+pub fn rustnative_linux::Session::detect() -> Self
+pub const fn rustnative_linux::Session::display_server(&self) -> core::option::Option<rustnative_linux::DisplayServer>
+pub fn rustnative_linux::Session::from_environment(impl core::ops::function::Fn(&str) -> core::option::Option<alloc::string::String>, bool) -> Self
+pub const fn rustnative_linux::Session::is_wsl(&self) -> bool
+pub const fn rustnative_linux::Session::with_display_server(self, rustnative_linux::DisplayServer) -> Self
+impl core::clone::Clone for rustnative_linux::Session
+pub fn rustnative_linux::Session::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_linux::Session
+impl core::cmp::PartialEq for rustnative_linux::Session
+pub fn rustnative_linux::Session::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_linux::Session
+pub fn rustnative_linux::Session::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_linux::Session
+impl core::marker::Forget for rustnative_linux::Session
+impl core::marker::Freeze for rustnative_linux::Session
+impl core::marker::Move for rustnative_linux::Session
+impl core::marker::Send for rustnative_linux::Session
+impl core::marker::Sync for rustnative_linux::Session
+impl core::marker::Unpin for rustnative_linux::Session
+impl core::marker::UnsafeUnpin for rustnative_linux::Session
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::Session
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::Session
+#[non_exhaustive] pub enum rustnative_linux::DesktopEnvironment
+pub rustnative_linux::DesktopEnvironment::Budgie
+pub rustnative_linux::DesktopEnvironment::Cinnamon
+pub rustnative_linux::DesktopEnvironment::Gnome
+pub rustnative_linux::DesktopEnvironment::Hyprland
+pub rustnative_linux::DesktopEnvironment::Kde
+pub rustnative_linux::DesktopEnvironment::Lxqt
+pub rustnative_linux::DesktopEnvironment::Mate
+pub rustnative_linux::DesktopEnvironment::Other(alloc::string::String)
+pub rustnative_linux::DesktopEnvironment::Sway
+pub rustnative_linux::DesktopEnvironment::Unknown
+pub rustnative_linux::DesktopEnvironment::Wslg
+pub rustnative_linux::DesktopEnvironment::Xfce
+impl rustnative_linux::DesktopEnvironment
+pub fn rustnative_linux::DesktopEnvironment::from_names(&str) -> Self
+pub fn rustnative_linux::DesktopEnvironment::name(&self) -> &str
+impl core::clone::Clone for rustnative_linux::DesktopEnvironment
+pub fn rustnative_linux::DesktopEnvironment::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_linux::DesktopEnvironment
+impl core::cmp::PartialEq for rustnative_linux::DesktopEnvironment
+pub fn rustnative_linux::DesktopEnvironment::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_linux::DesktopEnvironment
+pub fn rustnative_linux::DesktopEnvironment::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_linux::DesktopEnvironment
+pub fn rustnative_linux::DesktopEnvironment::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for rustnative_linux::DesktopEnvironment
+impl core::marker::Forget for rustnative_linux::DesktopEnvironment
+impl core::marker::Freeze for rustnative_linux::DesktopEnvironment
+impl core::marker::Move for rustnative_linux::DesktopEnvironment
+impl core::marker::Send for rustnative_linux::DesktopEnvironment
+impl core::marker::Sync for rustnative_linux::DesktopEnvironment
+impl core::marker::Unpin for rustnative_linux::DesktopEnvironment
+impl core::marker::UnsafeUnpin for rustnative_linux::DesktopEnvironment
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::DesktopEnvironment
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::DesktopEnvironment
+pub enum rustnative_linux::DisplayServer
+pub rustnative_linux::DisplayServer::Wayland
+pub rustnative_linux::DisplayServer::X11
+impl core::clone::Clone for rustnative_linux::DisplayServer
+pub fn rustnative_linux::DisplayServer::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_linux::DisplayServer
+impl core::cmp::PartialEq for rustnative_linux::DisplayServer
+pub fn rustnative_linux::DisplayServer::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_linux::DisplayServer
+pub fn rustnative_linux::DisplayServer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_linux::DisplayServer
+pub fn rustnative_linux::DisplayServer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_linux::DisplayServer
+pub fn rustnative_linux::DisplayServer::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_linux::DisplayServer
+impl core::marker::StructuralPartialEq for rustnative_linux::DisplayServer
+impl core::marker::Forget for rustnative_linux::DisplayServer
+impl core::marker::Freeze for rustnative_linux::DisplayServer
+impl core::marker::Move for rustnative_linux::DisplayServer
+impl core::marker::Send for rustnative_linux::DisplayServer
+impl core::marker::Sync for rustnative_linux::DisplayServer
+impl core::marker::Unpin for rustnative_linux::DisplayServer
+impl core::marker::UnsafeUnpin for rustnative_linux::DisplayServer
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::DisplayServer
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::DisplayServer
+#[non_exhaustive] pub enum rustnative_linux::Error
+pub rustnative_linux::Error::ComponentPanicked
+pub rustnative_linux::Error::ComponentPanicked::message: alloc::string::String
+pub rustnative_linux::Error::DuplicateNodeId
+pub rustnative_linux::Error::DuplicateNodeId::node: rustnative_core::identity::NodeId
+pub rustnative_linux::Error::ForeignUnavailable
+pub rustnative_linux::Error::ForeignUnavailable::context: rustnative_linux::NativeContext
+pub rustnative_linux::Error::ForeignUnavailable::kind: alloc::string::String
+pub rustnative_linux::Error::ForeignUnavailable::reason: &'static str
+pub rustnative_linux::Error::InstanceNotAnswering
+pub rustnative_linux::Error::InstanceNotAnswering::app_id: alloc::string::String
+pub rustnative_linux::Error::NoDisplay
+pub rustnative_linux::Error::NoDisplay::detail: alloc::string::String
+pub rustnative_linux::Error::Toolkit
+pub rustnative_linux::Error::Toolkit::context: rustnative_linux::NativeContext
+pub rustnative_linux::Error::Toolkit::detail: alloc::string::String
+pub rustnative_linux::Error::Toolkit::operation: &'static str
+pub rustnative_linux::Error::TreeTooDeep
+pub rustnative_linux::Error::TreeTooDeep::limit: usize
+pub rustnative_linux::Error::UnsupportedHost
+impl rustnative_linux::Error
+pub const fn rustnative_linux::Error::context(&self) -> rustnative_linux::NativeContext
+pub fn rustnative_linux::Error::or_context(self, rustnative_linux::NativeContext) -> Self
+impl core::convert::From<rustnative_core::platform::RunError<rustnative_linux::Error>> for rustnative_linux::Error
+pub fn rustnative_linux::Error::from(rustnative_core::platform::RunError<Self>) -> Self
+impl core::error::Error for rustnative_linux::Error
+impl core::fmt::Debug for rustnative_linux::Error
+pub fn rustnative_linux::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_linux::Error
+pub fn rustnative_linux::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_linux::Error
+impl core::marker::Freeze for rustnative_linux::Error
+impl core::marker::Move for rustnative_linux::Error
+impl core::marker::Send for rustnative_linux::Error
+impl core::marker::Sync for rustnative_linux::Error
+impl core::marker::Unpin for rustnative_linux::Error
+impl core::marker::UnsafeUnpin for rustnative_linux::Error
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::Error
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::Error
+#[non_exhaustive] pub enum rustnative_linux::MappedProperty
+pub rustnative_linux::MappedProperty::Accessibility
+pub rustnative_linux::MappedProperty::Style
+pub rustnative_linux::MappedProperty::Text
+pub rustnative_linux::MappedProperty::Visibility
+impl core::clone::Clone for rustnative_linux::MappedProperty
+pub fn rustnative_linux::MappedProperty::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_linux::MappedProperty
+impl core::cmp::PartialEq for rustnative_linux::MappedProperty
+pub fn rustnative_linux::MappedProperty::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_linux::MappedProperty
+pub fn rustnative_linux::MappedProperty::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_linux::MappedProperty
+pub fn rustnative_linux::MappedProperty::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_linux::MappedProperty
+impl core::marker::StructuralPartialEq for rustnative_linux::MappedProperty
+impl core::marker::Forget for rustnative_linux::MappedProperty
+impl core::marker::Freeze for rustnative_linux::MappedProperty
+impl core::marker::Move for rustnative_linux::MappedProperty
+impl core::marker::Send for rustnative_linux::MappedProperty
+impl core::marker::Sync for rustnative_linux::MappedProperty
+impl core::marker::Unpin for rustnative_linux::MappedProperty
+impl core::marker::UnsafeUnpin for rustnative_linux::MappedProperty
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::MappedProperty
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::MappedProperty
+pub enum rustnative_linux::MapperMode
+pub rustnative_linux::MapperMode::Extend
+pub rustnative_linux::MapperMode::Replace
+impl core::clone::Clone for rustnative_linux::MapperMode
+pub fn rustnative_linux::MapperMode::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_linux::MapperMode
+impl core::cmp::PartialEq for rustnative_linux::MapperMode
+pub fn rustnative_linux::MapperMode::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_linux::MapperMode
+pub fn rustnative_linux::MapperMode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_linux::MapperMode
+pub fn rustnative_linux::MapperMode::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_linux::MapperMode
+impl core::marker::StructuralPartialEq for rustnative_linux::MapperMode
+impl core::marker::Forget for rustnative_linux::MapperMode
+impl core::marker::Freeze for rustnative_linux::MapperMode
+impl core::marker::Move for rustnative_linux::MapperMode
+impl core::marker::Send for rustnative_linux::MapperMode
+impl core::marker::Sync for rustnative_linux::MapperMode
+impl core::marker::Unpin for rustnative_linux::MapperMode
+impl core::marker::UnsafeUnpin for rustnative_linux::MapperMode
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::MapperMode
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::MapperMode
+pub enum rustnative_linux::MapperTarget
+pub rustnative_linux::MapperTarget::Key(alloc::string::String)
+pub rustnative_linux::MapperTarget::Kind(rustnative_core::kind::NodeKind)
+impl core::clone::Clone for rustnative_linux::MapperTarget
+pub fn rustnative_linux::MapperTarget::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_linux::MapperTarget
+impl core::cmp::PartialEq for rustnative_linux::MapperTarget
+pub fn rustnative_linux::MapperTarget::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_linux::MapperTarget
+pub fn rustnative_linux::MapperTarget::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_linux::MapperTarget
+pub fn rustnative_linux::MapperTarget::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for rustnative_linux::MapperTarget
+impl core::marker::Forget for rustnative_linux::MapperTarget
+impl core::marker::Freeze for rustnative_linux::MapperTarget
+impl core::marker::Move for rustnative_linux::MapperTarget
+impl core::marker::Send for rustnative_linux::MapperTarget
+impl core::marker::Sync for rustnative_linux::MapperTarget
+impl core::marker::Unpin for rustnative_linux::MapperTarget
+impl core::marker::UnsafeUnpin for rustnative_linux::MapperTarget
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::MapperTarget
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::MapperTarget
+pub enum rustnative_linux::Ownership
+pub rustnative_linux::Ownership::Borrowed
+pub rustnative_linux::Ownership::Owned
+impl core::clone::Clone for rustnative_linux::Ownership
+pub fn rustnative_linux::Ownership::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_linux::Ownership
+impl core::cmp::PartialEq for rustnative_linux::Ownership
+pub fn rustnative_linux::Ownership::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_linux::Ownership
+pub fn rustnative_linux::Ownership::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_linux::Ownership
+impl core::marker::StructuralPartialEq for rustnative_linux::Ownership
+impl core::marker::Forget for rustnative_linux::Ownership
+impl core::marker::Freeze for rustnative_linux::Ownership
+impl core::marker::Move for rustnative_linux::Ownership
+impl core::marker::Send for rustnative_linux::Ownership
+impl core::marker::Sync for rustnative_linux::Ownership
+impl core::marker::Unpin for rustnative_linux::Ownership
+impl core::marker::UnsafeUnpin for rustnative_linux::Ownership
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::Ownership
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::Ownership
+#[non_exhaustive] pub enum rustnative_linux::ToolkitKind
+pub rustnative_linux::ToolkitKind::Gtk4
+impl rustnative_linux::ToolkitKind
+pub const fn rustnative_linux::ToolkitKind::name(self) -> &'static str
+impl core::clone::Clone for rustnative_linux::ToolkitKind
+pub fn rustnative_linux::ToolkitKind::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_linux::ToolkitKind
+impl core::cmp::PartialEq for rustnative_linux::ToolkitKind
+pub fn rustnative_linux::ToolkitKind::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_linux::ToolkitKind
+pub fn rustnative_linux::ToolkitKind::default() -> Self
+impl core::fmt::Debug for rustnative_linux::ToolkitKind
+pub fn rustnative_linux::ToolkitKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_linux::ToolkitKind
+pub fn rustnative_linux::ToolkitKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_linux::ToolkitKind
+impl core::marker::StructuralPartialEq for rustnative_linux::ToolkitKind
+impl core::marker::Forget for rustnative_linux::ToolkitKind
+impl core::marker::Freeze for rustnative_linux::ToolkitKind
+impl core::marker::Move for rustnative_linux::ToolkitKind
+impl core::marker::Send for rustnative_linux::ToolkitKind
+impl core::marker::Sync for rustnative_linux::ToolkitKind
+impl core::marker::Unpin for rustnative_linux::ToolkitKind
+impl core::marker::UnsafeUnpin for rustnative_linux::ToolkitKind
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::ToolkitKind
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::ToolkitKind
+pub struct rustnative_linux::EmbeddedRoot<'a>
+impl<'a> rustnative_linux::EmbeddedRoot<'a>
+pub fn rustnative_linux::EmbeddedRoot<'a>::close(&mut self) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_linux::EmbeddedRoot<'a>::finished(&self) -> bool
+pub fn rustnative_linux::EmbeddedRoot<'a>::take_error(&mut self) -> core::option::Option<rustnative_linux::Error>
+pub fn rustnative_linux::EmbeddedRoot<'a>::widget(&self) -> &gtk4::auto::widget::Widget
+impl core::ops::drop::Drop for rustnative_linux::EmbeddedRoot<'_>
+pub fn rustnative_linux::EmbeddedRoot<'_>::drop(&mut self)
+impl<'a> core::fmt::Debug for rustnative_linux::EmbeddedRoot<'a>
+pub fn rustnative_linux::EmbeddedRoot<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Forget for rustnative_linux::EmbeddedRoot<'a>
+impl<'a> core::marker::Freeze for rustnative_linux::EmbeddedRoot<'a>
+impl<'a> core::marker::Move for rustnative_linux::EmbeddedRoot<'a>
+impl<'a> !core::marker::Send for rustnative_linux::EmbeddedRoot<'a>
+impl<'a> !core::marker::Sync for rustnative_linux::EmbeddedRoot<'a>
+impl<'a> core::marker::Unpin for rustnative_linux::EmbeddedRoot<'a>
+impl<'a> core::marker::UnsafeUnpin for rustnative_linux::EmbeddedRoot<'a>
+impl<'a> !core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::EmbeddedRoot<'a>
+impl<'a> !core::panic::unwind_safe::UnwindSafe for rustnative_linux::EmbeddedRoot<'a>
+pub struct rustnative_linux::ExternalLoop<'a>
+impl<'a> rustnative_linux::ExternalLoop<'a>
+pub fn rustnative_linux::ExternalLoop<'a>::close(&mut self) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_linux::ExternalLoop<'a>::finished(&self) -> bool
+pub fn rustnative_linux::ExternalLoop<'a>::take_error(&mut self) -> core::option::Option<rustnative_linux::Error>
+impl core::fmt::Debug for rustnative_linux::ExternalLoop<'_>
+pub fn rustnative_linux::ExternalLoop<'_>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::ops::drop::Drop for rustnative_linux::ExternalLoop<'_>
+pub fn rustnative_linux::ExternalLoop<'_>::drop(&mut self)
+impl<'a> core::marker::Forget for rustnative_linux::ExternalLoop<'a>
+impl<'a> core::marker::Freeze for rustnative_linux::ExternalLoop<'a>
+impl<'a> core::marker::Move for rustnative_linux::ExternalLoop<'a>
+impl<'a> !core::marker::Send for rustnative_linux::ExternalLoop<'a>
+impl<'a> !core::marker::Sync for rustnative_linux::ExternalLoop<'a>
+impl<'a> core::marker::Unpin for rustnative_linux::ExternalLoop<'a>
+impl<'a> core::marker::UnsafeUnpin for rustnative_linux::ExternalLoop<'a>
+impl<'a> !core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::ExternalLoop<'a>
+impl<'a> !core::panic::unwind_safe::UnwindSafe for rustnative_linux::ExternalLoop<'a>
+pub struct rustnative_linux::FileStateStore(_)
+impl rustnative_linux::FileStateStore
+pub fn rustnative_linux::FileStateStore::directory(&self) -> &std::path::Path
+pub fn rustnative_linux::FileStateStore::for_app(&str) -> core::result::Result<Self, rustnative_core::contracts::ServiceError>
+pub fn rustnative_linux::FileStateStore::in_directory(impl core::convert::Into<std::path::PathBuf>) -> core::result::Result<Self, rustnative_core::contracts::ServiceError>
+impl core::clone::Clone for rustnative_linux::FileStateStore
+pub fn rustnative_linux::FileStateStore::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_linux::FileStateStore
+pub fn rustnative_linux::FileStateStore::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::persistence::store::StateStore for rustnative_linux::FileStateStore
+pub fn rustnative_linux::FileStateStore::load(&self, &str) -> core::result::Result<core::option::Option<alloc::vec::Vec<u8>>, rustnative_core::contracts::ServiceError>
+pub fn rustnative_linux::FileStateStore::load_reporting(&self, &str, &mut dyn core::ops::function::FnMut(rustnative_core::contracts::ServiceError)) -> core::result::Result<core::option::Option<alloc::vec::Vec<u8>>, rustnative_core::contracts::ServiceError>
+pub fn rustnative_linux::FileStateStore::quarantine(&self, &str) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_linux::FileStateStore::remove(&self, &str) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_linux::FileStateStore::save(&self, &str, &[u8]) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_linux::FileStateStore::update(&self, &str, &mut dyn core::ops::function::FnMut(core::option::Option<&[u8]>) -> rustnative_core::persistence::store::StateChange) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+impl core::marker::Forget for rustnative_linux::FileStateStore
+impl core::marker::Freeze for rustnative_linux::FileStateStore
+impl core::marker::Move for rustnative_linux::FileStateStore
+impl core::marker::Send for rustnative_linux::FileStateStore
+impl core::marker::Sync for rustnative_linux::FileStateStore
+impl core::marker::Unpin for rustnative_linux::FileStateStore
+impl core::marker::UnsafeUnpin for rustnative_linux::FileStateStore
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::FileStateStore
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::FileStateStore
+pub struct rustnative_linux::ForeignWidget
+pub rustnative_linux::ForeignWidget::ownership: rustnative_linux::Ownership
+pub rustnative_linux::ForeignWidget::widget: gtk4::auto::widget::Widget
+impl core::clone::Clone for rustnative_linux::ForeignWidget
+pub fn rustnative_linux::ForeignWidget::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_linux::ForeignWidget
+pub fn rustnative_linux::ForeignWidget::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_linux::ForeignWidget
+impl core::marker::Freeze for rustnative_linux::ForeignWidget
+impl core::marker::Move for rustnative_linux::ForeignWidget
+impl !core::marker::Send for rustnative_linux::ForeignWidget
+impl !core::marker::Sync for rustnative_linux::ForeignWidget
+impl core::marker::Unpin for rustnative_linux::ForeignWidget
+impl core::marker::UnsafeUnpin for rustnative_linux::ForeignWidget
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::ForeignWidget
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::ForeignWidget
+pub struct rustnative_linux::LinuxClipboard
+impl core::clone::Clone for rustnative_linux::LinuxClipboard
+pub fn rustnative_linux::LinuxClipboard::clone(&self) -> Self
+impl core::default::Default for rustnative_linux::LinuxClipboard
+pub fn rustnative_linux::LinuxClipboard::default() -> Self
+impl core::fmt::Debug for rustnative_linux::LinuxClipboard
+pub fn rustnative_linux::LinuxClipboard::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_linux::LinuxClipboard
+impl rustnative_core::services::ClipboardService for rustnative_linux::LinuxClipboard
+pub fn rustnative_linux::LinuxClipboard::read_text<'life0, 'async_trait>(&'life0 self) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::option::Option<alloc::string::String>, rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_linux::LinuxClipboard::write_text<'life0, 'async_trait>(&'life0 self, alloc::string::String) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+impl core::marker::Forget for rustnative_linux::LinuxClipboard
+impl core::marker::Freeze for rustnative_linux::LinuxClipboard
+impl core::marker::Move for rustnative_linux::LinuxClipboard
+impl core::marker::Send for rustnative_linux::LinuxClipboard
+impl core::marker::Sync for rustnative_linux::LinuxClipboard
+impl core::marker::Unpin for rustnative_linux::LinuxClipboard
+impl core::marker::UnsafeUnpin for rustnative_linux::LinuxClipboard
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::LinuxClipboard
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::LinuxClipboard
+pub struct rustnative_linux::LinuxConditions
+impl core::clone::Clone for rustnative_linux::LinuxConditions
+pub fn rustnative_linux::LinuxConditions::clone(&self) -> Self
+impl core::default::Default for rustnative_linux::LinuxConditions
+pub fn rustnative_linux::LinuxConditions::default() -> Self
+impl core::fmt::Debug for rustnative_linux::LinuxConditions
+pub fn rustnative_linux::LinuxConditions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_linux::LinuxConditions
+impl rustnative_data::work::Conditions for rustnative_linux::LinuxConditions
+pub fn rustnative_linux::LinuxConditions::charging(&self) -> bool
+pub fn rustnative_linux::LinuxConditions::network(&self) -> bool
+impl core::marker::Forget for rustnative_linux::LinuxConditions
+impl core::marker::Freeze for rustnative_linux::LinuxConditions
+impl core::marker::Move for rustnative_linux::LinuxConditions
+impl core::marker::Send for rustnative_linux::LinuxConditions
+impl core::marker::Sync for rustnative_linux::LinuxConditions
+impl core::marker::Unpin for rustnative_linux::LinuxConditions
+impl core::marker::UnsafeUnpin for rustnative_linux::LinuxConditions
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::LinuxConditions
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::LinuxConditions
+pub struct rustnative_linux::LinuxFileDialogs
+impl core::clone::Clone for rustnative_linux::LinuxFileDialogs
+pub fn rustnative_linux::LinuxFileDialogs::clone(&self) -> Self
+impl core::default::Default for rustnative_linux::LinuxFileDialogs
+pub fn rustnative_linux::LinuxFileDialogs::default() -> Self
+impl core::fmt::Debug for rustnative_linux::LinuxFileDialogs
+pub fn rustnative_linux::LinuxFileDialogs::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_linux::LinuxFileDialogs
+impl rustnative_core::services::FileDialogService for rustnative_linux::LinuxFileDialogs
+pub fn rustnative_linux::LinuxFileDialogs::show<'life0, 'async_trait>(&'life0 self, rustnative_core::services::FileDialogRequest) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::option::Option<alloc::string::String>, rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+impl core::marker::Forget for rustnative_linux::LinuxFileDialogs
+impl core::marker::Freeze for rustnative_linux::LinuxFileDialogs
+impl core::marker::Move for rustnative_linux::LinuxFileDialogs
+impl core::marker::Send for rustnative_linux::LinuxFileDialogs
+impl core::marker::Sync for rustnative_linux::LinuxFileDialogs
+impl core::marker::Unpin for rustnative_linux::LinuxFileDialogs
+impl core::marker::UnsafeUnpin for rustnative_linux::LinuxFileDialogs
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::LinuxFileDialogs
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::LinuxFileDialogs
+pub struct rustnative_linux::LinuxLocale
+impl core::clone::Clone for rustnative_linux::LinuxLocale
+pub fn rustnative_linux::LinuxLocale::clone(&self) -> Self
+impl core::default::Default for rustnative_linux::LinuxLocale
+pub fn rustnative_linux::LinuxLocale::default() -> Self
+impl core::fmt::Debug for rustnative_linux::LinuxLocale
+pub fn rustnative_linux::LinuxLocale::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_linux::LinuxLocale
+impl rustnative_core::i18n::LocaleService for rustnative_linux::LinuxLocale
+pub fn rustnative_linux::LinuxLocale::compare(&self, &rustnative_core::environment::Locale, &str, &str) -> core::cmp::Ordering
+pub fn rustnative_linux::LinuxLocale::format_currency(&self, &rustnative_core::environment::Locale, f64, &str) -> alloc::string::String
+pub fn rustnative_linux::LinuxLocale::format_date(&self, &rustnative_core::environment::Locale, rustnative_core::i18n::Date, rustnative_core::i18n::DateStyle) -> alloc::string::String
+pub fn rustnative_linux::LinuxLocale::format_number(&self, &rustnative_core::environment::Locale, f64, u8) -> alloc::string::String
+pub fn rustnative_linux::LinuxLocale::format_time(&self, &rustnative_core::environment::Locale, rustnative_core::i18n::Time) -> alloc::string::String
+pub fn rustnative_linux::LinuxLocale::to_lower(&self, &rustnative_core::environment::Locale, &str) -> alloc::string::String
+pub fn rustnative_linux::LinuxLocale::to_upper(&self, &rustnative_core::environment::Locale, &str) -> alloc::string::String
+impl core::marker::Forget for rustnative_linux::LinuxLocale
+impl core::marker::Freeze for rustnative_linux::LinuxLocale
+impl core::marker::Move for rustnative_linux::LinuxLocale
+impl core::marker::Send for rustnative_linux::LinuxLocale
+impl core::marker::Sync for rustnative_linux::LinuxLocale
+impl core::marker::Unpin for rustnative_linux::LinuxLocale
+impl core::marker::UnsafeUnpin for rustnative_linux::LinuxLocale
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::LinuxLocale
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::LinuxLocale
+pub struct rustnative_linux::LinuxPermissions
+impl rustnative_linux::LinuxPermissions
+pub fn rustnative_linux::LinuxPermissions::new() -> Self
+impl core::clone::Clone for rustnative_linux::LinuxPermissions
+pub fn rustnative_linux::LinuxPermissions::clone(&self) -> Self
+impl core::default::Default for rustnative_linux::LinuxPermissions
+pub fn rustnative_linux::LinuxPermissions::default() -> Self
+impl core::fmt::Debug for rustnative_linux::LinuxPermissions
+pub fn rustnative_linux::LinuxPermissions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::permission::PermissionService for rustnative_linux::LinuxPermissions
+pub fn rustnative_linux::LinuxPermissions::open_settings(&self, rustnative_core::permission::Permission) -> bool
+pub fn rustnative_linux::LinuxPermissions::request<'life0, 'async_trait>(&'life0 self, rustnative_core::permission::Permission) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_core::permission::PermissionState, rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_linux::LinuxPermissions::state(&self, rustnative_core::permission::Permission) -> core::result::Result<rustnative_core::permission::PermissionState, rustnative_core::contracts::ServiceError>
+impl core::marker::Forget for rustnative_linux::LinuxPermissions
+impl core::marker::Freeze for rustnative_linux::LinuxPermissions
+impl core::marker::Move for rustnative_linux::LinuxPermissions
+impl core::marker::Send for rustnative_linux::LinuxPermissions
+impl core::marker::Sync for rustnative_linux::LinuxPermissions
+impl core::marker::Unpin for rustnative_linux::LinuxPermissions
+impl core::marker::UnsafeUnpin for rustnative_linux::LinuxPermissions
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::LinuxPermissions
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::LinuxPermissions
+pub struct rustnative_linux::LinuxPlatform
+impl rustnative_linux::LinuxPlatform
+pub fn rustnative_linux::LinuxPlatform::app_id(&self) -> core::option::Option<&str>
+pub const fn rustnative_linux::LinuxPlatform::new() -> Self
+pub fn rustnative_linux::LinuxPlatform::session(&self) -> rustnative_linux::Session
+pub const fn rustnative_linux::LinuxPlatform::toolkit(&self) -> rustnative_linux::ToolkitKind
+pub fn rustnative_linux::LinuxPlatform::with_app_id(self, impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, rustnative_core::app_id::InvalidAppId>
+pub const fn rustnative_linux::LinuxPlatform::with_toolkit(self, rustnative_linux::ToolkitKind) -> Self
+impl rustnative_linux::LinuxPlatform
+pub fn rustnative_linux::LinuxPlatform::embed<'a, R>(&self, &'a mut rustnative_core::application::Application, impl core::ops::function::FnOnce(&mut rustnative_linux::EmbeddedRoot<'a>) -> R) -> core::result::Result<R, rustnative_linux::Error>
+pub fn rustnative_linux::LinuxPlatform::with_external<'a, R>(&self, &'a mut rustnative_core::application::Application, impl core::ops::function::FnOnce(&mut rustnative_linux::ExternalLoop<'a>) -> R) -> core::result::Result<R, rustnative_linux::Error>
+impl core::clone::Clone for rustnative_linux::LinuxPlatform
+pub fn rustnative_linux::LinuxPlatform::clone(&self) -> Self
+impl core::default::Default for rustnative_linux::LinuxPlatform
+pub fn rustnative_linux::LinuxPlatform::default() -> Self
+impl core::fmt::Debug for rustnative_linux::LinuxPlatform
+pub fn rustnative_linux::LinuxPlatform::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::platform::Platform for rustnative_linux::LinuxPlatform
+pub type rustnative_linux::LinuxPlatform::Error = rustnative_linux::Error
+pub fn rustnative_linux::LinuxPlatform::capabilities(&self) -> rustnative_core::capability::PlatformCapabilities
+pub fn rustnative_linux::LinuxPlatform::native_extension(&self) -> &dyn core::any::Any
+pub fn rustnative_linux::LinuxPlatform::run(&mut self, rustnative_core::application::Application) -> core::result::Result<(), rustnative_core::platform::RunError<Self::Error>>
+pub fn rustnative_linux::LinuxPlatform::style_capabilities(&self) -> rustnative_style::capability::StyleCapabilities
+pub fn rustnative_linux::LinuxPlatform::unit_mapping(&self) -> core::option::Option<rustnative_style::capability::UnitMapping>
+impl core::marker::Forget for rustnative_linux::LinuxPlatform
+impl core::marker::Freeze for rustnative_linux::LinuxPlatform
+impl core::marker::Move for rustnative_linux::LinuxPlatform
+impl core::marker::Send for rustnative_linux::LinuxPlatform
+impl core::marker::Sync for rustnative_linux::LinuxPlatform
+impl core::marker::Unpin for rustnative_linux::LinuxPlatform
+impl core::marker::UnsafeUnpin for rustnative_linux::LinuxPlatform
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::LinuxPlatform
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::LinuxPlatform
+pub struct rustnative_linux::LinuxPrinting
+impl core::clone::Clone for rustnative_linux::LinuxPrinting
+pub fn rustnative_linux::LinuxPrinting::clone(&self) -> Self
+impl core::default::Default for rustnative_linux::LinuxPrinting
+pub fn rustnative_linux::LinuxPrinting::default() -> Self
+impl core::fmt::Debug for rustnative_linux::LinuxPrinting
+pub fn rustnative_linux::LinuxPrinting::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_linux::LinuxPrinting
+impl rustnative_core::industrial::PrintService for rustnative_linux::LinuxPrinting
+pub fn rustnative_linux::LinuxPrinting::print(&self, &rustnative_core::industrial::PrintJob) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_linux::LinuxPrinting::printers(&self) -> alloc::vec::Vec<alloc::string::String>
+impl core::marker::Forget for rustnative_linux::LinuxPrinting
+impl core::marker::Freeze for rustnative_linux::LinuxPrinting
+impl core::marker::Move for rustnative_linux::LinuxPrinting
+impl core::marker::Send for rustnative_linux::LinuxPrinting
+impl core::marker::Sync for rustnative_linux::LinuxPrinting
+impl core::marker::Unpin for rustnative_linux::LinuxPrinting
+impl core::marker::UnsafeUnpin for rustnative_linux::LinuxPrinting
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::LinuxPrinting
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::LinuxPrinting
+pub struct rustnative_linux::LinuxPush
+impl core::clone::Clone for rustnative_linux::LinuxPush
+pub fn rustnative_linux::LinuxPush::clone(&self) -> Self
+impl core::default::Default for rustnative_linux::LinuxPush
+pub fn rustnative_linux::LinuxPush::default() -> Self
+impl core::fmt::Debug for rustnative_linux::LinuxPush
+pub fn rustnative_linux::LinuxPush::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_linux::LinuxPush
+impl rustnative_core::product::PushService for rustnative_linux::LinuxPush
+pub fn rustnative_linux::LinuxPush::register<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 [alloc::string::String]) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::string::String, rustnative_core::product::Unavailable>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+impl core::marker::Forget for rustnative_linux::LinuxPush
+impl core::marker::Freeze for rustnative_linux::LinuxPush
+impl core::marker::Move for rustnative_linux::LinuxPush
+impl core::marker::Send for rustnative_linux::LinuxPush
+impl core::marker::Sync for rustnative_linux::LinuxPush
+impl core::marker::Unpin for rustnative_linux::LinuxPush
+impl core::marker::UnsafeUnpin for rustnative_linux::LinuxPush
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::LinuxPush
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::LinuxPush
+pub struct rustnative_linux::LinuxSecureStorage
+impl rustnative_linux::LinuxSecureStorage
+pub fn rustnative_linux::LinuxSecureStorage::new(&str) -> Self
+impl core::clone::Clone for rustnative_linux::LinuxSecureStorage
+pub fn rustnative_linux::LinuxSecureStorage::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_linux::LinuxSecureStorage
+pub fn rustnative_linux::LinuxSecureStorage::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::product::SecureStorage for rustnative_linux::LinuxSecureStorage
+pub fn rustnative_linux::LinuxSecureStorage::delete(&self, &str) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_linux::LinuxSecureStorage::get(&self, &str) -> core::result::Result<core::option::Option<alloc::vec::Vec<u8>>, rustnative_core::contracts::ServiceError>
+pub fn rustnative_linux::LinuxSecureStorage::put(&self, &str, &[u8]) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_linux::LinuxSecureStorage::traits(&self) -> rustnative_core::product::SecureStorageTraits
+impl core::marker::Forget for rustnative_linux::LinuxSecureStorage
+impl core::marker::Freeze for rustnative_linux::LinuxSecureStorage
+impl core::marker::Move for rustnative_linux::LinuxSecureStorage
+impl core::marker::Send for rustnative_linux::LinuxSecureStorage
+impl core::marker::Sync for rustnative_linux::LinuxSecureStorage
+impl core::marker::Unpin for rustnative_linux::LinuxSecureStorage
+impl core::marker::UnsafeUnpin for rustnative_linux::LinuxSecureStorage
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::LinuxSecureStorage
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::LinuxSecureStorage
+pub struct rustnative_linux::LinuxSerial
+impl core::clone::Clone for rustnative_linux::LinuxSerial
+pub fn rustnative_linux::LinuxSerial::clone(&self) -> Self
+impl core::default::Default for rustnative_linux::LinuxSerial
+pub fn rustnative_linux::LinuxSerial::default() -> Self
+impl core::fmt::Debug for rustnative_linux::LinuxSerial
+pub fn rustnative_linux::LinuxSerial::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_linux::LinuxSerial
+impl rustnative_core::industrial::SerialService for rustnative_linux::LinuxSerial
+pub fn rustnative_linux::LinuxSerial::open(&self, &str, rustnative_core::industrial::SerialSettings) -> core::result::Result<alloc::boxed::Box<dyn rustnative_core::industrial::SerialPort>, rustnative_core::contracts::ServiceError>
+pub fn rustnative_linux::LinuxSerial::ports(&self) -> alloc::vec::Vec<alloc::string::String>
+impl core::marker::Forget for rustnative_linux::LinuxSerial
+impl core::marker::Freeze for rustnative_linux::LinuxSerial
+impl core::marker::Move for rustnative_linux::LinuxSerial
+impl core::marker::Send for rustnative_linux::LinuxSerial
+impl core::marker::Sync for rustnative_linux::LinuxSerial
+impl core::marker::Unpin for rustnative_linux::LinuxSerial
+impl core::marker::UnsafeUnpin for rustnative_linux::LinuxSerial
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::LinuxSerial
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::LinuxSerial
+pub struct rustnative_linux::LinuxStore
+impl core::clone::Clone for rustnative_linux::LinuxStore
+pub fn rustnative_linux::LinuxStore::clone(&self) -> Self
+impl core::default::Default for rustnative_linux::LinuxStore
+pub fn rustnative_linux::LinuxStore::default() -> Self
+impl core::fmt::Debug for rustnative_linux::LinuxStore
+pub fn rustnative_linux::LinuxStore::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_linux::LinuxStore
+impl rustnative_core::product::CommerceService for rustnative_linux::LinuxStore
+pub fn rustnative_linux::LinuxStore::entitlements<'life0, 'async_trait>(&'life0 self) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::vec::Vec<rustnative_core::product::Receipt>, rustnative_core::product::Unavailable>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_linux::LinuxStore::products<'life0, 'async_trait>(&'life0 self) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<alloc::vec::Vec<rustnative_core::product::Product>, rustnative_core::product::Unavailable>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_linux::LinuxStore::purchase<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_core::product::Receipt, rustnative_core::product::Unavailable>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
+impl core::marker::Forget for rustnative_linux::LinuxStore
+impl core::marker::Freeze for rustnative_linux::LinuxStore
+impl core::marker::Move for rustnative_linux::LinuxStore
+impl core::marker::Send for rustnative_linux::LinuxStore
+impl core::marker::Sync for rustnative_linux::LinuxStore
+impl core::marker::Unpin for rustnative_linux::LinuxStore
+impl core::marker::UnsafeUnpin for rustnative_linux::LinuxStore
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::LinuxStore
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::LinuxStore
+pub struct rustnative_linux::LinuxSystem
+impl rustnative_linux::LinuxSystem
+pub fn rustnative_linux::LinuxSystem::named(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn rustnative_linux::LinuxSystem::with_url_policy(self, rustnative_core::services::url_policy::UrlPolicy) -> Self
+impl core::clone::Clone for rustnative_linux::LinuxSystem
+pub fn rustnative_linux::LinuxSystem::clone(&self) -> Self
+impl core::default::Default for rustnative_linux::LinuxSystem
+pub fn rustnative_linux::LinuxSystem::default() -> Self
+impl core::fmt::Debug for rustnative_linux::LinuxSystem
+pub fn rustnative_linux::LinuxSystem::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::services::SystemService for rustnative_linux::LinuxSystem
+pub fn rustnative_linux::LinuxSystem::notify<'life0, 'async_trait>(&'life0 self, alloc::string::String, alloc::string::String) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_linux::LinuxSystem::open_url<'life0, 'async_trait>(&'life0 self, alloc::string::String) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+impl core::marker::Forget for rustnative_linux::LinuxSystem
+impl core::marker::Freeze for rustnative_linux::LinuxSystem
+impl core::marker::Move for rustnative_linux::LinuxSystem
+impl core::marker::Send for rustnative_linux::LinuxSystem
+impl core::marker::Sync for rustnative_linux::LinuxSystem
+impl core::marker::Unpin for rustnative_linux::LinuxSystem
+impl core::marker::UnsafeUnpin for rustnative_linux::LinuxSystem
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::LinuxSystem
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::LinuxSystem
+pub struct rustnative_linux::MapperContext<'a>
+pub rustnative_linux::MapperContext::node: &'a rustnative_core::reconcile::snapshot::TreeNode
+pub rustnative_linux::MapperContext::widget: &'a gtk4::auto::widget::Widget
+impl<'a> core::fmt::Debug for rustnative_linux::MapperContext<'a>
+pub fn rustnative_linux::MapperContext<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Forget for rustnative_linux::MapperContext<'a>
+impl<'a> core::marker::Freeze for rustnative_linux::MapperContext<'a>
+impl<'a> core::marker::Move for rustnative_linux::MapperContext<'a>
+impl<'a> !core::marker::Send for rustnative_linux::MapperContext<'a>
+impl<'a> !core::marker::Sync for rustnative_linux::MapperContext<'a>
+impl<'a> core::marker::Unpin for rustnative_linux::MapperContext<'a>
+impl<'a> core::marker::UnsafeUnpin for rustnative_linux::MapperContext<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::MapperContext<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for rustnative_linux::MapperContext<'a>
+pub struct rustnative_linux::MapperInfo
+pub rustnative_linux::MapperInfo::mode: rustnative_linux::MapperMode
+pub rustnative_linux::MapperInfo::property: rustnative_linux::MappedProperty
+pub rustnative_linux::MapperInfo::target: rustnative_linux::MapperTarget
+impl core::clone::Clone for rustnative_linux::MapperInfo
+pub fn rustnative_linux::MapperInfo::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_linux::MapperInfo
+impl core::cmp::PartialEq for rustnative_linux::MapperInfo
+pub fn rustnative_linux::MapperInfo::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_linux::MapperInfo
+pub fn rustnative_linux::MapperInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_linux::MapperInfo
+impl core::marker::Forget for rustnative_linux::MapperInfo
+impl core::marker::Freeze for rustnative_linux::MapperInfo
+impl core::marker::Move for rustnative_linux::MapperInfo
+impl core::marker::Send for rustnative_linux::MapperInfo
+impl core::marker::Sync for rustnative_linux::MapperInfo
+impl core::marker::Unpin for rustnative_linux::MapperInfo
+impl core::marker::UnsafeUnpin for rustnative_linux::MapperInfo
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::MapperInfo
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::MapperInfo
+pub struct rustnative_linux::NativeContext
+pub rustnative_linux::NativeContext::node: core::option::Option<rustnative_core::identity::NodeId>
+pub rustnative_linux::NativeContext::window: core::option::Option<rustnative_core::identity::WindowId>
+impl rustnative_linux::NativeContext
+pub const fn rustnative_linux::NativeContext::none() -> Self
+pub const fn rustnative_linux::NativeContext::with_node(self, rustnative_core::identity::NodeId) -> Self
+pub const fn rustnative_linux::NativeContext::with_window(self, rustnative_core::identity::WindowId) -> Self
+impl core::clone::Clone for rustnative_linux::NativeContext
+pub fn rustnative_linux::NativeContext::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_linux::NativeContext
+impl core::cmp::PartialEq for rustnative_linux::NativeContext
+pub fn rustnative_linux::NativeContext::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_linux::NativeContext
+pub fn rustnative_linux::NativeContext::default() -> Self
+impl core::fmt::Debug for rustnative_linux::NativeContext
+pub fn rustnative_linux::NativeContext::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_linux::NativeContext
+pub fn rustnative_linux::NativeContext::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_linux::NativeContext
+impl core::marker::StructuralPartialEq for rustnative_linux::NativeContext
+impl core::marker::Forget for rustnative_linux::NativeContext
+impl core::marker::Freeze for rustnative_linux::NativeContext
+impl core::marker::Move for rustnative_linux::NativeContext
+impl core::marker::Send for rustnative_linux::NativeContext
+impl core::marker::Sync for rustnative_linux::NativeContext
+impl core::marker::Unpin for rustnative_linux::NativeContext
+impl core::marker::UnsafeUnpin for rustnative_linux::NativeContext
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::NativeContext
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::NativeContext
+pub struct rustnative_linux::PixbufDecoder
+impl core::clone::Clone for rustnative_linux::PixbufDecoder
+pub fn rustnative_linux::PixbufDecoder::clone(&self) -> Self
+impl core::default::Default for rustnative_linux::PixbufDecoder
+pub fn rustnative_linux::PixbufDecoder::default() -> Self
+impl core::fmt::Debug for rustnative_linux::PixbufDecoder
+pub fn rustnative_linux::PixbufDecoder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_linux::PixbufDecoder
+impl rustnative_data::image::ImageDecoder for rustnative_linux::PixbufDecoder
+pub fn rustnative_linux::PixbufDecoder::decode(&self, &[u8], core::option::Option<(u32, u32)>) -> core::result::Result<rustnative_core::graphics::image::ImageData, rustnative_core::error::AppError>
+pub fn rustnative_linux::PixbufDecoder::dimensions(&self, &[u8]) -> core::option::Option<(u32, u32)>
+impl core::marker::Forget for rustnative_linux::PixbufDecoder
+impl core::marker::Freeze for rustnative_linux::PixbufDecoder
+impl core::marker::Move for rustnative_linux::PixbufDecoder
+impl core::marker::Send for rustnative_linux::PixbufDecoder
+impl core::marker::Sync for rustnative_linux::PixbufDecoder
+impl core::marker::Unpin for rustnative_linux::PixbufDecoder
+impl core::marker::UnsafeUnpin for rustnative_linux::PixbufDecoder
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::PixbufDecoder
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::PixbufDecoder
+pub struct rustnative_linux::Session
+impl rustnative_linux::Session
+pub const fn rustnative_linux::Session::desktop(&self) -> &rustnative_linux::DesktopEnvironment
+pub fn rustnative_linux::Session::detect() -> Self
+pub const fn rustnative_linux::Session::display_server(&self) -> core::option::Option<rustnative_linux::DisplayServer>
+pub fn rustnative_linux::Session::from_environment(impl core::ops::function::Fn(&str) -> core::option::Option<alloc::string::String>, bool) -> Self
+pub const fn rustnative_linux::Session::is_wsl(&self) -> bool
+pub const fn rustnative_linux::Session::with_display_server(self, rustnative_linux::DisplayServer) -> Self
+impl core::clone::Clone for rustnative_linux::Session
+pub fn rustnative_linux::Session::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_linux::Session
+impl core::cmp::PartialEq for rustnative_linux::Session
+pub fn rustnative_linux::Session::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_linux::Session
+pub fn rustnative_linux::Session::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_linux::Session
+impl core::marker::Forget for rustnative_linux::Session
+impl core::marker::Freeze for rustnative_linux::Session
+impl core::marker::Move for rustnative_linux::Session
+impl core::marker::Send for rustnative_linux::Session
+impl core::marker::Sync for rustnative_linux::Session
+impl core::marker::Unpin for rustnative_linux::Session
+impl core::marker::UnsafeUnpin for rustnative_linux::Session
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::Session
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::Session
+pub struct rustnative_linux::SoupHttp
+impl rustnative_linux::SoupHttp
+pub fn rustnative_linux::SoupHttp::new() -> Self
+pub fn rustnative_linux::SoupHttp::with_pins(self, rustnative_core::contracts::CertificatePins) -> Self
+impl core::clone::Clone for rustnative_linux::SoupHttp
+pub fn rustnative_linux::SoupHttp::clone(&self) -> Self
+impl core::default::Default for rustnative_linux::SoupHttp
+pub fn rustnative_linux::SoupHttp::default() -> Self
+impl core::fmt::Debug for rustnative_linux::SoupHttp
+pub fn rustnative_linux::SoupHttp::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::contracts::HttpService for rustnative_linux::SoupHttp
+pub fn rustnative_linux::SoupHttp::execute<'life0, 'async_trait>(&'life0 self, rustnative_core::contracts::HttpRequest) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_core::contracts::HttpResponse, rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+impl core::marker::Forget for rustnative_linux::SoupHttp
+impl core::marker::Freeze for rustnative_linux::SoupHttp
+impl core::marker::Move for rustnative_linux::SoupHttp
+impl core::marker::Send for rustnative_linux::SoupHttp
+impl core::marker::Sync for rustnative_linux::SoupHttp
+impl core::marker::Unpin for rustnative_linux::SoupHttp
+impl core::marker::UnsafeUnpin for rustnative_linux::SoupHttp
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::SoupHttp
+impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::SoupHttp
+pub struct rustnative_linux::SurfaceHandle
+impl rustnative_linux::SurfaceHandle
+pub fn rustnative_linux::SurfaceHandle::id(&self) -> rustnative_core::graphics::SurfaceId
+impl core::clone::Clone for rustnative_linux::SurfaceHandle
+pub fn rustnative_linux::SurfaceHandle::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_linux::SurfaceHandle
+impl core::cmp::PartialEq for rustnative_linux::SurfaceHandle
+pub fn rustnative_linux::SurfaceHandle::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_linux::SurfaceHandle
+pub fn rustnative_linux::SurfaceHandle::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_linux::SurfaceHandle
+pub fn rustnative_linux::SurfaceHandle::hash<H: core::hash::Hasher>(&self, &mut H)
+impl raw_window_handle::borrowed::HasDisplayHandle for rustnative_linux::SurfaceHandle
+pub fn rustnative_linux::SurfaceHandle::display_handle(&self) -> core::result::Result<raw_window_handle::borrowed::DisplayHandle<'_>, raw_window_handle::HandleError>
+impl raw_window_handle::borrowed::HasWindowHandle for rustnative_linux::SurfaceHandle
+pub fn rustnative_linux::SurfaceHandle::window_handle(&self) -> core::result::Result<raw_window_handle::borrowed::WindowHandle<'_>, raw_window_handle::HandleError>
+impl core::marker::Forget for rustnative_linux::SurfaceHandle
+impl core::marker::Freeze for rustnative_linux::SurfaceHandle
+impl core::marker::Move for rustnative_linux::SurfaceHandle
+impl core::marker::Send for rustnative_linux::SurfaceHandle
+impl core::marker::Sync for rustnative_linux::SurfaceHandle
+impl core::marker::Unpin for rustnative_linux::SurfaceHandle
+impl core::marker::UnsafeUnpin for rustnative_linux::SurfaceHandle
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::SurfaceHandle
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_linux::SurfaceHandle
+pub fn rustnative_linux::active_mappers() -> alloc::vec::Vec<rustnative_linux::MapperInfo>
+pub fn rustnative_linux::clear_mappers()
+pub fn rustnative_linux::native_surface(rustnative_core::graphics::SurfaceId) -> core::option::Option<rustnative_linux::SurfaceHandle>
+pub fn rustnative_linux::register_foreign(impl core::convert::Into<alloc::string::String>, rustnative_types::geometry::Size, impl core::ops::function::Fn() -> core::option::Option<rustnative_linux::ForeignWidget> + 'static)
+pub fn rustnative_linux::register_mapper(&rustnative_core::affinity::UiThread, rustnative_linux::MapperTarget, rustnative_linux::MappedProperty, rustnative_linux::MapperMode, impl core::ops::function::Fn(&rustnative_linux::MapperContext<'_>) + 'static)
+pub fn rustnative_linux::run_catalogue(alloc::vec::Vec<rustnative_core::preview::Preview>, &str) -> core::result::Result<(), rustnative_linux::Error>

@@ -1,0 +1,394 @@
+pub mod rustnative_headless
+pub macro rustnative_headless::assert_golden!
+pub enum rustnative_headless::QueryError
+pub rustnative_headless::QueryError::Ambiguous
+pub rustnative_headless::QueryError::Ambiguous::matches: alloc::vec::Vec<alloc::string::String>
+pub rustnative_headless::QueryError::Ambiguous::query: alloc::string::String
+pub rustnative_headless::QueryError::NotFound
+pub rustnative_headless::QueryError::NotFound::query: alloc::string::String
+pub rustnative_headless::QueryError::NotFound::tree: alloc::string::String
+pub rustnative_headless::QueryError::NotInteractable
+pub rustnative_headless::QueryError::NotInteractable::node: alloc::string::String
+pub rustnative_headless::QueryError::NotInteractable::reason: alloc::string::String
+impl core::clone::Clone for rustnative_headless::QueryError
+pub fn rustnative_headless::QueryError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_headless::QueryError
+impl core::cmp::PartialEq for rustnative_headless::QueryError
+pub fn rustnative_headless::QueryError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_headless::QueryError
+impl core::fmt::Debug for rustnative_headless::QueryError
+pub fn rustnative_headless::QueryError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_headless::QueryError
+pub fn rustnative_headless::QueryError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_headless::QueryError
+impl core::marker::Forget for rustnative_headless::QueryError
+impl core::marker::Freeze for rustnative_headless::QueryError
+impl core::marker::Move for rustnative_headless::QueryError
+impl core::marker::Send for rustnative_headless::QueryError
+impl core::marker::Sync for rustnative_headless::QueryError
+impl core::marker::Unpin for rustnative_headless::QueryError
+impl core::marker::UnsafeUnpin for rustnative_headless::QueryError
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_headless::QueryError
+impl core::panic::unwind_safe::UnwindSafe for rustnative_headless::QueryError
+pub struct rustnative_headless::AnchoredShare
+impl rustnative_headless::AnchoredShare
+pub fn rustnative_headless::AnchoredShare::new() -> Self
+pub fn rustnative_headless::AnchoredShare::shown(&self) -> alloc::vec::Vec<rustnative_core::services::hosted::ShareRequest>
+impl core::clone::Clone for rustnative_headless::AnchoredShare
+pub fn rustnative_headless::AnchoredShare::clone(&self) -> Self
+impl core::default::Default for rustnative_headless::AnchoredShare
+pub fn rustnative_headless::AnchoredShare::default() -> Self
+impl core::fmt::Debug for rustnative_headless::AnchoredShare
+pub fn rustnative_headless::AnchoredShare::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::services::hosted::ShareService for rustnative_headless::AnchoredShare
+pub fn rustnative_headless::AnchoredShare::share<'life0, 'async_trait>(&'life0 self, rustnative_core::services::hosted::ShareRequest) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+impl core::marker::Forget for rustnative_headless::AnchoredShare
+impl core::marker::Freeze for rustnative_headless::AnchoredShare
+impl core::marker::Move for rustnative_headless::AnchoredShare
+impl core::marker::Send for rustnative_headless::AnchoredShare
+impl core::marker::Sync for rustnative_headless::AnchoredShare
+impl core::marker::Unpin for rustnative_headless::AnchoredShare
+impl core::marker::UnsafeUnpin for rustnative_headless::AnchoredShare
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_headless::AnchoredShare
+impl core::panic::unwind_safe::UnwindSafe for rustnative_headless::AnchoredShare
+pub struct rustnative_headless::HeadlessApp
+impl rustnative_headless::HeadlessApp
+pub fn rustnative_headless::HeadlessApp::advance(&mut self, core::time::Duration)
+pub fn rustnative_headless::HeadlessApp::animated(&self, &rustnative_headless::Query) -> core::result::Result<rustnative_core::animation::overrides::NodeOverrides, rustnative_headless::QueryError>
+pub const fn rustnative_headless::HeadlessApp::application(&self) -> &rustnative_core::application::Application
+pub const fn rustnative_headless::HeadlessApp::application_mut(&mut self) -> &mut rustnative_core::application::Application
+pub fn rustnative_headless::HeadlessApp::choose(&mut self, &rustnative_headless::Query, usize) -> core::result::Result<(), rustnative_headless::QueryError>
+pub fn rustnative_headless::HeadlessApp::click(&mut self, &rustnative_headless::Query) -> core::result::Result<(), rustnative_headless::QueryError>
+pub fn rustnative_headless::HeadlessApp::click_point(&mut self, rustnative_types::geometry::Point) -> core::result::Result<(), rustnative_headless::QueryError>
+pub fn rustnative_headless::HeadlessApp::dispatch(&mut self, rustnative_core::event::Event)
+pub fn rustnative_headless::HeadlessApp::drawn_rect(&self, &rustnative_headless::Query) -> core::result::Result<rustnative_types::geometry::Rect, rustnative_headless::QueryError>
+pub fn rustnative_headless::HeadlessApp::emulate_ipad(&mut self) -> rustnative_headless::AnchoredShare
+pub const fn rustnative_headless::HeadlessApp::executor(&self) -> &rustnative_core::scheduler::executor::ManualExecutor
+pub const fn rustnative_headless::HeadlessApp::exhaustive(self) -> Self
+pub fn rustnative_headless::HeadlessApp::find(&self, &rustnative_headless::Query) -> core::result::Result<&rustnative_headless::RealizedNode, rustnative_headless::QueryError>
+pub fn rustnative_headless::HeadlessApp::find_all(&self, &rustnative_headless::Query) -> alloc::vec::Vec<&rustnative_headless::RealizedNode>
+pub fn rustnative_headless::HeadlessApp::focus_window(&mut self, rustnative_core::identity::WindowId)
+pub fn rustnative_headless::HeadlessApp::golden(&self) -> alloc::string::String
+pub fn rustnative_headless::HeadlessApp::has_ready_tasks(&self) -> bool
+pub fn rustnative_headless::HeadlessApp::hold(&mut self, rustnative_core::input::keyboard::KeyCode, rustnative_core::input::keyboard::KeyModifiers)
+pub fn rustnative_headless::HeadlessApp::inspect(&mut self, &rustnative_core::inspect::Request) -> rustnative_core::inspect::Reply
+pub fn rustnative_headless::HeadlessApp::inspected_state(&self) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value>
+pub fn rustnative_headless::HeadlessApp::kill_and_restore(self) -> Self
+pub fn rustnative_headless::HeadlessApp::launch<C, F>(rustnative_core::window::Window, F) -> Self where C: rustnative_core::component::Component, F: core::ops::function::Fn() -> C + 'static
+pub fn rustnative_headless::HeadlessApp::launch_with<C, F>(rustnative_core::window::Window, rustnative_core::services::Services, rustnative_core::style::theme::Theme, F) -> Self where C: rustnative_core::component::Component, F: core::ops::function::Fn() -> C + 'static
+pub fn rustnative_headless::HeadlessApp::lifecycle(&mut self, rustnative_core::lifecycle::Lifecycle) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_headless::HeadlessApp::open_url(&mut self, &str)
+pub fn rustnative_headless::HeadlessApp::overlay(&self) -> core::option::Option<rustnative_core::graphics::draw_list::DrawList>
+pub fn rustnative_headless::HeadlessApp::perform(&mut self, &rustnative_headless::Query, rustnative_core::semantics::AccessibleAction) -> core::result::Result<(), rustnative_headless::QueryError>
+pub fn rustnative_headless::HeadlessApp::pick_date(&mut self, &rustnative_headless::Query, rustnative_core::control::CalendarDate) -> core::result::Result<(), rustnative_headless::QueryError>
+pub fn rustnative_headless::HeadlessApp::pointed_at(&self, &rustnative_headless::Query) -> core::result::Result<&rustnative_headless::RealizedNode, rustnative_headless::QueryError>
+pub fn rustnative_headless::HeadlessApp::press(&mut self, rustnative_core::input::keyboard::KeyCode, rustnative_core::input::keyboard::KeyModifiers)
+pub fn rustnative_headless::HeadlessApp::realized(&self) -> &rustnative_headless::HeadlessTree
+pub fn rustnative_headless::HeadlessApp::realized_window(&self, rustnative_core::identity::WindowId) -> core::option::Option<&rustnative_headless::HeadlessTree>
+pub fn rustnative_headless::HeadlessApp::relaunch_with_deep_link(self, &str) -> Self
+pub fn rustnative_headless::HeadlessApp::replay(&mut self, &rustnative_core::inspect::record::Recording) -> core::result::Result<usize, rustnative_core::inspect::record::ReplayError>
+pub fn rustnative_headless::HeadlessApp::request_close(&mut self) -> bool
+pub fn rustnative_headless::HeadlessApp::resize(&mut self, rustnative_types::geometry::Size)
+pub fn rustnative_headless::HeadlessApp::scroll(&mut self, &rustnative_headless::Query, i32) -> core::result::Result<(), rustnative_headless::QueryError>
+pub fn rustnative_headless::HeadlessApp::scroll_by(&mut self, &rustnative_headless::Query, i32, i32) -> core::result::Result<(), rustnative_headless::QueryError>
+pub fn rustnative_headless::HeadlessApp::select_tab(&mut self, &rustnative_headless::Query, usize) -> core::result::Result<(), rustnative_headless::QueryError>
+pub fn rustnative_headless::HeadlessApp::set_keyboard_inset(&mut self, u32)
+pub fn rustnative_headless::HeadlessApp::set_text(&mut self, &rustnative_headless::Query, &str) -> core::result::Result<(), rustnative_headless::QueryError>
+pub fn rustnative_headless::HeadlessApp::set_theme(&mut self, rustnative_core::style::theme::Theme)
+pub fn rustnative_headless::HeadlessApp::set_value(&mut self, &rustnative_headless::Query, i64) -> core::result::Result<(), rustnative_headless::QueryError>
+pub fn rustnative_headless::HeadlessApp::set_window_mode(&mut self, rustnative_core::environment::WindowMode)
+pub fn rustnative_headless::HeadlessApp::settle(&mut self)
+pub fn rustnative_headless::HeadlessApp::state_store(&self) -> &rustnative_core::persistence::store::MemoryStateStore
+pub fn rustnative_headless::HeadlessApp::tab(&mut self)
+pub fn rustnative_headless::HeadlessApp::take_animation_requests(&mut self) -> alloc::vec::Vec<(rustnative_core::identity::WindowId, rustnative_core::component::context::AnimationRequest)>
+pub fn rustnative_headless::HeadlessApp::take_input_requests(&mut self) -> alloc::vec::Vec<(rustnative_core::identity::WindowId, rustnative_core::component::context::InputRequest)>
+pub fn rustnative_headless::HeadlessApp::take_quit_request(&mut self) -> bool
+pub fn rustnative_headless::HeadlessApp::take_surface_commands(&mut self) -> alloc::vec::Vec<rustnative_core::surfaces::SurfaceCommand>
+pub fn rustnative_headless::HeadlessApp::terminate_and_relaunch(self) -> Self
+pub fn rustnative_headless::HeadlessApp::toggle(&mut self, &rustnative_headless::Query) -> core::result::Result<(), rustnative_headless::QueryError>
+pub fn rustnative_headless::HeadlessApp::type_text(&mut self, &rustnative_headless::Query, &str) -> core::result::Result<(), rustnative_headless::QueryError>
+pub fn rustnative_headless::HeadlessApp::window_lifecycle(&mut self, rustnative_core::identity::WindowId, rustnative_core::lifecycle::WindowLifecycle) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_headless::HeadlessApp::with_capabilities(self, rustnative_core::capability::PlatformCapabilities) -> Self
+pub fn rustnative_headless::HeadlessApp::with_http(self, rustnative_headless::MockHttp) -> Self
+pub fn rustnative_headless::HeadlessApp::with_measurer(self, rustnative_headless::HeadlessMeasurer) -> Self
+pub fn rustnative_headless::HeadlessApp::with_system(self, rustnative_headless::RecordingSystem) -> Self
+impl core::fmt::Debug for rustnative_headless::HeadlessApp
+pub fn rustnative_headless::HeadlessApp::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::ops::drop::Drop for rustnative_headless::HeadlessApp
+pub fn rustnative_headless::HeadlessApp::drop(&mut self)
+impl core::marker::Forget for rustnative_headless::HeadlessApp
+impl core::marker::Freeze for rustnative_headless::HeadlessApp
+impl core::marker::Move for rustnative_headless::HeadlessApp
+impl !core::marker::Send for rustnative_headless::HeadlessApp
+impl !core::marker::Sync for rustnative_headless::HeadlessApp
+impl core::marker::Unpin for rustnative_headless::HeadlessApp
+impl core::marker::UnsafeUnpin for rustnative_headless::HeadlessApp
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_headless::HeadlessApp
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_headless::HeadlessApp
+pub struct rustnative_headless::HeadlessInspect<'a>
+impl<'a> rustnative_headless::HeadlessInspect<'a>
+pub const fn rustnative_headless::HeadlessInspect<'a>::new(&'a std::collections::hash::map::HashMap<rustnative_core::identity::WindowId, rustnative_headless::HeadlessTree>) -> Self
+pub fn rustnative_headless::HeadlessInspect<'a>::window_rects(&self, rustnative_core::identity::WindowId) -> std::collections::hash::map::HashMap<rustnative_core::identity::NodeId, rustnative_types::geometry::Rect>
+impl rustnative_core::inspect::InspectBackend for rustnative_headless::HeadlessInspect<'_>
+pub fn rustnative_headless::HeadlessInspect<'_>::capabilities(&self) -> rustnative_core::capability::PlatformCapabilities
+pub fn rustnative_headless::HeadlessInspect<'_>::lifetimes(&self) -> rustnative_core::inspect::Lifetimes
+pub fn rustnative_headless::HeadlessInspect<'_>::name(&self) -> &'static str
+pub fn rustnative_headless::HeadlessInspect<'_>::realized(&self, rustnative_core::identity::WindowId) -> alloc::vec::Vec<rustnative_core::inspect::RealizedObject>
+pub fn rustnative_headless::HeadlessInspect<'_>::rects(&self, rustnative_core::identity::WindowId) -> core::option::Option<std::collections::hash::map::HashMap<rustnative_core::identity::NodeId, rustnative_types::geometry::Rect>>
+pub fn rustnative_headless::HeadlessInspect<'_>::style_capabilities(&self) -> rustnative_style::capability::StyleCapabilities
+pub fn rustnative_headless::HeadlessInspect<'_>::unit_mapping(&self) -> core::option::Option<rustnative_style::capability::UnitMapping>
+impl<'a> core::clone::Clone for rustnative_headless::HeadlessInspect<'a>
+pub fn rustnative_headless::HeadlessInspect<'a>::clone(&self) -> Self
+impl<'a> core::fmt::Debug for rustnative_headless::HeadlessInspect<'a>
+pub fn rustnative_headless::HeadlessInspect<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Copy for rustnative_headless::HeadlessInspect<'a>
+impl<'a> core::marker::Forget for rustnative_headless::HeadlessInspect<'a>
+impl<'a> core::marker::Freeze for rustnative_headless::HeadlessInspect<'a>
+impl<'a> core::marker::Move for rustnative_headless::HeadlessInspect<'a>
+impl<'a> !core::marker::Send for rustnative_headless::HeadlessInspect<'a>
+impl<'a> !core::marker::Sync for rustnative_headless::HeadlessInspect<'a>
+impl<'a> core::marker::Unpin for rustnative_headless::HeadlessInspect<'a>
+impl<'a> core::marker::UnsafeUnpin for rustnative_headless::HeadlessInspect<'a>
+impl<'a> !core::panic::unwind_safe::RefUnwindSafe for rustnative_headless::HeadlessInspect<'a>
+impl<'a> !core::panic::unwind_safe::UnwindSafe for rustnative_headless::HeadlessInspect<'a>
+pub struct rustnative_headless::HeadlessMeasurer
+impl rustnative_headless::HeadlessMeasurer
+pub const fn rustnative_headless::HeadlessMeasurer::new() -> Self
+pub const fn rustnative_headless::HeadlessMeasurer::text_scale(&self) -> f32
+pub fn rustnative_headless::HeadlessMeasurer::with_text_scale(f32) -> Self
+impl core::clone::Clone for rustnative_headless::HeadlessMeasurer
+pub fn rustnative_headless::HeadlessMeasurer::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_headless::HeadlessMeasurer
+pub fn rustnative_headless::HeadlessMeasurer::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_headless::HeadlessMeasurer
+pub fn rustnative_headless::HeadlessMeasurer::default() -> Self
+impl core::fmt::Debug for rustnative_headless::HeadlessMeasurer
+pub fn rustnative_headless::HeadlessMeasurer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_headless::HeadlessMeasurer
+impl core::marker::StructuralPartialEq for rustnative_headless::HeadlessMeasurer
+impl rustnative_core::layout::measure::IntrinsicMeasurer for rustnative_headless::HeadlessMeasurer
+pub fn rustnative_headless::HeadlessMeasurer::measure(&self, rustnative_core::kind::NodeKind, core::option::Option<&str>, core::option::Option<i32>) -> rustnative_types::geometry::Size
+pub fn rustnative_headless::HeadlessMeasurer::revision(&self) -> u64
+impl core::marker::Forget for rustnative_headless::HeadlessMeasurer
+impl core::marker::Freeze for rustnative_headless::HeadlessMeasurer
+impl core::marker::Move for rustnative_headless::HeadlessMeasurer
+impl core::marker::Send for rustnative_headless::HeadlessMeasurer
+impl core::marker::Sync for rustnative_headless::HeadlessMeasurer
+impl core::marker::Unpin for rustnative_headless::HeadlessMeasurer
+impl core::marker::UnsafeUnpin for rustnative_headless::HeadlessMeasurer
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_headless::HeadlessMeasurer
+impl core::panic::unwind_safe::UnwindSafe for rustnative_headless::HeadlessMeasurer
+pub struct rustnative_headless::HeadlessPlatform
+impl rustnative_headless::HeadlessPlatform
+pub fn rustnative_headless::HeadlessPlatform::new() -> Self
+pub fn rustnative_headless::HeadlessPlatform::realized(&self, rustnative_core::identity::WindowId) -> core::option::Option<&rustnative_headless::HeadlessTree>
+pub const fn rustnative_headless::HeadlessPlatform::with_idle_timeout(self, core::time::Duration) -> Self
+impl core::default::Default for rustnative_headless::HeadlessPlatform
+pub fn rustnative_headless::HeadlessPlatform::default() -> Self
+impl core::fmt::Debug for rustnative_headless::HeadlessPlatform
+pub fn rustnative_headless::HeadlessPlatform::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::platform::Platform for rustnative_headless::HeadlessPlatform
+pub type rustnative_headless::HeadlessPlatform::Error = rustnative_core::platform::UnsupportedPlatform
+pub fn rustnative_headless::HeadlessPlatform::capabilities(&self) -> rustnative_core::capability::PlatformCapabilities
+pub fn rustnative_headless::HeadlessPlatform::native_extension(&self) -> &dyn core::any::Any
+pub fn rustnative_headless::HeadlessPlatform::run(&mut self, rustnative_core::application::Application) -> core::result::Result<(), rustnative_core::platform::RunError<Self::Error>>
+pub fn rustnative_headless::HeadlessPlatform::style_capabilities(&self) -> rustnative_style::capability::StyleCapabilities
+pub fn rustnative_headless::HeadlessPlatform::unit_mapping(&self) -> core::option::Option<rustnative_style::capability::UnitMapping>
+impl core::marker::Forget for rustnative_headless::HeadlessPlatform
+impl core::marker::Freeze for rustnative_headless::HeadlessPlatform
+impl core::marker::Move for rustnative_headless::HeadlessPlatform
+impl core::marker::Send for rustnative_headless::HeadlessPlatform
+impl !core::marker::Sync for rustnative_headless::HeadlessPlatform
+impl core::marker::Unpin for rustnative_headless::HeadlessPlatform
+impl core::marker::UnsafeUnpin for rustnative_headless::HeadlessPlatform
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_headless::HeadlessPlatform
+impl core::panic::unwind_safe::UnwindSafe for rustnative_headless::HeadlessPlatform
+pub struct rustnative_headless::HeadlessTree
+impl rustnative_headless::HeadlessTree
+pub fn rustnative_headless::HeadlessTree::accessibility(&self) -> &rustnative_core::accessibility::tree::AccessibilityTree
+pub fn rustnative_headless::HeadlessTree::describe(&self) -> alloc::string::String
+pub const fn rustnative_headless::HeadlessTree::focused(&self) -> core::option::Option<rustnative_core::identity::NodeId>
+pub fn rustnative_headless::HeadlessTree::get(&self, rustnative_core::identity::NodeId) -> core::option::Option<&rustnative_headless::RealizedNode>
+pub fn rustnative_headless::HeadlessTree::hit_test(&self, rustnative_types::geometry::Point) -> core::option::Option<rustnative_core::identity::NodeId>
+pub fn rustnative_headless::HeadlessTree::is_masked(&self, rustnative_core::identity::NodeId) -> bool
+pub fn rustnative_headless::HeadlessTree::next_focus(&self, bool) -> core::option::Option<rustnative_core::identity::NodeId>
+pub fn rustnative_headless::HeadlessTree::nodes(&self) -> impl core::iter::traits::iterator::Iterator<Item = &rustnative_headless::RealizedNode>
+pub fn rustnative_headless::HeadlessTree::realized_range(&self, rustnative_core::identity::NodeId) -> rustnative_core::extents::range::VirtualRange
+pub const fn rustnative_headless::HeadlessTree::size(&self) -> rustnative_types::geometry::Size
+pub fn rustnative_headless::HeadlessTree::snapshot(&self) -> &rustnative_core::reconcile::snapshot::TreeSnapshot
+pub const fn rustnative_headless::HeadlessTree::stats(&self) -> rustnative_headless::RealizationStats
+pub fn rustnative_headless::HeadlessTree::tab_order(&self) -> alloc::vec::Vec<rustnative_core::identity::NodeId>
+impl core::clone::Clone for rustnative_headless::HeadlessTree
+pub fn rustnative_headless::HeadlessTree::clone(&self) -> Self
+impl core::default::Default for rustnative_headless::HeadlessTree
+pub fn rustnative_headless::HeadlessTree::default() -> Self
+impl core::fmt::Debug for rustnative_headless::HeadlessTree
+pub fn rustnative_headless::HeadlessTree::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_headless::HeadlessTree
+impl !core::marker::Freeze for rustnative_headless::HeadlessTree
+impl core::marker::Move for rustnative_headless::HeadlessTree
+impl core::marker::Send for rustnative_headless::HeadlessTree
+impl !core::marker::Sync for rustnative_headless::HeadlessTree
+impl core::marker::Unpin for rustnative_headless::HeadlessTree
+impl core::marker::UnsafeUnpin for rustnative_headless::HeadlessTree
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_headless::HeadlessTree
+impl core::panic::unwind_safe::UnwindSafe for rustnative_headless::HeadlessTree
+pub struct rustnative_headless::MockHttp
+impl rustnative_headless::MockHttp
+pub fn rustnative_headless::MockHttp::expect(&self, rustnative_core::contracts::Method, impl core::convert::Into<alloc::string::String>, rustnative_core::contracts::HttpResponse)
+pub fn rustnative_headless::MockHttp::expect_failure(&self, rustnative_core::contracts::Method, impl core::convert::Into<alloc::string::String>, rustnative_core::contracts::ServiceError)
+pub fn rustnative_headless::MockHttp::new() -> Self
+pub fn rustnative_headless::MockHttp::requests(&self) -> alloc::vec::Vec<rustnative_core::contracts::HttpRequest>
+pub fn rustnative_headless::MockHttp::violations(&self) -> alloc::vec::Vec<alloc::string::String>
+impl core::clone::Clone for rustnative_headless::MockHttp
+pub fn rustnative_headless::MockHttp::clone(&self) -> Self
+impl core::default::Default for rustnative_headless::MockHttp
+pub fn rustnative_headless::MockHttp::default() -> Self
+impl core::fmt::Debug for rustnative_headless::MockHttp
+pub fn rustnative_headless::MockHttp::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::contracts::HttpService for rustnative_headless::MockHttp
+pub fn rustnative_headless::MockHttp::execute<'life0, 'async_trait>(&'life0 self, rustnative_core::contracts::HttpRequest) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_core::contracts::HttpResponse, rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+impl core::marker::Forget for rustnative_headless::MockHttp
+impl core::marker::Freeze for rustnative_headless::MockHttp
+impl core::marker::Move for rustnative_headless::MockHttp
+impl core::marker::Send for rustnative_headless::MockHttp
+impl core::marker::Sync for rustnative_headless::MockHttp
+impl core::marker::Unpin for rustnative_headless::MockHttp
+impl core::marker::UnsafeUnpin for rustnative_headless::MockHttp
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_headless::MockHttp
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_headless::MockHttp
+pub struct rustnative_headless::Query
+impl rustnative_headless::Query
+pub fn rustnative_headless::Query::all<'a>(&self, &'a rustnative_headless::HeadlessTree) -> alloc::vec::Vec<&'a rustnative_headless::RealizedNode>
+pub const fn rustnative_headless::Query::disabled(self, bool) -> Self
+pub const fn rustnative_headless::Query::focused(self, bool) -> Self
+pub const fn rustnative_headless::Query::include_hidden(self) -> Self
+pub fn rustnative_headless::Query::key(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn rustnative_headless::Query::label(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn rustnative_headless::Query::name(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn rustnative_headless::Query::named(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn rustnative_headless::Query::one<'a>(&self, &'a rustnative_headless::HeadlessTree) -> core::result::Result<&'a rustnative_headless::RealizedNode, rustnative_headless::QueryError>
+pub fn rustnative_headless::Query::role(rustnative_core::semantics::AccessibilityRole) -> Self
+pub fn rustnative_headless::Query::text(impl core::convert::Into<alloc::string::String>) -> Self
+impl core::clone::Clone for rustnative_headless::Query
+pub fn rustnative_headless::Query::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_headless::Query
+impl core::cmp::PartialEq for rustnative_headless::Query
+pub fn rustnative_headless::Query::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_headless::Query
+pub fn rustnative_headless::Query::default() -> Self
+impl core::fmt::Debug for rustnative_headless::Query
+pub fn rustnative_headless::Query::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_headless::Query
+pub fn rustnative_headless::Query::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_headless::Query
+impl core::marker::Forget for rustnative_headless::Query
+impl core::marker::Freeze for rustnative_headless::Query
+impl core::marker::Move for rustnative_headless::Query
+impl core::marker::Send for rustnative_headless::Query
+impl core::marker::Sync for rustnative_headless::Query
+impl core::marker::Unpin for rustnative_headless::Query
+impl core::marker::UnsafeUnpin for rustnative_headless::Query
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_headless::Query
+impl core::panic::unwind_safe::UnwindSafe for rustnative_headless::Query
+pub struct rustnative_headless::RealizationStats
+pub rustnative_headless::RealizationStats::created: u64
+pub rustnative_headless::RealizationStats::destroyed: u64
+pub rustnative_headless::RealizationStats::updates: u64
+impl rustnative_headless::RealizationStats
+pub const fn rustnative_headless::RealizationStats::live(&self) -> u64
+impl core::clone::Clone for rustnative_headless::RealizationStats
+pub fn rustnative_headless::RealizationStats::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_headless::RealizationStats
+impl core::cmp::PartialEq for rustnative_headless::RealizationStats
+pub fn rustnative_headless::RealizationStats::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_headless::RealizationStats
+pub fn rustnative_headless::RealizationStats::default() -> Self
+impl core::fmt::Debug for rustnative_headless::RealizationStats
+pub fn rustnative_headless::RealizationStats::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_headless::RealizationStats
+impl core::marker::StructuralPartialEq for rustnative_headless::RealizationStats
+impl core::marker::Forget for rustnative_headless::RealizationStats
+impl core::marker::Freeze for rustnative_headless::RealizationStats
+impl core::marker::Move for rustnative_headless::RealizationStats
+impl core::marker::Send for rustnative_headless::RealizationStats
+impl core::marker::Sync for rustnative_headless::RealizationStats
+impl core::marker::Unpin for rustnative_headless::RealizationStats
+impl core::marker::UnsafeUnpin for rustnative_headless::RealizationStats
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_headless::RealizationStats
+impl core::panic::unwind_safe::UnwindSafe for rustnative_headless::RealizationStats
+pub struct rustnative_headless::RealizedNode
+pub rustnative_headless::RealizedNode::accessibility: rustnative_core::semantics::AccessibilityInfo
+pub rustnative_headless::RealizedNode::children: alloc::vec::Vec<rustnative_core::identity::NodeId>
+pub rustnative_headless::RealizedNode::clip: rustnative_types::geometry::Rect
+pub rustnative_headless::RealizedNode::control: core::option::Option<rustnative_core::control::Control>
+pub rustnative_headless::RealizedNode::direction: rustnative_types::geometry::LayoutDirection
+pub rustnative_headless::RealizedNode::disabled: bool
+pub rustnative_headless::RealizedNode::focused: bool
+pub rustnative_headless::RealizedNode::hidden: bool
+pub rustnative_headless::RealizedNode::id: rustnative_core::identity::NodeId
+pub rustnative_headless::RealizedNode::item_index: core::option::Option<usize>
+pub rustnative_headless::RealizedNode::key: core::option::Option<alloc::string::String>
+pub rustnative_headless::RealizedNode::kind: rustnative_core::kind::NodeKind
+pub rustnative_headless::RealizedNode::name: core::option::Option<alloc::string::String>
+pub rustnative_headless::RealizedNode::opacity: f32
+pub rustnative_headless::RealizedNode::origin: rustnative_core::geometry::scroll::ScrollOffset
+pub rustnative_headless::RealizedNode::parent: core::option::Option<rustnative_core::identity::NodeId>
+pub rustnative_headless::RealizedNode::rect: rustnative_types::geometry::Rect
+pub rustnative_headless::RealizedNode::scroll: rustnative_core::geometry::scroll::ScrollOffset
+pub rustnative_headless::RealizedNode::scroll_range: rustnative_core::geometry::scroll::ContentSize
+pub rustnative_headless::RealizedNode::style: rustnative_core::style::phase::ResolvedStyle
+pub rustnative_headless::RealizedNode::tabs: core::option::Option<rustnative_core::node::Tabs>
+pub rustnative_headless::RealizedNode::text: core::option::Option<alloc::string::String>
+pub rustnative_headless::RealizedNode::visible_rect: rustnative_types::geometry::Rect
+pub rustnative_headless::RealizedNode::window_rect: rustnative_types::geometry::Rect
+impl rustnative_headless::RealizedNode
+pub fn rustnative_headless::RealizedNode::center(&self) -> rustnative_types::geometry::Point
+pub fn rustnative_headless::RealizedNode::is_interactable(&self) -> bool
+impl core::clone::Clone for rustnative_headless::RealizedNode
+pub fn rustnative_headless::RealizedNode::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_headless::RealizedNode
+pub fn rustnative_headless::RealizedNode::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_headless::RealizedNode
+pub fn rustnative_headless::RealizedNode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_headless::RealizedNode
+impl core::marker::Forget for rustnative_headless::RealizedNode
+impl core::marker::Freeze for rustnative_headless::RealizedNode
+impl core::marker::Move for rustnative_headless::RealizedNode
+impl core::marker::Send for rustnative_headless::RealizedNode
+impl core::marker::Sync for rustnative_headless::RealizedNode
+impl core::marker::Unpin for rustnative_headless::RealizedNode
+impl core::marker::UnsafeUnpin for rustnative_headless::RealizedNode
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_headless::RealizedNode
+impl core::panic::unwind_safe::UnwindSafe for rustnative_headless::RealizedNode
+pub struct rustnative_headless::RecordingSystem
+impl rustnative_headless::RecordingSystem
+pub fn rustnative_headless::RecordingSystem::new() -> Self
+pub fn rustnative_headless::RecordingSystem::notifications(&self) -> alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+pub fn rustnative_headless::RecordingSystem::opened(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn rustnative_headless::RecordingSystem::with_url_policy(self, rustnative_core::services::url_policy::UrlPolicy) -> Self
+impl core::clone::Clone for rustnative_headless::RecordingSystem
+pub fn rustnative_headless::RecordingSystem::clone(&self) -> Self
+impl core::default::Default for rustnative_headless::RecordingSystem
+pub fn rustnative_headless::RecordingSystem::default() -> Self
+impl core::fmt::Debug for rustnative_headless::RecordingSystem
+pub fn rustnative_headless::RecordingSystem::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::services::SystemService for rustnative_headless::RecordingSystem
+pub fn rustnative_headless::RecordingSystem::notify<'life0, 'async_trait>(&'life0 self, alloc::string::String, alloc::string::String) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+pub fn rustnative_headless::RecordingSystem::open_url<'life0, 'async_trait>(&'life0 self, alloc::string::String) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+impl core::marker::Forget for rustnative_headless::RecordingSystem
+impl core::marker::Freeze for rustnative_headless::RecordingSystem
+impl core::marker::Move for rustnative_headless::RecordingSystem
+impl core::marker::Send for rustnative_headless::RecordingSystem
+impl core::marker::Sync for rustnative_headless::RecordingSystem
+impl core::marker::Unpin for rustnative_headless::RecordingSystem
+impl core::marker::UnsafeUnpin for rustnative_headless::RecordingSystem
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_headless::RecordingSystem
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_headless::RecordingSystem
+pub const rustnative_headless::BUSY_ROUNDS: u32
+pub const rustnative_headless::FRAME: core::time::Duration
+pub const rustnative_headless::STATE_FLUSH_DELAY: core::time::Duration
+pub fn rustnative_headless::check_golden(&std::path::Path, &str)
+pub fn rustnative_headless::diff(&str, &str) -> alloc::string::String
+pub fn rustnative_headless::preview_goldens(&[rustnative_core::preview::Preview], &std::path::Path)
+pub type rustnative_headless::Found<'a> = &'a rustnative_headless::RealizedNode

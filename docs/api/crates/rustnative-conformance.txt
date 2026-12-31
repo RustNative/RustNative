@@ -1,0 +1,932 @@
+pub mod rustnative_conformance
+pub mod rustnative_conformance::builder_cases
+pub fn rustnative_conformance::builder_cases::cases() -> alloc::vec::Vec<(&'static str, rustnative_core::node::Node)>
+pub fn rustnative_conformance::builder_cases::components(&mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_conformance::builder_cases::control_flow(bool, u8, &[&str], core::option::Option<&str>) -> rustnative_core::node::Node
+pub mod rustnative_conformance::certificates
+pub fn rustnative_conformance::certificates::certificate(&str, u8, &[u8], impl core::ops::function::FnOnce(&[u8]) -> alloc::vec::Vec<u8>) -> alloc::vec::Vec<u8>
+pub fn rustnative_conformance::certificates::key_pins(impl core::ops::function::Fn(&[u8]) -> core::option::Option<[u8; 32]>)
+pub mod rustnative_conformance::gaps
+pub enum rustnative_conformance::gaps::Kind
+pub rustnative_conformance::gaps::Kind::Platform
+pub rustnative_conformance::gaps::Kind::Unwritten
+impl core::clone::Clone for rustnative_conformance::gaps::Kind
+pub fn rustnative_conformance::gaps::Kind::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_conformance::gaps::Kind
+impl core::cmp::PartialEq for rustnative_conformance::gaps::Kind
+pub fn rustnative_conformance::gaps::Kind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_conformance::gaps::Kind
+pub fn rustnative_conformance::gaps::Kind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_conformance::gaps::Kind
+impl core::marker::StructuralPartialEq for rustnative_conformance::gaps::Kind
+impl core::marker::Forget for rustnative_conformance::gaps::Kind
+impl core::marker::Freeze for rustnative_conformance::gaps::Kind
+impl core::marker::Move for rustnative_conformance::gaps::Kind
+impl core::marker::Send for rustnative_conformance::gaps::Kind
+impl core::marker::Sync for rustnative_conformance::gaps::Kind
+impl core::marker::Unpin for rustnative_conformance::gaps::Kind
+impl core::marker::UnsafeUnpin for rustnative_conformance::gaps::Kind
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::gaps::Kind
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::gaps::Kind
+pub struct rustnative_conformance::gaps::Difference
+pub rustnative_conformance::gaps::Difference::backend: &'static str
+pub rustnative_conformance::gaps::Difference::heard: &'static [&'static str]
+pub rustnative_conformance::gaps::Difference::reason: &'static str
+pub rustnative_conformance::gaps::Difference::renders: u32
+pub rustnative_conformance::gaps::Difference::step: &'static str
+impl core::clone::Clone for rustnative_conformance::gaps::Difference
+pub fn rustnative_conformance::gaps::Difference::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_conformance::gaps::Difference
+impl core::cmp::PartialEq for rustnative_conformance::gaps::Difference
+pub fn rustnative_conformance::gaps::Difference::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_conformance::gaps::Difference
+pub fn rustnative_conformance::gaps::Difference::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_conformance::gaps::Difference
+impl core::marker::StructuralPartialEq for rustnative_conformance::gaps::Difference
+impl core::marker::Forget for rustnative_conformance::gaps::Difference
+impl core::marker::Freeze for rustnative_conformance::gaps::Difference
+impl core::marker::Move for rustnative_conformance::gaps::Difference
+impl core::marker::Send for rustnative_conformance::gaps::Difference
+impl core::marker::Sync for rustnative_conformance::gaps::Difference
+impl core::marker::Unpin for rustnative_conformance::gaps::Difference
+impl core::marker::UnsafeUnpin for rustnative_conformance::gaps::Difference
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::gaps::Difference
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::gaps::Difference
+pub struct rustnative_conformance::gaps::Gap
+pub rustnative_conformance::gaps::Gap::backend: &'static str
+pub rustnative_conformance::gaps::Gap::kind: rustnative_conformance::gaps::Kind
+pub rustnative_conformance::gaps::Gap::reason: &'static str
+pub rustnative_conformance::gaps::Gap::suite: &'static str
+impl core::clone::Clone for rustnative_conformance::gaps::Gap
+pub fn rustnative_conformance::gaps::Gap::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_conformance::gaps::Gap
+impl core::cmp::PartialEq for rustnative_conformance::gaps::Gap
+pub fn rustnative_conformance::gaps::Gap::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_conformance::gaps::Gap
+pub fn rustnative_conformance::gaps::Gap::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_conformance::gaps::Gap
+impl core::marker::StructuralPartialEq for rustnative_conformance::gaps::Gap
+impl core::marker::Forget for rustnative_conformance::gaps::Gap
+impl core::marker::Freeze for rustnative_conformance::gaps::Gap
+impl core::marker::Move for rustnative_conformance::gaps::Gap
+impl core::marker::Send for rustnative_conformance::gaps::Gap
+impl core::marker::Sync for rustnative_conformance::gaps::Gap
+impl core::marker::Unpin for rustnative_conformance::gaps::Gap
+impl core::marker::UnsafeUnpin for rustnative_conformance::gaps::Gap
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::gaps::Gap
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::gaps::Gap
+pub struct rustnative_conformance::gaps::MissingMeans
+pub rustnative_conformance::gaps::MissingMeans::backend: &'static str
+pub rustnative_conformance::gaps::MissingMeans::controls: &'static [rustnative_conformance::suites::read_only::Kind]
+pub rustnative_conformance::gaps::MissingMeans::kind: rustnative_conformance::gaps::Kind
+pub rustnative_conformance::gaps::MissingMeans::means: rustnative_conformance::host::Means
+pub rustnative_conformance::gaps::MissingMeans::reason: &'static str
+impl core::clone::Clone for rustnative_conformance::gaps::MissingMeans
+pub fn rustnative_conformance::gaps::MissingMeans::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_conformance::gaps::MissingMeans
+impl core::cmp::PartialEq for rustnative_conformance::gaps::MissingMeans
+pub fn rustnative_conformance::gaps::MissingMeans::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_conformance::gaps::MissingMeans
+pub fn rustnative_conformance::gaps::MissingMeans::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_conformance::gaps::MissingMeans
+impl core::marker::StructuralPartialEq for rustnative_conformance::gaps::MissingMeans
+impl core::marker::Forget for rustnative_conformance::gaps::MissingMeans
+impl core::marker::Freeze for rustnative_conformance::gaps::MissingMeans
+impl core::marker::Move for rustnative_conformance::gaps::MissingMeans
+impl core::marker::Send for rustnative_conformance::gaps::MissingMeans
+impl core::marker::Sync for rustnative_conformance::gaps::MissingMeans
+impl core::marker::Unpin for rustnative_conformance::gaps::MissingMeans
+impl core::marker::UnsafeUnpin for rustnative_conformance::gaps::MissingMeans
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::gaps::MissingMeans
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::gaps::MissingMeans
+pub const rustnative_conformance::gaps::DIFFERENCES: &[rustnative_conformance::gaps::Difference]
+pub const rustnative_conformance::gaps::GAPS: &[rustnative_conformance::gaps::Gap]
+pub const rustnative_conformance::gaps::MEANS: &[rustnative_conformance::gaps::MissingMeans]
+pub fn rustnative_conformance::gaps::declared(&str, &str) -> bool
+pub fn rustnative_conformance::gaps::lacks(&str, rustnative_conformance::suites::read_only::Kind, rustnative_conformance::host::Means) -> bool
+pub mod rustnative_conformance::host
+pub enum rustnative_conformance::host::Means
+pub rustnative_conformance::host::Means::Assistive
+pub rustnative_conformance::host::Means::InputMethod
+pub rustnative_conformance::host::Means::Keyboard
+pub rustnative_conformance::host::Means::Paste
+pub rustnative_conformance::host::Means::Pointer
+impl core::clone::Clone for rustnative_conformance::host::Means
+pub fn rustnative_conformance::host::Means::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_conformance::host::Means
+impl core::cmp::PartialEq for rustnative_conformance::host::Means
+pub fn rustnative_conformance::host::Means::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_conformance::host::Means
+pub fn rustnative_conformance::host::Means::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_conformance::host::Means
+impl core::marker::StructuralPartialEq for rustnative_conformance::host::Means
+impl core::marker::Forget for rustnative_conformance::host::Means
+impl core::marker::Freeze for rustnative_conformance::host::Means
+impl core::marker::Move for rustnative_conformance::host::Means
+impl core::marker::Send for rustnative_conformance::host::Means
+impl core::marker::Sync for rustnative_conformance::host::Means
+impl core::marker::Unpin for rustnative_conformance::host::Means
+impl core::marker::UnsafeUnpin for rustnative_conformance::host::Means
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::host::Means
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::host::Means
+pub enum rustnative_conformance::host::Offer
+pub rustnative_conformance::host::Offer::Click
+pub rustnative_conformance::host::Offer::Invoke
+pub rustnative_conformance::host::Offer::Key(char)
+pub rustnative_conformance::host::Offer::Text(char)
+impl core::clone::Clone for rustnative_conformance::host::Offer
+pub fn rustnative_conformance::host::Offer::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_conformance::host::Offer
+impl core::cmp::PartialEq for rustnative_conformance::host::Offer
+pub fn rustnative_conformance::host::Offer::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_conformance::host::Offer
+pub fn rustnative_conformance::host::Offer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_conformance::host::Offer
+impl core::marker::StructuralPartialEq for rustnative_conformance::host::Offer
+impl core::marker::Forget for rustnative_conformance::host::Offer
+impl core::marker::Freeze for rustnative_conformance::host::Offer
+impl core::marker::Move for rustnative_conformance::host::Offer
+impl core::marker::Send for rustnative_conformance::host::Offer
+impl core::marker::Sync for rustnative_conformance::host::Offer
+impl core::marker::Unpin for rustnative_conformance::host::Offer
+impl core::marker::UnsafeUnpin for rustnative_conformance::host::Offer
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::host::Offer
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::host::Offer
+pub struct rustnative_conformance::host::HeadlessHost
+impl core::default::Default for rustnative_conformance::host::HeadlessHost
+pub fn rustnative_conformance::host::HeadlessHost::default() -> Self
+impl core::fmt::Debug for rustnative_conformance::host::HeadlessHost
+pub fn rustnative_conformance::host::HeadlessHost::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_conformance::host::ConformanceHost for rustnative_conformance::host::HeadlessHost
+pub fn rustnative_conformance::host::HeadlessHost::name(&self) -> &'static str
+pub fn rustnative_conformance::host::HeadlessHost::run<C, F>(&mut self, rustnative_core::window::Window, F, &mut dyn core::ops::function::FnMut(&mut dyn rustnative_conformance::host::Driver)) where C: rustnative_core::component::Component, F: core::ops::function::Fn() -> C + 'static
+impl core::marker::Forget for rustnative_conformance::host::HeadlessHost
+impl core::marker::Freeze for rustnative_conformance::host::HeadlessHost
+impl core::marker::Move for rustnative_conformance::host::HeadlessHost
+impl core::marker::Send for rustnative_conformance::host::HeadlessHost
+impl core::marker::Sync for rustnative_conformance::host::HeadlessHost
+impl core::marker::Unpin for rustnative_conformance::host::HeadlessHost
+impl core::marker::UnsafeUnpin for rustnative_conformance::host::HeadlessHost
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::host::HeadlessHost
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::host::HeadlessHost
+pub struct rustnative_conformance::host::Unsupported
+impl core::clone::Clone for rustnative_conformance::host::Unsupported
+pub fn rustnative_conformance::host::Unsupported::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_conformance::host::Unsupported
+impl core::cmp::PartialEq for rustnative_conformance::host::Unsupported
+pub fn rustnative_conformance::host::Unsupported::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_conformance::host::Unsupported
+pub fn rustnative_conformance::host::Unsupported::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_conformance::host::Unsupported
+impl core::marker::StructuralPartialEq for rustnative_conformance::host::Unsupported
+impl core::marker::Forget for rustnative_conformance::host::Unsupported
+impl core::marker::Freeze for rustnative_conformance::host::Unsupported
+impl core::marker::Move for rustnative_conformance::host::Unsupported
+impl core::marker::Send for rustnative_conformance::host::Unsupported
+impl core::marker::Sync for rustnative_conformance::host::Unsupported
+impl core::marker::Unpin for rustnative_conformance::host::Unsupported
+impl core::marker::UnsafeUnpin for rustnative_conformance::host::Unsupported
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::host::Unsupported
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::host::Unsupported
+pub trait rustnative_conformance::host::ConformanceHost
+pub fn rustnative_conformance::host::ConformanceHost::name(&self) -> &'static str
+pub fn rustnative_conformance::host::ConformanceHost::run<C, F>(&mut self, rustnative_core::window::Window, F, &mut dyn core::ops::function::FnMut(&mut dyn rustnative_conformance::host::Driver)) where C: rustnative_core::component::Component, F: core::ops::function::Fn() -> C + 'static
+impl rustnative_conformance::host::ConformanceHost for rustnative_conformance::host::HeadlessHost
+pub fn rustnative_conformance::host::HeadlessHost::name(&self) -> &'static str
+pub fn rustnative_conformance::host::HeadlessHost::run<C, F>(&mut self, rustnative_core::window::Window, F, &mut dyn core::ops::function::FnMut(&mut dyn rustnative_conformance::host::Driver)) where C: rustnative_core::component::Component, F: core::ops::function::Fn() -> C + 'static
+impl rustnative_conformance::host::ConformanceHost for rustnative_conformance::mutants::MutantHost
+pub fn rustnative_conformance::mutants::MutantHost::name(&self) -> &'static str
+pub fn rustnative_conformance::mutants::MutantHost::run<C, F>(&mut self, rustnative_core::window::Window, F, &mut dyn core::ops::function::FnMut(&mut dyn rustnative_conformance::host::Driver)) where C: rustnative_core::component::Component, F: core::ops::function::Fn() -> C + 'static
+pub trait rustnative_conformance::host::Driver
+pub fn rustnative_conformance::host::Driver::accessibility_action(&mut self, &str, rustnative_core::semantics::AccessibleAction) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
+pub fn rustnative_conformance::host::Driver::advance(&mut self, core::time::Duration)
+pub fn rustnative_conformance::host::Driver::change(&mut self, &str, rustnative_conformance::host::Means) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
+pub fn rustnative_conformance::host::Driver::click(&mut self, &str)
+pub fn rustnative_conformance::host::Driver::compose(&mut self, &str, &str, &str) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
+pub fn rustnative_conformance::host::Driver::copied(&mut self, &str) -> core::result::Result<alloc::string::String, rustnative_conformance::host::Unsupported>
+pub fn rustnative_conformance::host::Driver::drag(&mut self, &str, i32, i32) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
+pub fn rustnative_conformance::host::Driver::focused(&self) -> core::result::Result<core::option::Option<alloc::string::String>, rustnative_conformance::host::Unsupported>
+pub fn rustnative_conformance::host::Driver::frame(&self, &str) -> core::result::Result<rustnative_types::geometry::Rect, rustnative_conformance::host::Unsupported>
+pub fn rustnative_conformance::host::Driver::hover(&mut self, &str) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
+pub fn rustnative_conformance::host::Driver::input_method(&mut self, &str, rustnative_core::input::ime::Composition) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
+pub fn rustnative_conformance::host::Driver::lifecycle(&mut self, rustnative_core::lifecycle::Lifecycle) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
+pub fn rustnative_conformance::host::Driver::offer(&mut self, &str, rustnative_conformance::host::Offer) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
+pub fn rustnative_conformance::host::Driver::paste(&mut self, &str, &str) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
+pub fn rustnative_conformance::host::Driver::press(&mut self, rustnative_core::input::keyboard::KeyCode, rustnative_core::input::keyboard::KeyModifiers) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
+pub fn rustnative_conformance::host::Driver::realized_objects(&self) -> usize
+pub fn rustnative_conformance::host::Driver::request_close(&mut self) -> core::result::Result<bool, rustnative_conformance::host::Unsupported>
+pub fn rustnative_conformance::host::Driver::resize(&mut self, rustnative_types::geometry::Size) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
+pub fn rustnative_conformance::host::Driver::scroll(&mut self, &str, i32)
+pub fn rustnative_conformance::host::Driver::scroll_offset(&self, &str) -> i32
+pub fn rustnative_conformance::host::Driver::set_motion(&mut self, rustnative_core::motion::MotionPreference) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
+pub fn rustnative_conformance::host::Driver::shown(&self, &str) -> core::result::Result<alloc::string::String, rustnative_conformance::host::Unsupported>
+pub fn rustnative_conformance::host::Driver::told_read_only(&self, &str) -> core::result::Result<bool, rustnative_conformance::host::Unsupported>
+pub fn rustnative_conformance::host::Driver::top(&self, &str) -> core::result::Result<i32, rustnative_conformance::host::Unsupported>
+pub fn rustnative_conformance::host::Driver::type_text(&mut self, &str, &str)
+pub mod rustnative_conformance::host_keys
+pub enum rustnative_conformance::host_keys::Feed
+pub rustnative_conformance::host_keys::Feed::Host
+pub rustnative_conformance::host_keys::Feed::Nothing(&'static str)
+impl core::clone::Clone for rustnative_conformance::host_keys::Feed
+pub fn rustnative_conformance::host_keys::Feed::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_conformance::host_keys::Feed
+impl core::cmp::PartialEq for rustnative_conformance::host_keys::Feed
+pub fn rustnative_conformance::host_keys::Feed::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_conformance::host_keys::Feed
+pub fn rustnative_conformance::host_keys::Feed::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_conformance::host_keys::Feed
+impl core::marker::StructuralPartialEq for rustnative_conformance::host_keys::Feed
+impl core::marker::Forget for rustnative_conformance::host_keys::Feed
+impl core::marker::Freeze for rustnative_conformance::host_keys::Feed
+impl core::marker::Move for rustnative_conformance::host_keys::Feed
+impl core::marker::Send for rustnative_conformance::host_keys::Feed
+impl core::marker::Sync for rustnative_conformance::host_keys::Feed
+impl core::marker::Unpin for rustnative_conformance::host_keys::Feed
+impl core::marker::UnsafeUnpin for rustnative_conformance::host_keys::Feed
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::host_keys::Feed
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::host_keys::Feed
+pub struct rustnative_conformance::host_keys::HostKeys
+impl rustnative_conformance::host_keys::HostKeys
+pub fn rustnative_conformance::host_keys::HostKeys::arrived<T: rustnative_core::environment::EnvValue>(&mut self, &rustnative_core::environment::EnvKey<T>, &T)
+pub fn rustnative_conformance::host_keys::HostKeys::finish(self)
+pub fn rustnative_conformance::host_keys::HostKeys::last(&self, &str) -> core::option::Option<alloc::string::String>
+pub fn rustnative_conformance::host_keys::HostKeys::new(&'static str, &'static [(&'static str, rustnative_conformance::host_keys::Feed)]) -> Self
+pub fn rustnative_conformance::host_keys::HostKeys::root(&self) -> rustnative_conformance::host_keys::KeyReader
+impl core::clone::Clone for rustnative_conformance::host_keys::HostKeys
+pub fn rustnative_conformance::host_keys::HostKeys::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_conformance::host_keys::HostKeys
+pub fn rustnative_conformance::host_keys::HostKeys::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_conformance::host_keys::HostKeys
+impl core::marker::Freeze for rustnative_conformance::host_keys::HostKeys
+impl core::marker::Move for rustnative_conformance::host_keys::HostKeys
+impl core::marker::Send for rustnative_conformance::host_keys::HostKeys
+impl core::marker::Sync for rustnative_conformance::host_keys::HostKeys
+impl core::marker::Unpin for rustnative_conformance::host_keys::HostKeys
+impl core::marker::UnsafeUnpin for rustnative_conformance::host_keys::HostKeys
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::host_keys::HostKeys
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::host_keys::HostKeys
+pub struct rustnative_conformance::host_keys::KeyReader
+impl core::fmt::Debug for rustnative_conformance::host_keys::KeyReader
+pub fn rustnative_conformance::host_keys::KeyReader::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_conformance::host_keys::KeyReader
+pub type rustnative_conformance::host_keys::KeyReader::Message = ()
+pub type rustnative_conformance::host_keys::KeyReader::Props = ()
+pub fn rustnative_conformance::host_keys::KeyReader::new(()) -> Self
+pub fn rustnative_conformance::host_keys::KeyReader::props(&self) -> &()
+pub fn rustnative_conformance::host_keys::KeyReader::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_conformance::host_keys::KeyReader::set_props(&mut self, ())
+pub fn rustnative_conformance::host_keys::KeyReader::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_conformance::host_keys::KeyReader::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_conformance::host_keys::KeyReader
+impl core::marker::Freeze for rustnative_conformance::host_keys::KeyReader
+impl core::marker::Move for rustnative_conformance::host_keys::KeyReader
+impl core::marker::Send for rustnative_conformance::host_keys::KeyReader
+impl core::marker::Sync for rustnative_conformance::host_keys::KeyReader
+impl core::marker::Unpin for rustnative_conformance::host_keys::KeyReader
+impl core::marker::UnsafeUnpin for rustnative_conformance::host_keys::KeyReader
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::host_keys::KeyReader
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::host_keys::KeyReader
+pub mod rustnative_conformance::macro_cases
+pub fn rustnative_conformance::macro_cases::cases() -> alloc::vec::Vec<(&'static str, rustnative_core::node::Node)>
+pub fn rustnative_conformance::macro_cases::components(&mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_conformance::macro_cases::control_flow(bool, u8, &[&str], core::option::Option<&str>) -> rustnative_core::node::Node
+pub mod rustnative_conformance::markup_file
+pub mod rustnative_conformance::markup_file::inner
+pub mod rustnative_conformance::markup_file::inner::below
+pub const rustnative_conformance::markup_file::inner::below::FOLDER: &str
+pub mod rustnative_conformance::markup_file::inner::drawn
+pub fn rustnative_conformance::markup_file::inner::drawn::view() -> rustnative_core::node::Node
+pub mod rustnative_conformance::markup_file::inner::named
+pub const rustnative_conformance::markup_file::inner::named::FILE: &str
+pub struct rustnative_conformance::markup_file::Held<'a, 'b>
+pub rustnative_conformance::markup_file::Held::context: &'a mut rustnative_core::component::context::ComponentContext<'b, ()>
+impl<'a, 'b> core::marker::Forget for rustnative_conformance::markup_file::Held<'a, 'b>
+impl<'a, 'b> core::marker::Freeze for rustnative_conformance::markup_file::Held<'a, 'b>
+impl<'a, 'b> core::marker::Move for rustnative_conformance::markup_file::Held<'a, 'b>
+impl<'a, 'b> !core::marker::Send for rustnative_conformance::markup_file::Held<'a, 'b>
+impl<'a, 'b> !core::marker::Sync for rustnative_conformance::markup_file::Held<'a, 'b>
+impl<'a, 'b> core::marker::Unpin for rustnative_conformance::markup_file::Held<'a, 'b>
+impl<'a, 'b> core::marker::UnsafeUnpin for rustnative_conformance::markup_file::Held<'a, 'b>
+impl<'a, 'b> !core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::markup_file::Held<'a, 'b>
+impl<'a, 'b> !core::panic::unwind_safe::UnwindSafe for rustnative_conformance::markup_file::Held<'a, 'b>
+pub fn rustnative_conformance::markup_file::cases() -> alloc::vec::Vec<(&'static str, rustnative_core::node::Node)>
+pub fn rustnative_conformance::markup_file::components(&mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_conformance::markup_file::control_flow(bool, u8, &[&str], core::option::Option<&str>) -> rustnative_core::node::Node
+pub fn rustnative_conformance::markup_file::held(&mut rustnative_conformance::markup_file::Held<'_, '_>) -> rustnative_core::node::Node
+pub fn rustnative_conformance::markup_file::tail(&[&str]) -> rustnative_core::node::Node
+pub mod rustnative_conformance::mutants
+pub enum rustnative_conformance::mutants::Action
+pub rustnative_conformance::mutants::Action::AccessibilityAction
+pub rustnative_conformance::mutants::Action::Advance
+pub rustnative_conformance::mutants::Action::Change
+pub rustnative_conformance::mutants::Action::Click
+pub rustnative_conformance::mutants::Action::Compose
+pub rustnative_conformance::mutants::Action::Drag
+pub rustnative_conformance::mutants::Action::Hover
+pub rustnative_conformance::mutants::Action::InputMethod
+pub rustnative_conformance::mutants::Action::Lifecycle
+pub rustnative_conformance::mutants::Action::Offer
+pub rustnative_conformance::mutants::Action::Paste
+pub rustnative_conformance::mutants::Action::Press
+pub rustnative_conformance::mutants::Action::RequestClose
+pub rustnative_conformance::mutants::Action::Resize
+pub rustnative_conformance::mutants::Action::Scroll
+pub rustnative_conformance::mutants::Action::SetMotion
+pub rustnative_conformance::mutants::Action::TypeText
+impl core::clone::Clone for rustnative_conformance::mutants::Action
+pub fn rustnative_conformance::mutants::Action::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_conformance::mutants::Action
+impl core::cmp::PartialEq for rustnative_conformance::mutants::Action
+pub fn rustnative_conformance::mutants::Action::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_conformance::mutants::Action
+pub fn rustnative_conformance::mutants::Action::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_conformance::mutants::Action
+impl core::marker::StructuralPartialEq for rustnative_conformance::mutants::Action
+impl core::marker::Forget for rustnative_conformance::mutants::Action
+impl core::marker::Freeze for rustnative_conformance::mutants::Action
+impl core::marker::Move for rustnative_conformance::mutants::Action
+impl core::marker::Send for rustnative_conformance::mutants::Action
+impl core::marker::Sync for rustnative_conformance::mutants::Action
+impl core::marker::Unpin for rustnative_conformance::mutants::Action
+impl core::marker::UnsafeUnpin for rustnative_conformance::mutants::Action
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::mutants::Action
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::mutants::Action
+pub enum rustnative_conformance::mutants::Mutation
+pub rustnative_conformance::mutants::Mutation::ActionToParent
+pub rustnative_conformance::mutants::Mutation::ArrowChoosesReadOnly
+pub rustnative_conformance::mutants::Mutation::ArrowsChooseTwice
+pub rustnative_conformance::mutants::Mutation::ArrowsIgnoreWhatShows
+pub rustnative_conformance::mutants::Mutation::ArrowsStay
+pub rustnative_conformance::mutants::Mutation::ClickTwice
+pub rustnative_conformance::mutants::Mutation::CloseAnyway
+pub rustnative_conformance::mutants::Mutation::CloseTwice
+pub rustnative_conformance::mutants::Mutation::CommitPreedit
+pub rustnative_conformance::mutants::Mutation::DragShort
+pub rustnative_conformance::mutants::Mutation::EditableOnceGiven
+pub rustnative_conformance::mutants::Mutation::EnterChecks
+pub rustnative_conformance::mutants::Mutation::EscapeToNode
+pub rustnative_conformance::mutants::Mutation::HoverParent
+pub rustnative_conformance::mutants::Mutation::InertFallsThrough
+pub rustnative_conformance::mutants::Mutation::InputBehindTasks
+pub rustnative_conformance::mutants::Mutation::InputMethodToFocused
+pub rustnative_conformance::mutants::Mutation::LeakPerClick
+pub rustnative_conformance::mutants::Mutation::LifecycleAsLowMemory
+pub rustnative_conformance::mutants::Mutation::MotionStopsHalfway
+pub rustnative_conformance::mutants::Mutation::NeverRuns
+pub rustnative_conformance::mutants::Mutation::None
+pub rustnative_conformance::mutants::Mutation::PasteReplaces
+pub rustnative_conformance::mutants::Mutation::PlacedAsParent
+pub rustnative_conformance::mutants::Mutation::ReadOnlyAsMade
+pub rustnative_conformance::mutants::Mutation::ReadOnlyChanges
+pub rustnative_conformance::mutants::Mutation::ReadOnlyCopiesNothing
+pub rustnative_conformance::mutants::Mutation::ReadOnlyUntold
+pub rustnative_conformance::mutants::Mutation::ReducedMotionFreezes
+pub rustnative_conformance::mutants::Mutation::ReducedMotionTurnsBack
+pub rustnative_conformance::mutants::Mutation::RenderAfterClick
+pub rustnative_conformance::mutants::Mutation::RenderOnFrame
+pub rustnative_conformance::mutants::Mutation::RenderOnScroll
+pub rustnative_conformance::mutants::Mutation::RenderOnTyping
+pub rustnative_conformance::mutants::Mutation::ResizeShort
+pub rustnative_conformance::mutants::Mutation::ShortcutToField
+pub rustnative_conformance::mutants::Mutation::Skip(rustnative_conformance::mutants::Action)
+pub rustnative_conformance::mutants::Mutation::TabBackwards
+pub rustnative_conformance::mutants::Mutation::TabUnseen
+pub rustnative_conformance::mutants::Mutation::TaskOutlivesUnmount
+pub rustnative_conformance::mutants::Mutation::TypesCommitsToo
+pub rustnative_conformance::mutants::Mutation::Without(rustnative_conformance::host::Means)
+pub rustnative_conformance::mutants::Mutation::Wrapped
+impl core::clone::Clone for rustnative_conformance::mutants::Mutation
+pub fn rustnative_conformance::mutants::Mutation::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_conformance::mutants::Mutation
+impl core::cmp::PartialEq for rustnative_conformance::mutants::Mutation
+pub fn rustnative_conformance::mutants::Mutation::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_conformance::mutants::Mutation
+pub fn rustnative_conformance::mutants::Mutation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_conformance::mutants::Mutation
+impl core::marker::StructuralPartialEq for rustnative_conformance::mutants::Mutation
+impl core::marker::Forget for rustnative_conformance::mutants::Mutation
+impl core::marker::Freeze for rustnative_conformance::mutants::Mutation
+impl core::marker::Move for rustnative_conformance::mutants::Mutation
+impl core::marker::Send for rustnative_conformance::mutants::Mutation
+impl core::marker::Sync for rustnative_conformance::mutants::Mutation
+impl core::marker::Unpin for rustnative_conformance::mutants::Mutation
+impl core::marker::UnsafeUnpin for rustnative_conformance::mutants::Mutation
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::mutants::Mutation
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::mutants::Mutation
+pub struct rustnative_conformance::mutants::MutantHost
+impl rustnative_conformance::mutants::MutantHost
+pub const fn rustnative_conformance::mutants::MutantHost::faithful() -> Self
+pub const fn rustnative_conformance::mutants::MutantHost::new(rustnative_conformance::mutants::Mutation) -> Self
+pub const fn rustnative_conformance::mutants::MutantHost::skipping(rustnative_conformance::mutants::Action) -> Self
+impl core::clone::Clone for rustnative_conformance::mutants::MutantHost
+pub fn rustnative_conformance::mutants::MutantHost::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_conformance::mutants::MutantHost
+pub fn rustnative_conformance::mutants::MutantHost::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_conformance::mutants::MutantHost
+impl rustnative_conformance::host::ConformanceHost for rustnative_conformance::mutants::MutantHost
+pub fn rustnative_conformance::mutants::MutantHost::name(&self) -> &'static str
+pub fn rustnative_conformance::mutants::MutantHost::run<C, F>(&mut self, rustnative_core::window::Window, F, &mut dyn core::ops::function::FnMut(&mut dyn rustnative_conformance::host::Driver)) where C: rustnative_core::component::Component, F: core::ops::function::Fn() -> C + 'static
+impl core::marker::Forget for rustnative_conformance::mutants::MutantHost
+impl core::marker::Freeze for rustnative_conformance::mutants::MutantHost
+impl core::marker::Move for rustnative_conformance::mutants::MutantHost
+impl core::marker::Send for rustnative_conformance::mutants::MutantHost
+impl core::marker::Sync for rustnative_conformance::mutants::MutantHost
+impl core::marker::Unpin for rustnative_conformance::mutants::MutantHost
+impl core::marker::UnsafeUnpin for rustnative_conformance::mutants::MutantHost
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::mutants::MutantHost
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::mutants::MutantHost
+pub const rustnative_conformance::mutants::ACTIONS: &[rustnative_conformance::mutants::Action]
+pub const rustnative_conformance::mutants::ALL: &[rustnative_conformance::mutants::Case]
+pub const rustnative_conformance::mutants::READ_ONLY: &[(rustnative_conformance::mutants::Mutation, &str)]
+pub type rustnative_conformance::mutants::Case = (&'static str, fn(&mut rustnative_conformance::mutants::MutantHost), fn() -> rustnative_conformance::mutants::MutantHost, &'static str)
+pub mod rustnative_conformance::nests
+pub struct rustnative_conformance::nests::Around
+pub rustnative_conformance::nests::Around::direction: rustnative_types::geometry::LayoutDirection
+pub rustnative_conformance::nests::Around::port: rustnative_types::geometry::Rect
+pub rustnative_conformance::nests::Around::scrolls: bool
+impl rustnative_conformance::nests::Around
+pub fn rustnative_conformance::nests::Around::new(core::option::Option<&str>, rustnative_types::geometry::Rect, rustnative_types::geometry::LayoutDirection) -> Self
+impl core::clone::Clone for rustnative_conformance::nests::Around
+pub fn rustnative_conformance::nests::Around::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_conformance::nests::Around
+pub fn rustnative_conformance::nests::Around::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_conformance::nests::Around
+impl core::marker::Forget for rustnative_conformance::nests::Around
+impl core::marker::Freeze for rustnative_conformance::nests::Around
+impl core::marker::Move for rustnative_conformance::nests::Around
+impl core::marker::Send for rustnative_conformance::nests::Around
+impl core::marker::Sync for rustnative_conformance::nests::Around
+impl core::marker::Unpin for rustnative_conformance::nests::Around
+impl core::marker::UnsafeUnpin for rustnative_conformance::nests::Around
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::nests::Around
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::nests::Around
+pub struct rustnative_conformance::nests::Nests(pub u64)
+impl core::fmt::Debug for rustnative_conformance::nests::Nests
+pub fn rustnative_conformance::nests::Nests::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_conformance::nests::Nests
+pub type rustnative_conformance::nests::Nests::Message = ()
+pub type rustnative_conformance::nests::Nests::Props = u64
+pub fn rustnative_conformance::nests::Nests::new(u64) -> Self
+pub fn rustnative_conformance::nests::Nests::props(&self) -> &u64
+pub fn rustnative_conformance::nests::Nests::set_props(&mut self, u64)
+pub fn rustnative_conformance::nests::Nests::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_conformance::nests::Nests::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_conformance::nests::Nests
+impl core::marker::Freeze for rustnative_conformance::nests::Nests
+impl core::marker::Move for rustnative_conformance::nests::Nests
+impl core::marker::Send for rustnative_conformance::nests::Nests
+impl core::marker::Sync for rustnative_conformance::nests::Nests
+impl core::marker::Unpin for rustnative_conformance::nests::Nests
+impl core::marker::UnsafeUnpin for rustnative_conformance::nests::Nests
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::nests::Nests
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::nests::Nests
+pub struct rustnative_conformance::nests::Numbers(_)
+impl rustnative_conformance::nests::Numbers
+pub const fn rustnative_conformance::nests::Numbers::new(u64) -> Self
+pub fn rustnative_conformance::nests::Numbers::next(&mut self, u32, u32) -> u32
+pub fn rustnative_conformance::nests::Numbers::once_in(&mut self, u32) -> bool
+impl core::fmt::Debug for rustnative_conformance::nests::Numbers
+pub fn rustnative_conformance::nests::Numbers::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_conformance::nests::Numbers
+impl core::marker::Freeze for rustnative_conformance::nests::Numbers
+impl core::marker::Move for rustnative_conformance::nests::Numbers
+impl core::marker::Send for rustnative_conformance::nests::Numbers
+impl core::marker::Sync for rustnative_conformance::nests::Numbers
+impl core::marker::Unpin for rustnative_conformance::nests::Numbers
+impl core::marker::UnsafeUnpin for rustnative_conformance::nests::Numbers
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::nests::Numbers
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::nests::Numbers
+pub fn rustnative_conformance::nests::check(rustnative_types::geometry::Rect, rustnative_types::geometry::Rect, &[rustnative_conformance::nests::Around]) -> core::result::Result<(), rustnative_core::error::AppError>
+pub mod rustnative_conformance::pictures
+pub fn rustnative_conformance::pictures::a_large_picture_is_refused_before_it_is_kept(impl core::ops::function::Fn(&[u8]) -> core::result::Result<(u32, u32), rustnative_core::error::AppError>, impl core::ops::function::Fn() -> u64)
+pub fn rustnative_conformance::pictures::interlaced_png(u32, u32) -> alloc::vec::Vec<u8>
+pub fn rustnative_conformance::pictures::peak_memory() -> core::option::Option<u64>
+pub fn rustnative_conformance::pictures::progressive_jpeg(u16, u16) -> alloc::vec::Vec<u8>
+pub mod rustnative_conformance::reference
+pub struct rustnative_conformance::reference::ReferenceScreen
+impl core::fmt::Debug for rustnative_conformance::reference::ReferenceScreen
+pub fn rustnative_conformance::reference::ReferenceScreen::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_conformance::reference::ReferenceScreen
+pub type rustnative_conformance::reference::ReferenceScreen::Message = ()
+pub type rustnative_conformance::reference::ReferenceScreen::Props = rustnative_conformance::reference::Variant
+pub fn rustnative_conformance::reference::ReferenceScreen::new(rustnative_conformance::reference::Variant) -> Self
+pub fn rustnative_conformance::reference::ReferenceScreen::props(&self) -> &rustnative_conformance::reference::Variant
+pub fn rustnative_conformance::reference::ReferenceScreen::set_props(&mut self, rustnative_conformance::reference::Variant)
+pub fn rustnative_conformance::reference::ReferenceScreen::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_conformance::reference::ReferenceScreen::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_conformance::reference::ReferenceScreen
+impl core::marker::Freeze for rustnative_conformance::reference::ReferenceScreen
+impl core::marker::Move for rustnative_conformance::reference::ReferenceScreen
+impl core::marker::Send for rustnative_conformance::reference::ReferenceScreen
+impl core::marker::Sync for rustnative_conformance::reference::ReferenceScreen
+impl core::marker::Unpin for rustnative_conformance::reference::ReferenceScreen
+impl core::marker::UnsafeUnpin for rustnative_conformance::reference::ReferenceScreen
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::reference::ReferenceScreen
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::reference::ReferenceScreen
+pub struct rustnative_conformance::reference::Variant
+pub rustnative_conformance::reference::Variant::pseudo: bool
+pub rustnative_conformance::reference::Variant::right_to_left: bool
+impl core::clone::Clone for rustnative_conformance::reference::Variant
+pub fn rustnative_conformance::reference::Variant::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_conformance::reference::Variant
+impl core::cmp::PartialEq for rustnative_conformance::reference::Variant
+pub fn rustnative_conformance::reference::Variant::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_conformance::reference::Variant
+pub fn rustnative_conformance::reference::Variant::default() -> Self
+impl core::fmt::Debug for rustnative_conformance::reference::Variant
+pub fn rustnative_conformance::reference::Variant::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_conformance::reference::Variant
+impl core::marker::StructuralPartialEq for rustnative_conformance::reference::Variant
+impl core::marker::Forget for rustnative_conformance::reference::Variant
+impl core::marker::Freeze for rustnative_conformance::reference::Variant
+impl core::marker::Move for rustnative_conformance::reference::Variant
+impl core::marker::Send for rustnative_conformance::reference::Variant
+impl core::marker::Sync for rustnative_conformance::reference::Variant
+impl core::marker::Unpin for rustnative_conformance::reference::Variant
+impl core::marker::UnsafeUnpin for rustnative_conformance::reference::Variant
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::reference::Variant
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::reference::Variant
+pub mod rustnative_conformance::refusal
+pub fn rustnative_conformance::refusal::a_refused_start_leaves_it_unstarted<E: core::fmt::Debug>(impl core::ops::function::FnOnce(rustnative_core::application::Application) -> core::result::Result<(), rustnative_core::platform::RunError<E>>) -> E
+pub mod rustnative_conformance::services
+pub enum rustnative_conformance::services::Outcome
+pub rustnative_conformance::services::Outcome::Passed
+pub rustnative_conformance::services::Outcome::Unsupported
+impl core::clone::Clone for rustnative_conformance::services::Outcome
+pub fn rustnative_conformance::services::Outcome::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_conformance::services::Outcome
+impl core::cmp::PartialEq for rustnative_conformance::services::Outcome
+pub fn rustnative_conformance::services::Outcome::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_conformance::services::Outcome
+pub fn rustnative_conformance::services::Outcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_conformance::services::Outcome
+impl core::marker::StructuralPartialEq for rustnative_conformance::services::Outcome
+impl core::marker::Forget for rustnative_conformance::services::Outcome
+impl core::marker::Freeze for rustnative_conformance::services::Outcome
+impl core::marker::Move for rustnative_conformance::services::Outcome
+impl core::marker::Send for rustnative_conformance::services::Outcome
+impl core::marker::Sync for rustnative_conformance::services::Outcome
+impl core::marker::Unpin for rustnative_conformance::services::Outcome
+impl core::marker::UnsafeUnpin for rustnative_conformance::services::Outcome
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::services::Outcome
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::services::Outcome
+pub struct rustnative_conformance::services::FakeServices
+impl rustnative_conformance::services::FakeServices
+pub fn rustnative_conformance::services::FakeServices::new(std::path::PathBuf) -> Self
+impl core::clone::Clone for rustnative_conformance::services::FakeServices
+pub fn rustnative_conformance::services::FakeServices::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_conformance::services::FakeServices
+pub fn rustnative_conformance::services::FakeServices::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_conformance::services::ServiceHost for rustnative_conformance::services::FakeServices
+pub fn rustnative_conformance::services::FakeServices::block_on<F: core::future::future::Future>(&self, F) -> <F as core::future::future::Future>::Output
+pub fn rustnative_conformance::services::FakeServices::document_location(&self) -> core::option::Option<alloc::string::String>
+pub fn rustnative_conformance::services::FakeServices::http_origin(&self) -> core::option::Option<alloc::string::String>
+pub fn rustnative_conformance::services::FakeServices::http_redirects_hidden(&self) -> core::option::Option<&'static str>
+pub fn rustnative_conformance::services::FakeServices::notifications_shown(&self) -> core::option::Option<alloc::vec::Vec<(alloc::string::String, alloc::string::String)>>
+pub fn rustnative_conformance::services::FakeServices::notifications_unseen(&self) -> core::option::Option<&'static str>
+pub fn rustnative_conformance::services::FakeServices::services(&self) -> rustnative_core::services::Services
+pub fn rustnative_conformance::services::FakeServices::shares_shown(&self) -> core::option::Option<alloc::vec::Vec<rustnative_core::services::hosted::ShareRequest>>
+pub fn rustnative_conformance::services::FakeServices::shares_unseen(&self) -> core::option::Option<&'static str>
+impl core::marker::Forget for rustnative_conformance::services::FakeServices
+impl core::marker::Freeze for rustnative_conformance::services::FakeServices
+impl core::marker::Move for rustnative_conformance::services::FakeServices
+impl core::marker::Send for rustnative_conformance::services::FakeServices
+impl core::marker::Sync for rustnative_conformance::services::FakeServices
+impl core::marker::Unpin for rustnative_conformance::services::FakeServices
+impl core::marker::UnsafeUnpin for rustnative_conformance::services::FakeServices
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::services::FakeServices
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_conformance::services::FakeServices
+pub struct rustnative_conformance::services::FixtureHttp
+impl rustnative_conformance::services::FixtureHttp
+pub const rustnative_conformance::services::FixtureHttp::ORIGIN: &'static str
+impl core::clone::Clone for rustnative_conformance::services::FixtureHttp
+pub fn rustnative_conformance::services::FixtureHttp::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_conformance::services::FixtureHttp
+pub fn rustnative_conformance::services::FixtureHttp::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_conformance::services::FixtureHttp
+impl rustnative_core::contracts::HttpService for rustnative_conformance::services::FixtureHttp
+pub fn rustnative_conformance::services::FixtureHttp::execute<'life0, 'async_trait>(&'life0 self, rustnative_core::contracts::HttpRequest) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_core::contracts::HttpResponse, rustnative_core::contracts::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
+impl core::marker::Forget for rustnative_conformance::services::FixtureHttp
+impl core::marker::Freeze for rustnative_conformance::services::FixtureHttp
+impl core::marker::Move for rustnative_conformance::services::FixtureHttp
+impl core::marker::Send for rustnative_conformance::services::FixtureHttp
+impl core::marker::Sync for rustnative_conformance::services::FixtureHttp
+impl core::marker::Unpin for rustnative_conformance::services::FixtureHttp
+impl core::marker::UnsafeUnpin for rustnative_conformance::services::FixtureHttp
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::services::FixtureHttp
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::services::FixtureHttp
+pub struct rustnative_conformance::services::MemoryWork
+impl core::default::Default for rustnative_conformance::services::MemoryWork
+pub fn rustnative_conformance::services::MemoryWork::default() -> Self
+impl core::fmt::Debug for rustnative_conformance::services::MemoryWork
+pub fn rustnative_conformance::services::MemoryWork::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::services::hosted::WorkScheduler for rustnative_conformance::services::MemoryWork
+pub fn rustnative_conformance::services::MemoryWork::cancel(&self, &str) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+pub fn rustnative_conformance::services::MemoryWork::is_pending(&self, &str) -> bool
+pub fn rustnative_conformance::services::MemoryWork::schedule(&self, &str, rustnative_core::services::hosted::WorkConstraints) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
+impl core::marker::Forget for rustnative_conformance::services::MemoryWork
+impl !core::marker::Freeze for rustnative_conformance::services::MemoryWork
+impl core::marker::Move for rustnative_conformance::services::MemoryWork
+impl core::marker::Send for rustnative_conformance::services::MemoryWork
+impl core::marker::Sync for rustnative_conformance::services::MemoryWork
+impl core::marker::Unpin for rustnative_conformance::services::MemoryWork
+impl core::marker::UnsafeUnpin for rustnative_conformance::services::MemoryWork
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::services::MemoryWork
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::services::MemoryWork
+pub const rustnative_conformance::services::HTTP_REQUESTS: [&str; 7]
+pub const rustnative_conformance::services::SUITES: [(&str, rustnative_conformance::services::Suite); 9]
+pub trait rustnative_conformance::services::ServiceHost
+pub fn rustnative_conformance::services::ServiceHost::block_on<F: core::future::future::Future>(&self, F) -> <F as core::future::future::Future>::Output
+pub fn rustnative_conformance::services::ServiceHost::document_location(&self) -> core::option::Option<alloc::string::String>
+pub fn rustnative_conformance::services::ServiceHost::http_origin(&self) -> core::option::Option<alloc::string::String>
+pub fn rustnative_conformance::services::ServiceHost::http_redirects_hidden(&self) -> core::option::Option<&'static str>
+pub fn rustnative_conformance::services::ServiceHost::notifications_shown(&self) -> core::option::Option<alloc::vec::Vec<(alloc::string::String, alloc::string::String)>>
+pub fn rustnative_conformance::services::ServiceHost::notifications_unseen(&self) -> core::option::Option<&'static str>
+pub fn rustnative_conformance::services::ServiceHost::services(&self) -> rustnative_core::services::Services
+pub fn rustnative_conformance::services::ServiceHost::shares_shown(&self) -> core::option::Option<alloc::vec::Vec<rustnative_core::services::hosted::ShareRequest>>
+pub fn rustnative_conformance::services::ServiceHost::shares_unseen(&self) -> core::option::Option<&'static str>
+impl rustnative_conformance::services::ServiceHost for rustnative_conformance::services::FakeServices
+pub fn rustnative_conformance::services::FakeServices::block_on<F: core::future::future::Future>(&self, F) -> <F as core::future::future::Future>::Output
+pub fn rustnative_conformance::services::FakeServices::document_location(&self) -> core::option::Option<alloc::string::String>
+pub fn rustnative_conformance::services::FakeServices::http_origin(&self) -> core::option::Option<alloc::string::String>
+pub fn rustnative_conformance::services::FakeServices::http_redirects_hidden(&self) -> core::option::Option<&'static str>
+pub fn rustnative_conformance::services::FakeServices::notifications_shown(&self) -> core::option::Option<alloc::vec::Vec<(alloc::string::String, alloc::string::String)>>
+pub fn rustnative_conformance::services::FakeServices::notifications_unseen(&self) -> core::option::Option<&'static str>
+pub fn rustnative_conformance::services::FakeServices::services(&self) -> rustnative_core::services::Services
+pub fn rustnative_conformance::services::FakeServices::shares_shown(&self) -> core::option::Option<alloc::vec::Vec<rustnative_core::services::hosted::ShareRequest>>
+pub fn rustnative_conformance::services::FakeServices::shares_unseen(&self) -> core::option::Option<&'static str>
+pub fn rustnative_conformance::services::all<H: rustnative_conformance::services::ServiceHost>(&H, &[(&str, &str)])
+pub fn rustnative_conformance::services::block_on<F: core::future::future::Future>(F) -> <F as core::future::future::Future>::Output
+pub fn rustnative_conformance::services::clipboard<H: rustnative_conformance::services::ServiceHost>(&H) -> rustnative_conformance::services::Outcome
+pub fn rustnative_conformance::services::documents<H: rustnative_conformance::services::ServiceHost>(&H) -> rustnative_conformance::services::Outcome
+pub fn rustnative_conformance::services::http<H: rustnative_conformance::services::ServiceHost>(&H) -> rustnative_conformance::services::Outcome
+pub fn rustnative_conformance::services::http_answer(&str) -> &'static [u8]
+pub fn rustnative_conformance::services::notifications<H: rustnative_conformance::services::ServiceHost>(&H) -> rustnative_conformance::services::Outcome
+pub fn rustnative_conformance::services::secure_storage<H: rustnative_conformance::services::ServiceHost>(&H) -> rustnative_conformance::services::Outcome
+pub fn rustnative_conformance::services::share<H: rustnative_conformance::services::ServiceHost>(&H) -> rustnative_conformance::services::Outcome
+pub fn rustnative_conformance::services::state_store<H: rustnative_conformance::services::ServiceHost>(&H) -> rustnative_conformance::services::Outcome
+pub fn rustnative_conformance::services::storage<H: rustnative_conformance::services::ServiceHost>(&H) -> rustnative_conformance::services::Outcome
+pub fn rustnative_conformance::services::work<H: rustnative_conformance::services::ServiceHost>(&H) -> rustnative_conformance::services::Outcome
+pub type rustnative_conformance::services::Suite = fn(&rustnative_conformance::services::FakeServices) -> rustnative_conformance::services::Outcome
+pub mod rustnative_conformance::suites
+pub mod rustnative_conformance::suites::read_only
+pub enum rustnative_conformance::suites::read_only::Kind
+pub rustnative_conformance::suites::read_only::Kind::Checkbox
+pub rustnative_conformance::suites::read_only::Kind::Date
+pub rustnative_conformance::suites::read_only::Kind::ListBox
+pub rustnative_conformance::suites::read_only::Kind::Masked
+pub rustnative_conformance::suites::read_only::Kind::Multiline
+pub rustnative_conformance::suites::read_only::Kind::Number
+pub rustnative_conformance::suites::read_only::Kind::Radio
+pub rustnative_conformance::suites::read_only::Kind::Select
+pub rustnative_conformance::suites::read_only::Kind::Slider
+pub rustnative_conformance::suites::read_only::Kind::Text
+pub rustnative_conformance::suites::read_only::Kind::Toggle
+impl rustnative_conformance::suites::read_only::Kind
+pub const rustnative_conformance::suites::read_only::Kind::ALL: [Self; 11]
+pub fn rustnative_conformance::suites::read_only::Kind::first(self) -> rustnative_conformance::suites::read_only::Value
+pub fn rustnative_conformance::suites::read_only::Kind::given(self) -> rustnative_conformance::suites::read_only::Value
+pub const fn rustnative_conformance::suites::read_only::Kind::is_copied(self) -> bool
+pub const fn rustnative_conformance::suites::read_only::Kind::means(self) -> &'static [rustnative_conformance::host::Means]
+pub fn rustnative_conformance::suites::read_only::Kind::node(self, &str, &rustnative_conformance::suites::read_only::Value, bool) -> rustnative_core::node::Node
+pub fn rustnative_conformance::suites::read_only::Kind::of(&rustnative_core::node::Node) -> core::option::Option<Self>
+impl core::clone::Clone for rustnative_conformance::suites::read_only::Kind
+pub fn rustnative_conformance::suites::read_only::Kind::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_conformance::suites::read_only::Kind
+impl core::cmp::PartialEq for rustnative_conformance::suites::read_only::Kind
+pub fn rustnative_conformance::suites::read_only::Kind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_conformance::suites::read_only::Kind
+pub fn rustnative_conformance::suites::read_only::Kind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_conformance::suites::read_only::Kind
+impl core::marker::StructuralPartialEq for rustnative_conformance::suites::read_only::Kind
+impl core::marker::Forget for rustnative_conformance::suites::read_only::Kind
+impl core::marker::Freeze for rustnative_conformance::suites::read_only::Kind
+impl core::marker::Move for rustnative_conformance::suites::read_only::Kind
+impl core::marker::Send for rustnative_conformance::suites::read_only::Kind
+impl core::marker::Sync for rustnative_conformance::suites::read_only::Kind
+impl core::marker::Unpin for rustnative_conformance::suites::read_only::Kind
+impl core::marker::UnsafeUnpin for rustnative_conformance::suites::read_only::Kind
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::suites::read_only::Kind
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::suites::read_only::Kind
+pub enum rustnative_conformance::suites::read_only::Value
+pub rustnative_conformance::suites::read_only::Value::Choice(core::option::Option<usize>)
+pub rustnative_conformance::suites::read_only::Value::Date(rustnative_core::control::CalendarDate)
+pub rustnative_conformance::suites::read_only::Value::Number(i64)
+pub rustnative_conformance::suites::read_only::Value::On(bool)
+pub rustnative_conformance::suites::read_only::Value::Text(alloc::string::String)
+impl core::clone::Clone for rustnative_conformance::suites::read_only::Value
+pub fn rustnative_conformance::suites::read_only::Value::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_conformance::suites::read_only::Value
+impl core::cmp::PartialEq for rustnative_conformance::suites::read_only::Value
+pub fn rustnative_conformance::suites::read_only::Value::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_conformance::suites::read_only::Value
+pub fn rustnative_conformance::suites::read_only::Value::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_conformance::suites::read_only::Value
+impl core::marker::Forget for rustnative_conformance::suites::read_only::Value
+impl core::marker::Freeze for rustnative_conformance::suites::read_only::Value
+impl core::marker::Move for rustnative_conformance::suites::read_only::Value
+impl core::marker::Send for rustnative_conformance::suites::read_only::Value
+impl core::marker::Sync for rustnative_conformance::suites::read_only::Value
+impl core::marker::Unpin for rustnative_conformance::suites::read_only::Value
+impl core::marker::UnsafeUnpin for rustnative_conformance::suites::read_only::Value
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::suites::read_only::Value
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::suites::read_only::Value
+pub struct rustnative_conformance::suites::read_only::Twins
+impl rustnative_core::component::Component for rustnative_conformance::suites::read_only::Twins
+pub type rustnative_conformance::suites::read_only::Twins::Message = ()
+pub type rustnative_conformance::suites::read_only::Twins::Props = (rustnative_conformance::suites::Probe, rustnative_conformance::suites::read_only::Kind)
+pub fn rustnative_conformance::suites::read_only::Twins::new((rustnative_conformance::suites::Probe, rustnative_conformance::suites::read_only::Kind)) -> Self
+pub fn rustnative_conformance::suites::read_only::Twins::props(&self) -> &(rustnative_conformance::suites::Probe, rustnative_conformance::suites::read_only::Kind)
+pub fn rustnative_conformance::suites::read_only::Twins::render(&mut self, &mut rustnative_core::component::context::ComponentContext<'_, ()>) -> rustnative_core::node::Node
+pub fn rustnative_conformance::suites::read_only::Twins::set_props(&mut self, (rustnative_conformance::suites::Probe, rustnative_conformance::suites::read_only::Kind))
+pub fn rustnative_conformance::suites::read_only::Twins::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_conformance::suites::read_only::Twins::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_conformance::suites::read_only::Twins
+impl core::marker::Freeze for rustnative_conformance::suites::read_only::Twins
+impl core::marker::Move for rustnative_conformance::suites::read_only::Twins
+impl !core::marker::Send for rustnative_conformance::suites::read_only::Twins
+impl !core::marker::Sync for rustnative_conformance::suites::read_only::Twins
+impl core::marker::Unpin for rustnative_conformance::suites::read_only::Twins
+impl core::marker::UnsafeUnpin for rustnative_conformance::suites::read_only::Twins
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::suites::read_only::Twins
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_conformance::suites::read_only::Twins
+pub fn rustnative_conformance::suites::read_only::a_read_only_control_takes_no_change(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::read_only::a_read_only_field_can_be_copied_from(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::read_only::assistive_technology_is_told_what_is_read_only(&mut impl rustnative_conformance::host::ConformanceHost)
+pub struct rustnative_conformance::suites::Probe(_)
+impl rustnative_conformance::suites::Probe
+pub fn rustnative_conformance::suites::Probe::events(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn rustnative_conformance::suites::Probe::renders(&self, &str) -> u32
+impl core::clone::Clone for rustnative_conformance::suites::Probe
+pub fn rustnative_conformance::suites::Probe::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_conformance::suites::Probe
+pub fn rustnative_conformance::suites::Probe::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_conformance::suites::Probe
+pub fn rustnative_conformance::suites::Probe::default() -> Self
+impl core::fmt::Debug for rustnative_conformance::suites::Probe
+pub fn rustnative_conformance::suites::Probe::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_conformance::suites::Probe
+impl core::marker::Freeze for rustnative_conformance::suites::Probe
+impl core::marker::Move for rustnative_conformance::suites::Probe
+impl !core::marker::Send for rustnative_conformance::suites::Probe
+impl !core::marker::Sync for rustnative_conformance::suites::Probe
+impl core::marker::Unpin for rustnative_conformance::suites::Probe
+impl core::marker::UnsafeUnpin for rustnative_conformance::suites::Probe
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::suites::Probe
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_conformance::suites::Probe
+pub struct rustnative_conformance::suites::ProbeState
+impl core::default::Default for rustnative_conformance::suites::ProbeState
+pub fn rustnative_conformance::suites::ProbeState::default() -> Self
+impl core::fmt::Debug for rustnative_conformance::suites::ProbeState
+pub fn rustnative_conformance::suites::ProbeState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_conformance::suites::ProbeState
+impl !core::marker::Freeze for rustnative_conformance::suites::ProbeState
+impl core::marker::Move for rustnative_conformance::suites::ProbeState
+impl core::marker::Send for rustnative_conformance::suites::ProbeState
+impl !core::marker::Sync for rustnative_conformance::suites::ProbeState
+impl core::marker::Unpin for rustnative_conformance::suites::ProbeState
+impl core::marker::UnsafeUnpin for rustnative_conformance::suites::ProbeState
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::suites::ProbeState
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::suites::ProbeState
+pub const rustnative_conformance::suites::NAMES: &[&str]
+pub fn rustnative_conformance::suites::a_close_request_reaches_the_root(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::a_composition_commits_into_the_field(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::a_disabled_or_hidden_node_takes_no_accessibility_action(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::a_disabled_or_hidden_node_takes_no_input(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::a_drag_reports_its_movement(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::a_focus_move_commits_what_was_composed(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::a_lifecycle_change_reaches_the_root(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::a_paste_inserts_into_the_field(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::a_read_only_control_takes_no_change(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::a_read_only_field_can_be_copied_from(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::a_refused_close_keeps_the_window(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::a_resize_reaches_the_window_width(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::a_shortcut_reaches_its_command_before_the_focused_field(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::a_task_that_wakes_itself_leaves_input_and_paint(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::all(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::an_accessibility_invoke_reaches_the_node(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::an_arrow_key_follows_what_its_component_did(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::animation_frames_render_nothing(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::arrows_choose_among_radio_buttons(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::arrows_go_along_tabs_and_tools(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::arrows_stay_among_the_rows_in_view(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::assistive_technology_is_told_what_is_read_only(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::composed_text_arrives_once(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::enter_confirms_the_dialog(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::escape_closes_the_dialog_on_top(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::hovering_enters_the_node(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::mount_unmount_returns_to_baseline(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::no_message_after_unmount(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::one_message_is_one_render(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::padding_margin_gap_and_height_place_the_nodes(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::reduced_motion_arrives_at_once(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::reduced_motion_ends_what_is_moving(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::scrolling_renders_nothing(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::tab_moves_focus_in_order(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::tab_scrolls_the_focused_control_into_view(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::the_reference_session_leaves_the_same_trace(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::typing_renders_only_the_owning_component(&mut impl rustnative_conformance::host::ConformanceHost)
+pub mod rustnative_conformance::syntax
+pub mod rustnative_conformance::syntax::values
+pub const rustnative_conformance::syntax::values::CENTER: rustnative_types::geometry::Alignment
+pub const rustnative_conformance::syntax::values::HEIGHT: rustnative_types::geometry::SizeMode
+pub const rustnative_conformance::syntax::values::MARGIN: rustnative_types::geometry::Margin
+pub const rustnative_conformance::syntax::values::PADDING: rustnative_types::geometry::EdgeInsets
+pub const rustnative_conformance::syntax::values::RTL: rustnative_types::geometry::LayoutDirection
+pub const rustnative_conformance::syntax::values::SCROLL: rustnative_types::geometry::Overflow
+pub const rustnative_conformance::syntax::values::WIDTH: rustnative_types::geometry::SizeMode
+pub fn rustnative_conformance::syntax::values::grid_tracks() -> rustnative_core::geometry::grid::GridStyle
+pub struct rustnative_conformance::syntax::Card
+impl core::fmt::Debug for rustnative_conformance::syntax::Card
+pub fn rustnative_conformance::syntax::Card::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_conformance::syntax::Card
+pub type rustnative_conformance::syntax::Card::Message = ()
+pub type rustnative_conformance::syntax::Card::Props = rustnative_conformance::syntax::CardProps
+pub fn rustnative_conformance::syntax::Card::new(rustnative_conformance::syntax::CardProps) -> Self
+pub fn rustnative_conformance::syntax::Card::props(&self) -> &rustnative_conformance::syntax::CardProps
+pub fn rustnative_conformance::syntax::Card::set_props(&mut self, rustnative_conformance::syntax::CardProps)
+pub fn rustnative_conformance::syntax::Card::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_conformance::syntax::Card::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_conformance::syntax::Card
+impl core::marker::Freeze for rustnative_conformance::syntax::Card
+impl core::marker::Move for rustnative_conformance::syntax::Card
+impl core::marker::Send for rustnative_conformance::syntax::Card
+impl core::marker::Sync for rustnative_conformance::syntax::Card
+impl core::marker::Unpin for rustnative_conformance::syntax::Card
+impl core::marker::UnsafeUnpin for rustnative_conformance::syntax::Card
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::syntax::Card
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::syntax::Card
+pub struct rustnative_conformance::syntax::CardProps
+pub rustnative_conformance::syntax::CardProps::highlighted: bool
+pub rustnative_conformance::syntax::CardProps::title: alloc::string::String
+impl core::clone::Clone for rustnative_conformance::syntax::CardProps
+pub fn rustnative_conformance::syntax::CardProps::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_conformance::syntax::CardProps
+pub fn rustnative_conformance::syntax::CardProps::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_conformance::syntax::CardProps
+pub fn rustnative_conformance::syntax::CardProps::default() -> Self
+impl core::fmt::Debug for rustnative_conformance::syntax::CardProps
+pub fn rustnative_conformance::syntax::CardProps::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_conformance::syntax::CardProps
+impl core::marker::Forget for rustnative_conformance::syntax::CardProps
+impl core::marker::Freeze for rustnative_conformance::syntax::CardProps
+impl core::marker::Move for rustnative_conformance::syntax::CardProps
+impl core::marker::Send for rustnative_conformance::syntax::CardProps
+impl core::marker::Sync for rustnative_conformance::syntax::CardProps
+impl core::marker::Unpin for rustnative_conformance::syntax::CardProps
+impl core::marker::UnsafeUnpin for rustnative_conformance::syntax::CardProps
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::syntax::CardProps
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::syntax::CardProps
+pub const rustnative_conformance::syntax::SAVE: rustnative_core::command::CommandId
+pub fn rustnative_conformance::syntax::accessibility() -> rustnative_core::semantics::AccessibilityInfo
+pub const fn rustnative_conformance::syntax::constraints() -> rustnative_core::geometry::constraints::Constraints
+pub fn rustnative_conformance::syntax::drawing() -> rustnative_core::graphics::draw_list::DrawList
+pub fn rustnative_conformance::syntax::due() -> rustnative_core::control::CalendarDate
+pub fn rustnative_conformance::syntax::emphasized(rustnative_core::node::Node) -> rustnative_core::node::Node
+pub const fn rustnative_conformance::syntax::interest() -> rustnative_core::input::InputInterest
+pub const fn rustnative_conformance::syntax::list() -> rustnative_core::extents::VirtualListStyle
+pub fn rustnative_conformance::syntax::picture() -> rustnative_core::graphics::image::ImageData
+pub const fn rustnative_conformance::syntax::slide() -> (rustnative_core::motion::AnimatedProperty, rustnative_core::motion::Transition)
+pub fn rustnative_conformance::syntax::visual() -> rustnative_core::style::theme::VisualStyle
+pub mod rustnative_conformance::walk
+pub struct rustnative_conformance::walk::Step
+pub rustnative_conformance::walk::Step::kept: alloc::vec::Vec<(&'static str, rustnative_core::extents::Axis, u32)>
+pub rustnative_conformance::walk::Step::locale: &'static str
+pub rustnative_conformance::walk::Step::nodes: alloc::vec::Vec<(&'static str, &'static str)>
+pub rustnative_conformance::walk::Step::scrolled: alloc::vec::Vec<(&'static str, rustnative_core::extents::Axis, u32)>
+pub rustnative_conformance::walk::Step::view: rustnative_core::node::Node
+impl core::clone::Clone for rustnative_conformance::walk::Step
+pub fn rustnative_conformance::walk::Step::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_conformance::walk::Step
+pub fn rustnative_conformance::walk::Step::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_conformance::walk::Step
+impl core::marker::Freeze for rustnative_conformance::walk::Step
+impl core::marker::Move for rustnative_conformance::walk::Step
+impl core::marker::Send for rustnative_conformance::walk::Step
+impl core::marker::Sync for rustnative_conformance::walk::Step
+impl core::marker::Unpin for rustnative_conformance::walk::Step
+impl core::marker::UnsafeUnpin for rustnative_conformance::walk::Step
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::walk::Step
+impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::walk::Step
+pub struct rustnative_conformance::walk::Walk(_)
+impl core::fmt::Debug for rustnative_conformance::walk::Walk
+pub fn rustnative_conformance::walk::Walk::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_core::component::Component for rustnative_conformance::walk::Walk
+pub type rustnative_conformance::walk::Walk::Message = ()
+pub type rustnative_conformance::walk::Walk::Props = alloc::rcs::rc::Rc<core::cell::RefCell<rustnative_core::node::Node>>
+pub fn rustnative_conformance::walk::Walk::new(Self::Props) -> Self
+pub fn rustnative_conformance::walk::Walk::props(&self) -> &Self::Props
+pub fn rustnative_conformance::walk::Walk::set_props(&mut self, Self::Props)
+pub fn rustnative_conformance::walk::Walk::update(&mut self, rustnative_core::event::Event)
+pub fn rustnative_conformance::walk::Walk::view(&self) -> rustnative_core::node::Node
+impl core::marker::Forget for rustnative_conformance::walk::Walk
+impl core::marker::Freeze for rustnative_conformance::walk::Walk
+impl core::marker::Move for rustnative_conformance::walk::Walk
+impl !core::marker::Send for rustnative_conformance::walk::Walk
+impl !core::marker::Sync for rustnative_conformance::walk::Walk
+impl core::marker::Unpin for rustnative_conformance::walk::Walk
+impl core::marker::UnsafeUnpin for rustnative_conformance::walk::Walk
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::walk::Walk
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_conformance::walk::Walk
+pub fn rustnative_conformance::walk::steps(u64, usize) -> alloc::vec::Vec<rustnative_conformance::walk::Step>
+pub fn rustnative_conformance::walk::turns() -> [alloc::vec::Vec<rustnative_conformance::walk::Step>; 3]

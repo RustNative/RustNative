@@ -1,0 +1,321 @@
+pub mod rustnative_i18n
+#[non_exhaustive] pub enum rustnative_i18n::Arg
+pub rustnative_i18n::Arg::Decimal(f64, u8)
+pub rustnative_i18n::Arg::Number(i64)
+pub rustnative_i18n::Arg::Text(alloc::string::String)
+pub rustnative_i18n::Arg::Unsigned(u64)
+impl core::clone::Clone for rustnative_i18n::Arg
+pub fn rustnative_i18n::Arg::clone(&self) -> Self
+impl core::cmp::PartialEq for rustnative_i18n::Arg
+pub fn rustnative_i18n::Arg::eq(&self, &Self) -> bool
+impl core::convert::From<&alloc::string::String> for rustnative_i18n::Arg
+pub fn rustnative_i18n::Arg::from(&alloc::string::String) -> Self
+impl core::convert::From<&mut str> for rustnative_i18n::Arg
+pub fn rustnative_i18n::Arg::from(&mut str) -> Self
+impl core::convert::From<&str> for rustnative_i18n::Arg
+pub fn rustnative_i18n::Arg::from(&str) -> Self
+impl core::convert::From<alloc::borrow::Cow<'_, str>> for rustnative_i18n::Arg
+pub fn rustnative_i18n::Arg::from(alloc::borrow::Cow<'_, str>) -> Self
+impl core::convert::From<alloc::boxed::Box<str>> for rustnative_i18n::Arg
+pub fn rustnative_i18n::Arg::from(alloc::boxed::Box<str>) -> Self
+impl core::convert::From<alloc::string::String> for rustnative_i18n::Arg
+pub fn rustnative_i18n::Arg::from(alloc::string::String) -> Self
+impl core::convert::From<char> for rustnative_i18n::Arg
+pub fn rustnative_i18n::Arg::from(char) -> Self
+impl core::convert::From<f64> for rustnative_i18n::Arg
+pub fn rustnative_i18n::Arg::from(f64) -> Self
+impl core::convert::From<i16> for rustnative_i18n::Arg
+pub fn rustnative_i18n::Arg::from(i16) -> Self
+impl core::convert::From<i32> for rustnative_i18n::Arg
+pub fn rustnative_i18n::Arg::from(i32) -> Self
+impl core::convert::From<i64> for rustnative_i18n::Arg
+pub fn rustnative_i18n::Arg::from(i64) -> Self
+impl core::convert::From<i8> for rustnative_i18n::Arg
+pub fn rustnative_i18n::Arg::from(i8) -> Self
+impl core::convert::From<u16> for rustnative_i18n::Arg
+pub fn rustnative_i18n::Arg::from(u16) -> Self
+impl core::convert::From<u32> for rustnative_i18n::Arg
+pub fn rustnative_i18n::Arg::from(u32) -> Self
+impl core::convert::From<u64> for rustnative_i18n::Arg
+pub fn rustnative_i18n::Arg::from(u64) -> Self
+impl core::convert::From<u8> for rustnative_i18n::Arg
+pub fn rustnative_i18n::Arg::from(u8) -> Self
+impl core::convert::From<usize> for rustnative_i18n::Arg
+pub fn rustnative_i18n::Arg::from(usize) -> Self
+impl core::fmt::Debug for rustnative_i18n::Arg
+pub fn rustnative_i18n::Arg::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_i18n::Arg
+pub fn rustnative_i18n::Arg::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_i18n::Arg
+impl core::marker::Forget for rustnative_i18n::Arg
+impl core::marker::Freeze for rustnative_i18n::Arg
+impl core::marker::Move for rustnative_i18n::Arg
+impl core::marker::Send for rustnative_i18n::Arg
+impl core::marker::Sync for rustnative_i18n::Arg
+impl core::marker::Unpin for rustnative_i18n::Arg
+impl core::marker::UnsafeUnpin for rustnative_i18n::Arg
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_i18n::Arg
+impl core::panic::unwind_safe::UnwindSafe for rustnative_i18n::Arg
+#[non_exhaustive] pub enum rustnative_i18n::Element
+pub rustnative_i18n::Element::Select
+pub rustnative_i18n::Element::Select::default: usize
+pub rustnative_i18n::Element::Select::selector: alloc::string::String
+pub rustnative_i18n::Element::Select::variants: alloc::vec::Vec<rustnative_i18n::Variant>
+pub rustnative_i18n::Element::Term(alloc::string::String)
+pub rustnative_i18n::Element::Text(alloc::string::String)
+pub rustnative_i18n::Element::Variable(alloc::string::String)
+impl core::clone::Clone for rustnative_i18n::Element
+pub fn rustnative_i18n::Element::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_i18n::Element
+impl core::cmp::PartialEq for rustnative_i18n::Element
+pub fn rustnative_i18n::Element::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_i18n::Element
+pub fn rustnative_i18n::Element::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_i18n::Element
+impl core::marker::Forget for rustnative_i18n::Element
+impl core::marker::Freeze for rustnative_i18n::Element
+impl core::marker::Move for rustnative_i18n::Element
+impl core::marker::Send for rustnative_i18n::Element
+impl core::marker::Sync for rustnative_i18n::Element
+impl core::marker::Unpin for rustnative_i18n::Element
+impl core::marker::UnsafeUnpin for rustnative_i18n::Element
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_i18n::Element
+impl core::panic::unwind_safe::UnwindSafe for rustnative_i18n::Element
+pub enum rustnative_i18n::PluralCategory
+pub rustnative_i18n::PluralCategory::Few
+pub rustnative_i18n::PluralCategory::Many
+pub rustnative_i18n::PluralCategory::One
+pub rustnative_i18n::PluralCategory::Other
+pub rustnative_i18n::PluralCategory::Two
+pub rustnative_i18n::PluralCategory::Zero
+impl rustnative_i18n::PluralCategory
+pub const fn rustnative_i18n::PluralCategory::name(self) -> &'static str
+pub fn rustnative_i18n::PluralCategory::parse(&str) -> core::option::Option<Self>
+impl core::clone::Clone for rustnative_i18n::PluralCategory
+pub fn rustnative_i18n::PluralCategory::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_i18n::PluralCategory
+impl core::cmp::Ord for rustnative_i18n::PluralCategory
+pub fn rustnative_i18n::PluralCategory::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for rustnative_i18n::PluralCategory
+pub fn rustnative_i18n::PluralCategory::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for rustnative_i18n::PluralCategory
+pub fn rustnative_i18n::PluralCategory::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for rustnative_i18n::PluralCategory
+pub fn rustnative_i18n::PluralCategory::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_i18n::PluralCategory
+pub fn rustnative_i18n::PluralCategory::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_i18n::PluralCategory
+impl core::marker::StructuralPartialEq for rustnative_i18n::PluralCategory
+impl core::marker::Forget for rustnative_i18n::PluralCategory
+impl core::marker::Freeze for rustnative_i18n::PluralCategory
+impl core::marker::Move for rustnative_i18n::PluralCategory
+impl core::marker::Send for rustnative_i18n::PluralCategory
+impl core::marker::Sync for rustnative_i18n::PluralCategory
+impl core::marker::Unpin for rustnative_i18n::PluralCategory
+impl core::marker::UnsafeUnpin for rustnative_i18n::PluralCategory
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_i18n::PluralCategory
+impl core::panic::unwind_safe::UnwindSafe for rustnative_i18n::PluralCategory
+pub struct rustnative_i18n::Bundle
+pub rustnative_i18n::Bundle::messages: alloc::collections::btree::map::BTreeMap<alloc::string::String, rustnative_i18n::Message>
+pub rustnative_i18n::Bundle::terms: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::vec::Vec<rustnative_i18n::Element>>
+impl core::clone::Clone for rustnative_i18n::Bundle
+pub fn rustnative_i18n::Bundle::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_i18n::Bundle
+impl core::cmp::PartialEq for rustnative_i18n::Bundle
+pub fn rustnative_i18n::Bundle::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_i18n::Bundle
+pub fn rustnative_i18n::Bundle::default() -> Self
+impl core::fmt::Debug for rustnative_i18n::Bundle
+pub fn rustnative_i18n::Bundle::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_i18n::Bundle
+impl core::marker::Forget for rustnative_i18n::Bundle
+impl core::marker::Freeze for rustnative_i18n::Bundle
+impl core::marker::Move for rustnative_i18n::Bundle
+impl core::marker::Send for rustnative_i18n::Bundle
+impl core::marker::Sync for rustnative_i18n::Bundle
+impl core::marker::Unpin for rustnative_i18n::Bundle
+impl core::marker::UnsafeUnpin for rustnative_i18n::Bundle
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_i18n::Bundle
+impl core::panic::unwind_safe::UnwindSafe for rustnative_i18n::Bundle
+#[non_exhaustive] pub struct rustnative_i18n::CatalogueError
+pub rustnative_i18n::CatalogueError::line: core::option::Option<usize>
+pub rustnative_i18n::CatalogueError::locale: alloc::string::String
+pub rustnative_i18n::CatalogueError::message: alloc::string::String
+impl core::clone::Clone for rustnative_i18n::CatalogueError
+pub fn rustnative_i18n::CatalogueError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_i18n::CatalogueError
+impl core::cmp::PartialEq for rustnative_i18n::CatalogueError
+pub fn rustnative_i18n::CatalogueError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_i18n::CatalogueError
+impl core::fmt::Debug for rustnative_i18n::CatalogueError
+pub fn rustnative_i18n::CatalogueError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_i18n::CatalogueError
+pub fn rustnative_i18n::CatalogueError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_i18n::CatalogueError
+impl core::marker::Forget for rustnative_i18n::CatalogueError
+impl core::marker::Freeze for rustnative_i18n::CatalogueError
+impl core::marker::Move for rustnative_i18n::CatalogueError
+impl core::marker::Send for rustnative_i18n::CatalogueError
+impl core::marker::Sync for rustnative_i18n::CatalogueError
+impl core::marker::Unpin for rustnative_i18n::CatalogueError
+impl core::marker::UnsafeUnpin for rustnative_i18n::CatalogueError
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_i18n::CatalogueError
+impl core::panic::unwind_safe::UnwindSafe for rustnative_i18n::CatalogueError
+pub struct rustnative_i18n::CatalogueErrors(_)
+impl rustnative_i18n::CatalogueErrors
+pub fn rustnative_i18n::CatalogueErrors::errors(&self) -> &[rustnative_i18n::CatalogueError]
+impl core::clone::Clone for rustnative_i18n::CatalogueErrors
+pub fn rustnative_i18n::CatalogueErrors::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_i18n::CatalogueErrors
+impl core::cmp::PartialEq for rustnative_i18n::CatalogueErrors
+pub fn rustnative_i18n::CatalogueErrors::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_i18n::CatalogueErrors
+impl core::fmt::Debug for rustnative_i18n::CatalogueErrors
+pub fn rustnative_i18n::CatalogueErrors::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_i18n::CatalogueErrors
+pub fn rustnative_i18n::CatalogueErrors::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_i18n::CatalogueErrors
+impl core::marker::Forget for rustnative_i18n::CatalogueErrors
+impl core::marker::Freeze for rustnative_i18n::CatalogueErrors
+impl core::marker::Move for rustnative_i18n::CatalogueErrors
+impl core::marker::Send for rustnative_i18n::CatalogueErrors
+impl core::marker::Sync for rustnative_i18n::CatalogueErrors
+impl core::marker::Unpin for rustnative_i18n::CatalogueErrors
+impl core::marker::UnsafeUnpin for rustnative_i18n::CatalogueErrors
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_i18n::CatalogueErrors
+impl core::panic::unwind_safe::UnwindSafe for rustnative_i18n::CatalogueErrors
+pub struct rustnative_i18n::Catalogues
+impl rustnative_i18n::Catalogues
+pub fn rustnative_i18n::Catalogues::bundle(&self, &str) -> core::option::Option<&rustnative_i18n::Bundle>
+pub fn rustnative_i18n::Catalogues::format(&self, &str, &str, &[(&str, rustnative_i18n::Arg)]) -> alloc::string::String
+pub fn rustnative_i18n::Catalogues::format_with(&self, &str, &str, &[(&str, rustnative_i18n::Arg)], &dyn core::ops::function::Fn(f64, u8) -> alloc::string::String) -> alloc::string::String
+pub fn rustnative_i18n::Catalogues::from_bundles(&str, impl core::iter::traits::collect::IntoIterator<Item = (alloc::string::String, rustnative_i18n::Bundle)>) -> core::result::Result<Self, rustnative_i18n::CatalogueErrors>
+pub fn rustnative_i18n::Catalogues::locales(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
+pub fn rustnative_i18n::Catalogues::parse(&str, &[(&str, &str)]) -> core::result::Result<Self, rustnative_i18n::CatalogueErrors>
+pub fn rustnative_i18n::Catalogues::source(&self) -> &str
+pub fn rustnative_i18n::Catalogues::with_file(&self, &str, &str) -> core::result::Result<Self, rustnative_i18n::CatalogueErrors>
+impl core::clone::Clone for rustnative_i18n::Catalogues
+pub fn rustnative_i18n::Catalogues::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_i18n::Catalogues
+impl core::cmp::PartialEq for rustnative_i18n::Catalogues
+pub fn rustnative_i18n::Catalogues::eq(&self, &Self) -> bool
+impl core::default::Default for rustnative_i18n::Catalogues
+pub fn rustnative_i18n::Catalogues::default() -> Self
+impl core::fmt::Debug for rustnative_i18n::Catalogues
+pub fn rustnative_i18n::Catalogues::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_i18n::Catalogues
+impl core::marker::Forget for rustnative_i18n::Catalogues
+impl core::marker::Freeze for rustnative_i18n::Catalogues
+impl core::marker::Move for rustnative_i18n::Catalogues
+impl core::marker::Send for rustnative_i18n::Catalogues
+impl core::marker::Sync for rustnative_i18n::Catalogues
+impl core::marker::Unpin for rustnative_i18n::Catalogues
+impl core::marker::UnsafeUnpin for rustnative_i18n::Catalogues
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_i18n::Catalogues
+impl core::panic::unwind_safe::UnwindSafe for rustnative_i18n::Catalogues
+pub struct rustnative_i18n::Formats(_)
+impl rustnative_i18n::Formats
+pub fn rustnative_i18n::Formats::among<'a>(&str, &'a alloc::collections::btree::map::BTreeMap<alloc::string::String, Self>) -> core::option::Option<&'a Self>
+pub fn rustnative_i18n::Formats::currency(&self, f64, &str) -> alloc::string::String
+pub fn rustnative_i18n::Formats::date(&self, i32, u8, u8) -> core::option::Option<alloc::string::String>
+pub fn rustnative_i18n::Formats::from_row(&str) -> core::option::Option<Self>
+pub fn rustnative_i18n::Formats::long_date(&self, i32, u8, u8) -> core::option::Option<alloc::string::String>
+pub fn rustnative_i18n::Formats::number(&self, f64, u8) -> alloc::string::String
+pub fn rustnative_i18n::Formats::of(&str) -> core::option::Option<Self>
+pub fn rustnative_i18n::Formats::percent(&self, f64) -> alloc::string::String
+pub fn rustnative_i18n::Formats::row(&self) -> alloc::string::String
+pub fn rustnative_i18n::Formats::time(&self, u8, u8, u8) -> core::option::Option<alloc::string::String>
+impl core::clone::Clone for rustnative_i18n::Formats
+pub fn rustnative_i18n::Formats::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_i18n::Formats
+impl core::cmp::PartialEq for rustnative_i18n::Formats
+pub fn rustnative_i18n::Formats::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_i18n::Formats
+pub fn rustnative_i18n::Formats::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_i18n::Formats
+impl core::marker::Forget for rustnative_i18n::Formats
+impl core::marker::Freeze for rustnative_i18n::Formats
+impl core::marker::Move for rustnative_i18n::Formats
+impl core::marker::Send for rustnative_i18n::Formats
+impl core::marker::Sync for rustnative_i18n::Formats
+impl core::marker::Unpin for rustnative_i18n::Formats
+impl core::marker::UnsafeUnpin for rustnative_i18n::Formats
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_i18n::Formats
+impl core::panic::unwind_safe::UnwindSafe for rustnative_i18n::Formats
+pub struct rustnative_i18n::Message
+pub rustnative_i18n::Message::comment: core::option::Option<alloc::string::String>
+pub rustnative_i18n::Message::end_line: usize
+pub rustnative_i18n::Message::id: alloc::string::String
+pub rustnative_i18n::Message::line: usize
+pub rustnative_i18n::Message::pattern: alloc::vec::Vec<rustnative_i18n::Element>
+impl rustnative_i18n::Message
+pub fn rustnative_i18n::Message::selectors(&self) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, bool>
+pub fn rustnative_i18n::Message::variables(&self) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, bool>
+impl core::clone::Clone for rustnative_i18n::Message
+pub fn rustnative_i18n::Message::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_i18n::Message
+impl core::cmp::PartialEq for rustnative_i18n::Message
+pub fn rustnative_i18n::Message::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_i18n::Message
+pub fn rustnative_i18n::Message::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_i18n::Message
+impl core::marker::Forget for rustnative_i18n::Message
+impl core::marker::Freeze for rustnative_i18n::Message
+impl core::marker::Move for rustnative_i18n::Message
+impl core::marker::Send for rustnative_i18n::Message
+impl core::marker::Sync for rustnative_i18n::Message
+impl core::marker::Unpin for rustnative_i18n::Message
+impl core::marker::UnsafeUnpin for rustnative_i18n::Message
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_i18n::Message
+impl core::panic::unwind_safe::UnwindSafe for rustnative_i18n::Message
+pub struct rustnative_i18n::ParseError
+pub rustnative_i18n::ParseError::line: usize
+pub rustnative_i18n::ParseError::message: alloc::string::String
+impl core::clone::Clone for rustnative_i18n::ParseError
+pub fn rustnative_i18n::ParseError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_i18n::ParseError
+impl core::cmp::PartialEq for rustnative_i18n::ParseError
+pub fn rustnative_i18n::ParseError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_i18n::ParseError
+impl core::fmt::Debug for rustnative_i18n::ParseError
+pub fn rustnative_i18n::ParseError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_i18n::ParseError
+pub fn rustnative_i18n::ParseError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_i18n::ParseError
+impl core::marker::Forget for rustnative_i18n::ParseError
+impl core::marker::Freeze for rustnative_i18n::ParseError
+impl core::marker::Move for rustnative_i18n::ParseError
+impl core::marker::Send for rustnative_i18n::ParseError
+impl core::marker::Sync for rustnative_i18n::ParseError
+impl core::marker::Unpin for rustnative_i18n::ParseError
+impl core::marker::UnsafeUnpin for rustnative_i18n::ParseError
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_i18n::ParseError
+impl core::panic::unwind_safe::UnwindSafe for rustnative_i18n::ParseError
+pub struct rustnative_i18n::Variant
+pub rustnative_i18n::Variant::key: alloc::string::String
+pub rustnative_i18n::Variant::pattern: alloc::vec::Vec<rustnative_i18n::Element>
+impl core::clone::Clone for rustnative_i18n::Variant
+pub fn rustnative_i18n::Variant::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_i18n::Variant
+impl core::cmp::PartialEq for rustnative_i18n::Variant
+pub fn rustnative_i18n::Variant::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_i18n::Variant
+pub fn rustnative_i18n::Variant::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_i18n::Variant
+impl core::marker::Forget for rustnative_i18n::Variant
+impl core::marker::Freeze for rustnative_i18n::Variant
+impl core::marker::Move for rustnative_i18n::Variant
+impl core::marker::Send for rustnative_i18n::Variant
+impl core::marker::Sync for rustnative_i18n::Variant
+impl core::marker::Unpin for rustnative_i18n::Variant
+impl core::marker::UnsafeUnpin for rustnative_i18n::Variant
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_i18n::Variant
+impl core::panic::unwind_safe::UnwindSafe for rustnative_i18n::Variant
+pub fn rustnative_i18n::lowercase(&str, &str) -> alloc::string::String
+pub fn rustnative_i18n::minor_digits(&str) -> u8
+pub fn rustnative_i18n::missing(&str) -> alloc::string::String
+pub fn rustnative_i18n::normalize_locale(&str) -> alloc::string::String
+pub fn rustnative_i18n::parse(&str) -> core::result::Result<rustnative_i18n::Bundle, alloc::vec::Vec<rustnative_i18n::ParseError>>
+pub fn rustnative_i18n::plural_categories(&str) -> core::option::Option<alloc::vec::Vec<rustnative_i18n::PluralCategory>>
+pub fn rustnative_i18n::plural_category(&str, i64) -> rustnative_i18n::PluralCategory
+pub fn rustnative_i18n::uppercase(&str, &str) -> alloc::string::String

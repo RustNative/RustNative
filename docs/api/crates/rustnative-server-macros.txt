@@ -1,0 +1,2 @@
+pub mod rustnative_server_macros
+pub proc macro rustnative_server_macros::query!()
