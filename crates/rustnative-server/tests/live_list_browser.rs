@@ -247,4 +247,15 @@ fn the_keys_of_a_live_list_and_a_live_tree_mean_the_row_with_the_keyboard_in_a_b
     says("opened", "notes.txt");
     says("file", "notes.txt");
     assert_eq!(stops("treeitem"), 1);
+
+    // Before a list hears what is in sight of it, it has one row on the page.
+    page.focus("[role=listitem]:not([tabindex='-1'])").unwrap();
+    page.eval(
+        "{ const row = document.activeElement; prevented = []; \
+           for (const other of [...row.parentElement.querySelectorAll('[role=listitem]')]) \
+             if (other !== row) other.remove(); }",
+    )
+    .unwrap();
+    page.press("ArrowDown").unwrap();
+    assert_eq!(page.eval("prevented").unwrap(), json!([true]), "the component's key");
 }

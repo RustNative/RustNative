@@ -3676,14 +3676,14 @@ export async function callServer(path, input) {
 }
 
 /// Whether a key is for the component of the row it is pressed at, the only one
-/// of several buttons in its list or tree that takes the focus: one that goes to
-/// another row (core's `goes_along_rows`; a tree has no pages), or a letter that
-/// finds one.
+/// of several buttons in its list or tree that takes the focus, or the only row
+/// that a longer list has on the page so far: one that goes to another row
+/// (core's `goes_along_rows`; a tree has no pages), or a letter that finds one.
 /** @param {any} event */
 function rowKey(event) {
   const { key, target } = event, list = target.closest("ul,[role=list],[role=tree]");
-  const rows = [...list?.querySelectorAll("[role$=item]:enabled") ?? []], [row, other] = rows.filter((row) => !row.tabIndex);
-  return rows[1] && row === target && !other && (/^(Arrow|End|Home|[^ ]$)/.test(key) || /^Page/.test(key) && !list.matches("[role=tree]")) && !/:t/.test(json(modifiersOf(event)));
+  const all = [...list?.querySelectorAll("[role$=item]") ?? []], rows = all.filter((row) => row.matches(":enabled")), [row, other] = rows.filter((row) => !row.tabIndex);
+  return row === target && !other && (rows[1] || !all[1] && /^\w+ (?!1 )/.test(list.dataset.vlist)) && (/^(Arrow|End|Home|[^ ]$)/.test(key) || /^Page/.test(key) && !list.matches("[role=tree]")) && !/:t/.test(json(modifiersOf(event)));
 }
 
 /// Carries out one effect for `island`; replies arrive as messages.

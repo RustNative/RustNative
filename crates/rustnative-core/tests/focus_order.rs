@@ -496,3 +496,36 @@ fn a_list_with_nothing_else_to_press_leaves_its_keys_to_the_host() {
         }
     }
 }
+
+// Found by the Live list in a browser: until the host had said what is in sight,
+// the first arrow scrolled the page and the component heard of none.
+#[test]
+fn the_only_row_a_longer_list_has_built_yet_has_its_keys() {
+    let row = |key: &str, stop| {
+        let info = AccessibilityInfo::new(AccessibilityRole::ListItem).focusable(stop);
+        Node::button(key, "x").with_accessibility(info)
+    };
+    let text = || {
+        let info = AccessibilityInfo::new(AccessibilityRole::ListItem).focusable(false);
+        Node::label("r2", "x").with_accessibility(info)
+    };
+    for (count, others, expected) in [
+        (40, vec![], true),
+        (1, vec![], false),
+        (40, vec![row("r2", false)], true),
+        // What is there says what the rest are.
+        (40, vec![text()], false),
+    ] {
+        let named = format!("{count}, {} others", others.len());
+        let rows = [row("r1", true)].into_iter().chain(others).enumerate();
+        let rows = rows.map(|(index, row)| row.with_item_index(index)).collect::<Vec<_>>();
+        let style = VirtualListStyle::new(count, ItemExtent::Fixed(20));
+        let list = Node::virtual_list("rows", style, rows)
+            .with_accessibility(AccessibilityInfo::new(AccessibilityRole::List));
+        let list = TreeSnapshot::from_node(&list).unwrap();
+        for key in [KeyCode::ArrowDown, KeyCode::PageDown, KeyCode::End] {
+            let goes = list.goes_along_rows(NodeId::from_key("r1"), key, KeyModifiers::default());
+            assert_eq!(goes, expected, "{key:?}, {named}");
+        }
+    }
+}
