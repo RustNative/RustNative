@@ -5748,14 +5748,20 @@ mod tests {
     }
 
     /// Two rows: a click asks for the keyboard at the second, the next takes
-    /// the first away, and one more the second.
-    struct Shrinking(u32);
+    /// the first away, and one more the second. The browser takes the first
+    /// frame while the click of that number is handled, where there is one: a
+    /// test cannot see from outside when a session has done a command, only
+    /// that it is at it.
+    struct Shrinking(u32, Option<(u32, Frames)>);
+
+    /// What a browser is sent.
+    type Frames = Arc<super::Mutex<async_mpsc::Receiver<Vec<ServerFrame>>>>;
 
     impl Component for Shrinking {
         type Props = ();
         type Message = ();
         fn new((): ()) -> Self {
-            Self(0)
+            Self(0, None)
         }
         fn props(&self) -> &() {
             &()
@@ -5774,13 +5780,16 @@ mod tests {
         }
         fn update(&mut self, event: Event) {
             self.0 += u32::from(matches!(event, Event::Click { .. }));
+            if let Some((_, frames)) = self.1.take_if(|(at, _)| *at == self.0) {
+                frames.lock().unwrap().try_recv().unwrap();
+            }
         }
     }
 
     impl LiveApp for Shrinking {
         type Root = Self;
         fn root(&self, _: Option<Value>) -> Self {
-            Self(0)
+            Self(0, self.1.clone())
         }
     }
 
@@ -5788,23 +5797,26 @@ mod tests {
     // the browser was sent anything, which then has it nowhere.
     #[test]
     fn the_keyboard_is_asked_for_from_what_the_browser_still_shows() {
-        // How often it is clicked before the browser takes the first frame, and
-        // after that: the last one then has the change and the request.
-        for (clicks, more, asked) in [
-            (1, 0, Some(("b".to_owned(), Some("a".to_owned())))),
-            (2, 0, Some(("b".to_owned(), None))),
-            (3, 0, None),
-            (1, 1, Some(("b".to_owned(), None))),
-            (2, 1, None),
+        // How often it is clicked, and at which click the browser takes the
+        // first frame, or after all: a click it is taken at has the change and
+        // the request at once.
+        for (clicks, taken_at, asked) in [
+            (1, None, Some(("b".to_owned(), Some("a".to_owned())))),
+            (2, None, Some(("b".to_owned(), None))),
+            (3, None, None),
+            (2, Some(2), Some(("b".to_owned(), None))),
+            (3, Some(3), None),
         ] {
             let encoding: super::BrowserEncoding =
                 Arc::new(|_, _, _, _| serde_json::json!({ "element": [], "rules": [] }));
             let browser = super::Browser { encoding, options: Value::Null, images: None };
             let (commands, inbox) = Inbox::new();
-            let (outbound, mut frames) = async_mpsc::channel(super::BATCHES);
+            let (outbound, frames) = async_mpsc::channel(super::BATCHES);
+            let frames = Arc::new(super::Mutex::new(frames));
+            let app = Shrinking(0, taken_at.map(|at| (at, Arc::clone(&frames))));
             std::thread::spawn(move || {
                 run_session(
-                    &Shrinking(0),
+                    &app,
                     Services::default(),
                     None,
                     &mut None,
@@ -5823,24 +5835,22 @@ mod tests {
                 traits: WireTraits::default(),
             };
             commands.send(Command::Host(facts, None)).unwrap();
-            let click = |sequence| {
+            for sequence in 1..=clicks {
                 let click = WireEvent::Click { target: "go".into() };
                 commands.send(Command::Event(Ok(click), sequence, None)).unwrap();
                 settled(&commands);
-            };
-            (1..=clicks).for_each(click);
-            frames.blocking_recv().unwrap();
-            if more == 0 {
+            }
+            let mut frames = frames.lock().unwrap();
+            if taken_at.is_none() {
+                frames.blocking_recv().unwrap();
                 commands.send(Command::Room).unwrap();
-            } else {
-                click(clicks + more);
             }
             let then = frames.blocking_recv().unwrap();
             let told = then.into_iter().find_map(|frame| match frame {
                 ServerFrame::Focus { target, from } => Some((target, from)),
                 _ => None,
             });
-            assert_eq!(told, asked, "after {clicks} and {more}");
+            assert_eq!(told, asked, "after {clicks}, taken at {taken_at:?}");
         }
     }
 
