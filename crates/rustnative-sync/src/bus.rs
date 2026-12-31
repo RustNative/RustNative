@@ -43,6 +43,7 @@
 //! the same `recv` and `try_recv`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::convert::Infallible;
 use std::ops::{Bound, ControlFlow};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -610,7 +611,11 @@ impl Broker {
     /// [`BrokerLimits::max_sessions_per_principal`] or
     /// [`BrokerLimits::max_anonymous_sessions`].
     pub fn attach(&self, principal: &Principal, connect: Connect) -> Result<LocalBus, Refused> {
-        self.attach_asking(principal, connect, |_| true)
+        let allowed = |_: &str| Ok::<_, Infallible>(true);
+        match self.attach_asking(principal, connect, allowed) {
+            Ok(attached) => attached,
+            Err(never) => match never {},
+        }
     }
 
     /// [`Self::attach`], where a session that is resumed keeps only the filters
@@ -618,16 +623,15 @@ impl Broker {
     ///
     /// # Errors
     ///
-    /// As [`Self::attach`].
-    pub(crate) fn attach_asking(
+    /// That of `may_subscribe`: nothing is attached and nothing changed, for a
+    /// filter is not taken away because nobody could say whose it is. Inside,
+    /// as [`Self::attach`].
+    pub(crate) fn attach_asking<E>(
         &self,
         principal: &Principal,
         connect: Connect,
-        may_subscribe: impl Fn(&str) -> bool,
-    ) -> Result<LocalBus, Refused> {
-        if connect.client_id.is_empty() {
-            return Err(Refused::EmptyClientId);
-        }
+        may_subscribe: impl Fn(&str) -> Result<bool, E>,
+    ) -> Result<Result<LocalBus, Refused>, E> {
         // The application's answer may take its time, so the broker is free
         // meanwhile. A filter that an older attachment adds until then was
         // asked about as it did.
@@ -637,8 +641,25 @@ impl Broker {
             }
             _ => Vec::new(),
         };
-        let withdrawn: Vec<String> =
-            filters.into_iter().filter(|filter| !may_subscribe(filter)).collect();
+        let mut withdrawn = Vec::new();
+        for filter in filters {
+            if !may_subscribe(&filter)? {
+                withdrawn.push(filter);
+            }
+        }
+        Ok(self.attach_without(principal, connect, withdrawn))
+    }
+
+    /// [`Self::attach`], where a session that is resumed loses `withdrawn`.
+    fn attach_without(
+        &self,
+        principal: &Principal,
+        connect: Connect,
+        withdrawn: Vec<String>,
+    ) -> Result<LocalBus, Refused> {
+        if connect.client_id.is_empty() {
+            return Err(Refused::EmptyClientId);
+        }
         let mut state = self.state();
         state.expire();
         match state.sessions.get(&connect.client_id) {

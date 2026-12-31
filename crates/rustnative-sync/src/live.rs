@@ -2011,6 +2011,16 @@ impl Seldom {
         Self { said: None, left_out: 0 }
     }
 
+    #[cfg(test)]
+    pub(crate) const fn missed(left_out: u64) -> Self {
+        Self { said: None, left_out }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn left_out(&self) -> u64 {
+        self.left_out
+    }
+
     fn due(&mut self, now: Instant) -> bool {
         let due = self.said.is_none_or(|said| now.saturating_duration_since(said) >= Self::EVERY);
         if due {

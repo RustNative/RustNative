@@ -43,7 +43,8 @@
 //! each filter of a persistent session when it connects to go on with it. One
 //! that is refused then is taken from the session, with the messages that
 //! waited for it and for no other filter: they are dropped, counted
-//! ([`crate::bus::Broker::dropped`]) and logged. The client is not told, for
+//! ([`crate::bus::Broker::dropped`]) and logged. (Where the authority cannot say,
+//! nothing is taken, and the client is told to come again.) The client is not told, for
 //! MQTT 3.1.1 has no word for it; it may subscribe again. **While a connection
 //! is open its filters are not asked about again**, nor for each message. To
 //! take a right away at once, end the connection:
@@ -103,6 +104,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use rustnative_core::AppError;
 use rustnative_core::listen::{MIN_SEND_RATE, WRITE_WINDOW, WriteDeadline};
 use rustnative_core::panic::catch_async;
 use rustnative_core::secret::Secret;
@@ -113,6 +115,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinSet;
 
 use crate::bus::{Broker, BusMessage, Connect, LocalBus, Principal, QoS, Refused, topic_matches};
+use crate::live::Seldom;
 
 /// The largest packet [`Packet::read`] accepts unless told otherwise: its
 /// remaining length, in bytes (256 KiB).
@@ -764,18 +767,75 @@ fn with_length_byte(length: usize, index: u32, byte: u8) -> Result<(usize, bool)
 static LINKED: fn(usize, u32, u8) -> Result<(usize, bool), MqttError> = with_length_byte;
 
 /// Who a connection is, and what it may do.
+///
+/// Each answer is "yes", "no", or an error: it could not be found out, as when
+/// a database is down. An error lets nobody in and nothing through, and is
+/// logged, once a minute at most. The client is not told "no": its connection
+/// is refused as not possible now (return code 3) or closed, so that it comes
+/// again. Never answer "no" for what you could not ask, or a device takes its
+/// password for a wrong one, and a session loses its filters.
+///
+/// The methods are called on the connection's own task, `may_publish` for
+/// every message, and none is async. Answer from memory; an authority that
+/// waits for a database or a network holds up the other connections of that
+/// thread, so let it read the rights once, as somebody logs in, and on a
+/// runtime of several threads inside `tokio::task::block_in_place`. Give what
+/// waits a time limit of its own: anybody may try to log in, and each attempt
+/// would hold a thread for as long as it waits.
 pub trait Authority: Send + Sync + 'static {
     /// The principal `login` proves for `client_id`, or `None` to refuse
     /// the connection (return code 4 when credentials were sent, else 5).
-    fn authenticate(&self, client_id: &str, login: Option<&Login>) -> Option<Principal>;
+    ///
+    /// # Errors
+    ///
+    /// It could not be found out: the connection is refused with return code 3
+    /// (server unavailable).
+    fn authenticate(
+        &self,
+        client_id: &str,
+        login: Option<&Login>,
+    ) -> Result<Option<Principal>, AppError>;
     /// Whether `principal` may publish to `topic` (its will included).
-    fn may_publish(&self, principal: &Principal, topic: &str) -> bool;
+    ///
+    /// # Errors
+    ///
+    /// It could not be found out: nobody gets the message, and the connection
+    /// is closed without an acknowledgement (at a will, refused with return
+    /// code 3).
+    fn may_publish(&self, principal: &Principal, topic: &str) -> Result<bool, AppError>;
     /// Whether `principal` may subscribe to `filter`. Asked for each `SUBSCRIBE`,
     /// and for each filter of a session that is resumed. `false` takes that
-    /// one from the session for good, with what waited for it: where it cannot
-    /// be known now (a store is down), refuse the connection in
-    /// [`Self::authenticate`].
-    fn may_subscribe(&self, principal: &Principal, filter: &str) -> bool;
+    /// one from the session for good, with what waited for it.
+    ///
+    /// # Errors
+    ///
+    /// It could not be found out: the connection is closed, and none of the
+    /// filters asked for with this one is subscribed to. A session that was to
+    /// be resumed keeps all it has, and the connection is refused with return
+    /// code 3.
+    fn may_subscribe(&self, principal: &Principal, filter: &str) -> Result<bool, AppError>;
+}
+
+/// An authority that could not say who somebody is. (A client that is sent
+/// away comes again at once.)
+static WHO: Mutex<Seldom> = Mutex::new(Seldom::new());
+
+/// An authority that could not say what somebody may do. No login ends it:
+/// who somebody is may be known all the while.
+static WHAT: Mutex<Seldom> = Mutex::new(Seldom::new());
+
+/// The authority's answer; an error is logged in `line` as `what` it leaves
+/// undone.
+fn asked<T>(line: &Mutex<Seldom>, what: &str, answer: Result<T, AppError>) -> Option<T> {
+    match answer {
+        Ok(answer) => Some(answer),
+        Err(error) => {
+            let what =
+                format!("rustnative-sync: MQTT: the authority could not be asked, so {what}");
+            Seldom::say(line, &what, &error.to_string());
+            None
+        }
+    }
 }
 
 /// Anyone may connect, as the one principal `anonymous`, and publish and
@@ -785,14 +845,14 @@ pub trait Authority: Send + Sync + 'static {
 pub struct Anonymous;
 
 impl Authority for Anonymous {
-    fn authenticate(&self, _: &str, _: Option<&Login>) -> Option<Principal> {
-        Some(Principal::anonymous())
+    fn authenticate(&self, _: &str, _: Option<&Login>) -> Result<Option<Principal>, AppError> {
+        Ok(Some(Principal::anonymous()))
     }
-    fn may_publish(&self, _: &Principal, _: &str) -> bool {
-        true
+    fn may_publish(&self, _: &Principal, _: &str) -> Result<bool, AppError> {
+        Ok(true)
     }
-    fn may_subscribe(&self, _: &Principal, _: &str) -> bool {
-        true
+    fn may_subscribe(&self, _: &Principal, _: &str) -> Result<bool, AppError> {
+        Ok(true)
     }
 }
 
@@ -847,8 +907,12 @@ impl Acl {
 }
 
 impl Authority for Acl {
-    fn authenticate(&self, client_id: &str, login: Option<&Login>) -> Option<Principal> {
-        let login = login?;
+    fn authenticate(
+        &self,
+        client_id: &str,
+        login: Option<&Login>,
+    ) -> Result<Option<Principal>, AppError> {
+        let Some(login) = login else { return Ok(None) };
         let password = login.password.as_deref().unwrap_or_default();
         // A name that is no user's, and a password of another length, cost
         // the same comparison: the time of a refusal names no user.
@@ -865,17 +929,15 @@ impl Authority for Acl {
         };
         let owner = self.users.keys().filter(|user| claims(user)).max_by_key(|user| user.len());
         let own_id = owner.is_some_and(|owner| owner == name);
-        (equal && held.is_some() && own_id).then(|| Principal::named(name))
+        Ok((equal && held.is_some() && own_id).then(|| Principal::named(name)))
     }
-    fn may_publish(&self, principal: &Principal, topic: &str) -> bool {
-        self.users
-            .get(principal.name().unwrap_or_default())
-            .is_some_and(|user| user.publish.iter().any(|rule| topic_matches(rule, topic)))
+    fn may_publish(&self, principal: &Principal, topic: &str) -> Result<bool, AppError> {
+        let user = self.users.get(principal.name().unwrap_or_default());
+        Ok(user.is_some_and(|user| user.publish.iter().any(|rule| topic_matches(rule, topic))))
     }
-    fn may_subscribe(&self, principal: &Principal, filter: &str) -> bool {
-        self.users
-            .get(principal.name().unwrap_or_default())
-            .is_some_and(|user| user.subscribe.iter().any(|rule| filter_covers(rule, filter)))
+    fn may_subscribe(&self, principal: &Principal, filter: &str) -> Result<bool, AppError> {
+        let user = self.users.get(principal.name().unwrap_or_default());
+        Ok(user.is_some_and(|user| user.subscribe.iter().any(|rule| filter_covers(rule, filter))))
     }
 }
 
@@ -1013,17 +1075,46 @@ impl MqttServer {
         };
         let idle = idle_timeout(keep_alive, limits.max_keep_alive);
         let refuse = |code| Packet::ConnAck { session_present: false, code };
-        let Some(principal) = self.authority.authenticate(&client_id, login.as_ref()) else {
-            send(&mut writer, &refuse(if login.is_some() { 4 } else { 5 })).await;
-            return;
+        let known = asked(
+            &WHO,
+            "a login was refused as not possible now",
+            self.authority.authenticate(&client_id, login.as_ref()),
+        );
+        let principal = match known {
+            Some(Some(principal)) => principal,
+            Some(None) => {
+                send(&mut writer, &refuse(if login.is_some() { 4 } else { 5 })).await;
+                return;
+            }
+            None => {
+                send(&mut writer, &refuse(3)).await;
+                return;
+            }
         };
-        if will.as_ref().is_some_and(|will| !self.authority.may_publish(&principal, &will.topic)) {
-            send(&mut writer, &refuse(5)).await;
+        Seldom::rest(&WHO, "the MQTT authority answers logins again", "logins were refused");
+        let allowed = will.as_ref().map_or(Some(true), |will| {
+            asked(
+                &WHAT,
+                "a login with a will was refused as not possible now",
+                self.authority.may_publish(&principal, &will.topic),
+            )
+        });
+        if allowed != Some(true) {
+            send(&mut writer, &refuse(if allowed.is_some() { 5 } else { 3 })).await;
             return;
         }
         let connect = Connect { client_id, clean_session, will };
         let may_subscribe = |filter: &str| self.authority.may_subscribe(&principal, filter);
-        let bus = match self.broker.attach_asking(&principal, connect, may_subscribe) {
+        let attached = asked(
+            &WHAT,
+            "a session was not resumed, and keeps what it has",
+            self.broker.attach_asking(&principal, connect, may_subscribe),
+        );
+        let Some(attached) = attached else {
+            send(&mut writer, &refuse(3)).await;
+            return;
+        };
+        let bus = match attached {
             Ok(bus) => bus,
             Err(refused) => {
                 let code = match refused {
@@ -1129,7 +1220,12 @@ impl MqttServer {
                     let Some(packet) = packet else { break };
                     let reply = match packet {
                         Packet::Publish { message, id, .. } => {
-                            if !self.authority.may_publish(principal, &message.topic) {
+                            let allowed = asked(
+                                &WHAT,
+                                "a message was not taken and its connection closed",
+                                self.authority.may_publish(principal, &message.topic),
+                            );
+                            if allowed != Some(true) {
                                 break;
                             }
                             match (message.qos, id) {
@@ -1163,12 +1259,25 @@ impl MqttServer {
                             Some(Packet::PubRel(id))
                         }
                         Packet::Subscribe { id, filters } => {
+                            // All of them before the first is subscribed to:
+                            // what cannot be asked leaves none behind.
+                            let allowed: Result<Vec<bool>, AppError> = filters
+                                .iter()
+                                .map(|(filter, _)| self.authority.may_subscribe(principal, filter))
+                                .collect();
+                            let Some(allowed) = asked(
+                                &WHAT,
+                                "a subscription was not made and its connection closed",
+                                allowed,
+                            ) else {
+                                break;
+                            };
                             let granted = filters
                                 .iter()
-                                .map(|(filter, qos)| {
-                                    let allowed = self.authority.may_subscribe(principal, filter)
-                                        && bus.subscribe(filter, *qos);
-                                    if allowed { qos.level() } else { 0x80 }
+                                .zip(allowed)
+                                .map(|((filter, qos), allowed)| {
+                                    let made = allowed && bus.subscribe(filter, *qos);
+                                    if made { qos.level() } else { 0x80 }
                                 })
                                 .collect();
                             Some(Packet::SubAck { id, granted })
@@ -1844,5 +1953,29 @@ impl Drop for MqttClient {
     fn drop(&mut self) {
         self.reader.abort();
         self.pinger.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Anonymous, MqttClient, MqttLimits, MqttServer, WHAT, WHO};
+    use crate::bus::{Broker, Connect};
+    use crate::live::Seldom;
+
+    // Found in review: logins went on while nobody could say who may publish.
+    // Each login ended the line about that, which then said every minute that
+    // the authority answers again, and its reason never a second time.
+    #[tokio::test]
+    async fn a_login_ends_the_line_about_logins_and_no_other() {
+        for line in [&WHO, &WHAT] {
+            *line.lock().unwrap() = Seldom::missed(3);
+        }
+        let (mine, theirs) = tokio::io::duplex(1024);
+        let server = MqttServer::new(Broker::new(), Anonymous, MqttLimits::default());
+        tokio::spawn(async move { server.serve_stream(theirs).await });
+        let connect = Connect { client_id: "one".into(), clean_session: true, will: None };
+        let _client = MqttClient::over(mine, connect, None).await.unwrap();
+        let left = [&WHO, &WHAT].map(|line| line.lock().unwrap().left_out());
+        assert_eq!(left, [0, 3]);
     }
 }

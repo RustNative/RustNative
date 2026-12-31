@@ -11,9 +11,11 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use rustnative_core::AppError;
 use rustnative_sync::bus::{Broker, BrokerLimits, BusMessage, Connect, LocalBus, Principal, QoS};
 use rustnative_sync::mqtt::{Anonymous, Authority, Login, MqttLimits, MqttServer, Packet};
 use tokio::io::{AsyncWriteExt, DuplexStream};
@@ -339,19 +341,23 @@ async fn each_message_arrives_once_wherever_the_connections_break() {
     assert!(failures.is_empty(), "{} of 300: {:?}", failures.len(), failures.first());
 }
 
-/// Lets anyone in, and to every filter but those it was told of since.
+/// Lets anyone in, and to every filter but those it was told of since. What
+/// it knows of `t/own` can be away for one question.
 #[derive(Clone, Default)]
-struct Withdrawn(Arc<Mutex<BTreeSet<&'static str>>>);
+struct Withdrawn(Arc<Mutex<BTreeSet<&'static str>>>, Arc<AtomicBool>);
 
 impl Authority for Withdrawn {
-    fn authenticate(&self, _: &str, _: Option<&Login>) -> Option<Principal> {
-        Some(Principal::named("ada"))
+    fn authenticate(&self, _: &str, _: Option<&Login>) -> Result<Option<Principal>, AppError> {
+        Ok(Some(Principal::named("ada")))
     }
-    fn may_publish(&self, _: &Principal, _: &str) -> bool {
-        true
+    fn may_publish(&self, _: &Principal, _: &str) -> Result<bool, AppError> {
+        Ok(true)
     }
-    fn may_subscribe(&self, _: &Principal, filter: &str) -> bool {
-        !self.0.lock().unwrap().contains(filter)
+    fn may_subscribe(&self, _: &Principal, filter: &str) -> Result<bool, AppError> {
+        if filter == "t/own" && self.1.swap(false, Ordering::Relaxed) {
+            return Err("the rights cannot be read".into());
+        }
+        Ok(!self.0.lock().unwrap().contains(filter))
     }
 }
 
@@ -423,6 +429,44 @@ async fn a_resumed_session_loses_a_filter_it_may_no_longer_have_and_what_waited_
     assert_eq!(next(&mut device).await, Some(Packet::SubAck { id: 2, granted: vec![1] }));
     broker.publish(&to("t/x", 7, QoS::AtLeastOnce));
     assert_eq!(next(&mut device).await, Some(sent("t/x", 7, QoS::AtLeastOnce, 4)));
+}
+
+// A database that was down as a device came back would have cost it its filters
+// and what waited for them.
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_rights_could_not_be_asked_about_loses_nothing() {
+    let broker = Broker::new();
+    let (server, authority, mut device) = withdrawing(&broker).await;
+    broker.publish(&to("t/x", 1, QoS::AtLeastOnce));
+    assert_eq!(next(&mut device).await, Some(sent("t/x", 1, QoS::AtLeastOnce, 1)));
+    drop(device);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    broker.publish(&to("t/own", 2, QoS::AtLeastOnce));
+
+    // It says "no" to the first filter, and does not know about the second:
+    // the "no" does nothing by itself either.
+    authority.0.lock().unwrap().insert("t/#");
+    authority.1.store(true, Ordering::Relaxed);
+    let mut device = open(&server, "device").await;
+    let not_now = Packet::ConnAck { session_present: false, code: 3 };
+    assert_eq!(next(&mut device).await, Some(not_now));
+    assert!(Packet::read(&mut device).await.is_err(), "the connection is over");
+    assert_eq!(broker.dropped("device"), 0);
+    broker.publish(&to("t/x", 3, QoS::AtLeastOnce));
+
+    authority.0.lock().unwrap().clear();
+    let mut device = open(&server, "device").await;
+    assert_eq!(next(&mut device).await, Some(RESUMED));
+    let Some(Packet::Publish { message, id: Some(1), duplicate: true }) = next(&mut device).await
+    else {
+        panic!("the unacknowledged one comes again")
+    };
+    assert_eq!(message, to("t/x", 1, QoS::AtLeastOnce));
+    write(&mut device, &Packet::PubAck(1)).await;
+    assert_eq!(next(&mut device).await, Some(sent("t/own", 2, QoS::AtLeastOnce, 2)));
+    write(&mut device, &Packet::PubAck(2)).await;
+    assert_eq!(next(&mut device).await, Some(sent("t/x", 3, QoS::AtLeastOnce, 3)));
+    assert_eq!(broker.dropped("device"), 0);
 }
 
 // The same for what an older connection hands to the one that takes over.

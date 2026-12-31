@@ -11,6 +11,7 @@
 
 use std::time::Duration;
 
+use rustnative_core::AppError;
 use rustnative_sync::bus::{Broker, BrokerLimits, BusMessage, Connect, LocalBus, Principal, QoS};
 use rustnative_sync::mqtt::{
     Anonymous, Authority, DEFAULT_MAX_PACKET_SIZE, Login, MqttClient, MqttClientOptions, MqttError,
@@ -372,17 +373,17 @@ async fn nothing_follows_a_packet_that_was_cut_off() {
 struct Panics;
 
 impl Authority for Panics {
-    fn authenticate(&self, _: &str, _: Option<&Login>) -> Option<Principal> {
-        Some(Principal::anonymous())
+    fn authenticate(&self, _: &str, _: Option<&Login>) -> Result<Option<Principal>, AppError> {
+        Ok(Some(Principal::anonymous()))
     }
 
-    fn may_publish(&self, _: &Principal, topic: &str) -> bool {
+    fn may_publish(&self, _: &Principal, topic: &str) -> Result<bool, AppError> {
         assert_ne!(topic, "boom", "a mistake of the application's");
-        true
+        Ok(true)
     }
 
-    fn may_subscribe(&self, _: &Principal, _: &str) -> bool {
-        true
+    fn may_subscribe(&self, _: &Principal, _: &str) -> Result<bool, AppError> {
+        Ok(true)
     }
 }
 
