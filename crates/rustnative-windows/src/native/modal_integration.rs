@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use rustnative_core::{
     Application, CommandId, Component, ComponentContext, Event, Node, Size, Window, WindowId,
@@ -102,7 +103,8 @@ fn open(harness: &mut NativeHarness, requests: &Requests, parent: Option<WindowI
 fn assert_back(harness: &NativeHarness, main: HWND, case: &str) {
     assert!(window_state(main).0, "{case}: the last is gone");
     let field = harness.expect_control(WindowId::PRIMARY, "field");
-    assert_eq!(focused_window(), field, "{case}: the keyboard");
+    let active = active_window();
+    assert_eq!(focused_window(), field, "{case}: the keyboard; active {active:?}, main {main:?}");
 }
 
 /// Catches: a window that a person can use while a dialog is still over it,
@@ -157,6 +159,17 @@ impl SystemDialog {
         Self { thread, hwnd: find() }
     }
 
+    /// Goes on until it is the active window, as it is when a person answers
+    /// it.
+    fn wait_until_active(&self, main: HWND, case: &str) {
+        let limit = Instant::now() + Duration::from_secs(3);
+        let is_active = || active_window() == self.hwnd;
+        NativeHarness::pump_until(false, || is_active() || Instant::now() >= limit);
+        let keyboard = focused_window();
+        let there = format!("the keyboard: {keyboard:?}, main: {main:?}");
+        assert_eq!(active_window(), self.hwnd, "{case}: the box; {there}");
+    }
+
     /// Closes it as a person does.
     fn close(self, harness: &mut NativeHarness) {
         // SAFETY: a live window, and plain values.
@@ -199,6 +212,7 @@ fn native_a_dialog_of_the_system_and_one_of_ours_give_the_window_back_with_the_l
                     harness.request_close(ours);
                     assert!(!window_state(main).0, "{case}: the system's is still open");
                     assert_ne!(active_window(), main, "{case}: the active one");
+                    system.wait_until_active(main, &case);
                     system.close(harness);
                 }
                 assert_back(harness, main, &case);
