@@ -18,7 +18,7 @@ use super::input::{self, InputState};
 use super::lifecycle::StoredPlacement;
 use super::menu::build_native_menu;
 use super::rendering::Renderer;
-use super::util::{module_instance, post, wide};
+use super::util::{destroy_window, is_window, module_instance, post, wide};
 use super::virtual_list;
 use super::win32::{best_effort, ignored_by_contract, must_succeed};
 use super::{WINDOW_CLASS_NAME, WM_FRAMEWORK_SCHEDULE};
@@ -396,7 +396,7 @@ pub(super) fn windows_beside(hwnd: HWND) -> Vec<HWND> {
     let windows = registry.and_then(|registry| {
         with_registry(registry, |registry| {
             let windows = registry.runtimes.iter().map(|(id, runtime)| (*id, runtime.window));
-            windows.filter(|(_, window)| super::util::is_window(*window)).collect::<Vec<_>>()
+            windows.filter(|(_, window)| is_window(*window)).collect::<Vec<_>>()
         })
     });
     let mut windows = windows.unwrap_or_default();
@@ -1023,16 +1023,14 @@ impl OwnedRegistry {
             })
             .unwrap_or_default();
         for hwnd in windows {
-            // SAFETY: windows this registry created, destroyed with nothing
-            // borrowed so their own `WM_DESTROY` reaches their runtimes.
-            unsafe {
-                if super::util::is_window(hwnd) {
-                    best_effort(
-                        windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd) != 0,
-                        "DestroyWindow(teardown)",
-                        "the window outlives its runtime",
-                    );
-                }
+            // Windows this registry created, destroyed with nothing borrowed
+            // so their own `WM_DESTROY` reaches their runtimes.
+            if is_window(hwnd) {
+                best_effort(
+                    destroy_window(hwnd),
+                    "DestroyWindow(teardown)",
+                    "the window outlives its runtime",
+                );
             }
         }
         // Anything still postponed was for the windows just destroyed.

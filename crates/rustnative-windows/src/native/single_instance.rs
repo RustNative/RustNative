@@ -68,14 +68,14 @@ use windows_sys::Win32::System::Threading::{
     CreateMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, FindWindowExW, GetWindowThreadProcessId, HWND_MESSAGE,
-    IsIconic, RegisterClassW, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOW, SendMessageTimeoutW,
+    CreateWindowExW, FindWindowExW, GetWindowThreadProcessId, HWND_MESSAGE, IsIconic,
+    RegisterClassW, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOW, SendMessageTimeoutW,
     SetForegroundWindow, ShowWindow, WM_APP, WM_CLOSE, WM_COPYDATA, WNDCLASSW, WSF_VISIBLE,
 };
 
 use super::context::{current_thread, window_thread};
 use super::delivered::Delivered;
-use super::util::{error_box, module_instance, post, wide};
+use super::util::{destroy_window, error_box, module_instance, post, wide};
 use super::win32::{best_effort, ignored_by_contract, must_succeed};
 
 /// Posted to the primary window when deep links are waiting.
@@ -119,8 +119,8 @@ impl Drop for Instance {
     fn drop(&mut self) {
         // A launch that waits for an answer gets 0 now, without the window
         // hearing of it: nothing was taken.
-        // SAFETY: the window `listen` created on this thread.
-        ignored_by_contract(unsafe { DestroyWindow(self.listener) });
+        // The window `listen` created on this thread.
+        ignored_by_contract(destroy_window(self.listener));
     }
 }
 

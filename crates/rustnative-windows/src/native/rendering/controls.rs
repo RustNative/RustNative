@@ -30,16 +30,16 @@ use windows_sys::Win32::UI::Controls::{
     EM_EMPTYUNDOBUFFER, EM_GETPASSWORDCHAR, EM_SETPASSWORDCHAR,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BS_PUSHBUTTON, CreateWindowExW, DestroyWindow, ES_AUTOHSCROLL, ES_LEFT, ES_PASSWORD,
-    SetWindowTextW, WM_GETTEXTLENGTH, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-    WS_EX_CONTROLPARENT, WS_VISIBLE,
+    BS_PUSHBUTTON, CreateWindowExW, ES_AUTOHSCROLL, ES_LEFT, ES_PASSWORD, SetWindowTextW,
+    WM_GETTEXTLENGTH, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_CONTROLPARENT,
+    WS_VISIBLE,
 };
 
 use super::super::CONTAINER_CLASS_NAME;
 use super::super::graphics::canvas::{self, CANVAS_CLASS_NAME};
 use super::super::graphics::surface::{self, SURFACE_CLASS_NAME};
 use super::super::registry::{NativeObject, NativeObjectRegistry};
-use super::super::util::{module_instance, wide, window_text};
+use super::super::util::{destroy_window, module_instance, wide, window_text};
 use super::super::win32::{best_effort, informational, must_succeed};
 use super::native_controls;
 use super::tabs::{self, TAB_CLASS_NAME};
@@ -576,10 +576,10 @@ fn context_of(node: &TreeNode, hwnd: HWND) -> NativeContext {
 /// Destroys a window that was created but never adopted by the registry, so
 /// this call site is provably its only owner.
 fn destroy_orphan(hwnd: HWND, what: &'static str) {
-    // SAFETY: `hwnd` was created moments ago by this module and has not
-    // been handed to the registry (every caller reaches here only on a
-    // failure path before or during adoption), so nothing else holds it.
-    let destroyed = unsafe { DestroyWindow(hwnd) } != 0;
+    // `hwnd` was created moments ago by this module and has not been handed
+    // to the registry (every caller reaches here only on a failure path
+    // before or during adoption), so nothing else holds it.
+    let destroyed = destroy_window(hwnd);
     // Best effort: this is already an error path, and a leaked window
     // handle is a lesser problem than masking the error that led here.
     best_effort(destroyed, "DestroyWindow(orphan)", what);

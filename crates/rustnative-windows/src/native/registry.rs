@@ -5,8 +5,8 @@ use std::collections::HashMap;
 
 use rustnative_core::NodeId;
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
 
+use super::util::destroy_window;
 use crate::Error;
 
 #[derive(Debug, Default)]
@@ -132,14 +132,12 @@ impl NativeObject {
         if let Self::Control { hwnd, companion, .. } = &self {
             super::rendering::native_controls::forget(*hwnd);
             if let Some(companion) = companion {
-                // SAFETY: the registry exclusively owns the companion too.
-                unsafe { DestroyWindow(*companion) };
+                // The registry exclusively owns the companion too.
+                destroy_window(*companion);
             }
         }
-        // SAFETY: the registry exclusively owns every HWND stored here.
-        unsafe {
-            DestroyWindow(self.hwnd());
-        }
+        // The registry exclusively owns every HWND stored here.
+        destroy_window(self.hwnd());
     }
 }
 
