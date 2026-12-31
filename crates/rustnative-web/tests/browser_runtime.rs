@@ -3140,9 +3140,28 @@ fn a_live_part_that_does_not_come_leaves_the_rest_of_the_page() {
     // It never comes: the browser is told to wait with it for good.
     let page = site.browser.page().unwrap();
     let held = json!({ "patterns": [{ "urlPattern": "*/rn-live*" }] });
-    page.call("Fetch.enable", held).unwrap();
+    page.call("Fetch.enable", held.clone()).unwrap();
     page.call("Page.navigate", json!({ "url": site.server.url("/q") })).unwrap();
     works(&page);
+    assert_eq!(page.eval("[failures, sockets.length]").unwrap(), json!([[], 0]));
+    // Nor does it keep the page on the screen, by a link and on going back.
+    let page = site.open("/p");
+    page.call("Fetch.enable", held).unwrap();
+    let go = |to: &str| {
+        page.eval(&format!("import('/rn.js').then((rn) => {{ rn.go('{to}'); }}); null")).unwrap();
+    };
+    let counts = |is: &str| {
+        let shown = format!("document.getElementById('i1-count')?.textContent === '{is}'");
+        page.wait_until(&shown, WAIT).unwrap();
+    };
+    go("/q");
+    works(&page);
+    assert_eq!(page.eval("location.pathname").unwrap(), "/q");
+    go("/p");
+    page.wait_until("document.getElementById('i0-count')", WAIT).unwrap();
+    page.eval("history.back()").unwrap();
+    counts("6");
+    assert_eq!(page.eval("location.pathname").unwrap(), "/q");
     assert_eq!(page.eval("[failures, sockets.length]").unwrap(), json!([[], 0]));
 
     // It is missing.
@@ -3203,6 +3222,47 @@ fn a_page_fetched_ahead_brings_its_live_part() {
     let page = site.open("/to-q");
     page.wait_until(&format!("{LIVE_PARTS}.length === 1"), WAIT).unwrap();
     assert_eq!(page.eval("location.pathname").unwrap(), "/to-q");
+}
+
+// Found by the review of the split: a link in view to a large file had it
+// downloaded whole, as text, and a part that did not come was an error of a
+// page the person had not gone to.
+#[test]
+fn a_link_in_view_costs_no_more_than_a_page() {
+    let Some(site) = Site::start("a_link_in_view_costs_no_more_than_a_page") else { return };
+    // What the runtime reads of what it fetches, and what nobody caught.
+    let notes = "<script>globalThis.read = []; globalThis.uncaught = []; \
+         for (const how of ['text', 'arrayBuffer', 'blob', 'bytes', 'json']) { \
+           const of = Response.prototype[how]; \
+           if (of) Response.prototype[how] = function () { read.push(new URL(this.url).pathname); return of.call(this); }; } \
+         addEventListener('unhandledrejection', ({ reason }) => uncaught.push(String(reason)));</script>";
+    let (live, _) = held(0);
+    site.page("/q", "", &[live]);
+    site.server.set("/notes.txt", Response::ok("text/plain", "of /rn-live.js"));
+    let missing = Response { status: 503, ..Response::ok("text/plain", "") };
+    site.server.set("/rn-live.js", missing);
+    let links = |to: &str| format!("{notes}<a href=\"{to}\">it</a>");
+    site.page("/to-notes", &links("/notes.txt"), &[log(0, 0)]);
+    site.page("/to-q", &links("/q"), &[log(0, 0)]);
+    let settled = |page: &Page, ahead: &str| {
+        let fetched = format!(
+            "import('/rn.js').then(({{ prefetched }}) => prefetched.get(location.origin + '{ahead}')).then((it) => it?.status === 200)"
+        );
+        page.wait_until(&fetched, WAIT).unwrap();
+        page.eval("new Promise((done) => setTimeout(done, 300))").unwrap();
+    };
+
+    let page = site.open("/to-notes");
+    settled(&page, "/notes.txt");
+    assert_eq!(page.eval("read").unwrap(), json!([]), "a file is not read");
+    assert_eq!(page.eval(LIVE_PARTS).unwrap(), json!([]));
+
+    let page = site.open("/to-q");
+    settled(&page, "/q");
+    assert_eq!(page.eval("read").unwrap(), json!(["/q"]));
+    page.wait_until(&format!("{LIVE_PARTS}.length === 1"), WAIT).unwrap();
+    page.eval("new Promise((done) => setTimeout(done, 300))").unwrap();
+    assert_eq!(page.eval("uncaught").unwrap(), json!([]), "a part that is missing");
 }
 
 // Web review, 12: a worker has neither the page's cookie nor its address, so

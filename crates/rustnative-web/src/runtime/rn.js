@@ -4338,10 +4338,11 @@ export async function go(url, push = true) {
     return;
   }
   // The page on screen stays until the next one's live subtrees can begin: a
-  // person would type in them before anything hears it. One whose part does
-  // not come says so itself.
+  // person would type in them before anything hears it. Not for good: after
+  // two seconds without an answer it comes as one that is loaded whole does,
+  // and one whose part does not come says so itself.
   if (islands.some(({ kind }) => kind === "live")) {
-    await part("live").catch(() => {});
+    await Promise.race([part("live"), new Promise((done) => setTimeout(done, 2000))]).catch(() => {});
     if (journey !== journeys) return;
   }
   prefetched.clear();
@@ -4408,8 +4409,9 @@ function prefetch(link) {
   if (url.origin !== location.origin || url.href === new URL(location.href).href || prefetched.has(url.href) || prefetches >= PREFETCH_LIMIT) return;
   prefetches++;
   prefetched.set(url.href, fetchPage(url.href).then((response) => {
-    // The live part too, of a page that names it.
-    response.clone().text().then((text) => { if (text.includes("/rn-live.")) part("live"); }).catch(() => {});
+    // The live part too, of a page that names it. Only a page is read here:
+    // the browser takes no more of a large file than it holds unread.
+    if ((response.headers.get("content-type") || "").includes("text/html")) response.clone().text().then((text) => text.includes("/rn-live.") && part("live")).catch(() => {});
     return response;
   }, () => null));
   // Used soon or not at all: the page may have changed since (L7-F16).
