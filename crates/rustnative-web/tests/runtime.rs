@@ -96,6 +96,12 @@ fn huge() -> Node {
         .with_style(VisualStyle::new().padding(EdgeInsets::all(u32::MAX)))
 }
 
+/// As [`huge`], a gap.
+fn far_apart() -> Node {
+    let style = RowStyle::new().gap(u32::MAX);
+    Node::row_with_layout("far-apart", [Node::label("far", "Far")], LayoutStyle::new(), style)
+}
+
 fn corpus() -> Vec<Node> {
     let item = |text: &str| {
         Node::label(text.to_lowercase(), text)
@@ -186,8 +192,9 @@ fn corpus() -> Vec<Node> {
             "row",
             [Node::button("a", "A"), Node::button("c", "C")],
             LayoutStyle::new(),
-            RowStyle::new().gap(u32::MAX).align_items(rustnative_core::Alignment::End),
+            RowStyle::new().gap(0).align_items(rustnative_core::Alignment::End),
         ),
+        far_apart(),
         Node::grid(
             "grid",
             GridStyle::new([Track::Fixed(80), Track::Fraction(2), Track::Auto]).gap(6).rows([Track::Auto]),
