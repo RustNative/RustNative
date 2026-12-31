@@ -752,7 +752,7 @@ impl Browser {
         let _ = std::fs::remove_dir_all(&profile);
         std::fs::create_dir_all(&profile)?;
         let (mut command, port) = match driven {
-            Some(_) => webdriver::command(executable)?,
+            Some(_) => webdriver::command(executable, &profile)?,
             None => (Command::new(executable), 0),
         };
         if driven.is_none() {
@@ -814,7 +814,8 @@ impl Browser {
                     Some(_) => webdriver::with_what_it_said(error, &said),
                     None => error,
                 };
-                best_effort(std::fs::remove_dir_all(&profile));
+                let remove = || std::fs::remove_dir_all(&profile);
+                best_effort(gone(Duration::from_secs(5), STAYS_AWAY, remove));
                 return Err(error);
             }
         };
@@ -922,19 +923,19 @@ impl Drop for Browser {
         drop(self.stop.take());
         // A WebDriver server outlives the browser it closes.
         let mut leaves = true;
+        let mut closed = false;
         if let Ok(mut connection) = self.connection.lock() {
             leaves = matches!(connection.transport, Transport::DevTools(_));
             connection.call_timeout = Duration::from_secs(5);
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "closing the browser is best effort; the process is killed below anyway"
-            )]
-            let _ = connection.call(None, "Browser.close", &json!({}));
+            // Best effort: the process is killed below anyway.
+            closed = connection.call(None, "Browser.close", &json!({})).is_ok();
         }
         let mut child = self.child.0.lock().unwrap_or_else(PoisonError::into_inner);
         let deadline = Instant::now() + Duration::from_secs(5);
         while leaves && Instant::now() < deadline {
             if matches!(child.try_wait(), Ok(Some(_))) {
+                // By itself, though its answer may not have come through.
+                closed = true;
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -947,11 +948,10 @@ impl Drop for Browser {
         )]
         let _ = child.wait();
         drop(child);
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "`Drop` has no caller to tell; a profile left in the temporary folder is a stray, not a loss"
-        )]
-        let _ = std::fs::remove_dir_all(&self.profile);
+        // `Drop` has no caller to tell; a profile left in the temporary folder
+        // is a stray, not a loss.
+        let away = if closed { Duration::ZERO } else { STAYS_AWAY };
+        best_effort(gone(Duration::from_secs(5), away, || std::fs::remove_dir_all(&self.profile)));
     }
 }
 
@@ -1669,6 +1669,43 @@ fn body_length(headers: &[String]) -> std::result::Result<usize, u16> {
 /// answering a connection that is closed either way.
 fn best_effort<T>(_outcome: std::io::Result<T>) {}
 
+/// How long the profile of a browser that did not say that it closes has to
+/// stay away: its WebDriver server is killed over it, and as it goes it makes
+/// the folder anew for its last reports.
+const STAYS_AWAY: Duration = Duration::from_secs(2);
+
+/// Removes a profile with `remove`, again until it has been gone for `away` or
+/// `limit` is over: a browser whose WebDriver server was killed goes a moment
+/// later, and a file it writes meanwhile leaves the folder in place.
+fn gone(
+    limit: Duration,
+    away: Duration,
+    mut remove: impl FnMut() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let deadline = Instant::now() + limit;
+    let mut since = None;
+    loop {
+        let removed = match remove() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                since = since.or_else(|| Some(Instant::now()));
+                Ok(())
+            }
+            Ok(()) => {
+                since = Some(Instant::now());
+                Ok(())
+            }
+            Err(error) => {
+                since = None;
+                Err(error)
+            }
+        };
+        if since.is_some_and(|since| since.elapsed() >= away) || Instant::now() >= deadline {
+            return removed;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Answers `status` and ends the connection. What the client is still
 /// sending is read away first, up to a limit: Windows resets a connection
 /// closed with some of it unread, and the client may lose the answer.
@@ -1929,11 +1966,47 @@ mod tests {
 
     use super::{
         Browser, Connection, Error, Reaper, StaticServer, Transport, best_effort, browser_in,
-        deadline_after, devtools, hard_limit, lacks, named, node_in, not_for_another_target,
+        deadline_after, devtools, gone, hard_limit, lacks, named, node_in, not_for_another_target,
         push_bounded, wasm_may_skip,
     };
 
     const WORKER: &str = "the service worker http://host/sw.js";
+
+    #[test]
+    fn a_profile_still_written_to_is_removed_once_the_browser_has_gone() {
+        let still = || std::io::Error::from(std::io::ErrorKind::DirectoryNotEmpty);
+        let at_once = Duration::ZERO;
+        let mut writes = 2;
+        let removed = gone(Duration::from_secs(60), at_once, || {
+            if writes == 0 {
+                return Ok(());
+            }
+            writes -= 1;
+            Err(still())
+        });
+        removed.unwrap();
+        assert_eq!(writes, 0);
+        // Gone already is gone, and one that stays is not waited for for ever.
+        let none = || Err(std::io::ErrorKind::NotFound.into());
+        gone(Duration::from_secs(60), at_once, none).unwrap();
+        let stays = gone(Duration::ZERO, at_once, || Err(still())).unwrap_err();
+        assert_eq!(stays.kind(), std::io::ErrorKind::DirectoryNotEmpty);
+
+        // One that the browser makes anew as it goes is removed again.
+        let mut there = [true, false, true].into_iter();
+        let mut removed = 0;
+        gone(Duration::from_secs(60), Duration::from_secs(1), || {
+            if there.next().unwrap_or(false) {
+                removed += 1;
+                return Ok(());
+            }
+            none()
+        })
+        .unwrap();
+        assert_eq!(removed, 2);
+        // And one that was away when the time was over is gone.
+        gone(Duration::ZERO, Duration::from_secs(60), none).unwrap();
+    }
 
     /// A connection to a pretended browser that says `answers` to each command
     /// and, where it `chats`, an event every 5 ms from the first command on,

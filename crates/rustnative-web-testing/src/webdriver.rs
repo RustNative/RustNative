@@ -79,18 +79,21 @@ pub(crate) fn browser_of(executable: &Path) -> Option<&'static str> {
 }
 
 /// The command that starts the server at `executable`, and its port: 0 for one
-/// that takes a free port itself and says in its log which.
+/// that takes a free port itself and says in its log which. Firefox's profiles
+/// go into `folder`, which goes with the browser: geckodriver removes its own
+/// only if it is let finish, and it is killed where that takes too long.
 ///
 /// A port taken here to be let go is not free at once: a process that another
 /// thread starts at that moment holds it until its `exec`, and would be taken
 /// for the server. That is left for Safari's, which was not seen to take one.
-pub(crate) fn command(executable: &Path) -> Result<(Command, u16)> {
+pub(crate) fn command(executable: &Path, folder: &Path) -> Result<(Command, u16)> {
+    let mut command = Command::new(executable);
     let port = if browser_of(executable) == Some("firefox") {
+        command.arg("--profile-root").arg(folder);
         0
     } else {
         TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?.port()
     };
-    let mut command = Command::new(executable);
     command.args(["--port", &port.to_string()]).stdin(Stdio::null());
     Ok((command, port))
 }
@@ -576,10 +579,13 @@ mod tests {
     // another test began, which was asked for the session.
     #[test]
     fn geckodriver_takes_its_port_itself_and_is_asked_where_it_says() {
-        let (command, port) = super::command(Path::new("/usr/bin/geckodriver")).unwrap();
+        let folder = Path::new("/tmp/of-this-browser");
+        let (command, port) = super::command(Path::new("/usr/bin/geckodriver"), folder).unwrap();
         assert_eq!(port, 0, "no port is let go for another to hold");
-        assert_eq!(command.get_args().collect::<Vec<_>>(), ["--port", "0"]);
-        let (command, port) = super::command(Path::new("/usr/bin/safaridriver")).unwrap();
+        // 15 profiles of a loaded machine's stayed in its temporary folder.
+        let given = ["--profile-root", "/tmp/of-this-browser", "--port", "0"];
+        assert_eq!(command.get_args().collect::<Vec<_>>(), given);
+        let (command, port) = super::command(Path::new("/usr/bin/safaridriver"), folder).unwrap();
         assert_eq!(command.get_args().collect::<Vec<_>>(), ["--port", &*port.to_string()]);
         assert_ne!(port, 0);
 
