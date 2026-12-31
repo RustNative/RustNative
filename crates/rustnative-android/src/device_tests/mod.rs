@@ -45,6 +45,10 @@ const TESTS: &[(&str, Test)] = &[
     ("input::back_hides_the_keyboard_and_only_a_tap_brings_it_again", input::back_hides_the_keyboard_and_only_a_tap_brings_it_again),
     ("input::a_tap_before_the_window_has_the_focus_shows_the_keyboard_then", input::a_tap_before_the_window_has_the_focus_shows_the_keyboard_then),
     ("input::a_keyboard_goes_when_nothing_is_left_to_type_in", input::a_keyboard_goes_when_nothing_is_left_to_type_in),
+    (
+        "input::the_safe_area_is_whole_again_once_the_keyboard_has_gone",
+        input::the_safe_area_is_whole_again_once_the_keyboard_has_gone,
+    ),
     ("input::a_keyboard_that_came_too_late_does_not_come", input::a_keyboard_that_came_too_late_does_not_come),
     ("input::a_focus_no_person_gave_shows_no_keyboard", input::a_focus_no_person_gave_shows_no_keyboard),
     ("input::a_focus_that_never_rests_leaves_the_looper_its_turns", input::a_focus_that_never_rests_leaves_the_looper_its_turns),

@@ -7,9 +7,9 @@ use std::time::Duration;
 use rustnative_core::command::standard::BACK;
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, Application, ColumnStyle, Command, Component,
-    ComponentContext, Composition, DrawList, Event, GamepadButton, GamepadInput, GridPlacement,
-    GridStyle, InputInterest, InputRequests, LayoutStyle, Node, NodeId, Overflow, Rect, Size,
-    SizeMode, Track, Window, WindowId,
+    ComponentContext, Composition, DrawList, EdgeInsets, Event, GamepadButton, GamepadInput,
+    GridPlacement, GridStyle, InputInterest, InputRequests, LayoutStyle, Node, NodeId, Overflow,
+    Rect, Size, SizeMode, Track, Window, WindowId, keys,
 };
 
 use super::harness::{Harness, Instrumentation, java, keep, on_main, with_kept};
@@ -2073,7 +2073,7 @@ fn told_of_keyboard() -> bool {
 
 /// Has the system hide its keyboard, as nothing of an earlier test or step
 /// may bring it back.
-fn no_keyboard(instrumentation: &Instrumentation) {
+pub(super) fn no_keyboard(instrumentation: &Instrumentation) {
     on_main(|| {
         with_kept(|harness| {
             let root = harness.root().expect("the window has a root");
@@ -2195,6 +2195,63 @@ pub(super) fn a_keyboard_goes_when_nothing_is_left_to_type_in(instrumentation: &
         });
     });
     assert!(keyboard_is(instrumentation, false), "it goes, with no view that is typed in");
+}
+
+/// The safe area the application was told of (main thread).
+fn safe_area() -> EdgeInsets {
+    with_kept(|harness| {
+        harness.with_application(|application| {
+            application.environment_for(WindowId::PRIMARY, &keys::SAFE_AREA)
+        })
+    })
+}
+
+// CI's Android 15 told a test of the environment of a keyboard that an earlier
+// one had. Whether an application hears that it has gone: the content would
+// stay above a keyboard that nobody sees.
+pub(super) fn the_safe_area_is_whole_again_once_the_keyboard_has_gone(
+    instrumentation: &Instrumentation,
+) {
+    let _touch = instrumentation.touch_mode(true);
+    let _soft = instrumentation.set("secure", "show_ime_with_hard_keyboard", "1");
+    let soon = Duration::from_secs(5);
+    let covers = || on_main(super::host_keys::covers);
+    // Under another application nothing in the window is typed in. Before
+    // Android 11 `hide` cannot do it there: it needs a view that is.
+    let ways = if instrumentation.api_level() < 30 { 1 } else { 2 };
+    for gone in ["it was hidden", "it was hidden under another application"].into_iter().take(ways)
+    {
+        launch_targets(instrumentation);
+        no_keyboard(instrumentation);
+        let told = instrumentation
+            .comes_true(soon, || super::host_keys::covers().ends_with("keyboard [0, 0, 0, 0]"));
+        assert!(told, "a keyboard that was hidden covers the window: {}", covers());
+        // A new application hears of its window's insets after the next layout.
+        let heard = instrumentation.comes_true(soon, || safe_area().top > 0);
+        assert!(heard, "the application was told of no insets ({})", covers());
+        let without = on_main(safe_area);
+
+        instrumentation.tap(&view("editor"));
+        assert!(
+            keyboard_is(instrumentation, true),
+            "{gone}: a tap shows the keyboard: {}",
+            about_the_keyboard(instrumentation)
+        );
+        let grown = instrumentation.comes_true(soon, move || safe_area().bottom > without.bottom);
+        assert!(grown, "{gone}: {:?} with a keyboard ({})", on_main(safe_area), covers());
+
+        if gone != "it was hidden" {
+            launch_targets(instrumentation);
+        }
+        no_keyboard(instrumentation);
+        let whole = instrumentation.comes_true(soon, move || safe_area() == without);
+        assert!(
+            whole,
+            "{gone}, and the application is told {:?}, not {without:?} ({})",
+            on_main(safe_area),
+            covers()
+        );
+    }
 }
 
 // Asking again later is only right while the person still wants it.

@@ -62,7 +62,12 @@ impl Keys<'_> {
             }
         } else {
             let last = self.seen.last(name);
-            self.missing.push(format!("`{name}` is {last:?} after {after}, not {wanted}"));
+            let over = if name == keys::SAFE_AREA.name() {
+                format!(" (over the window: {})", on_main(covers))
+            } else {
+                String::new()
+            };
+            self.missing.push(format!("`{name}` is {last:?} after {after}, not {wanted}{over}"));
             if let (true, why) = on_main(|| super::harness::with_kept(Harness::ended)) {
                 panic!("the application ended: {why:?}\n{}", self.missing.join("\n"));
             }
@@ -100,6 +105,14 @@ fn told(density: f32, direction: LayoutDirection) -> Told {
         pixels: [facts[4], facts[5], facts[6]],
         size: (whole(facts[4]), whole(facts[5])),
     }
+}
+
+/// What the system says covers the window, one by one, in pixels (main thread).
+pub(super) fn covers() -> String {
+    let activity = [Arg::Obj(&test_activity())];
+    java(Class::Probe, "covers", "(Landroid/app/Activity;)Ljava/lang/String;", &activity)
+        .string()
+        .unwrap_or_default()
 }
 
 /// The activity's window is `wide`r than high, or not, and laid out so.
@@ -258,6 +271,14 @@ pub(super) fn every_key_android_feeds_arrives_in_the_window(instrumentation: &In
     });
     let mut keys = Keys { instrumentation, seen, missing: Vec::new() };
     let mut direction = LayoutDirection::Ltr;
+
+    // A keyboard an earlier test had is part of the safe area until it has
+    // gone, and that may be when the window gets the focus again below: the
+    // bars would come back without it.
+    super::input::no_keyboard(instrumentation);
+    let clear = instrumentation
+        .comes_true(Duration::from_secs(10), || covers().ends_with("keyboard [0, 0, 0, 0]"));
+    assert!(clear, "a keyboard covers the window at the start: {}", on_main(covers));
 
     // What it is told at the start.
     keys.expect(&keys::POINTER, &PointerPrecision::Coarse, "the start");

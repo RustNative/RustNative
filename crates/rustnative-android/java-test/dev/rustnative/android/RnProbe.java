@@ -1464,6 +1464,23 @@ final class RnProbe {
             windows.getMaximumWindowMetrics().getBounds().width()};
     }
 
+    /** What each of them covers of {@code activity}'s window, in pixels, as left, top, right and bottom. */
+    static String covers(Activity activity) {
+        android.view.WindowInsets insets = activity.getWindow().getDecorView().getRootWindowInsets();
+        int[] all = RnInsets.read(insets);
+        // Before Android 11 the keyboard is in with the bars, and not in what is stable.
+        if (Build.VERSION.SDK_INT < 30 && all[3] > insets.getStableInsetBottom()) {
+            all[11] = all[3];
+        }
+        StringBuilder said = new StringBuilder();
+        String[] names = {"bars", "cutout", "keyboard"};
+        for (int i = 0; i < names.length; i++) {
+            said.append(i == 0 ? "" : ", ").append(names[i]).append(' ')
+                .append(java.util.Arrays.toString(java.util.Arrays.copyOfRange(all, 4 * i, 4 * i + 4)));
+        }
+        return said.toString();
+    }
+
     /** Gives the application the language {@code tag} (Android 13), or with "" the device's again. */
     static void language(Activity activity, String tag) {
         activity.getSystemService(android.app.LocaleManager.class)
