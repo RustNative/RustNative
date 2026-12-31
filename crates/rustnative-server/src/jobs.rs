@@ -1210,8 +1210,9 @@ mod tests {
         const KIND: &'static str = "takes";
 
         async fn run(&self, context: &JobContext) -> Result<(), AppError> {
-            let note = "INSERT INTO begun VALUES (1)";
-            context.db.write(move |connection| Ok(connection.execute(note, [])?)).await?;
+            // Without an await: the paused clock would run on to the end of the
+            // lease while the write waits for its turn, and drop it.
+            context.db.blocking_writer()?.execute("INSERT INTO begun VALUES (1)", [])?;
             tokio::time::sleep(Duration::from_secs(self.0)).await;
             Ok(())
         }
