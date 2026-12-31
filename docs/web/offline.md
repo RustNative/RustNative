@@ -131,6 +131,13 @@ event on `document` with `detail: { url, body }`:
 With no page open, either kind waits for the next page that starts, however
 late, unless somebody else signs in first: that drops the queue.
 
+A call queued by one person never runs as the next. That is about who was
+signed in when it was queued, not about whom its page was made for: a tab left
+open from the person before sends as whoever has signed in since in another
+tab, online, as on any website with cookies, and queued as well. Where that
+matters (a payment, say), let the call name the person its page was made for,
+and refuse it on the server when somebody else is signed in.
+
 The worker marks a call as soon as it reads such an answer, and never sends a
 marked call again. Until then it asks by sending the call, which is safe for
 as long as the server remembers the call's key. If the browser stops the

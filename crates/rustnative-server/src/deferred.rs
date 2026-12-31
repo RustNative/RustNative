@@ -90,6 +90,12 @@
 //!   key (`Authentication::tokens`), else the key given to
 //!   `ServerApp::owner_key`, else a random key made when the service
 //!   starts.
+//!   - **The owner is who was signed in when the write was queued, not whom
+//!     the page was made for.** A tab left open from the person before sends
+//!     as whoever has signed in since in another tab: online, as on any
+//!     website with cookies, and queued as well. Where that matters (a
+//!     payment, say), let the call name the person its page was made for,
+//!     and have the handler refuse it when somebody else is signed in.
 //!   - Rotating that key, or restarting a service with no configured key,
 //!     changes every owner: writes queued before it are refused once and
 //!     dropped by the client.
