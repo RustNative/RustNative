@@ -828,7 +828,7 @@ impl QueryClient {
         };
         let attached = Attached { client: Rc::downgrade(&self.inner), id };
         // Nothing is borrowed: a tree that has ended drops this right here.
-        tree.spawn_local(async move {
+        tree.spawn_upkeep(async move {
             let _attached = attached;
             std::future::pending::<()>().await;
         });
@@ -984,7 +984,7 @@ impl QueryClient {
         let client = self.clone();
         let set = key.clone();
         let sleeper = background.clone();
-        let task = background.spawn_local(async move {
+        let task = background.spawn_upkeep(async move {
             sleeper.sleep(Options::default().retain).await;
             client.inner.unclaimed.borrow_mut().remove(&set);
             if !client.contains(&set) {
@@ -1186,7 +1186,7 @@ impl QueryClient {
         let client = self.clone();
         let polled = key.clone();
         let sleeper = background.clone();
-        let task = background.spawn_local(async move {
+        let task = background.spawn_upkeep(async move {
             loop {
                 sleeper.sleep(every).await;
                 client.start_fetch(&polled, false);
@@ -1244,7 +1244,7 @@ impl QueryClient {
         let client = self.clone();
         let collected = key.clone();
         let sleeper = background.clone();
-        let task = background.spawn_local(async move {
+        let task = background.spawn_upkeep(async move {
             sleeper.sleep(retain).await;
             client.evict_unobserved(&collected);
         });

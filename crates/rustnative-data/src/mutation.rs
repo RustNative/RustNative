@@ -2137,7 +2137,7 @@ impl QueryClient {
         // Weak: a delay of a day does not keep the client.
         let client = Rc::downgrade(&self.inner);
         let sleep = background.sleep(delay);
-        let task = background.spawn_local(async move {
+        let task = background.spawn_upkeep(async move {
             sleep.await;
             if let Some(inner) = client.upgrade() {
                 QueryClient { inner }.ring(alarm);

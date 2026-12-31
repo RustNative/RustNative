@@ -135,7 +135,7 @@ impl BackgroundWork {
         });
         let weak = Rc::downgrade(&work);
         let sleeper = background.clone();
-        let poller = background.spawn_local(async move {
+        let poller = background.spawn_upkeep(async move {
             loop {
                 sleeper.sleep(every).await;
                 match weak.upgrade() {

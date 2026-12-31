@@ -52,23 +52,55 @@ impl ComponentTree {
         self.local.has_ready_work() || self.scheduler.has_ready_work()
     }
 
+    /// Has the tree act (`act` dispatches a person's event to it, say), and
+    /// follows the tasks that begins to their end, with those they begin in
+    /// their turn: [`Self::has_tracked_work`]. For a host that may let the tree
+    /// go at any time, but not in the middle of what somebody asked for. What
+    /// is followed, and what is not: `scheduler/tracked.rs`. What changed
+    /// before and is not shown yet is rendered first, as nothing of the act.
+    pub fn tracking_work<R>(&mut self, act: impl FnOnce(&mut Self) -> R) -> R {
+        // What waits to be shown is nothing of this.
+        if !self.message_sink.borrow().is_empty() || self.stores_changed() {
+            let tracked = self.drain_messages();
+            self.render_after(tracked);
+        }
+        let _following = self.scheduler.following();
+        act(self)
+    }
+
+    /// Whether a task begun under [`Self::tracking_work`] goes on, or its
+    /// result or a message it sent waits for the next [`Self::pump_tasks`]. The
+    /// host is woken when the last one has ended.
+    #[must_use]
+    pub fn has_tracked_work(&self) -> bool {
+        self.scheduler.has_tracked_work()
+    }
+
     /// Delivers deferrable messages until the render budget is spent.
-    /// Returns whether any was delivered.
-    pub(super) fn deliver_deferred_slice(&mut self) -> bool {
+    /// Returns whether any was delivered, and whether they are of something
+    /// that is followed ([`Self::tracking_work`]).
+    pub(super) fn deliver_deferred_slice(&mut self) -> (bool, bool) {
         if self.deferred_messages.is_empty() {
-            return false;
+            return (false, false);
         }
         // The host clock, through the executor: a target with no system
         // clock (a browser subtree) still slices deferred work.
         let started = self.scheduler.now();
-        let mut delivered = false;
+        let (mut delivered, mut tracked) = (false, false);
         while let Some(queued) = self.deferred_messages.pop_front() {
+            tracked = queued.tracked.is_some();
+            let _following = tracked.then(|| self.scheduler.following());
             delivered |= self.deliver(queued.target, queued.message);
+            // The others are the next slice: they share no render.
+            if self.deferred_messages.front().is_some_and(|next| next.tracked.is_some() != tracked)
+            {
+                break;
+            }
             if self.scheduler.now().saturating_sub(started) >= self.render_budget {
                 break;
             }
         }
-        delivered
+        (delivered, tracked)
     }
 
     /// Delivers one slice of deferrable messages — as many as fit the
@@ -79,15 +111,11 @@ impl ComponentTree {
     /// so deferrable work never delays the response to input, and each
     /// slice commits whole — a frame never shows half of one.
     pub fn pump_deferred(&mut self) -> bool {
-        if !self.deliver_deferred_slice() {
-            return false;
+        let (delivered, tracked) = self.deliver_deferred_slice();
+        if delivered {
+            self.render_after(tracked);
         }
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a render error is kept in `last_render_error`, which the host reads after the pass"
-        )]
-        let _ = self.render_pass(false);
-        true
+        delivered
     }
 
     /// Marks the whole window as in the background (minimized) or not:

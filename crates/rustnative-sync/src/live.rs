@@ -939,7 +939,7 @@ impl<A: LiveApp> LiveServer<A> {
         // JSON has no line breaks of its own ([`bound`]).
         let who = serde_json::json!([admission.page(), named]).to_string();
         let session = rustnative_server::upgrade::session_family(&context);
-        Ok(Allowed { who, services, session })
+        Ok(Allowed { who, page: context.route().to_owned(), services, session })
     }
 
     /// The visitor who comes by `admission`, if they are let in.
@@ -950,8 +950,10 @@ impl<A: LiveApp> LiveServer<A> {
         // First: a session that ends while it is being asked has ended.
         let mut ends = admission.ends();
         let at = Instant::now();
-        let Allowed { who, services, session } =
+        let Allowed { who, page, services, session } =
             Self::admitted::<P>(&admission, self.own_services())?;
+        let work = admission.work();
+        let page = Page { name: page, work: Box::new(move || Box::new(work())) };
         let first = session.clone();
         let mut next: Option<Ended> = Some(Box::pin(async move { ends.of(&first).await }));
         let (asked, runtime) = (admission.clone(), tokio::runtime::Handle::current());
@@ -961,7 +963,7 @@ impl<A: LiveApp> LiveServer<A> {
             Self::admitted::<P>(&asked, Services::default()).ok().map(|allowed| allowed.who)
         });
         Ok(Guest {
-            visit: Visit { who, check, at, every: self.check_every() },
+            visit: Visit { who, page: Arc::new(page), check, at, every: self.check_every() },
             services,
             ended: Box::new(move || {
                 next.take().unwrap_or_else(|| {
@@ -1108,6 +1110,8 @@ where
 struct Allowed {
     /// The page and the person.
     who: String,
+    /// Its route's pattern.
+    page: String,
     /// What the session's components are told of both.
     services: Services,
     /// The family of the person's session, empty without one.
@@ -1150,11 +1154,21 @@ struct Guest {
     ended: Box<dyn FnMut() -> Ended + Send>,
 }
 
+/// The page of an application that a session is of.
+struct Page {
+    /// Its route's pattern: an address may say what is nobody else's business.
+    name: String,
+    /// Has the application wait for the session, when it shuts down, until
+    /// what this returns is dropped.
+    work: Box<dyn Fn() -> Box<dyn Send> + Send + Sync>,
+}
+
 /// What a session asks of its connection for as long as it is attached:
 /// whether its person would still get the page.
 struct Visit {
     /// The page and the person the session is of.
     who: String,
+    page: Arc<Page>,
     check: Check,
     /// When it was asked last.
     at: Instant,
@@ -1341,7 +1355,8 @@ fn same_origin(headers: &tokio_tungstenite::tungstenite::http::HeaderMap) -> boo
 /// `https` only refuses more. Nor by a false `http` before the proxy's own
 /// word, which is taken as if nothing had been said: the page this keeps out
 /// cannot set a header of its handshake, and a client that can is no browser,
-/// and may as well send no `Origin`.
+/// and may as well send no `Origin`. So nothing may ever ask this in order to
+/// allow something: it is there to refuse.
 fn over_https(headers: &tokio_tungstenite::tungstenite::http::HeaderMap, host: &str) -> bool {
     let said = headers.get("x-forwarded-proto").and_then(|value| value.to_str().ok());
     // The first is the proxy the browser spoke to.
@@ -1371,8 +1386,8 @@ fn is_this_machine(host: &str) -> bool {
         || name.parse::<IpAddr>().is_ok_and(|address| address.is_loopback())
 }
 
-/// How many connections a server has: in all, and of each address
-/// ([`client_bucket`]) it knows.
+/// How many connections a server has, or sessions whose clients have left
+/// ([`Leaving`]): in all, and of each address ([`client_bucket`]) it knows.
 #[derive(Default)]
 struct Connections {
     all: usize,
@@ -1383,6 +1398,19 @@ struct Connections {
 struct ConnectionSlot {
     connections: Arc<Mutex<Connections>>,
     client: Option<IpAddr>,
+}
+
+impl Connections {
+    fn of(&self, client: IpAddr) -> usize {
+        self.of.get(&client).copied().unwrap_or(0)
+    }
+
+    fn add(&mut self, client: Option<IpAddr>) {
+        self.all += 1;
+        if let Some(client) = client {
+            *self.of.entry(client).or_default() += 1;
+        }
+    }
 }
 
 impl Drop for ConnectionSlot {
@@ -1462,7 +1490,9 @@ enum Command {
     /// Asks whether who is there may still be.
     Check,
     Snapshot(oneshot::Sender<Option<Value>>),
-    Drain(String, u64),
+    Drain(String, u64, Leaving),
+    /// The client has left, and will not come back.
+    Finish(Leaving),
     /// A task or a timer has something for the tree.
     Wake,
     /// The connection has taken a batch: there is room for the next.
@@ -1473,6 +1503,72 @@ enum Command {
 /// Where a session's thread is told something. The thread ends once none is
 /// left who could.
 type Commands = Arc<mpsc::Sender<Command>>;
+
+/// A session on its way out: no client comes to it any more, and what a person
+/// began in it is done first ([`ComponentTree::has_tracked_work`]), for as long
+/// as the session of a lost connection would wait.
+struct Leaving {
+    /// Its own: its tasks wake it by this, and nobody else may have it any
+    /// more.
+    _commands: Commands,
+    /// Until when (none: for as long as it takes), and how long that was.
+    until: Option<Instant>,
+    grace: Duration,
+    /// The page it is of, as the log names it.
+    page: String,
+    /// It counts against the limits until this is dropped, and the application
+    /// it is mounted on waits for it when it shuts down.
+    _place: ConnectionSlot,
+    _work: Option<Box<dyn Send>>,
+}
+
+impl Leaving {
+    #[cfg(test)]
+    fn of(commands: &Commands, until: Option<Instant>) -> Self {
+        let connections = Arc::new(Mutex::new(Connections { all: 1, of: HashMap::new() }));
+        Self {
+            _commands: Arc::clone(commands),
+            until,
+            grace: Duration::ZERO,
+            page: "/test".to_owned(),
+            _place: ConnectionSlot { connections, client: None },
+            _work: None,
+        }
+    }
+
+    /// Has `tree`, which the client has left, do what a person began in it,
+    /// and no more: whether there is something to do.
+    fn has_work(tree: &mut ComponentTree, sealing: &mut Option<Sealing>) -> bool {
+        // What is of use only to who sees it pauses: a stream that is shown.
+        tree.set_backgrounded(true);
+        // And what it asks of a host is asked of nobody.
+        tree.take_input_requests();
+        tree.forget_host_requests();
+        let more = tree.has_tracked_work();
+        // Nothing is done here after the last event, so nobody has to wait for
+        // this until the rest is done.
+        if let Some(sealing) = sealing.take_if(|_| more) {
+            sealing.ended();
+        }
+        more
+    }
+
+    /// The time is over, and something was not done.
+    fn too_late(&self) {
+        let what = format!(
+            "rustnative-sync: a live session of {} was dropped in the middle of what a person had \
+             begun there",
+            self.page
+        );
+        let why = format!(
+            "it went on for {:?} after they had left, as long as a session waits for anybody. Work \
+             that must be done whatever happens belongs in a durable run (docs/sync.md, \"What was \
+             begun when somebody leaves\")",
+            self.grace
+        );
+        Seldom::say(&NOT_DONE, &what, &why);
+    }
+}
 
 /// What a session's thread is told, and how its own tasks tell it that they
 /// are done. They come by the same queue as the client: whatever comes while
@@ -1510,9 +1606,22 @@ impl Inbox {
         ));
     }
 
-    /// The next command; none once nobody is left to give one.
-    fn next(&self) -> Option<Command> {
-        let command = self.commands.recv().ok()?;
+    /// The next command; none once nobody is left to give one, or the time of
+    /// one that is `leaving` is over.
+    fn next(&self, leaving: Option<&Leaving>) -> Option<Command> {
+        let command = match leaving.and_then(|leaving| Some((leaving, leaving.until?))) {
+            None => self.commands.recv().ok()?,
+            Some((leaving, until)) => {
+                // Also where there is always a command: tasks can wake each
+                // other without end.
+                let left = until.checked_duration_since(Instant::now());
+                let next = left.and_then(|left| self.commands.recv_timeout(left).ok());
+                if next.is_none() {
+                    leaving.too_late();
+                }
+                next?
+            }
+        };
         if matches!(command, Command::Wake) {
             // Before the pump: what is done from here on wakes it again.
             self.woken.store(false, Ordering::SeqCst);
@@ -1567,6 +1676,8 @@ struct SessionHandle {
     /// The connection attached last, and what cuts it off.
     attachment: u64,
     cut: Arc<Notify>,
+    /// The page that one came from; none on a listener of the server's own.
+    page: Option<Arc<Page>>,
     /// The room for its clients' messages ([`MAX_WAITING`]), across every
     /// connection attached to it.
     room: Arc<Semaphore>,
@@ -1622,6 +1733,7 @@ impl SessionHandle {
         let Arrival { attachment, cut, outbound, browser, visit, place: _ } = arrival;
         std::mem::replace(&mut self.cut, cut).notify_one();
         self.attachment = attachment;
+        self.page = visit.as_ref().map(|visit| Arc::clone(&visit.page));
         self.detached_at = None;
         Joined {
             id: id.to_owned(),
@@ -2076,6 +2188,9 @@ static NOT_ASKED: Mutex<Seldom> = Mutex::new(Seldom::new());
 /// A client got a fresh session for the same reason.
 static NOT_RESUMED: Mutex<Seldom> = Mutex::new(Seldom::new());
 
+/// Something a person had begun was not done before its session had to go.
+static NOT_DONE: Mutex<Seldom> = Mutex::new(Seldom { said: None, left_out: 0 });
+
 /// A state for which no seal could be made.
 static NOT_SEALED: Mutex<Seldom> = Mutex::new(Seldom::new());
 
@@ -2201,6 +2316,9 @@ pub struct LiveServer<A: LiveApp> {
     /// What a session that begins now renders with ([`Self::set_services`]).
     services: Mutex<Services>,
     sessions: Mutex<HashMap<String, SessionHandle>>,
+    /// Those that no client comes to any more, and that still do what a person
+    /// began in them ([`Leaving`]). Taken inside `sessions`.
+    leaving: Arc<Mutex<Connections>>,
     grace: Duration,
     draining: AtomicBool,
     drain_to: Mutex<String>,
@@ -2293,7 +2411,10 @@ fn apply_host(tree: &mut ComponentTree, keys: &WireKeys, facts: HostFacts, provi
     tree.report_sizes(facts.sizes.into_iter().filter_map(|(key, width, height)| {
         Some((keys.node(&key)?, rustnative_core::Size::new(width, height)))
     }));
-    tree.adopt_focus(facts.focused.and_then(|key| keys.node(&key)));
+    // Where the focus is, is a person's doing too, and a field that is left may
+    // save what is in it.
+    let focused = facts.focused.and_then(|key| keys.node(&key));
+    tree.tracking_work(|tree| tree.adopt_focus(focused));
 }
 
 /// The numbers of the events of a session that no component was given
@@ -2392,6 +2513,22 @@ impl Untold {
     }
 }
 
+/// Has `tree` do what a person did.
+fn handle(tree: &mut ComponentTree, event: Event) {
+    // A shortcut goes to its command, routed from focus, if one of the
+    // command's controls could be used; a key no command takes is an ordinary
+    // key event.
+    if runs_shortcut(tree, &event) {
+        return;
+    }
+    // The facts that say where the focus is may come after the text entered
+    // there.
+    if let Event::Composition { target, .. } = &event {
+        tree.adopt_focus(*target);
+    }
+    tree.dispatch(event);
+}
+
 /// The tree of a session that shows `root`.
 fn session_tree(root: impl Component, services: Services, scheduler: &Scheduler) -> ComponentTree {
     let mut tree =
@@ -2447,6 +2584,9 @@ fn run_session<A: LiveApp>(
     begun: Begun,
 ) {
     inbox.wakes_for(scheduler);
+    // No client comes any more, and what was begun is done first. Its place is
+    // given back after the tree has gone, so this is before it.
+    let mut leaving: Option<Leaving> = None;
     let mut tree = session_tree(app.root(snapshot), services, scheduler);
     // As the page rendered it.
     let provided = begun.tell(&mut tree);
@@ -2486,13 +2626,15 @@ fn run_session<A: LiveApp>(
     let mut behind = false;
     // Who the connection is of, where an application says who may be here.
     let mut visit: Option<Visit> = None;
-    while let Some(command) = inbox.next() {
+    // That one may not be here any more.
+    let mut withdrawn = false;
+    while let Some(command) = inbox.next(leaving.as_ref()) {
         let woken = matches!(command, Command::Wake);
         // Asked here, and not where the connection is read: however long an
         // event waited for this thread, the answer is new when it is handled,
         // and so it is when something is shown.
         if visit.as_mut().is_some_and(|visit| !visit.may_stay(visit.age_for(&command))) {
-            (visit, outbound, stopped) = (None, None, true);
+            (visit, outbound, stopped, withdrawn) = (None, None, true, true);
         }
         match command {
             Command::Room if !behind => continue,
@@ -2518,8 +2660,9 @@ fn run_session<A: LiveApp>(
                                 drop(inbox);
                                 return;
                             }
-                            // Nothing is lost: the client reconnects to this
-                            // session, and sends the event again.
+                            // The client reconnects to this session, and sends
+                            // the event again. One that has gone does not: this
+                            // was its last word, and is lost.
                             Err(error) => {
                                 Seldom::say(
                                     &NOT_TAKEN,
@@ -2536,18 +2679,7 @@ fn run_session<A: LiveApp>(
                     // acknowledged too, so the client stops resending it and
                     // shows its control as it is here.
                     match accepted(event, &keys, &tree) {
-                        // A shortcut goes to its command, routed from focus,
-                        // if one of the command's controls could be used; a
-                        // key no command takes is an ordinary key event.
-                        Ok(event) if runs_shortcut(&mut tree, &event) => {}
-                        Ok(event) => {
-                            // The facts that say where the focus is may come
-                            // after the text entered there.
-                            if let Event::Composition { target, .. } = &event {
-                                tree.adopt_focus(*target);
-                            }
-                            tree.dispatch(event);
-                        }
+                        Ok(event) => tree.tracking_work(|tree| handle(tree, event)),
                         Err(true) => refused.add(sequence),
                         Err(false) => {}
                     }
@@ -2559,21 +2691,15 @@ fn run_session<A: LiveApp>(
             Command::Host(facts, _weight) => apply_host(&mut tree, &keys, facts, &provided),
             Command::Check => continue,
             Command::Attach(attachment, sender, arrived, visitor) => {
-                attached = attachment;
-                outbound = Some(sender);
-                browser = arrived;
-                visit = visitor;
-                last = None;
-                shortcuts_sent = None;
-                watch_sent = None;
+                (attached, outbound, browser, visit) = (attachment, Some(sender), arrived, visitor);
+                (last, shortcuts_sent, watch_sent, sealed_sent) = (None, None, None, None);
                 carets_sent.clear();
-                sealed_sent = None;
-                stopped = false;
+                (stopped, withdrawn) = (false, false);
                 refused.again();
                 // Nor shown anything on an old answer, however long this
                 // waited for the thread.
                 if visit.as_mut().is_some_and(|visit| !visit.may_stay(EVENT_CHECK)) {
-                    (visit, outbound, stopped) = (None, None, true);
+                    (visit, outbound, stopped, withdrawn) = (None, None, true, true);
                 }
             }
             // Only the connection still attached detaches: one replaced by a
@@ -2595,7 +2721,7 @@ fn run_session<A: LiveApp>(
                 // The receiver may have hung up: no one waits for it then.
                 drop(reply.send(root_snapshot(&tree)));
             }
-            Command::Drain(to, after_ms) => {
+            Command::Drain(to, after_ms, left) => {
                 if let Some(sender) = &outbound {
                     // It may have gone already: a drain has no one to tell then.
                     drop(sender.try_send(vec![ServerFrame::Drain {
@@ -2606,9 +2732,15 @@ fn run_session<A: LiveApp>(
                         refused: refused.tell(),
                     }]));
                 }
-                return;
+                (visit, outbound, stopped, leaving) = (None, None, true, Some(left));
+            }
+            Command::Finish(left) => {
+                (visit, outbound, stopped, leaving) = (None, None, true, Some(left));
             }
             Command::Stop => return,
+        }
+        if leaving.is_some() && (withdrawn || !Leaving::has_work(&mut tree, sealing)) {
+            return;
         }
         tree.pump_tasks();
         // What may wait goes on in slices, behind what the client has sent.
@@ -2617,6 +2749,12 @@ fn run_session<A: LiveApp>(
         }
         if tree.has_deferred_work() {
             scheduler.request_resume();
+        }
+        if leaving.is_some() {
+            if !Leaving::has_work(&mut tree, sealing) {
+                return;
+            }
+            continue;
         }
         // A browser resolves declarations itself: it gets the unresolved
         // view.
@@ -2701,6 +2839,7 @@ impl<A: LiveApp> LiveServer<A> {
             app: Arc::new(app),
             services: Mutex::new(Services::default()),
             sessions: Mutex::new(HashMap::new()),
+            leaving: Arc::default(),
             grace,
             draining: AtomicBool::new(false),
             drain_to: Mutex::new(String::new()),
@@ -2731,8 +2870,10 @@ impl<A: LiveApp> LiveServer<A> {
     /// long as this somebody may go on seeing changes whose session has
     /// expired, was revoked, was replaced by signing somebody else in, or was
     /// ended on another instance. What they do is
-    /// never handled on an answer older than a second. Each time costs the
-    /// application's middleware and the route's guard one request.
+    /// never handled on an answer older than a second. What they had started
+    /// before their right was withdrawn still runs, for the grace period at
+    /// most. Each time costs the application's middleware and the route's guard
+    /// one request.
     pub fn set_check_every(&self, every: Duration) {
         *self.check_every.lock().unwrap_or_else(PoisonError::into_inner) = every;
     }
@@ -2930,10 +3071,14 @@ impl<A: LiveApp> LiveServer<A> {
         let (client, frames, expires) = if let Some(held) = held {
             (held.client, Arc::clone(&held.frames), held.expires)
         } else {
+            let leaving = self.leaving.lock().unwrap_or_else(PoisonError::into_inner);
             let own = client.map_or(0, |client| {
-                sessions.values().filter(|handle| handle.client == Some(client)).count()
+                let held = sessions.values().filter(|handle| handle.client == Some(client));
+                held.count() + leaving.of(client)
             });
-            if sessions.len() >= self.max_sessions.load(Ordering::SeqCst)
+            let all = sessions.len() + leaving.all;
+            drop(leaving);
+            if all >= self.max_sessions.load(Ordering::SeqCst)
                 || own >= self.max_sessions_per_client.load(Ordering::SeqCst)
             {
                 drop(sessions);
@@ -2965,6 +3110,7 @@ impl<A: LiveApp> LiveServer<A> {
             expires,
             attachment: 0,
             cut: Arc::default(),
+            page: None,
             room: Arc::new(Semaphore::new(MAX_WAITING)),
             issued: Arc::clone(&issued),
             settled: Arc::clone(&settled),
@@ -3034,9 +3180,9 @@ impl<A: LiveApp> LiveServer<A> {
 
     /// Connection `attachment` is done with session `id`, which waits for the
     /// next one for the grace period; or is let go, when its thread has ended,
-    /// or once it has done what it was told, when its client is done with it
-    /// too (`over`). Nothing changes when another connection has taken the
-    /// session over.
+    /// or once it has done what it was told and what that began, when its client
+    /// is done with it too (`over`). Nothing changes when another connection has
+    /// taken the session over.
     fn leave(&self, id: &str, attachment: u64, commands: &mpsc::Sender<Command>, over: bool) {
         let ended = commands.send(Command::Detach(Some(attachment))).is_err() || over;
         let lifetime = self.seal_lifetime();
@@ -3047,8 +3193,9 @@ impl<A: LiveApp> LiveServer<A> {
         };
         handle.detached_at = Some(tokio::time::Instant::now());
         if ended {
+            let leaving = self.leaving(handle);
             // An error is that it has ended already.
-            drop(handle.commands.send(Command::Stop));
+            drop(handle.commands.send(Command::Finish(leaving)));
             if let Some(floor) = lifetime.map(|lifetime| handle.floor(lifetime)) {
                 let mut floors = self.floors.lock().unwrap_or_else(PoisonError::into_inner);
                 floors.insert(id.to_owned(), floor);
@@ -3057,6 +3204,24 @@ impl<A: LiveApp> LiveServer<A> {
         }
         drop(sessions);
         self.reap_in_time();
+    }
+
+    /// The session of `handle`, which no client comes to from now on.
+    fn leaving(&self, handle: &SessionHandle) -> Leaving {
+        let page = handle.page.as_ref();
+        let client = handle.client;
+        self.leaving.lock().unwrap_or_else(PoisonError::into_inner).add(client);
+        Leaving {
+            _commands: Arc::clone(&handle.commands),
+            until: Instant::now().checked_add(self.grace),
+            grace: self.grace,
+            page: page.map_or_else(
+                || std::any::type_name::<A::Root>().to_owned(),
+                |page| page.name.clone(),
+            ),
+            _place: ConnectionSlot { connections: Arc::clone(&self.leaving), client },
+            _work: page.map(|page| (page.work)()),
+        }
     }
 
     /// Lets each detached session go at the end of its grace period, also
@@ -3118,21 +3283,29 @@ impl<A: LiveApp> LiveServer<A> {
         });
     }
 
-    /// How many sessions the server holds.
+    /// How many sessions the server holds, with those that nobody comes to any
+    /// more (their client has left, or the server was [drained](Self::drain))
+    /// and that are not done yet with what a person began there. Of those one
+    /// is counted until it has ended.
     #[must_use]
     pub fn sessions(&self) -> usize {
         self.reap();
-        self.sessions.lock().unwrap_or_else(PoisonError::into_inner).len()
+        let sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        sessions.len() + self.leaving.lock().unwrap_or_else(PoisonError::into_inner).all
     }
 
     /// Sets the most sessions held at once (default [`DEFAULT_MAX_SESSIONS`]).
     /// A connection that would start one more is closed without a session;
     /// a reconnect to a session the server still holds is always accepted.
     ///
-    /// Each session has a thread, and one let go or replaced keeps its own a
-    /// little longer: until it is done with what it is at, and with
-    /// `seal_snapshots_once` has written its record (some seconds at most).
-    /// By so many there may be more threads than `max`.
+    /// A session whose client has left is one of them until it is done with
+    /// what a person began there, the grace period at most: nobody gets work
+    /// done for nothing by coming and going.
+    ///
+    /// Each session has a thread, and one let go after its grace period, or
+    /// replaced, keeps its own a little longer: until it is done with what it
+    /// is at, and with `seal_snapshots_once` has written its record (some
+    /// seconds at most). By so many there may be more threads than `max`.
     pub fn set_max_sessions(&self, max: usize) {
         self.max_sessions.store(max, Ordering::SeqCst);
     }
@@ -3162,16 +3335,13 @@ impl<A: LiveApp> LiveServer<A> {
     fn admit(&self, client: Option<IpAddr>) -> Option<ConnectionSlot> {
         let client = client.map(client_bucket);
         let mut connections = self.connections.lock().unwrap_or_else(PoisonError::into_inner);
-        let own = client.and_then(|client| connections.of.get(&client).copied()).unwrap_or(0);
+        let own = client.map_or(0, |client| connections.of(client));
         if connections.all >= self.max_connections.load(Ordering::SeqCst)
             || own >= self.max_connections_per_client.load(Ordering::SeqCst)
         {
             return None;
         }
-        connections.all += 1;
-        if let Some(client) = client {
-            connections.of.insert(client, own + 1);
-        }
+        connections.add(client);
         drop(connections);
         Some(ConnectionSlot { connections: Arc::clone(&self.connections), client })
     }
@@ -3431,11 +3601,8 @@ impl<A: LiveApp> LiveServer<A> {
         // the client comes back, and gets the state its seal has, if it opens.
         if !alive {
             drop(attached);
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
-            )]
-            let _ = sink.send(Message::Close(None)).await;
+            // It may be gone already: there is no one to tell then.
+            drop(sink.send(Message::Close(None)).await);
             return;
         }
         let secret = secret.expose().clone();
@@ -3605,6 +3772,12 @@ impl<A: LiveApp> LiveServer<A> {
     /// gives up ([`LiveClient::failed`]) at a `ws://` address if it came by
     /// `wss://`, or if that is another machine than its own.
     ///
+    /// What a person had begun in a session goes on here to its end, for the
+    /// grace period at most. An application the server is mounted on waits for
+    /// it when it is told to shut down (`AppService::serve`), within
+    /// `Security::shutdown_grace`. On a listener of its own, let the process go
+    /// on until [`sessions`](Self::sessions) is 0.
+    ///
     /// # Errors
     ///
     /// `to` is not among the instances. Nothing is drained then: the server
@@ -3630,7 +3803,11 @@ impl<A: LiveApp> LiveServer<A> {
                 clippy::let_underscore_must_use,
                 reason = "the session thread may already have stopped, and then the command has nothing to act on"
             )]
-            let _ = handle.commands.send(Command::Drain(to.to_owned(), after_ms));
+            let _ = handle.commands.send(Command::Drain(
+                to.to_owned(),
+                after_ms,
+                self.leaving(&handle),
+            ));
         }
         Ok(())
     }
@@ -3648,8 +3825,23 @@ impl<A: LiveApp> LiveServer<A> {
 
 /// The client side: one connection, kept up for as long as there is a clone of
 /// this. When the last one goes, what was done here is sent if the connection
-/// is up, and the connection and its session on the server end. A wait of
-/// [`now`](Self::now) is no clone, and ends with it.
+/// is up, and the connection and its session on the server end: that session
+/// once it is done with what was begun there. A wait of [`now`](Self::now) is
+/// no clone, and ends with it.
+///
+/// What was done last is not sent, and lost, where the connection is not up:
+///
+/// - also between two servers, for as long as one that is
+///   [drained](LiveServer::drain) has the client wait before it goes to the
+///   next;
+/// - where the runtime the client was made on ends with it, as when a program
+///   exits: a task of that runtime sends it, so keep the runtime a moment
+///   longer.
+///
+/// And what is sent last is lost where the server cannot take it just then (its
+/// database is away, with `seal_snapshots_once`), as nobody is there to send it
+/// again. Wait until [`Seen::settled`] before the client goes, where that
+/// matters.
 ///
 /// Migration (2026-12): the connection of a client that was dropped went on for
 /// ever. Keep the client for as long as something shows it, as [`RemoteView`]
@@ -5175,7 +5367,9 @@ mod tests {
     #[test]
     fn a_drained_session_ends_though_an_old_connection_lingers() {
         let (commands, inbox) = Inbox::new();
-        commands.send(Command::Drain("ws://new".into(), 5)).unwrap();
+        commands
+            .send(Command::Drain("ws://new".into(), 5, super::Leaving::of(&commands, None)))
+            .unwrap();
         let (ended, end) = mpsc::channel();
         std::thread::spawn(move || {
             run_session(
@@ -5254,7 +5448,9 @@ mod tests {
         // that nobody takes.
         commands.send(Command::Event(Ok(click()), 51, None)).unwrap();
         settled(&commands);
-        commands.send(Command::Drain("ws://new".into(), 5)).unwrap();
+        commands
+            .send(Command::Drain("ws://new".into(), 5, super::Leaving::of(&commands, None)))
+            .unwrap();
         session.join().unwrap();
         let last: Vec<ServerFrame> =
             std::iter::from_fn(|| frames.blocking_recv()).flatten().collect();
@@ -5295,7 +5491,9 @@ mod tests {
             commands.send(Command::Event(Ok(event), sequence, None)).unwrap();
         }
         settled(&commands);
-        commands.send(Command::Drain("ws://new".into(), 5)).unwrap();
+        commands
+            .send(Command::Drain("ws://new".into(), 5, super::Leaving::of(&commands, None)))
+            .unwrap();
         session.join().unwrap();
         let last = std::iter::from_fn(|| frames.blocking_recv()).flatten().last();
         let Some(ServerFrame::Drain { acknowledged: 2, refused, .. }) = last else {
@@ -5982,6 +6180,7 @@ mod tests {
             expires: 0,
             attachment: 0,
             cut: Arc::default(),
+            page: None,
             room: Arc::new(super::Semaphore::new(super::MAX_WAITING)),
             issued: Arc::new(AtomicU64::new(0)),
             settled: Arc::new(AtomicU64::new(0)),

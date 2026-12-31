@@ -157,6 +157,13 @@ struct ComponentEntry {
     resolved: Option<Box<(u64, Node, bool)>>,
 }
 
+/// Where a pump is: at what is followed (`tracked`) or at what is not, and
+/// whether something changed that was not rendered.
+struct Turn {
+    tracked: bool,
+    changed: bool,
+}
+
 /// Framework-owned keyed component tree.
 ///
 /// Child components are created/reused during `render()`. A child that is
@@ -250,6 +257,9 @@ pub struct ComponentTree {
     logged_lines: Vec<String>,
     /// How many renders in a row ended before the tree settled.
     unsettled: u32,
+    /// The mark of that render, if it was of something followed
+    /// ([`Self::tracking_work`]): then so is the one that goes on with it.
+    unsettled_act: Option<crate::scheduler::Tracked>,
     /// Where the stack was as the running pass over the tree began
     /// ([`stack_position`]).
     stack_from: usize,
@@ -449,6 +459,7 @@ impl ComponentTree {
             render_errors: Vec::new(),
             logged_lines: Vec::new(),
             unsettled: 0,
+            unsettled_act: None,
             stack_from: 0,
             services,
             theme,
@@ -562,6 +573,8 @@ impl ComponentTree {
     /// everything.
     fn render_pass(&mut self, force: bool) -> Result<(), RenderError> {
         self.stack_from = stack_position();
+        let rest = self.unsettled_act.take();
+        let _following = rest.as_ref().map(|_| self.scheduler.following());
         let outcome =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.render_settled(force)));
         // Whatever a boundary contained in this pass has what went with it;
@@ -638,6 +651,7 @@ impl ComponentTree {
         // components that never settle would keep the window busy for good.
         self.unsettled = if settled { 0 } else { self.unsettled.saturating_add(1) };
         if self.retries_render() {
+            self.unsettled_act = self.scheduler.mark();
             self.scheduler.request_resume();
         }
 
@@ -1688,14 +1702,8 @@ impl ComponentTree {
     /// shows the dialog whose key it is, and renders what that changed.
     fn deliver_to(&mut self, owner: ComponentId, event: &Event) {
         self.update_component(owner, event);
-        if !self.message_sink.borrow().is_empty() {
-            self.drain_messages();
-        }
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a render error is kept in `last_render_error`, which the host reads after the pass"
-        )]
-        let _ = self.render_pass(false);
+        let tracked = self.drain_messages();
+        self.render_after(tracked);
     }
 
     /// Where the dialog on top is: of those that are shown, the last in tree
@@ -2309,16 +2317,10 @@ impl ComponentTree {
         // observes the parent's updated state in the same event
         // transaction.
         let had_messages = !self.message_sink.borrow().is_empty();
-        if had_messages {
-            self.drain_messages();
-        }
+        let tracked = self.drain_messages();
 
         if handled || had_messages {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "a render error is kept in `last_render_error`, which the host reads after the pass"
-            )]
-            let _ = self.render_pass(false);
+            self.render_after(tracked);
         }
 
         handled || had_messages
@@ -2485,6 +2487,12 @@ impl ComponentTree {
     /// and pumps again.
     pub fn pump_tasks(&mut self) -> bool {
         let _pumping = self.scheduler.pumping(Rc::clone(&self.local));
+        let before = self.generation;
+        // What is not shown yet, apart from what the tasks do now.
+        let tracked = self.scheduler.take_written() | self.unsettled_act.is_some();
+        if tracked || (self.scheduler.has_tracked_work() && self.stores_changed()) {
+            self.render_after(tracked);
+        }
         // A host-driven executor runs its ready tasks here; one with its
         // own threads has already run them.
         let started = self.scheduler.now();
@@ -2492,36 +2500,37 @@ impl ComponentTree {
             self.scheduler.run_ready();
             self.local.run_ready();
             if !self.has_ready_tasks()
+                || self.scheduler.has_written()
                 || self.scheduler.now().saturating_sub(started) >= PUMP_BUDGET
                 || self.scheduler.input_waiting()
             {
                 break;
             }
         }
+        // What is delivered of one kind, followed or not, is rendered before
+        // what is of the other.
+        let mut turn = Turn { tracked: self.scheduler.take_written(), changed: false };
         // Messages a local task sent through a callback.
-        let had_messages = !self.message_sink.borrow().is_empty();
-        if had_messages {
-            self.drain_messages();
+        while let Some(queued) = self.next_message() {
+            self.turn_to(&mut turn, queued.tracked.is_some());
+            let _following = turn.tracked.then(|| self.scheduler.following());
+            self.deliver(queued.target, queued.message);
+            turn.changed = true;
         }
         let completed = self.scheduler.drain();
         if completed.is_empty() {
             // Local work (a data layer's fetch, say) may have updated a
             // store without delivering a message to anyone.
             // Or an earlier render stopped before the tree settled.
-            if self.stores_changed() || had_messages || self.retries_render() {
-                let before = self.generation;
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "a render error is kept in `last_render_error`, which the host reads after the pass"
-                )]
-                let _ = self.render_pass(false);
-                return self.generation != before;
+            if turn.changed || self.stores_changed() || self.retries_render() {
+                self.render_after(turn.tracked);
             }
-            return false;
+            return self.generation != before;
         }
-        let mut changed = false;
         let mut completed = completed.into_iter();
         while let Some(completed_task) = completed.next() {
+            self.turn_to(&mut turn, completed_task.tracked.is_some());
+            let _following = turn.tracked.then(|| self.scheduler.following());
             // It went with a failure ([`Self::removed`]): this is more of
             // it, cancelled or not.
             if let (Some(removal), Err(payload)) =
@@ -2573,7 +2582,7 @@ impl ComponentTree {
                     }
                     crate::crash::settle_deferred(&text, true);
                     self.fail(target, payload);
-                    changed = true;
+                    turn.changed = true;
                     continue;
                 }
             };
@@ -2581,7 +2590,7 @@ impl ComponentTree {
                 self.deliver(target, message)
             }));
             match delivered {
-                Ok(delivered) => changed |= delivered,
+                Ok(delivered) => turn.changed |= delivered,
                 Err(payload) => {
                     // Not contained: the other results wait for the next
                     // pump rather than being lost.
@@ -2590,15 +2599,34 @@ impl ComponentTree {
                 }
             }
         }
-        if changed || self.stores_changed() || had_messages || self.retries_render() {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "a render error is kept in `last_render_error`, which the host reads after the pass"
-            )]
-            let _ = self.render_pass(false);
-            changed = true;
+        if turn.changed || self.stores_changed() || self.retries_render() {
+            self.render_after(turn.tracked);
+            return true;
         }
-        changed
+        self.generation != before
+    }
+
+    /// Goes on to what is followed (`tracked`), or to what is not: what
+    /// changed so far is rendered first, if it is of the other kind. So a
+    /// clock's next second is not taken for what a person's click began.
+    fn turn_to(&mut self, turn: &mut Turn, tracked: bool) {
+        if turn.tracked == tracked {
+            return;
+        }
+        if std::mem::take(&mut turn.changed) || self.stores_changed() {
+            self.render_after(turn.tracked);
+        }
+        turn.tracked = tracked;
+    }
+
+    /// Renders what changed, by something that is followed (`tracked`).
+    pub(super) fn render_after(&mut self, tracked: bool) {
+        let _following = tracked.then(|| self.scheduler.following());
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a render error is kept in `last_render_error`, which the host reads after the pass"
+        )]
+        let _ = self.render_pass(false);
     }
 
     /// Drains any window-open/close requests queued through
@@ -2747,20 +2775,29 @@ impl ComponentTree {
         }
     }
 
-    fn drain_messages(&mut self) {
+    /// The next message to deliver now: one that may wait is put aside.
+    fn next_message(&mut self) -> Option<QueuedMessage> {
         loop {
-            let next = self.message_sink.borrow_mut().pop_front();
-            let Some(QueuedMessage { target, message, priority }) = next else {
-                break;
-            };
-
-            if priority == crate::scheduler::Priority::Deferrable {
-                self.deferred_messages.push_back(QueuedMessage { target, message, priority });
-                continue;
+            let next = self.message_sink.borrow_mut().pop_front()?;
+            if next.priority != crate::scheduler::Priority::Deferrable {
+                return Some(next);
             }
-            // Every caller renders after draining, whatever changed.
-            self.deliver(target, message);
+            self.deferred_messages.push_back(next);
         }
+    }
+
+    /// Delivers what was sent, and says whether some of it is followed
+    /// ([`Self::tracking_work`]): then so is the render after it.
+    fn drain_messages(&mut self) -> bool {
+        let mut act = false;
+        while let Some(queued) = self.next_message() {
+            let tracked = queued.tracked.is_some();
+            act |= tracked;
+            let _following = tracked.then(|| self.scheduler.following());
+            // Every caller renders after draining, whatever changed.
+            self.deliver(queued.target, queued.message);
+        }
+        act
     }
 
     /// A persisted value for component `owner` under `key` (see

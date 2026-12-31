@@ -737,11 +737,12 @@ pub(crate) struct Inner {
     pub(crate) ends: tokio::sync::broadcast::Sender<String>,
 }
 
-/// One request being answered, until this is dropped.
-struct AtWork(Arc<Inner>);
+/// One request being answered, or other work that a shutdown waits for, until
+/// this is dropped.
+pub(crate) struct AtWork(Arc<Inner>);
 
 impl AtWork {
-    fn new(inner: &Arc<Inner>) -> Self {
+    pub(crate) fn new(inner: &Arc<Inner>) -> Self {
         inner.at_work.send_modify(|count| *count += 1);
         Self(Arc::clone(inner))
     }

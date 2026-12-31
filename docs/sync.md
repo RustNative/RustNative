@@ -423,9 +423,29 @@ let client = LiveConnect::to("wss://live.example.com")
     whoever reaches the listener is served, and a development run says so.
 - **The end.** A `LiveClient` ends with its last clone: it sends what was done,
   if its connection is up, and closes with the code 1000, on which the server
-  lets the session go at once. The browser runtime does so when its page is left
-  for another. Any other end is a lost connection, and the session waits for the
+  lets the session go. The browser runtime does so when its page is left for
+  another. Any other end is a lost connection, and the session waits for the
   grace period.
+- **What was begun when somebody leaves.** The tasks that a person's input began,
+  and those that these begin, run to their end after the person has left, for the
+  grace period at most; what is not done by then is dropped, and the log names
+  the page. Work that must be done whatever happens (the process may end at any
+  time) belongs in a [durable run](durable.md).
+  - What a screen does by itself keeps no session: a clock, a stream
+    (`collect`), a task of `SuspendRule::Defer`, which pauses, and the cache of
+    `rustnative-data`. But a clock that a click started or set back counts as
+    begun by it, and so does a task that every render starts anew: such a session
+    stays for the whole grace period. Give periodic work `SuspendRule::Defer`.
+  - A task of `SuspendRule::Cancel` is cancelled when the person leaves.
+  - What only waits for its time is not waited for, and goes with the session
+    without a word in the log: a mutation of `rustnative-data` that is to be
+    tried again after a failure, and a job of `BackgroundWork` whose constraints
+    do not hold yet.
+  - Such a session takes no input, shows nobody anything, and counts against
+    `set_max_sessions` and `set_max_sessions_per_client` until it ends.
+  - It ends at once where it was known as they left that their right to be there
+    had been withdrawn. Otherwise what they had started runs on, for the grace
+    period at most: a task that needs the right at its end asks for it itself.
 - **A connection that is gone.** Often nothing says so. The server asks a client
   that is silent, and a `LiveClient` a server that is: after 20 s, and it leaves
   the connection when no answer comes within 40 s and the time a slow line needs
@@ -532,6 +552,11 @@ let client = LiveConnect::to("wss://live.example.com")
   unrecorded (logged), so an older one opens once, and the application's own
   `Db::blocking_writer` calls may meet their limit meanwhile. Nothing waits for these
   records: give the process some seconds before it exits.
+  What a person had begun goes on in the old instance ("What was begun when
+  somebody leaves"), and what it changes in the component does not reach the new
+  one. An application the server is mounted on waits for it as it shuts down, for
+  `Security::shutdown_grace` at most; with a listener of its own, wait until
+  `LiveServer::sessions` is 0.
 - **Render mode per subtree.** `Subtree` has four modes:
   - `Static`: rendered once.
   - `ServerInteractive`.
@@ -667,6 +692,10 @@ let client = LiveConnect::to("wss://live.example.com")
     keep it for as long as something shows it, as `RemoteView` does. A client of
     another make that closes with 1000 and means to come back should close with
     another code, or none.
+  - **Migration (layer-solidity, live-input).** A session whose client has left
+    ended there and then, in the middle of a save that its last click had begun.
+    It goes on until that is done, for the grace period at most, and
+    `LiveServer::sessions` counts it until then.
   - **Migration (layer-solidity, live-ways).** `LiveClient::connect` and
     `connect_as` give a `Result`: put a `?` after them. A client of a server on
     another machine needs `wss://` and `LiveConnect::over`, or

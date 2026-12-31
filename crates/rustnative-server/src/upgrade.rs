@@ -11,7 +11,7 @@ use http::{HeaderMap, Method, StatusCode};
 use rustnative_core::{RouteParams, Services};
 use tokio::sync::broadcast;
 
-use crate::app::{AppService, caught};
+use crate::app::{AppService, AtWork, caught};
 use crate::auth::session::Session;
 use crate::body::Body;
 use crate::handler::{Guarded, MethodRouter};
@@ -172,10 +172,32 @@ impl Admission {
         services.with_extension(Arc::new(crate::web::request_info(context, "", "", "")))
     }
 
+    /// What says that work goes on for the connection, also once it has ended:
+    /// for as long as something it returned is kept, the application waits for
+    /// it when it shuts down, as for a request (`Security::shutdown_grace`).
+    /// None once the application is gone.
+    pub fn work(&self) -> impl Fn() -> Option<Working> + Send + Sync + use<> {
+        let app = Arc::downgrade(&self.service.0);
+        move || app.upgrade().map(|app| Working { _work: AtWork::new(&app) })
+    }
+
     /// The sessions somebody signs out of on this instance from here on.
     #[must_use]
     pub fn ends(&self) -> Ends {
         Ends(self.service.0.ends.subscribe())
+    }
+}
+
+/// Work that the application waits for when it shuts down, until this is
+/// dropped ([`Admission::work`]).
+#[must_use = "the application waits for it only while it is kept"]
+pub struct Working {
+    _work: AtWork,
+}
+
+impl std::fmt::Debug for Working {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Working").finish_non_exhaustive()
     }
 }
 

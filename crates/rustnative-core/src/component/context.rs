@@ -28,6 +28,9 @@ pub(crate) struct QueuedMessage {
     pub(crate) target: ComponentId,
     pub(crate) message: Kept<Box<dyn Any>>,
     pub(crate) priority: crate::scheduler::Priority,
+    /// The mark of one that a followed act or task sent
+    /// ([`crate::ComponentTree::tracking_work`]).
+    pub(crate) tracked: Option<crate::scheduler::Tracked>,
 }
 
 /// A window's root component, its type erased, until the application makes
@@ -504,6 +507,7 @@ impl AnimationRequests {
 pub struct Callback<M: 'static> {
     target: ComponentId,
     sink: Rc<RefCell<VecDeque<QueuedMessage>>>,
+    marks: crate::scheduler::Marks,
     _marker: std::marker::PhantomData<fn(M)>,
 }
 
@@ -511,7 +515,12 @@ pub struct Callback<M: 'static> {
 // cloning a callback copies an endpoint, never a message.
 impl<M: 'static> Clone for Callback<M> {
     fn clone(&self) -> Self {
-        Self { target: self.target, sink: Rc::clone(&self.sink), _marker: std::marker::PhantomData }
+        Self {
+            target: self.target,
+            sink: Rc::clone(&self.sink),
+            marks: self.marks.clone(),
+            _marker: std::marker::PhantomData,
+        }
     }
 }
 
@@ -530,8 +539,12 @@ impl<M: 'static> fmt::Debug for Callback<M> {
 }
 
 impl<M: 'static> Callback<M> {
-    pub(crate) fn new(target: ComponentId, sink: Rc<RefCell<VecDeque<QueuedMessage>>>) -> Self {
-        Self { target, sink, _marker: std::marker::PhantomData }
+    pub(crate) fn new(
+        target: ComponentId,
+        sink: Rc<RefCell<VecDeque<QueuedMessage>>>,
+        marks: crate::scheduler::Marks,
+    ) -> Self {
+        Self { target, sink, marks, _marker: std::marker::PhantomData }
     }
 
     /// Queues `message` for delivery to the target component's
@@ -549,6 +562,7 @@ impl<M: 'static> Callback<M> {
             target: self.target,
             message: Kept::new("a message", Box::new(message)),
             priority,
+            tracked: self.marks.mark(),
         });
     }
 }
@@ -676,7 +690,11 @@ impl<M: Send + 'static> ComponentContext<'_, M> {
     /// carries this component's `Message`, the only type it can receive.
     #[must_use]
     pub fn callback(&self) -> Callback<M> {
-        Callback::new(self.parent, Rc::clone(self.tree.message_sink()))
+        Callback::new(
+            self.parent,
+            Rc::clone(self.tree.message_sink()),
+            self.tree.scheduler().marks(),
+        )
     }
 
     /// Spawns `future` on this component's task scope, delivering its

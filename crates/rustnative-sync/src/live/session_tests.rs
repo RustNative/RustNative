@@ -375,6 +375,11 @@ proptest! {
     }
 }
 
+/// A page that no application waits for.
+fn page() -> Arc<Page> {
+    Arc::new(Page { name: "/test".to_owned(), work: Box::new(|| Box::new(())) })
+}
+
 // The answer from the handshake was taken, however long the session's thread
 // was busy meanwhile.
 #[test]
@@ -383,6 +388,7 @@ fn nothing_is_shown_to_somebody_on_an_answer_that_is_old_by_then() {
     let (outbound, mut frames) = async_mpsc::channel(BATCHES);
     let visit = Visit {
         who: "ada".to_owned(),
+        page: page(),
         check: Box::new(|| None),
         at: Instant::now().checked_sub(2 * EVENT_CHECK).unwrap(),
         every: LONGEST_CHECK,
@@ -390,4 +396,93 @@ fn nothing_is_shown_to_somebody_on_an_answer_that_is_old_by_then() {
     talk.tell(Command::Attach(1, outbound, None, Some(visit)));
     talk.settle();
     assert!(frames.blocking_recv().is_none(), "somebody saw it who may not");
+}
+
+/// Its button begins something that never ends.
+struct Endless(bool);
+
+impl Component for Endless {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(false)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::button("begin", "Begin")
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if std::mem::take(&mut self.0) {
+            context.spawn(std::future::pending::<()>());
+        }
+        self.view()
+    }
+    fn update(&mut self, _: Event) {
+        self.0 = true;
+    }
+}
+
+struct EndlessApp;
+
+impl LiveApp for EndlessApp {
+    type Root = Endless;
+    fn root(&self, _: Option<Value>) -> Endless {
+        Endless(false)
+    }
+}
+
+// Who may not be here any more gets nothing done on their way out.
+#[test]
+fn a_session_whose_right_was_withdrawn_ends_in_the_middle_of_what_was_begun() {
+    for withdrawn in [false, true] {
+        let (commands, inbox) = Inbox::new();
+        let (ended, end) = mpsc::channel();
+        std::thread::spawn(move || {
+            run_session(
+                &EndlessApp,
+                Services::default(),
+                None,
+                &mut None,
+                &Scheduler::new(),
+                inbox,
+                Begun::default(),
+            );
+            ended.send(())
+        });
+        let allowed = Arc::new(AtomicBool::new(true));
+        let asked = Arc::clone(&allowed);
+        let visit = Visit {
+            who: "ada".to_owned(),
+            page: page(),
+            check: Box::new(move || asked.load(Ordering::SeqCst).then(|| "ada".to_owned())),
+            at: Instant::now(),
+            every: LONGEST_CHECK,
+        };
+        let (outbound, _frames) = async_mpsc::channel(BATCHES);
+        let tell = |command| commands.send(command).unwrap();
+        // All before it is done with it: a snapshot is answered in its turn.
+        let settle = || {
+            let (reply, answer) = oneshot::channel();
+            tell(Command::Snapshot(reply));
+            answer.blocking_recv().is_ok()
+        };
+        tell(Command::Attach(1, outbound, None, Some(visit)));
+        let click = WireEvent::Click { target: "begin".into() };
+        tell(Command::Event(Ok(click), 1, None));
+        assert!(settle());
+        allowed.store(!withdrawn, Ordering::SeqCst);
+        tell(Command::Check);
+        tell(Command::Detach(Some(1)));
+        tell(Command::Finish(Leaving::of(&commands, None)));
+        if withdrawn {
+            end.recv_timeout(LONG).expect("it goes on for somebody who may not be here");
+        } else {
+            assert!(settle(), "what they began was dropped");
+            tell(Command::Stop);
+            end.recv_timeout(LONG).unwrap();
+        }
+    }
 }

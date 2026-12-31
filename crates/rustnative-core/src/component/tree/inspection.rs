@@ -98,6 +98,7 @@ impl ComponentTree {
             target: id,
             message: crate::panic::Kept::new("a message", message),
             priority: crate::scheduler::Priority::Normal,
+            tracked: None,
         });
         self.drain_messages();
         #[expect(

@@ -417,6 +417,7 @@ impl Poster {
             Ok(Box::new(message)),
             &self.cancelled,
             Some(place),
+            None,
         );
     }
 }
@@ -465,7 +466,7 @@ impl Scheduler {
                 // Offloaded work dropped before it ran: cancelled, settled
                 // with nothing delivered.
                 if !payload.is::<WorkDropped>() {
-                    scheduler.inner.complete(target, Err(payload), &task_cancelled, None);
+                    scheduler.inner.complete(target, Err(payload), &task_cancelled, None, None);
                 }
             }
         }));
@@ -610,6 +611,22 @@ impl Background {
     /// Runs `future` on the UI thread, delivering nothing unless it
     /// panics: that is delivered as any task's panic is.
     pub fn spawn_local(&self, future: impl Future<Output = ()> + 'static) -> TaskHandle {
+        self.spawn_marked(self.scheduler.inner.track(), future)
+    }
+
+    /// [`Self::spawn_local`] for work that nobody waits for to end: a loop
+    /// that asks again every minute, a cache's timer, a listener. A host that
+    /// lets what a person began come to its end before it lets the tree go
+    /// ([`crate::ComponentTree::has_tracked_work`]) does not wait for it.
+    pub fn spawn_upkeep(&self, future: impl Future<Output = ()> + 'static) -> TaskHandle {
+        self.spawn_marked(None, future)
+    }
+
+    fn spawn_marked(
+        &self,
+        tracked: Option<super::Tracked>,
+        future: impl Future<Output = ()> + 'static,
+    ) -> TaskHandle {
         let id = TaskId::next(&self.scheduler.inner.next_id);
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancelled);
@@ -621,7 +638,7 @@ impl Background {
             if flag.load(Ordering::Acquire) {
                 return;
             }
-            let outcome = work.await;
+            let outcome = inner.followed(tracked.as_ref(), work).await;
             // Offloaded work it awaited was dropped: cancelled (V1).
             if dropped_work(&outcome) {
                 return;

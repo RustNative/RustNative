@@ -625,6 +625,9 @@ The message prints the line to write ([web/client-subset.md](web/client-subset.m
     changes.
 - The names of live parts are ASCII letters, digits, `-` and `_`. Any other panics as
   the application is built.
+- `LiveServer::sessions` counts a session whose client has left until what a person
+  had begun there is done, for the grace period at most. Do you wait for 0, in a test
+  or before a process ends? It may take that long now.
 - A client of another make that closes with code 1000 ends its session. A native
   client takes `401` and `403` alone as a final no, and asks again after any other
   answer.

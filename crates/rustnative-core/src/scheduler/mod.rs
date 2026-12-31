@@ -83,6 +83,7 @@ mod queue;
 pub mod supervise;
 pub mod suspend;
 mod timer;
+mod tracked;
 
 #[cfg(feature = "threads")]
 pub use executor::TokioExecutor;
@@ -114,6 +115,7 @@ use crate::identity::ComponentId;
 use crate::lock::{Lock, call_out};
 use crate::panic::{Caught, Kept};
 use supervise::{CatchUnwind, CreditToken};
+pub(crate) use tracked::{Marks, Tracked};
 
 /// Stable identity for one spawned task.
 #[derive(
@@ -305,10 +307,20 @@ impl TaskScope {
         M: Send + 'static,
         F: Future<Output = M> + Send + 'static,
     {
+        self.spawn_marked(self.inner.scheduler.inner.track(), future)
+    }
+
+    /// [`Self::spawn`], followed to its end where it is `tracked`.
+    fn spawn_marked<M, F>(&self, tracked: Option<Tracked>, future: F) -> TaskHandle
+    where
+        M: Send + 'static,
+        F: Future<Output = M> + Send + 'static,
+    {
         let handle = self.inner.scheduler.spawn_with_settlement(
             self.inner.target,
             future,
             self.settlement(),
+            tracked,
         );
         self.register(handle)
     }
@@ -420,6 +432,8 @@ pub(crate) struct CompletedTask {
     /// A collected stream item's place in its collection's window
     /// (L3-F24), given back when this result is delivered or dropped.
     _credit: Option<CreditToken>,
+    /// The mark of a task that is followed to its end ([`tracked`]).
+    pub(crate) tracked: Option<Tracked>,
 }
 
 impl CompletedTask {
@@ -454,6 +468,7 @@ impl SchedulerInner {
         message: Result<Box<dyn Any + Send>, Caught>,
         cancelled: &Arc<AtomicBool>,
         credit: Option<CreditToken>,
+        tracked: Option<Tracked>,
     ) {
         self.push_completed(CompletedTask {
             target,
@@ -462,6 +477,7 @@ impl SchedulerInner {
             outlives_target: false,
             contained: None,
             _credit: credit,
+            tracked,
         });
     }
 
@@ -481,6 +497,7 @@ impl SchedulerInner {
             outlives_target: true,
             contained: Some(contained),
             _credit: None,
+            tracked: None,
         });
     }
 
@@ -658,6 +675,7 @@ struct SchedulerInner {
     next_id: AtomicU64,
     completed: Lock<VecDeque<CompletedTask>>,
     host: Lock<HostSlot>,
+    tracking: tracked::Tracking,
     executor: Arc<dyn Executor>,
 }
 
@@ -787,6 +805,7 @@ impl Scheduler {
                 next_id: AtomicU64::new(1),
                 completed: Lock::new(VecDeque::new()),
                 host: Lock::default(),
+                tracking: tracked::Tracking::new(),
                 executor,
             }),
         };
@@ -907,7 +926,7 @@ impl Scheduler {
         M: Send + 'static,
         F: Future<Output = M> + Send + 'static,
     {
-        self.spawn_with_settlement(target, future, Arc::new(|_| {}))
+        self.spawn_with_settlement(target, future, Arc::new(|_| {}), None)
     }
 
     pub(crate) fn spawn_with_settlement<M, F>(
@@ -915,6 +934,7 @@ impl Scheduler {
         target: ComponentId,
         future: F,
         settled: Arc<dyn Fn(TaskId) + Send + Sync>,
+        tracked: Option<Tracked>,
     ) -> TaskHandle
     where
         M: Send + 'static,
@@ -941,7 +961,7 @@ impl Scheduler {
             // drain time, so a cancelled task's result can never reach the
             // component regardless of exactly when `cancel()` ran relative
             // to this line (see `scheduler_stress` tests below).
-            inner.complete(target, outcome.map(boxed), &task_cancelled, None);
+            inner.complete(target, outcome.map(boxed), &task_cancelled, None, tracked);
         }));
         TaskHandle { id, abort: Arc::from(handle), cancelled, settled }
     }
@@ -962,17 +982,46 @@ impl Scheduler {
         let cancelled = Arc::new(AtomicBool::new(false));
         let inner = Arc::clone(&self.inner);
         let task_cancelled = Arc::clone(&cancelled);
+        let tracked = self.inner.track();
         let settle = SettleOnDrop { settled: Arc::clone(&settled), id };
         let work = CatchUnwind::delivered(future);
         let handle = local.spawn_local(Box::pin(async move {
             let _settle = settle;
-            let outcome = work.await;
+            let outcome = inner.followed(tracked.as_ref(), work).await;
             if supervise::dropped_work(&outcome) {
                 return;
             }
-            inner.complete(target, outcome.map(boxed), &task_cancelled, None);
+            inner.complete(target, outcome.map(boxed), &task_cancelled, None, tracked);
         }));
         TaskHandle { id, abort: Arc::from(handle), cancelled, settled }
+    }
+
+    /// What is spawned on a scope is followed until the guard is dropped
+    /// ([`tracked`]).
+    pub(crate) fn following(&self) -> tracked::Following {
+        self.inner.follow()
+    }
+
+    /// For what sends messages to the components of this scheduler's tree.
+    pub(crate) fn marks(&self) -> Marks {
+        Marks::of(&self.inner)
+    }
+
+    /// The mark of something that belongs to what is followed now.
+    pub(crate) fn mark(&self) -> Option<Tracked> {
+        self.inner.track()
+    }
+
+    pub(crate) fn has_written(&self) -> bool {
+        self.inner.has_written()
+    }
+
+    pub(crate) fn take_written(&self) -> bool {
+        self.inner.take_written()
+    }
+
+    pub(crate) fn has_tracked_work(&self) -> bool {
+        self.inner.has_tracked()
     }
 
     /// A callback that wakes whatever host this scheduler's waker belongs
@@ -1151,6 +1200,7 @@ mod tests {
             Arc::new(move |_| {
                 count.fetch_add(1, Ordering::SeqCst);
             }),
+            None,
         );
         executor.run_until_stalled();
         host.shutdown();
@@ -1264,6 +1314,7 @@ mod tests {
             Arc::new(move |_| {
                 counter.fetch_add(1, Ordering::SeqCst);
             }),
+            None,
         );
         handle.cancel();
         handle.cancel();

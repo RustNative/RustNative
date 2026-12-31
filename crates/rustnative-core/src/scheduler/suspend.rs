@@ -201,11 +201,15 @@ impl TaskScope {
     {
         match rule {
             SuspendRule::Complete => self.spawn(future),
-            SuspendRule::Defer => self.spawn(Gated {
-                future: Box::pin(future),
-                suspension: Arc::clone(&self.inner.suspension),
-                key: None,
-            }),
+            // Not followed to its end: hidden, it comes to none.
+            SuspendRule::Defer => self.spawn_marked(
+                None,
+                Gated {
+                    future: Box::pin(future),
+                    suspension: Arc::clone(&self.inner.suspension),
+                    key: None,
+                },
+            ),
             SuspendRule::Cancel => {
                 let handle = self.spawn(future);
                 let settled = {
