@@ -1093,10 +1093,14 @@ All four realize the core's tree on a host. They share one indicator set (L6.0, 
 > | 2.3 | 2 | 160 levels and not 256, which did not fit a stack of 2 MiB (`crates/rustnative-markup/src/parse.rs`) | — |
 > | 2.4 | 1, 2 | `tools/ratchets/string_errors.py`, with a limit of 0, runs in the lint gate | the snapshots' half, with Task 1.12 |
 > | 3.4 | 3 | `claim` was made private at once, without a release in which it is deprecated | — |
+> | 3.5 | 1 | An ordering that no loom model can turn red has none; `scheduler/models.rs` says what does its work | — |
+> | 3.6 | 2 | The terminal's test of its keys runs on Unix alone (`crates/rustnative-tui/tests/host_traits.rs`) | the terminal on Windows |
+> | 3.10 | 2 | The terminal's services are tested on Unix alone (`crates/rustnative-tui/tests/real_services.rs`) | the terminal on Windows |
 > | 4.2 | 3 | The bar of 90 % is in the weekly job | first run |
 > | 4.4 | 1 | The C# goes to the .NET Framework's compiler, not to `dotnet` | runs with clang and `dotnet` |
 > | 5.2 | 1 | In Node and not in a browser (`client_subset_generated.rs`) | the nightly run |
 > | 6.1 | 2 | On Android an exception is left only where no backend can apply its own policy (`jni_host/mod.rs`) | — |
+> | 6.2 | 1 | The web's map names a reason in place of a test for each capability that no browser test shows (`NOT_SHOWN`, `crates/rustnative-web/tests/capabilities.rs`) | those browser tests |
 > | 6.4 | 1 | The script and the weekly job are written; there is no baseline yet | first run |
 > | 6.6 | 1 | `tools/android-device-test.sh` turns CheckJNI on and stops if that was not taken | first run in CI |
 > | 8.3 | 2 | The scan does not block yet (`tools/gate/zap.py`) | first run, then blocking |

@@ -1278,7 +1278,7 @@ for `query!`. Guides: `docs/server.md` and
   - Access is part of each route's type (`public`, `signed_in`, or
     `authorized::<Policy>`). A route that states none does not compile.
 - **Data**
-  - A pooled, bundled SQLite (`rusqlite` 0.40, without its cache, so no
+  - A pooled, bundled SQLite (`rusqlite` 0.41, without its cache, so no
     duplicate `hashbrown`).
   - `query!` checks SQL against the migrations at compile time and infers
     the row type.

@@ -181,6 +181,21 @@ The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
   `Sessions`, and set `PRINCIPAL_KEY` where the application knows the person.
 - **Live sessions begin afresh once** after the update, as what a mounted server
   sealed before opens no more.
+- **A Live part hands nothing over to its client by itself.** In `Auto` mode the
+  root's state went to the client, all of it readable. Now `LiveApp::handoff` says
+  what goes, and nothing goes by default, so the client's part takes over without
+  the session's state. `Some(state.clone())` is what it was; give only what the
+  person may see:
+
+  ```rust
+  fn handoff(&self, state: &Value) -> Option<Value> {
+      Some(state.clone())
+  }
+  ```
+- **A new Live session starts from no state of the client's.** `LiveApp::root` gets
+  `None`, never the client's JSON. State outlives a restart or a deploy only with
+  `LiveServer::seal_snapshots`, given the key that every instance shares
+  ([sync.md](sync.md)).
 - **Writes that were queued under a bearer token** belong to the words of the
   token's subject. Issue the same person in the same words each time, with no
   time in them. Otherwise a write queued before the update is refused as
@@ -193,6 +208,11 @@ The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
   be opened: …") and not `None`: its key is gone, or it came back from a backup
   without it. Treat that as signed out, and store the secret again. On Linux,
   `put` says "saved" only if the keyring made an item.
+- **A secret in a locked keyring on Linux** is never `None` now. Where `get` or
+  `delete` finds nothing, it asks the person to open the locked keyrings that show
+  none of their items, and is an error if one stays locked. The secret may still be
+  there: ask again later, and store no new one in its place. Code that ends at any
+  error of `get` has to expect this one ([linux.md](linux.md)).
 - **`{:?}` prints no values** of a request, a cookie, a token, a form or a
   configuration, and an error about a URL does not name it. A test or a log that
   compares such text changes.
@@ -352,6 +372,40 @@ The message prints the line to write ([web/client-subset.md](web/client-subset.m
 - A pattern that names a variant of an enum from outside the module, `#[cfg]`
   inside it, a block with a label, a `break` that gives an outer loop its value,
   and a second type with a `view` and an `update`.
+- **Code that did something else in the browser, and said nothing.** It is refused
+  now. Look at what such a page did until now, and at what it stored:
+
+  | Before | Write |
+  |---|---|
+  | `text.contains(\|c: char\| c.is_ascii_digit())` found nothing | `text.chars().any(\|c\| c.is_ascii_digit())` |
+  | `split`, `replace`, `starts_with` and `ends_with` of a closure, a function or an array found nothing | a text, once for each: `text.replace(';', ",").split(',')` |
+  | `list.drain(..2)` took everything | `remove`, `truncate`, `retain`, or `drain(..)` for all |
+  | `collect::<HashSet<_>>()` and `BTreeMap` gave a list with duplicates | a `Vec`, then `sort()` and `dedup()` |
+  | `for c in 'a'..='e'` ran once or never | `for c in "abcde".chars()` |
+  | `a.max(b)` of two vectors gave the greatest element of `a` | `if a < b { b } else { a }` |
+  | `sum::<Option<i32>>()` gave a number | add in a loop, and say what a `None` does; `values.iter().flatten()` leaves it out |
+  | `with_state_style(ControlState::Normal, style)` set nothing | `with_style(style)` |
+  | `let bytes: Vec<u8> = text.into()` stayed a text, `u8::try_from('a')` was an `Err` | build the value; `u32::from(flag)` and the like work |
+
+- **A value whose type the module does not show**, often one from outside it, needs
+  its type first: `let last: u32 = page.last;`. That is so at the end of a range, in
+  `extend`, `chain`, `zip`, `flat_map` and `for`, and with `{:>8}` or `{:.2}`.
+  `collect`, `sum`, `product` and `Default::default()` need theirs written:
+  `sum::<u32>()`.
+- **A value that is written as text before a line says its type**, or compared with a
+  float in a pattern, needs the type where the variable is made: `|x: f32|`, or
+  `let mut last: Option<f32> = None;`. Only an `f32` came out wrong before, so this
+  also refuses code that worked with integers and texts.
+- The function of a `sort_by_key` or `sort_by` writes nothing, also not through a
+  method. Use `sort_by_cached_key`, or record outside the sort.
+- A constant whose computation goes beyond 2^53 - 1 at any step: write the number if
+  it is not beyond that itself. Otherwise count in a larger unit, or compute it on
+  the server.
+- **Some pages show something else without a change**, as the browser does now what
+  Rust does. `list.contains(&x)` was always true for a variable named `x`, and
+  `self.n += self.bump()` lost what `bump` added. An `f32` prints `0.1`, not
+  `0.10000000149011612`. The whole list is in "Migration notes" of
+  [web/client-subset.md](web/client-subset.md).
 
 ### The web's runtime
 
@@ -386,11 +440,16 @@ The message prints the line to write ([web/client-subset.md](web/client-subset.m
   `LiveProps::here("table", props)` in the page.
 - Dropping the last clone of a `LiveClient` ends its connection and its session.
   Keep it for as long as something shows it, as `RemoteView` does.
-- `ClientFrame::Hello` has `protocol` and `env`, `ServerFrame::Welcome` has `protocol`,
-  and `HostFacts` has `traits` and `focused`. `Tree`, `Dom`, `Acknowledged` and
-  `Drain` have `refused`, and `Shortcuts` has `given`. New variants: `Outdated`
-  and `Denied`. `WireNode` has `secret`, and `live::Seen` has `carets`: a view of your own
-  hands them on with `InputRequests::set_arrived_caret_area`.
+- The frames have other fields, for code that builds or matches them:
+  - `ClientFrame::Hello` has `protocol`, `env`, `secret` and `sealed`, and no
+    `snapshot`. `HostFacts` has `traits` and `focused`.
+  - `ServerFrame::Welcome` has `protocol` and `secret`. `Tree` and `Dom` have `sealed`,
+    and `Drain` has it in place of `snapshot`. Those three and `Acknowledged` have
+    `refused`, and `Shortcuts` has `given`.
+  - New variants: `ServerFrame::Acknowledged`, `Caret`, `Outdated` and `Denied`, and
+    `WireEvent::Composition`.
+  - `WireNode` has `secret`. `live::Seen` has `carets`: a view of your own hands them on
+    with `InputRequests::set_arrived_caret_area`.
 - The names of live parts are ASCII letters, digits, `-` and `_`. Any other panics as
   the application is built.
 - A client of another make that closes with code 1000 ends its session. A native
@@ -423,11 +482,16 @@ The message prints the line to write ([web/client-subset.md](web/client-subset.m
 - `MqttClient::incoming` is an `mqtt::Incoming` and `LocalBus::incoming` a
   `bus::Incoming`, with the same `recv` and `try_recv`. `publish` returns when the
   message is written; `publish_confirmed` is new and returns when the broker has it.
-- `MqttLimits` has `max_connecting_per_address`, and `BrokerLimits`
-  `max_anonymous_sessions`. `Packet` has `Unsubscribe` and `UnsubAck`.
-- A client that takes less than 4096 bytes a second over 30 s is cut off, whatever
-  its keep-alive is. When a client takes over an id and asks for a clean session,
-  the older connection ends at once.
+- `MqttLimits` has `max_connecting_per_address` and `min_send_rate`, and
+  `BrokerLimits` `max_anonymous_sessions`. `Packet` has `Unsubscribe` and `UnsubAck`.
+- **A client that takes less than `MqttLimits::min_send_rate`**, 4096 bytes a second
+  by default, over 30 s in which a write waits for it, is cut off, whatever its
+  keep-alive is. A quiet one is not. Do you send large messages to devices on slow
+  lines? Set it well below the speed of the slowest line. Otherwise such a device is
+  cut off in each connection and never gets the message ([sync.md](sync.md)). `0`
+  still cuts off a client that takes nothing at all.
+- When a client takes over an id and asks for a clean session, the older
+  connection ends at once.
 - `LocalHub` drops a silent member at its timeout by itself, and publishes the new
   list. Such a member has to `join` again.
 
@@ -437,6 +501,15 @@ The message prints the line to write ([web/client-subset.md](web/client-subset.m
   `DELETE` in one no longer takes rows of other tables with it. Change those rows in
   the same migration. `diff` refuses a new `NOT NULL` column without a default, and
   `db::Unalterable` has `possible_renames` ([server.md](server.md)).
+- **`Db::run` and `Db::get` only read.** A write through them compiles, and SQLite
+  refuses it when it runs. Write through `Db::write` or `Db::transaction`
+  ([server.md](server.md), "Migration notes").
+- Code that names `rusqlite` types beside the framework's needs `rusqlite` 0.41: they
+  are in the work given to `Db` and to a workflow's `transactional_step`, in what a
+  `query!` runs on, and in `Migrations::apply`. Cargo takes one version of SQLite in
+  a build, so an older `rusqlite` beside it does not resolve. `db::rusqlite` is the
+  framework's own, with no version for you to keep.
+- `push::encrypt_with` takes the `SecretKey` of `p256` 0.14.
 - `Jobs::run` leaves jobs that are still due in the queue at shutdown.
 - `LocalAdapter::promote` to less than 100 percent is refused where no other
   revision can serve the rest (`DeployError::NoOther`).
@@ -448,14 +521,19 @@ The message prints the line to write ([web/client-subset.md](web/client-subset.m
   `privacy-manifest.json`, `resources` is `development_resources`, and `telemetry` is
   an object. In `dependency-inventory.json`, `source` is `crates.io`.
 
+### Stored data
+
+- `Planned::from`, in what `Migrations::dry_run` answers, is an `Option<u32>`. `None`
+  says that the store could not read the key, and `outcome` says why.
+
+The rest: [data.md](data.md), and `rustnative_data`'s crate documentation.
+
 ### Durable work
 
 - `LocalEngine::signal` and `WorkflowEngine::signal_raw` answer `Signalled`. A signal
   that no execution can take is `Refused` and not kept, so start the execution first.
 - `edge::EdgeRequest` has a `key`, and `edge::answer` returns an `EdgeAnswer` whose
   `headers` must be sent. An `AlarmClock` of your own implements `noted` and `note`.
-- `Planned::from` is an `Option<u32>`. `None` says that the store could not read the
-  key, and `outcome` says why.
 - `supervise` and `spawn_supervised`, and an error boundary, give all restarts back
   after a run that was long enough. `supervise`'s history keeps its last 64 events.
 
@@ -494,8 +572,8 @@ framework's own tables from before with other columns is refused
 
 ## Where the rest stands
 
-Each crate's documentation has "Migration" sections at its head, with every change of
-that crate. These pages have their own:
+Where a crate has notes of its own, they are in its documentation under "Migration",
+at the head of the crate or of the module they are about. These pages have their own:
 
 | Page | What |
 |---|---|
