@@ -9,7 +9,7 @@ name: CI
 # surface of `rustnative-windows` (errors, the `Platform` trait impl
 # signature, service traits). `test-windows` (a real Windows runner) is what
 # builds and tests the real Win32 window backend; the Linux-hosted
-# `windows-cross-wine` signal runs non-blocking (quarantined) beside it.
+# `windows-cross-wine` says beside it that the workspace builds for windows-gnu.
 #
 # A push starts it on master alone. A branch is checked by its pull request,
 # or by hand (`workflow_dispatch`): with every push, a pull request from a
@@ -718,16 +718,12 @@ jobs:
     # core's own tests pass under Wine. Says nothing of how the backend
     # behaves: it runs none of its tests, which `test-windows` does
     # (`tools/windows-cross-test.sh` has the reason).
-    # It was commented out as "not working properly" on Actions; it is back,
-    # quarantined (`tools/ratchets/quarantine.toml`), so its failures are
-    # visible and owned instead of invisible (L11-F5).
     #
     # RUSTFLAGS is cleared: the workflow's `-D warnings` would otherwise
     # apply to `-Z build-std`'s compilation of `core`/`alloc`/`std`.
     name: Windows cross-compile + the core's tests under Wine (ubuntu, fast signal)
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    continue-on-error: true
     env:
       RUSTFLAGS: ""
     steps:

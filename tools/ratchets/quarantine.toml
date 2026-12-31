@@ -28,13 +28,6 @@ reason = "new (U23, task 1.4): blocking after a week of green runs"
 
 [[gate]]
 workflow = "ci.yml"
-job = "windows-cross-wine"
-owner = "omar"
-expires = 2027-01-31
-reason = "re-enabled (L11-F5) after being commented out as not working on Actions; it runs the core's tests under Wine, which were green in its last run, and clippy, which was not: blocking after the first green run, or renew"
-
-[[gate]]
-workflow = "ci.yml"
 job = "apple-tui-tests"
 owner = "omar"
 expires = 2027-01-31

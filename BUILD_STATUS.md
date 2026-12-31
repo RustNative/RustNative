@@ -3085,9 +3085,6 @@ Genuinely open, and deliberately so:
 - **A full UI Automation provider.** The accessibility bridge annotates
   standard controls; custom, non-`HWND`-backed semantic nodes will need a
   real provider. The audit explicitly scopes this as future work.
-- **The `windows-cross-wine` CI job is commented out.** It did not work
-  reliably on GitHub Actions. The real `windows-latest` job covers what
-  matters; `tools/windows-cross-test.sh` still works locally.
 - **Drag-and-drop, system share, and system-appearance notifications**
   remain portable contracts only, and are not advertised as supported
   capabilities, so no application can depend on them by accident.
