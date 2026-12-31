@@ -2514,6 +2514,89 @@ async fn a_part_shown_from_its_session_again_tells_its_caret_again() {
     assert_eq!(carets(&mut tree).await, told);
 }
 
+/// Each kind of control with a value, one to change and one to read.
+fn controls_to_read() -> Vec<Node> {
+    const NAMES: [&str; 2] = ["Red", "Green"];
+    let mut controls = Vec::new();
+    for read_only in [false, true] {
+        let key = |kind: &str| format!("{kind}-{}", if read_only { "held" } else { "open" });
+        let day = rustnative_core::CalendarDate::new(2026, 12, 31).unwrap();
+        let both = [
+            Node::text_input(key("text"), "ab"),
+            Node::text_input(key("masked"), "ab").masked(true),
+            Node::multiline_text(key("multiline"), "a\nb"),
+            Node::spinner(key("number"), 5, 0, 10),
+            Node::checkbox(key("checkbox"), "Agree", true),
+            Node::radio(key("radio"), "This one", true),
+            Node::toggle(key("toggle"), "On", true),
+            Node::slider(key("slider"), 5, 0, 10),
+            Node::select(key("select"), NAMES, Some(0)),
+            Node::list_box(key("list"), NAMES, Some(0)),
+            Node::date_picker(key("date"), day),
+        ];
+        controls.extend(both.map(|node| {
+            let info = node.accessibility().clone().read_only(read_only);
+            node.with_accessibility(info)
+        }));
+    }
+    controls
+}
+
+struct Record(());
+
+impl Component for Record {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(())
+    }
+    fn props(&self) -> &() {
+        &self.0
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("record", controls_to_read())
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+struct RecordApp;
+
+impl LiveApp for RecordApp {
+    type Root = Record;
+    fn root(&self, _: Option<Value>) -> Record {
+        Record(())
+    }
+}
+
+// Second pass 5: a session's read-only field was one to write in on a native
+// client. What a host makes of such a node, and tells a screen reader, is the
+// shared suites' (`assistive_technology_is_told_what_is_read_only`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_native_client_shows_a_sessions_read_only_controls_as_such() {
+    let (_server, url) = server_for(RecordApp, Duration::from_secs(30)).await;
+    let client = LiveClient::connect(&url).unwrap();
+    until("the first tree", || client.view().is_some()).await;
+    let whole = ComponentTree::new(rustnative_sync::live::RemoteView::new(client.clone()));
+    let part = ComponentTree::new(Screen::new(SubtreeProps {
+        name: "record".into(),
+        mode: RenderMode::ServerInteractive,
+        client: client.clone(),
+        modules: ClientModules::new(),
+    }));
+    for (tree, what) in [(whole, "a window"), (part, "a part")] {
+        let mut told = Vec::new();
+        tree.view().visit(&mut |node, _, _| {
+            let key = rustnative_core::wire::arrived_key(node.id()).unwrap_or_default();
+            if key.ends_with("-held") || key.ends_with("-open") {
+                told.push((key.ends_with("-held"), node.accessibility().is_read_only()));
+            }
+        });
+        assert_eq!(told.len(), 22, "{what} shows every control");
+        assert!(told.iter().all(|(held, told)| held == told), "{what}: {told:?}");
+    }
+}
+
 /// A message with a number, in German.
 struct Mailbox;
 impl Component for Mailbox {
