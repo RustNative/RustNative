@@ -1675,11 +1675,12 @@ ran `rustup update` is not a verdict.
 Performance claims are numbers, and the numbers live in `budgets/`. See
 `budgets/SCHEMA.md`.
 
-**PRF-1 — Every target has a budget file, enforced on every push.** Cold
-start, input latency, frame times, resident memory, artifact size, payload,
-edge fuel, and build time are measured against `budgets/<target>.toml`. A
-measurement over `max × (1 + tolerance)` fails the build. An unbudgeted
-measurement and an unmeasured key both fail.
+**PRF-1 — Every target has a budget file, enforced on every push to
+master and every pull request.** Cold start, input latency, frame times,
+resident memory, artifact size, payload, edge fuel, and build time are
+measured against `budgets/<target>.toml`. A measurement over
+`max × (1 + tolerance)` fails the build. An unbudgeted measurement and an
+unmeasured key both fail.
 - *Enforcement:* E3, `rustnative bench --check` in the `budgets` CI job
   **[Enforced]**.
 

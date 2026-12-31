@@ -11,8 +11,8 @@ measure GTK on, so it is run on the reference machine), `headless.toml`,
 backend, measured by `examples/tui-bench` on its synthetic terminal). `rustnative bench --target <target>`
 measures the target and compares the results with its file. With `--check`,
 the command fails when a measurement is over budget, just as a failing test
-fails the build. CI runs it on every push (`.github/workflows/ci.yml`, job
-`budgets`).
+fails the build. CI runs it on every push to master and every pull request
+(`.github/workflows/ci.yml`, job `budgets`).
 
 ```toml
 schema = 2

@@ -111,7 +111,7 @@ Every layer is checked against all fourteen aspects. A layer section lists only 
 | **M0** | Opinion / review only | "unsafe is localized" |
 | **M1** | A manual procedure someone can run | the Windows screen-reader pass (`docs/conformance/windows-screen-reader-pass.md`) |
 | **M2** | An automated check that exists but is not run on every change | Linux GTK budgets (reference machine only) |
-| **M3** | An automated check run in CI on every push | `cargo test --workspace` |
+| **M3** | An automated check run in CI on every push to master and every pull request | `cargo test --workspace` |
 | **M4** | M3, and it cannot regress (gate or ratchet), with known noise | `rustnative bench --check` with `tolerance` |
 | **M5** | M4, and adversarial/continuous: it searches for failures rather than replaying known cases (fuzzing, property tests with shrinking, mutation testing, sanitizers, soak) | `rustnative-core/tests/property_tests.rs` (partially: run in CI, but at the default 256 cases) |
 
@@ -1044,7 +1044,7 @@ All four realize the core's tree on a host. They share one indicator set (L6.0, 
 
 **Q3:** every other layer's E4 rung is only as real as this layer's CI; a gate that exists only in a developer's tool folder is E1.
 
-**Q4:** L11.1: 1 gate definition; L11.2: ≤ 1 day; L11.3: ≤ 60 min; L11.5: dry-run green on every push.
+**Q4:** L11.1: 1 gate definition; L11.2: ≤ 1 day; L11.3: ≤ 60 min; L11.5: dry-run green on every push to master.
 
 **Q5/Q6:** GitHub Actions; required status checks on `master` (branch protection — **user decision**, since the repo convention is direct commits to master: protection with "required checks" still allows direct pushes by admins; recommend enabling required checks for non-admin pushes). E1 → **E4**.
 
@@ -2049,7 +2049,7 @@ fn a_javascript_address_never_becomes_a_link() {
 - [x] Lambda/WAGI emulator request/response fixtures from the providers' published examples.
 - [x] Commit per step.
 
-### Task 9.4: Release pipeline dry-run on every push; security policy (L11.5–L11.7)
+### Task 9.4: Release pipeline dry-run on every push to master; security policy (L11.5–L11.7)
 
 - [x] `cargo publish --dry-run` per crate in dependency order (script derives order from `cargo metadata`); `cargo package --list` reviewed for stray files (a test asserting no `target/`, `*.log`, `*.stackdump` in any package list; `*.stackdump` is already gitignored).
 - [x] `SECURITY.md`: GitHub private vulnerability reporting as the channel (user enables it in repository settings — **user action**).

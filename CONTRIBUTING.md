@@ -22,6 +22,9 @@ as a whole, `doc`, `msrv` and `deny` one by one, and `gate-android.sh` the
 same way. The `repeated` step fails when a workflow writes one of those
 commands out again.
 
+CI runs for each push to master and for each pull request, not for a branch
+without one: start it there by hand (Actions, CI, Run workflow).
+
 It runs from Git Bash on Windows and from any Linux shell, prints one line
 per step, and keeps each step's full output in `target/gate/`. On Linux the
 GTK backend's tests run under `tools/linux-session.sh`, once per display

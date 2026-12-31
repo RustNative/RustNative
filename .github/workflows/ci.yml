@@ -10,8 +10,14 @@ name: CI
 # signature, service traits). `test-windows` (a real Windows runner) is what
 # builds and tests the real Win32 window backend; the Linux-hosted
 # `windows-cross-wine` signal runs non-blocking (quarantined) beside it.
+#
+# A push starts it on master alone. A branch is checked by its pull request,
+# or by hand (`workflow_dispatch`): with every push, a pull request from a
+# branch of this repository, as each of Dependabot's is, ran all jobs twice,
+# and a release's tag ran them again for a commit that master had checked.
 on:
   push:
+    branches: [master]
   pull_request:
   workflow_dispatch:
 

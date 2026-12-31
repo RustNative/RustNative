@@ -1323,7 +1323,8 @@ shipped target: `budgets/windows.toml`, `linux.toml`, `android.toml`,
 `budgets/SCHEMA.md` — not from adjectives. `rustnative bench --target
 <target>` measures them, and `--check` fails the build on a regression beyond
 each key's declared noise. CI checks the Windows, Linux, Web, serverless, and
-headless budgets on every push, and the Android budgets on the emulator. A documentation test
+headless budgets on every push to master and every pull request, and the
+Android budgets on the emulator. A documentation test
 (`rustnative-conformance/tests/doc_claims.rs`) rejects a performance claim in
 this README or `docs/` that does not point at a budget.
 
