@@ -174,7 +174,7 @@ job = "mutants-diff"
 step = "everything else that changed (report only)"
 owner = "omar"
 expires = 2027-03-31
-reason = "report only by design (task 1.8): only the security-critical set is to block; the translator's two parts measured nothing on 97c3b873a, as their build failed (OWED.md); renew once the survivors reported here have been looked at"
+reason = "report only by design (task 1.8): only the security-critical set is to block; the translator's two parts measured nothing on 97c3b873a, as their build failed (mended, not seen in CI yet); renew once the survivors reported here have been looked at"
 
 [[gate]]
 workflow = "ci.yml"

@@ -34,8 +34,8 @@ first run's figure. A job's `timeout-minutes` caps it whatever the estimate says
 
 | Job | Minutes | Source |
 | --- | --- | --- |
-| build + test (windows), in two parts | ~45 each | estimate. In one job it took 74.2 and 76.4 (runs 52991045952 and 53008590741): the check 2, the tests' build 12, the tests 49 (command 12, web 9, server 8, conformance 6, the native backend 5), the interactive ones 9, clippy 2 |
-| build + test (ubuntu) | 41.5 | measured |
+| build + test (windows), in two parts | 41.0, 38.2 | measured: run 53026212630 (2026-12-31), the command, web and server crates first; of the tests' steps 35.4 and 27.5, of the interactive ones 3.9 and 5.0. In one job it took 74.2 and 76.4 (runs 52991045952 and 53008590741) |
+| build + test (ubuntu) | 32.5–41.5 | measured |
 | Android backend (emulator, API 35) | 23.8 | measured |
 | Android backend (emulator, API 26) | 11.8 | measured |
 | mutants on changed lines (11 parts, 8 at a time) | 0–120 | depends on the diff, which is that of all the commits pushed; the longest part took 21.7. Estimate: a minute a mutant without the browser tests, against the three measured with them (575 mutants, 2026-12-30). A part stops at 100 and says how many it did not reach: then divide its set into more |
@@ -53,9 +53,9 @@ first run's figure. A job's `timeout-minutes` caps it whatever the estimate says
 | public API snapshots (U26) | 3.4 | measured: run 52991045952 (2026-12-31) |
 
 Wall clock is the slowest job, once it has a runner. That was the Windows job,
-over the hour, so it runs in two parts now; Ubuntu's 42 minutes come next. The
-jobs run in parallel, so the 20 fuzz legs and the matrix jobs cost slots, and
-wall time where a job waits for one.
+over the hour, so it runs in two parts now, of about 40 minutes, as long as
+Ubuntu's. The jobs run in parallel, so the 20 fuzz legs and the matrix jobs
+cost slots, and wall time where a job waits for one.
 
 ### Nightly (`nightly.yml`, every day) — bound 6 h wall clock
 
