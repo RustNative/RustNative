@@ -88,7 +88,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::db::{
-    Db, DbError, OwnTables, again_while, again_while_locked, is_locked, transaction_while_locked,
+    Db, DbError, OwnTables, again_while, again_while_locked, is_locked, still_open,
+    transaction_while_locked,
 };
 
 /// What a job's run can see.
@@ -755,13 +756,15 @@ impl Jobs {
     ///
     /// # Errors
     ///
-    /// As [`Self::enqueue`].
+    /// As [`Self::enqueue`], or `transaction` is over already: SQLite rolled
+    /// it back at an error that was not passed on.
     pub fn enqueue_in<J: Job>(
         &self,
         transaction: &rusqlite::Transaction<'_>,
         job: &J,
         idempotency_key: Option<&str>,
     ) -> Result<bool, DbError> {
+        still_open(transaction)?;
         Ok(self.entry(job, idempotency_key)?.insert(transaction)?)
     }
 

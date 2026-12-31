@@ -2084,3 +2084,76 @@ async fn nothing_goes_on_behind_what_was_dropped_as_it_waited_to_read() {
         assert_eq!(steps, 0, "a step: {step}");
     }
 }
+
+/// Notes an effect in a transaction, which is over the first time before the
+/// work is: how, its input says.
+struct Overdone(Arc<AtomicU32>);
+
+#[async_trait::async_trait]
+impl Workflow for Overdone {
+    const KIND: &'static str = "overdone";
+    type Input = String;
+    type Output = ();
+
+    async fn run(&self, context: &mut WorkflowContext, over: String) -> Result<(), WorkflowError> {
+        let runs = Arc::clone(&self.0);
+        let work = move |transaction: &rusqlite::Transaction<'_>| {
+            let first = runs.fetch_add(1, Ordering::SeqCst) == 0;
+            transaction.execute("INSERT INTO effects (id) VALUES (1)", [])?;
+            match over.as_str() {
+                "ended" if first => transaction.execute_batch("ROLLBACK")?,
+                "a full disk" if first => {
+                    let pages = "PRAGMA page_count";
+                    let pages: u32 = transaction.query_row(pages, [], |row| row.get(0))?;
+                    transaction.execute_batch(&format!("PRAGMA max_page_count = {pages}"))?;
+                    let large = "INSERT INTO effects (large) VALUES (zeroblob(1000000))";
+                    let refused = transaction.execute(large, []).unwrap_err();
+                    assert_eq!(refused.sqlite_error_code(), Some(rusqlite::ErrorCode::DiskFull));
+                    transaction.execute_batch("PRAGMA max_page_count = 1000000")?;
+                }
+                "refused" => {
+                    transaction.execute("INSERT OR ROLLBACK INTO effects (id) VALUES (1)", [])?;
+                }
+                _ => {}
+            }
+            Ok(())
+        };
+        context.transactional_step("note", work).await
+    }
+}
+
+// The step was recorded alone, as done, and what it did was gone: the next run
+// took it for done. One that said that it failed was run again and again.
+#[tokio::test]
+async fn a_step_whose_transaction_was_over_is_not_recorded_as_done() {
+    for (case, over) in ["ended", "a full disk", "refused"].into_iter().enumerate() {
+        let clock = Arc::new(AtomicU64::new(1_000_000));
+        let db = Db::memory(&format!("workflow-overdone-{case}"), 2).unwrap();
+        let effects = "CREATE TABLE effects (id INTEGER PRIMARY KEY, large BLOB)";
+        db.write(move |connection| Ok(connection.execute_batch(effects)?)).await.unwrap();
+        let runs = Arc::new(AtomicU32::new(0));
+        let engine = LocalEngine::new(db.clone())
+            .unwrap()
+            .with_clock(Arc::clone(&clock))
+            .register(Overdone(Arc::clone(&runs)));
+        let stored = || {
+            let stored = "SELECT (SELECT COUNT(*) FROM effects), COUNT(*) FROM _workflow_steps
+                 WHERE ok";
+            let row = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?));
+            db.get().unwrap().query_row::<(u32, u32), _, _>(stored, [], row).unwrap()
+        };
+        engine.start::<Overdone>("one", &over.to_owned()).await.unwrap();
+        engine.run_until_idle().await;
+        assert_eq!(stored(), (0, 0), "{over}");
+        clock.fetch_add(3_600_000, Ordering::SeqCst);
+        engine.run_until_idle().await;
+        let status = engine.status("one").unwrap().unwrap();
+        if over == "refused" {
+            assert!(matches!(status, Status::Failed(_)), "{over}: {status:?}");
+            assert_eq!((stored(), runs.load(Ordering::SeqCst)), ((0, 0), 1), "{over}");
+        } else {
+            assert_eq!(status, Status::Completed("null".into()), "{over}");
+            assert_eq!((stored(), runs.load(Ordering::SeqCst)), ((1, 1), 2), "{over}");
+        }
+    }
+}

@@ -29,7 +29,9 @@ use crate::supervise::unwound;
 use rusqlite::OptionalExtension as _;
 use rustnative_core::panic::catch_async;
 use rustnative_server::RequestScope;
-use rustnative_server::db::{Db, DbError, OwnTables, again_while_locked, transaction_while_locked};
+use rustnative_server::db::{
+    Db, DbError, OwnTables, again_while_locked, still_open, transaction_while_locked,
+};
 use rustnative_server::jobs::heartbeat_until;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -234,12 +236,14 @@ impl EventRunner {
     ///
     /// # Errors
     ///
-    /// SQLite refused.
+    /// SQLite refused, or `transaction` is over already: SQLite rolled it back
+    /// at an error that was not passed on.
     pub fn publish_in(
         &self,
         transaction: &rusqlite::Transaction<'_>,
         event: &EventEnvelope,
     ) -> Result<bool, DbError> {
+        still_open(transaction)?;
         Ok(insert(transaction, &event.id, &encoded(event)?)?)
     }
 

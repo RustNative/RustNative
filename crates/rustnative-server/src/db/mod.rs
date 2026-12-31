@@ -698,6 +698,27 @@ impl Db {
     }
 }
 
+/// An error if `transaction` is over. SQLite rolls one back by itself on some
+/// errors (a full disk), and the statements behind that are each stored alone.
+/// Ask it of a transaction that an application's own work was in, before
+/// something is stored that is to stand or fall with that work.
+///
+/// # Errors
+///
+/// [`DbError::Refused`]: it is over.
+// Public for the framework's own crates (durable), not for applications.
+#[doc(hidden)]
+pub fn still_open(transaction: &rusqlite::Transaction<'_>) -> Result<(), DbError> {
+    if transaction.is_autocommit() {
+        return Err(DbError::Refused(
+            "the transaction was over before its work was: SQLite rolled it back at an error, \
+             or the work ended it"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Adds each of `columns` (a name and its SQL definition) that `table`
 /// lacks: how the framework's own tables gain columns in place, keeping
 /// the rows a previous version wrote. A definition is SQL as written, so

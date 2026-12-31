@@ -71,7 +71,9 @@ use rusqlite::types::Value;
 use rustnative_core::AppError;
 use rustnative_core::panic::catch_async;
 use rustnative_server::RequestScope;
-use rustnative_server::db::{Db, DbError, OwnTables, again_while_locked, transaction_while_locked};
+use rustnative_server::db::{
+    Db, DbError, OwnTables, again_while_locked, still_open, transaction_while_locked,
+};
 use rustnative_server::jobs::{Jobs, heartbeat};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -502,7 +504,11 @@ impl WorkflowContext {
     /// # Errors
     ///
     /// `work` failed (nothing of it is committed; the failure is recorded),
-    /// or the run is over, as for [`Self::step`]; so it is if `work` panics.
+    /// or the run is over, as for [`Self::step`]; so it is if `work` panics, or
+    /// succeeds though its transaction is over: SQLite rolls one back by
+    /// itself on some errors (a full disk), so pass on the errors of its
+    /// statements. The step is not recorded then, and runs again. `work` is
+    /// not to end the transaction itself.
     pub async fn transactional_step<T, F>(
         &mut self,
         name: &str,
@@ -540,6 +546,8 @@ impl WorkflowContext {
             Ok(match work(&transaction) {
                 Ok(value) => match step.encoded(&value) {
                     Ok(text) => {
+                        // Alone, the record would say that what is gone was done.
+                        still_open(&transaction)?;
                         let recorded = record(&text, true)?;
                         if recorded.is_ok() {
                             transaction.commit()?;
@@ -549,7 +557,8 @@ impl WorkflowContext {
                     Err(error) => Err(error),
                 },
                 Err(error) => {
-                    transaction.rollback()?;
+                    // Unless the error it met has done that already.
+                    transaction.finish()?;
                     record(&error.to_string(), false)?.and(Err(WorkflowError::Failed(error)))
                 }
             })
@@ -1004,13 +1013,15 @@ impl LocalEngine {
     ///
     /// # Errors
     ///
-    /// As [`Self::start`].
+    /// As [`Self::start`], or `transaction` is over already: SQLite rolled it
+    /// back at an error that was not passed on.
     pub fn start_in<W: Workflow>(
         &self,
         transaction: &rusqlite::Transaction<'_>,
         id: &str,
         input: &W::Input,
     ) -> Result<(), WorkflowError> {
+        still_open(transaction)?;
         insert(transaction, W::KIND, id, &encode(input, || "the input".into())?)?;
         Ok(())
     }

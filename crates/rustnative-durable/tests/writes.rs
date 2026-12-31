@@ -168,6 +168,23 @@ async fn an_event_and_an_execution_are_stored_with_their_order_or_not_at_all() {
     }
 }
 
+// The order was rolled back, and its event and execution were stored alone.
+#[tokio::test]
+async fn an_event_and_an_execution_are_not_stored_once_their_transaction_is_over() {
+    let db = Db::memory("writes-outbox-over", 2).unwrap();
+    let runner = events(&db, &Arc::default()).unwrap();
+    let engine = LocalEngine::new(db.clone()).unwrap().register(Approve);
+    let scope = RequestScope::default();
+    let placed = db.transaction(&scope, move |transaction| {
+        transaction.execute_batch("ROLLBACK")?;
+        assert!(runner.publish_in(transaction, &event("e")).is_err());
+        assert!(engine.start_in::<Approve>(transaction, "e", &()).is_err());
+        Ok(())
+    });
+    assert!(placed.await.is_err());
+    assert_eq!((everything(&db, "_events").1, everything(&db, "_workflows").1), (0, 0));
+}
+
 /// Pays, does not wait for it, and ships.
 struct Impatient(Db);
 

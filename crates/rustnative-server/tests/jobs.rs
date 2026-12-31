@@ -1034,6 +1034,21 @@ async fn an_order_and_its_job_are_stored_together_or_not_at_all() {
     assert_eq!(stored(), (1, vec![r#"{"order":1}"#.to_owned()]));
 }
 
+// The order was rolled back, and its job was stored alone.
+#[tokio::test]
+async fn a_job_is_not_stored_once_its_orders_transaction_is_over() {
+    let db = Db::memory("jobs-outbox-over", 2).unwrap();
+    let jobs = Jobs::new(db.clone()).unwrap().register::<Ships>();
+    let scope = RequestScope::default();
+    let placed = db.transaction(&scope, move |transaction| {
+        transaction.execute_batch("ROLLBACK")?;
+        assert!(jobs.enqueue_in(transaction, &Ships { order: 1 }, None).is_err());
+        Ok(())
+    });
+    assert!(placed.await.is_err());
+    assert_eq!(orders_shipped(&db), Vec::<String>::new());
+}
+
 static BUSY_RUNS: AtomicU32 = AtomicU32::new(0);
 static BUSY_ENOUGH: Semaphore = Semaphore::const_new(0);
 

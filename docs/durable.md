@@ -41,7 +41,9 @@ engine.signal("order-42", "approve", &true).await?;
 - **Exactly once.**
   - `transactional_step` commits the step's database effect together with
     its journal entry. Its work runs on the database's own thread, so it
-    owns what it uses.
+    owns what it uses. Pass on the errors of its statements: at some of them
+    (a full disk) SQLite rolls the whole transaction back, and a step that
+    succeeds all the same is not recorded, and runs again.
   - `step` covers effects outside the database. It gives the work an
     idempotency key (`execution:position`) to pass to the system it calls,
     so a retry after a crash repeats the same key. This stays true
