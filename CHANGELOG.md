@@ -12,7 +12,8 @@ state of the repository finds what to change, with the code before and after,
 in `docs/migration.md`. Every application meets the first three:
 
 - `Platform::run` takes the application itself: `run(application)` in place of
-  `run(&mut application)`. The codemod for it is not written yet.
+  `run(&mut application)`. The codemod for it is not written yet. Beside it,
+  `AppIdentity::new` and `with_app_id` check the id and need a `?`.
 - A padding, a gap and a bound are `u32`, and a margin is a `Margin`, which may
   be negative.
 - Errors have types. No public function answers with a `String` for an error.

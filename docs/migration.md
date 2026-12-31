@@ -27,21 +27,27 @@ theme.
 ```rust
 // before, on every platform
 let mut application = Application::new(Root::new(()), Window::new("Notes", size));
-HostPlatform::new().with_app_id(APP_ID)?.run(&mut application)?;
+HostPlatform::new().with_app_id(APP_ID).run(&mut application)?;
 
 // after
 let application = Application::new(Root::new(()), Window::new("Notes", size));
 HostPlatform::new().with_app_id(APP_ID)?.run(application)?;
 ```
 
-A project that `rustnative new` made has two such lines in `src/lib.rs`:
+The application's id is checked as it is given, so `with_app_id` and
+`AppIdentity::new` answer with a `Result`: a `?` more, or the error of an id
+that is none.
+
+A project that `rustnative new` made has three such lines in `src/lib.rs`:
 
 ```rust
 // before
+let identity = rustnative_host::AppIdentity::new(APP_ID, APP_NAME);
 platform.run(&mut application)?;
 rustnative_host::run(&mut application, &identity)?;
 
 // after
+let identity = rustnative_host::AppIdentity::new(APP_ID, APP_NAME)?;
 platform.run(application)?;
 rustnative_host::run(application, &identity)?;
 ```

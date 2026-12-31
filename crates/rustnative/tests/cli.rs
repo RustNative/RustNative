@@ -74,13 +74,34 @@ fn a_generated_project_compiles() {
     // are already built there, so this checks the generated code rather
     // than spending minutes rebuilding the world. `--offline` keeps the
     // test from depending on the network.
-    let output = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-        .current_dir(&project)
-        .args(["check", "--offline"])
-        .env("CARGO_TARGET_DIR", workspace().join("target"))
-        .output()
-        .expect("cargo runs");
+    let check = || {
+        Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+            .current_dir(&project)
+            .args(["check", "--offline"])
+            .env("CARGO_TARGET_DIR", workspace().join("target"))
+            .output()
+            .expect("cargo runs")
+    };
+    let output = check();
     assert!(output.status.success(), "the generated project must compile:\n{}", stderr(&output));
+
+    // So does one that an earlier `rustnative new` made, after the first step
+    // of docs/migration.md and nothing else.
+    let mut code = include_str!("fixtures/new-project-before-0.1.0.rs").to_owned();
+    let page = std::fs::read_to_string(workspace().join("docs/migration.md")).unwrap();
+    let (_, step) = page.split_once("A project that `rustnative new` made has").unwrap();
+    let sample = step.split("```").nth(1).unwrap().trim_start_matches("rust\n");
+    let (before, after) = sample.split_once("\n// after\n").unwrap();
+    let before = before.trim_start_matches("// before\n").trim_end().lines();
+    let lines = before.zip(after.trim_end().lines()).collect::<Vec<_>>();
+    for (before, after) in &lines {
+        assert_eq!(code.matches(before).count(), 1, "a project had this line once: {before}");
+        code = code.replace(before, after);
+    }
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    std::fs::write(project.join("src/lib.rs"), code).unwrap();
+    let output = check();
+    assert!(output.status.success(), "the page leaves something out:\n{}", stderr(&output));
 }
 
 #[test]
