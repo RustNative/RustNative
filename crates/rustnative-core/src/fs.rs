@@ -227,7 +227,39 @@ pub fn sweep_abandoned(directory: impl AsRef<Path>) -> io::Result<()> {
     Ok(())
 }
 
-/// Opens and locks the file at `path`, until it is closed; `None` while
+/// A file [`try_lock`] has locked, for as long as this lives.
+///
+/// Closing the file is not enough on Unix: its `flock` belongs to every copy
+/// of the descriptor, and a process that another thread starts has one until
+/// it runs its program. So the lock is given back by name, which counts for
+/// all of them. On Windows the standard library opens no file that a process
+/// it starts inherits, and the close is the end of it.
+#[doc(hidden)]
+#[derive(Debug)]
+#[must_use = "the file is locked for as long as this lives"]
+pub struct FileLock(File);
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        unlock(&self.0);
+    }
+}
+
+#[cfg(unix)]
+fn unlock(file: &File) {
+    use rustix::fs::{FlockOperation, flock};
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the close that follows gives it back too, if a moment later"
+    )]
+    let _ = flock(file, FlockOperation::Unlock);
+}
+
+/// The close is the end of it.
+#[cfg(not(unix))]
+fn unlock(_: &File) {}
+
+/// Opens and locks the file at `path`, until the lock is dropped; `None` while
 /// another writer has it, in this process or another. The file is made when
 /// there is none, and stays: it holds nothing, and nobody may delete it, or
 /// two could hold a file of that name each. For the framework's own crates.
@@ -242,8 +274,8 @@ pub fn sweep_abandoned(directory: impl AsRef<Path>) -> io::Result<()> {
 /// The file could not be opened, or ([`io::ErrorKind::Unsupported`]) its file
 /// system has no locks.
 #[doc(hidden)]
-pub fn try_lock(path: &Path) -> io::Result<Option<File>> {
-    locked(path)
+pub fn try_lock(path: &Path) -> io::Result<Option<FileLock>> {
+    Ok(locked(path)?.map(FileLock))
 }
 
 #[cfg(windows)]
@@ -784,6 +816,23 @@ mod tests {
         assert!(!elsewhere.exists(), "nothing was made through the link");
         std::fs::remove_file(&lock).unwrap();
         assert!(try_lock(&lock).unwrap().is_some(), "a file of its own is locked");
+    }
+
+    // A process that another thread starts has a copy of every descriptor
+    // until it runs its program: the next writer was told that another
+    // process has the file.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_ends_with_its_holder_though_a_copy_of_its_file_is_open() {
+        let path = scratch("lock-copy").join("store.lock");
+        let lock = try_lock(&path).unwrap().unwrap();
+        let copy = lock.0.try_clone().unwrap();
+        assert!(try_lock(&path).unwrap().is_none(), "it is held");
+        drop(lock);
+        let next = try_lock(&path).unwrap();
+        assert!(next.is_some(), "it is given back, not only closed");
+        drop(copy);
+        assert!(try_lock(&path).unwrap().is_none(), "the old copy ends nobody else's");
     }
 
     #[cfg(unix)]

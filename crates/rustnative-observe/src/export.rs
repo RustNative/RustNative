@@ -9,6 +9,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use rustnative_core::fs::FileLock;
 use serde_json::{Value, json};
 
 pub use crate::otlp::{Flushed, OtlpExporter, otlp_logs, otlp_traces};
@@ -393,8 +394,8 @@ fn busy(message: &str) -> io::Error {
 }
 
 /// Tells every other process that `path` is written to, for as long as the
-/// file it gives lives; none where there are no locks.
-fn lock_beside(path: &Path) -> io::Result<Option<File>> {
+/// lock it gives lives; none where there are no locks.
+fn lock_beside(path: &Path) -> io::Result<Option<FileLock>> {
     let mut beside = path.as_os_str().to_owned();
     beside.push(".lock");
     let beside = PathBuf::from(beside);
@@ -467,7 +468,7 @@ fn appending() -> OpenOptions {
 struct LogFile {
     file: File,
     /// None for what is not a regular file: a terminal has many writers.
-    _claim: Option<(Option<File>, Claim)>,
+    _claim: Option<(Option<FileLock>, Claim)>,
     path: PathBuf,
     max_bytes: u64,
     lines: Lines,

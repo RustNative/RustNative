@@ -55,7 +55,6 @@
 #![deny(missing_docs)]
 
 use std::cmp::Ordering;
-use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -634,10 +633,10 @@ pub fn read_version_record(
 }
 
 /// Waits for the turn to change what is current in `models`, a model's folder;
-/// it ends when the file is closed. `None` where the file system has no locks.
+/// it ends when the lock is dropped. `None` where the file system has no locks.
 /// Whoever has it reads a folder and writes one small file, so ten seconds are
 /// a fault, not a queue.
-fn turn(models: &Path) -> Result<Option<File>, UpdateError> {
+fn turn(models: &Path) -> Result<Option<rustnative_core::fs::FileLock>, UpdateError> {
     std::fs::create_dir_all(models).map_err(io)?;
     for _ in 0..1000 {
         match rustnative_core::fs::try_lock(&models.join(".lock")) {

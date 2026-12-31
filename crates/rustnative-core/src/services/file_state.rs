@@ -123,7 +123,7 @@ impl FileStateStore {
         let path = self.directory.join(LOCK);
         let _locked = loop {
             match crate::fs::try_lock(&path) {
-                Ok(Some(file)) => break Some(file),
+                Ok(Some(lock)) => break Some(lock),
                 Ok(None) if Instant::now() < deadline => std::thread::sleep(ASK_AGAIN),
                 Ok(None) => return Err(busy()),
                 Err(error) if error.kind() == io::ErrorKind::Unsupported && !needs_lock => {
