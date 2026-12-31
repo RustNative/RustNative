@@ -757,10 +757,25 @@ jobs:
             -A clippy::unwrap_or_default
 
   test-windows:
-    name: build + test (windows, native backend)
+    # In two parts, as one took 76 minutes (L11.3 allows a push 60). The
+    # crates of `APART` are named here alone: one part takes them, the other
+    # takes the workspace without them, so a new crate is in the second.
+    # Each part runs its own crates' tests, the interactive ones too.
+    name: build + test (windows, ${{ matrix.part }})
     runs-on: windows-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: the command, web and server crates
+            all: ""
+            each: "-p"
+          - part: native backend and the rest
+            all: "--workspace"
+            each: "--exclude"
     env:
+      APART: rustnative-cli rustnative-web rustnative-server
       # The runner has Edge, Chrome and Node (L11-F2).
       RUSTNATIVE_BROWSER_REQUIRED: "1"
       RUSTNATIVE_NODE_REQUIRED: "1"
@@ -782,11 +797,17 @@ jobs:
           # The serverless and web tests build these.
           targets: wasm32-unknown-unknown, wasm32-wasip1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: cargo check (native backend included)
-        run: cargo check --workspace --all-targets
-      - name: cargo test (native backend included)
-        if: "!cancelled()"
-        run: cargo test --workspace --no-fail-fast
+        with:
+          key: ${{ strategy.job-index }}
+      - name: the crates of this part
+        shell: bash
+        env:
+          ALL: ${{ matrix.all }}
+          EACH: ${{ matrix.each }}
+        run: echo "CRATES=$ALL$(printf " $EACH %s" $APART)" | tee -a "$GITHUB_ENV"
+      - name: cargo test
+        shell: bash
+        run: python -I tools/gate/ran.py -- cargo test $CRATES --no-fail-fast
         env:
           # Each browser test starts a browser of its own. On a PC with 24
           # threads, 8 of `browser_runtime`'s 54 pages did not load in 30 s;
@@ -812,9 +833,13 @@ jobs:
       - name: cargo test (interactive-desktop tests)
         if: "!cancelled()"
         shell: bash
-        run: python -I tools/gate/ran.py -- cargo test --workspace --no-fail-fast -- --ignored $(python -I tools/ratchets/quarantine.py --skip) --skip an_unsigned_release_is_an_apk --skip a_release_with_a_keystore_is_signed --skip a_release_library_holds_the_inspector
+        run: python -I tools/gate/ran.py -- cargo test $CRATES --no-fail-fast -- --ignored $(python -I tools/ratchets/quarantine.py --skip) --skip an_unsigned_release_is_an_apk --skip a_release_with_a_keystore_is_signed --skip a_release_library_holds_the_inspector
+      # The whole workspace, once: in the part whose tests take less.
+      - name: cargo check (native backend included)
+        if: "!cancelled() && matrix.each == '--exclude'"
+        run: cargo check --workspace --all-targets
       - name: cargo clippy (native backend included)
-        if: "!cancelled()"
+        if: "!cancelled() && matrix.each == '--exclude'"
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
   fuzz-smoke:

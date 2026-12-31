@@ -26,34 +26,36 @@ deleted to fit the budget or to unblock master (E14): it is quarantined in
 
 ## Where the time goes
 
-Measured: push run 39906090913 (2026-10-23, warm caches), per job. Estimated:
-jobs that have not run yet; replace each estimate with the first run's
-figure. A job's `timeout-minutes` caps it whatever the estimate says.
+Measured: push run 53008590741 (2026-12-31), per job, where no other run is
+named. Estimated: jobs that have not run yet; replace each estimate with the
+first run's figure. A job's `timeout-minutes` caps it whatever the estimate says.
 
 ### Per push (`ci.yml`)
 
 | Job | Minutes | Source |
 | --- | --- | --- |
-| build + test (windows) | 14.7 | measured; the slowest job |
-| Android backend (emulator) | 8.0 | measured |
-| build + test (ubuntu) | 7.9 | measured |
-| budgets (8 legs) | 2.4–7.1 each | measured |
-| every other existing job | ≤ 2.1 each | measured |
-| fuzz smoke (20 legs, U23) | ~4 each (build + 60 s) | estimate |
-| feature combinations (2 legs) | ~10 | estimate: 119 `cargo check`s on Ubuntu took 6 minutes on the development machine (6 jobs, the dependencies partly built) |
-| claimed targets (3 legs) | ~10 | estimate |
-| cargo publish --dry-run (2 legs, master only, U50) | ~25 | estimate: the 30 packages built one after another |
-| Windows cross + Wine | ~20 | estimate |
-| terminal tests (macOS) | ~5 | estimate |
-| browser runtime in Firefox, in Safari (2 jobs, U41) | ~10 each | estimate |
-| coverage | ~20 | estimate: an instrumented workspace test run |
-| mutants on changed lines (11 parts, 8 at a time) | 0–120 | depends on the diff, which is that of all the commits pushed. Estimate: a minute a mutant without the browser tests, against the three measured with them (575 mutants, 2026-12-30). A part stops at 100 and says how many it did not reach: then divide its set into more |
-| deployment exports (U47) | ~20 | estimate: a release build of the notes server, an image build, and a ZAP baseline |
+| build + test (windows), in two parts | ~45 each | estimate. In one job it took 74.2 and 76.4 (runs 52991045952 and 53008590741): the check 2, the tests' build 12, the tests 49 (command 12, web 9, server 8, conformance 6, the native backend 5), the interactive ones 9, clippy 2 |
+| build + test (ubuntu) | 41.5 | measured |
+| Android backend (emulator, API 35) | 23.8 | measured |
+| Android backend (emulator, API 26) | 11.8 | measured |
+| mutants on changed lines (11 parts, 8 at a time) | 0–120 | depends on the diff, which is that of all the commits pushed; the longest part took 21.7. Estimate: a minute a mutant without the browser tests, against the three measured with them (575 mutants, 2026-12-30). A part stops at 100 and says how many it did not reach: then divide its set into more |
+| coverage | 14.6–40.8 | measured: the first with a red test, the second in run 52991045952 |
+| Windows cross + Wine | 13.1 | measured |
+| browser runtime in Safari, in Firefox (2 jobs, U41) | 12.1, 4.3 | measured |
+| Linux backend (Fedora, Ubuntu, Arch, Weston) | 10.6, 9.6, 7.7, 6.4 | measured |
+| budgets (8 legs) | up to 9.6 | measured |
+| cargo publish --dry-run (2 legs, master only, U50) | 9.0, 5.9 | measured |
+| feature combinations (2 legs) | up to 5.7 | measured |
+| deployment exports (U47) | 5.1 | measured |
+| fuzz smoke (20 legs, U23) | up to 4.9 | measured |
+| claimed targets (3 legs) | up to 4.8 | measured |
+| every other job | under 6 | measured |
 | public API snapshots (U26) | 3.4 | measured: run 52991045952 (2026-12-31) |
 
-Wall clock is the slowest job: about 25 minutes, inside the hour. The jobs run
-in parallel, so the 20 fuzz legs and the new matrix jobs cost slots, not
-wall time.
+Wall clock is the slowest job, once it has a runner. That was the Windows job,
+over the hour, so it runs in two parts now; Ubuntu's 42 minutes come next. The
+jobs run in parallel, so the 20 fuzz legs and the matrix jobs cost slots, and
+wall time where a job waits for one.
 
 ### Nightly (`nightly.yml`, every day) — bound 6 h wall clock
 
