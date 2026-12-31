@@ -7,3 +7,4 @@
 cc f462d67b6059554220e243cfecfd08a1aaeb582ac8a008e88af1ea04089d641f # shrinks to ops = [Mutate(1, Fine), Online(0, false), Network(Hangs), Wait(3600)]
 cc cb29dde72260b77d711f36d032f42db7a494fad2070e311d4361d760ecd8d95b # shrinks to ops = [Mutate(0, Conflicting), MutateLate(0, true, None), Register(1)]
 cc b42a0face06a0ff365cab82515a60c6754da324797076ae85e66483c990b92a9 # shrinks to ops = [MutateLate(0, false, None), Mutate(1, Fine), MutateLate(0, true, None), MutateLate(1, false, Some(2)), MutateLate(0, false, Some(2))]
+cc ca1d5d2bf2fc4c6523adbd01adb5ff95f84e2594e017166d7b23e61bef27b1bc # shrinks to ops = [MutateLate(0, true, Some(1)), MutateLate(1, false, Some(2)), Network(Down), Settle, Close(0), Register(1)]

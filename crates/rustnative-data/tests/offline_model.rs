@@ -630,15 +630,18 @@ impl Process {
     }
 
     /// What is said to hold a client's queue up is the one the others wait
-    /// for (U46 re-review 2 P2).
+    /// for (U46 re-review 2 P2). It is as of the last look, and without a
+    /// window none is had when a handler is registered: then it is one that is
+    /// queued.
     fn check_held_up(&self) {
+        let closed = self.trees.iter().all(Option::is_none);
         let first_key = |key: &str| key.trim_end_matches("-forced").to_owned();
         for client in &self.clients {
             let held_up = client.store().read(|cache| cache.held_up().map(|held| held.key.clone()));
             let Some(held_up) = held_up else { continue };
             let (mut queued, unhandled) = (client.queued_mutations(), client.unhandled_mutations());
             queued.retain(|queued| !unhandled.contains(queued));
-            if !unhandled.is_empty() {
+            if closed || !unhandled.is_empty() {
                 // What waits for one of those may be before it.
                 let held_up = queued.iter().any(|one| first_key(&one.key) == first_key(&held_up));
                 assert!(held_up, "one that can be sent is held up");
@@ -996,6 +999,18 @@ fn what_held_the_queue_up_goes_when_its_mutation_does() {
     ops.extend([Op::Mutate(0, Kind::Conflicting), Op::Mutate(1, Kind::Fine), Op::Settle]);
     ops.extend([Op::Discard(0), Op::Settle]);
     crash_everywhere(&ops);
+}
+
+#[test]
+fn what_is_given_up_without_a_window_holds_nothing_up() {
+    crash_everywhere(&[
+        Op::Network(Network::Down),
+        Op::Mutate(0, Kind::Fine),
+        Op::Settle,
+        Op::Close(0),
+        Op::Discard(0),
+        Op::Mutate(0, Kind::Fine),
+    ]);
 }
 
 #[test]

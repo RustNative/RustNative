@@ -535,6 +535,11 @@ impl Cache {
     /// it wait. `None` again once it has left the queue: accepted, rejected,
     /// expired, [discarded](QueryClient::discard), or sent by another
     /// process.
+    ///
+    /// It is as of the last look at the queue. While no window uses the
+    /// client, registering a handler is not one: until a window uses it again,
+    /// or the queue is changed, an older mutation may have become one that can
+    /// be sent.
     #[must_use]
     pub fn held_up(&self) -> Option<&crate::mutation::HeldUp> {
         self.held_up.as_ref()
