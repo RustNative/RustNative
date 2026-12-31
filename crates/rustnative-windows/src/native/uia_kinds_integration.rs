@@ -736,6 +736,7 @@ fn native_uia_no_client_reaches_a_component_behind_a_dialog() {
     harness.pump();
     log.borrow_mut().clear();
     for key in KEYS {
+        let before = shows(&harness, key);
         let windows = told_windows(&harness, key);
         with_client(&mut harness, move |automation| {
             for hwnd in &windows {
@@ -749,8 +750,12 @@ fn native_uia_no_client_reaches_a_component_behind_a_dialog() {
             event.target() == Some(id)
                 && !matches!(event, Event::FocusGained { .. } | Event::FocusLost { .. })
         });
-        // A link was only read.
-        assert_eq!(told, !["label", "progress", "link"].contains(&key), "{key}: {heard:?}");
+        // A link was only read, and one that is read only takes no change.
+        let changes = !["label", "fixed", "progress", "link"].contains(&key);
+        assert_eq!(told, changes, "{key}: {heard:?}");
+        if !changes {
+            assert_eq!(shows(&harness, key), before, "{key}");
+        }
     }
 }
 
