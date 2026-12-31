@@ -26,14 +26,6 @@ fn app(security: Security) -> ServerApp {
         .security(Security { rate_limit: None, ..security })
         .serve_operations_publicly()
         .route("/ping", get(|| async { "pong" }).public())
-        .route(
-            "/slow",
-            get(|| async {
-                tokio::time::sleep(Duration::from_millis(400)).await;
-                "done"
-            })
-            .public(),
-        )
         .route("/big", get(|| async { "x".repeat(16 << 20) }).public())
         .route("/huge", get(|| async { "x".repeat(HUGE) }).public())
         .route(
@@ -102,9 +94,9 @@ async fn closed_within(stream: &mut TcpStream, within: Duration) -> bool {
 #[tokio::test]
 async fn connections_past_the_ceiling_are_closed_and_the_listener_keeps_serving() {
     let address = listen(Security { max_connections: 2, ..Security::default() }).await;
+    // Taken in the order they came: these two before the third, however late.
     let held =
         [TcpStream::connect(address).await.unwrap(), TcpStream::connect(address).await.unwrap()];
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
     let mut third = TcpStream::connect(address).await.unwrap();
     assert!(
@@ -164,32 +156,72 @@ async fn a_body_slower_than_its_deadline_is_refused() {
     assert!(fetch(address, "/ping").await.contains("\r\npong\r\n"));
 }
 
+/// How long the shutdown tests wait for what is to come: only for a failure
+/// to end them, below `Security::handler_timeout`.
+const LONG: Duration = Duration::from_secs(30);
+
+/// A server with a request in flight: `/held` tells that it has it, and answers
+/// `done` when it is let.
+struct InFlight {
+    address: SocketAddr,
+    stop: tokio::sync::oneshot::Sender<()>,
+    /// Told as `serve` hears of the shutdown.
+    stopping: tokio::sync::oneshot::Receiver<()>,
+    answer: Arc<tokio::sync::Notify>,
+    response: tokio::task::JoinHandle<String>,
+    served: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+impl InFlight {
+    async fn start(shutdown_grace: Duration) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (taken, answer) = <(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>::default();
+        let held = {
+            let (taken, answer) = (Arc::clone(&taken), Arc::clone(&answer));
+            move || {
+                let (taken, answer) = (Arc::clone(&taken), Arc::clone(&answer));
+                async move {
+                    taken.notify_one();
+                    answer.notified().await;
+                    "done"
+                }
+            }
+        };
+        let service = app(Security { shutdown_grace, ..Security::default() })
+            .route("/held", get(held).public())
+            .into_service();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let (noticed, stopping) = tokio::sync::oneshot::channel::<()>();
+        let served = tokio::spawn(service.serve(listener, async move {
+            stopped.await.expect("the test stops it");
+            noticed.send(()).expect("the test hears of it");
+        }));
+        let response = tokio::spawn(fetch(address, "/held"));
+        tokio::time::timeout(LONG, taken.notified()).await.expect("the handler has the request");
+        Self { address, stop, stopping, answer, response, served }
+    }
+}
+
+// That the request was in flight, and `serve` still waiting for it, was left to
+// 100 ms each, which a stalled disk outlasted. What happens decides now: the handler answers only once `serve` has begun to stop, so one that
+// stops at once has cut it off.
 #[tokio::test]
 async fn shutdown_lets_requests_in_flight_finish_then_stops_accepting() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let served = tokio::spawn(app(Security::default()).into_service().serve(listener, async {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "only that the server stopped is awaited"
-        )]
-        let _ = stopped.await;
-    }));
-
-    let in_flight = tokio::spawn(fetch(address, "/slow"));
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let InFlight { address, stop, stopping, answer, response, served } =
+        InFlight::start(LONG * 2).await;
     stop.send(()).unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::timeout(LONG, stopping).await.expect("serve hears of the shutdown").unwrap();
     assert!(!served.is_finished(), "serve waits for the request in flight");
+    answer.notify_one();
 
-    let response = tokio::time::timeout(Duration::from_secs(5), in_flight)
+    let response = tokio::time::timeout(LONG, response)
         .await
         .expect("the request in flight finishes")
         .unwrap();
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response:?}");
     assert!(response.contains("\r\ndone\r\n"), "{response:?}");
-    tokio::time::timeout(Duration::from_secs(5), served)
+    tokio::time::timeout(LONG, served)
         .await
         .expect("serve returns once the request has finished")
         .unwrap()
@@ -199,29 +231,21 @@ async fn shutdown_lets_requests_in_flight_finish_then_stops_accepting() {
 
 #[tokio::test]
 async fn shutdown_waits_for_requests_in_flight_only_as_long_as_its_grace() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let security = Security { shutdown_grace: Duration::from_millis(200), ..Security::default() };
-    let served = tokio::spawn(app(security).into_service().serve(listener, async {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "only that the server stopped is awaited"
-        )]
-        let _ = stopped.await;
-    }));
-
-    let stuck = tokio::spawn(fetch(address, "/stuck"));
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let grace = Duration::from_millis(200);
+    let InFlight { stop, stopping, answer, response, served, .. } = InFlight::start(grace).await;
     let started = Instant::now();
     stop.send(()).unwrap();
-    tokio::time::timeout(Duration::from_secs(5), served)
+    tokio::time::timeout(LONG, stopping).await.expect("serve hears of the shutdown").unwrap();
+    // The handler is never let answer: nothing but the grace ends the wait.
+    tokio::time::timeout(LONG, served)
         .await
         .expect("serve returns after its grace")
         .unwrap()
         .unwrap();
-    assert!(started.elapsed() < Duration::from_secs(5));
-    stuck.abort();
+    assert!(started.elapsed() >= grace, "it waited: {:?}", started.elapsed());
+    let response = tokio::time::timeout(LONG, response).await.expect("it is cut off").unwrap();
+    assert_eq!(response, "", "nobody answered");
+    drop(answer);
 }
 
 // L9-F43 (refuted; kept as the guard): quiet keep-alive connections, each
