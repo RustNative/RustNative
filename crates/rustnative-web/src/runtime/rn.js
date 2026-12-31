@@ -35,8 +35,12 @@ export const isText = (value) => typeof value === "string";
 /// The whole address of `url` on this page.
 /** @param {string} url */
 export const local = (url) => new URL(url, location.href);
+/// The page at `url`, and when it was `asked` for.
 /** @param {string} url */
-const fetchPage = (url) => fetch(url, { headers: { accept: "text/html" }, credentials: "same-origin" });
+async function fetchPage(url) {
+  const asked = Date.now();
+  return Object.assign(await fetch(url, { headers: { accept: "text/html" }, credentials: "same-origin" }), { asked });
+}
 /// Which modifier keys `event` says are held.
 /** @param {any} event */
 const modifiersOf = ({ shiftKey: shift, ctrlKey: ctrl, altKey: alt, metaKey: meta }) => ({ shift, ctrl, alt, meta });
@@ -1829,12 +1833,13 @@ let owed = { states: {}, lists: {} };
 /// among it, and then what entry `id` was left with, which it returns: of the
 /// same person alone. A reload by the runtime itself is the one there was at
 /// the page, whatever a server that was started anew calls them; what it was
-/// left with is for the next page to load, or for none. A page that the worker
-/// had `kept` may be of somebody who has left: other people's state stays.
-/** @param {unknown} id @param {any} declared @param {unknown} [kept] */
-function owe(id, declared, kept) {
+/// left with is for the next page to load, or for none. `asked` is when the
+/// page was asked for; without it, as for one that the worker had kept, it may
+/// be of somebody who has left, and other people's state stays.
+/** @param {unknown} id @param {any} declared @param {number | false} asked */
+function owe(id, declared, asked) {
   Object.assign(config, declared.config);
-  if (!kept) forgetOtherOwners();
+  if (asked) forgetOtherOwners(asked);
   let entry = null;
   try {
     const text = sessionStorage.getItem("rn:restore") || "[]";
@@ -4214,10 +4219,19 @@ const keptAs = (kind, name) => `rn:${kind}:${config.owner ? `${config.owner}:` :
 /// Drops what is kept of other owners than the page's, and what was kept
 /// before it was kept per owner: it belongs to whoever used the browser
 /// before. A page that names no owner (a static export) says nothing of who
-/// is there.
-function forgetOtherOwners() {
-  if (!config.owner) return;
+/// is there. Nor does one that was `asked` for before somebody else's came: it
+/// can be older than their sign-in. Whom the last page named, and when it came,
+/// is noted. In doubt nothing goes, and the time alone is noted, so that the
+/// next page asked for decides, whatever the note was or the clock says since.
+/** @param {number} asked */
+function forgetOtherOwners(asked) {
+  const { owner } = config;
+  if (!owner) return;
   try {
+    const [at, who] = (localStorage.getItem("rn:here") ?? "").split(" ");
+    const last = parseFloat(at), sure = asked - last > 1 || (last > 0 && who === owner);
+    localStorage.setItem("rn:here", Date.now() + (sure ? ` ${owner}` : ""));
+    if (!sure) return;
     for (const [store, kind] of /** @type {[Storage, string][]} */ ([[localStorage, "persist"], [sessionStorage, "entry"]])) {
       for (const key of Object.keys(store)) if (key.startsWith(`rn:${kind}:`) && !key.startsWith(keptAs(kind, ""))) store.removeItem(key);
     }
@@ -4358,7 +4372,7 @@ export async function go(url, push = true) {
   current = history.state.rn;
   shown = address();
   // Before the body: a custom element begins as it is put in.
-  const saved = owe(current, declared);
+  const saved = owe(current, declared, response.asked);
   document.body.replaceWith(document.importNode(next.body, true));
   if (!await start(saved ? saved.states : null)) return;
   if (saved) scrollTo(saved.scroll[0], saved.scroll[1]);
@@ -4715,7 +4729,7 @@ export function applyUpdate() {
 }
 
 if (has("document") && byId("rn-data")) {
-  owe(history.state?.rn, decoded(byId("rn-data").textContent), byId("rn-kept"));
+  owe(history.state?.rn, decoded(byId("rn-data").textContent), !byId("rn-kept") && Date.now() - performance.now());
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", () => { start(); });
   else start();
 }

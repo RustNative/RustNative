@@ -134,7 +134,11 @@ microtask, however many events arrived in it; effects run after the patch.
   for good (`pagehide`) keeps its entry's state for a return through the
   browser's own history. The state is its person's: when another signs in or
   out at the same tab, the next page drops it, as it does what persistent
-  islands kept. Who is there is the owner of
+  islands kept. A page that was asked for before the other person's came
+  drops nothing; the next one asked for does. For that the browser
+  notes when the last page came and the mark of its person
+  (`rn:here` in `localStorage`), which stays until a page names somebody else
+  or nobody signed in. Who is there is the owner of
   `rustnative_server::deferred`: with neither the framework's sessions nor
   its bearer tokens it is a digest of the cookies, so a page gone back to
   begins anew whenever a cookie has changed.

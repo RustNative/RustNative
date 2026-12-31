@@ -27,7 +27,9 @@ use rustnative_server::auth::session::{Session, Sessions};
 use rustnative_server::auth::{Authentication, PRINCIPAL_KEY, Policy};
 use rustnative_server::config::Secret;
 use rustnative_server::functions::{server_fn, server_fn_with};
-use rustnative_server::{AppService, Path, RequestContext, ServerApp, ServerError, get, post};
+use rustnative_server::{
+    AppService, Path, Redirect, RequestContext, ServerApp, ServerError, get, post,
+};
 use rustnative_web::live::{Live, LiveProps};
 use rustnative_web::pwa::Pwa;
 use rustnative_web::{Client, Head, Page};
@@ -825,6 +827,185 @@ fn a_kept_page_takes_nothing_that_somebody_else_has_typed() {
     ready();
     assert_eq!(page.eval("Boolean(document.getElementById('rn-kept'))").unwrap(), false, "sent");
     assert_eq!(page.eval(draft).unwrap(), serde_json::Value::Null);
+}
+
+/// An application without a service worker, with a page that `gate` holds back,
+/// and a sign-in that takes a permit from it and leads to `/kept`.
+fn serve_held(gate: Arc<tokio::sync::Semaphore>) -> String {
+    let runtime =
+        tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let (before, after) =
+        Sessions::new(&Secret::new([5; 32]), Duration::from_secs(3600)).middleware();
+    let door = Arc::clone(&gate);
+    let enter = move |Path(name): Path<String>, session: Session| {
+        let gate = Arc::clone(&door);
+        async move {
+            HELD.fetch_add(1, Ordering::SeqCst);
+            gate.acquire().await.unwrap().forget();
+            session.set(PRINCIPAL_KEY, &name);
+            Redirect::see_other("/kept")
+        }
+    };
+    let held = move || {
+        let gate = Arc::clone(&gate);
+        async move {
+            HELD.fetch_add(1, Ordering::SeqCst);
+            drop(gate.acquire().await);
+            home().await
+        }
+    };
+    let service = ServerApp::new()
+        .before(before)
+        .after(after)
+        .route("/sign-in/:name", get(sign_in).public())
+        .route("/sign-out", get(sign_out).public())
+        .route("/enter/:name", get(enter).public())
+        .route("/kept", get(kept).public())
+        .route("/held", get(held).public())
+        .into_service();
+    let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || runtime.block_on(service.serve(listener, std::future::pending())));
+    format!("http://localhost:{port}")
+}
+
+/// Opens `/kept` and says where whoever is signed in keeps a draft there.
+fn drafts_of(page: &rustnative_web_testing::Page, origin: &str) -> String {
+    page.goto(&format!("{origin}/kept")).unwrap();
+    drafts_at_kept(page)
+}
+
+/// The same once `page` is there.
+fn drafts_at_kept(page: &rustnative_web_testing::Page) -> String {
+    let ready = "document.documentElement.hasAttribute('data-rn-ready')";
+    page.wait_until(&format!("location.pathname === '/kept' && {ready}"), WAIT).unwrap();
+    let owner = "JSON.parse(document.getElementById('rn-data').textContent).config.owner";
+    format!("localStorage['rn:persist:{}:draft']", page.eval(owner).unwrap().as_str().unwrap())
+}
+
+// L7-F9: Alice's page is on its way in one tab when Bob signs in in the other,
+// and types. It names Alice, who was there when it was asked for, and took what
+// Bob had typed, with a service worker or, as here, without. It can be asked for
+// after his sign-in was, while the server still checks his password.
+#[test]
+fn a_page_asked_for_before_somebody_came_takes_nothing_they_have_typed() {
+    let _alone = one_at_a_time();
+    let Some(browser) =
+        browser_or_skip("a_page_asked_for_before_somebody_came_takes_nothing_they_have_typed")
+    else {
+        return;
+    };
+    // Loaded whole, by a link, by a link whose page is fetched ahead, and loaded
+    // while Bob's sign-in is under way.
+    for way in ["loaded", "followed", "ahead", "meanwhile"] {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let origin = serve_held(Arc::clone(&gate));
+        let (hers, his) = (browser.page().unwrap(), browser.page().unwrap());
+        let sign_in = |page: &rustnative_web_testing::Page, name: &str| {
+            page.goto(&format!("{origin}/sign-in/{name}")).unwrap();
+            let draft = drafts_of(page, &origin);
+            page.eval(&format!("({draft} = 'typed', true)")).unwrap();
+            draft
+        };
+        let alices = sign_in(&hers, "alice");
+        let mut before = HELD.load(Ordering::SeqCst);
+        if way == "meanwhile" {
+            his.eval(&format!("(setTimeout(() => location.assign('{origin}/enter/bob')), true)"))
+                .unwrap();
+            wait_for("his sign-in to be asked for", || HELD.load(Ordering::SeqCst) > before);
+            before += 1;
+        }
+        let link = "document.getElementById('to')";
+        match way {
+            "loaded" | "meanwhile" => {
+                hers.eval("(setTimeout(() => location.assign('/held')), true)").unwrap();
+            }
+            "followed" => follow(&hers, "/held"),
+            _ => {
+                hers.eval(&format!(
+                    "(document.body.insertAdjacentHTML('beforeend', '<a id=\"to\" href=\"/held\">to</a>'), \
+                      {link}.dispatchEvent(new PointerEvent('pointerover', {{ bubbles: true }})), true)"
+                ))
+                .unwrap();
+            }
+        }
+        wait_for("her page to be asked for", || HELD.load(Ordering::SeqCst) > before);
+        let bobs = if way == "meanwhile" {
+            // The first to wait is the first to go on.
+            gate.add_permits(1);
+            let draft = drafts_at_kept(&his);
+            his.eval(&format!("({draft} = 'typed', true)")).unwrap();
+            draft
+        } else {
+            sign_in(&his, "bob")
+        };
+        assert_ne!(alices, bobs);
+        assert_eq!(his.eval(&format!("{alices} ?? ''")).unwrap(), "", "{way}: Alice had left");
+        if way == "ahead" {
+            hers.eval(&format!("({link}.click(), true)")).unwrap();
+        }
+        gate.add_permits(1);
+        let there = "location.pathname === '/held' && document.title === 'Offline' && \
+             document.documentElement.hasAttribute('data-rn-ready')";
+        hers.wait_until(there, WAIT).unwrap();
+        assert_eq!(his.eval(&format!("{bobs} ?? ''")).unwrap(), "typed", "{way}: it took it");
+        assert_eq!(drafts_of(&his, &origin), bobs);
+        assert_eq!(his.eval(&format!("{bobs} ?? ''")).unwrap(), "typed", "{way}: Bob is back");
+
+        // Not for good: it goes when she really comes, and hers by a link.
+        hers.goto(&format!("{origin}/sign-in/alice")).unwrap();
+        drafts_of(&hers, &origin);
+        assert_eq!(hers.eval(&format!("{bobs} ?? ''")).unwrap(), "", "{way}: Bob had left");
+        hers.eval(&format!("({alices} = 'typed', true)")).unwrap();
+        his.eval("(window.same = true, fetch('/sign-out').then((it) => it.text()))").unwrap();
+        follow(&his, "/held");
+        his.wait_until("location.pathname === '/held'", WAIT).unwrap();
+        his.wait_until(&format!("{alices} === undefined"), WAIT).unwrap();
+        assert_eq!(his.eval("window.same").unwrap(), true, "{way}: it was not loaded whole");
+        // Nor is it noted any more who was there.
+        let note = his.eval("localStorage['rn:here']").unwrap();
+        let (at, who) = note.as_str().unwrap().split_once(' ').unwrap();
+        assert!(at.parse::<f64>().is_ok() && who.chars().all(|c| c.is_ascii_hexdigit()), "{note}");
+        assert!(!alices.contains(who) && !bobs.contains(who), "{note}");
+    }
+}
+
+// L7-F9: whose the browser's state is cannot be told by such a note, so nothing
+// goes, but for one page only.
+#[test]
+fn without_a_note_that_says_who_was_there_state_stays_for_one_page() {
+    let _alone = one_at_a_time();
+    let Some(browser) = browser_with_or_skip(
+        "without_a_note_that_says_who_was_there_state_stays_for_one_page",
+        &["Page.addScriptToEvaluateOnNewDocument"],
+    ) else {
+        return;
+    };
+    let origin = serve_held(Arc::new(tokio::sync::Semaphore::new(1)));
+    let page = browser.page().unwrap();
+    page.goto(&format!("{origin}/sign-in/alice")).unwrap();
+    let owner = drafts_of(&page, &origin);
+    let owner = owner.split(':').nth(2).unwrap();
+    let theirs = "localStorage['rn:persist:bob:draft']";
+    let left = format!("{theirs} ?? ''");
+    // None, no note, a time that is none, and one of a clock that was ahead.
+    for note in ["", "{}", &format!("soon {owner}"), "9000000000000 bob"] {
+        page.eval(&format!(
+            "({theirs} = 'typed', '{note}' ? localStorage['rn:here'] = '{note}' : delete localStorage['rn:here'], true)"
+        ))
+        .unwrap();
+        drafts_of(&page, &origin);
+        assert_eq!(page.eval(&left).unwrap(), "typed", "{note:?}");
+        drafts_of(&page, &origin);
+        assert_eq!(page.eval(&left).unwrap(), "", "{note:?}: the next page");
+    }
+    // Storage that takes no note.
+    page.eval(&format!("({theirs} = 'typed', localStorage['rn:here'] = '1 bob', true)")).unwrap();
+    let full = "Storage.prototype.setItem = () => { throw new Error('full'); }";
+    page.call("Page.addScriptToEvaluateOnNewDocument", serde_json::json!({ "source": full }))
+        .unwrap();
+    drafts_of(&page, &origin);
+    assert_eq!(page.eval(&left).unwrap(), "typed", "storage refused");
 }
 
 // L7-F7, found by its review: a page kept as the worker installed, signed out,

@@ -88,6 +88,7 @@ owning unit of the layer-solidity plan does it.
 | `<target>/rustnative-dev/last-restart.json` | `crates/rustnative/src/dev.rs` | Written for a person: how long the last restart took; nothing reads it |
 | `<target>/budget-report.json` | `crates/rustnative/src/bench.rs` | Written for a person, and kept by CI as it is; nothing reads it |
 | Messages to an isolated worker | `crates/rustnative-windows/src/isolated.rs` | They are the application's own types, and it starts the worker it was shipped with |
+| `rn:here` in a browser's local storage | `crates/rustnative-web/src/runtime/rn.js` | When the last page came and the mark of the person it named; one that does not read removes nothing, and is written anew |
 | `rn:entry:` keys of a tab's session storage | `crates/rustnative-web/src/runtime/rn.js` | They last as long as the tab; an island whose state does not decode begins with the one the page gives it |
 | `docs/api/framework.json` | `crates/rustnative/src/describe.rs` | Generated, committed, and compared by a test; read only by tools in this repository |
 | Sealed live state (`SealedState`) | `crates/rustnative-sync/src/live.rs` | Only the servers of one deployment write and read it, for the seals' lifetime (minutes); one that does not read opens nothing, and the session starts afresh |
