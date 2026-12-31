@@ -37,10 +37,11 @@ with `ComponentContext::bind_shortcut`. The key does what the button does.
 **Enter or Space that is held down acts once, on every host**: at a button, a
 link, a check box, a switch or a choice, and in a shortcut, such as Ctrl+Enter
 to send. A host repeats the press of a key that is held down, and what the key
-asks for may be to send or to delete. (In a text both go on typing.) A
-component that answers `Event::KeyDown` itself hears every repeat, and is not
-told that it is one. Most terminals do not tell it either:
-[tui.md](tui.md#input).
+asks for may be to send or to delete. (In a text both go on typing.) Two hosts
+do not keep to it yet: a button of GTK's presses itself again about four times a
+second, and most terminals do not say that a key is held
+([tui.md](tui.md#input)). A component that answers `Event::KeyDown` itself hears
+every repeat, and is not told that it is one.
 
 Any other shortcut of a command, held down, runs it again and again on Windows,
 GTK and in the terminal, as an undo wants it; on Android it runs once for each
