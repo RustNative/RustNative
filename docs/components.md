@@ -34,6 +34,10 @@ receives it, and nobody above does. A component that only shows a button for
 another's command, as `Dialog` does for its two, may give that command a key
 with `ComponentContext::bind_shortcut`. The key does what the button does.
 
+On Windows, GTK and in the terminal a command's own shortcut that is held down
+runs its command again and again; on Android it runs once for each press.
+Disable a command that sends or deletes while it runs.
+
 Enter confirms a `Dialog`, on every host, unless what it confirms is
 `destructive`: that takes its button. A button, a link, a list of choices or
 text of several lines that has the focus in the dialog keeps Enter for itself; a

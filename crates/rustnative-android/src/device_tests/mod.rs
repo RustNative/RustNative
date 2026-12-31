@@ -327,6 +327,8 @@ const TESTS: &[(&str, Test)] = &[
     ("graphics::a_page_whose_process_is_gone_comes_back", graphics::a_page_whose_process_is_gone_comes_back),
     ("graphics::web_content_loads_in_a_web_view", graphics::web_content_loads_in_a_web_view),
     ("input::a_key_reaches_the_application", input::a_key_reaches_the_application),
+    ("input::a_shortcut_that_is_held_down_runs_once", input::a_shortcut_that_is_held_down_runs_once),
+    ("input::enter_in_a_dialog_is_one_press_and_leaves_the_focus", input::enter_in_a_dialog_is_one_press_and_leaves_the_focus),
     (
         "input::system_back_is_the_back_command_while_it_is_enabled",
         input::system_back_is_the_back_command_while_it_is_enabled,

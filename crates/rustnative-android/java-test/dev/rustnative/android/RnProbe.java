@@ -276,6 +276,12 @@ final class RnProbe {
             android.view.KeyEvent.ACTION_DOWN, code, 0, meta));
     }
 
+    /** Hands {@code activity} a key going down (0) or up (1), pressed or repeated. */
+    static boolean key(RnActivity activity, int action, int code, int repeat, int meta) {
+        return activity.dispatchKeyEvent(
+            new android.view.KeyEvent(0, 0, action, code, repeat, meta));
+    }
+
     /**
      * Pastes {@code text} into {@code field} as its own Paste does. From
      * Android 12 on, what a paste hands the field can be handed to it

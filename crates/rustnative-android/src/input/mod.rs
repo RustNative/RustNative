@@ -96,6 +96,8 @@ pub(crate) struct PointerFrame {
 pub(crate) struct InputState {
     /// The node with input focus.
     pub(crate) focused: Option<NodeId>,
+    /// The keys a shortcut took that are still down, by Android's codes.
+    pub(crate) taken: Vec<i32>,
     /// Whether a mouse, trackpad, or pen is the pointer (`keys::POINTER`).
     pub(crate) fine_pointer: bool,
     /// The pointer tracking state (`pointer`).
@@ -181,18 +183,29 @@ mod platform {
             super::keys::modifiers(frame.meta),
         );
         let target = registry.windows.get(&window).and_then(|runtime| runtime.input.focused);
+        // A key whose press a shortcut took is taken until it is up: its
+        // repeats run nothing, and no view hears them or the release. A field
+        // moves the focus on by the release of Enter alone.
+        let mut taken = false;
+        if let Some(runtime) = registry.windows.get_mut(&window) {
+            let keys = &mut runtime.input.taken;
+            taken = keys.contains(&frame.key_code);
+            if taken && frame.action == 0 && frame.repeat > 0 {
+                return Ok(true);
+            }
+            keys.retain(|code| *code != frame.key_code);
+        }
         for step in super::keys::steps(frame) {
             match step {
                 KeyStep::CaretMoves => caret_moves(registry, window)?,
                 KeyStep::Shortcut => {
-                    let taken = registry.with_application(|application| {
-                        if frame.repeat > 0 {
-                            application.repeat_shortcut(window, key, modifiers, target)
-                        } else {
-                            application.handle_shortcut(window, key, modifiers, target)
-                        }
+                    let took = registry.with_application(|application| {
+                        application.handle_shortcut(window, key, modifiers, target)
                     });
-                    if taken {
+                    if took {
+                        if let Some(runtime) = registry.windows.get_mut(&window) {
+                            runtime.input.taken.push(frame.key_code);
+                        }
                         registry.render(window)?;
                         registry.after_change(window)?;
                         return Ok(true);
@@ -208,7 +221,7 @@ mod platform {
                 }
             }
         }
-        Ok(false)
+        Ok(taken && frame.action != 0)
     }
 
     /// A pointer event, before any view sees it: translated and delivered

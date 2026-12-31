@@ -157,6 +157,12 @@ mod platform {
                 registry.open_the_refused()?;
             }
             protocol::LC_PAUSE if primary => registry.lifecycle(Lifecycle::Suspending)?,
+            // A key released while another window had the focus is up as well.
+            protocol::LC_FOCUS if argument != 0 => {
+                if let Some(runtime) = registry.windows.get_mut(&window) {
+                    runtime.input.taken.clear();
+                }
+            }
             protocol::LC_SAVE => {
                 if let Err(error) = registry.with_application(Application::flush_state) {
                     rustnative_core::log::error(&format!(

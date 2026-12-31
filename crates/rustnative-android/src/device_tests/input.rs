@@ -14,7 +14,7 @@ use rustnative_core::{
 
 use super::harness::{Harness, Instrumentation, java, keep, on_main, with_kept};
 use crate::backend::Work;
-use crate::jni_host::{Arg, Class, JavaRef, call};
+use crate::jni_host::{Arg, Class, JavaRef, Ret, call};
 
 /// A column that takes text. Android gives nothing without a size the focus.
 fn editor(children: impl IntoIterator<Item = Node>) -> Node {
@@ -135,6 +135,192 @@ pub(super) fn a_key_reaches_the_application(instrumentation: &Instrumentation) {
             with_kept(|harness| harness.text("seen").is_some_and(|seen| seen.contains("down")))
         })
     });
+}
+
+/// The commands of [`Asking`]: to confirm, and to cancel.
+const ASKED: [rustnative_core::CommandId; 2] =
+    [rustnative_core::CommandId::new("input.confirm"), rustnative_core::CommandId::new("input.no")];
+
+/// A dialog in the window, whose confirming command Enter is given to.
+struct Dialog;
+
+impl Component for Dialog {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let info = AccessibilityInfo::new(AccessibilityRole::Dialog).name("Name it");
+        let asked = [
+            Node::text_input("name", ""),
+            Node::text_input("other", ""),
+            Node::button("no", "No").with_command(ASKED[1]),
+        ];
+        Node::column("naming", asked).with_accessibility(info)
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.bind_shortcut(ASKED[0], rustnative_core::Shortcut::ENTER);
+        self.view()
+    }
+}
+
+/// Shows what the dialog in it was answered.
+struct Asking(Vec<&'static str>);
+
+impl Component for Asking {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(Vec::new())
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("answers", self.0.join(" "))
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        for command in ASKED {
+            context.command(Command::new(command, "Answer"));
+        }
+        let dialog = context.child::<Dialog>("dialog");
+        Node::column("root", [dialog, self.view()])
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::Command { id } = event {
+            self.0.push(if id == ASKED[0] { "yes" } else { "no" });
+        }
+    }
+}
+
+/// Gives the test activity a key going down (0) or up (1), pressed or
+/// repeated. What it answers says nothing: a field takes most keys itself.
+fn strike(harness: &Harness, action: i32, code: i32, repeat: i32, meta: i32) {
+    java(
+        Class::Probe,
+        "key",
+        "(Ldev/rustnative/android/RnActivity;IIII)Z",
+        &[
+            Arg::Obj(&super::harness::test_activity()),
+            Arg::Int(action),
+            Arg::Int(code),
+            Arg::Int(repeat),
+            Arg::Int(meta),
+        ],
+    );
+    harness.pump();
+}
+
+/// `KEYCODE_ENTER`.
+const ENTER: i32 = 66;
+
+/// A field of several lines, and a command with a shortcut of its own.
+struct Sending(u32);
+
+impl Component for Sending {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(0)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let sent = Node::label("sent", self.0.to_string());
+        Node::column("root", [Node::multiline_text("note", "Hello"), sent])
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let send = rustnative_core::Shortcut::ctrl(rustnative_core::KeyCode::Enter);
+        context.command(Command::new(ASKED[0], "Send").shortcut(send));
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        self.0 += u32::from(matches!(event, Event::Command { .. }));
+    }
+}
+
+// Held a little too long, it would send again and again.
+pub(super) fn a_shortcut_that_is_held_down_runs_once(instrumentation: &Instrumentation) {
+    let _keys = instrumentation.touch_mode(false);
+    on_main(|| {
+        let window = Window::new("Sending", Size::new(360, 400));
+        keep(Harness::launch(Application::new(Sending::new(()), window)));
+        with_kept(|harness| {
+            let note = harness.expect("note");
+            java(Class::Views, "focus", "(Landroid/view/View;)V", &[Arg::Obj(&note)]);
+            harness.pump();
+            // Ctrl may be up before Enter is.
+            for (sent, held) in [("1", 0x1000), ("2", 0)] {
+                let ctrl = 0x1000;
+                strike(harness, 0, ENTER, 0, ctrl);
+                strike(harness, 0, ENTER, 1, held);
+                strike(harness, 0, ENTER, 2, held);
+                strike(harness, 1, ENTER, 0, held);
+                assert_eq!(harness.text("sent").as_deref(), Some(sent), "once for each press");
+                assert_eq!(harness.text("note").as_deref(), Some("Hello"), "the field heard it");
+            }
+            // One that no command takes is the field's.
+            strike(harness, 0, ENTER, 0, 0);
+            assert_ne!(harness.text("note").as_deref(), Some("Hello"), "a line of its own");
+        });
+    });
+}
+
+// Android moves the focus out of a field by the release of Enter alone.
+pub(super) fn enter_in_a_dialog_is_one_press_and_leaves_the_focus(
+    instrumentation: &Instrumentation,
+) {
+    let _keys = instrumentation.touch_mode(false);
+    on_main(|| {
+        let window = Window::new("Asking", Size::new(360, 400));
+        keep(Harness::launch(Application::new(Asking::new(()), window)));
+        with_kept(|harness| {
+            let enter = |action: i32, repeat: i32| strike(harness, action, ENTER, repeat, 0);
+            let focus = |key: &str| {
+                let view = harness.expect(key);
+                java(Class::Views, "focus", "(Landroid/view/View;)V", &[Arg::Obj(&view)]);
+                harness.pump();
+            };
+            let has_focus = |key: &str| {
+                call(&harness.expect(key), "isFocused", "()Z", &[]).is_ok_and(Ret::bool)
+            };
+            let answers = || harness.text("answers").unwrap_or_default();
+            focus("name");
+            assert!(has_focus("name"), "the field has the focus");
+            enter(0, 0);
+            enter(0, 1);
+            enter(0, 2);
+            assert_eq!(answers(), "yes", "once for each press");
+            enter(1, 0);
+            assert!(has_focus("name"), "the release moved the focus");
+            // It is a key like any other again, and this is what one does.
+            enter(1, 0);
+            assert!(!has_focus("name"), "a release that is nobody's is the field's");
+            // Its release belongs to who had the press.
+            focus("no");
+            enter(0, 0);
+            enter(0, 1);
+            enter(1, 0);
+            harness.pump();
+        });
+    });
+    instrumentation.wait_idle();
+    let answers = on_main(|| {
+        with_kept(|harness| {
+            harness.pump();
+            harness.text("answers").unwrap_or_default()
+        })
+    });
+    assert_eq!(answers, "yes no", "a button answers Enter itself");
 }
 
 /// Two columns of two buttons, side by side in one container.
