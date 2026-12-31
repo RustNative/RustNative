@@ -273,7 +273,9 @@ impl Component for Two {
 #[test]
 fn all_surfaces_of_a_display_share_its_globals() {
     if std::env::var("GDK_BACKEND").as_deref() != Ok("wayland") {
-        crate::skip::skip("X11 has no registry (tools/linux-session.sh wayland)");
+        // Said, not refused as `skip` does: a session that is required is not
+        // short of anything here. CI's Wayland job runs this.
+        crate::skip::say("X11 has no registry (tools/linux-session.sh wayland)");
         return;
     }
     on_gtk(|| {
