@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use rustnative_components::{Dialog, DialogProps, Toolbar, ToolbarProps};
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, Command, CommandId, Component, ComponentContext, Event,
-    KeyCode, LayoutStyle, Node, NodeId, Shortcut,
+    AccessibilityInfo, AccessibilityRole, CalendarDate, Command, CommandId, Component,
+    ComponentContext, Event, KeyCode, KeyModifiers, LayoutStyle, Node, NodeId, Shortcut,
 };
 use rustnative_server::{MethodRouter, ServerApp, get};
 use rustnative_sync::live::{LiveApp, LiveServer};
@@ -304,6 +304,73 @@ impl LiveApp for Keyed {
     }
 }
 
+/// A dialog with a day to choose, that gives another's Rename the key Enter and
+/// its Leave Escape.
+struct Due;
+
+impl Component for Due {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let info = AccessibilityInfo::new(AccessibilityRole::Dialog).name("Due");
+        let day = CalendarDate::new(2026, 12, 31).unwrap();
+        Node::column("due", [Node::date_picker("day", day)]).with_accessibility(info)
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.bind_shortcut(RENAME, Shortcut::ENTER);
+        context.bind_shortcut(LEAVE, Shortcut::new(KeyCode::Escape, KeyModifiers::default()));
+        self.view()
+    }
+}
+
+/// A [`Due`], and which of its commands were run.
+#[derive(Default)]
+struct Plan(Vec<&'static str>);
+
+impl Component for Plan {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self::default()
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("plan", [])
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::Command { id } = event {
+            self.0.push(id.name());
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        for id in [RENAME, LEAVE] {
+            context.command(Command::new(id, "Do"));
+        }
+        let heard = Node::label("heard", self.0.join(" "));
+        Node::column("plan", [heard, context.child_with_props::<Due, _>("dialog", (), Due::new)])
+    }
+}
+
+struct Planned;
+
+impl LiveApp for Planned {
+    type Root = Plan;
+    fn root(&self, _: Option<Value>) -> Plan {
+        Plan::new(())
+    }
+}
+
 fn serve() -> String {
     serve_live::<Note, _>(Notes)
 }
@@ -545,6 +612,60 @@ fn enter_is_kept_by_a_control_in_a_browser_as_core_says() {
     page.press_with("Enter", CTRL).unwrap();
     says("heard", "test.rename test.rename test.leave");
     says("clicks", "1");
+}
+
+// Review of the hosts: on GTK a key that closed an open list, held on, answered
+// the dialog behind it. A browser keeps the press to its list of days, and gives
+// the page the rest.
+#[test]
+fn a_key_that_closed_a_list_in_a_live_dialog_and_is_held_on_answers_nothing_in_a_browser() {
+    const ALT: u8 = 1;
+    let Some(browser) = browser_with_or_skip(
+        "a_key_that_closed_a_list_in_a_live_dialog_and_is_held_on_answers_nothing_in_a_browser",
+        &["Input.dispatchKeyEvent"],
+    ) else {
+        return;
+    };
+    let origin = serve_live::<Plan, _>(Planned);
+    let page = browser.page().unwrap();
+    page.goto(&origin).unwrap();
+    let runtime = rustnative_web::runtime::runtime_url("/app/_rn/");
+    let live = format!("(await import('{runtime}')).islands[0]");
+    page.wait_until(&format!("(async () => {live}?.given?.length === 2)()"), WAIT).unwrap();
+    page.eval(
+        "{ globalThis.pressed = []; \
+           addEventListener('keydown', (event) => pressed.push([event.key, event.repeat])); }",
+    )
+    .unwrap();
+    let day = "input[type=date]";
+    for (key, number) in [("Enter", 13), ("Escape", 27)] {
+        page.focus(day).unwrap();
+        page.press_with("ArrowDown", ALT).unwrap();
+        page.wait_until(&format!("document.querySelector('{day}').matches(':open')"), WAIT)
+            .unwrap();
+        page.eval("pressed.length = 0").unwrap();
+        let send = |kind: &str, repeats: bool| {
+            let event = json!({
+                "type": kind, "key": key, "code": key, "windowsVirtualKeyCode": number,
+                "autoRepeat": repeats,
+            });
+            page.call("Input.dispatchKeyEvent", event).unwrap();
+        };
+        send("rawKeyDown", false);
+        page.wait_until(&format!("!document.querySelector('{day}').matches(':open')"), WAIT)
+            .unwrap();
+        for _ in 0..3 {
+            send("rawKeyDown", true);
+        }
+        send("keyUp", false);
+        let rest = json!([[key, true], [key, true], [key, true]]);
+        assert_eq!(page.eval("pressed").unwrap(), rest, "the page has the rest of {key}");
+    }
+    // Pressed anew it does, and what came before would be told before it.
+    page.press("Escape").unwrap();
+    page.wait_until("document.querySelector('[id$=heard]').textContent !== ''", WAIT).unwrap();
+    let heard = page.eval("document.querySelector('[id$=heard]').textContent").unwrap();
+    assert_eq!(heard, "test.leave");
 }
 
 // Review of the components, 10: each tool was a stop of Tab, and the tabs that
