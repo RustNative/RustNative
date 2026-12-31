@@ -530,7 +530,9 @@ pub(super) fn a_job_that_panics_is_tried_again(instrumentation: &Instrumentation
         false
     });
     run_now(instrumentation, "suite.panics");
-    wait("the first try", || TRIED.load(Ordering::SeqCst) == 1);
+    // Android may have begun it by itself before it was told to: then that was
+    // the first try, and the second may be through by now.
+    wait("the first try", || TRIED.load(Ordering::SeqCst) >= 1);
     // It is pending again only once Android has heard how the first one went.
     wait("the second try", || {
         instrumentation.shell(&run_command("suite.panics"));
