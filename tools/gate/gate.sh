@@ -240,9 +240,11 @@ claims() {
 }
 
 # The public-API ratchets' own logic, over their canary: the snapshots
-# themselves are CI's `public-api` job's (Task 1.12).
+# themselves are CI's `public-api` job's (Task 1.12). And that no feature
+# is left out of them.
 sealing() {
-    "$PYTHON" -I tools/ratchets/sealing.py --self-test
+    "$PYTHON" -I tools/ratchets/sealing.py --self-test \
+        && "$PYTHON" -I tools/ratchets/api_features.py --self-test && "$PYTHON" -I tools/ratchets/api_features.py
 }
 
 # No public signature of a published crate has text as its error (ERR-1).

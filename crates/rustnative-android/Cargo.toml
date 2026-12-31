@@ -14,6 +14,14 @@ categories = ["gui", "os"]
 # copies it into the generated Gradle project.
 include = ["src/**/*", "java/**/*", "java-test/**/*", "java-host/**/*", "Cargo.toml", "LICENSE-*"]
 
+# What docs.rs and `docs/api/crates/` show (`tools/ratchets/api_features.py`).
+[package.metadata.docs.rs]
+default-target = "aarch64-linux-android"
+
+# For tests alone.
+[package.metadata.rustnative]
+not-api = ["device-tests"]
+
 [lints]
 workspace = true
 

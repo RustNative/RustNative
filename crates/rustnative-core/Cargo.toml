@@ -16,6 +16,10 @@ categories = ["gui"]
 name = "rustnative_core"
 path = "src/lib.rs"
 
+# What docs.rs and `docs/api/crates/` show (`tools/ratchets/api_features.py`).
+[package.metadata.docs.rs]
+features = ["inspect-in-release", "listen"]
+
 [lints]
 workspace = true
 

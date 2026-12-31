@@ -12,6 +12,10 @@ exclude.workspace = true
 keywords = ["gui", "no-std", "geometry", "native", "framework"]
 categories = ["gui", "no-std"]
 
+# What docs.rs and `docs/api/crates/` show (`tools/ratchets/api_features.py`).
+[package.metadata.docs.rs]
+features = ["serde"]
+
 [lints]
 workspace = true
 

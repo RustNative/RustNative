@@ -12,6 +12,10 @@ exclude.workspace = true
 keywords = ["web", "server", "http", "framework", "native"]
 categories = ["web-programming::http-server"]
 
+# For tests alone (`tools/ratchets/api_features.py`).
+[package.metadata.rustnative]
+not-api = ["fuzzing"]
+
 [lints]
 workspace = true
 

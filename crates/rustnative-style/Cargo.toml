@@ -12,6 +12,10 @@ keywords = ["gui", "style", "css", "tailwind", "framework"]
 categories = ["gui"]
 include = ["src/**", "vendor/**", "Cargo.toml", "VENDORED.md", "LICENSE-*"]
 
+# What docs.rs and `docs/api/crates/` show (`tools/ratchets/api_features.py`).
+[package.metadata.docs.rs]
+features = ["tokens"]
+
 [lints]
 workspace = true
 
