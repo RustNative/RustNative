@@ -242,6 +242,8 @@ pub struct Session<T: Terminal> {
     stats: SessionStats,
     /// How often a pump changed what the application shows.
     changes: u64,
+    /// The nodes something was to move before they were realized.
+    awaited: Vec<(WindowId, NodeId)>,
     quit: bool,
     /// Whether the application was told that the run ends.
     told_end: bool,
@@ -347,6 +349,7 @@ impl<T: Terminal> Session<T> {
             pastes: Vec::new(),
             stats: SessionStats::default(),
             changes: 0,
+            awaited: Vec::new(),
             quit: false,
             told_end: false,
             failure: None,
@@ -1116,6 +1119,9 @@ impl<T: Terminal> Session<T> {
             for request in requests {
                 match request {
                     AnimationRequest::Start { node, animation, owner } => {
+                        if model.is_none_or(|model| model.get(node).is_none()) {
+                            self.awaited.push((id, node));
+                        }
                         let current = model.and_then(|model| {
                             current_value(model, &self.app, node, animation.property())
                         });
@@ -1164,7 +1170,19 @@ impl<T: Terminal> Session<T> {
         Some(())
     }
 
-    /// Realizes window `id`'s view.
+    /// Ends what moves on a node that is not there, which is told to nobody:
+    /// it would have frames drawn for nothing.
+    fn forget_animations(&mut self, id: WindowId, node: NodeId) {
+        if let Some(timeline) = self.timelines.get_mut(&id) {
+            timeline.forget(node);
+        }
+        if let Some(values) = self.animated.get_mut(&id) {
+            values.retain(|(animated, _), _| *animated != node);
+        }
+    }
+
+    /// Realizes window `id`'s view, and ends what moves on the nodes that
+    /// are gone.
     fn realize(&mut self, id: WindowId) -> Result<(), TreeError> {
         let (Some(view), Some(state)) = (self.app.view_for(id), self.app.window_state(id)) else {
             return Ok(());
@@ -1177,6 +1195,9 @@ impl<T: Terminal> Session<T> {
         let measurer = TuiMeasurer::new(mapping, self.width);
         let model = self.models.entry(id).or_default();
         model.realize(&view, &theme, size, &measurer, mapping, direction, safe)?;
+        for node in model.removed().clone() {
+            self.forget_animations(id, node);
+        }
         Ok(())
     }
 
@@ -1210,12 +1231,6 @@ impl<T: Terminal> Session<T> {
                     apply_frame(held, &frame);
                 }
             }
-        }
-        let removed = model.removed();
-        if let Some(values) = self.animated.get_mut(&id)
-            && !removed.is_empty()
-        {
-            values.retain(|(node, _), _| !removed.contains(node));
         }
         Ok(())
     }
@@ -1259,6 +1274,11 @@ impl<T: Terminal> Session<T> {
             self.report_resumes();
             self.pump_windows(Application::pump_tasks_for, &mut Vec::new());
             self.realize_each(Self::realize)?;
+        }
+        for (id, node) in std::mem::take(&mut self.awaited) {
+            if self.models.get(&id).is_none_or(|model| model.get(node).is_none()) {
+                self.forget_animations(id, node);
+            }
         }
         Some(())
     }

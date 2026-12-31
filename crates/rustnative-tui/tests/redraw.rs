@@ -15,7 +15,8 @@ use std::time::Duration;
 
 use rustnative_core::{
     AnimatedProperty, AnimatedValue, Animation, AnimationRequests, Component, ComponentContext,
-    Control, Event, Fill, KeyCode, KeyModifiers, MotionPreference, Node, NodeId, Transition,
+    Control, Event, Fill, KeyCode, KeyModifiers, MotionPreference, Node, NodeId, Repeat, SizeClass,
+    Transition,
 };
 use rustnative_tui::TuiHarness;
 use rustnative_tui::grid::Attrs;
@@ -221,6 +222,89 @@ fn what_an_animation_left_is_the_trees_again_once_the_tree_says_the_same() {
         terminal.press(KeyCode::Function(2), KeyModifiers::default());
         terminal.advance(Duration::from_millis(400));
         assert_eq!(fade_attrs(&terminal), Some(expected));
+    }
+}
+
+/// How [`Pulsing`]'s label goes, or that it never was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gone {
+    /// The component takes it away in answer to a key.
+    ByKey,
+    /// It is not shown in a narrow window: found out once that is laid out.
+    ByLayout,
+    /// It is not there when the animation is asked for, nor after.
+    Never,
+}
+
+/// Animates a label for as long as it is there.
+struct Pulsing {
+    gone: Gone,
+    left: bool,
+    animations: Option<AnimationRequests>,
+}
+
+impl Component for Pulsing {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { gone: Gone::ByKey, left: false, animations: None }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let label = (!self.left).then(|| Node::label("fade", "Fading text"));
+        common::dense("root", std::iter::once(Node::label("kept", "kept")).chain(label))
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.animations = Some(context.animations());
+        if self.gone == Gone::ByLayout {
+            self.left = context
+                .container_classes("root")
+                .is_some_and(|classes| classes.width == SizeClass::Compact);
+        }
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::KeyDown { key: KeyCode::Function(2), .. } => {
+                let animations = self.animations.as_ref().unwrap();
+                let quick = Transition::new(Duration::from_millis(100));
+                let low = AnimatedValue::opacity(0.0);
+                let pulse = Animation::new(AnimatedProperty::Opacity, low, quick);
+                let label = if self.gone == Gone::Never { "nowhere" } else { "fade" };
+                animations.animate(label, pulse.repeat(Repeat::Forever));
+            }
+            Event::KeyDown { key: KeyCode::Function(3), .. } => self.left = true,
+            _ => {}
+        }
+    }
+}
+
+// Finding 5 of the hosts' second pass: the animation of a node that was gone
+// went on, and one that repeats kept the loop drawing for ever.
+#[test]
+fn nothing_is_drawn_any_more_once_the_node_that_moved_is_gone() {
+    for gone in [Gone::ByKey, Gone::ByLayout, Gone::Never] {
+        let mut terminal = TuiHarness::launch(common::window("pulse"), 100, 24, move || Pulsing {
+            gone,
+            ..Pulsing::new(())
+        });
+        terminal.press(KeyCode::Function(2), KeyModifiers::default());
+        let frames = terminal.stats().frames;
+        terminal.advance(Duration::from_millis(500));
+        assert_eq!(terminal.stats().frames > frames, gone != Gone::Never, "{gone:?}: it moves");
+        match gone {
+            Gone::ByKey => terminal.press(KeyCode::Function(3), KeyModifiers::default()),
+            Gone::ByLayout => terminal.resize(40, 24),
+            Gone::Never => {}
+        }
+        assert_eq!(terminal.node("fade").is_some(), gone == Gone::Never, "{gone:?}");
+        terminal.advance(Duration::from_millis(100));
+        let frames = terminal.stats().frames;
+        terminal.advance(Duration::from_secs(1));
+        assert_eq!(terminal.stats().frames, frames, "{gone:?}: and nothing is left to draw");
     }
 }
 
