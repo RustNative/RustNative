@@ -76,7 +76,9 @@ jobs:
     timeout-minutes: 90
     env:
       # The runner has Chrome and Node: the browser tests and the client
-      # translator's differential tests must run, not skip (L11-F2).
+      # translator's differential tests must run, not skip (L11-F2). So must
+      # the check of every locale's formats, which needs a Node with the CLDR
+      # that `tools/cldr/formats.mjs` names.
       RUSTNATIVE_BROWSER_REQUIRED: "1"
       RUSTNATIVE_NODE_REQUIRED: "1"
       # The packaging read-back tests' tools this image has (L11-F2).

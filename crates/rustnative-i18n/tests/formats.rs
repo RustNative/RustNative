@@ -26,20 +26,58 @@ fn versions() -> String {
 }
 
 /// What the table's generator writes with `args`; `None` where there is no
-/// Node with the table's version of CLDR to ask.
+/// Node with the table's version of CLDR to ask. Which version that is stands
+/// in the generator, and nowhere here.
 fn generator(args: &[&str]) -> Option<String> {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/cldr/formats.mjs");
-    let Ok(run) = node().arg(script).args(args).output() else {
-        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
-        return None;
+    let run = match node().arg(script).args(args).output() {
+        Ok(run) => run,
+        Err(error) => {
+            not_asked(&format!("no Node.js (set RUSTNATIVE_NODE): {error}"), required());
+            return None;
+        }
     };
     let error = String::from_utf8_lossy(&run.stderr);
     if run.status.code() == Some(3) {
-        eprintln!("skipped: {error}");
+        let why = format!(
+            "another Node.js is needed, or a table of another CLDR (docs/vendored-data.md): {}",
+            error.trim()
+        );
+        not_asked(&why, required());
         return None;
     }
     assert!(run.status.success(), "{error}");
     Some(String::from_utf8(run.stdout).unwrap())
+}
+
+/// Whether Node.js has to be here: CI sets this, and so does
+/// `tools/gate/gate.sh`, unless it is told to do without.
+fn required() -> bool {
+    std::env::var_os("RUSTNATIVE_NODE_REQUIRED").is_some()
+}
+
+/// Says that this test asked nothing, and why: in words that the gate counts
+/// (`not_proved` in `tools/gate/instruments.sh`), to the process's own error
+/// stream, since the harness keeps what a passing test prints to itself.
+///
+/// # Panics
+///
+/// Node.js is `required`.
+fn not_asked(why: &str, required: bool) {
+    assert!(
+        !required,
+        "this test must ask Node.js here (RUSTNATIVE_NODE_REQUIRED), and could not: {why}"
+    );
+    let thread = std::thread::current();
+    let said = format!("\nskipped {}: {why}\n", thread.name().unwrap_or("a test of formats.rs"));
+    std::io::Write::write_all(&mut std::io::stderr(), said.as_bytes()).unwrap();
+}
+
+// Both tests below were green in CI without a Node of the table's version.
+#[test]
+#[should_panic(expected = "could not: another Node.js is needed")]
+fn a_node_that_is_required_and_cannot_answer_fails_the_test() {
+    not_asked("another Node.js is needed: it has CLDR 1.0", true);
 }
 
 #[test]
