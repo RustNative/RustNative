@@ -545,7 +545,9 @@ let client = LiveConnect::to("wss://live.example.com")
     client resends its unacknowledged events after `welcome`, only to the
     session they were for, and keeps at most `MAX_UNACKNOWLEDGED` of them;
     past that the last value of each control waits for room, and anything
-    else (a click) is refused: `LiveClient::refused` counts those, the wait of
+    else (a click) is refused. So is what is done on the screen of a session
+    that is over, until the next one has sent its own; before `welcome` a
+    `LiveClient` shows nothing. `LiveClient::refused` counts those, the wait of
     `LiveClient::now` ends when it grows, and a development run says so on
     standard error.
     An application should show it. `LiveClient::view` has every value not yet

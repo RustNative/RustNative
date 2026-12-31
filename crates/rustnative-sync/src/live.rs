@@ -3553,6 +3553,9 @@ struct ClientInner {
 #[derive(Default)]
 struct ClientState {
     tree: Option<WireNode>,
+    /// Whether `tree` is of the session before this one, which has sent none
+    /// yet: what is done on it is for neither.
+    outlived: bool,
     /// Where nodes of `tree` draw the text being typed.
     carets: Arc<Carets>,
     acknowledged: u64,
@@ -3720,6 +3723,7 @@ impl ClientState {
             Arc::make_mut(&mut self.carets).retain(|key, _| has(&tree, key));
         }
         self.tree = Some(tree);
+        self.outlived = false;
     }
 
     /// The caret of node `target` is at `area`.
@@ -3744,6 +3748,9 @@ impl ClientState {
             self.waiting.clear();
             self.moves.clear();
             self.carets = Arc::default();
+            // None of those is left to answer, whatever that server said.
+            self.acknowledged = self.sequence;
+            self.outlived = self.tree.is_some();
         }
         self.session = Some(session);
         self.secret = Some(Secret::new(secret));
@@ -3860,7 +3867,7 @@ impl ClientState {
     /// Takes `event` to send: the one place an event is kept, so nothing
     /// grows with what is done while the server is away.
     fn send(&mut self, event: WireEvent) {
-        if self.failed.is_some() {
+        if self.failed.is_some() || self.outlived {
             self.refused += 1;
             return;
         }
@@ -4163,6 +4170,16 @@ impl LiveClient {
                                 outdated = true;
                                 break;
                             }
+                            // Of no session of this client's: what is on the
+                            // screen, and what was done on it, is another's.
+                            Ok(
+                                ServerFrame::Tree { .. }
+                                | ServerFrame::Acknowledged { .. }
+                                | ServerFrame::Watch { .. }
+                                | ServerFrame::Caret { .. },
+                            )
+                            | Err(_)
+                                if !welcomed => {}
                             Ok(ServerFrame::Tree { tree, acknowledged, snapshot, sealed, refused }) => {
                                 {
                                     let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -4182,7 +4199,9 @@ impl LiveClient {
                                 inner.changed.send_modify(|version| *version += 1);
                             }
                             Ok(ServerFrame::Drain { to, after_ms, sealed, acknowledged, refused }) => {
-                                {
+                                // One that had no session of it only says
+                                // where to go.
+                                if welcomed {
                                     let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
                                     // The session and secret stay: the
                                     // sealed state opens only with them.
@@ -4331,9 +4350,10 @@ impl LiveClient {
     }
 
     /// How many events were refused since the client connected, because the
-    /// server had not answered [`MAX_UNACKNOWLEDGED`] before them. Nothing on
-    /// screen says so, so an application should, when this grows:
-    /// the wait of [`now`](Self::now) ends then too.
+    /// server had not answered [`MAX_UNACKNOWLEDGED`] before them, or because
+    /// they were done on the screen of a session that is over, before the next
+    /// one had sent its own. Nothing on screen says so, so an application
+    /// should, when this grows: the wait of [`now`](Self::now) ends then too.
     #[must_use]
     pub fn refused(&self) -> u64 {
         self.inner.state.lock().unwrap_or_else(PoisonError::into_inner).refused

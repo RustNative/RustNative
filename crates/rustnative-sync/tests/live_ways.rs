@@ -130,6 +130,40 @@ fn drain(to: &str) -> Value {
             "acknowledged": 0, "refused": [] })
 }
 
+/// Says `frames`, and waits until the client has taken them: it answers the
+/// ping behind them.
+async fn say_and_wait(visit: &mut Visit<TcpStream>, frames: &[Value]) {
+    say(visit, frames).await;
+    visit.socket.send(Message::Ping(b"taken".to_vec())).await.unwrap();
+    soon("the client to take it", async {
+        while !matches!(visit.socket.next().await.unwrap().unwrap(), Message::Pong(_)) {}
+    })
+    .await;
+}
+
+/// The next event of the client: which node, and its number.
+async fn event(visit: &mut Visit<TcpStream>) -> (String, u64) {
+    soon("an event", async {
+        loop {
+            let Message::Text(text) = visit.socket.next().await.unwrap().unwrap() else { continue };
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            if frame["frame"] == "event" {
+                let target = frame["event"]["target"].as_str().unwrap().to_owned();
+                break (target, frame["sequence"].as_u64().unwrap());
+            }
+        }
+    })
+    .await
+}
+
+fn click(key: &str) -> Event {
+    Event::Click { target: NodeId::from_key(key) }
+}
+
+fn sees(client: &LiveClient, text: &str) -> bool {
+    format!("{:?}", client.view()).contains(text)
+}
+
 fn ada() -> Vec<(String, String)> {
     vec![("authorization".to_owned(), "Bearer ada".to_owned())]
 }
@@ -302,6 +336,149 @@ async fn an_unnamed_address_that_lets_nobody_in_ends_with_an_error_and_not_the_s
         assert!(error.to_string().contains("LiveConnect::instances"), "{error}");
         assert!(client.denied().is_none() && shown(&client), "the screen is gone");
     }
+}
+
+/// What was deleted and what was kept, which is its state.
+struct Notes {
+    done: (u64, u64),
+    state: Option<Value>,
+}
+
+impl Component for Notes {
+    type Props = Option<Value>;
+    type Message = ();
+    fn new(state: Option<Value>) -> Self {
+        let done = state.clone().and_then(|state| serde_json::from_value(state).ok());
+        Self { done: done.unwrap_or_default(), state }
+    }
+    fn props(&self) -> &Option<Value> {
+        &self.state
+    }
+    fn set_props(&mut self, _: Option<Value>) {}
+    fn view(&self) -> Node {
+        let (deleted, kept) = self.done;
+        let said = Node::label("said", format!("{deleted} deleted, {kept} kept"));
+        Node::column(
+            "notes",
+            [said, Node::button("delete", "Delete"), Node::button("keep", "Keep")],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::Click { target } if target == NodeId::from_key("delete") => self.done.0 += 1,
+            Event::Click { target } if target == NodeId::from_key("keep") => self.done.1 += 1,
+            _ => {}
+        }
+    }
+    fn inspect(&self) -> Option<Value> {
+        Some(json!(self.done))
+    }
+}
+
+struct NotesApp;
+
+impl LiveApp for NotesApp {
+    type Root = Notes;
+    fn root(&self, state: Option<Value>) -> Notes {
+        Notes::new(state)
+    }
+}
+
+/// An instance of one deployment, and its address.
+async fn notes() -> (Arc<LiveServer<NotesApp>>, String) {
+    let (listener, port) = listener().await;
+    let server = LiveServer::new(NotesApp, Duration::from_secs(30));
+    let sealer = rustnative_server::auth::session::Sealer::new(
+        &rustnative_server::config::Secret::new([7; 32]),
+    );
+    server.seal_snapshots(sealer, Duration::from_secs(120));
+    tokio::spawn(Arc::clone(&server).serve(listener));
+    (server, format!("ws://127.0.0.1:{port}"))
+}
+
+// A server that nobody named showed a button of its own under the key of a real
+// one, said no word of a session, and sent the client back: the click on it was
+// done in the person's session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_shown_before_a_welcome_gets_no_click_and_loses_none() {
+    let ((old, first), (_new, second)) = (notes().await, notes().await);
+    let (between, port) = listener().await;
+    let client = LiveConnect::to(&first).instances([second.clone()]).connect().unwrap();
+    until("the notes", &client, || sees(&client, "0 deleted, 0 kept")).await;
+    let session = client.session();
+    old.drain(&format!("ws://127.0.0.1:{port}"), Duration::ZERO);
+
+    let mut visit = visit(&between).await;
+    assert_eq!(visit.hello["session"], Value::Null);
+    // Done on the real picture, which is still there: that is not lost.
+    client.send(&click("keep"));
+    let button = Node::button("delete", "Continue");
+    let node = rustnative_core::wire::WireNode::from_node(&button);
+    let said =
+        json!({ "acknowledged": 9, "snapshot": "its own", "sealed": "its own", "refused": [1] });
+    let frame = |kind: &str, more: Value| {
+        let mut frame = said.clone();
+        frame["frame"] = json!(kind);
+        frame.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        frame
+    };
+    let frames = [
+        frame("tree", json!({ "tree": node })),
+        frame("acknowledged", json!({})),
+        frame("of a later build", json!({})),
+        json!({ "frame": "watch", "keys": ["delete"] }),
+    ];
+    say_and_wait(&mut visit, &frames).await;
+    // The person does what they are asked to, if they see it.
+    let seen = sees(&client, "Continue");
+    if seen {
+        client.send(&click("delete"));
+    }
+    say(&mut visit, &[frame("drain", json!({ "to": second, "after_ms": 0 }))]).await;
+
+    until("the click on the real picture", &client, || sees(&client, "1 kept")).await;
+    assert!(sees(&client, "0 deleted"), "a click on another's picture was done in the session");
+    assert!(!seen, "a server showed something without a session");
+    assert_eq!(client.session(), session, "the session moved with its state");
+    assert_eq!((client.undelivered(), client.watched()), (0, Vec::new()));
+    assert_ne!(client.snapshot(), Some(json!("its own")));
+}
+
+// The session before was gone, and what it showed is on the screen until the
+// next one says something.
+#[tokio::test]
+async fn what_is_done_on_the_screen_of_a_session_that_is_over_is_not_done_to_the_next() {
+    let (server, port) = listener().await;
+    let client = LiveClient::connect(&format!("ws://127.0.0.1:{port}")).unwrap();
+    let mut before = visit(&server).await;
+    let mut answered = tree();
+    // More than was ever done, which is no word on the next session's events.
+    answered["acknowledged"] = json!(1000);
+    say_and_wait(&mut before, &[welcome("s", "k"), answered]).await;
+    drop(before);
+
+    let mut next = visit(&server).await;
+    say_and_wait(&mut next, &[welcome("s2", "k2")]).await;
+    assert!(shown(&client), "the screen is gone");
+    client.send(&click("here"));
+    assert_eq!(client.refused(), 1, "it goes nowhere, and says so");
+
+    let node = rustnative_core::wire::WireNode::from_node(&Node::button("there", "The next"));
+    let acknowledged = json!({ "frame": "acknowledged", "acknowledged": 0, "snapshot": null,
+                               "sealed": null, "refused": [] });
+    let mut shows = acknowledged.clone();
+    (shows["frame"], shows["tree"]) = (json!("tree"), json!(node));
+    say_and_wait(&mut next, &[shows]).await;
+    client.send(&click("there"));
+    let (target, sequence) = event(&mut next).await;
+    assert!(target.ends_with("there"), "a click on the screen before went to {target}");
+    // Not answered yet, so the next connection of the session has it again.
+    say_and_wait(&mut next, &[acknowledged]).await;
+    drop(next);
+    let mut again = visit(&server).await;
+    say(&mut again, &[welcome("s2", "k2")]).await;
+    assert_eq!(event(&mut again).await, (target, sequence), "it was lost");
+    assert_eq!(client.refused(), 1);
 }
 
 struct Counter(u32);
