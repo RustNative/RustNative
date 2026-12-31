@@ -23,7 +23,8 @@
 //!
 //! The wake event is made once per process and never closed, so neither
 //! that thread nor a waker can signal a handle that was closed and now
-//! names something else (L6-F45). The console's own handles are used by
+//! names something else (L6-F45). No test shows that: it rests on the event
+//! staying open. The console's own handles are used by
 //! restoration alone besides this value, and [`super::Hold::settle`] waits
 //! for it before they are closed.
 

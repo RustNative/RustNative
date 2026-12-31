@@ -57,6 +57,8 @@ jobs:
       - name: tsc --checkJs --strict (the browser runtime)
         if: "!cancelled()"
         # `npm ci` installs what tools/tsc/package-lock.json names by hash, or fails.
+        # What comes from JSON is `any` in `rn.js`, so a wrong field of the wire
+        # is not seen here (OWED.md, "Task 5.3, types").
         run: |
           npm ci --prefix tools/tsc --ignore-scripts --no-audit --no-fund
           node tools/tsc/node_modules/typescript/bin/tsc -p crates/rustnative-web/src/runtime/jsconfig.json
@@ -242,7 +244,7 @@ jobs:
   linux-wayland:
     # Task 6.5: the same tests as a Wayland client of a headless Weston.
     # Tests that need the private X server skip, so the session is not
-    # declared complete here.
+    # declared complete here, and what they hold is not seen on Wayland.
     name: Linux backend (GTK 4 on headless Weston)
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -853,8 +855,8 @@ jobs:
   browser-firefox:
     # Plan task 5.3: the runtime's own tests in Firefox, over geckodriver
     # (the runner image has both). What needs the DevTools protocol, which
-    # Firefox does not speak, is skipped here by name. Quarantined until its
-    # first green runs.
+    # Firefox does not speak, is skipped here by name. The other browser tests
+    # run in Chromium alone. Quarantined until its first green runs.
     name: browser runtime (Firefox)
     runs-on: ubuntu-latest
     timeout-minutes: 30

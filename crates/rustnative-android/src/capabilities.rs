@@ -166,6 +166,7 @@ mod tests {
     /// Each capability this backend can answer, and the test that sees it
     /// work: on a device where there is one, and on the host (`POINTER`,
     /// menus, intents, traits) where the test is of the translation alone.
+    /// This holds that the test exists, not that it tests the capability.
     const WITNESSES: &[(Capability, &str, &str)] = &[
         (
             Capability::MultipleWindows,

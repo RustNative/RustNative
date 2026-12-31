@@ -15,7 +15,9 @@
 //!
 //! [`every_example_is_linted_or_has_no_screen`] holds the list to
 //! `examples/`: an example added there is linted here, or named in
-//! [`NO_SCREEN`] with the reason.
+//! [`NO_SCREEN`] with the reason. Nothing holds the components' states to
+//! the components: they are listed by hand, so a state a component gains is
+//! linted only once it is added here.
 
 #![allow(
     clippy::unwrap_used,

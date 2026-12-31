@@ -301,7 +301,8 @@ mod tests {
     }
 
     /// Each capability this backend advertises, and the test that shows it
-    /// works: its file's text, and its name.
+    /// works: its file's text, and its name. This holds that the test exists,
+    /// not that it tests the capability.
     const WITNESSES: &[(Capability, &str, &str)] = &[
         (Capability::Clipboard, include_str!("services/clipboard.rs"), "written_text_reads_back"),
         (

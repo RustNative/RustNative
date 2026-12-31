@@ -1,5 +1,6 @@
 //! The terminal input decoder: whatever the bytes, decoding them at once
-//! and decoding them split at any point give the same events.
+//! and decoding them split at any point give the same events. Each input is
+//! split once; the decoder's own tests split fixed inputs at every point.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use rustnative_tui::decode::Decoder;

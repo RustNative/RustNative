@@ -4,7 +4,7 @@
 //! JavaScript with the client translator, runs it in Node on generated
 //! input, and holds every answer to [`Schema::check`]'s on the same input.
 //! It is `rustnative-web/tests/client_subset_generated.rs`'s harness, with
-//! the rules for its program.
+//! the rules for its program. The generated inputs are the same in every run.
 
 #![allow(
     clippy::unwrap_used,

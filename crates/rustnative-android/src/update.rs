@@ -15,7 +15,8 @@
 //!
 //! The manifest, its signature, and the decision about it are
 //! `rustnative_update`'s, shared with every self-updating host; this module
-//! holds only how Android installs what was decided.
+//! holds only how Android installs what was decided. No test installs a
+//! signed update: the system's dialog needs a person (OWED.md, U44).
 
 use std::io::Read;
 use std::path::PathBuf;

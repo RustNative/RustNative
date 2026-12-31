@@ -6,7 +6,8 @@ use rustnative_core::{Capability, Platform, SurfaceKind};
 use crate::LinuxPlatform;
 
 /// Each capability this backend advertises, and the test that shows it
-/// works: its file's text, and its name.
+/// works: its file's text, and its name. This holds that the test exists, not
+/// that it tests the capability.
 const WITNESSES: &[(Capability, &str, &str)] = &[
     (
         Capability::Clipboard,

@@ -185,7 +185,9 @@ fn module_refusals(items: proc_macro2::TokenStream) -> Vec<String> {
 
 // Every `syn::Expr`, `syn::Stmt`, and `syn::Pat` variant the translator
 // does not handle is refused at the construct, with the ways forward: one
-// test per variant (plan task 5.2).
+// test per variant (plan task 5.2). The list is by hand, from syn 2.0.119: a
+// variant that a later syn adds is refused by the last arm, and nothing here
+// asks for its test.
 macro_rules! refuses {
     ($($name:ident: { $($body:tt)* } => $what:literal;)*) => {$(
         #[test]

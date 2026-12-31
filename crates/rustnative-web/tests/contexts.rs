@@ -571,7 +571,8 @@ pub mod counter {
 fn no_script_is_evaluated_from_text() {
     // Task 5.1: the runtime, the service worker, and generated client
     // modules turn no string into code, so the policy never needs
-    // `'unsafe-eval'`.
+    // `'unsafe-eval'`. Of the generated code this reads one small module, not
+    // every construct the translator writes.
     let module = <counter::Counter as rustnative_web::ClientLogic>::MODULE.js;
     let worker = rustnative_web::runtime::worker_js();
     for (name, source) in [

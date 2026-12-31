@@ -202,7 +202,9 @@ impl Component for Mounted {
 }
 
 // Plan 6.3: a hundred mounts and unmounts, after ten to warm the caches,
-// leave no JNI global reference and no view behind.
+// leave no JNI global reference and no view behind. It counts the references
+// Rust holds: what the Java side makes and keeps, other than the view, is not
+// seen.
 pub(super) fn a_hundred_mounts_leave_no_reference_and_no_view(instrumentation: &Instrumentation) {
     on_main(|| {
         super::harness::keep(Harness::launch(Application::new(

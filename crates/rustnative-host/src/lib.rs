@@ -598,6 +598,8 @@ mod tests {
         AppIdentity::new(id, "Host").unwrap()
     }
 
+    // Without a backend it reads the error's text and does not call `run`. CI
+    // checks this crate for macOS and iOS and runs none of its tests there.
     #[test]
     fn this_target_has_its_own_backend_or_says_which_milestone_brings_it() {
         let platform = platform(&identity("com.example.host"));

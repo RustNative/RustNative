@@ -45,6 +45,8 @@
 //! The secret crosses the session bus in the `plain` algorithm: the session
 //! bus is the person's own, and the transfer encryption the specification
 //! offers protects only against a process already on it.
+//!
+//! KWallet has not been tried (OWED.md, L6-F51).
 // ponytail: `plain` transfer, `dh-ietf1024-sha256-aes128-cbc-pkcs7` when a
 // threat model counts other processes on the person's own session bus.
 

@@ -95,7 +95,8 @@ fn native_tray_icon_answers_with_surface_actions() {
         "a click, the keyboard, a notification click, and a menu choice"
     );
 
-    // Explorer restarted: its icons are gone, and it says so (L6-F71).
+    // Explorer restarted: its icons are gone, and it says so (L6-F71). The test
+    // sends Explorer's message itself; a real restart has not been tried.
     let icon = crate::services::notifications::icon(hwnd, 1);
     assert!(crate::services::notifications::tell(NIM_DELETE, &icon));
     assert!(!icon_exists(hwnd));

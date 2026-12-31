@@ -86,7 +86,8 @@ impl Component for Listener {
 }
 
 // L6-F58: another application shares by address, and could name a file only
-// the receiver can read.
+// the receiver can read. The test hands the addresses over itself: a real
+// second application has not been tried.
 pub(super) fn a_share_cannot_name_the_receivers_own_files(_: &Instrumentation) {
     let shared = |uri: &str| {
         java(Class::Probe, "shared", "(Ljava/lang/String;)[Ljava/lang/String;", &[Arg::Str(uri)])

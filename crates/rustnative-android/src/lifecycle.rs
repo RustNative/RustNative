@@ -211,7 +211,8 @@ mod platform {
 #[cfg(test)]
 mod tests {
     // L6-F68: a second window's task, reopened from Recents in a new
-    // process, started the application as its primary window.
+    // process, started the application as its primary window. This tests the
+    // decision alone: opening a second task from Recents needs a person.
     #[test]
     fn only_the_primary_windows_activity_starts_the_application() {
         use super::{Arrival, arriving};

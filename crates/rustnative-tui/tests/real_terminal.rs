@@ -1451,7 +1451,8 @@ fn a_stopped_job_leaves_the_shell_its_own_keyboard_and_title() {
 }
 
 // Plan 6.7: output for a terminal that stops reading is not queued: a write
-// waits, and the keys typed meanwhile become one frame.
+// waits, and the keys typed meanwhile become one frame. The bound allows 128 KiB
+// for what the kernel holds, so a few frames too many would pass.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_stalled_terminal_is_owed_at_most_two_frames() {

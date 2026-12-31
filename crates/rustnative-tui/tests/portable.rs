@@ -173,7 +173,8 @@ fn capabilities_are_what_the_terminal_answered() {
 }
 
 /// Each capability a terminal can advertise, and the test that shows it
-/// works: its file's text, and its name.
+/// works: its file's text, and its name. This holds that the test exists, not
+/// that it tests the capability.
 const WITNESSES: &[(Capability, &str, &str)] = &[
     (
         Capability::CommandShortcuts,

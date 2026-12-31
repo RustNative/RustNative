@@ -34,7 +34,8 @@
 //!
 //! The self-pipe is made once per process and never closed. A handler or a
 //! waker on another thread can therefore never write to a number that was
-//! closed and now names another file (L6-F45), however late it runs. The
+//! closed and now names another file (L6-F45), however late it runs. No test
+//! shows that: it rests on the pipe staying open. The
 //! terminal's own descriptor is written to by restoration alone, which
 //! [`super::Hold::settle`] waits for before it is closed.
 

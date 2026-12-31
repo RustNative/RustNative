@@ -111,7 +111,8 @@ pub fn compile_header_with_msvc(directory: &Path) {
 }
 
 /// L5d.2: the header compiles warning-free with the system C compiler, as
-/// C11 and C++, pedantic.
+/// C11 and C++, pedantic. That is `cc` and `c++` whatever `CC` says, so another
+/// compiler is tried only where it is the system's.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn compile_header_with_cc(directory: &Path) {
     for (compiler, language) in [("cc", "-std=c11"), ("c++", "-std=c++17")] {

@@ -839,6 +839,10 @@ pub fn reduced_motion_arrives_at_once(host: &mut impl ConformanceHost) {
 /// Reduced motion turned on while something moves takes it to its end, and
 /// it moves no more.
 ///
+/// It gives the host 125 ms and watches a position only. That the motion ends
+/// within one frame is held by the tests of the core's `Timeline` and of the
+/// headless backend, and is not measured on a real window.
+///
 /// # Panics
 ///
 /// When the guarantee does not hold on the host, or the driver cannot watch

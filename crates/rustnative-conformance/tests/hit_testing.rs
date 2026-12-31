@@ -5,6 +5,9 @@
 //! host's click sequence (focus, then the click) to that node reaches. A
 //! hit test that lands on the wrong node, misses a scroll offset, or loses
 //! a child component's scope shows up as a different log.
+//!
+//! Only clicks are compared. Pointer moves, wheels, gestures and drops found
+//! by their position are not.
 
 #![allow(
     clippy::unwrap_used,

@@ -17,6 +17,8 @@ use rustnative_server::config::Secret;
 use rustnative_server::fuzzing::{chunked, cose_key, lambda_event};
 use rustnative_web::request::{MAX_FIELDS, form_pairs, from_pairs};
 
+/// Stands in for a server function's arguments. A JSON body is read by
+/// `serde_json` itself and is not fuzzed here.
 #[derive(serde::Deserialize)]
 #[allow(dead_code, reason = "only parsed")]
 struct Fields {
