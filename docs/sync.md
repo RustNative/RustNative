@@ -453,6 +453,14 @@ let client = LiveConnect::to("wss://live.example.com")
   the connection when no answer comes within 40 s and the time a slow line needs
   for what is on its way. It tries again after 0.1 s, then after twice as long
   each time up to 5 s, until a server has it.
+- **A connection that the server ends**, as at a drain or when somebody signs out.
+  It says so, and waits for the client to close too, for ten seconds at most:
+  closed at once, the connection could take the server's last words with it. All
+  of them wait at the same time, each in its place among the connections. What
+  the client sends meanwhile is not done and not acknowledged, so it sends it
+  again where it goes on. Closed at once is one that floods the server, one past
+  the ceiling, one that never said hello, and one whose client has come back on
+  another.
 - **Reconnection.** The client reconnects with its session id and secret.
   Within the grace period the tree is still there, and nothing is lost. A
   client that was on another instance meanwhile brings that one's newer
@@ -564,6 +572,12 @@ let client = LiveConnect::to("wss://live.example.com")
   one. An application the server is mounted on waits for it as it shuts down, for
   `Security::shutdown_grace` at most; with a listener of its own, wait until
   `LiveServer::sessions` is 0.
+  Neither waits for the connections, which the clients close once they have heard
+  where to go. **Keep the process for ten seconds after `drain`**, however long the
+  pause is: who has heard waits by themselves. A process that ends sooner can leave
+  a client without its new seal and the address. It tries again where it was, with
+  the seal it had, and if nothing has happened for longer than `lifetime`, the
+  session's state is lost.
 - **Render mode per subtree.** `Subtree` has four modes:
   - `Static`: rendered once.
   - `ServerInteractive`.

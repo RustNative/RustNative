@@ -56,6 +56,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak, mpsc};
 use std::time::{Duration, Instant};
 
+use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use rustnative_core::listen::{MIN_SEND_RATE, WRITE_WINDOW, WriteDeadline};
 use rustnative_core::panic::catch_async;
@@ -1095,25 +1096,49 @@ fn answering<P: Clone + Serialize + Send + Sync + 'static, A: LiveApp>(
     })
 }
 
+fn said(frame: &ServerFrame) -> Message {
+    Message::Text(serde_json::to_string(frame).unwrap_or_default())
+}
+
+/// Ends a connection from this side, after `last`: says that it closes, and
+/// lets the socket go once the client has closed too, or after
+/// [`HELLO_TIMEOUT`].
+///
+/// A connection that is let go with something of the client's unread, or before
+/// that comes, takes the last words of this side with it: the system resets it,
+/// and the client's may throw away what it had not read yet. What comes
+/// meanwhile is not looked at, so it is not acknowledged, and the client sends
+/// it again where it goes on.
+async fn part<S>(
+    mut sink: SplitSink<WebSocketStream<S>, Message>,
+    mut stream: SplitStream<WebSocketStream<S>>,
+    last: Option<Message>,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    if let Some(last) = last
+        && sink.send(last).await.is_err()
+    {
+        return;
+    }
+    let gone = async {
+        if sink.send(Message::Close(None)).await.is_ok() {
+            while stream.next().await.is_some() {}
+        }
+    };
+    drop(tokio::time::timeout(HELLO_TIMEOUT, gone).await);
+}
+
 /// Tells the browser at `socket` that it is not let in, and nothing else:
 /// what it says is not looked at.
 #[cfg(feature = "server")]
-async fn turn_away<S>(mut socket: WebSocketStream<S>, slot: Option<ConnectionSlot>, status: u16)
+async fn turn_away<S>(socket: WebSocketStream<S>, slot: Option<ConnectionSlot>, status: u16)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    if slot.is_some() {
-        let denied = serde_json::to_string(&ServerFrame::Denied { status }).unwrap_or_default();
-        if socket.send(Message::Text(denied)).await.is_err() {
-            return;
-        }
-    }
-    // A connection that ends with something of the client's unread takes the
-    // last words of this side with it.
-    if socket.send(Message::Close(None)).await.is_ok() {
-        let gone = async { while socket.next().await.is_some() {} };
-        drop(tokio::time::timeout(HELLO_TIMEOUT, gone).await);
-    }
+    let denied = slot.as_ref().map(|_| said(&ServerFrame::Denied { status }));
+    let (sink, stream) = socket.split();
+    part(sink, stream, denied).await;
 }
 
 /// Who is there, as the page's own check has just said.
@@ -3537,9 +3562,11 @@ impl<A: LiveApp> LiveServer<A> {
         };
         let cut = Arc::<Notify>::default();
         tokio::select! {
-            () = self.serve_session(socket, client, images, guest, &cut) => {}
-            // Its session is the other's, which has nothing to be told.
+            biased;
+            // Its session is the other's, or the network is to have failed: it
+            // has nothing to be told.
             () = cut.notified() => {}
+            () = self.serve_session(socket, client, images, guest, &cut) => {}
         }
     }
 
@@ -3582,12 +3609,9 @@ impl<A: LiveApp> LiveServer<A> {
         let Ok(Some(hello)) = tokio::time::timeout(HELLO_TIMEOUT, hello).await else {
             return;
         };
-        let send =
-            |frame: &ServerFrame| Message::Text(serde_json::to_string(frame).unwrap_or_default());
         let Some((session, secret, sealed, dom, env)) = hello else {
-            // It may be gone already: there is no one to tell then.
-            drop(sink.send(send(&ServerFrame::Outdated { protocol: LIVE_PROTOCOL })).await);
-            return;
+            let outdated = said(&ServerFrame::Outdated { protocol: LIVE_PROTOCOL });
+            return part(sink, stream, Some(outdated)).await;
         };
         // The answer to the handshake may be old by now, and nothing of a
         // session is looked for on an old one.
@@ -3604,7 +3628,7 @@ impl<A: LiveApp> LiveServer<A> {
         // it moves to opens it.
         let elsewhere = |sealed| {
             let to = self.drain_to.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            send(&ServerFrame::Drain {
+            said(&ServerFrame::Drain {
                 to,
                 after_ms: 0,
                 sealed,
@@ -3613,9 +3637,7 @@ impl<A: LiveApp> LiveServer<A> {
             })
         };
         if self.draining.load(Ordering::SeqCst) {
-            // It may be gone already: there is no one to tell then.
-            drop(sink.send(elsewhere(sealed)).await);
-            return;
+            return part(sink, stream, Some(elsewhere(sealed))).await;
         }
         let attachment = self.next.fetch_add(1, Ordering::SeqCst);
         let browser = dom.and_then(|options| self.browser(options, images));
@@ -3650,10 +3672,7 @@ impl<A: LiveApp> LiveServer<A> {
             // new thread. The page keeps its server-rendered content and
             // retries later.
             let draining = self.draining.load(Ordering::SeqCst);
-            let last = if draining { elsewhere(sealed) } else { Message::Close(None) };
-            // It may be gone already: there is no one to tell then.
-            drop(sink.send(last).await);
-            return;
+            return part(sink, stream, draining.then(|| elsewhere(sealed))).await;
         };
         let mut attached = Attached {
             server: self,
@@ -3666,13 +3685,11 @@ impl<A: LiveApp> LiveServer<A> {
         // the client comes back, and gets the state its seal has, if it opens.
         if !alive {
             drop(attached);
-            // It may be gone already: there is no one to tell then.
-            drop(sink.send(Message::Close(None)).await);
-            return;
+            return part(sink, stream, None).await;
         }
         let secret = secret.expose().clone();
         let welcome = ServerFrame::Welcome { protocol: LIVE_PROTOCOL, session: id, secret };
-        if sink.send(send(&welcome)).await.is_err() {
+        if sink.send(said(&welcome)).await.is_err() {
             return;
         }
         // Until when the client may say nothing, and whether it was asked.
@@ -3708,6 +3725,8 @@ impl<A: LiveApp> LiveServer<A> {
                         window.1 > MAX_CLIENT_FRAMES_PER_SECOND
                     };
                     if flooding {
+                        // Not one word more is read of it, so it may not hear
+                        // this. Its session stays, and tells it what it missed.
                         #[expect(clippy::let_underscore_must_use, reason = "best effort: the peer may already have disconnected, and there is no one left to tell")]
                         let _ = sink.send(Message::Close(None)).await;
                         break;
@@ -3752,14 +3771,17 @@ impl<A: LiveApp> LiveServer<A> {
                     #[expect(clippy::let_underscore_must_use, reason = "the session thread may already have stopped, and then the command has nothing to act on")]
                     let _ = commands.send(Command::Room);
                     for frame in batch.iter().flatten() {
-                        let frame = send(frame);
+                        let frame = said(frame);
                         written += u64::try_from(frame.len()).unwrap_or(u64::MAX);
                         if sink.send(frame).await.is_err() {
                             break 'connection;
                         }
                     }
                     if batch.is_none() {
-                        break;
+                        // The session has said its last, as at a drain. It is
+                        // let go first: the client may be back before this ends.
+                        drop(attached);
+                        return part(sink, stream, None).await;
                     }
                 }
                 () = async { if let Some(end) = &mut end { end.await } }, if end.is_some() => {
@@ -3790,6 +3812,8 @@ impl<A: LiveApp> LiveServer<A> {
     /// stay for the grace period.
     pub fn drop_connections(&self) {
         for handle in self.sessions.lock().unwrap_or_else(PoisonError::into_inner).values() {
+            // A failure takes leave of nobody.
+            handle.cut.notify_one();
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "the session thread may already have stopped, and then the command has nothing to act on"
@@ -3842,6 +3866,14 @@ impl<A: LiveApp> LiveServer<A> {
     /// it when it is told to shut down (`AppService::serve`), within
     /// `Security::shutdown_grace`. On a listener of its own, let the process go
     /// on until [`sessions`](Self::sessions) is 0.
+    ///
+    /// Neither waits for the connections: each stays until its client has heard
+    /// where to go and closed it, for ten seconds at most. **Keep the process for
+    /// ten seconds after this**, however long `after` is: who has heard waits by
+    /// themselves. A process that ends sooner can leave a client without its new
+    /// seal and the address. It tries again where it was, with the seal it had,
+    /// and if nothing has happened for longer than that is good, the session's
+    /// state is lost.
     ///
     /// # Errors
     ///
@@ -5811,11 +5843,14 @@ mod tests {
                 let hello = serde_json::json!({ "frame": "hello", "session": null, "dom": {} });
                 let hello = super::Message::Text(hello.to_string());
                 futures_util::SinkExt::send(&mut client, hello).await.unwrap();
-                server.accept(far).await;
-                match futures_util::StreamExt::next(&mut client).await {
-                    Some(Ok(super::Message::Text(told))) => told,
-                    _ => String::new(),
-                }
+                // It leaves once it has heard that, which the server waits for.
+                let hear = async move {
+                    match futures_util::StreamExt::next(&mut client).await {
+                        Some(Ok(super::Message::Text(told))) => told,
+                        _ => String::new(),
+                    }
+                };
+                tokio::join!(server.accept(far), hear).1
             })
         };
         let told = std::thread::scope(|scope| {
