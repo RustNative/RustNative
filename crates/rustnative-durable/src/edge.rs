@@ -487,7 +487,7 @@ fn note_key(actor: &str, name: &str) -> String {
 /// from the CGI variables and standard input, the reply on standard
 /// output. Each message must pass `authorize`.
 #[cfg(target_os = "wasi")]
-#[must_use]
+#[must_use = "the process ends with this code"]
 pub fn serve<A>(prefix: &str, authorize: &Authorize) -> std::process::ExitCode
 where
     A: Actor,

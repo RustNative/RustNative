@@ -153,7 +153,7 @@ pub fn answer(
 /// Runs `app` in the serverless shape the environment names: a function
 /// runtime (`AWS_LAMBDA_RUNTIME_API`), or one WAGI request
 /// (`REQUEST_METHOD`).
-#[must_use]
+#[must_use = "the process ends with this code"]
 pub fn run(app: ServerApp) -> std::process::ExitCode {
     let service = app.into_service();
     if std::env::var_os("AWS_LAMBDA_RUNTIME_API").is_some() {
@@ -753,7 +753,7 @@ pub mod wagi {
     }
 
     /// Answers the one request of this run.
-    #[must_use]
+    #[must_use = "the process ends with this code"]
     pub fn run(service: &AppService) -> std::process::ExitCode {
         let mut body = Vec::new();
         // One byte past the limit is enough for `answer` to refuse it.

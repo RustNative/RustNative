@@ -713,7 +713,7 @@ pub fn export_folder() -> Option<PathBuf> {
 /// A client-side application's entry point: with `--export <folder>`, writes
 /// the site there (what `rustnative build web --mode client` runs) and
 /// prints the report; otherwise says how to use it.
-#[must_use]
+#[must_use = "the process ends with this code"]
 pub fn run(site: &Site) -> std::process::ExitCode {
     let Some(folder) = export_folder() else {
         eprintln!("usage: --export <folder>  (write the site's static files)");

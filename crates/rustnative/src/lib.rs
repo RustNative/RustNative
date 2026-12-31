@@ -75,7 +75,7 @@ use std::process::ExitCode;
 
 /// Runs the command that the process was started as.
 #[doc(hidden)]
-#[must_use]
+#[must_use = "the process ends with this code"]
 pub fn main() -> ExitCode {
     let run = || match cli::Cli::read().and_then(cli::Cli::run) {
         Ok(()) => ExitCode::SUCCESS,
