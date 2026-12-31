@@ -20,12 +20,12 @@ supertrait, then remove its row (`--update`).
 | `rustnative_android::Ownership` | enum | exhaustive | closed: one or the other, there is no third |
 | `rustnative_components::behaviour::DateSegment` | enum | exhaustive | closed: a date has a year, a month and a day |
 | `rustnative_conformance::gaps::Kind` | enum | exhaustive | closed: the platform cannot, or the harness does not yet |
-| `rustnative_conformance::host::ConformanceHost` | trait | pending |  |
-| `rustnative_conformance::host::Driver` | trait | pending |  |
+| `rustnative_conformance::host::ConformanceHost` | trait | open | the seam to a backend: a backend outside this repository implements it |
+| `rustnative_conformance::host::Driver` | trait | open | the seam to a backend: a backend outside this repository implements it |
 | `rustnative_conformance::host::Means` | enum | exhaustive | matched in full by our own crates: each backend's driver says what it does with each, and a fallback would hide that a new one is not done |
 | `rustnative_conformance::host::Offer` | enum | exhaustive | matched in full by our own crates: each backend's driver says what it does with each, and a fallback would hide that a new one is not done |
 | `rustnative_conformance::host_keys::Feed` | enum | exhaustive | closed: one or the other, there is no third |
-| `rustnative_conformance::services::ServiceHost` | trait | pending |  |
+| `rustnative_conformance::services::ServiceHost` | trait | open | the seam to a backend: a backend outside this repository implements it |
 | `rustnative_conformance::suites::read_only::Kind` | enum | exhaustive | matched in full by our own crates: each backend's driver says what it does with each, and a fallback would hide that a new one is not done |
 | `rustnative_core::AccessibleValue` | enum | exhaustive | matched in full by our own crates: each backend tells assistive technology by it, and one left out would silently not be told |
 | `rustnative_core::Axis` | enum | exhaustive | closed: one or the other, there is no third |
@@ -170,21 +170,21 @@ supertrait, then remove its row (`--update`).
 | `rustnative_data::query::QueryState` | enum | exhaustive | closed by contract: a component shows every state (`C29`), and the compiler tells it of a new one |
 | `rustnative_data::table::Row` | trait | open | an application's own code implements it |
 | `rustnative_data::work::Conditions` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
-| `rustnative_drawlist::RasterTarget` | trait | pending |  |
-| `rustnative_drawlist::raster::RasterTarget` | trait | pending |  |
-| `rustnative_durable::Actor` | trait | pending |  |
-| `rustnative_durable::Backend` | trait | pending |  |
-| `rustnative_durable::EventHandler` | trait | pending |  |
+| `rustnative_drawlist::RasterTarget` | trait | open | the seam to a backend: a backend outside this repository implements it |
+| `rustnative_drawlist::raster::RasterTarget` | trait | open | the seam to a backend: a backend outside this repository implements it |
+| `rustnative_durable::Actor` | trait | open | an application's own code implements it |
+| `rustnative_durable::Backend` | trait | open | a link, store or transport an application may bring its own of |
+| `rustnative_durable::EventHandler` | trait | open | an application's own code implements it |
 | `rustnative_durable::Signalled` | enum | exhaustive | closed: one or the other, there is no third |
-| `rustnative_durable::Workflow` | trait | pending |  |
-| `rustnative_durable::WorkflowEngine` | trait | pending |  |
-| `rustnative_durable::actor::Actor` | trait | pending |  |
-| `rustnative_durable::actor::Backend` | trait | pending |  |
-| `rustnative_durable::edge::AlarmClock` | trait | pending |  |
-| `rustnative_durable::events::EventHandler` | trait | pending |  |
+| `rustnative_durable::Workflow` | trait | open | an application's own code implements it |
+| `rustnative_durable::WorkflowEngine` | trait | open | the contract a hosted engine, or another target, would implement |
+| `rustnative_durable::actor::Actor` | trait | open | an application's own code implements it |
+| `rustnative_durable::actor::Backend` | trait | open | a link, store or transport an application may bring its own of |
+| `rustnative_durable::edge::AlarmClock` | trait | open | a link, store or transport an application may bring its own of |
+| `rustnative_durable::events::EventHandler` | trait | open | an application's own code implements it |
 | `rustnative_durable::workflow::Signalled` | enum | exhaustive | closed: one or the other, there is no third |
-| `rustnative_durable::workflow::Workflow` | trait | pending |  |
-| `rustnative_durable::workflow::WorkflowEngine` | trait | pending |  |
+| `rustnative_durable::workflow::Workflow` | trait | open | an application's own code implements it |
+| `rustnative_durable::workflow::WorkflowEngine` | trait | open | the contract a hosted engine, or another target, would implement |
 | `rustnative_i18n::PluralCategory` | enum | exhaustive | closed by CLDR: its six categories |
 | `rustnative_linux::Ownership` | enum | exhaustive | closed: one or the other, there is no third |
 | `rustnative_linux::desktop::portal::Response` | enum | exhaustive | closed by the portal's protocol: granted, denied, and everything else ended |
@@ -193,8 +193,8 @@ supertrait, then remove its row (`--update`).
 | `rustnative_markup::ast::AttrValue` | enum | exhaustive | matched in full by our own crates: the command line walks the markup, and one left out would silently be skipped |
 | `rustnative_markup::ast::Child` | enum | exhaustive | matched in full by our own crates: the command line walks the markup, and one left out would silently be skipped |
 | `rustnative_markup::ast::ElseBranch` | enum | exhaustive | matched in full by our own crates: the command line walks the markup, and one left out would silently be skipped |
-| `rustnative_observe::Exporter` | trait | pending |  |
-| `rustnative_observe::export::Exporter` | trait | pending |  |
+| `rustnative_observe::Exporter` | trait | open | a link, store or transport an application may bring its own of |
+| `rustnative_observe::export::Exporter` | trait | open | a link, store or transport an application may bring its own of |
 | `rustnative_server::FromRequest` | trait | open | an application's own code implements it |
 | `rustnative_server::IntoResponse` | trait | open | an application's own code implements it |
 | `rustnative_server::auth::Policy` | trait | open | an application's own code implements it |
@@ -225,29 +225,29 @@ supertrait, then remove its row (`--update`).
 | `rustnative_style::model::StyleValue` | enum | exhaustive | matched in full by our own crates: the test that no value breaks out of its style sheet lists each, and the compiler tells it of a new one |
 | `rustnative_style::model::ValueKind` | enum | exhaustive | matched in full by our own crates: the resolver judges by it which declarations hold, and one left out would silently never hold |
 | `rustnative_style::web::SizeValue` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |
-| `rustnative_sync::Channel` | trait | pending |  |
-| `rustnative_sync::Crdt` | trait | pending |  |
+| `rustnative_sync::Channel` | trait | open | a link, store or transport an application may bring its own of |
+| `rustnative_sync::Crdt` | trait | open | an application's own code implements it |
 | `rustnative_sync::Operation` | enum | exhaustive | closed: reading or writing; a rule with a fallback arm would allow an operation it never judged |
-| `rustnative_sync::Presence` | trait | pending |  |
-| `rustnative_sync::Record` | trait | pending |  |
-| `rustnative_sync::SyncTransport` | trait | pending |  |
+| `rustnative_sync::Presence` | trait | open | a link, store or transport an application may bring its own of |
+| `rustnative_sync::Record` | trait | open | an application's own code implements it |
+| `rustnative_sync::SyncTransport` | trait | open | a link, store or transport an application may bring its own of |
 | `rustnative_sync::bus::QoS` | enum | exhaustive | closed by MQTT: 0, 1 and 2 |
-| `rustnative_sync::channel::Channel` | trait | pending |  |
-| `rustnative_sync::channel::Presence` | trait | pending |  |
-| `rustnative_sync::crdt::Crdt` | trait | pending |  |
-| `rustnative_sync::device::Actuate` | trait | pending |  |
-| `rustnative_sync::device::DeviceModel` | trait | pending |  |
+| `rustnative_sync::channel::Channel` | trait | open | a link, store or transport an application may bring its own of |
+| `rustnative_sync::channel::Presence` | trait | open | a link, store or transport an application may bring its own of |
+| `rustnative_sync::crdt::Crdt` | trait | open | an application's own code implements it |
+| `rustnative_sync::device::Actuate` | trait | open | an application's own code implements it |
+| `rustnative_sync::device::DeviceModel` | trait | open | an application's own code implements it |
 | `rustnative_sync::device::Reported` | enum | exhaustive | closed: one or the other, there is no third |
 | `rustnative_sync::live::ClientFrame` | enum | exhaustive | a wire format, read and written in full; the wire tests list each case, and the compiler tells them of a new one |
-| `rustnative_sync::live::LiveApp` | trait | pending |  |
+| `rustnative_sync::live::LiveApp` | trait | open | an application's own code implements it |
 | `rustnative_sync::live::LiveImages` | enum | exhaustive | has no case and never will: it stands for a type of the `server` feature |
 | `rustnative_sync::live::ServerFrame` | enum | exhaustive | a wire format, read and written in full; the wire tests list each case, and the compiler tells them of a new one |
 | `rustnative_sync::live::WireComposition` | enum | exhaustive | a wire format, read and written in full; the wire tests list each case, and the compiler tells them of a new one |
 | `rustnative_sync::live::WireEvent` | enum | exhaustive | a wire format, read and written in full; the wire tests list each case, and the compiler tells them of a new one |
-| `rustnative_sync::mqtt::Authority` | trait | pending |  |
+| `rustnative_sync::mqtt::Authority` | trait | open | a link, store or transport an application may bring its own of |
 | `rustnative_sync::replica::Operation` | enum | exhaustive | closed: reading or writing; a rule with a fallback arm would allow an operation it never judged |
-| `rustnative_sync::replica::Record` | trait | pending |  |
-| `rustnative_sync::replica::SyncTransport` | trait | pending |  |
+| `rustnative_sync::replica::Record` | trait | open | an application's own code implements it |
+| `rustnative_sync::replica::SyncTransport` | trait | open | a link, store or transport an application may bring its own of |
 | `rustnative_tui::color::TermColor` | enum | exhaustive | closed by what terminals can be told: none, 16, 256, or red, green and blue |
 | `rustnative_tui::decode::KeyKind` | enum | exhaustive | closed by the keyboard protocol: press, repeat, release |
 | `rustnative_tui::decode::MouseButton` | enum | exhaustive | closed: `Other` has the number of every button without a name |
