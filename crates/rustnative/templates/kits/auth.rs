@@ -29,7 +29,7 @@ use rustnative_server::{Json, RequestContext, ServerApp, ServerError, State, get
 use serde::{Deserialize, Serialize};
 
 /// How long a session lasts after its last change.
-const LIFETIME: Duration = Duration::from_secs(12 * 3600);
+const LIFETIME: Duration = Duration::from_hours(12);
 
 /// A well-formed Argon2id hash with the parameters `password::hash` uses
 /// (m=19456, t=2, p=1) that matches no password. It is verified for an

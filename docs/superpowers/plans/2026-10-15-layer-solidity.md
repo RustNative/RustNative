@@ -42,14 +42,14 @@
 
 Every file's status (`unread`/`skimmed`/`read`) is in [`layer-solidity/ledger.md`](layer-solidity/ledger.md). Where this document and a findings file disagree, the findings file is newer and wins.
 
-**Tech Stack:** Rust 2024 (MSRV 1.85, CI on latest stable), cargo workspace of 29 crates and 31 examples; GitHub Actions (`.github/workflows/ci.yml`); clippy (pedantic + cargo + chosen restriction lints), cargo-deny, cargo-audit; to add: cargo-fuzz (libFuzzer), proptest (already in 3 crates), Miri, ASan/TSan (nightly, Linux), cargo-llvm-cov, cargo-mutants, cargo-semver-checks, cargo-public-api, cargo-hack, loom where a lock-free/sync primitive exists.
+**Tech Stack:** Rust 2024 (MSRV 1.91, CI on latest stable), cargo workspace of 29 crates and 31 examples; GitHub Actions (`.github/workflows/ci.yml`); clippy (pedantic + cargo + chosen restriction lints), cargo-deny, cargo-audit; to add: cargo-fuzz (libFuzzer), proptest (already in 3 crates), Miri, ASan/TSan (nightly, Linux), cargo-llvm-cov, cargo-mutants, cargo-semver-checks, cargo-public-api, cargo-hack, loom where a lock-free/sync primitive exists.
 
 **Spec:** the user request of 2026-10-15 (ten questions per layer, quoted in Part A), plus the project's own definitions this plan makes mechanical: `PLAN.md` §9 (cross-cutting quality), Milestone 41 (guarantees), 42 (budgets), 45 (test infrastructure), **65 (engineering discipline — currently unimplemented: `docs/ecosystem-analysis/parity-matrix.md:358-359` records C129 "Absent", C130 "Partial … no flakiness detection, coverage gate, fuzzing, or sanitizers")**; `docs/guarantees.md`; `docs/conformance/new-backend-checklist.md`; the 2026-10-12 review (`rustnative-tools/review-1012/REPORT.md`, `findings.md`, `todo.md`).
 
 ## Global Constraints
 
 - This document changes no code. Every task below is a future change; each lands as its own logical commit **directly on `master`** (repository rule), trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
-- MSRV stays `1.85` (`Cargo.toml:10`, CI job `msrv`); everything must also be clippy-clean on the newest stable CI uses (lint locally with `cargo +<newest> clippy`, `CARGO_TARGET_DIR=target\r199` style, before pushing).
+- MSRV is `1.91` (`Cargo.toml`, CI job `msrv`; 1.85 until `9248f08a` was merged); everything must also be clippy-clean on the newest stable CI uses (lint locally with `cargo +<newest> clippy`, `CARGO_TARGET_DIR=target\r199` style, before pushing).
 - Nightly-only tools (Miri, sanitizers, `cargo fuzz`) run in **separate, non-blocking-then-blocking CI jobs**; they never become a requirement of the stable build.
 - No new runtime dependency is added to any library crate by this plan. Tooling deps go to `[dev-dependencies]`, `fuzz/` sub-crates (excluded from the workspace's publish set), or CI install steps.
 - Gates that already pass stay passing: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps`, the Linux gate (`rustnative-tools/gate-linux.sh` in WSL), the Android clippy target, `docs/api/framework.json` regeneration when public API changes.
@@ -139,7 +139,7 @@ These hold for all 29 crates. Each layer in Part C inherits them; its section on
 ### U1. Builds everywhere it claims to
 
 - **Why:** A crate that compiles only on the developer's OS breaks every other target silently — the Linux gate exists precisely because non-Windows `cfg` breakage was found repeatedly (`rustnative-tools/gate-linux.sh`). Feature combinations are the same problem in another axis: `rustnative-server` builds without its thread pool for `wasm32-wasip1` (`crates/rustnative-server/Cargo.toml` comment), and a feature that only compiles together with another is a broken promise to downstream.
-- **Bound:** every crate × every declared target × every feature combination in its powerset (depth 2 for crates with > 6 features) compiles with `-D warnings`, on MSRV 1.85 and on latest stable. Binary: 0 failures.
+- **Bound:** every crate × every declared target × every feature combination in its powerset (depth 2 for crates with > 6 features) compiles with `-D warnings`, on MSRV 1.91 and on latest stable. Binary: 0 failures.
 - **Instrument:** `cargo hack check --feature-powerset --depth 2 --no-dev-deps` per crate; CI jobs `msrv`, `apple`, `no-std`, `test-linux`, `test-windows`, `android`. Grade today M3 for default features, **M0 for feature combinations** (no `cargo-hack` anywhere).
 - **Enforcement:** E3 → **E4**: add a `features` CI job (Task 1.1).
 - **Why this method:** `cargo hack` is the standard tool; writing feature matrices by hand rots. `--depth 2` bounds CI time; the full powerset runs weekly.
@@ -149,7 +149,7 @@ These hold for all 29 crates. Each layer in Part C inherits them; its section on
 - **Why:** The workspace lint table (`Cargo.toml` `[workspace.lints]`) is careful, but `#[allow]`/`#[expect]` is how it gets bypassed one site at a time. Counts in non-test sources today: core 43, android 29, linux 29, tui 15, drawlist 13, server 8, rustnative CLI 7. An uncounted allow is a policy that erodes without anyone deciding to.
 - **Bound:** every `#[allow(...)]` in non-test code is an `#[expect(..., reason = "...")]` (stable since 1.81, so it warns when it becomes unnecessary) — 0 bare `allow`s; per-crate count of `expect` ≤ ratchet value, monotonically non-increasing. Every crate has `[lints] workspace = true`.
 - **Instrument:** a script `tools/ratchets/lints.sh` counting `#[allow(` and `#[expect(` per crate (excluding `tests/`, `#[cfg(test)]` modules, `*_integration.rs`, `device_tests/`), compared with `tools/ratchets/lints.toml`. Clippy lint `clippy::allow_attributes_without_reason` + `clippy::allow_attributes` (restriction) for E5-like compiler enforcement. Grade M0 → M4.
-- **Enforcement:** E1 → **E4** (Task 1.2). MSRV note: `#[expect]` requires 1.81 ≤ 1.85 ✔.
+- **Enforcement:** E1 → **E4** (Task 1.2). MSRV note: `#[expect]` requires 1.81 ≤ 1.91 ✔.
 - **Why this method:** the lint makes the reason mandatory at the site (where reviewers look); the ratchet stops the count growing. A count alone without reasons would be gamed; reasons alone without a count would grow.
 
 ### U3. No panics on library paths, none across FFI

@@ -47,7 +47,7 @@ The toolchain is pinned in `rust-toolchain.toml` and CI uses the same one;
 the weekly `latest-stable` job (`nightly.yml`) runs clippy with the newest
 stable as the early warning and files a `newest-stable` issue when it
 fails. Move the pin by hand, together with the fixes the new release's
-lints need. The MSRV is checked by `gate.sh notest` (`cargo +1.85 check
+lints need. The MSRV is checked by `gate.sh notest` (`cargo +1.91 check
 --workspace --all-targets`). The pinned toolchain needs the targets the
 tests build, once:
 
@@ -227,7 +227,11 @@ when a crate is already there from another commit. When it stops half-way:
   backend. Never tell two targets apart by `cfg` when they share a compiler
   target — iOS and iPadOS share `target_os = "ios"` and one universal binary,
   so the choice between them is made once at launch and everything downstream
-  asks the backend it was handed (`PLAN.md` Milestone 70).
+  asks the backend it was handed (`PLAN.md` Milestone 70). The same holds for
+  the Windows control sets — WinUI 3, then WinUI 2, then the common controls —
+  chosen once at launch and asked of the backend, never of a `cfg`
+  (`PLAN.md` Milestone 71). Style a XAML control through its own properties and
+  theme resources; never replace its template.
 - Keep the two authoring syntaxes equal (`PLAN.md` 2.9). A new node kind or
   `with_*` modifier lands with its builder form, its markup element or
   attribute, and an equivalence case asserting that both produce equal `Node`

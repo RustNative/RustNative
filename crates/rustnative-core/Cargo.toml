@@ -51,8 +51,8 @@ subtle = "2.6"
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 
 # Safe system calls std lacks: `secret`'s owner check (`geteuid`) and
-# `O_NOFOLLOW`, and the state store's lock (`flock`; std's `File::lock` needs
-# Rust 1.89).
+# `O_NOFOLLOW`, and the state store's lock (`flock`; std has had
+# `File::try_lock` since Rust 1.89, and moving to it is owed).
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "process"] }
 

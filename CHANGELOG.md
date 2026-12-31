@@ -8,3 +8,6 @@ made, its notes collect under "Unreleased".
 ## Unreleased
 
 Nothing has been released yet.
+
+- The minimum supported Rust version is 1.91 (it was 1.85): a project made by
+  `rustnative new` declares it, and `rustnative doctor` checks it.

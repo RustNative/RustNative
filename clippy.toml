@@ -27,8 +27,8 @@ too-many-lines-threshold = 200
 #
 # `rustnative-update`'s ed25519-dalek 3 (taken for RUSTSEC-2026-0620) is on
 # the RustCrypto digest 0.11 stack while p256 0.13, hmac/hkdf 0.12 and the
-# workspace's sha2 are on 0.10, until p256 0.14 (Rust 1.87) is within the
-# MSRV; deny.toml's `[bans] skip` names the same six.
+# workspace's sha2 are on 0.10, until p256 0.14 is taken (OWED.md, Task
+# 1.13); deny.toml's `[bans] skip` names the same six.
 #
 # `rustnative-cli`'s wasmi has a feature that is off here, and with it
 # hashbrown 0.15: that one is in Cargo.lock and in no build.

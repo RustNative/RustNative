@@ -2,7 +2,7 @@
 # release cannot change lints under `-D warnings` with no code change; CI's
 # `latest-stable` job (non-blocking) is the early warning, and Dependabot
 # does not bump this file: move it by hand with the clippy fixes the new
-# release needs. The MSRV (1.85) is checked by CI's `msrv` job.
+# release needs. The MSRV (1.91) is checked by CI's `msrv` job.
 [toolchain]
 channel = "1.99.1"
 components = ["clippy", "rustfmt"]
