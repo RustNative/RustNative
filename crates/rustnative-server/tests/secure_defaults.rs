@@ -238,7 +238,7 @@ fn no_secret_is_compared_with_the_equality_operator() {
             // two passwords, which are not secret: one of another length is
             // compared all the same.
             &[
-                "&& *last == state)",
+                "last.state == state",
                 "sealed_sent.as_ref() != Some(sealed)",
                 "state.refused != before",
                 "session.owner == *principal",

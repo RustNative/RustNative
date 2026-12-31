@@ -522,6 +522,58 @@ async fn notes_at(
     (server, task, port)
 }
 
+// Found by reading: a drain sent the client the last seal, made when something
+// last happened. Who had only read for longer than a seal is good came to the
+// other instance with one that had expired, and their state was gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_drain_keeps_the_state_of_who_did_nothing_for_longer_than_a_seal_is_good() {
+    use rustnative_server::db::Db;
+    // Time is what this is about, so this long it takes: all four at once.
+    const GOOD: Duration = Duration::from_secs(5);
+    let idle_and_drained = |recorded: bool, clicks: bool| async move {
+        let what = format!("recorded: {recorded}, a click at the drain: {clicks}");
+        let name = format!("live-idle-{clicks}");
+        let db = recorded.then(|| Db::memory(&name, 2).unwrap());
+        let instance = || async {
+            let (listener, port) = listener().await;
+            let server = LiveServer::new(NotesApp, Duration::from_secs(30));
+            let key = rustnative_server::config::Secret::new([7; 32]);
+            let sealer = rustnative_server::auth::session::Sealer::new(&key);
+            match &db {
+                Some(db) => server.seal_snapshots_once(sealer, GOOD, db.clone()).unwrap(),
+                None => server.seal_snapshots(sealer, GOOD),
+            }
+            tokio::spawn(Arc::clone(&server).serve(listener));
+            (server, format!("ws://127.0.0.1:{port}"))
+        };
+        let ((old, first), (new, second)) = (instance().await, instance().await);
+        let client = LiveConnect::to(&first).instances([second.clone()]).connect().unwrap();
+        until("the notes", &client, || sees(&client, "0 deleted, 0 kept")).await;
+        client.send(&click("keep"));
+        until("the click", &client, || sees(&client, "0 deleted, 1 kept")).await;
+        let session = client.session();
+        tokio::time::sleep(GOOD).await;
+
+        old.instances([second.clone()]).unwrap();
+        old.drain(&second, Duration::ZERO).unwrap();
+        if !clicks {
+            until("the other instance", &client, || new.sessions() == 1).await;
+        }
+        client.send(&click("delete"));
+        let there = || sees(&client, "1 deleted, 1 kept");
+        until(&what, &client, || there() || sees(&client, "0 kept")).await;
+        assert!(there(), "{what}: the state is gone");
+        assert_eq!(client.session(), session, "{what}");
+        assert_eq!((client.refused(), new.sessions()), (0, 1), "{what}");
+    };
+    tokio::join!(
+        idle_and_drained(false, false),
+        idle_and_drained(false, true),
+        idle_and_drained(true, false),
+        idle_and_drained(true, true),
+    );
+}
+
 // What docs/sync.md says of a restart: what was done offline is sent to the
 // session it was done in, where that goes on from its seal, and to no other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

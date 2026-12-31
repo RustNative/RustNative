@@ -484,9 +484,12 @@ let client = LiveConnect::to("wss://live.example.com")
   (`seal_snapshots`), the root's `inspect` gives its state, the seal that the
   client has is not older than `lifetime`, and the same person asks for the same
   page ("Whose session"). With `seal_snapshots_once` also: no other instance has
-  used the seal up, and the database can be read. A seal is made when the state changes
-  and with the answer to an event, and not while nothing happens: so `lifetime` has
-  to be longer than the time without either and the time away together.
+  used the seal up, and the database can be read. A client has a seal from the
+  last change of the state, the last answer to an event, its last connection or a
+  drain, whichever was latest, and gets none while nothing happens. After a drain
+  that seal is good for at least half of `lifetime`. After a crash, or a drain
+  while the client was away, `lifetime` has to be longer than the time since then:
+  who had only read for longer loses the session's state.
 - **What a seal costs.** Each answer to an event has a new one, though the
   event changed nothing, since the seal names the event. It holds the whole
   state: a third more than its JSON, plus some 270 bytes, and one use of the
@@ -501,10 +504,10 @@ let client = LiveConnect::to("wss://live.example.com")
   (a slider, a text field).
 - **What must count once.** A client can carry its own session on in more
   than one place, and from one state as often as it asks, for as long as an
-  instance holds the session: each answer there gives that state a new seal,
-  which another instance opens. A payment or a voucher therefore belongs in the application's database,
-  with a rule that holds there, and not in a component's state. This is so with
-  `seal_snapshots_once` too.
+  instance holds the session: each answer and each new connection there gives
+  that state a new seal, which another instance opens. A payment or a voucher
+  therefore belongs in the application's database, with a rule that holds there,
+  and not in a component's state. This is so with `seal_snapshots_once` too.
 - **A seal used once.** `seal_snapshots_once(sealer, lifetime, db)` records
   the seals used in the server's `Db`. A resume alone uses nothing up: the
   same seal opens again, on any instance, until the client does something.
@@ -519,12 +522,14 @@ let client = LiveConnect::to("wss://live.example.com")
   after the seals they name have expired (the instances' clocks may differ),
   and a client that did nothing leaves none.
 
-  Two limits stay. State is lost when an event was answered, even one that
+  Three limits stay. State is lost when an event was answered, even one that
   changed nothing or could not be read, and the client never received that
   answer (the server was killed, or the connection failed), once the grace
-  period is over: the seal it has is used up. And a client can go back to an older seal of a session whose
-  instance still holds it or was killed; while one holds it, again with each
-  newer seal it gets there. While the database cannot be
+  period is over: the seal it has is used up. A client can go back to an older
+  seal of a session whose instance still holds it or was killed; while one holds
+  it, again with each newer seal it gets there. And a state that was resumed at a
+  second instance and left alone there can be acted on again once the record of
+  its use is gone (`lifetime` and some minutes later). While the database cannot be
   read, a session to be resumed starts fresh; where the instance holds an
   older state of it, the connection is closed instead, and the client tries
   again with its seal; if the database stays away until that state's grace

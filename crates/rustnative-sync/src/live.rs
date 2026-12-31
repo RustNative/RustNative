@@ -26,7 +26,8 @@
 //!   session, its secret, and an expiry: a client can carry it but never
 //!   read, forge, or reuse it for another session. With a database
 //!   (`LiveServer::seal_snapshots_once`) each seal is acted on once among all
-//!   the instances; a state may have several seals, and each of them can be.
+//!   the instances, for as long as the record of it is kept; a state may have
+//!   several seals, and each of them can be.
 //!   Without a key no state leaves the server, and such a session starts
 //!   fresh.
 //! - [`LiveServer::drain`] (a deploy) sends every client its sealed state
@@ -2225,6 +2226,15 @@ static NOT_DONE: Mutex<Seldom> = Mutex::new(Seldom::new());
 /// A state for which no seal could be made.
 static NOT_SEALED: Mutex<Seldom> = Mutex::new(Seldom::new());
 
+/// A seal, and what it says.
+struct LastSeal {
+    state: Value,
+    sealed: String,
+    version: u64,
+    /// When it expires, in seconds since the Unix epoch.
+    expires: u64,
+}
+
 /// The session a session's thread seals its state for, and its last seal.
 struct Sealing {
     seal: Seal,
@@ -2234,10 +2244,12 @@ struct Sealing {
     /// both shared with the session's handle.
     issued: Arc<AtomicU64>,
     settled: Arc<AtomicU64>,
-    /// The state last sealed, its seal, and that one's version: a state is not
-    /// sealed again (each seal spends a random nonce under the key) that is as
-    /// it was, unless the version has to name another event ([`LEAP`]).
-    last: Option<(Value, String, u64)>,
+    /// The last seal. A state is not sealed again (each seal spends a random
+    /// nonce under the key) that is as it was, unless the version has to name
+    /// another event ([`LEAP`]), or no more than half of `lifetime` is left to
+    /// the seal: who gets it may need it for longer. The one a session was
+    /// resumed from was made elsewhere, perhaps long ago.
+    last: Option<LastSeal>,
     /// When the seal it was resumed from expires (0: it was not).
     expires: u64,
     /// Whether the seals before this session are used up. One resumed from a
@@ -2285,16 +2297,20 @@ impl Sealing {
     /// since is not in that.
     fn seal(sealing: Option<&mut Self>, state: Option<Value>, acknowledged: u64) -> Option<String> {
         let (sealing, state) = (sealing?, state?);
-        let same = sealing
-            .last
-            .as_ref()
-            .filter(|(last, _, version)| version / LEAP >= acknowledged && *last == state);
-        let (version, sealed) = if let Some((_, sealed, version)) = same {
-            (*version, sealed.clone())
+        let (now, lifetime) = (unix_now(), sealing.seal.lifetime.as_secs());
+        let same = sealing.last.as_ref().filter(|last| {
+            last.version / LEAP >= acknowledged
+                && last.state == state
+                && last.expires.saturating_sub(now) > lifetime / 2
+        });
+        let (version, sealed) = if let Some(last) = same {
+            (last.version, last.sealed.clone())
         } else {
             match sealing.next(&state, acknowledged) {
                 Ok((version, sealed)) => {
-                    sealing.last = Some((state, sealed.clone(), version));
+                    let expires = now.saturating_add(lifetime);
+                    let last = LastSeal { state, sealed: sealed.clone(), version, expires };
+                    sealing.last = Some(last);
                     (version, sealed)
                 }
                 Err(why) => {
@@ -2950,14 +2966,21 @@ impl<A: LiveApp> LiveServer<A> {
     /// period, minutes rather than hours (120 s, say: a client can go back
     /// that far).
     ///
+    /// A drain, and each new connection, gives the client a seal that is good
+    /// for at least half of `lifetime`, however long nothing happened. While
+    /// nothing happens it gets none: so after a crash, or a drain while it was
+    /// away, a person who had done nothing for longer than `lifetime` starts
+    /// afresh.
+    ///
     /// So a client can carry its own session on in more than one place, and
     /// from one state as often as it asks, for as long as an instance holds the
-    /// session: each answer there gives that state a new seal. What must count
-    /// once, a payment or a voucher, belongs in the application's database and
-    /// not in a component's state.
+    /// session: each answer and each new connection there gives that state a new
+    /// seal. What must count once, a payment or a voucher, belongs in the
+    /// application's database and not in a component's state.
     ///
-    /// State is sealed when it changed and with the answer to each event, also
-    /// one that changed nothing: its seal names it. A seal holds the whole
+    /// State is sealed when it changed, with the answer to each event, also one
+    /// that changed nothing (its seal names it), and for a drain or a new
+    /// connection once half the last seal's time is over. A seal holds the whole
     /// state, and is a third larger than its JSON, plus some 270 bytes: with
     /// 10 kB of state each event's answer has 14 kB, with 100 kB it has 138 kB.
     /// Keep what `inspect` gives small for a component whose events are
@@ -2980,7 +3003,7 @@ impl<A: LiveApp> LiveServer<A> {
 
     /// [`Self::seal_snapshots`], with the seals used recorded in `db`: among
     /// all the instances that share the database, and across their restarts,
-    /// each seal is acted on once.
+    /// each seal is acted on once (but see the limits below).
     ///
     /// A resume does not use its seal up: until the client does something the
     /// same seal opens again, on any instance, so a connection that fails
@@ -2998,13 +3021,17 @@ impl<A: LiveApp> LiveServer<A> {
     /// resumed session takes no event, and closes its connection for the
     /// client to try again.
     ///
-    /// Two limits stay. State is lost when an event was answered, even one that
+    /// Three limits stay. State is lost when an event was answered, even one that
     /// changed nothing or could not be read, and the client never received that
-    /// answer, once the grace period is over: the seal it has is used up. And a client may still go back, within `lifetime`, to an older seal
-    /// of a session whose instance holds it or was killed: a session leaves its
-    /// record when it ends, not with each seal. While an instance holds it,
-    /// the client can do so again with each newer seal it gets there, so what
-    /// must count once belongs in the application's database here too.
+    /// answer, once the grace period is over: the seal it has is used up. A
+    /// client may still go back, within `lifetime`, to an older seal of a
+    /// session whose instance holds it or was killed: a session leaves its
+    /// record when it ends, not with each seal. While an instance holds it, the
+    /// client can do so again with each newer seal it gets there. And a state
+    /// that was resumed at a second instance and left alone there can be acted
+    /// on again once the record of its use is gone, `lifetime` and some minutes
+    /// later. So what must count once belongs in the application's database here
+    /// too.
     ///
     /// # Errors
     ///
@@ -3126,7 +3153,12 @@ impl<A: LiveApp> LiveServer<A> {
             Some(opened) => (
                 opened.session,
                 opened.secret,
-                Some((opened.state, opened.sealed, opened.version)),
+                Some(LastSeal {
+                    state: opened.state,
+                    sealed: opened.sealed,
+                    version: opened.version,
+                    expires: opened.expires,
+                }),
                 opened.version,
                 opened.expires.max(expires),
             ),
@@ -3156,6 +3188,7 @@ impl<A: LiveApp> LiveServer<A> {
         // Numbers and dates as the page around the session has them.
         let services =
             services.or_locale_service(Arc::new(rustnative_core::i18n::CldrLocale::new()));
+        let snapshot = resumed.as_ref().map(|last| last.state.clone());
         let mut sealing = seal.map(|seal| Sealing {
             seal,
             session: id.clone(),
@@ -3163,12 +3196,11 @@ impl<A: LiveApp> LiveServer<A> {
             issued,
             settled,
             begun: resumed.is_none(),
-            last: resumed.clone(),
+            last: resumed,
             expires,
             applied: false,
             unrecorded: None,
         });
-        let snapshot = resumed.map(|(state, ..)| state);
         // One thread per session, named for a profiler; the ceilings above
         // bound their number ([`Self::set_max_sessions`]).
         let spawned =
@@ -6171,6 +6203,77 @@ mod tests {
         again.ended();
         assert_eq!(used.opens("one", 3 * LEAP + 1).await, Ok(true), "the client's seal is void");
         assert_eq!(again.settled.load(super::Ordering::SeqCst), 3 * LEAP + 1);
+    }
+
+    // A seal in the second half of its time is made anew, of the same state and
+    // after the same event: so each of the two is used up with the other.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn a_seal_made_anew_is_used_up_with_the_one_before_it() {
+        use super::{LEAP, Sealing};
+        let db = rustnative_server::db::Db::memory("live-seals-anew", 2).unwrap();
+        let used = super::Used::new(db).unwrap();
+        let of = |sealing: &mut Sealing, state: u64, event| {
+            Sealing::seal(Some(sealing), Some(state.into()), event).unwrap()
+        };
+        let older = |sealing: &mut Sealing, seconds| {
+            sealing.last.as_mut().unwrap().expires -= seconds;
+        };
+        let mut here = Sealing { seal: seal(Some(used.clone())), ..sealing(0) };
+        assert_eq!(here.begin(1), Ok(true));
+        let first = of(&mut here, 1, 1);
+        // Good for 120 seconds. (Not 59: a second may pass meanwhile.)
+        older(&mut here, 50);
+        assert_eq!(of(&mut here, 1, 1), first, "each seal spends a random nonce");
+        older(&mut here, 10);
+        let anew = of(&mut here, 1, 1);
+        assert_ne!(anew, first, "it is good for less than half its time");
+        assert_eq!(of(&mut here, 1, 1), anew, "and that once");
+        let opened = [&first, &anew].map(|it| here.seal.open(it, "one", "secret").unwrap());
+        assert_eq!(opened.each_ref().map(|it| it.version), [LEAP, LEAP + 1]);
+        assert_eq!(opened.each_ref().map(|it| &it.state), [1, 1]);
+
+        // The session ends: its client may have got either.
+        here.ended();
+        assert_eq!(here.settled.load(super::Ordering::SeqCst), LEAP);
+        for version in [LEAP, LEAP + 1] {
+            assert_eq!(used.opens("one", version).await, Ok(true), "{version}");
+        }
+        // It goes on from one of them elsewhere, and neither opens again.
+        let lifetime = here.seal.lifetime;
+        assert_eq!(used.take("one", LEAP, 2, 0, lifetime), Ok(Some(2 * LEAP)));
+        for version in [LEAP, LEAP + 1] {
+            assert_eq!(used.opens("one", version).await, Ok(false), "{version}");
+            assert_eq!(used.take("one", version, 2, 0, lifetime), Ok(None), "{version}");
+        }
+        // As it is where the session goes on here: what followed the event is
+        // the oldest that opens.
+        assert_eq!(here.begin(2), Ok(true));
+        of(&mut here, 2, 2);
+        assert_eq!(here.settled.load(super::Ordering::SeqCst), 2 * LEAP);
+    }
+
+    // A session that is resumed goes on with the seal it came in, which was
+    // made elsewhere: who only reads on would leave the next instance with it.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn a_session_resumed_from_a_seal_that_is_nearly_over_has_a_new_one() {
+        for (left, same) in [(110, true), (30, false)] {
+            let server = super::LiveServer::new(Tally(0), std::time::Duration::from_secs(30));
+            *server.seal.lock().unwrap() = Some(seal(None));
+            let sealed = seal(None).seal("one", "secret", super::LEAP, Value::from(0)).unwrap();
+            let mut opened = seal(None).open(&sealed, "one", "secret").unwrap();
+            // As if it had been made that long ago.
+            opened.expires = super::unix_now() + left;
+            let (outbound, mut frames) = async_mpsc::channel(super::BATCHES);
+            let arrival = arrival(1, outbound);
+            server.start_session(Some(opened), None, arrival, Services::default()).await.unwrap();
+            let first = frames.recv().await.unwrap().into_iter().next();
+            let Some(ServerFrame::Tree { sealed: Some(now), .. }) = first else {
+                panic!("no tree with a seal");
+            };
+            assert_eq!(now == sealed, same, "{left} s of 120 were left");
+        }
     }
 
     // U51 re-review 6: an event was acknowledged without a seal, and nothing
