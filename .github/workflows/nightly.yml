@@ -78,6 +78,10 @@ jobs:
           path: fuzz/corpus/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
           restore-keys: fuzz-corpus-${{ matrix.target }}-
+      # A lock left behind by a change of the workspace would be mended here
+      # unseen, with versions nobody has read.
+      - name: the fuzz lock is up to date
+        run: cargo fetch --locked --manifest-path fuzz/Cargo.toml
       - name: fuzz ${{ matrix.target }} for an hour
         run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=3600 -max_len=65536
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -815,6 +815,10 @@ jobs:
           key: fuzz
       - name: cargo-fuzz
         run: cargo install cargo-fuzz --version 0.13.2 --locked
+      # A lock left behind by a change of the workspace would be mended here
+      # unseen, with versions nobody has read.
+      - name: the fuzz lock is up to date
+        run: cargo fetch --locked --manifest-path fuzz/Cargo.toml
       - name: fuzz ${{ matrix.target }} for 60 s
         run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=60 -max_len=65536
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
