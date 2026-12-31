@@ -199,11 +199,16 @@ const currency = (tag) => wallet(tag).cells;
 
 const DIGITS = /^\p{Nd}+$/u;
 
+/** The parts of a date as `Intl` writes it whole: with a plain space where
+ *  CLDR has a narrow one, which the parts still have before Node 26. */
+const dated = (format, date) =>
+  format.formatToParts(date).map((part) => ({ ...part, value: part.value.replaceAll("\u{202f}", " ") }));
+
 /** The names `Intl` gives the parts of a date, as fields. The digits a field
  *  has are counted in a date whose every field has one. */
 function fields(format) {
   const width = (part, letter) => letter.repeat([...part.value].length);
-  return format.formatToParts(at(7, 5, 9)).map((part) => {
+  return dated(format, at(7, 5, 9)).map((part) => {
     switch (part.type) {
       case "literal":
       case "era":
@@ -237,7 +242,7 @@ function time(tag) {
   const names = [];
   let last = "";
   for (let hour = 0; hour < 24; hour += 1) {
-    const name = value(format.formatToParts(at(hour, 5, 9)), "dayPeriod");
+    const name = value(dated(format, at(hour, 5, 9)), "dayPeriod");
     if (name !== last) names.push(hour + name);
     last = name;
   }
@@ -247,7 +252,7 @@ function time(tag) {
 /** A date in numbers; none for Hawaiian, which writes the month in letters. */
 function short(tag) {
   const format = new Intl.DateTimeFormat(tag, { ...UTC, dateStyle: "short" });
-  return DIGITS.test(value(format.formatToParts(at(0, 0, 0)), "month")) ? [fields(format)] : [""];
+  return DIGITS.test(value(dated(format, at(0, 0, 0)), "month")) ? [fields(format)] : [""];
 }
 
 const FULL = { ...UTC, dateStyle: "full" };
@@ -258,7 +263,7 @@ const long = (tag) => [fields(new Intl.DateTimeFormat(tag, FULL))];
  *  numbers), and the days of the week from Sunday on. */
 function names(tag) {
   const format = new Intl.DateTimeFormat(tag, FULL);
-  const name = (month, day, type) => value(format.formatToParts(new Date(Date.UTC(2026, month, day))), type);
+  const name = (month, day, type) => value(dated(format, new Date(Date.UTC(2026, month, day))), type);
   const months = [...Array(12)].map((_, month) => name(month, 4, "month"));
   const days = [...Array(7)].map((_, day) => name(8, 6 + day, "weekday"));
   return [months.some((month) => DIGITS.test(month)) ? [] : months, days].map((names) => {

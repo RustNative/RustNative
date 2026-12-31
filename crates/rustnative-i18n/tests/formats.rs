@@ -12,12 +12,24 @@ use std::process::Command;
 
 use rustnative_i18n::{Formats, minor_digits};
 
+fn node() -> Command {
+    Command::new(std::env::var_os("RUSTNATIVE_NODE").unwrap_or_else(|| "node".into()))
+}
+
+/// Which Node was asked, for a text that differs: two with the same CLDR need
+/// not write the same.
+fn versions() -> String {
+    let says =
+        "const v = process.versions; `Node ${v.node}, V8 ${v.v8}, ICU ${v.icu}, CLDR ${v.cldr}`";
+    let run = node().args(["-p", says]).output().unwrap();
+    String::from_utf8_lossy(&run.stdout).trim().to_owned()
+}
+
 /// What the table's generator writes with `args`; `None` where there is no
 /// Node with the table's version of CLDR to ask.
 fn generator(args: &[&str]) -> Option<String> {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/cldr/formats.mjs");
-    let node = std::env::var_os("RUSTNATIVE_NODE").unwrap_or_else(|| "node".into());
-    let Ok(run) = Command::new(node).arg(script).args(args).output() else {
+    let Ok(run) = node().arg(script).args(args).output() else {
         eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
         return None;
     };
@@ -34,7 +46,13 @@ fn generator(args: &[&str]) -> Option<String> {
 fn the_table_is_what_its_generator_writes() {
     let Some(written) = generator(&[]) else { return };
     let table = include_str!("../src/formats.txt").replace("\r\n", "\n");
-    assert!(written == table, "write src/formats.txt anew: node tools/cldr/formats.mjs");
+    let other = written.lines().zip(table.lines()).find(|(new, old)| new != old);
+    assert!(
+        written == table,
+        "{} writes another table than src/formats.txt; the first other line: {other:?}\n\
+         the table is written anew with: node tools/cldr/formats.mjs",
+        versions()
+    );
 }
 
 #[test]
@@ -85,7 +103,7 @@ fn every_locale_writes_what_cldr_says() {
     }
     assert!(locales > 900, "{locales} locales");
     assert!(monies > locales * 2 * 150, "{monies} amounts of money");
-    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+    assert!(wrong.is_empty(), "{} wrong, by {}:\n{}", wrong.len(), versions(), wrong.join("\n"));
 }
 
 #[test]
