@@ -251,7 +251,6 @@ supertrait, then remove its row (`--update`).
 | `rustnative_tui::color::TermColor` | enum | exhaustive | closed by what terminals can be told: none, 16, 256, or red, green and blue |
 | `rustnative_tui::decode::KeyKind` | enum | exhaustive | closed by the keyboard protocol: press, repeat, release |
 | `rustnative_tui::decode::MouseButton` | enum | exhaustive | closed: `Other` has the number of every button without a name |
-| `rustnative_tui::term::Terminal` | trait | pending |  |
 | `rustnative_types::Alignment` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |
 | `rustnative_types::LayoutDirection` | enum | exhaustive | closed: one or the other, there is no third |
 | `rustnative_types::Overflow` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |

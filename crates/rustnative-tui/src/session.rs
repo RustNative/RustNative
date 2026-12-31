@@ -2789,6 +2789,8 @@ mod tests {
         }
     }
 
+    impl crate::term::sealed::Sealed for Breaking {}
+
     impl Terminal for Breaking {
         fn size(&self) -> (u16, u16) {
             // Asked as a frame begins.

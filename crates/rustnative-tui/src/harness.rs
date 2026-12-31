@@ -217,6 +217,8 @@ impl SyntheticTerminal {
     }
 }
 
+impl crate::term::sealed::Sealed for SyntheticTerminal {}
+
 impl Terminal for SyntheticTerminal {
     fn size(&self) -> (u16, u16) {
         let state = self.state.lock();

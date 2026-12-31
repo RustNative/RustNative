@@ -241,8 +241,16 @@ impl Hold {
     }
 }
 
+pub(crate) mod sealed {
+    /// What [`super::Terminal`] is implemented for.
+    pub trait Sealed {}
+}
+
 /// A terminal the session runs on.
-pub trait Terminal {
+///
+/// Sealed: there are the process's own ([`open`]) and the synthetic one
+/// ([`crate::harness`]).
+pub trait Terminal: sealed::Sealed {
     /// Columns and rows.
     fn size(&self) -> (u16, u16);
 

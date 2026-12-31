@@ -542,6 +542,8 @@ impl ProcessTerminal {
     }
 }
 
+impl super::sealed::Sealed for ProcessTerminal {}
+
 impl Terminal for ProcessTerminal {
     fn size(&self) -> (u16, u16) {
         // SAFETY: `size` is written by the ioctl.
