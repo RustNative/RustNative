@@ -7,8 +7,8 @@ fn it_copies_on_gtk() {
         .set_text("copied");
 }
 
-#[test]
-fn it_copies_in_a_browser() {
+#[tokio::test]
+async fn it_copies_in_a_browser() {
     page.grant(&origin, &["clipboardReadWrite"]).unwrap();
 }
 

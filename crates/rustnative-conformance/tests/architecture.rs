@@ -1311,12 +1311,17 @@ const ASKS_FIRST: [&str; 2] = ["clipboard_or_skip(", "\"RUSTNATIVE_PRIVATE_X\""]
 
 /// How many tests outside the Windows backend write the system's clipboard
 /// themselves, and each that does not ask first. (One that does it through a
-/// function, or a driver, goes unseen.)
+/// function, or a driver, goes unseen, and so does one that clicks what copies
+/// on a page and grants it nothing.)
 fn clipboard_writers(root: &Path) -> (usize, Vec<String>) {
     struct Tests(Vec<(String, usize, String)>);
     impl<'ast> syn::visit::Visit<'ast> for Tests {
         fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
-            if function.attrs.iter().any(|attr| attr.path().is_ident("test")) {
+            // `#[tokio::test]` too.
+            let is_test = |attr: &Attribute| {
+                attr.path().segments.last().is_some_and(|last| last.ident == "test")
+            };
+            if function.attrs.iter().any(is_test) {
                 let mut body = function.block.to_token_stream().to_string();
                 body.retain(|c| !c.is_whitespace());
                 let name = &function.sig.ident;
@@ -1361,6 +1366,12 @@ fn no_test_writes_the_clipboard_unless_it_is_asked_to() {
         "skip it, or the part that does, unless RUSTNATIVE_CLIPBOARD_TESTS is 1 \
          (`clipboard_or_skip`): {bad:#?}"
     );
+    // Without it they would all be skipped, and CI be green.
+    for workflow in ["ci.yml", "nightly.yml"] {
+        let text = std::fs::read_to_string(repository().join(".github/workflows").join(workflow));
+        let sets = text.unwrap().contains("\n  RUSTNATIVE_CLIPBOARD_TESTS: \"1\"\n");
+        assert!(sets, "{workflow} sets RUSTNATIVE_CLIPBOARD_TESTS for all its jobs");
+    }
 }
 
 // ---- E12: every check rejects the canary ----------------------------------

@@ -962,9 +962,10 @@ fn what_is_copied_in_a_browser_can_be_pasted() {
     page.click("#i1-copy").unwrap();
     page.click("#i1-paste").unwrap();
     page.wait_until("document.getElementById('i1-pasted').textContent !== ''", WAIT).unwrap();
-    // Not `assert_eq!`: it prints what was read, perhaps the person's own.
     let pasted = page.eval("document.getElementById('i1-pasted').textContent").unwrap();
-    assert!(pasted == "copied text", "another text was pasted");
+    // Not `assert_eq!`: it prints what was read, perhaps the person's own.
+    let error = pasted.as_str().filter(|text| text.starts_with("error: "));
+    assert!(pasted == "copied text", "not what was copied; {}", error.unwrap_or("another text"));
 }
 
 #[test]
