@@ -88,14 +88,16 @@ pub(crate) fn scale(dpi: u32) -> f64 {
     if dpi == 0 { 1.0 } else { f64::from(dpi) / f64::from(BASELINE_DPI) }
 }
 
+/// A whole number, within `i32`'s range.
+fn whole(value: f64) -> i32 {
+    #[allow(clippy::cast_possible_truncation, reason = "clamped to i32's range before the cast")]
+    let whole = value.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+    whole
+}
+
 /// Rounds half away from zero into `i32`'s range.
 fn round(value: f64) -> i32 {
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "clamped to i32's range on the line above the cast"
-    )]
-    let rounded = value.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
-    rounded
+    whole(value.round())
 }
 
 /// A logical length in device pixels.
@@ -131,16 +133,20 @@ pub(crate) fn to_logical_ceil(value: i32, dpi: u32) -> i32 {
 }
 
 /// A logical rectangle in device pixels, converting its edges so that
-/// rectangles which touch still touch.
+/// rectangles which touch still touch. Half a device pixel is rounded up on
+/// both sides of zero, so that a rectangle moved by a whole number of device
+/// pixels is the same one there: what is scrolled is counted from places that
+/// move (`rendering/scrolling.rs`).
 #[must_use]
 pub(crate) fn rect_to_device(rect: Rect, dpi: u32) -> Rect {
     if dpi == BASELINE_DPI || dpi == 0 {
         return rect;
     }
-    let left = to_device(rect.x, dpi);
-    let top = to_device(rect.y, dpi);
-    let right = to_device(rect.x.saturating_add(rect.width), dpi);
-    let bottom = to_device(rect.y.saturating_add(rect.height), dpi);
+    let edge = |value: i32| whole((f64::from(value) * scale(dpi) + 0.5).floor());
+    let left = edge(rect.x);
+    let top = edge(rect.y);
+    let right = edge(rect.x.saturating_add(rect.width));
+    let bottom = edge(rect.y.saturating_add(rect.height));
     Rect::new(left, top, right.saturating_sub(left), bottom.saturating_sub(top))
 }
 
@@ -194,5 +200,23 @@ mod tests {
         let (a, b) = (rect_to_device(left, 120), rect_to_device(right, 120));
         assert_eq!(a.x + a.width, b.x, "no gap and no overlap between neighbours");
         assert_eq!(rect_to_device(Rect::new(0, 0, 100, 50), 192), Rect::new(0, 0, 200, 100));
+    }
+
+    /// 96 logical pixels are a whole number of device pixels at every scale.
+    #[test]
+    fn a_rectangle_moved_by_whole_device_pixels_is_the_same_one_there() {
+        for dpi in [96, 120, 144, 168, 192, 216, 240, 288, 336] {
+            let device = i32::try_from(dpi).unwrap();
+            for start in 0..96 {
+                let here = rect_to_device(Rect::new(start, start, 7, 333), dpi);
+                for steps in [1, 56, 500] {
+                    let away = start - 96 * steps;
+                    let there = rect_to_device(Rect::new(away, away, 7, 333), dpi);
+                    let back = |place: i32| place + device * steps;
+                    let there = Rect::new(back(there.x), back(there.y), there.width, there.height);
+                    assert_eq!(there, here, "{dpi}: from {start}, {steps} steps before");
+                }
+            }
+        }
     }
 }
