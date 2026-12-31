@@ -1253,15 +1253,13 @@ jobs:
         if: env.CHANGED && (matrix.set == 'translator' || matrix.set == 'rest')
         continue-on-error: true
         run: |
-          packages=()
           if [ ${{ matrix.set }} = translator ]; then
             # Whether a program means in Node what it means in Rust is asked in
             # another package. Without it, a wrong translation is not noticed.
-            packages=(--test-package rustnative-webgen --test-package rustnative-web)
-            export TESTS="--lib --test refusals --test templates --test client_subset_generated"
+            export TESTS="--package=rustnative-web --lib --test refusals --test templates --test client_subset_generated"
             export RUSTNATIVE_NODE_REQUIRED=1 RUSTNATIVE_SUBSET_CASES=16
           fi
-          tools/gate/mutants.sh ${{ matrix.set }} ${{ matrix.part }} 100 --in-diff changed.diff "${packages[@]}"
+          tools/gate/mutants.sh ${{ matrix.set }} ${{ matrix.part }} 100 --in-diff changed.diff
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

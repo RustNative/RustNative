@@ -10,11 +10,13 @@
 # `mutants/mutants.out`.
 #
 # Each mutant meets the unit tests of its own package and those in its `tests/`,
-# not the documentation's. Where tests of another package are what notices it,
-# `--test-package` names both, and TESTS (options of `cargo test`) those to run.
+# not the documentation's. TESTS (options of `cargo test`) chooses others, and
+# with `--package=` those of one more package, where they are what notices it.
 # They hold for the build too (`--cargo-arg`, not what stands after `--`): a test
 # file that nobody runs costs its build, and one that a mutant keeps from
-# building makes that mutant "unviable", which no score counts.
+# building makes that mutant "unviable", which no score counts. Not
+# `--test-package`: that package is not in the build, which then knows no test
+# of its name.
 #
 # No browser: a test that starts one takes longer than all others together. The
 # job takes the browsers away, and those tests skip. A mutant that they alone
