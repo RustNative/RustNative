@@ -159,10 +159,12 @@ executables="$(RUSTC_BOOTSTRAP=1 cargo test --no-run --message-format=json-rende
     -Z build-std=core,alloc,std,panic_abort,test \
     --target "$TARGET" --workspace --all-targets |
     python3 -I tools/gate/test-binaries.py rustnative_core rustnative_windows)"
+failed=0
 for exe in $executables; do
     echo "--- $exe ---"
-    python3 -I tools/gate/ran.py -- wine "$exe" --test-threads=1
+    python3 -I tools/gate/ran.py -- wine "$exe" --test-threads=1 || failed=1
 done
+[[ "$failed" == 0 ]] || exit 1
 
 if [[ "${1:-}" == "--run-example" ]]; then
     echo "== Launching hello-label under Xvfb for a real windowed smoke test =="

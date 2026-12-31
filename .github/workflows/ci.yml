@@ -726,6 +726,7 @@ jobs:
       - name: cross-compile + run tests under Wine
         run: ./tools/windows-cross-test.sh
       - name: cross-compile clippy under Wine's toolchain
+        if: "!cancelled()"
         run: |
           RUSTC_BOOTSTRAP=1 cargo clippy \
             -Z build-std=core,alloc,std,panic_abort,test \
@@ -1174,6 +1175,7 @@ jobs:
           tools/gate/changed.sh diff "$BASE" critical.diff $CRITICAL
           if [ -s critical.diff ]; then cargo mutants --in-diff critical.diff --no-shuffle --output mutants-critical; fi
       - name: everything else that changed (report only)
+        if: "!cancelled() && env.BASE != ''"
         continue-on-error: true
         run: |
           tools/gate/changed.sh diff "$BASE" rest.diff crates $(printf ':!%s ' $CRITICAL crates/rustnative-windows crates/rustnative-android)
