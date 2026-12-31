@@ -868,6 +868,35 @@ fn a_component_hears_once_that_a_render_took_the_focus() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+// Review of the join of bar-keys: Tab reached a tool that is not its bar's stop,
+// the runtime moved on to the stop, and the component heard of the stop first
+// and of the other last. What it lost next was the other, and never the stop.
+#[test]
+fn a_component_hears_only_of_the_stop_that_tab_comes_to_in_a_bar() {
+    const SHIFT: u8 = 8;
+    let Some(browser) = browser_with_or_skip(
+        "a_component_hears_only_of_the_stop_that_tab_comes_to_in_a_bar",
+        &["Input.dispatchKeyEvent"],
+    ) else {
+        return;
+    };
+    for (bar, stop) in [("tools", "b0"), ("tabs", "b1")] {
+        let nodes = json!([["a", "button"], ["b", bar], ["z", "button"]]);
+        let state = json!({ "root": "root", "nodes": nodes, "heard": [] });
+        let (_server, page) = island(&browser, REMOVED, &state);
+        page.focus("#i0-z").unwrap();
+        for modifiers in [SHIFT, SHIFT, 0, 0] {
+            page.press_with("Tab", modifiers).unwrap();
+        }
+        let ways = [["z", stop], [stop, "a"], ["a", stop], [stop, "z"]];
+        let moves = ways
+            .iter()
+            .flat_map(|[from, to]| [format!("FocusLost {from}"), format!("FocusGained {to}")]);
+        let heard: Vec<String> = std::iter::once("FocusGained z".to_owned()).chain(moves).collect();
+        assert_eq!(page.eval("host.state.heard").unwrap(), json!(heard), "{bar}");
+    }
+}
+
 /// A page in which a word was given up in each of `editors_with_a_word`, and
 /// the person is in what `then` gives the focus. No time passes unless it is
 /// told to: `after` is what waits for it. Not the longest waits: Safari's

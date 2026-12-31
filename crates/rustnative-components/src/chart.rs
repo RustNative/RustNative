@@ -94,7 +94,7 @@ pub struct ChartProps {
 
 /// The palette series take their colors from on a light ground, in order; a
 /// seventh series has the first one's again. They are distinct in hue and in
-/// lightness (L* at least 4 apart, neighbours at least 10), so series stay
+/// lightness (L* at least 4 apart, neighbours at least 9), so series stay
 /// apart for people who do not see color, and stand out 3:1 from the ground.
 pub const PALETTE: [Color; 6] = [
     Color::rgb(0x17, 0x79, 0xe1),

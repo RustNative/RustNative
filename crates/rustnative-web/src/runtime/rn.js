@@ -3314,11 +3314,13 @@ class Host {
       tabbed = key === "Tab";
       setTimeout(() => { tabbed = false; });
     }, { capture: true }, globalThis);
-    this.on("focusin", (/** @type {any} */ { target }) => {
-      const all = beside(target);
+    this.on("focusin", (/** @type {any} */ event) => {
+      const { target } = event, all = beside(target);
       const stop = tabbed && (all.find((tab) => tab.getAttribute("aria-selected") === "true") ?? all[0]);
       tabbed = false;
       if (stop && stop !== target) stop.focus();
+      // Everybody has heard of the stop by now, and would hear of `target` last.
+      if (stop && !target.matches(":focus")) event.stopImmediatePropagation();
     });
     const down = this.key("KeyDown");
     this.on("keydown", (/** @type {any} */ event) => {
