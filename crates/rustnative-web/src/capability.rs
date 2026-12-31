@@ -53,6 +53,7 @@ pub struct Position {
 
 /// Whether a permission is granted (`fx.permission`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum PermissionState {
     /// Granted.
     Granted,
@@ -109,6 +110,7 @@ impl std::error::Error for CapabilityError {}
 
 /// What happened on a socket (`fx.socket_open`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum SocketEvent {
     /// It is open.
     Opened,

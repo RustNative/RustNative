@@ -721,6 +721,7 @@ struct RenderMarks {
 /// says nothing of is what it is in the tree, whatever an earlier one said
 /// (`L7-F1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Note {
     /// A form, and where it posts.
     Form(crate::html::SafeUrl),
@@ -757,6 +758,7 @@ pub struct Island {
 
 /// How an island runs in the browser.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum IslandKind {
     /// Generated JavaScript.
     Client(&'static ClientModule),
@@ -1352,6 +1354,7 @@ pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
 /// Why a client component's state cannot cross to the browser.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StateError {
     /// It did not serialize.
     Serialize(String),
@@ -1413,6 +1416,7 @@ pub struct Client<S: ClientLogic, const PERSIST: bool = false> {
 }
 
 /// What a [`Client`]'s own tasks deliver.
+#[non_exhaustive]
 pub enum ClientMessage<M> {
     /// An effect's answer, for the logic's `message`.
     Reply(M),

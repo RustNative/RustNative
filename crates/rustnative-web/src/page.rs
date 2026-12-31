@@ -63,6 +63,7 @@ use crate::request::RequestInfo;
 
 /// How a page renders (`W-MF-2`), declared per route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Strategy {
     /// Rendered once, with no request, and served as it is (a static
     /// export's pages; a server caches the document).

@@ -132,6 +132,7 @@ pub struct Element {
 /// A child of an [`Element`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum Child {
     /// Text.
     Text(String),
