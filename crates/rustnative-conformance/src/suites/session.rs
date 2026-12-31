@@ -157,7 +157,10 @@ impl Step {
             }
             _ => Vec::new(),
         };
-        self.renders = self.renders.saturating_sub(u32::try_from(own.len()).unwrap_or(u32::MAX));
+        let renders = u32::try_from(own.len()).ok().and_then(|own| self.renders.checked_sub(own));
+        // Told without a render, it is no host's own but a fault.
+        let Some(renders) = renders else { return self };
+        self.renders = renders;
         let mut at = 0..;
         self.heard.retain(|_| !at.next().is_some_and(|at| own.contains(&at)));
         self
@@ -297,6 +300,8 @@ mod tests {
         let ended = ["WindowCloseRequested", "Lifecycle Terminating"];
         assert_eq!(left("close", &ended, 2), closed);
         assert_ne!(left("close", &["WindowCloseRequested", "Lifecycle Suspending"], 2), closed);
+        let twice = left("close", &[ended[0], ended[1], ended[1]], 3);
+        assert_eq!(twice, step("close", &ended, 2), "the end told twice");
         let late = ["WindowCloseRequested", "Lifecycle Terminating", "KeyUp save Enter"];
         assert_eq!(left("close", &late, 3), step("close", &late, 3), "a key after the end");
         let resized = step("scroll", &["WindowResized 480x608"], 1);
