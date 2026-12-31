@@ -152,6 +152,57 @@ final class RnProbe {
         RnAccess.sdk = sdk == 0 ? Build.VERSION.SDK_INT : sdk;
     }
 
+    /** The nodes {@link #told} made, kept as Android keeps the ones it uses again. */
+    private static final List<android.view.accessibility.AccessibilityNodeInfo> NODES =
+        new ArrayList<>();
+
+    /**
+     * What a service is told of the field in {@code view}: its text, whether
+     * that is a password, the selection, the hint, whether that is what is
+     * shown, how many links are in the text, and all of it as Android writes it.
+     */
+    static String[] told(View view) {
+        android.view.accessibility.AccessibilityNodeInfo info =
+            field(view).createAccessibilityNodeInfo();
+        NODES.add(info);
+        CharSequence text = info.getText();
+        int links = text instanceof android.text.Spanned ? ((android.text.Spanned) text)
+            .getSpans(0, text.length(), android.text.style.ClickableSpan.class).length : 0;
+        return new String[] {String.valueOf(text), Boolean.toString(info.isPassword()),
+            info.getTextSelectionStart() + " to " + info.getTextSelectionEnd(),
+            String.valueOf(info.getHintText()), Boolean.toString(info.isShowingHintText()),
+            Integer.toString(links), info.toString()};
+    }
+
+    /** Lets go of the nodes {@link #told} made. */
+    static void forgetNodes() {
+        NODES.clear();
+    }
+
+    /** Gives the field in {@code view} a hint. */
+    static void hint(View view) {
+        field(view).setHint("A hint");
+    }
+
+    /** How often the link that {@link #link} made was pressed. */
+    private static volatile int pressed;
+
+    static int pressed() {
+        return pressed;
+    }
+
+    /** Makes the text of the field in {@code view} a link, as pasted text may have one. */
+    static void link(View view) {
+        pressed = 0;
+        android.text.Editable text = field(view).getText();
+        text.setSpan(new android.text.style.ClickableSpan() {
+            @Override
+            public void onClick(View clicked) {
+                pressed++;
+            }
+        }, 0, text.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+
     /** Ends the process that draws the page {@code view}, as Android does for its memory, or in a crash. */
     static void endPage(View view, boolean crash) {
         ((android.webkit.WebView) ((android.view.ViewGroup) view).getChildAt(0))

@@ -4,12 +4,16 @@ import android.content.Context;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ClickableSpan;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeProvider;
+import android.widget.EditText;
 import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.List;
@@ -63,6 +67,29 @@ final class RnAccess {
 
     /** Android's version; the suite tries an older one's ways. */
     static int sdk = Build.VERSION.SDK_INT;
+
+    /**
+     * Gives {@code info} the text it tells of the field {@code host} once
+     * more, as a copy. A node keeps the text it is given beside the one it
+     * tells, and before Android 9 also once it is put away to be used again:
+     * there that is the field's own text, with the field, and what is typed
+     * in a masked one. A service is told the same.
+     */
+    static void letGo(View host, AccessibilityNodeInfo info) {
+        if (sdk >= 28 || !(host instanceof EditText)) {
+            return;
+        }
+        CharSequence told = info.getText();
+        if (told instanceof Spanned) {
+            if (((Spanned) told).getSpans(0, told.length(), ClickableSpan.class).length > 0) {
+                // A link that a service presses is looked for in the text given first.
+                return;
+            }
+            // Unlike the node's own copy, this one leaves the field's watchers out.
+            told = new SpannableStringBuilder(told);
+        }
+        info.setText(told);
+    }
 
     /** What the model says about one view (or one virtual element). */
     static final class Spec {
@@ -258,6 +285,7 @@ final class RnAccess {
         public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
             super.onInitializeAccessibilityNodeInfo(host, info);
             spec.apply(host, info);
+            letGo(host, info);
         }
 
         @Override

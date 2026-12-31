@@ -843,6 +843,37 @@ public class RnInstrumentation extends Instrumentation {
      * does. Returns whether a node took it.
      */
     boolean performAccessibilityAction(String key, int action, float value) {
+        android.view.accessibility.AccessibilityNodeInfo node = shown(key);
+        if (node == null) {
+            return false;
+        }
+        android.os.Bundle arguments = new android.os.Bundle();
+        arguments.putFloat(
+            android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, value);
+        return node.performAction(action, arguments);
+    }
+
+    /**
+     * Presses the first link in the text of the node {@code key}, as a screen
+     * reader does. Returns whether it was told of one.
+     */
+    boolean pressLink(String key) {
+        android.view.accessibility.AccessibilityNodeInfo node = shown(key);
+        CharSequence text = node == null ? null : node.getText();
+        if (!(text instanceof android.text.Spanned)) {
+            return false;
+        }
+        android.text.style.ClickableSpan[] links = ((android.text.Spanned) text)
+            .getSpans(0, text.length(), android.text.style.ClickableSpan.class);
+        if (links.length == 0) {
+            return false;
+        }
+        links[0].onClick(null);
+        return true;
+    }
+
+    /** The node {@code key} of what is shown now, or null. */
+    private android.view.accessibility.AccessibilityNodeInfo shown(String key) {
         android.view.accessibility.AccessibilityNodeInfo node = null;
         // What was just launched reaches the service a moment later: until
         // then it has the nodes of what was there before, which are gone.
@@ -856,13 +887,7 @@ public class RnInstrumentation extends Instrumentation {
                 android.os.SystemClock.sleep(50);
             }
         }
-        if (node == null) {
-            return false;
-        }
-        android.os.Bundle arguments = new android.os.Bundle();
-        arguments.putFloat(
-            android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, value);
-        return node.performAction(action, arguments);
+        return node;
     }
 
     private static android.view.accessibility.AccessibilityNodeInfo find(

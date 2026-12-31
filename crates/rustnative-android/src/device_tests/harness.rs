@@ -659,6 +659,12 @@ impl Instrumentation {
         .is_ok_and(Ret::bool)
     }
 
+    /// Presses the first link in the text of the node `key`, as a screen
+    /// reader does. Whether it was told of one.
+    pub(crate) fn press_link(&self, key: &str) -> bool {
+        call(&self.0, "pressLink", "(Ljava/lang/String;)Z", &[Arg::Str(key)]).is_ok_and(Ret::bool)
+    }
+
     /// Brings the test activity back in front (a screen reader's tutorial
     /// can cover it when the screen reader starts).
     pub(crate) fn bring_to_front(&self) {

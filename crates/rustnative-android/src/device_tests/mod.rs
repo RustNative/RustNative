@@ -261,6 +261,12 @@ const TESTS: &[(&str, Test)] = &[
     ),
     ("accessibility::a_screen_reader_can_choose_what_is_selectable", accessibility::a_screen_reader_can_choose_what_is_selectable),
     ("accessibility::an_older_android_is_told_the_state_too", accessibility::an_older_android_is_told_the_state_too),
+    ("accessibility::an_older_android_is_told_the_same_of_a_field", accessibility::an_older_android_is_told_the_same_of_a_field),
+    ("accessibility::an_older_androids_nodes_hold_no_field", accessibility::an_older_androids_nodes_hold_no_field),
+    (
+        "accessibility::a_link_in_a_field_is_pressed_on_an_older_android",
+        accessibility::a_link_in_a_field_is_pressed_on_an_older_android,
+    ),
     (
         "accessibility::a_screen_readers_actions_reach_the_component",
         accessibility::a_screen_readers_actions_reach_the_component,

@@ -100,6 +100,7 @@ final class RnStepper extends LinearLayout {
                 info.setEditable(false);
                 info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT);
             }
+            RnAccess.letGo(host, info);
         }
 
         @Override

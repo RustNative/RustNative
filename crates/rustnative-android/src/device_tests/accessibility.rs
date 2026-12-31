@@ -463,6 +463,157 @@ pub(super) fn an_older_android_is_told_the_state_too(instrumentation: &Instrumen
     assert_eq!(busy.description, "", "{busy:?}");
 }
 
+/// Each kind of field, there or not.
+struct Fields(bool);
+
+const FIELDS: [&str; 6] = ["masked", "plain", "notes", "empty", "hidden", "number"];
+
+impl Component for Fields {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(true)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let mut children = vec![Node::button("switch", "Switch")];
+        if self.0 {
+            children.push(Node::column(
+                "fields",
+                [
+                    Node::text_input("masked", "hunter2").masked(true),
+                    Node::text_input("plain", "a plain one"),
+                    Node::multiline_text("notes", "One\nTwo"),
+                    Node::text_input("empty", ""),
+                    Node::text_input("hidden", "").masked(true),
+                    Node::spinner("number", 30, 0, 50),
+                ],
+            ));
+        }
+        Node::column("root", children)
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.0 = !self.0;
+        }
+    }
+}
+
+fn launch_fields() {
+    on_main(|| {
+        keep(Harness::launch(Application::new(
+            Fields::new(()),
+            Window::new("Fields", Size::new(360, 640)),
+        )));
+    });
+}
+
+/// What a service is told of the field `key` on Android `sdk`. The nodes are
+/// kept until `forgetNodes`.
+fn told(harness: &Harness, key: &str, sdk: i32) -> Vec<String> {
+    drop(java(Class::Probe, "accessibleAs", "(I)V", &[Arg::Int(sdk)]));
+    let view = harness.expect(key);
+    let told =
+        java(Class::Probe, "told", "(Landroid/view/View;)[Ljava/lang/String;", &[Arg::Obj(&view)])
+            .strings();
+    drop(java(Class::Probe, "accessibleAs", "(I)V", &[Arg::Int(0)]));
+    told
+}
+
+// Before Android 9 a node is given a field's text a second time, as a copy.
+pub(super) fn an_older_android_is_told_the_same_of_a_field(_: &Instrumentation) {
+    launch_fields();
+    on_main(|| {
+        with_kept(|harness| {
+            let on = |name: &str, key: &str| {
+                let view = harness.expect(key);
+                drop(java(Class::Probe, name, "(Landroid/view/View;)V", &[Arg::Obj(&view)]));
+            };
+            for key in ["empty", "hidden", "plain"] {
+                on("hint", key);
+            }
+            for key in ["masked", "plain", "notes"] {
+                on("selectAll", key);
+            }
+            let same = |key: &str| {
+                let (before, now) = (told(harness, key, 28), told(harness, key, 27));
+                assert_eq!(before, now, "{key}");
+                now
+            };
+            let all: Vec<Vec<String>> = FIELDS.iter().map(|key| same(key)).collect();
+            let first: Vec<[&str; 4]> =
+                all.iter().map(|told| [0, 1, 4, 5].map(|at| told[at].as_str())).collect();
+            let dots = "\u{2022}".repeat(7);
+            assert_eq!(
+                first,
+                [
+                    [dots.as_str(), "true", "false", "0"],
+                    ["a plain one", "false", "false", "0"],
+                    ["One\nTwo", "false", "false", "0"],
+                    ["A hint", "false", "true", "0"],
+                    ["A hint", "true", "true", "0"],
+                    ["30", "false", "false", "0"],
+                ],
+                "(text, a password, the hint is shown, links)"
+            );
+            assert!([1, 3, 4].iter().all(|at| all[*at][3] == "A hint"), "the hint: {all:?}");
+            let selected: Vec<&str> = all.iter().take(3).map(|told| told[2].as_str()).collect();
+            assert_eq!(selected, ["0 to 7", "0 to 11", "0 to 7"]);
+            assert!(all.iter().flatten().all(|told| !told.contains("hunter2")), "{all:?}");
+            on("link", "plain");
+            assert_eq!(same("plain")[5], "1", "the link is told");
+            drop(java(Class::Probe, "forgetNodes", "()V", &[]));
+        });
+    });
+}
+
+// The nodes are kept here as Android keeps those it uses again.
+pub(super) fn an_older_androids_nodes_hold_no_field(instrumentation: &Instrumentation) {
+    launch_fields();
+    on_main(|| {
+        with_kept(|harness| {
+            for key in FIELDS {
+                told(harness, key, 27);
+                let view = harness.expect(key);
+                drop(java(Class::Probe, "watch", "(Landroid/view/View;)V", &[Arg::Obj(&view)]));
+            }
+            harness.click("switch");
+            harness.settle();
+        });
+    });
+    instrumentation.wait_idle();
+    let leaked = java(Class::Probe, "leaked", "()Ljava/lang/String;", &[]).string();
+    let leaked = leaked.expect("the fields still held");
+    let holders = if leaked.is_empty() { String::new() } else { super::heap::holders() };
+    drop(java(Class::Probe, "forgetNodes", "()V", &[]));
+    assert!(leaked.is_empty(), "a node holds a field that is gone:\n{leaked}{holders}");
+}
+
+// The link is looked for in the text the node was given first, so a text with
+// one is not given a second time.
+pub(super) fn a_link_in_a_field_is_pressed_on_an_older_android(instrumentation: &Instrumentation) {
+    let as_android = |sdk: i32| {
+        on_main(move || drop(java(Class::Probe, "accessibleAs", "(I)V", &[Arg::Int(sdk)])));
+    };
+    launch_fields();
+    as_android(27);
+    on_main(|| {
+        with_kept(|harness| {
+            let view = harness.expect("plain");
+            drop(java(Class::Probe, "link", "(Landroid/view/View;)V", &[Arg::Obj(&view)]));
+        });
+    });
+    instrumentation.wait_idle();
+    let told = instrumentation.press_link("plain");
+    instrumentation.wait_idle();
+    let pressed = java(Class::Probe, "pressed", "()I", &[]).int();
+    as_android(0);
+    assert_eq!((told, pressed), (true, 1), "(a link is told, how often it was pressed)");
+}
+
 // A service keeps an element's number; one it still uses after the element
 // went acted on the whole chart.
 pub(super) fn an_action_on_an_element_that_is_gone_reaches_nothing(_: &Instrumentation) {
