@@ -4,14 +4,22 @@
 //!
 //! Each request runs on the blocking pool, which waits for the steps of a
 //! `WinHTTP` request opened for asynchronous calls ([`Exchange`]).
-//! For a host with pins ([`CertificatePins`]), the request is sent in two
-//! steps: the headers first — which completes the TLS handshake — then,
-//! only once the key of the server's certificate matches a pin, the body. A
-//! mismatch ends the request with an error before a byte of the body leaves
-//! the machine; the headers, and so the whole of a request without a body,
-//! have left it by then. Redirects are not followed for a pinned host, so a
-//! redirect cannot lead the request somewhere the pins do not cover. A client
-//! with pins connects to no host it cannot look up ([`HostPins::NotPlain`]).
+//! For a host with pins ([`CertificatePins`]), the key of the server's
+//! certificate is looked at each time `WinHTTP` is about to send something of
+//! the request ([`Context::check`]): over a new connection, over one that was
+//! kept, and where it sends the request again. If it matches no pin, or no
+//! certificate can be seen, the request ends there, and no byte of it has
+//! left the machine. **That order is measured, not promised**: Microsoft does
+//! not say that nothing goes out before `WINHTTP_CALLBACK_STATUS_SENDING_REQUEST`
+//! returns. `a_key_that_is_not_pinned_gets_no_byte_of_a_request` counts it at
+//! the server, so a Windows that does it otherwise fails the tests. What holds
+//! in any case: where no key was looked at by the time the head is sent, the
+//! body is not sent and no answer is taken ([`answer`]).
+//!
+//! Redirects are not followed for a pinned host, so a redirect cannot lead
+//! the request somewhere the pins do not cover. A client with pins connects to
+//! no host it cannot look up ([`HostPins::NotPlain`]). A server that asks for
+//! a client certificate is told that there is none.
 //!
 //! The request's limits (`L3-F36`) are enforced here: its time limit is
 //! one deadline, past which no step is waited for; a response that breaks
@@ -26,8 +34,9 @@
 
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use rustnative_core::services::Redirects;
@@ -36,17 +45,18 @@ use rustnative_core::{
     subject_public_key_info,
 };
 use windows_sys::Win32::Networking::WinHttp::{
-    URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ADDREQ_FLAG_ADD,
-    WINHTTP_ASYNC_RESULT, WINHTTP_CALLBACK_FLAG_DATA_AVAILABLE,
+    ERROR_WINHTTP_OPERATION_CANCELLED, URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ASYNC_RESULT, WINHTTP_CALLBACK_FLAG_DATA_AVAILABLE,
     WINHTTP_CALLBACK_FLAG_HEADERS_AVAILABLE, WINHTTP_CALLBACK_FLAG_READ_COMPLETE,
     WINHTTP_CALLBACK_FLAG_REQUEST_ERROR, WINHTTP_CALLBACK_FLAG_SENDREQUEST_COMPLETE,
     WINHTTP_CALLBACK_FLAG_WRITE_COMPLETE, WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING,
     WINHTTP_CALLBACK_STATUS_HANDLE_CREATED, WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
     WINHTTP_CALLBACK_STATUS_READ_COMPLETE, WINHTTP_CALLBACK_STATUS_REQUEST_ERROR,
-    WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE,
-    WINHTTP_DISABLE_AUTHENTICATION, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_ASYNC,
-    WINHTTP_FLAG_SECURE, WINHTTP_INTERNET_SCHEME_HTTPS, WINHTTP_OPTION_CONNECT_TIMEOUT,
-    WINHTTP_OPTION_CONTEXT_VALUE, WINHTTP_OPTION_DISABLE_FEATURE,
+    WINHTTP_CALLBACK_STATUS_SENDING_REQUEST, WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
+    WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE, WINHTTP_DISABLE_AUTHENTICATION,
+    WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_ASYNC, WINHTTP_FLAG_SECURE,
+    WINHTTP_INTERNET_SCHEME_HTTPS, WINHTTP_OPTION_CLIENT_CERT_CONTEXT,
+    WINHTTP_OPTION_CONNECT_TIMEOUT, WINHTTP_OPTION_CONTEXT_VALUE, WINHTTP_OPTION_DISABLE_FEATURE,
     WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, WINHTTP_OPTION_RECEIVE_TIMEOUT,
     WINHTTP_OPTION_RESOLVE_TIMEOUT, WINHTTP_OPTION_SEND_TIMEOUT,
     WINHTTP_OPTION_SERVER_CERT_CONTEXT, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RAW_HEADERS_CRLF,
@@ -72,20 +82,31 @@ fn last_error(what: &str) -> ServiceError {
 }
 
 /// A `WinHTTP` handle, closed when dropped, or null once it was.
-struct Handle(*mut c_void);
+struct Handle(AtomicPtr<c_void>);
 
 impl Handle {
     fn new(raw: *mut c_void, what: &str) -> Result<Self, ServiceError> {
-        if raw.is_null() { Err(last_error(what)) } else { Ok(Self(raw)) }
+        if raw.is_null() { Err(last_error(what)) } else { Ok(Self(AtomicPtr::new(raw))) }
+    }
+
+    /// The handle; null once it was closed, which `WinHTTP` refuses.
+    fn raw(&self) -> *mut c_void {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn close(&self) {
+        let raw = self.0.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        if !raw.is_null() {
+            // SAFETY: a handle WinHTTP returned, closed exactly once: whoever
+            // comes first takes it out.
+            unsafe { WinHttpCloseHandle(raw) };
+        }
     }
 }
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: a handle WinHTTP returned, closed exactly once.
-            unsafe { WinHttpCloseHandle(self.0) };
-        }
+        self.close();
     }
 }
 
@@ -116,8 +137,8 @@ fn key_digest(certificate: &[u8]) -> Option<[u8; 32]> {
 }
 
 /// The framework's HTTP service on Windows, over `WinHTTP`. For a host
-/// with [`CertificatePins`], the headers are sent first and the body only
-/// once the server's certificate is for a pinned key; plain HTTP and
+/// with [`CertificatePins`], nothing of a request is sent before the
+/// server's certificate was seen to be for a pinned key; plain HTTP and
 /// redirects are refused for that host.
 #[derive(Debug, Clone, Default)]
 pub struct WinHttp {
@@ -201,7 +222,7 @@ fn server_key(request: &Handle) -> Option<Result<[u8; 32], ServiceError>> {
     // whose size is passed.
     let ok = unsafe {
         WinHttpQueryOption(
-            request.0,
+            request.raw(),
             WINHTTP_OPTION_SERVER_CERT_CONTEXT,
             (&raw mut context).cast(),
             &raw mut size,
@@ -222,7 +243,7 @@ fn server_key(request: &Handle) -> Option<Result<[u8; 32], ServiceError>> {
         CertFreeCertificateContext(context);
         digest
     };
-    Some(digest.ok_or_else(|| ServiceError::new("the server's certificate could not be checked")))
+    Some(digest.ok_or_else(|| ServiceError::new("its certificate could not be checked")))
 }
 
 fn query_status(request: &Handle) -> Result<u16, ServiceError> {
@@ -231,7 +252,7 @@ fn query_status(request: &Handle) -> Result<u16, ServiceError> {
     // SAFETY: the number flag makes WinHTTP write one `u32` into `status`.
     let ok = unsafe {
         WinHttpQueryHeaders(
-            request.0,
+            request.raw(),
             WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
             std::ptr::null(),
             (&raw mut status).cast(),
@@ -253,7 +274,7 @@ fn raw_headers(request: &Handle, into: &mut [u16]) -> (bool, usize) {
     // answers in `size` how many it wrote, or needs.
     let ok = unsafe {
         WinHttpQueryHeaders(
-            request.0,
+            request.raw(),
             WINHTTP_QUERY_RAW_HEADERS_CRLF,
             std::ptr::null(),
             into.as_mut_ptr().cast(),
@@ -278,15 +299,23 @@ fn query_headers(request: &Handle) -> Vec<(String, String)> {
 
 /// Sets one option on `handle`. An option refused fails the request: a time
 /// limit or a redirect policy that was not applied must not pass for one that
-/// was (`L6-F60`).
+/// was (`L6-F60`). A `value` without a size, `()`, is none: a null one.
 fn set_option<T: Copy>(handle: &Handle, option: u32, value: T) -> Result<(), ServiceError> {
     let size = u32::try_from(size_of::<T>()).unwrap_or(0);
+    let at = if size == 0 { std::ptr::null() } else { (&raw const value).cast() };
     // SAFETY: `value` is live for the call, and its size is passed, which
     // WinHTTP holds against the option's own.
-    if unsafe { WinHttpSetOption(handle.0, option, (&raw const value).cast(), size) } == 0 {
+    if unsafe { WinHttpSetOption(handle.raw(), option, at, size) } == 0 {
         return Err(last_error("WinHttpSetOption"));
     }
     Ok(())
+}
+
+/// Says beforehand that there is no client certificate. `WinHTTP` would fail
+/// the request of a server that only asks for one.
+fn no_client_certificate(request: &Handle) -> Result<(), ServiceError> {
+    // No value is that answer (`WINHTTP_NO_CLIENT_CERT_CONTEXT`).
+    set_option(request, WINHTTP_OPTION_CLIENT_CERT_CONTEXT, ())
 }
 
 /// What `WinHTTP` tells of a call that runs on.
@@ -297,8 +326,73 @@ enum Step {
     Failed(u32),
 }
 
+/// A request, for its [`Exchange`] and for `on_status`: either may end it.
+struct Request {
+    handle: Handle,
+    /// Why nothing was sent to the server.
+    refused: OnceLock<ServiceError>,
+    /// Whether its host has no pins, or a pinned key was found.
+    cleared: AtomicBool,
+}
+
+/// A pinned host, and the digests of its keys.
+struct Pinned {
+    host: String,
+    keys: Vec<[u8; 32]>,
+}
+
+/// What `on_status` is called with.
+struct Context {
+    steps: Sender<Step>,
+    request: Arc<Request>,
+    /// None: the system's trust store decides alone.
+    pinned: Option<Pinned>,
+}
+
+/// What is said of a pinned host where its certificate cannot be had.
+const UNSEEN: &str = "no certificate of it was seen; a proxy on the way may have refused to \
+                      connect to it";
+
+/// Closes a request when it is dropped.
+struct Closing<'a>(&'a Request);
+
+impl Drop for Closing<'_> {
+    fn drop(&mut self) {
+        self.0.handle.close();
+    }
+}
+
+impl Context {
+    /// Called as `WinHTTP` is about to send something of the request. It has
+    /// the server's certificate by then and waits for this to return; closed
+    /// in here, the request sends nothing.
+    fn check(&self) {
+        let Some(Pinned { host, keys }) = &self.pinned else { return };
+        // Unless a pinned key is found: a panic on the way refuses as well.
+        let closing = Closing(&self.request);
+        let why = match server_key(&self.request.handle) {
+            Some(Ok(key)) if keys.contains(&key) => {
+                self.request.cleared.store(true, Ordering::Release);
+                std::mem::forget(closing);
+                return;
+            }
+            Some(Ok(_)) => format!("{host} presented a certificate that matches none of its pins"),
+            Some(Err(error)) => format!("{host} is pinned, and nothing was sent to it: {error}"),
+            None => format!(
+                "{host} is pinned, and nothing was sent to it: {UNSEEN} ({})",
+                std::io::Error::last_os_error()
+            ),
+        };
+        // The first reason stands. It is there before the exchange hears
+        // that the request ended.
+        self.request.refused.get_or_init(|| ServiceError::new(why));
+        drop(closing);
+        ignored_by_contract(self.steps.send(Step::Failed(ERROR_WINHTTP_OPERATION_CANCELLED)));
+    }
+}
+
 /// Told by `WinHTTP`, on a thread of its own or within a call, how a request
-/// comes on. `context` is the [`Sender`] [`Exchange::open`] lent the request.
+/// comes on. `context` is the [`Context`] [`Exchange::open`] lent the request.
 unsafe extern "system" fn on_status(
     _handle: *mut c_void,
     context: usize,
@@ -313,14 +407,16 @@ unsafe extern "system" fn on_status(
         || {
             // SAFETY: the one count `Exchange::open` left with the request.
             // It is given back at the last of its messages only.
-            let steps = unsafe {
-                Arc::from_raw(std::ptr::with_exposed_provenance::<Sender<Step>>(context))
-            };
+            let context =
+                unsafe { Arc::from_raw(std::ptr::with_exposed_provenance::<Context>(context)) };
             if status == WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING {
                 return;
             }
-            let steps = ManuallyDrop::new(steps);
+            // A count of our own: `check` may close the request, and its last
+            // message may then come before `check` is done.
+            let context = Arc::clone(&ManuallyDrop::new(context));
             let step = match status {
+                WINHTTP_CALLBACK_STATUS_SENDING_REQUEST => return context.check(),
                 WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE
                 | WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE
                 | WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE => Step::Done(0),
@@ -336,10 +432,23 @@ unsafe extern "system" fn on_status(
             };
             // The exchange listens until its handle is closed; past that
             // nobody asks.
-            ignored_by_contract(steps.send(step));
+            ignored_by_contract(context.steps.send(step));
         },
     );
 }
+
+/// What `on_status` is to be told. The header's
+/// `WINHTTP_CALLBACK_FLAG_HANDLES`, and of its `_ALL_COMPLETIONS` those of a
+/// request: `windows-sys` has neither.
+const WANTED: u32 = WINHTTP_CALLBACK_FLAG_SENDREQUEST_COMPLETE
+    | WINHTTP_CALLBACK_FLAG_HEADERS_AVAILABLE
+    | WINHTTP_CALLBACK_FLAG_DATA_AVAILABLE
+    | WINHTTP_CALLBACK_FLAG_READ_COMPLETE
+    | WINHTTP_CALLBACK_FLAG_WRITE_COMPLETE
+    | WINHTTP_CALLBACK_FLAG_REQUEST_ERROR
+    | WINHTTP_CALLBACK_STATUS_SENDING_REQUEST
+    | WINHTTP_CALLBACK_STATUS_HANDLE_CREATED
+    | WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING;
 
 /// One request, and its time limit. A blocking call of `WinHTTP` does not end
 /// at a time: its timeouts begin again with each byte that comes, and closing
@@ -348,7 +457,7 @@ unsafe extern "system" fn on_status(
 /// server that sends its head a byte at a time, or takes the body as slowly,
 /// holds nobody longer (`L6-F5`, `L3-F36`).
 struct Exchange {
-    handle: Handle,
+    request: Arc<Request>,
     /// What `on_status` is called with.
     context: usize,
     /// Disconnected once `WinHTTP` is done with the request for good.
@@ -359,42 +468,64 @@ struct Exchange {
 }
 
 impl Exchange {
-    /// Takes `handle`, a request nothing was asked of yet.
-    fn open(handle: Handle, connection: Handle, deadline: Instant) -> Result<Self, ServiceError> {
+    /// Takes `handle`, a request nothing was asked of yet, to a host that is
+    /// `pinned` or not.
+    fn open(
+        handle: Handle,
+        connection: Handle,
+        deadline: Instant,
+        pinned: Option<Pinned>,
+    ) -> Result<Self, ServiceError> {
         let (steps, told) = channel();
-        let steps = Arc::new(steps);
-        let context = Arc::as_ptr(&steps).expose_provenance();
-        set_option(&handle, WINHTTP_OPTION_CONTEXT_VALUE, context)?;
-        // The header's `WINHTTP_CALLBACK_FLAG_HANDLES`, and of its
-        // `_ALL_COMPLETIONS` those of a request: `windows-sys` has
-        // neither.
-        let wanted = WINHTTP_CALLBACK_FLAG_SENDREQUEST_COMPLETE
-            | WINHTTP_CALLBACK_FLAG_HEADERS_AVAILABLE
-            | WINHTTP_CALLBACK_FLAG_DATA_AVAILABLE
-            | WINHTTP_CALLBACK_FLAG_READ_COMPLETE
-            | WINHTTP_CALLBACK_FLAG_WRITE_COMPLETE
-            | WINHTTP_CALLBACK_FLAG_REQUEST_ERROR
-            | WINHTTP_CALLBACK_STATUS_HANDLE_CREATED
-            | WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING;
+        let cleared = AtomicBool::new(pinned.is_none());
+        let request = Arc::new(Request { handle, refused: OnceLock::new(), cleared });
+        let handle = &request.handle;
+        let lent = Arc::new(Context { steps, request: Arc::clone(&request), pinned });
+        let context = Arc::as_ptr(&lent).expose_provenance();
+        set_option(handle, WINHTTP_OPTION_CONTEXT_VALUE, context)?;
         // SAFETY: a live request without a callback; `on_status` takes the
         // context just set.
-        let before = unsafe { WinHttpSetStatusCallback(handle.0, Some(on_status), wanted, 0) };
+        let before = unsafe { WinHttpSetStatusCallback(handle.raw(), Some(on_status), WANTED, 0) };
         // The answer is the callback before, none here, or the invalid one.
         if before.is_some() {
             return Err(last_error("WinHttpSetStatusCallback"));
         }
         // From here on it is the request's, and `on_status` drops it.
-        std::mem::forget(steps);
-        Ok(Self { handle, context, told, deadline, _connection: connection })
+        std::mem::forget(lent);
+        Ok(Self { request, context, told, deadline, _connection: connection })
+    }
+
+    /// Sends the request's head, which announces a body of `length` bytes.
+    fn send_head(&mut self, length: u32) -> Result<(), ServiceError> {
+        // SAFETY: a live request; no additional headers or optional data.
+        let started = unsafe {
+            WinHttpSendRequest(
+                self.request.handle.raw(),
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                length,
+                self.context,
+            )
+        };
+        self.finish(started, "WinHttpSendRequest").map(drop)
     }
 
     /// Waits for the call of `what`, which answered `started`: what it did,
     /// or an error, also when the deadline comes first. Either way `WinHTTP`
-    /// uses no buffer of that call when this returns.
+    /// uses no buffer of that call when this returns. A request that was
+    /// refused says why.
     fn finish(&mut self, started: i32, what: &str) -> Result<usize, ServiceError> {
-        if started == 0 {
-            return Err(last_error(what));
+        // Taken first: a request refused within the call failed it.
+        let outcome = if started == 0 { Err(last_error(what)) } else { self.wait_for(what) };
+        match self.request.refused.get() {
+            Some(why) => Err(why.clone()),
+            None => outcome,
         }
+    }
+
+    fn wait_for(&self, what: &str) -> Result<usize, ServiceError> {
         let left = self.deadline.saturating_duration_since(Instant::now());
         let step = if left.is_zero() { None } else { self.told.recv_timeout(left).ok() };
         match step {
@@ -415,8 +546,8 @@ impl Exchange {
     /// let go of it, which it does at once: measured on Windows 11 (26100),
     /// within 2 ms while it looked up a name that took it 1.3 s, connected,
     /// waited for a TLS answer or waited for the head.
-    fn close(&mut self) {
-        drop(std::mem::replace(&mut self.handle, Handle(std::ptr::null_mut())));
+    fn close(&self) {
+        self.request.handle.close();
         while self.told.recv().is_ok() {}
     }
 }
@@ -483,7 +614,12 @@ fn read_body(
         // SAFETY: `part` is that long, and outlives the call, which is over
         // when `finish` returns.
         let started = unsafe {
-            WinHttpReadData(exchange.handle.0, part.as_mut_ptr().cast(), PART, std::ptr::null_mut())
+            WinHttpReadData(
+                exchange.request.handle.raw(),
+                part.as_mut_ptr().cast(),
+                PART,
+                std::ptr::null_mut(),
+            )
         };
         let read = part.get(..exchange.finish(started, "WinHttpReadData")?).unwrap_or_default();
         if read.is_empty() {
@@ -528,22 +664,22 @@ fn set_timeouts(request: &Handle, deadline: Instant) -> Result<(), ServiceError>
     Ok(())
 }
 
-/// Sends one request (`WinHTTP` follows no redirect itself) and receives
-/// its status and headers.
-fn exchange(
+/// Makes one request ready to be sent. Whether its host is pinned is decided
+/// here and nowhere else.
+fn prepare(
     session: &Handle,
     pins: &CertificatePins,
     target: &Target,
     request: &HttpRequest,
     deadline: Instant,
-) -> Result<Answer, ServiceError> {
-    let (headers, body) = (request.headers(), request.body_bytes());
-    let digests = match pins.lookup(&target.host) {
+) -> Result<Exchange, ServiceError> {
+    let headers = request.headers();
+    let pinned = match pins.lookup(&target.host) {
         HostPins::Pinned(_) if !target.secure => {
             let message = format!("{} is pinned; plain HTTP is refused", target.host);
             return Err(ServiceError::new(message));
         }
-        HostPins::Pinned(digests) => Some(digests),
+        HostPins::Pinned(keys) => Some(Pinned { host: target.host.clone(), keys }),
         HostPins::NotPinned => None,
         HostPins::NotPlain => {
             let message = format!("{:?} is not a plain host, and may be a pinned one", target.host);
@@ -553,7 +689,7 @@ fn exchange(
     let host = wide(&target.host);
     // SAFETY: a live session and a nul-terminated host name.
     let connection = Handle::new(
-        unsafe { WinHttpConnect(session.0, host.as_ptr(), target.port, 0) },
+        unsafe { WinHttpConnect(session.raw(), host.as_ptr(), target.port, 0) },
         "WinHttpConnect",
     )?;
     let verb = wide(request.method().as_str());
@@ -564,7 +700,7 @@ fn exchange(
     let handle = Handle::new(
         unsafe {
             WinHttpOpenRequest(
-                connection.0,
+                connection.raw(),
                 verb.as_ptr(),
                 path.as_ptr(),
                 std::ptr::null(),
@@ -584,6 +720,11 @@ fn exchange(
     // application got an error in place of the 401.
     let off = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION;
     set_option(&handle, WINHTTP_OPTION_DISABLE_FEATURE, off)?;
+    if target.secure {
+        no_client_certificate(&handle)?;
+        #[cfg(test)]
+        key_tests::take_the_tests_certificate(&handle)?;
+    }
     set_timeouts(&handle, deadline)?;
     if !headers.is_empty() {
         let headers = headers.iter().fold(String::new(), |mut all, (name, value)| {
@@ -598,53 +739,65 @@ fn exchange(
         let headers = wide(&headers);
         // SAFETY: nul-terminated headers; `u32::MAX` means "terminated".
         if unsafe {
-            WinHttpAddRequestHeaders(handle.0, headers.as_ptr(), u32::MAX, WINHTTP_ADDREQ_FLAG_ADD)
+            WinHttpAddRequestHeaders(
+                handle.raw(),
+                headers.as_ptr(),
+                u32::MAX,
+                WINHTTP_ADDREQ_FLAG_ADD,
+            )
         } == 0
         {
             return Err(last_error("WinHttpAddRequestHeaders"));
         }
     }
+    Exchange::open(handle, connection, deadline, pinned)
+}
+
+/// Sends one request (`WinHTTP` follows no redirect itself) and receives
+/// its status and headers.
+fn exchange(
+    session: &Handle,
+    pins: &CertificatePins,
+    target: &Target,
+    request: &HttpRequest,
+    deadline: Instant,
+) -> Result<Answer, ServiceError> {
+    answer(prepare(session, pins, target, request, deadline)?, request)
+}
+
+/// Sends `request`, which `exchange` was prepared for, and receives its
+/// answer's status and headers.
+fn answer(mut exchange: Exchange, request: &HttpRequest) -> Result<Answer, ServiceError> {
+    let body = request.body_bytes();
     let length =
         u32::try_from(body.len()).map_err(|_| ServiceError::new("the body is too large"))?;
-    let mut exchange = Exchange::open(handle, connection, deadline)?;
-    // Headers only: the body follows once the certificate is checked.
-    // SAFETY: a live request; no additional headers or optional data; the
-    // total length announces the body written below.
-    let started = unsafe {
-        WinHttpSendRequest(
-            exchange.handle.0,
-            std::ptr::null(),
-            0,
-            std::ptr::null(),
-            0,
-            length,
-            exchange.context,
-        )
-    };
-    exchange.finish(started, "WinHttpSendRequest")?;
-    if let Some(digests) = digests {
-        let key = server_key(&exchange.handle)
-            .ok_or_else(|| last_error("reading the server certificate"))??;
-        if !digests.contains(&key) {
-            return Err(ServiceError::new(format!(
-                "{} presented a certificate that matches none of its pins",
-                target.host
-            )));
-        }
+    exchange.send_head(length)?;
+    // Should `WinHTTP` not have said that it was about to send. Where a proxy
+    // refused to connect, it says so at the next call only (measured).
+    if !exchange.request.cleared.load(Ordering::Acquire) {
+        let seen = server_key(&exchange.request.handle).is_some();
+        let why = if seen { "its key was not checked" } else { UNSEEN };
+        return Err(ServiceError::new(format!("the host is pinned: {why}")));
     }
     if !body.is_empty() {
         // SAFETY: the body and its length; it outlives the call, which is
         // over when `finish` returns.
         let started = unsafe {
-            WinHttpWriteData(exchange.handle.0, body.as_ptr().cast(), length, std::ptr::null_mut())
+            WinHttpWriteData(
+                exchange.request.handle.raw(),
+                body.as_ptr().cast(),
+                length,
+                std::ptr::null_mut(),
+            )
         };
         exchange.finish(started, "WinHttpWriteData")?;
     }
     // SAFETY: a live request whose body has been written.
-    let started = unsafe { WinHttpReceiveResponse(exchange.handle.0, std::ptr::null_mut()) };
+    let started =
+        unsafe { WinHttpReceiveResponse(exchange.request.handle.raw(), std::ptr::null_mut()) };
     exchange.finish(started, "WinHttpReceiveResponse")?;
-    let status = query_status(&exchange.handle)?;
-    let headers = query_headers(&exchange.handle);
+    let status = query_status(&exchange.request.handle)?;
+    let headers = query_headers(&exchange.request.handle);
     Ok(Answer { exchange, status, headers })
 }
 
@@ -690,7 +843,7 @@ fn send_through(
         // text it keeps. No server has shown a certificate then, as each does
         // that answers, also one that breaks off. (It makes an error of a
         // redirect from there, which is not the server's to follow.)
-        let refused = target.secure && server_key(&answer.exchange.handle).is_none();
+        let refused = target.secure && server_key(&answer.exchange.request.handle).is_none();
         let follow = follow && !refused;
         let next = if follow { next_hop(&request, pins, &target.host, &head) } else { None };
         let Some(next) = next else {
@@ -720,6 +873,9 @@ fn next_hop(
     // The core decides what a redirect may lead to (`L3-F35`).
     request.redirected(head)
 }
+
+#[cfg(test)]
+mod key_tests;
 
 #[cfg(test)]
 mod tests {
@@ -882,7 +1038,7 @@ ok",
     }
 
     /// Whether `request` has its head and the body that announces.
-    fn whole(request: &[u8]) -> bool {
+    pub(super) fn whole(request: &[u8]) -> bool {
         let Some(head) = request.windows(4).position(|window| window == b"\r\n\r\n") else {
             return false;
         };

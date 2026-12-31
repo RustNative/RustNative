@@ -503,21 +503,21 @@ openssl pkey -in backup-key.pem -pubout -outform der | openssl dgst -sha256
 - **A backup that is no real key is none.** Two pins that are the same are
   refused; two that differ cannot be checked further.
 
-For a pinned host on Windows:
+The key is checked before anything of a request to a pinned host is sent: its
+address, its headers, its body. On Windows it is checked at every request, over
+a kept connection too, and where WinHTTP sends a request again by itself.
+Microsoft does not promise that nothing is sent before the check: it is
+measured, on Windows 11 (build 26100), and a test counts it at the server at
+each run. Should WinHTTP ever send the headers without the check, the body is
+not sent and the answer is refused. A request it sent again without the check,
+after a key had passed, would not be caught.
 
-1. The request's headers are sent, which completes the TLS handshake.
-2. The digest of the key in the server's certificate is checked.
-3. Only then is the body sent.
+An answer that did not come over a connection with a pinned key, such as a
+proxy's own, is refused; on Windows the error says that no certificate was
+seen. Plain HTTP and redirects are refused for a pinned host.
 
-So on Windows a request without a body, such as a `GET`, has been sent whole
-by the time the key is checked: a server with another key has its path and
-query, and its `Authorization` and `Cookie` headers. Its answer is refused.
-The key is asked for once: by Microsoft's documentation WinHTTP may send a
-request again by itself, and that connection's key is not checked yet.
-
-On Linux and Android the check comes before the headers too. An answer that
-did not come over a connection with a pinned key, such as a proxy's own, is
-refused. Plain HTTP and redirects are refused for a pinned host.
+On Windows a server that asks for a client certificate is told that there is
+none. (Migration, 2026-12: such a request failed.)
 
 A response that breaks off is an error on every host, never the part of it
 that came. `WinHttp` also refuses one that names both a `Content-Length` and a

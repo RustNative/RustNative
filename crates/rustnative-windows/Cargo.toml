@@ -117,6 +117,11 @@ trybuild = "1"
 # The clipboard of a window station of the tests' own
 # (`native::guarantees_integration`).
 windows-sys = { workspace = true, features = ["Win32_System_StationsAndDesktops"] }
+# A TLS server for the pins to be tried on (`services::http::key_tests`). It
+# is a test's only: the product has Windows' TLS.
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
+# That server's key, as in the Linux backend's tests.
+p256 = { version = "0.13", features = ["ecdsa"] }
 # The shared guarantee suites (Milestone 41), run here over the native
 # harness.
 rustnative-conformance.workspace = true
