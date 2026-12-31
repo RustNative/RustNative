@@ -565,9 +565,9 @@ export function debugError(error) {
 /// `a.abs_diff(b)`: beyond ±(2^53 − 1) an overflow, as in `rt` (L7-F12).
 /** @param {any} a @param {any} b @param {string} kind */
 export function absDiff(a, b, kind) {
-  const difference = abs(a - b);
-  if (difference > MAX_SAFE) panic("attempt to subtract with overflow");
-  return castInt(difference, kind, "int");
+  const apart = abs(a - b);
+  if (apart > MAX_SAFE) panic("attempt to subtract with overflow");
+  return castInt(apart, kind, "int");
 }
 
 /// `Iterator::sum`: integers checked; floats start from -0.0, so an empty
@@ -2298,12 +2298,12 @@ export function mismatch(dom, element, path = "") {
     if (dom.getAttribute(name) !== value) return path && /^im.*(src|href)/.test(element.t + name) ? (dom.replaceWith(create(element, dom.href)), null) : `${path}/${element.t}: @${name}`;
   }
   const children = element.c || [];
-  const childNodes = nodesOf(dom);
+  const nodes = nodesOf(dom);
   if (element.t === "textarea") return null;
-  if (childNodes.length !== children.length) return `${path}/${element.t}: ${children.length} children but ${childNodes.length}`;
+  if (nodes.length !== children.length) return `${path}/${element.t}: ${children.length} children but ${nodes.length}`;
   for (let i = 0; i < children.length; i++) {
-    const difference = mismatch(childNodes[i], children[i], `${path}/${element.t}[${i}]`);
-    if (difference) return difference;
+    const found = mismatch(nodes[i], children[i], `${path}/${element.t}[${i}]`);
+    if (found) return found;
   }
   return null;
 }
@@ -3421,11 +3421,11 @@ export class Island extends Host {
     if (this.ended) return;
     if (this.persist) this.saved = json(this.kept());
     const element = this.realize();
-    const difference = fresh ? "fresh" : mismatch(this.root, element);
-    if (difference) {
+    const place = fresh ? "fresh" : mismatch(this.root, element);
+    if (place) {
       if (!fresh) {
-        console.error(`rn:mismatch island ${this.index} (${this.name}) ${difference}`);
-        tell("rn:mismatch", { island: this.index, at: difference });
+        console.error(`rn:mismatch island ${this.index} (${this.name}) ${place}`);
+        tell("rn:mismatch", { island: this.index, at: place });
       }
       this.replace(create(element));
     } else {
