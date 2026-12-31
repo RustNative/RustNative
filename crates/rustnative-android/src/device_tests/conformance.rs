@@ -251,7 +251,9 @@ pub(super) fn a_hundred_mounts_leave_no_reference_and_no_view(instrumentation: &
     assert!(watched >= 100 * 23, "only {watched} views were watched");
     // Off the main thread, which may still have a view on its stack.
     let leaked = java(Class::Probe, "leaked", "()Ljava/lang/String;", &[]).string();
-    assert_eq!(leaked.as_deref(), Some(""), "views nothing shows are still held");
+    let leaked = leaked.expect("the views still held");
+    let holders = if leaked.is_empty() { String::new() } else { super::heap::holders() };
+    assert!(leaked.is_empty(), "views nothing shows are still held:\n{leaked}{holders}");
 }
 
 /// Opens a second window when asked.

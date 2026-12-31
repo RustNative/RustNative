@@ -431,11 +431,18 @@ final class RnProbe {
         return true;
     }
 
-    private static final List<WeakReference<View>> SEEN = new ArrayList<>();
+    /** A view that is watched. A class of its own, to be found in a dump. */
+    private static final class Watched extends WeakReference<View> {
+        Watched(View view) {
+            super(view);
+        }
+    }
+
+    private static final List<Watched> SEEN = new ArrayList<>();
 
     /** Watches {@code view} and everything in it ({@link #leaked}). */
     static void watch(View view) {
-        SEEN.add(new WeakReference<>(view));
+        SEEN.add(new Watched(view));
         if (view instanceof android.view.ViewGroup) {
             android.view.ViewGroup group = (android.view.ViewGroup) view;
             for (int i = 0; i < group.getChildCount(); i++) {
@@ -981,7 +988,8 @@ final class RnProbe {
     /**
      * Which of the views watched something still holds, and what is known of
      * each: all were taken out of the tree, so one in a window yet is as much
-     * left behind as one out of it. Forgets them.
+     * left behind as one out of it. Forgets them, unless one is held yet:
+     * then {@link #dump} says who holds it.
      */
     static String leaked() {
         // A weak reference may outlive one collection, and a view a few of
@@ -996,8 +1004,32 @@ final class RnProbe {
             }
             android.os.SystemClock.sleep(50);
         }
-        SEEN.clear();
+        if (held.isEmpty()) {
+            SEEN.clear();
+        }
         return held;
+    }
+
+    /** Writes the whole heap to a file, and forgets the views watched. Where the file is. */
+    static String dump() throws java.io.IOException {
+        java.io.File file = new java.io.File(RnServices.context().getCacheDir(), "held.hprof");
+        android.os.Debug.dumpHprofData(file.getPath());
+        SEEN.clear();
+        return file.getPath();
+    }
+
+    /** What {@link #hold} holds. */
+    private static View[] kept;
+    private static java.lang.ref.SoftReference<View> softly;
+
+    /** Holds two views that are watched, one of them softly, or lets them go. */
+    static void hold(boolean held) {
+        kept = held ? new View[] {null, new View(RnServices.context())} : null;
+        softly = held ? new java.lang.ref.SoftReference<>(new View(RnServices.context())) : null;
+        if (held) {
+            watch(kept[1]);
+            watch(softly.get());
+        }
     }
 
     /**

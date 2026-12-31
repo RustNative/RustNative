@@ -18,6 +18,7 @@ mod conformance;
 mod documents;
 mod graphics;
 pub(crate) mod harness;
+mod heap;
 mod host_keys;
 mod input;
 mod made_anew;
@@ -512,6 +513,7 @@ const TESTS: &[(&str, Test)] = &[
     ),
     ("graphics::an_allowed_camera_is_previewed", graphics::an_allowed_camera_is_previewed),
     ("services::a_share_opens_the_share_sheet", services::a_share_opens_the_share_sheet),
+    ("heap::the_holder_of_a_view_is_named", heap::the_holder_of_a_view_is_named),
     ("conformance::a_hundred_mounts_leave_no_reference_and_no_view", conformance::a_hundred_mounts_leave_no_reference_and_no_view),
     ("conformance::a_second_window_is_an_activity_until_it_closes", conformance::a_second_window_is_an_activity_until_it_closes),
     ("conformance::a_window_has_the_density_of_its_own_display", conformance::a_window_has_the_density_of_its_own_display),
