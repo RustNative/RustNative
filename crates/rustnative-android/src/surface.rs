@@ -296,7 +296,8 @@ mod platform {
     }
 
     /// Takes every surface of `window` back while Android still has it, and
-    /// tells its node: the activity goes, or its views do.
+    /// tells its node, unless the application has ended: the activity goes,
+    /// or its views do.
     pub(crate) fn take_all(registry: &mut WindowRegistry, window: WindowId) {
         let Some(runtime) = registry.windows.get(&window) else { return };
         let (activity, density) = (runtime.activity_id, runtime.density);
@@ -305,7 +306,7 @@ mod platform {
         for (tag, node) in held {
             let id = surface_id(activity, tag);
             release(id);
-            if let Some(node) = node {
+            if let Some(node) = node.filter(|_| !registry.ended) {
                 crate::registry::tell(&registry.application, window, lost(node, id, density));
             }
         }

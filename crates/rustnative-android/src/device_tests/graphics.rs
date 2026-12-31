@@ -1333,6 +1333,72 @@ pub(super) fn a_native_surface_is_a_live_window_the_size_of_its_node(
     assert!(handle.window_handle().is_err(), "a released surface's handle reports it");
 }
 
+/// What [`Watching`] heard.
+static TOLD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// A native surface, which is hidden once its component has heard of the end,
+/// and all that the component hears.
+struct Watching {
+    ending: bool,
+}
+
+impl Component for Watching {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { ending: false }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let size = (SizeMode::Fixed(120), SizeMode::Fixed(80));
+        let layout = LayoutStyle::new().width(size.0).height(size.1);
+        Node::column("root", [Node::native_surface("surface", layout).hidden(self.ending)])
+    }
+    fn update(&mut self, event: Event) {
+        self.ending |= matches!(event, Event::Lifecycle(rustnative_core::Lifecycle::Terminating));
+        TOLD.lock().unwrap().push(format!("{event:?}"));
+    }
+}
+
+// "Nothing comes after it", says the session suite, which shows no surface:
+// the surface of a window that closed was told to be 0 x 0 after the end, and
+// what a component changes in answer to that is not saved.
+pub(super) fn nothing_is_told_after_the_end(instrumentation: &Instrumentation) {
+    use crate::backend::Work;
+    for closed_by_the_person in [true, false] {
+        TOLD.lock().unwrap().clear();
+        on_main(|| {
+            keep(Harness::launch(Application::new(
+                Watching::new(()),
+                Window::new("Watching", Size::new(300, 300)),
+            )));
+        });
+        instrumentation.wait_for("the surface", Duration::from_secs(10), || {
+            TOLD.lock().unwrap().iter().any(|event| event.starts_with("SurfaceResized"))
+        });
+        let ended = on_main(move || {
+            with_kept(|harness| {
+                let primary = rustnative_core::WindowId::PRIMARY;
+                let activity = harness.with_registry(|all| all.windows[&primary].activity_id);
+                if closed_by_the_person {
+                    crate::backend::post(Work::CloseRequested(primary));
+                } else {
+                    crate::backend::lifecycle(activity, crate::protocol::LC_DESTROY_FINISHING, 0);
+                }
+                harness.pump();
+                harness.ended()
+            })
+        });
+        assert_eq!(ended, (true, None));
+        on_main(super::harness::stop_running);
+        let told = TOLD.lock().unwrap().clone();
+        assert_eq!(told.last().map(String::as_str), Some("Lifecycle(Terminating)"), "{told:?}");
+    }
+}
+
 /// A web page, from the suite's own server.
 struct Page {
     port: u16,

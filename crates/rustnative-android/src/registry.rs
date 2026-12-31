@@ -1095,6 +1095,11 @@ impl WindowRegistry {
         if let Err(error) = flushed {
             rustnative_core::log::error(&format!("state was not flushed: {error}"));
         }
+        if self.ended {
+            // Its views go: showing what it changed would tell its components
+            // more, of a size or a surface, and that is saved by nobody.
+            return Ok(());
+        }
         let windows: Vec<WindowId> = self.windows.keys().copied().collect();
         for window in windows {
             self.render(window)?;
