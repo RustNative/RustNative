@@ -63,6 +63,7 @@ pub enum MappedProperty {
 
 /// What a mapper applies to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum MapperTarget {
     /// Every node of this kind.
     Kind(NodeKind),
@@ -72,6 +73,7 @@ pub enum MapperTarget {
 
 /// How a registered mapper relates to the built-in one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum MapperMode {
     /// Runs after the built-in mapper.
     Extend,

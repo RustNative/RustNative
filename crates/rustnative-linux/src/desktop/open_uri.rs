@@ -21,6 +21,7 @@ pub(crate) const LIMIT_MS: i32 = 10_000;
 
 /// How a URL was opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Opened {
     /// Through the OpenURI portal.
     Portal,

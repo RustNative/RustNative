@@ -59,6 +59,7 @@ impl std::fmt::Debug for Activation {
 
 /// The claim on being the one instance.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Claim {
     /// This is the first instance; dropping it gives the name up.
     First(Instance),

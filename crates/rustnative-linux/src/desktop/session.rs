@@ -13,6 +13,7 @@ use std::fmt;
 
 /// The display server protocol a window is shown through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum DisplayServer {
     /// A Wayland compositor.
     Wayland,

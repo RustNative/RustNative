@@ -35,6 +35,7 @@ const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Where a notification was delivered.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Delivered {
     /// The notification server, which gave it this id.
     Server(u32),

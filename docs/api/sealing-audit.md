@@ -192,15 +192,8 @@ supertrait, then remove its row (`--update`).
 | `rustnative_durable::workflow::Workflow` | trait | pending |  |
 | `rustnative_durable::workflow::WorkflowEngine` | trait | pending |  |
 | `rustnative_i18n::PluralCategory` | enum | exhaustive | closed by CLDR: its six categories |
-| `rustnative_linux::DisplayServer` | enum | pending |  |
-| `rustnative_linux::MapperMode` | enum | pending |  |
-| `rustnative_linux::MapperTarget` | enum | pending |  |
-| `rustnative_linux::Ownership` | enum | pending |  |
-| `rustnative_linux::desktop::DisplayServer` | enum | pending |  |
-| `rustnative_linux::desktop::notifications::Delivered` | enum | pending |  |
-| `rustnative_linux::desktop::open_uri::Opened` | enum | pending |  |
-| `rustnative_linux::desktop::portal::Response` | enum | pending |  |
-| `rustnative_linux::desktop::single_instance::Claim` | enum | pending |  |
+| `rustnative_linux::Ownership` | enum | exhaustive | closed: one or the other, there is no third |
+| `rustnative_linux::desktop::portal::Response` | enum | exhaustive | closed by the portal's protocol: granted, denied, and everything else ended |
 | `rustnative_markup::AttrValue` | enum | exhaustive | matched in full by our own crates: the command line walks the markup, and one left out would silently be skipped |
 | `rustnative_markup::Child` | enum | exhaustive | matched in full by our own crates: the command line walks the markup, and one left out would silently be skipped |
 | `rustnative_markup::ast::AttrValue` | enum | exhaustive | matched in full by our own crates: the command line walks the markup, and one left out would silently be skipped |
