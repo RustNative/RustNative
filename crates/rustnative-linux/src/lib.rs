@@ -136,6 +136,8 @@
 //!   style, the DOCTYPE), unless it is a font's in base64; those with an
 //!   `include`; and those that use an entity of their DOCTYPE in the text, in a
 //!   picture's address or as a part of an attribute.
+//! - SVG images that name an encoding other than UTF-8, ASCII, ISO 8859 and
+//!   Windows 1250 to 1258, as GBK or KOI8-R: save them as UTF-8.
 //! - Images whose header cannot be read for sure.
 //!
 //! The memory is bounded by this, and not small: an image at the limit

@@ -256,6 +256,23 @@ pub(crate) fn embedded(svg: &[u8]) -> Option<u64> {
     embedded_within(svg, DEPTH)
 }
 
+/// How the names of encodings begin that write each sign of ASCII as ASCII does,
+/// and no other sign with a byte of ASCII, as those for Chinese do.
+const LIKE_ASCII: [&[u8]; 12] = [
+    b"utf-8",
+    b"utf8",
+    b"ascii",
+    b"us-ascii",
+    b"ansi_x3.4-1968",
+    b"iso-8859-",
+    b"iso8859-",
+    b"iso_8859-",
+    b"iso-latin-1",
+    b"latin1",
+    b"windows-125",
+    b"cp125",
+];
+
 fn embedded_within(svg: &[u8], depth: u32) -> Option<u64> {
     // Text of another alphabet has the same tags; UTF-16 has not.
     let text = String::from_utf8_lossy(svg);
@@ -273,8 +290,7 @@ fn embedded_within(svg: &[u8], depth: u32) -> Option<u64> {
             Event::Decl(declaration) => {
                 if let Some(encoding) = declaration.encoding() {
                     let encoding = encoding.ok()?.to_ascii_lowercase();
-                    let like_ascii = [&b"utf-8"[..], b"us-ascii", b"iso-8859-", b"windows-125"];
-                    if !like_ascii.iter().any(|name| encoding.starts_with(name)) {
+                    if !LIKE_ASCII.iter().any(|name| encoding.starts_with(name)) {
                         return None;
                     }
                 }
@@ -810,8 +826,28 @@ mod tests {
         let utf_16: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
         assert_eq!(embedded(&utf_16), None);
         let named = |name: &str| text.replace("?>", &format!(" encoding=\"{name}\"?>"));
-        assert_eq!(embedded(named("UTF-7").as_bytes()), None);
-        assert_eq!(embedded(named("ISO-8859-1").as_bytes()), Some(0));
+        for name in ["UTF-7", "UTF-16", "GBK", "Shift_JIS", "LATIN-GREEK-1"] {
+            assert_eq!(embedded(named(name).as_bytes()), None, "{name}");
+        }
+        // The files of libwacom say ASCII.
+        for name in [
+            "UTF-8",
+            "UTF8",
+            "ASCII",
+            "US-ASCII",
+            "ANSI_X3.4-1968",
+            "ISO-8859-1",
+            "ISO8859-15",
+            "ISO_8859-1",
+            "ISO-LATIN-1",
+            "latin1",
+            "windows-1252",
+            "CP1252",
+        ] {
+            for name in [name.to_owned(), name.to_ascii_lowercase()] {
+                assert_eq!(embedded(named(&name).as_bytes()), Some(0), "{name}");
+            }
+        }
         assert_eq!(embedded(b"<html/>"), None);
         assert_eq!(embedded(b"\x1f\x8b\x08"), None, "a packed one");
         // As drawing programs write them.

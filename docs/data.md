@@ -626,10 +626,11 @@ any query.
     small it is shown, so all together may declare no more than
     `MAX_WHOLE_PIXELS` (below). Nothing outside the SVG is loaded. An SVG that
     cannot be read for sure is refused: one with a picture of another format
-    (WebP, AVIF); one with a `data:` address anywhere else, as in a `use`, a
-    fill or a style, unless it is a font's in base64; one with an `include`;
-    and one that uses an entity of its DOCTYPE in the text, in a picture's
-    address or as a part of an attribute.
+    (WebP, AVIF); one that names an encoding other than UTF-8, ASCII, ISO 8859
+    and Windows 1250 to 1258; one with a `data:` address anywhere else, as in a
+    `use`, a fill or a style, unless it is a font's in base64; one with an
+    `include`; and one that uses an entity of its DOCTYPE in the text, in a
+    picture's address or as a part of an attribute.
   - Windows's `WicDecoder` scales while it copies pixels.
 - A decoder has to keep all of some images before it has the first row,
   whatever size is asked for: a progressive JPEG, one with each color in a
