@@ -374,6 +374,7 @@ pub struct Launcher {
 
 /// What a launch did.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Launch {
     /// It ran; its exit status's success.
     Ran {

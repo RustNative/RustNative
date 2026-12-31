@@ -277,7 +277,4 @@ supertrait, then remove its row (`--update`).
 | `rustnative_web::client::rt::Int` | trait | pending |  |
 | `rustnative_web::client::rt::Operand` | trait | pending |  |
 | `rustnative_web::client::rt::Value` | trait | pending |  |
-| `rustnative_windows::MapperMode` | enum | pending |  |
-| `rustnative_windows::MapperTarget` | enum | pending |  |
-| `rustnative_windows::Ownership` | enum | pending |  |
-| `rustnative_windows::update::Launch` | enum | pending |  |
+| `rustnative_windows::Ownership` | enum | exhaustive | closed: one or the other, there is no third |
