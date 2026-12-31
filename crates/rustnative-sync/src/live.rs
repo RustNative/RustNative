@@ -2324,6 +2324,58 @@ fn accepted(
     event.into_event(keys).filter(|event| tree.could_send(event)).ok_or(done)
 }
 
+/// Where the text being typed is drawn, by its editor's key.
+type CaretAreas = BTreeMap<String, (i32, i32, i32, i32)>;
+
+/// What a session's components asked of its client's text input and keyboard.
+#[derive(Default)]
+struct Untold {
+    /// Where the session's own editors draw the text being typed.
+    carets: CaretAreas,
+    /// Where a component asked for the keyboard, and where that was, until
+    /// there is room to say it.
+    keyboard: Option<(String, Option<String>)>,
+}
+
+impl Untold {
+    /// What was told or asked while nothing was sent is under its component's
+    /// number, which has a name `now`, or its node has gone.
+    fn rename(&mut self, before: &WireKeys, now: &WireKeys) {
+        let new =
+            |key: &str| Some(now.key_of(before.node(key)?)).filter(|key| now.node(key).is_some());
+        self.carets = std::mem::take(&mut self.carets)
+            .into_iter()
+            .filter_map(|(key, area)| Some((new(&key)?, area)))
+            .collect();
+        self.keyboard = self.keyboard.take().and_then(|(target, from)| {
+            // The browser has the keyboard nowhere once that node goes.
+            Some((new(&target)?, from.and_then(|from| new(&from))))
+        });
+    }
+
+    /// Takes what the components of `tree` asked since. Of two requests for
+    /// the keyboard the later one counts.
+    fn take(&mut self, tree: &mut ComponentTree, keys: &WireKeys) {
+        let requests = tree.take_input_requests();
+        self.keyboard = InputRequest::focus_of(&requests, keys).or(self.keyboard.take());
+        InputRequest::caret_areas(requests, keys, &mut self.carets);
+        tree.forget_host_requests();
+    }
+
+    /// Puts into `batch` what a connection that knows of the carets `sent` is
+    /// still to be told.
+    fn tell(&mut self, sent: &mut CaretAreas, batch: &mut Vec<ServerFrame>) {
+        for (target, area) in &self.carets {
+            if sent.get(target) != Some(area) {
+                batch.push(ServerFrame::Caret { target: target.clone(), area: *area });
+            }
+        }
+        sent.clone_from(&self.carets);
+        let keyboard = self.keyboard.take();
+        batch.extend(keyboard.map(|(target, from)| ServerFrame::Focus { target, from }));
+    }
+}
+
 /// The tree of a session that shows `root`.
 fn session_tree(root: impl Component, services: Services, scheduler: &Scheduler) -> ComponentTree {
     let mut tree =
@@ -2400,12 +2452,10 @@ fn run_session<A: LiveApp>(
     let mut last: Option<Node> = None;
     let mut shortcuts_sent: Option<[Vec<Pressed>; 2]> = None;
     let mut watch_sent: Option<Vec<String>> = None;
-    // Where the session's own editors draw the text being typed, and what
-    // this connection knows of it.
-    let mut carets = BTreeMap::<String, _>::new();
-    let mut carets_sent = carets.clone();
-    // Where a component asked for the keyboard, until there is room to say it.
-    let mut keyboard = None;
+    // What the components asked of the browser, and the carets that this
+    // connection knows of.
+    let mut untold = Untold::default();
+    let mut carets_sent = BTreeMap::new();
     // The sealed state the client has from this connection.
     let mut sealed_sent: Option<String> = None;
     // Whether the log has it that a view was too deep for a native client.
@@ -2566,25 +2616,11 @@ fn run_session<A: LiveApp>(
         }
         if sent || keyed != view {
             let now = WireKeys::named(&view, &names);
-            // What was told or asked while nothing was sent is under its
-            // component's number, which has a name now, or its node has gone.
-            let named =
-                |key: &str| Some(now.key_of(keys.node(key)?)).filter(|key| now.node(key).is_some());
-            carets = std::mem::take(&mut carets)
-                .into_iter()
-                .filter_map(|(key, area)| Some((named(&key)?, area)))
-                .collect();
-            keyboard = keyboard.and_then(|(target, from): (String, Option<String>)| {
-                // The browser has the keyboard nowhere once that node goes.
-                Some((named(&target)?, from.and_then(|from| named(&from))))
-            });
+            untold.rename(&keys, &now);
             keys = now;
             keyed = view.clone();
         }
-        let requests = tree.take_input_requests();
-        keyboard = InputRequest::focus_of(&requests, &keys).or(keyboard);
-        InputRequest::caret_areas(requests, &keys, &mut carets);
-        tree.forget_host_requests();
+        untold.take(&mut tree, &keys);
         let Some(sender) = room else { continue };
         let mut batch = Vec::new();
         let changed = last.as_ref() != Some(&view);
@@ -2616,13 +2652,7 @@ fn run_session<A: LiveApp>(
             last = Some(view);
             acknowledged_sent = acknowledged;
         }
-        for (target, area) in &carets {
-            if carets_sent.get(target) != Some(area) {
-                batch.push(ServerFrame::Caret { target: target.clone(), area: *area });
-            }
-        }
-        carets_sent.clone_from(&carets);
-        batch.extend(keyboard.take().map(|(target, from)| ServerFrame::Focus { target, from }));
+        untold.tell(&mut carets_sent, &mut batch);
         // The nodes a component reads the size of, when they change.
         let watched: Vec<String> =
             tree.watched_nodes().into_iter().map(|node| names.key_of(node)).collect();
@@ -5372,10 +5402,14 @@ mod tests {
     // the browser was sent anything, which then has it nowhere.
     #[test]
     fn the_keyboard_is_asked_for_from_what_the_browser_still_shows() {
-        for (clicks, asked) in [
-            (1, Some(("b".to_owned(), Some("a".to_owned())))),
-            (2, Some(("b".to_owned(), None))),
-            (3, None),
+        // How often it is clicked before the browser takes the first frame, and
+        // after that: the last one then has the change and the request.
+        for (clicks, more, asked) in [
+            (1, 0, Some(("b".to_owned(), Some("a".to_owned())))),
+            (2, 0, Some(("b".to_owned(), None))),
+            (3, 0, None),
+            (1, 1, Some(("b".to_owned(), None))),
+            (2, 1, None),
         ] {
             let encoding: super::BrowserEncoding =
                 Arc::new(|_, _, _, _| serde_json::json!({ "element": [], "rules": [] }));
@@ -5403,19 +5437,24 @@ mod tests {
                 traits: WireTraits::default(),
             };
             commands.send(Command::Host(facts, None)).unwrap();
-            for sequence in 1..=clicks {
+            let click = |sequence| {
                 let click = WireEvent::Click { target: "go".into() };
                 commands.send(Command::Event(Ok(click), sequence, None)).unwrap();
                 settled(&commands);
-            }
+            };
+            (1..=clicks).for_each(click);
             frames.blocking_recv().unwrap();
-            commands.send(Command::Room).unwrap();
+            if more == 0 {
+                commands.send(Command::Room).unwrap();
+            } else {
+                click(clicks + more);
+            }
             let then = frames.blocking_recv().unwrap();
             let told = then.into_iter().find_map(|frame| match frame {
                 ServerFrame::Focus { target, from } => Some((target, from)),
                 _ => None,
             });
-            assert_eq!(told, asked, "after {clicks}");
+            assert_eq!(told, asked, "after {clicks} and {more}");
         }
     }
 
