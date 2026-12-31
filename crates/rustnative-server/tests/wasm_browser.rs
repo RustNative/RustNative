@@ -425,7 +425,16 @@ fn a_webassembly_subtree_hears_what_the_persons_browser_is_like() {
         let can = if path.ends_with("-in-worker") { "false, false" } else { "true, true" };
         is(&format!("{scheme} Reduced High Fine 500 Compact [{can}, false]"));
         // Each changed by itself while it runs; the page's own scheme stays.
-        media(&page, &[("prefers-color-scheme", if provided { "light" } else { "dark" })]);
+        // All three are named each time: one that is not is the machine's,
+        // and Windows Server has its motion reduced.
+        let other = ("prefers-color-scheme", if provided { "light" } else { "dark" });
+        let more = ("prefers-contrast", "more");
+        media(&page, &[other, ("prefers-reduced-motion", "reduce"), more]);
+        is(&format!("Dark Reduced High Fine 500 Compact [{can}, false]"));
+        let full = ("prefers-reduced-motion", "no-preference");
+        media(&page, &[other, full, more]);
+        is(&format!("Dark Full High Fine 500 Compact [{can}, false]"));
+        media(&page, &[other, full, ("prefers-contrast", "no-preference")]);
         is(&format!("Dark Full Standard Fine 500 Compact [{can}, false]"));
         page.emulate(None, Some(900)).unwrap();
         is(&format!("Dark Full Standard Fine 900 Expanded [{can}, false]"));

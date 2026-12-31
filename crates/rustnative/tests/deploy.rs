@@ -155,15 +155,36 @@ fn an_exported_description_names_only_variables_a_release_build_reads() {
 fn an_image_that_cannot_be_built_is_an_error() {
     let project = project("no-docker");
     std::fs::write(project.join("rustnative.toml"), APP).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_rustnative"))
-        .current_dir(&project)
-        .args(["deploy", "export", "container", "--build"])
-        .env("PATH", &project)
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success() && said.contains("the image is not built"), "{said}");
-    assert!(project.join("deploy/Dockerfile").is_file(), "the description is written all the same");
+    let export = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_rustnative"))
+            .current_dir(&project)
+            .args(["deploy", "export", "container", "--build", "--force"])
+            .env("PATH", &project)
+            // No Docker that is found all the same builds anything.
+            .env("DOCKER_HOST", "tcp://127.0.0.1:1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(!output.status.success(), "{said}");
+        let written = project.join("deploy/Dockerfile").is_file();
+        assert!(written, "the description is written all the same: {said}");
+        said
+    };
+    let said = export();
+    let none = said.contains("the image is not built");
+    // Windows looks in its own folder before `PATH`, and some machines have
+    // Docker there.
+    assert!(none || cfg!(windows) && said.contains("docker build failed"), "{said}");
+    // One that runs and cannot build.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let docker = project.join("docker");
+        std::fs::write(&docker, "#!/bin/sh\n[ \"$1\" = --version ]\n").unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let said = export();
+        assert!(said.contains("docker build failed"), "{said}");
+    }
     std::fs::remove_dir_all(project).unwrap();
 }
 

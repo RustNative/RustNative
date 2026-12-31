@@ -274,12 +274,21 @@ mod tests {
 
     #[test]
     fn without_a_runtime_asking_drops_the_silent_and_tells_the_others() {
-        let hub = LocalHub::new(Duration::from_millis(1));
+        let hub = LocalHub::new(Duration::from_secs(3600));
+        // The same hub once that hour is over.
+        let later = LocalHub { timeout: Duration::ZERO, ..hub.clone() };
         let mut listener = hub.subscribe("presence:doc");
         hub.join("doc", "ada", Value::Null);
-        listener.try_recv().unwrap();
-        std::thread::sleep(Duration::from_millis(20));
-        assert!(hub.members("doc").is_empty());
+        assert_eq!(listener.try_recv().unwrap(), serde_json::json!({ "ada": null }));
+        assert_eq!(hub.members("doc").len(), 1);
+        assert!(listener.try_recv().is_err(), "nobody went");
+        assert!(later.members("doc").is_empty());
         assert_eq!(listener.try_recv().unwrap(), serde_json::json!({}));
+        // Whoever is silent for too long before the first list is sent is not
+        // in it, and is told of once.
+        later.join("doc", "grace", Value::Null);
+        assert_eq!(listener.try_recv().unwrap(), serde_json::json!({}));
+        assert!(later.members("doc").is_empty());
+        assert!(listener.try_recv().is_err(), "it is known");
     }
 }
