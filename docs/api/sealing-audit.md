@@ -187,24 +187,16 @@ supertrait, then remove its row (`--update`).
 | `rustnative_durable::Actor` | trait | pending |  |
 | `rustnative_durable::Backend` | trait | pending |  |
 | `rustnative_durable::EventHandler` | trait | pending |  |
-| `rustnative_durable::RemoteState` | enum | pending |  |
-| `rustnative_durable::Signalled` | enum | pending |  |
-| `rustnative_durable::Status` | enum | pending |  |
-| `rustnative_durable::WorkerEvent` | enum | pending |  |
+| `rustnative_durable::Signalled` | enum | exhaustive | closed: one or the other, there is no third |
 | `rustnative_durable::Workflow` | trait | pending |  |
 | `rustnative_durable::WorkflowEngine` | trait | pending |  |
-| `rustnative_durable::WorkflowError` | enum | pending |  |
 | `rustnative_durable::actor::Actor` | trait | pending |  |
 | `rustnative_durable::actor::Backend` | trait | pending |  |
 | `rustnative_durable::edge::AlarmClock` | trait | pending |  |
 | `rustnative_durable::events::EventHandler` | trait | pending |  |
-| `rustnative_durable::operations::RemoteState` | enum | pending |  |
-| `rustnative_durable::supervise::WorkerEvent` | enum | pending |  |
-| `rustnative_durable::workflow::Signalled` | enum | pending |  |
-| `rustnative_durable::workflow::Status` | enum | pending |  |
+| `rustnative_durable::workflow::Signalled` | enum | exhaustive | closed: one or the other, there is no third |
 | `rustnative_durable::workflow::Workflow` | trait | pending |  |
 | `rustnative_durable::workflow::WorkflowEngine` | trait | pending |  |
-| `rustnative_durable::workflow::WorkflowError` | enum | pending |  |
 | `rustnative_i18n::PluralCategory` | enum | exhaustive | closed by CLDR: its six categories |
 | `rustnative_linux::DisplayServer` | enum | pending |  |
 | `rustnative_linux::MapperMode` | enum | pending |  |

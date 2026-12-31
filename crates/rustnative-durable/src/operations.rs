@@ -33,6 +33,7 @@ use serde_json::Value;
 /// Where an operation is, as it travels.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum RemoteState {
     /// Working toward `goal`.
     Running {

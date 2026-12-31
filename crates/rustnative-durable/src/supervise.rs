@@ -9,6 +9,7 @@ use rustnative_core::{AppError, SupervisionPolicy};
 
 /// What happened to a supervised worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WorkerEvent {
     /// It started (how many times by now, this one included).
     Started(u32),

@@ -80,6 +80,7 @@ use serde::de::DeserializeOwned;
 
 /// Why a workflow did not finish (yet).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WorkflowError {
     /// It is waiting for a timer or a signal; the engine resumes it.
     Suspended,
@@ -813,6 +814,7 @@ type Erased = Arc<
 
 /// Where an execution is.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Status {
     /// Running or waiting.
     Running,
