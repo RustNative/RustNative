@@ -89,14 +89,6 @@ impl ThreadAffinity {
     }
 }
 
-/// Compile-time evidence that `T` is `!Send`: this function only accepts
-/// `T` when the auto-trait machinery reports it is not `Send`. Used by the
-/// thread-affinity tests to prove the tree-holding types cannot cross
-/// threads; see `tests/affinity.rs`.
-pub trait NotSend<Marker> {}
-impl<T: ?Sized> NotSend<()> for T {}
-impl<T: ?Sized + Send> NotSend<u8> for T {}
-
 #[cfg(test)]
 mod tests {
     use super::*;

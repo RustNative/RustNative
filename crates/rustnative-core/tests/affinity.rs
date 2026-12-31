@@ -4,11 +4,16 @@
 //! for a `Send` type both `NotSend` impls apply and the marker is ambiguous
 //! — so this file failing to build is the test failing.
 
-use rustnative_core::affinity::NotSend;
 use rustnative_core::{
     Application, ComponentContext, ComponentTree, LocalPool, NativeHandle, TaskScope, UiThread,
     Unchecked,
 };
+
+/// Every type has it with `()`, one that is `Send` with `u8` too: then the
+/// marker cannot be inferred, which is the error wanted.
+trait NotSend<Marker> {}
+impl<T: ?Sized> NotSend<()> for T {}
+impl<T: ?Sized + Send> NotSend<u8> for T {}
 
 fn assert_not_send<M, T: ?Sized + NotSend<M>>() {}
 
