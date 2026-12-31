@@ -29,9 +29,14 @@ Looked at one by one, each put in by hand (2026-12-31). They stay in the list of
 the missed: a pattern in `.cargo/mutants.toml` would hide others of the same
 function and operator that the tests do notice.
 
-| In `rustnative-webgen`, `src/changes.rs` | Why |
+| In `rustnative-webgen` | Why |
 | --- | --- |
 | `holds_mut`: without the arm for a `Result`, or with `&&` in it | a `Result` that holds a `&mut` is refused where it is made. The arm stays, so that this file does not depend on that |
 | `known`: `number \|\| from` | the functions that only this lets through (`i32::abs`) are not in the subset and are refused as that |
-| `function`: the guard of the arm for a reference is `true` | it takes `&mut f` of a function that is seen to change nothing, and of no other. That refusal is needless too, and stands there |
+| `function`: the guard of the arm for a reference is `true` | it takes `&mut f` of a function that is seen to change nothing, and of no other. That refusal is needless, and stands in OWED.md |
 | `visit_item` does nothing | an item inside a function is refused where it is translated |
+| `tokens`: without the arm for a sign, a word or a literal, or with a guard that is `false` | each is tried as a closure then and is none, which only takes longer |
+| `tokens`: the guard for a `move` without a closure is `false` | only the body of a `macro_rules!` that is declared and never called has such a one; there it refuses without need |
+| `apart`: without the arm for a `Result` or a tuple, or with `&&` in it | Rust compares them only with their own type, so rustc refuses what these would |
+| `apart`: without the arm for a `&mut` | no program is known in which the type still has it there: a `&mut` in a list or a tuple is refused where it is made, and so is `.eq()` of an iterator |
+| `move_closure`: without the arm for a number or a function, or with a guard that is `false` | `rn.clone` gives both back as they are; the JavaScript is longer |

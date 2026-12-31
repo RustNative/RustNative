@@ -45,6 +45,9 @@ pub const ROWS: &[&str] = &[
     "let x = match self.n { 0 => 0.1_f32, _ => 1.0 }; say!(x); let y = { let z = 0.2_f32; z }; say!(y); let w = loop { break 0.3_f32; }; say!(w);",
     "let v = vec![0.1_f32]; let w = vec![1]; for (a, b) in v.iter().zip(w.iter()) { say!(a); } for (i, a) in v.iter().enumerate() { say!(a); }",
     "let n = 5; let f = move |x: i32| x + n; let n = 6; say!(f(1) + n);",
+    // The last element says less of the type than the first.
+    "let x = 2.0; let none = None; let a = [Some(x), none]; say!(a[0].unwrap_or(0.5)); say!(a[1].unwrap_or(0.5));",
+    "let x = 2.0; let rest = Vec::new(); let a = [vec![x], rest]; say!(a[0][0]);",
     "let mut k = 0; let mut f = || { k += 1; k }; f(); f(); say!(k);",
     "let mut k = 0; 'a: for i in 0..3 { 'b: for j in 0..3 { if j == 1 { continue 'a; } k += 1; } } say!(k);",
     "let o: Option<i32> = None; let Some(x) = o else { say!(1); return said; }; say!(x);",
@@ -1199,6 +1202,17 @@ pub const ROWS_WITH: &[[&str; 3]] = &[
         "#[derive(Debug, Clone, Copy, PartialEq)] struct I { x: i32 } fn read(v: &mut Option<Vec<I>>) -> i32 { v.as_mut().into_iter().flatten().map(|q| q.x).sum() } fn set(v: &mut Option<Vec<I>>) { for q in v.as_mut().into_iter().flatten() { q.x = 9; } }",
         "",
         "let mut v = Some(vec![I { x: 1 }; 2]); say!(read(&mut v)); set(&mut v); say!(read(&mut v)); say!(v.map_or(0, |v| v[1].x));",
+    ],
+    // Rust copies the `self` before it computes the arguments.
+    [
+        "#[derive(Clone, Copy)] struct W { x: i32 } impl W { fn f(self, n: i32) -> i32 { self.x + n } }",
+        "",
+        "let mut p = W { x: 1 }; say!(p.f({ p.x = 9; 1 })); say!(p.x);",
+    ],
+    [
+        "#[derive(Clone, Copy)] struct W { x: i32 } impl W { fn f(self, n: i32) -> i32 { self.x + n } } fn bump(p: &mut W) -> i32 { p.x = 9; 1 }",
+        "",
+        "let mut p = W { x: 1 }; say!(p.f(bump(&mut p))); say!(p.x);",
     ],
 ];
 

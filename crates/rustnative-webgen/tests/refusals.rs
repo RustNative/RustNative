@@ -1738,6 +1738,9 @@ fn a_sort_function_is_refused_for_what_it_writes_and_for_nothing_else() {
         (quote! { |x| { (&mut *r).push(*x); *x } }, "r"),
         (quote! { |x| { r.insert(0, *x); *x } }, "r"),
         (quote! { |x| o.replace(*x).unwrap_or(0) }, "o"),
+        (quote! { |x| { while r.len() < 3 { r.push(1); } *x } }, "r"),
+        (quote! { |x| if let None = r.pop() { 0 } else { *x } }, "r"),
+        (quote! { |x| match *x { 1 => { r.push(1); 1 } _ => 0 } }, "r"),
         // The closure's own function, not the module's of that name.
         (quote! { |x| { let total = |of: &mut Vec<i32>| of.push(1); total(r); *x } }, "r"),
         (quote! { |x| Kept::count(kept) + *x }, "kept"),
@@ -1759,6 +1762,7 @@ fn a_sort_function_is_refused_for_what_it_writes_and_for_nothing_else() {
         quote! { |x| i64::from(*x) },
         quote! { |x| { let own = Kept { n: *x }; own.most(r) } },
         quote! { |x| format!("{a}{x}", a = 9) },
+        quote! { |x| { let y = *x; format!("{}", y == 1) } },
     ] {
         let errors = sorted(&sort);
         assert!(errors.is_empty(), "{sort}: {errors:?}");
@@ -1811,10 +1815,102 @@ fn only_a_module_whose_closures_count_pays_for_their_copies() {
         quote! { let mut n = 0; let mut f = || { n += 1; n }; f(); },
         quote! { let n = self.count; let f = move |x: i32| x + n; self.count = f(1); },
         quote! { let f = move |x: i32| { let mut n = x; n += 1; n }; self.count = f(1); },
+        quote! { let n = self.count; let f = move || -n; self.count = f(); },
         quote! { let v = vec![1]; let f = move || v.iter().map(|x| x + 1).sum::<i32>(); self.count = f(); },
         quote! { let v = vec![1]; let f = || { let mut w = v; w.push(1); w.len() }; f(); },
         quote! { let n = 1; let f = move |x: i32| if x > n { Some(x) } else { None }; self.count = f(2).unwrap_or(0); },
     ] {
         assert!(!copies(none.clone()), "{none}");
+    }
+}
+
+/// The clone of a closure without `move` that gives away what it took would
+/// share that in the browser, also where a value holds the closure.
+#[test]
+fn a_closure_that_gives_away_is_cloned_in_no_value_that_holds_it() {
+    let cloned = |body: proc_macro2::TokenStream| {
+        module_refusals(quote! {
+            pub fn run(v: Vec<i32>, u: Vec<i32>) {
+                let f = || { let mut w = v; w.push(1); w.len() };
+                #body
+            }
+        })
+    };
+    for held in [
+        quote! { let _g = (f, 1).clone(); },
+        quote! { let held: Result<_, i32> = Ok(f); let _g = held.clone(); },
+        // Another that gives away takes nothing back.
+        quote! { let g = || { let mut w = u; w.push(1); w.len() }; let _h = f.clone(); g(); },
+    ] {
+        let errors = cloned(held.clone());
+        assert!(errors.iter().any(|it| it.contains("of a function")), "{held}: {errors:?}");
+    }
+    let errors = cloned(quote! { let _all = u.clone(); f(); });
+    assert!(errors.is_empty(), "no closure is cloned: {errors:?}");
+}
+
+#[test]
+fn what_a_type_does_not_derive_is_refused_in_a_result_too() {
+    let errors = module_refusals(quote! {
+        pub struct Kept { n: i32 }
+        pub fn run(ok: Result<Kept, i32>, err: Result<i32, Kept>) {
+            let _a = ok.clone();
+            let _b = err.clone();
+        }
+    });
+    let told = errors.iter().filter(|it| it.contains("`Kept` does not derive `Clone`"));
+    assert_eq!(told.count(), 2, "{errors:?}");
+}
+
+/// `K::default()` is the type's own function only if there is no other.
+#[test]
+fn an_enum_has_a_default_of_its_own_or_a_derived_one() {
+    let beside = |items: proc_macro2::TokenStream| {
+        let errors = module_refusals(quote! {
+            #items
+            impl Kind { pub fn default() -> Kind { Kind::Other } }
+            pub fn run() -> Kind { Kind::default() }
+        });
+        assert!(
+            errors.iter().all(|it| it.contains("beside the `Default` of `Kind`")),
+            "{errors:?}"
+        );
+        !errors.is_empty()
+    };
+    assert!(beside(quote! { #[derive(Default)] pub enum Kind { #[default] First, Other } }));
+    assert!(!beside(quote! { pub enum Kind { First, Other } }));
+    assert!(!beside(quote! {
+        #[derive(Default)] pub enum Another { #[default] Only }
+        pub enum Kind { First, Other }
+    }));
+}
+
+#[test]
+fn a_macro_that_is_only_declared_is_not_refused() {
+    let errors = module_refusals(quote! { macro_rules! nothing { () => {} } });
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+/// The translator knows a `Copy` by its name alone; of every other type rustc
+/// is asked, as the browser would share what Rust copies.
+#[test]
+fn rustc_is_asked_whether_a_type_is_copy_where_it_does_not_say_so() {
+    let module = quote! {
+        mod sample {
+            use std::marker::Copy as K;
+            #[derive(Clone, K)] pub struct Spot { pub x: i32 }
+            #[derive(Clone, K)] pub enum Way { Up, Down }
+            #[derive(Clone, Copy)] pub struct Near { pub x: i32 }
+            #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+            pub struct State { pub count: i32 }
+            impl State {
+                pub fn update(&mut self, _event: rustnative_core::Event, _fx: &mut rustnative_web::Effects<()>) {}
+                pub fn view(&self) -> rustnative_core::Node { rustnative_core::Node::label("x", "x") }
+            }
+        }
+    };
+    let rust = rustnative_webgen::client(quote!(), module).to_string().replace(' ', "");
+    for (name, asked) in [("Spot", true), ("Way", true), ("State", true), ("Near", false)] {
+        assert_eq!(rust.contains(&format!("Is::<{name}>::MOVED")), asked, "{name}: {rust}");
     }
 }
