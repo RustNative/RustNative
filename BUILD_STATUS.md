@@ -276,8 +276,8 @@ or Kotlin), API 26 and newer, built against API 35, for `arm64-v8a`,
   (`jni_host`: global references, local frames, attachment, exceptions); view
   callbacks post to the backend's queue, never re-entering it; the main
   `Looper` wakes it; `export_main!` exports the entry, and
-  `AndroidPlatform::run` adopts the application (`Application::take`, a new
-  core method) and returns.
+  `AndroidPlatform::run` takes the application, which the backend keeps from
+  then on, and returns.
 - **The realization**: every node kind as a platform `View`, placed by the
   portable engine in `RnLayout` and kept clear of the safe area; measurement
   through prototype views and `StaticLayout`; styles as a diff against the
