@@ -43,12 +43,14 @@ fn rotate(path: &Path) {
 #[cfg(windows)]
 mod windows {
     use super::*;
-    use std::os::windows::fs::MetadataExt as _;
+    use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
     use std::process::Command;
 
     const GUESTS: &str = "*S-1-5-32-546";
     /// Whoever owns the file: the test, without its name.
     const OWNER: &str = "*S-1-3-4";
+    /// `FILE_SHARE_READ | FILE_SHARE_WRITE`: not to delete or replace.
+    const READ_AND_WRITE: u32 = 3;
 
     impl Drop for Folder {
         fn drop(&mut self) {
@@ -64,6 +66,34 @@ mod windows {
         text
     }
 
+    /// What a failure is told with, so that one run elsewhere is enough: the
+    /// lists of `path` and its folder, its attributes, and the rights that
+    /// go beyond any list.
+    fn met(path: &Path) -> String {
+        let attributes = std::fs::metadata(path).map(|metadata| metadata.file_attributes());
+        let rights = Command::new("whoami").arg("/priv").output().unwrap().stdout;
+        format!(
+            "{}{}attributes: {attributes:?}\n{}",
+            icacls(path, &[]),
+            icacls(path.parent().unwrap(), &[]),
+            String::from_utf8_lossy(&rights)
+        )
+    }
+
+    /// Leaves the owner alone on the list of `path`, with `rights`, and
+    /// returns the list.
+    ///
+    /// `/inheritance:r` takes away what is marked as inherited. Under a
+    /// folder whose own list lacks the mark of one that hands down, a new
+    /// file's entries lack theirs, and all would stay; a reset marks them.
+    fn only_the_owner(path: &Path, rights: &str) -> String {
+        icacls(path, &["/reset"]);
+        icacls(path, &["/inheritance:r", "/grant:r", &format!("{OWNER}:{rights}")]);
+        let list = icacls(path, &[]);
+        assert_eq!(list.matches(":(").count(), 1, "others are on the list: {}", met(path));
+        list
+    }
+
     /// A folder whose files everybody in Guests may read, unless they are
     /// closed.
     fn open_folder(name: &str) -> Folder {
@@ -77,13 +107,15 @@ mod windows {
         let folder = open_folder("list");
         for (name, change) in [
             ("inherited", &[][..]),
-            ("closed", &["/inheritance:r", "/grant:r", &format!("{OWNER}:F")][..]),
+            ("closed", &[][..]),
             ("one-more", &["/grant", "*S-1-5-32-545:W"][..]),
             ("refused", &["/deny", &format!("{GUESTS}:R")][..]),
             ("label", &["/setintegritylevel", "L"][..]),
         ] {
             let path = folder.file(name);
-            if !change.is_empty() {
+            if name == "closed" {
+                only_the_owner(&path, "(F)");
+            } else if !change.is_empty() {
                 icacls(&path, change);
             }
             let old = icacls(&path, &[]);
@@ -124,25 +156,31 @@ mod windows {
     fn a_file_the_writer_may_only_read_is_replaced_and_stays_so() {
         let folder = Folder::new("read-only");
         let path = folder.file("file");
-        icacls(&path, &["/inheritance:r", "/grant:r", &format!("{OWNER}:(R,WDAC)")]);
+        let old = only_the_owner(&path, "(R,WDAC)");
         write_atomic(&path, b"new").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
-        assert!(File::options().write(true).open(&path).is_err());
+        assert_eq!(icacls(&path, &[]), old);
+        let opened = File::options().write(true).open(&path);
+        assert!(opened.is_err(), "opened to write: {}", met(&path));
     }
 
-    /// Neither the folder nor the file lets the test delete it, so it cannot
-    /// be replaced; and the temporary file has the same list.
+    /// Neither the folder nor the file lets the test delete it, and the
+    /// temporary file has the same list. Whoever has the file open keeps it
+    /// from being replaced, by an administrator with the right to restore
+    /// files too, whom no list stops.
     #[test]
     fn a_failed_write_leaves_no_temporary_file_that_may_not_be_deleted() {
         let folder = Folder::new("no-delete");
         let path = folder.file("file");
-        icacls(&path, &["/inheritance:r", "/grant:r", &format!("{OWNER}:(R,W,WDAC)")]);
-        let may = format!("{OWNER}:(RX,W,WDAC)");
-        icacls(&folder.0, &["/inheritance:r", "/grant:r", &may]);
-        assert!(write_atomic(&path, b"new").is_err());
+        only_the_owner(&path, "(R,W,WDAC)");
+        only_the_owner(&folder.0, "(RX,W,WDAC)");
+        let held = File::options().read(true).share_mode(READ_AND_WRITE).open(&path).unwrap();
+        let error = write_atomic(&path, b"new").map_err(|error| error.raw_os_error());
+        assert!(error.is_err(), "replaced: {}", met(&path));
+        drop(held);
         assert_eq!(std::fs::read(&path).unwrap(), b"old");
         let left = std::fs::read_dir(&folder.0).unwrap().count();
-        assert_eq!(left, 1, "no temporary file is left");
+        assert_eq!(left, 1, "a temporary file is left after {error:?}: {}", met(&path));
     }
 }
 
