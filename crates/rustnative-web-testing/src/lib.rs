@@ -739,7 +739,29 @@ impl Browser {
         }
         // Read and checked before anything starts, so a bad setting leaves
         // nothing running (L4-F14, U38 fix round 1).
-        let deadline = deadline_after(hard_limit(limit)?)?;
+        let limit = hard_limit(limit)?;
+        match Self::start(executable, extra, driven, limit) {
+            // Safari's driver takes one session after another, and now and then
+            // it does not start or ends before it has given one. No page was
+            // asked for anything yet, so a second start hides nothing of it.
+            Err(error) if driven == Some("safari") => {
+                // Past the test harness, which keeps what a test that passes says.
+                let told = format!("\nbrowser: Safari is started once more: {error}\n");
+                best_effort(std::io::stderr().write_all(told.as_bytes()));
+                Self::start(executable, extra, driven, limit)
+            }
+            started => started,
+        }
+    }
+
+    /// One start of `executable`, a WebDriver server if it drives `driven`.
+    fn start(
+        executable: &Path,
+        extra: &[&str],
+        driven: Option<&str>,
+        limit: Duration,
+    ) -> Result<Self> {
+        let deadline = deadline_after(limit)?;
         let profile = std::env::temp_dir().join(format!(
             "rustnative-browser-{}-{}",
             std::process::id(),
@@ -799,7 +821,12 @@ impl Browser {
         }
         let connected = match driven {
             Some(browser) => {
-                webdriver::Driver::connect(port, &said, browser, &expired).map(Transport::WebDriver)
+                let ended = || {
+                    let mut child = child.0.lock().unwrap_or_else(PoisonError::into_inner);
+                    matches!(child.try_wait(), Ok(Some(_)))
+                };
+                webdriver::Driver::connect(port, &said, browser, &expired, ended)
+                    .map(Transport::WebDriver)
             }
             None => Self::connect(&expired, &profile.join("DevToolsActivePort"))
                 .map(|socket| Transport::DevTools(Box::new(socket))),
@@ -809,9 +836,18 @@ impl Browser {
             Err(error) => {
                 // A browser that never answered is not left running.
                 drop(stop);
+                let ended = child.0.lock().unwrap_or_else(PoisonError::into_inner).try_wait();
+                let state = match ended {
+                    // It is killed there, so how it ended says nothing of it.
+                    _ if expired.load(Ordering::Acquire) => {
+                        "was still running at its hard time limit".to_owned()
+                    }
+                    Ok(Some(how)) => format!("had ended ({how})"),
+                    _ => "was still running".to_owned(),
+                };
                 drop(child);
                 let error = match driven {
-                    Some(_) => webdriver::with_what_it_said(error, &said),
+                    Some(_) => webdriver::with_what_it_said(error, &state, &said),
                     None => error,
                 };
                 let remove = || std::fs::remove_dir_all(&profile);
@@ -2232,15 +2268,55 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("rustnative-driver-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let server = folder.join("geckodriver");
-        // It listens to nobody, so the hard limit ends the wait.
         let script = "#!/bin/sh\necho 'on its output'\necho 'no display' >&2\n";
         std::fs::write(&server, script).unwrap();
         std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let started = Browser::launch_with_limit(&server, &[], Some("2".into()));
+        let started = Browser::launch_with_limit(&server, &[], Some("60".into()));
         let said = started.err().unwrap().to_string();
         std::fs::remove_dir_all(&folder).unwrap();
         assert!(said.contains("timed out waiting for the WebDriver server"), "{said}");
         assert!(said.ends_with("the WebDriver server said:\non its output\nno display"), "{said}");
+    }
+
+    // Safari in CI (31 December 2026): in 2 of 77 tests its driver did not
+    // start, or ended without an answer, and nothing said which.
+    #[cfg(unix)]
+    #[test]
+    fn safari_is_started_once_more_and_its_driver_s_end_is_told() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // In a program of its own, whose test passes and is heard all the same.
+        const INSIDE: &str = "RUSTNATIVE_TEST_SAFARI_STARTS";
+        if std::env::var_os(INSIDE).is_none() {
+            let name = "tests::safari_is_started_once_more_and_its_driver_s_end_is_told";
+            let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+            let ran = again.args([name, "--exact"]).env(INSIDE, "1").output().unwrap();
+            let said = String::from_utf8_lossy(&ran.stderr);
+            let told = "\nbrowser: Safari is started once more: timed out waiting for the \
+                        WebDriver server; it had ended (exit status: 3) and said nothing\n";
+            assert_eq!(said.matches(told).count(), 1, "{said}");
+            assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
+            return;
+        }
+        let folder = std::env::temp_dir().join(format!("rustnative-safari-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for (name, end, state, times) in [
+            ("safaridriver", "exit 3", "it had ended (exit status: 3)", 2),
+            ("geckodriver", "exec sleep 60", "it was still running at its hard time limit", 1),
+        ] {
+            let (server, starts) = (folder.join(name), folder.join(format!("{name}.starts")));
+            let script = format!("#!/bin/sh\necho start >> '{}'\n{end}\n", starts.display());
+            std::fs::write(&server, script).unwrap();
+            std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let started = Browser::launch_with_limit(&server, &[], Some("5".into()));
+            let said = started.err().unwrap().to_string();
+            assert!(said.contains(state), "{name}: {said}");
+            assert_eq!(
+                std::fs::read_to_string(&starts).unwrap(),
+                "start\n".repeat(times),
+                "{name}"
+            );
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     /// Dropping the guard that owns a spawned browser kills the process and

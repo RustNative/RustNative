@@ -106,17 +106,15 @@ fn listening(said: &str) -> Option<u16> {
         .find_map(|(_, port)| port.trim_end().parse().ok())
 }
 
-/// `error`, of a server that did not start, with the end of what it wrote to
-/// the file `log`.
-pub(crate) fn with_what_it_said(error: Error, log: &Path) -> Error {
+/// `error`, of a server that did not start, with the `state` it was in and
+/// the end of what it wrote to the file `log`.
+pub(crate) fn with_what_it_said(error: Error, state: &str, log: &Path) -> Error {
     let said = std::fs::read(log).unwrap_or_default();
     let end = said.get(said.len().saturating_sub(4000)..).unwrap_or_default();
     let end = String::from_utf8_lossy(end);
     let end = end.trim();
-    if end.is_empty() {
-        return error;
-    }
-    let quoted = |error: &str| format!("{error}; the WebDriver server said:\n{end}");
+    let said = if end.is_empty() { " and said nothing" } else { "; the WebDriver server said:\n" };
+    let quoted = |error: &str| format!("{error}; it {state}{said}{end}");
     match error {
         Error::Io(error) => {
             Error::Io(std::io::Error::new(error.kind(), quoted(&error.to_string())))
@@ -148,12 +146,14 @@ pub(crate) struct Driver {
 
 impl Driver {
     /// Waits for the server at `port`, or at the one it says in the file `log`
-    /// if that is 0, and opens a session of `browser`.
+    /// if that is 0, for as long as it has not `ended`, and opens a session of
+    /// `browser`.
     pub(crate) fn connect(
         port: u16,
         log: &Path,
         browser: &str,
         expired: &AtomicBool,
+        ended: impl Fn() -> bool,
     ) -> Result<Self> {
         let deadline = Instant::now() + Duration::from_secs(30);
         let port = loop {
@@ -167,7 +167,7 @@ impl Driver {
                 }
                 _ => {}
             }
-            if expired.load(Ordering::Acquire) || Instant::now() > deadline {
+            if expired.load(Ordering::Acquire) || ended() || Instant::now() > deadline {
                 return Err(Error::Timeout("the WebDriver server".into()));
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -616,7 +616,8 @@ mod tests {
         let driver = {
             let log = log.clone();
             std::thread::spawn(move || {
-                Driver::connect(0, &log, "firefox", &AtomicBool::new(false)).map(|it| it.port)
+                Driver::connect(0, &log, "firefox", &AtomicBool::new(false), || false)
+                    .map(|it| it.port)
             })
         };
         let port = server(Arc::default());
@@ -637,7 +638,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let taken = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let port = taken.local_addr().unwrap().port();
-        let connected = Driver::connect(port, Path::new(""), "firefox", &AtomicBool::new(true));
+        let connected =
+            Driver::connect(port, Path::new(""), "firefox", &AtomicBool::new(true), || false);
         assert!(
             matches!(connected, Err(crate::Error::Timeout(_))),
             "waited for until the time is up"
@@ -650,7 +652,8 @@ mod tests {
         let port = server(Arc::clone(&asked));
         let wait = Duration::from_secs(5);
         let mut driver =
-            Driver::connect(port, Path::new(""), "firefox", &AtomicBool::new(false)).unwrap();
+            Driver::connect(port, Path::new(""), "firefox", &AtomicBool::new(false), || false)
+                .unwrap();
         let version = driver.call(None, "Browser.getVersion", &json!({}), wait).unwrap();
         assert_eq!(version["product"], "firefox/9");
         let seven = driver.call(None, "Runtime.evaluate", &json!({ "expression": "3 + 4" }), wait);
@@ -704,7 +707,8 @@ mod tests {
         let port = server(Arc::clone(&asked));
         let wait = Duration::from_secs(5);
         let mut driver =
-            Driver::connect(port, Path::new(""), "safari", &AtomicBool::new(false)).unwrap();
+            Driver::connect(port, Path::new(""), "safari", &AtomicBool::new(false), || false)
+                .unwrap();
         let script = json!({ "expression": "3 + 4" });
         let seven = driver.call(None, "Runtime.evaluate", &script, wait).unwrap();
         assert_eq!(seven, json!({ "result": { "value": 7 } }));
@@ -723,7 +727,8 @@ mod tests {
         let port = server(Arc::default());
         let wait = Duration::from_secs(5);
         let mut driver =
-            Driver::connect(port, Path::new(""), "safari", &AtomicBool::new(false)).unwrap();
+            Driver::connect(port, Path::new(""), "safari", &AtomicBool::new(false), || false)
+                .unwrap();
         let mut told = |window: &str| {
             let script = json!({ "expression": "reload()" });
             driver.call(Some(window), "Runtime.evaluate", &script, wait).unwrap_err().to_string()
@@ -743,7 +748,8 @@ mod tests {
         let port = server(Arc::clone(&asked));
         let wait = Duration::from_secs(5);
         let mut driver =
-            Driver::connect(port, Path::new(""), "firefox", &AtomicBool::new(false)).unwrap();
+            Driver::connect(port, Path::new(""), "firefox", &AtomicBool::new(false), || false)
+                .unwrap();
         let mut scripts = |expression: &str| {
             asked.lock().unwrap().clear();
             let script = json!({ "expression": expression });
@@ -799,7 +805,8 @@ mod tests {
         let port = server(Arc::default());
         let wait = Duration::from_secs(5);
         let mut driver =
-            Driver::connect(port, Path::new(""), "safari", &AtomicBool::new(false)).unwrap();
+            Driver::connect(port, Path::new(""), "safari", &AtomicBool::new(false), || false)
+                .unwrap();
         let script = json!({ "expression": "a = 1; a" });
         let answer = driver.call(None, "Runtime.evaluate", &script, wait).unwrap();
         let said = answer["exceptionDetails"]["text"].as_str().unwrap();
@@ -814,7 +821,8 @@ mod tests {
         let port = server(Arc::clone(&asked));
         let wait = Duration::from_secs(5);
         let mut driver =
-            Driver::connect(port, Path::new(""), "firefox", &AtomicBool::new(false)).unwrap();
+            Driver::connect(port, Path::new(""), "firefox", &AtomicBool::new(false), || false)
+                .unwrap();
         for method in SERVED {
             assert!(serves(method));
             driver.call(None, method, &json!({}), wait).unwrap();
