@@ -10,7 +10,8 @@
 //!   when there is no network — but only pages the server marked as
 //!   shaped by nothing personal (`x-rn-offline: keep`; the
 //!   [`precache`](Pwa::precache) pages and the start address are fetched
-//!   at install under the same rule);
+//!   at install under the same rule) and, behind a guard, only where the
+//!   route says `.kept_on_device()`;
 //! - server calls made offline queued and delivered when the network is
 //!   back — through Background Sync where the browser has it, and when the
 //!   page sees it is online otherwise — under the server's deferred-write

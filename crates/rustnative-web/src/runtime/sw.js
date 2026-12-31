@@ -38,7 +38,7 @@ function keepable(response) {
 /// Keeps the start address and the precached pages where the navigation
 /// fallback looks (`L7-F24`): each answer the server marks and `ours` takes,
 /// asked right before it is kept.
-/** @param {(response: Response) => boolean} ours @param {AbortSignal} [signal] */
+/** @param {(response: Response, path: string) => boolean} ours @param {AbortSignal} [signal] */
 async function keepPages(ours, signal) {
   for (const path of KEEP) {
     try {
@@ -46,7 +46,7 @@ async function keepPages(ours, signal) {
       if (!keepable(response)) continue;
       const pages = await caches.open(PAGES);
       // Anew: a browser refuses one that was redirected as a page.
-      if (ours(response)) await pages.put(BASE + path, new Response(response.body, response));
+      if (ours(response, BASE + path)) await pages.put(BASE + path, new Response(response.body, response));
     } catch (_) { /* kept when it is next visited */ }
   }
 }
@@ -62,12 +62,20 @@ worker.addEventListener("install", (event) => {
     // Whom they name: who is signed in now.
     /** @type {string[]} */
     const names = [];
-    await keepPages((response) => {
+    let last = "";
+    await keepPages((response, path) => {
       const owner = response.headers.get("x-rn-owner");
-      if (owner !== null) names.push(owner);
+      if (owner !== null) { names.push(owner); last = path; }
       return true;
     });
-    if (nobody) await noteNobody(names).catch(() => { /* they go with the first person */ });
+    if (!nobody) return;
+    // Somebody else may have signed in since, by a page that is not the
+    // worker's yet: who is there is asked once more. Pages that name anybody
+    // else go, and all that name somebody if no answer comes. Without the note
+    // they are fetched again for the first person who comes.
+    const now = last && await fetch(last, { credentials: "same-origin" }).then((response) => response.headers.get("x-rn-owner"), () => null);
+    if (names.some((owner) => owner !== now)) await caches.delete(PAGES);
+    else await noteNobody(names).catch(() => { /* they go with the first person */ });
   })());
 });
 

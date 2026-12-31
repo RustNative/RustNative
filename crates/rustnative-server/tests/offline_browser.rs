@@ -572,6 +572,87 @@ fn a_page_somebody_was_refused_is_not_shown_offline_after_it() {
     }
 }
 
+/// An application with a page for Alice alone, which its route keeps on the
+/// device, and one that `gate` holds back, and the worker's install with it.
+fn serve_guarded(gate: Arc<tokio::sync::Semaphore>) -> String {
+    let runtime =
+        tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let (before, after) =
+        Sessions::new(&Secret::new([5; 32]), Duration::from_secs(3600)).middleware();
+    let held = move || {
+        let gate = Arc::clone(&gate);
+        async move {
+            drop(gate.acquire().await);
+            home().await
+        }
+    };
+    let service = ServerApp::new()
+        .before(before)
+        .after(after)
+        .before(Authentication::<String>::sessions().middleware())
+        .route("/", get(home).public())
+        .route("/sign-in/:name", get(sign_in).public())
+        .route("/kept", get(kept).public())
+        .route("/figures", get(tinted).authorized::<String, AliceAlone>().kept_on_device())
+        .route("/held", get(held).public())
+        .pwa(Pwa::new("Guarded").precache("/figures").precache("/kept").precache("/held"))
+        .into_service();
+    let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || runtime.block_on(service.serve(listener, std::future::pending())));
+    format!("http://localhost:{port}")
+}
+
+// L7-F7, found by its review: Bob signs in while the worker installs, with
+// Alice's pages fetched already. He was shown them without a network, also the
+// one he may not open.
+#[test]
+fn who_signs_in_while_the_worker_installs_is_shown_no_page_of_the_one_before() {
+    let _alone = one_at_a_time();
+    let Some(browser) = browser_with_or_skip(
+        "who_signs_in_while_the_worker_installs_is_shown_no_page_of_the_one_before",
+        &["Target.getTargets", "Network.emulateNetworkConditions"],
+    ) else {
+        return;
+    };
+    let page = browser.page().unwrap();
+    let controlled = "navigator.serviceWorker.controller !== null";
+    let ready = || {
+        page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+    };
+    for loads_a_page in [false, true] {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let origin = serve_guarded(Arc::clone(&gate));
+        page.goto(&format!("{origin}/sign-in/alice")).unwrap();
+        page.goto(&format!("{origin}/kept")).unwrap();
+        ready();
+        page.click("#i0-add").unwrap();
+        page.wait_until("document.getElementById('i0-count').textContent === '1'", WAIT).unwrap();
+        // The page behind the guard is kept: its route says so.
+        page.wait_until("caches.match('/figures').then(Boolean)", WAIT).unwrap();
+        page.wait_until("caches.match('/kept').then(Boolean)", WAIT).unwrap();
+
+        page.goto(&format!("{origin}/sign-in/bob")).unwrap();
+        if loads_a_page {
+            page.goto(&format!("{origin}/")).unwrap();
+            ready();
+        }
+        assert_eq!(page.eval("fetch('/figures').then((it) => it.status)").unwrap(), 403);
+        assert_eq!(page.eval(controlled).unwrap(), false, "it still installs");
+        gate.add_permits(1);
+        page.wait_until(controlled, WAIT).unwrap();
+
+        page.set_offline_everywhere(true).unwrap();
+        for path in ["/figures", "/kept"] {
+            page.goto(&format!("{origin}{path}")).unwrap();
+            let text = page.eval("document.body.textContent").unwrap();
+            let text = text.as_str().unwrap();
+            assert!(text.contains("You are offline"), "{path}, {loads_a_page}: {text}");
+        }
+        page.set_offline_everywhere(false).unwrap();
+    }
+}
+
 // L7-F7, found by its review: a page kept as the worker installed, signed out,
 // was there for whoever signed in then, said that nobody is signed in, and the
 // runtime forgot what that person's island had kept.

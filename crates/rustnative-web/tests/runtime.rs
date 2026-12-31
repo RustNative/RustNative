@@ -1376,6 +1376,70 @@ tell(out);
     );
 }
 
+/// L7-F7: somebody else may sign in while the worker installs, by a page that
+/// is not the worker's yet. Without a network the pages of the person before
+/// were theirs to see, also one behind a guard that would not let them in.
+#[test]
+fn the_install_keeps_no_page_of_somebody_who_has_left() {
+    let Some(told) = first_owner(
+        r#"
+let who;
+const here = (text) => () => [`${text} for ${who}`, { ...keep, "x-rn-owner": who }, 200];
+const everybodys = (text) => () => [text, keep, 200];
+const texts = () => [...(kept.get("rn-pages-b") ?? [])].map(([, [text]]) => text).sort();
+const bob = () => { who = "bob"; };
+const served = fetch, out = {};
+// What happens once `after` was answered for the first time, and who comes then.
+for (const [name, page, after, then, next] of [
+  ["nobody else came", here, "/about", () => {}, "ada"],
+  ["Bob came after the last page", here, "/about", bob, "bob"],
+  ["Bob came between two pages", here, "/", bob, "bob"],
+  ["the network went", here, "/about", () => { offline = true; }, "ada"],
+  ["the server is busy", here, "/about", () => { pages["/about"] = ["busy", {}, 503]; }, "ada"],
+  ["the pages name nobody", everybodys, "/about", bob, "bob"],
+]) {
+  fresh();
+  who = "ada";
+  const set = () => Object.assign(pages, { "/": page("start"), "/about": page("about"), "/in": here("in") });
+  set();
+  let once = then;
+  globalThis.fetch = async (...given) => {
+    const response = await served(...given);
+    if (at(given[0]).pathname === after) { once(); once = () => {}; }
+    return response;
+  };
+  asked.length = 0;
+  await event("install");
+  globalThis.fetch = served;
+  const installed = [texts(), asked.filter((path) => !path.startsWith("/_rn/")).length];
+  offline = false;
+  set();
+  who = next;
+  await visit("/in");
+  out[name] = [...installed, texts()];
+}
+tell(out);
+"#,
+    ) else {
+        return;
+    };
+    let of = |who: &str| json!([format!("about for {who}"), format!("start for {who}")]);
+    let then = |who: &str| {
+        json!([format!("about for {who}"), format!("in for {who}"), format!("start for {who}")])
+    };
+    assert_eq!(
+        told,
+        json!({
+            "nobody else came": [of("ada"), 3, then("ada")],
+            "Bob came after the last page": [[], 3, then("bob")],
+            "Bob came between two pages": [[], 3, then("bob")],
+            "the network went": [[], 2, then("ada")],
+            "the server is busy": [[], 3, then("ada")],
+            "the pages name nobody": [["about", "start"], 2, ["about", "in for bob", "start"]],
+        })
+    );
+}
+
 /// L7-F7: however a page of another person came to be kept (a build that
 /// installed before they left), it is not shown.
 #[test]
