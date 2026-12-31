@@ -692,7 +692,7 @@ fn who_signs_in_while_the_worker_installs_is_shown_no_page_of_the_one_before() {
     }
 }
 
-// L7-F7, found by 2ef2e50d: Alice's page is on its way in one tab when Bob signs
+// L7-F7: Alice's page is on its way in one tab when Bob signs
 // in in the other. It came after his, and was taken for the news.
 #[test]
 fn a_page_asked_for_before_somebody_came_in_another_tab_takes_nothing_from_them() {

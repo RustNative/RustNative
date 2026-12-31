@@ -291,7 +291,7 @@ unsafe extern "system" fn opens_and_closes(
 
 /// Catches: a window disabled for good by a dialog that opened and closed
 /// while the window was given back from the one before it.
-// Found by 2ef2e50d's model of the counting.
+// Found by a model of the counting.
 #[test]
 fn native_a_dialog_as_short_as_the_giving_back_gives_the_window_back_too() {
     with_field(|harness, _, main| {

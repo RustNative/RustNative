@@ -476,7 +476,7 @@ unsafe extern "system" fn ends_a_message_first(
 /// another thread disabling the window and the window being told: the keyboard
 /// was taken for an accessibility client's doing. The place overwritten by such
 /// a client, and the keyboard given to a field that can no longer have it.
-// Found by 4aa50470, and in the trace of two tests that were red now and then.
+// Found in the trace of two tests that were red now and then.
 #[test]
 fn native_a_message_that_ends_as_a_dialog_opens_leaves_the_keyboard_its_place() {
     let kinds = LOST.map(|(command, _)| Some(command));

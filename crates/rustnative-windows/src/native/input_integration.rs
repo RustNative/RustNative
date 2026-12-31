@@ -950,7 +950,7 @@ fn native_drop_target_negotiates_and_delivers_files() {
 /// person has to answer first, or a component told of a drag it can do
 /// nothing with; and a drag that is lost to the window once the dialog is
 /// gone. (Whether OLE asks a disabled window at all was not measured.)
-// Found by 4aa50470, by reading.
+// Found by reading.
 #[test]
 fn a_drag_finds_nothing_in_a_window_behind_its_dialog() {
     use windows::Win32::Foundation::POINTL;

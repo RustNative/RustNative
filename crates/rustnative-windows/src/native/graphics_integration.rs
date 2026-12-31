@@ -448,7 +448,7 @@ impl Component for Whole {
 /// the size it has on this one, each time a host's window moves to another
 /// but the first: whether the host leaves the root as it is, or lays it out
 /// before Windows tells the root.
-// The first was found by 4aa50470, by reading.
+// The first was found by reading.
 #[test]
 fn a_surface_in_a_hosts_window_is_told_one_size_and_scale_a_monitor() {
     let host = super::test_support::TestWindow::top_level_class();

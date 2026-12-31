@@ -256,6 +256,16 @@ modes() {
     "$PYTHON" -I tools/ratchets/modes.py --self-test && "$PYTHON" -I tools/ratchets/modes.py
 }
 
+# No text and no comment names a session of ours ("by" and eight digits of
+# its id): it says how a thing was found, which a reader can use.
+session_names() {
+    local form='(^|[^[:alnum:]])by [0-9a-f]{8}([^[:alnum:]]|$)' status=0
+    printf '(found by %s)\n' 0a1b2c3d | grep -qE "$form" || return 1
+    git grep -nIE "$form" || status=$?
+    # 1: nothing found; more than that: git could not look.
+    [ "$status" -eq 1 ]
+}
+
 # The night runs each property test, and each follows `PROPTEST_CASES`.
 property() {
     "$PYTHON" -I tools/ratchets/property.py --self-test && "$PYTHON" -I tools/ratchets/property.py
@@ -362,6 +372,7 @@ step claims claims
 step sealing sealing
 step typed-errors typed_errors
 step modes modes
+step session-names session_names
 step property property
 step writers writers
 step publishable publishable

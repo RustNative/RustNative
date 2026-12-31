@@ -1767,7 +1767,7 @@ fn copies_by_each_route(given: Option<bool>, [card, editor]: [bool; 2], wanted: 
     assert!(wrong.is_empty(), "click, key, menu: {}", wrong.join("; "));
 }
 
-// Found by 67b0f628: a component that gives another's output as its own came
+// A component that gives another's output as its own came
 // after every other that declares the command, wherever it was.
 #[test]
 fn of_two_that_can_copy_the_first_on_the_page_does() {

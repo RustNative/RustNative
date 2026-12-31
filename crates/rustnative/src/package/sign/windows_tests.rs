@@ -420,7 +420,7 @@ foreach ($one in $key, $other) {
     assert!(left.is_empty(), "{left:?}");
 }
 
-// Found in review (5a6a85b4): a `.pfx` carries the name of its key, and
+// Found in review: a `.pfx` carries the name of its key, and
 // what Windows does with one that is there already is not documented. The
 // key, of either kind Windows has, stands for the one of a certificate
 // the person has installed and exported.
@@ -493,7 +493,7 @@ fn a_protected_certificate_signs_and_leaves_no_key_behind() {
     let make = format!("{NAMESPACE}{KEY_IN_MEMORY}{CERTIFICATE}{WRITE}");
     asked(&nobody(), &make, &[("RN_TEST_PFX", certificate.as_ref())]);
 
-    // Found by reading (17b55f9f): of a signing that was killed, the store
+    // Found by reading: of a signing that was killed, the store
     // and the key stayed for good.
     let killed = TemporaryStore::named(names.killed(), &certificate, PASSWORD).unwrap();
     let killed_key = key_file(&killed);

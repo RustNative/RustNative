@@ -482,7 +482,7 @@ mod tests {
         assert!(!IMPORT.contains("AddRange"));
     }
 
-    // Found by reading (17b55f9f): one line of a warning, and `certmgr.msc`,
+    // Found by reading: one line of a warning, and `certmgr.msc`,
     // which does not remove the key.
     #[test]
     fn a_key_that_stays_is_named_with_the_way_to_remove_it() {
@@ -505,7 +505,7 @@ mod tests {
         assert!(first.starts_with("if ($name -cnotmatch $ours) { throw "), "{first}");
     }
 
-    // Found in review (5a6a85b4): possible, never seen, and older than the
+    // Found in review: possible, never seen, and older than the
     // removal of killed signings.
     #[test]
     fn a_key_that_was_there_is_refused_with_another_way_to_sign() {

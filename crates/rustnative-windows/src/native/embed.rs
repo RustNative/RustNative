@@ -693,7 +693,7 @@ mod tests {
     /// closed the application, left on the screen with a runtime that was
     /// freed: its next message, the `WM_CLOSE` it was posted, went through
     /// that.
-    // Found by 4aa50470, by reading.
+    // Found by reading.
     #[test]
     fn a_window_the_application_has_just_closed_goes_with_its_run() {
         let _lock = super::super::harness::exclusive();
@@ -793,7 +793,7 @@ mod tests {
     /// that what was typed in the embedded one was not saved; and one whose
     /// loop goes on for good, as it is not told that its guest has ended, or
     /// that no longer learns of what had failed in it.
-    // Found by 2ef2e50d's review of the native hosts (7).
+    // Found by the review of the native hosts (7).
     #[test]
     fn a_host_that_closes_its_guest_learns_that_the_last_save_failed() {
         let _lock = super::super::harness::exclusive();

@@ -2237,7 +2237,7 @@ tell([held, sent, left()]);
     assert_eq!(told, json!([[["a", false]], [[5, "a"], [130, "a"]], [["a", true]]]));
 }
 
-// Found in review (2ef2e50d): the round had cleared the timer, and a storage
+// Found in review: the round had cleared the timer, and a storage
 // that failed in it set no other, so the call waited for a page again.
 #[test]
 fn a_storage_that_fails_during_a_round_holds_no_call_back() {
