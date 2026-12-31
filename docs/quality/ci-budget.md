@@ -14,6 +14,7 @@ in frustration, and a disabled job is enforcement silently removed.
 | `nightly.yml`, nightly | 6 h wall clock (E13) | from the run's start to its last job's end |
 | `nightly.yml`, weekly | 6 h wall clock | the same, for the Sunday run |
 | `mutants.yml`, weekly | 6 h wall clock | the same, begun six hours after that one |
+| `nightly.yml`, flakes | 6 h wall clock | the same, for the Saturday run, begun seven hours after that night's |
 
 Concurrent-job slots are the second limit: a run may hold at most 12 of the
 account's 20 at once, so a push during the nightly still gets runners.
@@ -81,17 +82,33 @@ next. Over budget, cut `-max_total_time` first, as E13 says.
 | Job | Wall minutes | Slots | Cap | Source |
 | --- | --- | --- | --- | --- |
 | fuzz canary, then in its slot every feature combination | ~10 + ~20 | 1 | 30 + 90 | estimate: 177 `cargo check`s on Ubuntu, half as many again as per push |
-| flakes, 20 runs (Ubuntu) | ~100 | 1 | 330 | estimate: 20 × the ~5 min test step of `build + test (ubuntu)` |
-| flakes, 20 runs (Windows) | ~240 | 1 | 330 | estimate: 20 × ~12 min |
 | Application Verifier | ~25 | 1 | 60 | estimate |
 | newest stable (2 legs) | ~10 | 2 | 30 | estimate |
-| **Run** | **~240** (the Windows flake runs) | **6** | | inside 6 h |
+| **Run** | **~30** | **4** | | inside 6 h |
 
-Task 1.6 asked for the twenty flake runs nightly. That is a plan deviation:
-they run weekly. Forty full-suite runs a night hold two slots for four hours
-beside the fuzz waves, and the Windows leg alone would take two thirds of
-the nightly bound. Run them nightly only if a measured nightly run leaves
-room.
+### Flakes (`nightly.yml`, Saturday) — bound 6 h wall clock
+
+| Job | Wall minutes | Slots | Cap | Source |
+| --- | --- | --- | --- | --- |
+| flakes, 10 legs of 2 passes (Windows) | 108–213 per leg | 10 | 225 per leg | reckoned from push run 53026212630 (2026-12-31): 16 to build the tests, 46 for a pass with `cargo test`, at most 151 with one test at a time |
+| flakes, 10 legs of 2 passes (Ubuntu) | 47–102 per leg | 2, then those Windows leaves | 110 per leg | reckoned from the same run: 4.4, 21.5, at most 75.5 |
+| their issues | ~1 | 1 | 10 | estimate |
+| **Run** | **~155–315** | **12** | | 6 h when every leg needs its cap |
+
+Twenty passes on each system do not fit one job: with the minutes above they
+are 15 to 33 hours on Windows and 7 to 16 on Ubuntu. So ten legs make two
+each, one with sixty-four tests at once and one with one at a time. The upper
+figure of a leg takes each test program's time four times over, for the four
+tests `cargo test` runs at once; the lower one takes both passes to last as
+long as with `cargo test`. What `cargo nextest` needs, nobody has measured. A
+leg begins no pass that cannot end within its cap, and one that is cut off is
+red and says how many passes it made. If legs come back with one pass, raise
+the cap and lower the number of legs; do not leave out tests.
+
+Task 1.6 asked for the twenty passes nightly. That is a plan deviation: they
+run weekly, for they fill the twelve slots a run may hold, which the night's
+other jobs need. Begun by hand, `nightly.yml` runs all of its jobs at once:
+they ask for 28 slots, wait for each other, and take longer than six hours.
 
 ### Mutants (`mutants.yml`, Sunday, or by hand) — bound 6 h wall clock
 

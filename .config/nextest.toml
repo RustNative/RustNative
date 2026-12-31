@@ -1,11 +1,14 @@
-# cargo-nextest profiles (plan Task 1.6). `ci` is what the weekly flake
-# job runs twenty times: no retries (a retry would hide the flake being
-# measured), no fail-fast (every test's result counts), and a JUnit file per
-# run for the pass-count aggregation (`tools/gate/flakes.py`).
+# cargo-nextest profiles (plan Task 1.6). `ci` is what the legs of the weekly
+# `flake` job run: no retries (a retry would hide the flake being measured),
+# no fail-fast (every test's result counts), and a JUnit file per pass for
+# `tools/gate/flakes.py` to judge. That file is written when the pass ends, so a
+# test that hangs would leave none: after an hour it is stopped and is red
+# there by its name. The longest tests take five.
 [profile.ci]
 retries = 0
 fail-fast = false
 failure-output = "immediate-final"
+slow-timeout = { period = "60s", terminate-after = 60 }
 
 [profile.ci.junit]
 path = "junit.xml"

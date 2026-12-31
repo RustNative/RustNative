@@ -51,22 +51,81 @@ changed() {
     cd "$root"
 }
 
-# A run that did not start leaves the file of the run before it.
+# A pass that did not run leaves the file of the pass before it, and one that
+# cannot end in time would take the count with it.
 flake_runs() {
-    local at="$folder/flakes"
+    local at="$folder/flakes" said
+    fake "$at" date <<'FAKE'
+cat "$CARGO_TARGET_DIR/clock"
+FAKE
+    # Takes the minutes of its kind; pass BROKEN runs no tests, pass CUT is interrupted.
     fake "$at" cargo <<'FAKE'
 junit="$CARGO_TARGET_DIR/nextest/ci/junit.xml"
-echo run >> "$CARGO_TARGET_DIR/started"
-[ "$(wc -l < "$CARGO_TARGET_DIR/started")" -le "$GOOD_RUNS" ] || exit 101
+case " $* " in
+    *" --no-run "*) minutes="$BUILD" ;;
+    *" --test-threads 64 "*) minutes="$MANY" ;;
+    *" --test-threads 1 "*) minutes="$ONE" ;;
+esac
+echo $(($(cat "$CARGO_TARGET_DIR/clock") + minutes * 60)) > "$CARGO_TARGET_DIR/clock"
+case " $* " in *" --no-run "*) exit "${BUILDS:-0}" ;; esac
+echo pass >> "$CARGO_TARGET_DIR/begun"
+[ "$(wc -l < "$CARGO_TARGET_DIR/begun")" -ne "${BROKEN:-0}" ] || exit 101
 mkdir -p "$(dirname "$junit")"
 echo '<testsuites><testcase classname="a" name="b"><failure/></testcase></testsuites>' > "$junit"
+[ "$(wc -l < "$CARGO_TARGET_DIR/begun")" -ne "${CUT:-0}" ] || kill -INT "$PPID"
 exit 100
 FAKE
-    runs() { rm -f "$at/started"; PATH="$at:$PATH" CARGO_TARGET_DIR="$at" GOOD_RUNS="$1" tools/gate/flake-runs.sh 3 "$at/out" --workspace > /dev/null 2>&1; }
-    runs 3 || fail "flake-runs: a test that fails ends it"
-    [ "$(ls "$at/out" | wc -l | tr -d ' ')" = 3 ] || fail "flake-runs: keeps not each run"
-    runs 1 && fail "flake-runs: takes a run that did not start for the one before it"
+    # passes <how many> <in minutes>: the kept files
+    passes() {
+        rm -rf "$at/out" "$at/begun"; echo 1700000000 > "$at/clock"
+        mkdir -p "$at/nextest/ci"; echo '<testsuites/>' > "$at/nextest/ci/junit.xml" # an earlier build's
+        # A shell in the background ignores an interrupt, and so would this.
+        PATH="$at:$PATH" CARGO_TARGET_DIR="$at" perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' \
+            tools/gate/flake-runs.sh "$1" "$2" "$at/out" --workspace > "$at/said" 2>&1 || return 1
+        (cd "$at/out" && echo *)
+    }
+    export BUILD=10 MANY=20 ONE=60
+    said="$(passes 4 200)" && [ "$said" = "1-64.xml 2-1.xml 3-64.xml 4-1.xml" ] || fail "flake-runs: not each pass of its kind is kept: $said"
+    said="$(passes 5 150)"
+    [ "$said" = "1-64.xml 2-1.xml 3-64.xml 5-64.xml" ] || fail "flake-runs: begins a pass that cannot end, or leaves out one that can: $said"
+    grep -q '^pass 4 of 5 (1 at once) not begun: it needs 60 minutes, 40 are left$' "$at/said" || fail "flake-runs: does not say what it left out: $(cat "$at/said")"
+    said="$(MANY=60 passes 2 100)" && [ "$said" = "1-64.xml" ] || fail "flake-runs: one at a time is no faster than many: $said"
+    said="$(BROKEN=1 passes 3 200)" && [ "$said" = "2-1.xml 3-64.xml" ] || fail "flake-runs: takes an earlier file for a pass that did not run, or ends with it: $said"
+    CUT=2 passes 3 200 > /dev/null && fail "flake-runs: goes on after an interrupt"
+    [ "$(cd "$at/out" && echo *)" = "1-64.xml" ] || fail "flake-runs: takes a pass that was cut off for a whole one"
+    BUILDS=101 passes 2 200 > /dev/null && fail "flake-runs: is green over tests that do not build"
+    unset BUILD MANY ONE
     return 0
+}
+
+# The legs of one system are one issue, each with its text.
+flake_issue() {
+    local at="$folder/issue" said leg
+    fake "$at" gh <<'FAKE'
+[ "$1 $2" != "issue list" ] || { echo "$OPEN"; exit; }
+[ "$1" != issue ] || { echo "$1 $2 $*"; cat body.md; } >> gh.txt
+FAKE
+    sed -n '/^      - name: file each$/,$p' .github/workflows/nightly.yml | sed '1,/^        run: |$/d; s/^          //' > "$at/file-each"
+    # filed <the open issue's number>
+    filed() {
+        rm -f "$at/gh.txt"
+        (cd "$at" && OPEN="$1" PATH="$at:$PATH" GITHUB_SERVER_URL=u GITHUB_REPOSITORY=r GITHUB_RUN_ID=1 GITHUB_SHA=c bash -eo pipefail file-each) > /dev/null || return 1
+        cat "$at/gh.txt" 2> /dev/null
+    }
+    said="$(filed "" || true)" && [ -z "$said" ] || fail "file each: files nothing found: $said"
+    for leg in 1 2 10; do
+        mkdir -p "$at/found/issue-flaky-ubuntu-latest-$leg"
+        { echo "Leg $leg of 10:"; seq 1 20000; } > "$at/found/issue-flaky-ubuntu-latest-$leg/body.txt"
+    done
+    for said in "$(filed "")" "$(filed 7)"; do
+        [ "$(grep -c '^issue ' <<< "$said")" = 1 ] || fail "file each: not one issue for the legs of one system"
+        [ "$(grep -c '^    Leg [0-9]* of 10:$' <<< "$said")" = 3 ] || fail "file each: leaves out a leg"
+        [ "$(grep -c "^    (cut here; .* issue-flaky-ubuntu-latest-[0-9]*)$" <<< "$said")" = 3 ] || fail "file each: does not say where it cut"
+        [ "${#said}" -lt 65536 ] || fail "file each: more than an issue holds"
+    done
+    rm -r "$at/found/"*-10; echo "Leg 1 of 10:" > "$at/found/issue-flaky-ubuntu-latest-1/body.txt"
+    [ "$(filed 7 | grep -c "(cut here")" = 1 ] || fail "file each: says that it cut what is whole"
+    [[ "$said" == "issue comment issue comment 7 "* ]] || fail "file each: opens a second issue"
 }
 
 # The binary released and the ones it is compared with are built alike.
@@ -210,6 +269,7 @@ FAKE
 "$python" -I tools/gate/ran.py --self-test > /dev/null || exit 1
 (changed) || exit 1
 flake_runs
+flake_issue
 released_cli
 # It is for Linux; the last line of a path there is no Windows program.
 case "$(uname -s)" in MINGW* | MSYS*) echo "windows-cross-test.sh not tried: it is for Linux" ;; *) cross_test ;; esac

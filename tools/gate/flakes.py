@@ -1,63 +1,104 @@
 #!/usr/bin/env python3
-"""Counts each test's passes over repeated nextest runs (plan Task 1.6).
+"""Tells flakes from failures over repeated nextest runs (plan Task 1.6).
 
-Usage: python3 -I tools/gate/flakes.py <runs> <junit.xml>... | --self-test
+Usage: python3 -I tools/gate/flakes.py <passes> <folder> | --self-test
 
-Reads one JUnit file per run (`cargo nextest run --profile ci`), and prints
-a Markdown list of every test that passed fewer than <runs> times, with
-its count; prints nothing when every test passed every run. A test missing
-from a run counts as not passing it. Exit 0 either way: the caller decides
-what a flake list does (CI files it as an issue). Another number of files
-than <runs>, or one without a test, is an error: no flake was looked for.
+Reads the JUnit files `flake-runs.sh` kept, one for each whole pass of the
+suite. Prints as Markdown how many passes there were of the <passes> wanted,
+how many tests each had, and each test that was red: in all of them, which is
+a failure, or in some, which is a flake; and with how many tests at once.
+A test that a pass does not have was red in it. A file that cannot be read or
+has no test is no pass.
+Exit 1 when a test was red, when passes are missing, or when there was none
+with one test at a time or none with sixty-four at once.
 """
+import pathlib
 import sys
+import tempfile
 import xml.etree.ElementTree as ElementTree
 from collections import Counter
 
-
-def passes(junit_texts):
-    seen, passed = set(), Counter()
-    for text in junit_texts:
-        for case in ElementTree.fromstring(text).iter("testcase"):
-            name = f"{case.get('classname')}::{case.get('name')}"
-            seen.add(name)
-            if case.find("failure") is None and case.find("error") is None and case.find("skipped") is None:
-                passed[name] += 1
-    return {name: passed[name] for name in seen}
+RED = ("failure", "error", "skipped")
+KINDS = {"64": "sixty-four tests at once", "1": "one at a time"}
 
 
-def not_run(junit_texts, runs):
-    empty = sum(next(ElementTree.fromstring(text).iter("testcase"), None) is None for text in junit_texts)
-    if len(junit_texts) != runs or empty:
-        return f"flakes: {len(junit_texts)} runs of {runs}, {empty} of them without a test"
-    return None
+def outcomes(path):
+    """Whether each test passed; empty when this is no whole pass."""
+    try:
+        cases = ElementTree.parse(path).iter("testcase")
+        return {f"{case.get('classname')}::{case.get('name')}": all(case.find(tag) is None for tag in RED) for case in cases}
+    except ElementTree.ParseError:
+        return {}
 
 
-def report(counts, runs):
-    flaky = sorted((count, name) for name, count in counts.items() if count < runs)
-    return "".join(f"- `{name}`: {count}/{runs}\n" for count, name in flaky)
+def judge(wanted, folder):
+    """The report, and whether everything was green."""
+    passes = []
+    for path in sorted(pathlib.Path(folder).glob("*-*.xml")):
+        if tests := outcomes(path):
+            passes.append((path.stem.split("-")[1], tests))
+    made, kinds = len(passes), Counter(kind for kind, _ in passes)
+    text = f"{made} of {wanted} passes made: " + ", ".join(f"{kinds[kind]} with {name}" for kind, name in KINDS.items()) + "\n"
+    if passes:
+        text += "Tests in each: " + ", ".join(str(len(tests)) for _, tests in passes) + "\n"
+    red = []
+    for name in sorted(set().union(*(tests for _, tests in passes))):
+        in_kinds = [kind for kind, tests in passes if not tests.get(name)]
+        if in_kinds:
+            red.append((made - len(in_kinds), name, " and with ".join(KINDS[kind] for kind in KINDS if kind in in_kinds)))
+    every = "Red in every pass, so a failure" if made > 1 else "Red in the only pass, so a flake or a failure"
+    for title, tests in (
+        # First, for an issue may have no room for the last.
+        (every, [one for one in red if not one[0]]),
+        ("Red in some passes, so a flake", [one for one in red if one[0]]),
+    ):
+        if tests:
+            text += f"\n{title}:\n\n" + "".join(f"- `{name}`: passed {count} of {made}, red with {kind}\n" for count, name, kind in tests)
+    return text, not red and made >= wanted and all(kinds[kind] for kind in KINDS)
 
 
 def self_test():
-    run = '<testsuites><testsuite><testcase classname="core" name="a"/><testcase classname="core" name="b">{}</testcase></testsuite></testsuites>'
-    counts = passes([run.format(""), run.format("<failure/>"), run.format("")])
-    assert counts == {"core::a": 3, "core::b": 2}, counts
-    assert report(counts, 3) == "- `core::b`: 2/3\n"
-    assert report({"core::a": 3}, 3) == ""
-    assert not_run([run.format("")] * 3, 3) is None
-    assert not_run([run.format("")] * 2, 3) == "flakes: 2 runs of 3, 0 of them without a test"
-    assert not_run([run.format(""), "<testsuites/>"], 2) == "flakes: 2 runs of 2, 1 of them without a test"
+    def said(wanted, **files):
+        with tempfile.TemporaryDirectory() as folder:
+            for name, cases in files.items():
+                if isinstance(cases, dict):
+                    cases = "".join(f'<testcase classname="core" name="{test}">{inside}</testcase>' for test, inside in cases.items())
+                    cases = f"<testsuites><testsuite>{cases}</testsuite></testsuites>"
+                pathlib.Path(folder, name.replace("_", "-").strip("-") + ".xml").write_text(cases, encoding="utf-8")
+            return judge(wanted, folder)
+
+    green, red = {"a": "", "b": ""}, {"a": "", "b": "<failure/>"}
+    none = "{} of 2 passes made: {} with sixty-four tests at once, {} with one at a time\n"
+    head = none + "Tests in each: 2, 2\n"
+    one = none + "Tests in each: 2\n"
+    assert said(2, _1_64=green, _2_1=green) == (head.format(2, 1, 1), True)
+    flake = "\nRed in some passes, so a flake:\n\n- `core::b`: passed 1 of 2, red with {}\n"
+    assert said(2, _1_64=red, _2_1=green) == (head.format(2, 1, 1) + flake.format("sixty-four tests at once"), False)
+    assert said(2, _1_64=green, _2_1={"a": ""}) == (none.format(2, 1, 1) + "Tests in each: 2, 1\n" + flake.format("one at a time"), False), "a pass without the test"
+    failure = "\nRed in every pass, so a failure:\n\n- `core::b`: passed 0 of 2, red with sixty-four tests at once and with one at a time\n"
+    assert said(2, _1_64=red, _2_1=red) == (head.format(2, 1, 1) + failure, False)
+    both = said(2, _1_64={"a": "<error/>", "b": "<failure/>"}, _2_1=red)[0]
+    at = both.find("a failure:\n\n- `core::b`")
+    assert 0 < at < both.find("a flake:\n\n- `core::a`"), both
+    # What was cut off tells what there is, and is not green.
+    assert said(2, _1_64=green) == (one.format(1, 1, 0), False)
+    only = "\nRed in the only pass, so a flake or a failure:\n\n- `core::b`: passed 0 of 1, red with sixty-four tests at once\n"
+    assert said(2, _1_64=red) == (one.format(1, 1, 0) + only, False)
+    assert said(4, _1_64=green, _2_1=green) == (head.format(2, 1, 1).replace("of 2", "of 4"), False)
+    assert said(2) == (none.format(0, 0, 0), False)
+    assert said(2, _1_64=green, _2_1="<testsuites/>") == (one.format(1, 1, 0), False), "a pass without a test"
+    assert said(2, _1_64=green, _2_1="<testsuites><testca") == (one.format(1, 1, 0), False), "half a file"
+    assert said(2, _1_64=green, _3_64=green) == (head.format(2, 2, 0), False), "no pass of the other kind"
+    assert judge(2, "no such folder") == (none.format(0, 0, 0), False)
     print("flakes self-test: ok")
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--self-test"]:
+    if sys.argv[1:] == ["--self-test"]:
         self_test()
-    elif len(sys.argv) > 2:
-        texts = [open(path, encoding="utf-8").read() for path in sys.argv[2:]]
-        runs = int(sys.argv[1])
-        if wrong := not_run(texts, runs):
-            sys.exit(wrong)
-        sys.stdout.write(report(passes(texts), runs))
+    elif len(sys.argv) == 3:
+        report, green = judge(int(sys.argv[1]), sys.argv[2])
+        sys.stdout.write(report)
+        sys.exit(not green)
     else:
         sys.exit(__doc__)

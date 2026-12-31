@@ -3,16 +3,18 @@ name: Nightly
 # The long runs that do not fit a push. Nightly: every fuzz target, the
 # property tests at 100 000 cases (plan tasks 1.4 and 1.5), Miri and the
 # sanitizers (task 1.14). Weekly (Sunday, the second cron): the fuzzing
-# canary, which must crash, twenty runs of the test suite for flakes (1.6),
-# Application Verifier (1.14), and every feature combination, however many
-# features deep (U1). A separate workflow, so the schedule does not rerun
-# every job in `ci.yml`. Mutation testing (1.8) is `mutants.yml`.
+# canary, which must crash, Application Verifier (1.14), and every feature
+# combination, however many features deep (U1). Weekly by themselves
+# (Saturday, the third cron, when that night's run has ended): twenty passes
+# of the test suite for flakes (1.6). A separate workflow, so the schedule
+# does not rerun every job in `ci.yml`. Mutation testing (1.8) is `mutants.yml`.
 # What all of it costs, and the rule when it costs too much:
 # `docs/quality/ci-budget.md` (gap E13).
 on:
   schedule:
     - cron: '0 2 * * *'
     - cron: '0 3 * * 0'
+    - cron: '0 9 * * 6'
   workflow_dispatch:
 
 permissions:
@@ -32,7 +34,7 @@ jobs:
     # their slots. Over budget, cut `-max_total_time` first. The corpus is
     # kept between nights, so the search continues where it was.
     name: fuzz (${{ matrix.target }})
-    if: github.event.schedule != '0 3 * * 0'
+    if: github.event.schedule == '0 2 * * *' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 80
     env:
@@ -149,7 +151,7 @@ jobs:
     # placed in a certain way. What the longest take: docs/quality/ci-budget.md.
     # Then the vendored data's staleness (E8).
     name: property tests (100 000 cases)
-    if: github.event.schedule != '0 3 * * 0'
+    if: github.event.schedule == '0 2 * * *' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
@@ -231,7 +233,7 @@ jobs:
     # threads wait for a `parking_lot` lock. Blocking after its first green
     # week (`tools/ratchets/quarantine.toml`).
     name: Miri (${{ matrix.package }})
-    if: github.event.schedule != '0 3 * * 0'
+    if: github.event.schedule == '0 2 * * *' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 75
@@ -271,7 +273,7 @@ jobs:
     # whose unsafe code is their own (the terminal's termios and signals,
     # the interop handle tables). The GTK backend is `asan-gtk`.
     name: AddressSanitizer (terminal, interop, a C program)
-    if: github.event.schedule != '0 3 * * 0'
+    if: github.event.schedule == '0 2 * * *' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 45
@@ -312,7 +314,7 @@ jobs:
     # After `asan`, in the slot that one had (docs/quality/ci-budget.md).
     name: tests, optimized (ubuntu)
     needs: asan
-    if: "!cancelled() && github.event.schedule != '0 3 * * 0'"
+    if: "!cancelled() && (github.event.schedule == '0 2 * * *' || github.event_name == 'workflow_dispatch')"
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 150
@@ -343,7 +345,7 @@ jobs:
     # suppressions have been stable for a month, because they also hide a
     # GObject RustNative forgets to unref.
     name: AddressSanitizer (GTK backend on Xvfb)
-    if: github.event.schedule != '0 3 * * 0'
+    if: github.event.schedule == '0 2 * * *' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 60
@@ -373,7 +375,7 @@ jobs:
     # wakers. Blocking after its first green week; the crates with their
     # own locks are `tsan`.
     name: ThreadSanitizer (core)
-    if: github.event.schedule != '0 3 * * 0'
+    if: github.event.schedule == '0 2 * * *' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 45
@@ -394,7 +396,7 @@ jobs:
     # Data races in the crates that share state across threads and tokio
     # tasks.
     name: ThreadSanitizer (server, sync, observe)
-    if: github.event.schedule != '0 3 * * 0'
+    if: github.event.schedule == '0 2 * * *' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 60
@@ -422,7 +424,7 @@ jobs:
     # the slot that one had (docs/quality/ci-budget.md).
     name: Kani proofs
     needs: tsan
-    if: "!cancelled() && github.event.schedule != '0 3 * * 0'"
+    if: "!cancelled() && (github.event.schedule == '0 2 * * *' || github.event_name == 'workflow_dispatch')"
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 45
@@ -445,7 +447,7 @@ jobs:
     # (docs/quality/ci-budget.md).
     name: line and branch coverage (ubuntu)
     needs: tsan-core
-    if: "!cancelled() && github.event.schedule != '0 3 * * 0'"
+    if: "!cancelled() && (github.event.schedule == '0 2 * * *' || github.event_name == 'workflow_dispatch')"
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 60
@@ -511,32 +513,41 @@ jobs:
           if-no-files-found: ignore
 
   flake:
-    # Plan task 1.6: the whole suite twenty times, alternating one thread
-    # and sixty-four, with no retries (`.config/nextest.toml` profile
-    # `ci`). Any test that passed fewer than twenty times is filed by
-    # `file-issues` on the open `flaky` issue for its OS. Weekly, not
-    # nightly as the task says: forty runs a night broke the budget
-    # (`docs/quality/ci-budget.md`). Quarantined tests are left out.
-    name: flakes, twenty runs (${{ matrix.os }})
-    if: github.event.schedule == '0 3 * * 0' || github.event_name == 'workflow_dispatch'
+    # Plan task 1.6: the whole suite twenty times on each system, with no
+    # retries (`.config/nextest.toml` profile `ci`). One job cannot hold
+    # them, so ten legs make two passes each, one with sixty-four tests at
+    # once and one with one at a time, and each leg judges its own: a test red
+    # in one pass is a flake, one red in both a failure. `file-issues` files
+    # what all the legs of a system found as one, on the open `flaky` issue for
+    # it. Weekly, not nightly as the task says, and at an hour of their own,
+    # for they take twelve slots (`docs/quality/ci-budget.md`). Quarantined
+    # tests are left out.
+    name: flakes, leg ${{ matrix.leg }} of 10 (${{ matrix.os }})
+    if: github.event.schedule == '0 9 * * 6' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
     continue-on-error: true
-    timeout-minutes: 330
+    timeout-minutes: 250
     env:
       # Both runners have a browser and Node. A skipped test would count as
-      # one that passed, twenty times.
+      # one that passed.
       RUSTNATIVE_BROWSER_REQUIRED: "1"
       RUSTNATIVE_NODE_REQUIRED: "1"
     strategy:
       fail-fast: false
+      max-parallel: 12
       matrix:
+        # The longer legs first: Ubuntu's fill the slots they leave.
+        os: [windows-latest, ubuntu-latest]
+        leg: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         include:
           - os: ubuntu-latest
             python: python3
+            minutes: 110
             # The GTK backend's tests need a display: `linux-backend` runs them.
             packages: --workspace --exclude rustnative-linux
           - os: windows-latest
             python: python
+            minutes: 225
             packages: --workspace
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -555,29 +566,31 @@ jobs:
       - name: GTK 4 and libsoup 3 (the workspace builds the Linux backend)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
-      - name: twenty runs
+      - name: the passes
+        # Its own limit, below the job's: when that cuts it off, the steps
+        # after it still run and tell what there is.
+        timeout-minutes: ${{ matrix.minutes }}
         shell: bash
         run: |
           filter="$(${{ matrix.python }} -I tools/ratchets/quarantine.py --nextest-filter)"
-          tools/gate/flake-runs.sh 20 flake-junit ${{ matrix.packages }} -E "$filter"
+          tools/gate/flake-runs.sh 2 ${{ matrix.minutes }} flake-junit ${{ matrix.packages }} -E "$filter"
+      - name: two whole passes, and no test red
+        if: always()
+        shell: bash
+        run: |
+          mkdir issue
+          { echo "Leg ${{ matrix.leg }} of 10:"; ${{ matrix.python }} -I tools/gate/flakes.py 2 flake-junit; } |
+            tee -a "$GITHUB_STEP_SUMMARY" issue/body.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: flake-junit-${{ matrix.os }}
+          name: flake-junit-${{ matrix.os }}-${{ matrix.leg }}
           path: flake-junit
-      - name: no flakes
-        shell: bash
-        run: |
-          ${{ matrix.python }} -I tools/gate/flakes.py 20 flake-junit/*.xml > flaky.txt
-          [ -s flaky.txt ] || { echo "no flakes"; exit 0; }
-          cat flaky.txt
-          mkdir issue
-          cp flaky.txt issue/body.txt
-          exit 1
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
-          name: issue-flaky-${{ matrix.os }}
+          name: issue-flaky-${{ matrix.os }}-${{ matrix.leg }}
           path: issue
           if-no-files-found: ignore
 
@@ -634,10 +647,11 @@ jobs:
     # What the two jobs above found comes as files, and is text to it: indented,
     # so that no line of it is markup or calls anybody. The titles are its own.
     # They run on although they failed, so it asks for their files, not their
-    # results. Each issue is opened if there is none.
+    # results. Several legs of one system are one text. Each issue is opened if
+    # there is none.
     name: file the flakes and the newest clippy's findings
     needs: [flake, latest-stable]
-    if: ${{ !cancelled() && (github.event.schedule == '0 3 * * 0' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && github.event.schedule != '0 2 * * *' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -654,13 +668,18 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           file() { # <label> <colour> <what the label means> <title> <os>
-            local found="found/issue-$1-$5/body.txt" title="$4 ($5)" number
-            [ -s "$found" ] || { echo "nothing: $title"; return 0; }
-            tr -d '\r' < "$found" | sed 's/^/    /' > text
+            local all=(found/issue-"$1-$5"*/body.txt) title="$4 ($5)" number one
+            [ -s "${all[0]}" ] || { echo "nothing: $title"; return 0; }
+            local share="$((60000 / ${#all[@]}))" # an issue holds 65536
             {
               echo "Run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID on $GITHUB_SHA:"
               echo
-              head -c 60000 text # an issue holds 65536
+              for one in "${all[@]}"; do
+                tr -d '\r' < "$one" | sed 's/^/    /' > text
+                head -c "$share" text
+                echo
+                [ "$(wc -c < text)" -le "$share" ] || echo "    (cut here; all of it is in the run's artifact $(basename "${one%/*}"))"
+              done
             } > body.md
             cat body.md
             gh label create "$1" --color "$2" --description "$3" --force
@@ -672,6 +691,6 @@ jobs:
             fi
           }
           for os in ubuntu-latest windows-latest; do
-            file flaky B60205 "fails some of twenty runs" "Flaky tests" "$os"
+            file flaky B60205 "red in the weekly passes of the whole suite" "Flaky tests" "$os"
             file newest-stable FBCA04 "the newest stable Rust finds something the pin does not" "Newest stable clippy fails" "$os"
           done
