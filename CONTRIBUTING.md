@@ -199,7 +199,8 @@ those only the file lists are checked.
 To release:
 
 1. Set the version in every `crates/*/Cargo.toml` and in the root
-   `[workspace.dependencies]`. In `CHANGELOG.md`, move the notes under a
+   `[workspace.dependencies]`, where an `=` stays one (`publish.py --check`
+   fails on what was left behind). In `CHANGELOG.md`, move the notes under a
    heading named after the tag (`## v0.1.0`); `STANDARDS.md`, RLS-2, lists
    what they cover. Push. The first release also turns on `semver-checks`
    (`docs/policy/stability.md`).

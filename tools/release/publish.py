@@ -15,7 +15,9 @@ fails when
 - a crate under `crates/` is missing from the order, a package elsewhere is
   not `publish = false`, or a published crate needs one that is not;
 - the dependencies form a cycle, or one has a path and no version;
-- the crates do not share one version;
+- the crates do not share one version, or one asks for another at any other;
+- a crate asks for one that writes Rust code (`writes_code`) without `=`: a
+  newer one may write calls that the older crates beside it do not have;
 - a crate's `cargo package --list` holds test data (`LEFT_OUT`) or a stray
   file (`STRAY`), or lacks a licence, the README, a target's root file, or a
   file its code names in `include!`, `include_str!`, `include_bytes!` or
@@ -23,7 +25,7 @@ fails when
 - a crate exceeds a crates.io limit, or there is nothing to look at;
 - with `--tag`, the version is not the tag's (`v0.1.0`), or `CHANGELOG.md`
   has no notes for it. `--notes` prints those.
-Not seen: a `#[cfg_attr(…, path = "…")]` whose condition holds a `]`; a file
+Not seen: a crate that writes Rust code without `quote`; a `#[cfg_attr(…, path = "…")]` whose condition holds a `]`; a file
 named to another crate's macro (`include_dir!`, `sqlx::migrate!`); what a
 build script reads. A `#[path]` in an inline module is read from the wrong
 directory if it starts its line, which rustfmt prevents.
@@ -117,6 +119,13 @@ def publish_order(packages):
     return order, sorted(waiting)
 
 
+def writes_code(package):
+    """Whether it writes Rust code: a procedural macro, or a library of one."""
+    return any("proc-macro" in target["kind"] for target in package["targets"]) or any(
+        dep["name"] == "quote" and dep["kind"] != "dev" for dep in package["dependencies"]
+    )
+
+
 def graph_problems(packages, crate_dirs, order, stuck, tag=None):
     """`crate_dirs` maps each directory under `crates/` to its package name."""
     found = []
@@ -138,8 +147,14 @@ def graph_problems(packages, crate_dirs, order, stuck, tag=None):
         for dep in by_name[name]["dependencies"]:
             if dep.get("path") and dep["req"] == "*" and dep["kind"] != "dev":
                 found.append(f"{name}: dependency {dep['name']} has a path and no version")
-            elif dep["name"] in by_name and dep["req"] not in ("*", f"^{by_name[dep['name']]['version']}"):
-                found.append(f"{name}: needs {dep['name']} {dep['req']}, which is at {by_name[dep['name']]['version']}")
+            elif dep["name"] in by_name and dep["req"] != "*":
+                needed = by_name[dep["name"]]
+                if dep["req"].lstrip("^=") != needed["version"]:
+                    found.append(f"{name}: needs {dep['name']} {dep['req']}, which is at {needed['version']}")
+                elif dep["req"].startswith("=") != writes_code(needed):
+                    why = "it writes" if writes_code(needed) else "it does not write"
+                    sign = "=" if writes_code(needed) else "^"
+                    found.append(f"{name}: needs {dep['name']} {dep['req']}, not {sign}{needed['version']}, and {why} Rust code")
         for key in ("description", "license", "repository", "readme"):
             if not by_name[name].get(key):
                 found.append(f"{name}: no {key}")
@@ -404,10 +419,10 @@ def cargo_publish(name):
 
 
 def self_test():
-    def package(name, *deps, publish=None, version="0.1.0"):
+    def package(name, *deps, publish=None, version="0.1.0", kind="lib"):
         return {
             "name": name, "version": version, "publish": publish, "keywords": [], "categories": [],
-            "description": "d", "license": "l", "repository": "r", "readme": "README.md",
+            "description": "d", "license": "l", "repository": "r", "readme": "README.md", "targets": [{"kind": [kind]}],
             "dependencies": [{"name": n, "kind": kind, "req": req, "path": n} for n, kind, req in deps],
         }  # fmt: skip
 
@@ -416,11 +431,22 @@ def self_test():
         dirs = {p["name"]: p["name"] for p in packages if p["publish"] != []} if dirs is None else dirs
         return graph_problems(packages, dirs, order or derived, stuck, tag)
 
-    v = "^0.1.0"
+    v, exact = "^0.1.0", "=0.1.0"
     # `a` tests itself with `b`, by path only: no cycle. `demo` is unpublished.
     good = [package("a", ("b", "dev", "*")), package("b", ("a", None, v)), package("c", ("b", "build", v)), package("demo", ("a", None, "*"), publish=[])]
     assert publish_order(good) == (["a", "b", "c"], [])
     assert problems(good, tag="v0.1.0") == [], problems(good)
+
+    # A macro, the library that writes for it, and who asks for them.
+    def writers(library, macro, plain=v, version="0.1.0"):
+        return problems([
+            package("a", version=version), package("lib", ("quote", None, "^1"), ("a", None, plain), version=version),
+            package("mac", ("lib", None, library), version=version, kind="proc-macro"),
+            package("user", ("mac", None, macro), ("a", None, plain), version=version),
+        ])  # fmt: skip
+
+    assert writers(exact, exact) == [], writers(exact, exact)
+    assert writers("=0.2.0", "=0.2.0", "^0.2.0", "0.2.0") == []
     planted = {
         "cycle: none of a, b can": problems([package("a", ("b", "dev", v)), package("b", ("a", None, v)), package("c", ("b", None, v))]),
         "b: comes before a": problems(good, order=["b", "a", "c"]),
@@ -429,6 +455,11 @@ def self_test():
         "a: comes before demo, or needs it unpublished": problems([package("a", ("demo", None, v)), package("demo", publish=[])]),
         "b: dependency a has a path and no version": problems([package("a"), package("b", ("a", None, "*"))]),
         "b: needs a ^0.1.0, which is at 0.2.0": problems([package("a", version="0.2.0"), package("b", ("a", None, v), version="0.2.0")]),
+        "mac: needs lib ^0.1.0, not =0.1.0, and it writes": writers(v, exact),
+        "user: needs mac ^0.1.0, not =0.1.0, and it writes": writers(exact, v),
+        "b: needs a =0.1.0, not ^0.1.0, and it does not": problems([package("a"), package("b", ("a", None, exact))]),
+        # A new version that left the exact ones behind.
+        "user: needs mac =0.1.0, which is at 0.2.0": writers("=0.2.0", exact, "^0.2.0", "0.2.0"),
         "the crates have different versions: 0.1.0, 0.2.0": problems([package("a"), package("b", version="0.2.0")]),
         "the tag is v0.2.0": problems(good, tag="v0.2.0"),
         "no crate to publish": problems([]),
