@@ -47,11 +47,11 @@ route_script_kb = { max = 135, tolerance = 0.05 }            # 134.8
 # 134.5: it moves the keyboard to the node a component asks for, if the person
 # has not moved it since, and knows the keys that go along a list's rows. Live
 # and WebAssembly subtrees share this; islands have the effect for longer.
-runtime_js_kb = { max = 134.5, tolerance = 0 }               # 134.1
+runtime_js_kb = { max = 134.5, tolerance = 0 }               # 134.19
 # What a page with a live subtree loads beside it (`rn-live.js`).
 # 15: it sends a session the keys of a row and moves the keyboard as that asks,
 # and Enter does nothing under a dialog.
-runtime_live_js_kb = { max = 15, tolerance = 0 }             # 14.6
+runtime_live_js_kb = { max = 15, tolerance = 0 }             # 14.51
 # What a page with a WebAssembly subtree loads beside it (`rn-wasm.js`).
 # 10: it tells a module what the browser is like.
 runtime_wasm_js_kb = { max = 10, tolerance = 0 }             # 9.8
@@ -60,7 +60,7 @@ runtime_wasm_js_kb = { max = 10, tolerance = 0 }             # 9.8
 # among them: no page loads it, only a tool that asks one.
 # 158.5: the keys of a list's rows and the keyboard on them, in both kinds of
 # subtree (second pass, C1).
-runtime_all_js_kb = { max = 158.5, tolerance = 0 }           # 158.44
+runtime_all_js_kb = { max = 158.5, tolerance = 0 }           # 158.47
 # What ten unrelated routes with a heavy module add to it: nothing, since
 # each route loads only its own modules.
 unrelated_routes_script_growth_kb = { max = 0, tolerance = 0 }  # 0
