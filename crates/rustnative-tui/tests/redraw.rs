@@ -308,6 +308,53 @@ fn nothing_is_drawn_any_more_once_the_node_that_moved_is_gone() {
     }
 }
 
+/// A label that is faded out where there is little room, which the component
+/// learns from the layout.
+struct Fitted;
+
+impl Component for Fitted {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        common::dense("root", vec![])
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let narrow = context
+            .container_classes("root")
+            .is_some_and(|classes| classes.width == SizeClass::Compact);
+        let label = Node::label("fade", "Fading text")
+            .with_opacity(if narrow { 0.0 } else { 1.0 })
+            .with_transition(
+                AnimatedProperty::Opacity,
+                Transition::new(Duration::from_millis(400)),
+            );
+        common::dense("root", vec![label])
+    }
+    fn update(&mut self, _event: Event) {}
+}
+
+// Finding 6 of the hosts' second pass: what a layout's own answer changed was
+// put on the screen at once, transition or not.
+#[test]
+fn what_a_layout_changes_moves_as_what_a_key_changes() {
+    let mut terminal = TuiHarness::launch(common::window("fitted"), 100, 24, || Fitted);
+    assert_eq!(fade_attrs(&terminal), Some(Attrs::NONE));
+    terminal.resize(40, 24);
+    terminal.advance(Duration::from_millis(100));
+    assert_eq!(fade_attrs(&terminal), Some(Attrs::NONE), "a quarter of the way");
+    terminal.advance(Duration::from_millis(150));
+    assert_eq!(fade_attrs(&terminal), Some(Attrs::DIM), "past half way: faint");
+    terminal.advance(Duration::from_millis(250));
+    assert_eq!(fade_attrs(&terminal), None, "at zero: not drawn");
+}
+
 #[test]
 fn reduced_motion_skips_the_transition_and_stills_progress() {
     let mut terminal = launch();

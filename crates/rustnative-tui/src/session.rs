@@ -1273,7 +1273,7 @@ impl<T: Terminal> Session<T> {
             // (M5); the frame below needs only what the reports changed.
             self.report_resumes();
             self.pump_windows(Application::pump_tasks_for, &mut Vec::new());
-            self.realize_each(Self::realize)?;
+            self.realize_each(Self::realize_and_animate)?;
         }
         for (id, node) in std::mem::take(&mut self.awaited) {
             if self.models.get(&id).is_none_or(|model| model.get(node).is_none()) {
