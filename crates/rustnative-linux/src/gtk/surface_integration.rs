@@ -185,12 +185,12 @@ fn layout_is_logical_and_surfaces_are_scaled_on_a_display_of_twice_the_scale() {
         eprintln!("the X11 session's: the compositor's scale is not this test's to change");
         return;
     }
-    let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+    let mut child = std::process::Command::new(std::env::current_exe().expect("the test binary"));
+    child
         .args(["gtk::surface_integration::child_lays_out_at_twice_the_scale", "--exact"])
         .env(TWICE, "1")
-        .env("GDK_SCALE", "2")
-        .output()
-        .expect("the child runs");
+        .env("GDK_SCALE", "2");
+    let output = super::testing::alone_on_the_display(child);
     let said = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),

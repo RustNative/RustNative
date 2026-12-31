@@ -1124,26 +1124,33 @@ fn one_ending_that_arrives_as_two_signals_still_saves() {
 // without a limit.
 #[test]
 fn an_application_starts_while_the_system_bus_says_nothing() {
-    let directory = std::env::temp_dir().join(format!("rn-silent-bus-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).expect("a directory");
-    let socket = directory.join("bus");
-    // Connections are taken, and nobody answers on them.
-    let listener = std::os::unix::net::UnixListener::bind(&socket).expect("a socket");
-    let address = format!("unix:path={}", socket.display());
-    let child = Child::stuck_with("running", "600", &[("DBUS_SYSTEM_BUS_ADDRESS", &address)]);
-    let (send, heard) = std::sync::mpsc::channel();
-    let process = child.process.id();
-    let limit = std::thread::spawn(move || {
-        if heard.recv_timeout(SOON).is_err() {
-            // Ends the wait below, and with it the test, as failed.
-            drop(std::process::Command::new("kill").args(["-KILL", &process.to_string()]).status());
-        }
+    // Its child has a window: `testing::alone_on_the_display`.
+    on_gtk(|| {
+        let directory = std::env::temp_dir().join(format!("rn-silent-bus-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("a directory");
+        let socket = directory.join("bus");
+        // Connections are taken, and nobody answers on them.
+        let listener = std::os::unix::net::UnixListener::bind(&socket).expect("a socket");
+        let address = format!("unix:path={}", socket.display());
+        let child = Child::stuck_with("running", "600", &[("DBUS_SYSTEM_BUS_ADDRESS", &address)]);
+        let (send, heard) = std::sync::mpsc::channel();
+        let process = child.process.id();
+        let limit = std::thread::spawn(move || {
+            if heard.recv_timeout(SOON).is_err() {
+                // Ends the wait below, and with it the test, as failed.
+                drop(
+                    std::process::Command::new("kill")
+                        .args(["-KILL", &process.to_string()])
+                        .status(),
+                );
+            }
+        });
+        child.says("running");
+        send.send(()).expect("the limit waits");
+        limit.join().expect("the limit");
+        drop((child, listener));
+        std::fs::remove_dir_all(&directory).expect("the directory goes");
     });
-    child.says("running");
-    send.send(()).expect("the limit waits");
-    limit.join().expect("the limit");
-    drop((child, listener));
-    std::fs::remove_dir_all(&directory).expect("the directory goes");
 }
 
 // Review A1: also in what the application does as it ends.

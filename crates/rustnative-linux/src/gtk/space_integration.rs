@@ -265,7 +265,12 @@ fn a_drawn_editor_keeps_its_input_method_while_it_takes_text() {
         let texts = |heard: &[Event]| -> Vec<Event> {
             heard.iter().filter(|event| matches!(event, Event::TextInput { .. })).cloned().collect()
         };
-        assert_eq!(texts(&heard), [typed("editor", "b"), typed("editor", " ")]);
+        assert_eq!(
+            texts(&heard),
+            [typed("editor", "b"), typed("editor", " ")],
+            "of all that was heard: {:?}",
+            log.borrow()
+        );
         assert!(composes());
 
         // Two keys are one letter: GTK's own input method composes it. Its
