@@ -210,9 +210,10 @@ borrows. The translation keeps Rust's meaning:
 - A `&mut` is a borrow of a place. `&mut place` passed to a function or
   method taking `&mut T`, a `&mut self` method, `let r = &mut place;`, the
   `Some` of `get_mut`, `first_mut`, `last_mut`, `as_mut` and
-  `as_deref_mut`, what `get_or_insert_with` gives, an `iter_mut` item, and
-  `for x in &mut v` (a `Vec` or an `Option`) read and write that place, and
-  so does what a pattern
+  `as_deref_mut`, what `get_or_insert_with` gives, an `iter_mut` item, an
+  `into_iter` item where that is called on a `&mut`, and
+  `for x in &mut v` (a `Vec`, an array or an `Option`) read and write that
+  place, and so does what a pattern
   binds in one (`Some(Point { x, .. })` of `get_mut`). So do
   `iter_mut().enumerate()` and `iter_mut().zip(..)` items bound by a
   pattern, and a `&mut` passed to a closure or `fn` value whose parameter is
@@ -471,6 +472,17 @@ refused, or mean what Rust means where it did not before:
   After `let mut n = 0; let p = move || { n += 1; n }; let mut a = p; let mut
   b = p;` the two counted together in the browser, and `Some(1).map(p)`, done
   twice, went on from the first.
+- **Different results, now Rust's (2026-12): `into_iter()`, with items that are
+  a `Copy` structure.** On a `&mut` to a `Vec`, an array or an `Option` its items
+  could be copies, and `for item in list.into_iter() { item.n = 9; }` changed nothing.
+  Of an `Option` that is a value it gave the value itself, and a later write to
+  the `Option` showed in what was collected from it. `iter_mut().flatten()` of
+  nested lists stopped with a TypeError, and goes through them now.
+- **Refused now, though it was right (2026-12).** An item that `into_iter()` of
+  a `&mut` gives is a `&mut`, so it is not stored (`collect()` into a `Vec`,
+  `Some(item)`, a tuple), not handed to a function value whose parameter is a
+  `&T`, and has no `max()` or `min()`, as with `iter_mut()`. Use `iter()` where
+  the items are only read, or `f(&*item)`.
 - **Refused now, and wrong in the browser before, in silence (2026-12).**
   - `text.contains(|c: char| ..)`, `starts_with(['a', 'b'])`, `split`,
     `replace` and `ends_with` of a function or an array looked for its source

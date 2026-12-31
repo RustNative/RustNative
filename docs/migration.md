@@ -606,6 +606,13 @@ The message prints the line to write ([web/client-subset.md](web/client-subset.m
 - **`String::from_str` inside a client module** is refused. The browser had a plain
   text where Rust has a `Result`, so a `match` on it ended in a TypeError. Write
   `String::from(text)`, and `Ok(String::from(text))` where a `Result` is needed.
+- **`into_iter()` of a `&mut` inside a client module** gives each item as a `&mut`,
+  as in Rust and as `iter_mut()` does: a write to a `Copy` structure could be
+  lost before. **This also refuses code that worked**, where such an item is kept
+  (`let some: Vec<_> = list.into_iter().filter(..).collect();`, `Some(item)`, a
+  tuple), handed to a function value that takes a `&T`
+  (`list.into_iter().map(|item| f(item))`), or looked for with `max()` or `min()`.
+  Write `list.iter()` where the items are only read, or `f(&*item)`.
 - A constant whose computation goes beyond 2^53 - 1 at any step: write the number if
   it is not beyond that itself. Otherwise count in a larger unit, or compute it on
   the server.
