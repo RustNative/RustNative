@@ -1538,6 +1538,10 @@ impl Cx<'_> {
                 if reads { receiver } else { self.own_const(&call.receiver, receiver) }
             }
         };
+        // `into_iter` of a `&mut` lends its items: a write goes to them, and
+        // to no copy (L7-F12).
+        let receiver =
+            if method == "into_iter" { crate::expr::lent_each(receiver) } else { receiver };
         let receiver_ty = receiver.ty.clone();
         match &receiver_ty {
             Ty::Adt(adt) => {
@@ -1780,7 +1784,7 @@ impl Cx<'_> {
         // One that is `Copy` too, where it is taken whole.
         let taken = match &ty {
             Ty::Array(_) => matches!(method, "into_iter" | "map" | "into"),
-            Ty::Opt(_) | Ty::Res(..) => !call.args.is_empty(),
+            Ty::Opt(_) | Ty::Res(..) => !call.args.is_empty() || method == "into_iter",
             _ => false,
         };
         let receiver = if ty.is_primitive() {
@@ -2769,7 +2773,12 @@ impl Cx<'_> {
             }
             "flat_map" | "flatten" => {
                 let (f, produced) = if method == "flatten" {
-                    ("(($x) => $x)".to_owned(), element)
+                    // An item that is a `&mut` lends its own in turn.
+                    let item = match element {
+                        Ty::Mut(inner) => crate::expr::lent_each(V::borrow("$x.$v", *inner)),
+                        element => V::new("$x", element),
+                    };
+                    (format!("(($x) => {})", item.js), item.ty)
                 } else {
                     let f = function(self, &[element], &mut all)?;
                     let produced = result_of(&f.ty);

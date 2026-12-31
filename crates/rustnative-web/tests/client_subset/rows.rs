@@ -1140,6 +1140,66 @@ pub const ROWS_WITH: &[[&str; 3]] = &[
         "",
         "let v = Box::new(vec![1]); let a = move || { let mut w = *v; w.push(1); w.len() }; let b = a.clone(); say!(a()); say!(b());",
     ],
+    [
+        "#[derive(Debug, Clone, Copy, PartialEq)] struct I { x: i32 }",
+        "",
+        "let mut o = Some(I { x: 1 }); let mut v: Vec<I> = o.into_iter().collect(); if let Some(q) = &mut o { q.x = 9; } say!(v[0].x); v[0].x = 5; say!(o.map_or(0, |q| q.x));",
+    ],
+    [
+        "#[derive(Debug, Clone, Copy, PartialEq)] struct I { x: i32 }",
+        "",
+        "let mut o = Some(I { x: 1 }); let v: Vec<I> = o.into_iter().filter(|q| q.x == 1).chain(o.into_iter()).collect(); if let Some(q) = &mut o { q.x = 9; } say!(v[0].x + v[1].x);",
+    ],
+    [
+        "#[derive(Debug, Clone, Copy, PartialEq)] struct I { x: i32 } #[derive(Clone, Copy)] struct W { o: Option<I> } impl W { fn all(&self) -> Vec<I> { self.o.into_iter().collect() } }",
+        "",
+        "let mut p = W { o: Some(I { x: 1 }) }; let v: Vec<I> = p.o.into_iter().collect(); let w = p.all(); if let Some(q) = &mut p.o { q.x = 9; } say!(v[0].x); say!(w[0].x);",
+    ],
+    [
+        "#[derive(Debug, Clone, Copy, PartialEq)] struct I { x: i32 } fn all(o: &mut Vec<I>) { for q in o.into_iter() { q.x = 9; } } fn one(o: &mut Option<I>) { o.into_iter().for_each(|q| q.x = 9); }",
+        "",
+        "let mut v = vec![I { x: 1 }]; all(&mut v); say!(v[0].x); let mut o = Some(I { x: 1 }); one(&mut o); say!(o.map_or(0, |q| q.x));",
+    ],
+    [
+        "#[derive(Debug, Clone, Copy, PartialEq)] struct I { x: i32 } fn set(o: &mut [I; 2]) -> i32 { for q in o.into_iter() { q.x += 8; } o.into_iter().map(|q| q.x).sum() }",
+        "",
+        "let mut a = [I { x: 1 }; 2]; say!(set(&mut a)); say!(a[1].x); for q in (&mut a).into_iter() { q.x = 3; } say!(a[0].x);",
+    ],
+    [
+        "fn add(o: &mut Option<i32>) { for q in o.into_iter() { *q += 9; } }",
+        "",
+        "let mut o = Some(1); add(&mut o); let k = &mut o; k.into_iter().for_each(|q| *q *= 2); say!(o.unwrap_or(0));",
+    ],
+    [
+        "#[derive(Debug, Clone, Copy, PartialEq)] struct I { x: i32 } fn read(v: &mut Vec<Vec<I>>) -> i32 { v.into_iter().flatten().map(|q| q.x).sum() } fn set(v: &mut Vec<Vec<I>>) { for q in v.into_iter().flatten() { q.x = 9; } }",
+        "",
+        "let mut v = vec![vec![I { x: 1 }; 2], vec![]]; say!(read(&mut v)); set(&mut v); say!(read(&mut v)); say!(v[0][1].x);",
+    ],
+    [
+        "#[derive(Debug, Clone, Copy, PartialEq)] struct I { x: i32 } fn read(v: &mut Vec<Vec<I>>) -> i32 { v.iter_mut().flatten().map(|q| q.x).sum() } fn set(v: &mut Vec<Vec<I>>) { for q in v.iter_mut().flatten() { q.x = 9; } }",
+        "",
+        "let mut v = vec![vec![I { x: 1 }; 2], vec![]]; say!(read(&mut v)); set(&mut v); say!(read(&mut v)); say!(v[0][1].x);",
+    ],
+    [
+        "#[derive(Debug, Clone, Copy, PartialEq)] struct I { x: i32 } fn read(v: &mut Vec<Option<I>>) -> i32 { v.into_iter().flatten().map(|q| q.x).sum() } fn set(v: &mut Vec<Option<I>>) { for q in v.into_iter().flatten() { q.x = 9; } }",
+        "",
+        "let mut v = vec![Some(I { x: 1 }), None]; say!(read(&mut v)); set(&mut v); say!(read(&mut v)); say!(v[0].map_or(0, |q| q.x));",
+    ],
+    [
+        "#[derive(Debug, Clone, Copy, PartialEq)] struct I { x: i32 } fn read(v: &mut Vec<Option<I>>) -> i32 { v.iter_mut().flatten().map(|q| q.x).sum() } fn set(v: &mut Vec<Option<I>>) { for q in v.iter_mut().flatten() { q.x = 9; } }",
+        "",
+        "let mut v = vec![Some(I { x: 1 }), None]; say!(read(&mut v)); set(&mut v); say!(read(&mut v)); say!(v[0].map_or(0, |q| q.x));",
+    ],
+    [
+        "#[derive(Debug, Clone, Copy, PartialEq)] struct I { x: i32 } fn read(v: &mut Option<Vec<I>>) -> i32 { v.into_iter().flatten().map(|q| q.x).sum() } fn set(v: &mut Option<Vec<I>>) { for q in v.into_iter().flatten() { q.x = 9; } }",
+        "",
+        "let mut v = Some(vec![I { x: 1 }; 2]); say!(read(&mut v)); set(&mut v); say!(read(&mut v)); say!(v.map_or(0, |v| v[1].x));",
+    ],
+    [
+        "#[derive(Debug, Clone, Copy, PartialEq)] struct I { x: i32 } fn read(v: &mut Option<Vec<I>>) -> i32 { v.as_mut().into_iter().flatten().map(|q| q.x).sum() } fn set(v: &mut Option<Vec<I>>) { for q in v.as_mut().into_iter().flatten() { q.x = 9; } }",
+        "",
+        "let mut v = Some(vec![I { x: 1 }; 2]); say!(read(&mut v)); set(&mut v); say!(read(&mut v)); say!(v.map_or(0, |v| v[1].x));",
+    ],
 ];
 
 /// Programs the browser would run otherwise than Rust, and does not run: what
