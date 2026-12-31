@@ -10,9 +10,11 @@ use rustnative_data::{Conditions, ImageDecoder, ImageLoader, fitted};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICBitmapFrameDecode, IWICBitmapSource,
     IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant,
-    WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+    WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand, WICRect,
 };
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::core::w;
 use windows_sys::Win32::Networking::WinInet::InternetGetConnectedState;
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 
@@ -52,10 +54,17 @@ impl Conditions for WindowsConditions {
 /// that would decode to more than [`ImageLoader::MAX_PIXELS`] is refused, and
 /// so is one that declares more than [`ImageLoader::MAX_WHOLE_PIXELS`] if its
 /// codec may have to keep all of it.
+///
+/// A photo is turned as the camera was held, and its size is the one it has
+/// then.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WicDecoder;
 
-/// The imaging factory and the first frame of some bytes, with its size.
+/// How many rows of a photo that is turned are read at a time.
+const ROWS: u32 = 64;
+
+/// The imaging factory and the first frame of some bytes, with the size it is
+/// stored at and the way it is to be turned (Exif's orientation, from 1 to 8).
 /// The frame reads from the bytes, so it borrows them: the borrow checker,
 /// not a comment, keeps them alive while it is used.
 struct FirstFrame<'a> {
@@ -63,6 +72,7 @@ struct FirstFrame<'a> {
     frame: IWICBitmapFrameDecode,
     width: u32,
     height: u32,
+    orientation: u16,
     bytes: PhantomData<&'a [u8]>,
     /// Left after the interfaces above are released: fields drop in order.
     _apartment: Apartment,
@@ -93,20 +103,71 @@ fn first_frame(bytes: &[u8]) -> Result<FirstFrame<'_>, AppError> {
         let frame = decoder.GetFrame(0).map_err(said)?;
         let (mut width, mut height) = (0, 0);
         frame.GetSize(&raw mut width, &raw mut height).map_err(said)?;
-        Ok(FirstFrame { factory, frame, width, height, bytes: PhantomData, _apartment: apartment })
+        // `WIC` tells it of a JPEG and turns nothing. Left empty where the file
+        // says nothing.
+        let mut told = PROPVARIANT::default();
+        let read = frame.GetMetadataQueryReader().and_then(|reader| {
+            reader.GetMetadataByName(w!("/app1/ifd/{ushort=274}"), &raw mut told)
+        });
+        let orientation = if read.is_ok() { orientation(&told) } else { 1 };
+        Ok(FirstFrame {
+            factory,
+            frame,
+            width,
+            height,
+            orientation,
+            bytes: PhantomData,
+            _apartment: apartment,
+        })
+    }
+}
+
+/// The way that a camera says it was held, by Exif's numbers, in what a photo
+/// has of it: 1, upright, where that is none of them.
+fn orientation(told: &PROPVARIANT) -> u16 {
+    u16::try_from(told).ok().filter(|told| (1..=8).contains(told)).unwrap_or(1)
+}
+
+/// `(width, height)`, of a picture that is stored so, once it is turned by
+/// `orientation`, and the other way round.
+fn turned((width, height): (u32, u32), orientation: u16) -> (u32, u32) {
+    if orientation < 5 { (width, height) } else { (height, width) }
+}
+
+/// Where the pixel at `(x, y)` of a stored picture is, once that is turned by
+/// `orientation` and is `(width, height)` then.
+fn place(
+    (x, y): (usize, usize),
+    (width, height): (usize, usize),
+    orientation: u16,
+) -> (usize, usize) {
+    let (right, below) = (width.wrapping_sub(1), height.wrapping_sub(1));
+    match orientation {
+        2 => (right - x, y),
+        3 => (right - x, below - y),
+        4 => (x, below - y),
+        5 => (y, x),
+        6 => (right - y, x),
+        7 => (right - y, below - x),
+        8 => (y, below - x),
+        _ => (x, y),
     }
 }
 
 impl ImageDecoder for WicDecoder {
     fn dimensions(&self, bytes: &[u8]) -> Option<(u32, u32)> {
-        first_frame(bytes).ok().map(|first| (first.width, first.height))
+        let first = first_frame(bytes).ok()?;
+        Some(turned((first.width, first.height), first.orientation))
     }
 
     fn decode(&self, bytes: &[u8], fit: Option<(u32, u32)>) -> Result<ImageData, AppError> {
         let first = first_frame(bytes)?;
         let (factory, frame, width, height) =
             (&first.factory, &first.frame, first.width, first.height);
-        let (out_width, out_height) = fitted(width, height, fit);
+        // As a person sees it, and as it is stored.
+        let shown = turned((width, height), first.orientation);
+        let shown = fitted(shown.0, shown.1, fit);
+        let (out_width, out_height) = turned(shown, first.orientation);
         // Before anything is allocated for it: a header of a few bytes may
         // declare any size (L6-F19).
         let pixels = u64::from(out_width) * u64::from(out_height);
@@ -143,13 +204,35 @@ impl ImageDecoder for WicDecoder {
                 )
                 .map_err(said)?;
             let stride = out_width.checked_mul(4).ok_or("too wide")?;
-            let mut pixels = vec![
-                0_u8;
-                usize::try_from(u64::from(stride) * u64::from(out_height))
-                    .map_err(|_| "too large")?
-            ];
-            converter.CopyPixels(std::ptr::null(), stride, &mut pixels).map_err(said)?;
-            Ok(ImageData::rgba(out_width, out_height, pixels, false)?)
+            let size = |rows: u32| {
+                usize::try_from(u64::from(stride) * u64::from(rows)).map_err(|_| "too large")
+            };
+            let mut pixels = vec![0_u8; size(out_height)?];
+            if first.orientation == 1 {
+                converter.CopyPixels(std::ptr::null(), stride, &mut pixels).map_err(said)?;
+                return Ok(ImageData::rgba(out_width, out_height, pixels, false)?);
+            }
+            // A few rows at a time, so that no second picture is kept.
+            let mut rows = vec![0_u8; size(ROWS.min(out_height))?];
+            let whole = |value: u32| usize::try_from(value).map_err(|_| "too large");
+            let size = (whole(shown.0)?, whole(shown.1)?);
+            for top in (0..out_height).step_by(whole(ROWS)?) {
+                let int = |value: u32| i32::try_from(value).map_err(|_| "too large");
+                let height = ROWS.min(out_height - top);
+                let part =
+                    WICRect { X: 0, Y: int(top)?, Width: int(out_width)?, Height: int(height)? };
+                converter.CopyPixels(&raw const part, stride, &mut rows).map_err(said)?;
+                for (row, y) in
+                    rows.chunks_exact(whole(stride)?).zip(whole(top)?..whole(top + height)?)
+                {
+                    for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
+                        let (x, y) = place((x, y), size, first.orientation);
+                        let at = (y * size.0 + x) * 4;
+                        pixels[at..at + 4].copy_from_slice(pixel);
+                    }
+                }
+            }
+            Ok(ImageData::rgba(shown.0, shown.1, pixels, false)?)
         }
     }
 }
@@ -247,6 +330,15 @@ pub(crate) mod tests {
                 Ok((image.width(), image.height()))
             },
             peak_memory,
+        );
+    }
+
+    // A photo taken with the camera upright lay on its side.
+    #[test]
+    fn wic_shows_a_photo_as_it_was_held() {
+        rustnative_conformance::pictures::a_photo_is_shown_as_it_was_held(
+            |bytes| WicDecoder.dimensions(bytes),
+            |bytes, fit| WicDecoder.decode(bytes, fit),
         );
     }
 

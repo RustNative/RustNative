@@ -478,6 +478,10 @@ it is to stay whole ([web/layout-mapping.md](web/layout-mapping.md)).
   declares that many pixels still costs several hundred MiB while it is decoded.
   An application that shows strangers' pictures can put a decoder of its own in
   front, and refuse by the `dimensions`.
+- **A photo is shown upright** on Windows and Linux, by the orientation its camera
+  wrote into it, as a browser does. It lay on its side, or was mirrored. Drop a
+  turning of your own; the width and the height that `dimensions` tells may have
+  changed places.
 - **On Linux** the header is read before the picture is decoded, so TGA, PNM, XPM
   and XBM, unusual kinds of TIFF, and some SVGs are refused. The tables are in
   [data.md](data.md), "Images", and in `rustnative_linux`'s crate documentation.

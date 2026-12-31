@@ -11,7 +11,7 @@ use gtk::prelude::*;
 use rustnative_core::{AppError, ImageData, ServiceError};
 use rustnative_data::{Conditions, ImageDecoder, ImageLoader, fitted};
 
-use crate::desktop::picture::{Header, embedded, header, pixels};
+use crate::desktop::picture::{Header, embedded, header, orientation, pixels};
 
 /// The device's conditions: the network from GIO's network monitor
 /// (NetworkManager's view where it runs), and external power from UPower.
@@ -92,6 +92,8 @@ fn discharging(directory: &std::path::Path) -> Result<bool, ServiceError> {
 ///   [`ImageLoader::MAX_PIXELS`], the image is refused (L6-F19).
 /// - A JPEG may be kept whole before it is scaled, so it may declare no more
 ///   than [`ImageLoader::MAX_WHOLE_PIXELS`].
+/// - A photo is turned as its camera was held, in memory of its own for as long
+///   as that takes: no more than the picture itself has.
 /// - A picture in an SVG (a `data:` address in `image` or `feImage`) is decoded
 ///   at its own size, so all of them together may declare no more than that
 ///   either. Nothing outside an SVG is loaded.
@@ -227,12 +229,21 @@ fn load(
     (pixbuf, declared.get())
 }
 
+/// `(width, height)` of a photo that is stored so once it is turned by
+/// `orientation`, and the other way round.
+fn turned((width, height): (u32, u32), orientation: u16) -> (u32, u32) {
+    if orientation < 5 { (width, height) } else { (height, width) }
+}
+
 impl ImageDecoder for PixbufDecoder {
     fn dimensions(&self, bytes: &[u8]) -> Option<(u32, u32)> {
-        load(bytes, None, true).1.size
+        load(bytes, None, true).1.size.map(|size| turned(size, orientation(bytes)))
     }
 
     fn decode(&self, bytes: &[u8], fit: Option<(u32, u32)>) -> Result<ImageData, AppError> {
+        let orientation = orientation(bytes);
+        // The loader has it as it is stored.
+        let fit = fit.map(|fit| turned(fit, orientation));
         let (pixbuf, declared) = load(bytes, fit, false);
         if let (Some(decoded), Some((width, height))) = (declared.refused, declared.size) {
             // The same size where no smaller one was asked for.
@@ -250,7 +261,10 @@ impl ImageDecoder for PixbufDecoder {
             )
             .into());
         }
-        let pixbuf = pixbuf?;
+        let mut pixbuf = pixbuf?;
+        if orientation != 1 {
+            pixbuf = pixbuf.apply_embedded_orientation().ok_or("no memory to turn the photo")?;
+        }
         let pixbuf = if pixbuf.has_alpha() { pixbuf } else { pixbuf.add_alpha(false, 0, 0, 0)? };
         let width = u32::try_from(pixbuf.width()).map_err(|_| "a negative width")?;
         let height = usize::try_from(pixbuf.height()).map_err(|_| "a negative height")?;
@@ -330,6 +344,14 @@ mod tests {
             out.extend_from_slice(&crc(&chunk).to_be_bytes());
         }
         out
+    }
+
+    #[test]
+    fn pixbuf_shows_a_photo_as_it_was_held() {
+        rustnative_conformance::pictures::a_photo_is_shown_as_it_was_held(
+            |bytes| PixbufDecoder.dimensions(bytes),
+            |bytes, fit| PixbufDecoder.decode(bytes, fit),
+        );
     }
 
     #[test]

@@ -654,6 +654,10 @@ any query.
   an error that names it. Neither a terminal nor a server has a decoder of its
   own: give the loader one (`ImageDecoder`). `PortableDecoder` reads PPM, for
   tests.
+- A photo (a JPEG) is shown as its camera was held, which the camera wrote into
+  it (Exif's orientation): Windows' and Linux' decoders turn it, and
+  `ImageDecoder::dimensions` tells the size it has then. A decoder of your own has
+  to do the same.
 - Both caches are bounded in bytes: the disk cache by
   `ImageLoader::disk_budget` (default 256 MiB, least recently used first),
   decoded images by `memory_budget` (default 128 MiB). Past the memory

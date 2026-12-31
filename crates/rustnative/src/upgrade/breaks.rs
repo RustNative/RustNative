@@ -425,6 +425,7 @@ pub const PARTS: &[Part] = &[
             ),
             ask("a picture of more than 67,108,864 pixels is refused"),
             ask("on Linux, TGA, PNM, XPM, XBM and unusual TIFF pictures are refused"),
+            ask("a photo is shown upright on Windows and Linux, as its camera was held"),
         ],
     },
     Part {

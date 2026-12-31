@@ -64,6 +64,51 @@ pub(crate) fn header(name: &str, bytes: &[u8]) -> Option<Header> {
     }
 }
 
+/// How a camera was held that took the JPEG in `bytes`, from 1 to 8 (Exif's
+/// tag 274); 1, upright, where nothing says it.
+pub(crate) fn orientation(bytes: &[u8]) -> u16 {
+    let told = exif(bytes).and_then(|exif| {
+        let little = match exif.first_chunk()? {
+            b"II*\0" => true,
+            b"MM\0*" => false,
+            _ => return None,
+        };
+        let short =
+            |at: usize| le16(exif, at).map(|value| if little { value } else { value.swap_bytes() });
+        let first = le32(exif, 4).map(|at| if little { at } else { at.swap_bytes() })?;
+        let first = usize::try_from(first).ok()?;
+        let entries = (0..usize::from(short(first)?)).map(|entry| first + 2 + 12 * entry);
+        // One short number stands in the entry itself.
+        let entry = entries.into_iter().find(|at| short(*at) == Some(274))?;
+        short(entry + 2).filter(|kind| *kind == 3).and_then(|_| short(entry + 8))
+    });
+    told.filter(|told| (1..=8).contains(told)).unwrap_or(1)
+}
+
+/// What the camera wrote into the JPEG in `bytes`: a TIFF without a picture.
+fn exif(bytes: &[u8]) -> Option<&[u8]> {
+    let mut rest = bytes.strip_prefix(b"\xff\xd8")?;
+    loop {
+        // More of these may stand before each.
+        while rest.starts_with(b"\xff\xff") {
+            rest = rest.get(1..)?;
+        }
+        let [0xff, marker, high, low, ..] = *rest else { return None };
+        // A segment before the picture's data, with the two bytes of its length.
+        let (0xc0..=0xfe, end) = (marker, 2 + usize::from(u16::from_be_bytes([high, low]))) else {
+            return None;
+        };
+        if marker == 0xda {
+            return None;
+        }
+        let exif = rest.get(4..end)?.strip_prefix(b"Exif\0\0");
+        if marker == 0xe1 && exif.is_some() {
+            return exif;
+        }
+        rest = rest.get(end..)?;
+    }
+}
+
 fn le16(bytes: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(*bytes.get(at..)?.first_chunk()?))
 }
@@ -531,6 +576,31 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::*;
+
+    /// Catches: only one order of the bytes read, a photo turned by a number
+    /// that is no orientation, and a place outside the file followed.
+    #[test]
+    fn the_way_a_camera_was_held_is_read_from_a_jpeg_alone() {
+        let photo = rustnative_conformance::pictures::photo;
+        assert_eq!([1, 6, 8].map(|told| orientation(&photo(told))), [1, 6, 8]);
+        assert_eq!([0, 9, 600].map(|told| orientation(&photo(told))), [1; 3], "none of them");
+        // The same with the low bytes first, after another segment.
+        let exif: &[u8] = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0";
+        let length = u8::try_from(exif.len() + 2).expect("a short one");
+        let start = b"\xff\xd8\xff\xe0\0\x04ab\xff\xff\xe1\0";
+        let little = [&start[..], &[length], exif].concat();
+        assert_eq!(orientation(&little), 6);
+        // Whatever is missing or wrong, it is upright.
+        for end in 0..little.len() - 2 {
+            assert_eq!(orientation(&little[..end]), 1, "cut off after {end}");
+        }
+        for far in [4_u8, 5, 6, 7] {
+            let mut wrong = little.clone();
+            wrong[start.len() + 1 + 6 + usize::from(far)] = 0xff;
+            assert_eq!(orientation(&wrong), 1, "its list is somewhere else");
+        }
+        assert_eq!(orientation(b"\x89PNG\r\n\x1a\n"), 1);
+    }
 
     /// A GIF of a screen and frames of these sizes, with no picture in them.
     fn gif_of(screen: (u16, u16), frames: &[(u16, u16)]) -> Vec<u8> {
