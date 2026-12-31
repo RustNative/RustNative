@@ -9,14 +9,18 @@
     reason = "tests, with client logic written as an application would"
 )]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use rustnative_core::{
     Component as _, ComponentTree, HttpRequest, HttpResponse, HttpService, ManualExecutor,
     MemoryStorage, Scheduler, ServiceError, Services, StorageService, Theme,
 };
-use rustnative_web::{Client, Effects, capability::CapabilityError, client::Topics};
+use rustnative_web::{
+    Client, Effects,
+    capability::CapabilityError,
+    client::{Navigate, Topics},
+};
 use serde_json::json;
 
 /// A storage that is full, or broken.
@@ -120,6 +124,37 @@ fn an_answer_that_is_no_success_is_its_status() {
     });
     let status = || Some(Err(CapabilityError::Status(404)));
     assert_eq!(read, [status(), status()]);
+}
+
+/// A host with a router of its own.
+#[derive(Clone, Default)]
+struct Router(Arc<Mutex<Vec<String>>>);
+
+impl Navigate for Router {
+    fn navigate(&self, url: &str) {
+        self.0.lock().unwrap().push(format!("to {url}"));
+    }
+
+    fn back(&self) {
+        self.0.lock().unwrap().push("back".to_owned());
+    }
+}
+
+#[test]
+fn a_hosts_own_router_is_told_where_a_component_goes() {
+    let router = Router::default();
+    let navigate: Box<dyn Navigate> = Box::new(router.clone());
+    let services = Services::default().with_extension(Arc::new(navigate));
+    let go = |services: &Services| {
+        answers::<()>(services, |fx| {
+            fx.navigate("/notes/2");
+            fx.back();
+        })
+    };
+    assert_eq!(go(&services), [None, None], "neither has an answer");
+    assert_eq!(*router.0.lock().unwrap(), ["to /notes/2", "back"]);
+    // Without a router nothing happens, and nothing fails.
+    assert_eq!(go(&Services::default()), [None, None]);
 }
 
 #[rustnative_web::client]

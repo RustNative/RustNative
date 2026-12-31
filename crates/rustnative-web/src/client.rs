@@ -159,6 +159,9 @@ fn vlq(out: &mut String, value: i64) {
 }
 
 /// A client component's logic; implemented by `#[client]`.
+///
+/// Not to be implemented by hand: it may get a method without a default, which
+/// the macro of the same version then writes.
 pub trait ClientLogic: Clone + PartialEq + Serialize + DeserializeOwned + 'static {
     /// What its effects answer with.
     type Message: Send + 'static;
