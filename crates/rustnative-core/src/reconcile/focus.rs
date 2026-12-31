@@ -286,9 +286,10 @@ impl TreeSnapshot {
     /// Whether `key`, pressed on `focused` without a modifier, is one with
     /// which its component goes along the rows of a list or a tree: an arrow
     /// key, Home or End, and in a list Page Up or Page Down, on the one row that
-    /// takes the focus there of several ([`InputRequests::focus`]). A host whose own way
-    /// is to move the focus or to scroll by it leaves it to the component, and
-    /// tells it before anything else.
+    /// takes the focus there of several that are buttons
+    /// ([`InputRequests::focus`]). A host whose own way is to move the focus or
+    /// to scroll by it leaves it to the component, and tells it before anything
+    /// else.
     ///
     /// [`InputRequests::focus`]: crate::InputRequests::focus
     ///
@@ -329,9 +330,14 @@ impl TreeSnapshot {
         let mut others = self
             .shown(list)
             .filter(|id| *id != focused && role(*id) == row)
-            .filter_map(|id| self.get(id))
-            .peekable();
-        others.peek().is_some() && others.all(|node| !node.accessibility.is_focusable())
+            .filter_map(|id| self.get(id));
+        // Of texts and one button no component goes along: the others are
+        // something to press as well.
+        let mut presses = false;
+        others.all(|node| {
+            presses |= node.kind == NodeKind::Button && !node.disabled;
+            !node.accessibility.is_focusable()
+        }) && presses
     }
 
     /// The container that holds the group `id` is one of, and what kind.

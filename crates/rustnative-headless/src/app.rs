@@ -89,7 +89,7 @@ pub struct HeadlessApp {
     trees: HashMap<WindowId, HeadlessTree>,
     input_requests: Vec<(WindowId, InputRequest)>,
     /// Where a component wants the focus, in which window, and where it was.
-    focus_request: Option<(WindowId, NodeId, Option<NodeId>)>,
+    focus_requests: HashMap<WindowId, (NodeId, Option<NodeId>)>,
     /// How many of these are being carried out, one because of the other.
     focus_answers: u8,
     animation_requests: Vec<(WindowId, AnimationRequest)>,
@@ -168,7 +168,7 @@ impl HeadlessApp {
             measurer: HeadlessMeasurer::new(),
             trees: HashMap::new(),
             input_requests: Vec::new(),
-            focus_request: None,
+            focus_requests: HashMap::new(),
             focus_answers: 0,
             animation_requests: Vec::new(),
             animators: HashMap::new(),
@@ -1558,9 +1558,10 @@ impl HeadlessApp {
     /// Moves the focus where a component asked for it
     /// ([`InputRequest::Focus`]), as every host does once it has rendered.
     fn answer_focus_request(&mut self) {
-        let Some((window, node, from)) = self.focus_request.take() else { return };
         // The person does not work in another window, nor behind a dialog.
-        if window != self.window || self.reachable().is_err() || self.realized().focused() != from {
+        let asked = std::mem::take(&mut self.focus_requests).remove(&self.window);
+        let Some((node, from)) = asked else { return };
+        if self.reachable().is_err() || self.realized().focused() != from {
             return;
         }
         self.focus_answers += 1;
@@ -1590,7 +1591,7 @@ impl HeadlessApp {
         for id in self.app.window_ids() {
             for request in self.app.take_input_requests(id) {
                 if let InputRequest::Focus { node, from } = request {
-                    self.focus_request = Some((id, node, from));
+                    self.focus_requests.insert(id, (node, from));
                 } else {
                     self.input_requests.push((id, request));
                 }

@@ -1561,7 +1561,7 @@ export class Realizer {
         if (at - from >= most) { most = at - from + 1; start = offsetOf(realized[from]); }
       });
       // A longer list's spacers are cut, and its items are placed from an
-      // origin in its content (`scrolledTo`): one further off than that goes
+      // origin in its content (`scrollOf`): one further off than that goes
       // is held at its end, and says where it is.
       const origin = long ? maxOf(0, floor(start / 2 ** 20) - 1) * 2 ** 20 : 0;
       const length = minOf(total - origin, long ? LONGEST : total);
@@ -1798,7 +1798,7 @@ const originOf = (attrs) => attrs.get("data-vlist")?.split(" ")[4];
 /// its end, or End pressed, goes some two million pixels on. A list that is
 /// not displayed stands nowhere, and is where it was.
 /** @param {HTMLElement} list */
-function scrolledTo(list) {
+function scrollOf(list) {
   const [axis, ...numbers] = (list.getAttribute("data-vlist") || "").split(" ");
   const [count = 0, extent = 0, overscan = 0, origin = 0] = numbers.map(Number);
   const [side, view] = axis === "row" ? /** @type {const} */ (["scrollLeft", list.clientWidth]) : /** @type {const} */ (["scrollTop", list.clientHeight]);
@@ -1830,7 +1830,7 @@ function putAt(list, offset, first) {
     if (!list.clientHeight) return;
     observer.disconnect();
     first?.(list);
-    scrolledTo(list);
+    scrollOf(list);
     requestAnimationFrame(() => list.dispatchEvent(new Event("scroll")));
   }).observe(list);
 }
@@ -1915,7 +1915,7 @@ function follow(box, did) {
 /// it was seen to scroll.
 /** @param {HTMLElement} list @returns {[number, number?]} */
 function standing(list) {
-  scrolledTo(list);
+  scrollOf(list);
   const now = places.get(list) ?? [0], was = owed.lists[list.id];
   return was && (now[1] ? abs(now[1] - (was[1] ?? 0)) < 1 : !scrolled.has(list)) ? was : now;
 }
@@ -1929,7 +1929,7 @@ function putBack(scope, put) {
   for (const list of /** @type {NodeListOf<HTMLElement>} */ (all(`[data-vlist][id^="${scope}"]`))) {
     owed.lists[list.id] ??= [0];
     const [to, stood] = owed.lists[list.id] = standing(list);
-    if (put && (to || stood != null)) { putAt(list, to); scrolledTo(list); }
+    if (put && (to || stood != null)) { putAt(list, to); scrollOf(list); }
   }
   if (put) for (const id in owed.lists) if (id.startsWith(scope)) delete owed.lists[id];
 }
@@ -1938,7 +1938,7 @@ function putBack(scope, put) {
 /// shows plus its overscan, as `VirtualRange::compute` computes them.
 /** @param {HTMLElement} list */
 export function visibleRange(list) {
-  const { count, extent, overscan, view, offset } = scrolledTo(list);
+  const { count, extent, overscan, view, offset } = scrollOf(list);
   if (!(count > 0) || !(extent > 0)) return null;
   /** @param {number} pixel */
   const itemAt = (pixel) => minOf(count - 1, floor(pixel / extent));
@@ -2172,7 +2172,7 @@ export function patch(dom, old, next, svg = false) {
   /** @type {Map<any, any>} */
   const nextAttrs = new Map(next.a || []);
   // A virtual list whose origin moves goes on showing what it shows.
-  if (originOf(nextAttrs) !== originOf(oldAttrs)) putAt(dom, scrolledTo(dom).offset);
+  if (originOf(nextAttrs) !== originOf(oldAttrs)) putAt(dom, scrollOf(dom).offset);
   for (const [name] of oldAttrs) if (!nextAttrs.has(name)) {
     dom.removeAttribute(name);
     // A progress without a value shows none, and one of "" shows nought.
@@ -2201,7 +2201,7 @@ export function patch(dom, old, next, svg = false) {
     return dom;
   }
   patchChildren(dom, old.c || [], next.c || [], inSvg);
-  if (places.get(dom)?.length === 1) scrolledTo(dom);
+  if (places.get(dom)?.length === 1) scrollOf(dom);
   return dom;
 }
 
@@ -3368,10 +3368,10 @@ export class Host {
     this.on("focusin", (/** @type {any} */ { target }) => {
       const item = target.closest?.("[data-far]");
       if (!item) return;
-      const list = item.parentElement, at = Number(item.dataset.far), { extent, view, offset } = scrolledTo(list);
+      const list = item.parentElement, at = Number(item.dataset.far), { extent, view, offset } = scrollOf(list);
       const [one, box] = [item, list].map((of) => of.getBoundingClientRect());
       const far = maxOf(abs(one.top - box.top), abs(one.left - box.left));
-      const look = () => target.getRootNode().activeElement === target && abs(scrolledTo(list).offset - offset) >= far - view && (putAt(list, at > offset ? at + extent - view : at), true);
+      const look = () => target.getRootNode().activeElement === target && abs(scrollOf(list).offset - offset) >= far - view && (putAt(list, at > offset ? at + extent - view : at), true);
       requestAnimationFrame(() => look() || setTimeout(look));
     });
   }
@@ -3673,13 +3673,14 @@ export async function callServer(path, input) {
 }
 
 /// Whether a key is for the component of the row it is pressed at, the only one
-/// of its list or tree that takes the focus: one that goes to another row (core's
-/// `goes_along_rows`; a tree has no pages), or a letter that finds one.
+/// of several buttons in its list or tree that takes the focus: one that goes to
+/// another row (core's `goes_along_rows`; a tree has no pages), or a letter that
+/// finds one.
 /** @param {any} event */
 function rowKey(event) {
   const { key, target } = event, list = target.closest("ul,[role=list],[role=tree]");
-  const [row, other] = [...list?.querySelectorAll("li,[role$=item]") ?? []].filter((row) => !row.tabIndex);
-  return row === target && !other && (/^(Arrow|End|Home|[^ ]$)/.test(key) || /^Page/.test(key) && !list.matches("[role=tree]")) && !/:t/.test(json(modifiersOf(event)));
+  const rows = [...list?.querySelectorAll("[role$=item]:enabled") ?? []], [row, other] = rows.filter((row) => !row.tabIndex);
+  return rows[1] && row === target && !other && (/^(Arrow|End|Home|[^ ]$)/.test(key) || /^Page/.test(key) && !list.matches("[role=tree]")) && !/:t/.test(json(modifiersOf(event)));
 }
 
 /// Carries out one effect for `island`; replies arrive as messages.
@@ -3711,8 +3712,8 @@ export function perform(island, kind, args) {
         const more = { body: args[1] };
         // Chrome on Android has the service worker's alone (`caps`).
         try { new Notification(args[0], more); } catch (error) {
-          if (!registration) throw error;
-          registration.showNotification(args[0], more);
+          if (!installed) throw error;
+          installed.showNotification(args[0], more);
         }
       }
       break;
@@ -4737,7 +4738,7 @@ function reloadKeepingState() {
 // ----------------------------------------------------- offline (I) ----
 
 /** @type {any} */
-let registration = null;
+let installed = null;
 let updating = false;
 
 /// Registers the application's service worker, announces a new build's
@@ -4745,13 +4746,13 @@ let updating = false;
 /// offline whenever the page is online.
 function serviceWorker() {
   const worker = has("navigator") && navigator.serviceWorker;
-  if (!config.sw || !worker || registration) return;
+  if (!config.sw || !worker || installed) return;
   const announce = () => {
     mark("data-rn-update");
     tell("rn:update");
   };
   worker.register(config.sw, { scope: `${config.base}/` }).then((found) => {
-    registration = found;
+    installed = found;
     if (found.waiting && worker.controller) announce();
     found.addEventListener("updatefound", () => {
       const next = found.installing;
@@ -4775,22 +4776,22 @@ function serviceWorker() {
 
 /// Asks the server for a new build now (the browser also checks on its own).
 export async function checkUpdate() {
-  if (!registration) return;
-  await registration.update();
+  if (!installed) return;
+  await installed.update();
   // A check the browser had already begun (its own, after a navigation)
   // answers for this one too, with the script it fetched before the new
   // build was there: one that found nothing is asked again, now that it
   // has settled.
-  if (!registration.installing && !registration.waiting) await registration.update();
+  if (!installed.installing && !installed.waiting) await installed.update();
 }
 
 /// Applies a waiting build: the page reloads, and its islands come back
 /// with the state they had.
 export function applyUpdate() {
-  if (!registration?.waiting) return false;
+  if (!installed?.waiting) return false;
   updating = true;
   saveForReload();
-  registration.waiting.postMessage("rn:apply-update");
+  installed.waiting.postMessage("rn:apply-update");
   return true;
 }
 

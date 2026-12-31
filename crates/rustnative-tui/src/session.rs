@@ -236,7 +236,7 @@ pub struct Session<T: Terminal> {
     press: Option<Press>,
     pointer_capture: Option<(NodeId, u32)>,
     /// Where a component wants the focus, in which window, and where it was.
-    focus_request: Option<(WindowId, NodeId, Option<NodeId>)>,
+    focus_requests: HashMap<WindowId, (NodeId, Option<NodeId>)>,
     pastes: Vec<(WindowId, NodeId, Arc<Read>)>,
     stats: SessionStats,
     /// How often a pump changed what the application shows.
@@ -340,7 +340,7 @@ impl<T: Terminal> Session<T> {
             channel,
             press: None,
             pointer_capture: None,
-            focus_request: None,
+            focus_requests: HashMap::new(),
             pastes: Vec::new(),
             stats: SessionStats::default(),
             changes: 0,
@@ -1042,16 +1042,18 @@ impl<T: Terminal> Session<T> {
     /// Does what components asked the host for since the last time.
     fn answer_requests(&mut self) {
         self.contained(Self::collect_requests);
-        let Some((window, node, from)) = self.focus_request.take() else { return };
+        let mut asked = std::mem::take(&mut self.focus_requests);
         // The person does not work in another window; and where they are and
         // what they go to is among what the component shows now, not in the
         // last frame, where a node that is gone still has the focus.
-        if self.shown_window() == Some(window)
-            && matches!(
-                self.contained_in(window, |session| session.realize_and_animate(window)),
-                Some(Ok(()))
-            )
-            && self.top() == Some((window, from))
+        let shown = self.shown_window();
+        let Some((window, (node, from))) = shown.and_then(|id| asked.remove_entry(&id)) else {
+            return;
+        };
+        if matches!(
+            self.contained_in(window, |session| session.realize_and_animate(window)),
+            Some(Ok(()))
+        ) && self.top() == Some((window, from))
             && self.models.get(&window).is_some_and(|model| model.is_shown(node))
         {
             self.move_focus(window, Some(node), false);
@@ -1074,7 +1076,7 @@ impl<T: Terminal> Session<T> {
                         self.dirty |= model.set_caret_area(node, area);
                     }
                     rustnative_core::InputRequest::Focus { node, from } => {
-                        self.focus_request = Some((id, node, from));
+                        self.focus_requests.insert(id, (node, from));
                     }
                     _ => {}
                 }

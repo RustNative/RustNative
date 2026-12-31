@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use rustnative_components::behaviour::TreeItem;
 use rustnative_components::{ListView, ListViewProps, TreeView, TreeViewProps};
-use rustnative_core::{Component, ComponentContext, Event, Node, Store};
+use rustnative_core::{
+    AccessibilityInfo, AccessibilityRole, Component, ComponentContext, Event, Node, Store,
+};
 use rustnative_server::{MethodRouter, ServerApp, get};
 use rustnative_sync::live::{LiveApp, LiveServer};
 use rustnative_web::live::{Live, LiveProps};
@@ -68,6 +70,15 @@ impl Component for Shelf {
             selected: self.file.clone(),
             activated: self.opened.clone(),
         };
+        // Texts, and one button: no component goes along these.
+        let row = |node: Node, stop| {
+            let info = AccessibilityInfo::new(AccessibilityRole::ListItem).focusable(stop);
+            node.with_accessibility(info)
+        };
+        let news = ["Rain", "Sun"].map(|text| row(Node::label(text, text), false));
+        let more = row(Node::button("more", "More"), true);
+        let news = Node::column("news", news.into_iter().chain([more]))
+            .with_accessibility(AccessibilityInfo::new(AccessibilityRole::List).name("News"));
         let shown = [
             Node::text_input("name", ""),
             Node::label("fruit", format!("{fruit:?}")),
@@ -75,6 +86,7 @@ impl Component for Shelf {
             Node::label("opened", self.all.join(" ")),
             context.child_with_props::<ListView, _>("list", list, ListView::new),
             context.child_with_props::<TreeView, _>("tree", tree, TreeView::new),
+            news,
         ];
         Node::column("shelf", shown)
     }
@@ -159,7 +171,7 @@ fn the_keys_of_a_live_list_and_a_live_tree_mean_the_row_with_the_keyboard_in_a_b
     };
     let stops = |role: &str| {
         let count = format!(
-            "[...document.querySelectorAll('[role={role}]')].filter((row) => row.tabIndex === 0).length"
+            "[...document.querySelectorAll('[role={role}]:not(#i0-more)')].filter((row) => row.tabIndex === 0).length"
         );
         page.eval(&count).unwrap()
     };
@@ -215,6 +227,12 @@ fn the_keys_of_a_live_list_and_a_live_tree_mean_the_row_with_the_keyboard_in_a_b
     says("fruit", "Some(0)");
     page.wait_until(&format!("(async () => {live}.unacknowledged.length === 0)()"), WAIT).unwrap();
     assert_eq!(page.eval("document.activeElement.id").unwrap(), "i0-name");
+
+    // Where only one row can be pressed, the page scrolls as ever.
+    page.focus("#i0-more").unwrap();
+    page.eval("prevented = []").unwrap();
+    page.press("ArrowDown").unwrap();
+    assert_eq!(page.eval("prevented").unwrap(), json!([false]));
 
     // In the tree Enter opens the item the arrows reached, once and no other.
     page.click("[role=treeitem]").unwrap();

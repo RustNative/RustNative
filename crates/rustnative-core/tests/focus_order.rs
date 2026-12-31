@@ -476,3 +476,23 @@ fn a_component_goes_along_the_rows_of_which_one_takes_the_focus() {
         assert!(!along(&list, key, none) && !along(&tree, key, none), "{key:?}");
     }
 }
+
+// Found in review: the keys of a list of texts with one button in it went to a
+// component that did nothing with them, and nothing scrolled.
+#[test]
+fn a_list_with_nothing_else_to_press_leaves_its_keys_to_the_host() {
+    let info = || AccessibilityInfo::new(AccessibilityRole::ListItem);
+    let text = |key: &str| Node::row(key, [Node::label(format!("{key}-text"), "News")]);
+    let stop = || Node::button("r1", "More").with_accessibility(info().focusable(true));
+    let off = Node::button("r2", "Off").disabled(true);
+    for other in [text("r2"), off] {
+        let others = [text("r0"), other].map(|row| row.with_accessibility(info().focusable(false)));
+        let list = Node::column("rows", others.into_iter().chain([stop()]))
+            .with_accessibility(AccessibilityInfo::new(AccessibilityRole::List));
+        let list = TreeSnapshot::from_node(&list).unwrap();
+        for key in [KeyCode::ArrowDown, KeyCode::PageDown, KeyCode::End] {
+            let goes = list.goes_along_rows(NodeId::from_key("r1"), key, KeyModifiers::default());
+            assert!(!goes, "{key:?}");
+        }
+    }
+}

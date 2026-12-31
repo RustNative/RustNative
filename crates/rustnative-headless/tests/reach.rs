@@ -8,10 +8,14 @@
     reason = "a failed expectation is the test failing"
 )]
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, AccessibleAction, AccessibleActionKind, CalendarDate,
-    ColumnStyle, Component, ComponentContext, Control, EdgeInsets, Event, InputInterest, KeyCode,
-    KeyModifiers, LayoutStyle, Node, NodeId, Overflow, Size, SizeMode, Window, WindowId,
+    ColumnStyle, Component, ComponentContext, Control, EdgeInsets, Event, InputInterest,
+    InputRequests, KeyCode, KeyModifiers, LayoutStyle, Node, NodeId, Overflow, Size, SizeMode,
+    Window, WindowId,
 };
 use rustnative_headless::{HeadlessApp, Query, QueryError};
 
@@ -755,4 +759,50 @@ fn assistive_technology_acts_only_where_a_person_may() {
     }
     let hidden = pads().perform(&Query::key("hidden"), AccessibleAction::Invoke);
     assert!(matches!(hidden, Err(QueryError::NotFound { .. })), "{hidden:?}");
+}
+
+/// Two buttons, in as many windows as are opened; and how each asks for the
+/// focus.
+struct Pair(Rc<RefCell<Vec<InputRequests>>>, bool);
+
+impl Component for Pair {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(Rc::default(), false)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("pair", [Node::button("one", "One"), Node::button("two", "Two")])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.0.borrow_mut().push(context.input());
+        if std::mem::take(&mut self.1) {
+            let other = Self(Rc::clone(&self.0), false);
+            context.windows().open(other, Window::new("Other", Size::new(200, 100)), None);
+        }
+        self.view()
+    }
+}
+
+/// Found in review: of what components in two windows asked for, only the last
+/// was kept, and dropped if its window was not the one in use.
+#[test]
+fn a_window_not_in_use_takes_no_focus_from_the_one_that_is() {
+    let asks = Rc::new(RefCell::new(Vec::new()));
+    let given = Rc::clone(&asks);
+    let window = Window::new("Pair", Size::new(300, 200));
+    let mut app = HeadlessApp::launch(window, move || Pair(Rc::clone(&given), true));
+    app.settle();
+    let asks = asks.take();
+    assert_eq!(asks.len(), 2, "both windows are there");
+    for ask in &asks {
+        ask.focus("two");
+    }
+    app.settle();
+    assert_eq!(app.realized().focused(), Some(NodeId::from_key("two")));
 }
