@@ -1169,14 +1169,11 @@ fn a_page_fetched_ahead_is_not_shown_once_half_a_minute_is_over() {
     else {
         return;
     };
-    site.page("/p", "<h1>P</h1><a href=\"/q\">go</a>", &[]);
+    let page = format!("<script>{HELD_TIMERS}</script><h1>P</h1><a href=\"/q\">go</a>");
+    site.page("/p", &page, &[]);
     let shown_after = |millis: u32| {
         site.page("/q", "<h1>old</h1>", &[]);
-        let page = site.browser.page().unwrap();
-        page.call("Page.addScriptToEvaluateOnNewDocument", json!({ "source": HELD_TIMERS }))
-            .unwrap();
-        page.goto(&site.server.url("/p")).unwrap();
-        ready(&page);
+        let page = site.open("/p");
         let fetched = "performance.getEntriesByType('resource').some((it) => it.name.endsWith('/q') && it.responseEnd > 0)";
         page.wait_until(fetched, WAIT).unwrap();
         site.page("/q", "<h1>new</h1>", &[]);
@@ -2125,14 +2122,15 @@ fn an_island_that_breaks_says_so_and_leaves_the_others() {
     let Some(site) = Site::start("an_island_that_breaks_says_so_and_leaves_the_others") else {
         return;
     };
-    // A worker whose module breaks on the first event of the page.
+    // A worker whose module breaks at a press. What the page tells of itself it
+    // may hear before: Safari's window is shown only once the page is there.
     site.server.set(
         "/worker.js",
         Response::ok(
             "text/javascript",
             r#"self.onmessage = ({ data }) => {
   if (data.type === "init") self.postMessage({ type: "view", seen: 0, view: { rules: [], element: { t: "button", k: "press", a: [["id", data.scope + "press"]], c: ["Press"] } } });
-  else if (data.type === "event" && !data.event.traits) self.postMessage({ type: "error", message: "unreachable" });
+  else if (data.type === "event" && data.event.type === "Click") self.postMessage({ type: "error", message: "unreachable" });
 };"#,
         ),
     );

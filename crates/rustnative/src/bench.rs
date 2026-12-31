@@ -975,10 +975,11 @@ fn serverless(root: &Path) -> Result<BTreeMap<String, f64>> {
     let ended = |emulator: std::thread::JoinHandle<Result<()>>| {
         let _ = emulator.join();
     };
-    // The first start of a file that was just linked is the system's, not the
-    // function's: Windows looks the file through before it runs it (1685 ms,
-    // and the starts after it 25 and 14). So one start goes before those that
-    // are measured.
+    // The first start of a file that was just linked is not the function's to
+    // answer for: on Windows it took 1.6 to 9.7 s, however long the file had
+    // lain there, and the starts after it 14 to 37 ms. The system looks a new
+    // file through then, it seems. So one start goes before those that are
+    // measured.
     let (port, emulator) = serve(1)?;
     timed_get(port, "/")?;
     ended(emulator);
