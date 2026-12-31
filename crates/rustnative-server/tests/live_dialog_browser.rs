@@ -418,12 +418,13 @@ fn a_live_dialogs_cancel_and_escape_reach_who_performs_them_in_a_browser() {
         let shown =
             format!("document.querySelectorAll('dialog:not([hidden] *)').length === {count}");
         page.wait_until(&shown, WAIT).unwrap();
-        // The keys the session answers came with it, or right after.
-        let escape = format!(
+        // The keys the session answers came with it, or right after: Escape,
+        // and Enter, which does nothing.
+        let keys = format!(
             "(async () => ({live}.shortcuts ?? []).length === {})()",
-            usize::from(count > 0)
+            if count > 0 { 2 } else { 0 }
         );
-        page.wait_until(&escape, WAIT).unwrap();
+        page.wait_until(&keys, WAIT).unwrap();
     };
     let heard = || page.eval("document.getElementById('i0-heard').textContent").unwrap();
 
@@ -434,7 +435,7 @@ fn a_live_dialogs_cancel_and_escape_reach_who_performs_them_in_a_browser() {
     assert_eq!(heard(), "test.keep", "the button");
 
     // Second pass, C3: Enter pressed the button under the dialog again. This one
-    // destroys, so Enter is nobody's; then there would be two.
+    // destroys, so Enter does nothing; then there would be two.
     page.focus("#i0-ask").unwrap();
     page.press("Enter").unwrap();
     open(1);
@@ -465,6 +466,17 @@ fn a_live_dialogs_cancel_and_escape_reach_who_performs_them_in_a_browser() {
     page.press("Escape").unwrap();
     open(0);
     assert_eq!(heard(), "test.keep test.keep test.stay test.keep", "once, and not for the word");
+
+    // Enter confirms at the button alone, and in no field of the page.
+    page.click("#i0-ask").unwrap();
+    open(1);
+    page.focus("#i0-text").unwrap();
+    page.press("Enter").unwrap();
+    page.focus("dialog button[id$=confirm]").unwrap();
+    page.press("Enter").unwrap();
+    open(0);
+    let all = "test.keep test.keep test.stay test.keep test.delete";
+    assert_eq!(heard(), all, "once, at the button");
 }
 
 // Finding 9: Enter did nothing in a dialog, but on the button with the focus.

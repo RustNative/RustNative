@@ -649,8 +649,14 @@ impl Default for DialogProps {
     }
 }
 
-/// What Enter does in a [`Dialog`] that destroys something, but at its buttons.
-const NOTHING: CommandId = CommandId::new("rustnative.dialog.nothing");
+/// Keeps Enter in this dialog, for the control that has the focus and for what
+/// it was given to before: else it goes to a command that is never enabled, so
+/// that no command of the page has it.
+fn give_enter_to_nothing<M: Send + 'static>(context: &mut ComponentContext<'_, M>) {
+    const NOTHING: CommandId = CommandId::new("rustnative.dialog.nothing");
+    context.command(Command::new(NOTHING, "").enabled(false));
+    context.bind_shortcut(NOTHING, rustnative_core::Shortcut::ENTER);
+}
 
 /// A dialog laid out by the host's idioms (`docs/idioms/windows.md`): its
 /// buttons in the host's order, its destructive action marked, Escape
@@ -719,15 +725,12 @@ impl Component for Dialog {
             // and would keep it from the component that does.
             context.bind_shortcut(self.props.cancel.0, ESCAPE);
         }
-        // Enter confirms, but nothing that destroys: there it goes to a command
-        // that is never enabled, so that no command of the page has it either.
-        let enter = if self.props.destructive {
-            context.command(Command::new(NOTHING, "").enabled(false));
-            NOTHING
+        // Enter confirms, but nothing that destroys.
+        if self.props.destructive {
+            give_enter_to_nothing(context);
         } else {
-            self.props.confirm.0
-        };
-        context.bind_shortcut(enter, rustnative_core::Shortcut::ENTER);
+            context.bind_shortcut(self.props.confirm.0, rustnative_core::Shortcut::ENTER);
+        }
         self.view()
     }
 }
@@ -1736,10 +1739,11 @@ impl Component for CommandPalette {
             context.bind_shortcut(dismiss, ESCAPE);
         }
         // The first of them that can be used now. With nothing typed none is
-        // meant.
+        // meant, also none that the page declares with Enter.
         for index in matches.iter().filter(|_| !query.trim().is_empty()) {
             context.bind_shortcut(self.props.commands[*index].0, rustnative_core::Shortcut::ENTER);
         }
+        give_enter_to_nothing(context);
         let results = matches.iter().map(|index| {
             let (command, name) = &self.props.commands[*index];
             Node::button(format!("command-{index}"), name.clone()).with_command(*command)
