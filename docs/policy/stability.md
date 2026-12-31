@@ -41,12 +41,32 @@ version number (a seam count of one, section 11).
 - **Sealing.** `docs/api/sealing-audit.md` lists every public enum that is
   not `#[non_exhaustive]` and every public trait that is not sealed, each
   with a decision; `tools/ratchets/sealing.py` fails on a new one with no
-  decision.
+  decision. How to decide is [below](#what-may-grow).
 - **Semver checks.** `cargo semver-checks` compares the workspace with the
   last release. It is turned on with the first `v0.1.0` tag: CI's
   `semver-checks` job is defined and off (`if: false`) until then, because
   before a release there is nothing to compare with and the snapshot diff
   is the gate. Releasing `v0.1.0` includes deleting that `if:` line.
+
+## What may grow
+
+- **An enum that may grow is `#[non_exhaustive]`:** an error, an event, a
+  state that a system tells, a choice an application makes and only the
+  framework reads.
+- **An enum that is complete by its nature stays exhaustive:** an axis, the
+  phases of a contact, the categories of CLDR.
+- **So does one that our own crates match in full, where a forgotten case
+  would be silent.** `#[non_exhaustive]` takes the compiler's word away from
+  the backends too. With `Node`, a new kind of node would then not be drawn,
+  and nobody would be told. Such an enum grows with a breaking release. A
+  test that runs over every case does not need this: its `_` arm panics.
+- **A trait that others implement is open,** and a new method of it has a
+  default. A trait that only the framework implements is sealed: it has a
+  supertrait `Sealed` in a private module.
+- **In doubt, take what can be loosened later.** Taking `#[non_exhaustive]`
+  or a seal away breaks nobody; adding one does.
+- **A `_` arm on one of these enums does something sensible, or tells of
+  itself.** It is never empty just to satisfy the compiler.
 
 ## Deprecation
 

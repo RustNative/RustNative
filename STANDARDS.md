@@ -330,17 +330,20 @@ rather than index loops in the API.
   `Debug` (`rustnative-server` 17, `-sync` 14, `-core` 13) **[Owed]**.
 
 **API-4 — Design for additive evolution.** Public enums that may grow are
-`#[non_exhaustive]`. Traits implemented only by the framework are sealed.
+`#[non_exhaustive]`, but for those that our own crates match in full and
+where a forgotten case would be silent: `Node` and `NodeKind` are such, as a
+backend would then not draw a new kind and nobody would be told. Traits
+implemented only by the framework are sealed.
 Structs that may gain fields keep private fields and a constructor or
 builder. Handles are opaque. These choices are written in a sealing policy
-(`PLAN.md` Milestone 65, `C128`) and applied before 1.0.
-- *Why:* 220 of 257 public enums are exhaustive, `Node` and `NodeKind`
-  among them. Every node kind added under EQV-1 is therefore a breaking
-  change for any application that matches on a node. None of 71 public
-  traits is sealed, and 308 public structs expose their fields (F-38).
-- *Enforcement:* E4 with the API snapshot (CMP-2) **[Owed]**, plus E3: a
-  scan listing public enums and traits without a recorded decision
-  **[Owed]**.
+(`docs/policy/stability.md`, "What may grow") and applied before 1.0.
+- *Why:* 220 of 257 public enums were exhaustive and none of 71 public
+  traits was sealed (F-38), so every new case or method was a breaking
+  change. 308 public structs expose their fields.
+- *Enforcement:* E4 with the API snapshots and `tools/ratchets/sealing.py`,
+  which fails on a public enum or trait without a recorded decision
+  (`docs/api/sealing-audit.md`). Both run in CI's `public-api` job, which
+  does not block yet **[Owed]**, as are the structs' fields **[Owed]**.
 
 **API-5 — Results that matter cannot be ignored.** Functions whose return
 value carries the effect (builders, `Result`, handles, guards) are

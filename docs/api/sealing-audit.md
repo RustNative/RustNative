@@ -259,7 +259,7 @@ supertrait, then remove its row (`--update`).
 | `rustnative_types::geometry::LayoutDirection` | enum | exhaustive | closed: one or the other, there is no third |
 | `rustnative_types::geometry::Overflow` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |
 | `rustnative_types::geometry::SizeMode` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |
-| `rustnative_update::PayloadKind` | enum | exhaustive | matched in full by our own crates: the updater decides by it where a payload goes |
+| `rustnative_update::PayloadKind` | enum | exhaustive | matched in full by our own crates: the updater decides by it where a payload goes; a new kind is meant to break |
 | `rustnative_web::ClientLogic` | trait | open | an application's own code implements it |
 | `rustnative_web::client::ClientLogic` | trait | open | an application's own code implements it |
 | `rustnative_web::client::Navigate` | trait | open | a link, store or transport an application may bring its own of |

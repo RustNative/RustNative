@@ -149,6 +149,46 @@ and `.into()` of a text.
   "this capability is not available on this platform" everywhere.
 - A workflow step that is replayed answers with its error's text, not its type.
 
+### An enum that may grow, a trait that is ours
+
+These enums are `#[non_exhaustive]` now, so that a new case breaks nobody. A `match`
+in another crate needs a `_` arm, and a `let` on one case an `else`. Making a value is
+as before.
+
+| Crate | Enums |
+|---|---|
+| core | `AccessibleAction`, `AccessibleActionKind`, `AnimationOwner`, `BackEdge`, `Breakpoint`, `Contrast`, `Easing`, `Fill`, `GamepadAxis`, `GamepadButton`, `Gesture`, `GestureConflict`, `HostRole`, `ImageError`, `KeyNames`, `NavigationCommand`, `PermissionState`, `PointerPrecision`, `Posture`, `Priority`, `ReducedMotion`, `Relation`, `RenderCause`, `RouteError`, `RunError`, `SizeClass`, `SupervisionPolicy`, `SurfaceContent`, `SuspendRule`, `WindowMode`, `WindowPresentation`, `inspect::Origin`, `inspect::OverlayMode`, `inspect::TraceKind`, `inspect::compact::Arg`, `inspect::compact::CompactError`, `package::PackageError`, `perf::StartupPhase`, `server_fn::ServerFnError` |
+| style | `Keyword`, `Length`, `StyleProperty`, `color::ParsedColor`, `sheet::Item`, `sheet::UtilityItem` |
+| components | `ButtonVariant`, `ChartKind`, `SectionLayout`, `Tone`, `behaviour::Outcome` |
+| markup | `AttrKind`, `Constructor` |
+| data | `ConflictPolicy`, `Kind`, `MachineProblem`, `MutationError`, `NoValue`, `Rule`, `SubmitError`, `document::ExternalChange` |
+| web | `Strategy`, `capability::PermissionState`, `capability::SocketEvent`, `client::ClientMessage`, `client::IslandKind`, `client::Note`, `client::StateError`, `css::Container`, `css::Display`, `css::Flow`, `css::Layer`, `dom::Child`, `mappers::MapperMode`, `mappers::MapperTarget` |
+| web-testing | `Error` |
+| server | `Body`, `db::DbError`, `deferred::Claim`, `deploy::Target`, `jobs::ScheduleError` |
+| sync | `Access`, `ConflictPolicy`, `PullReply`, `SyncError`, `Wrote`, `bus::Refused`, `device::DevicePolicy`, `live::RenderMode`, `mqtt::Packet` |
+| durable | `RemoteState`, `Status`, `WorkerEvent`, `WorkflowError` |
+| observe | `Level`, `SpanKind` |
+| update | `Decision`, `UpdateError` |
+| headless | `QueryError` |
+| tui | `ColorDepth`, `decode::InputEvent`, `decode::MouseKind`, `decode::Reply`, `probe::ClipboardSupport`, `probe::NotificationProtocol`, `services::UrlOpener`, `term::Pushed`, `term::Signal` |
+| interop | `idl::Receiver`, `idl::Threading`, `idl::Type`, `runtime::Affinity` |
+| conformance | `mutants::Action`, `mutants::Mutation`, `services::Outcome`, `suites::read_only::Value` |
+| android | `MapperMode`, `MapperTarget` |
+| linux | `DisplayServer`, `MapperMode`, `MapperTarget`, `desktop::notifications::Delivered`, `desktop::open_uri::Opened`, `desktop::single_instance::Claim` |
+| windows | `MapperMode`, `MapperTarget`, `update::Launch` |
+
+The others are complete, or are matched in full by every backend, `Node` and
+`DrawCommand` among them: the compiler tells you of a new case.
+
+These traits are sealed. They were for the framework's own types, and nobody else can
+implement them any more:
+
+- core: `IntoChildren`, `LocalExecutor`
+- data: `FieldValue`
+- server: `Handler`; write an `async fn` of extractors, as before
+- tui: `term::Terminal`
+- web: the traits of `client::rt`
+
 ### Rust 1.91
 
 The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
