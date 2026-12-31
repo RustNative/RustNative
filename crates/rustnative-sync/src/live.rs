@@ -4516,7 +4516,8 @@ impl LiveClient {
                                 ServerFrame::Tree { .. }
                                 | ServerFrame::Acknowledged { .. }
                                 | ServerFrame::Watch { .. }
-                                | ServerFrame::Caret { .. },
+                                | ServerFrame::Caret { .. }
+                                | ServerFrame::Focus { .. },
                             )
                             | Err(_)
                                 if !welcomed => {}

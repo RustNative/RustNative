@@ -18,8 +18,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use rustnative_core::{Component, Event, Node, NodeId};
-use rustnative_sync::live::{DrainError, LiveApp, LiveClient, LiveConnect, LiveError, LiveServer};
+use rustnative_core::{Component, ComponentTree, Event, Node, NodeId};
+use rustnative_sync::live::{
+    DrainError, LiveApp, LiveClient, LiveConnect, LiveError, LiveServer, RemoteView,
+};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -405,6 +407,9 @@ async fn what_is_shown_before_a_welcome_gets_no_click_and_loses_none() {
     let (between, port) = listener().await;
     let client = LiveConnect::to(&first).instances([second.clone()]).connect().unwrap();
     until("the notes", &client, || sees(&client, "0 deleted, 0 kept")).await;
+    // Its picture, in a window of the application's.
+    let mut window = ComponentTree::new(RemoteView::new(client.clone()));
+    window.pump_tasks();
     let session = client.session();
     // Its operator took it for one of theirs.
     let wrong = format!("ws://127.0.0.1:{port}");
@@ -430,8 +435,14 @@ async fn what_is_shown_before_a_welcome_gets_no_click_and_loses_none() {
         frame("acknowledged", json!({})),
         frame("of a later build", json!({})),
         json!({ "frame": "watch", "keys": ["delete"] }),
+        json!({ "frame": "focus", "target": "delete", "from": null }),
     ];
     say_and_wait(&mut visit, &frames).await;
+    for _ in 0..20 {
+        window.pump_tasks();
+        assert_eq!(window.take_input_requests(), [], "it moved the keyboard on the real picture");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     // The person does what they are asked to, if they see it.
     let seen = sees(&client, "Continue");
     if seen {
