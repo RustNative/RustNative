@@ -14,6 +14,7 @@ use super::*;
 
 const SECOND: Duration = Duration::from_secs(1);
 const LONG: Duration = Duration::from_secs(10);
+const NEVER: Duration = Duration::from_secs(3600);
 
 enum Heard {
     Tick,
@@ -485,4 +486,57 @@ fn a_session_whose_right_was_withdrawn_ends_in_the_middle_of_what_was_begun() {
             end.recv_timeout(LONG).unwrap();
         }
     }
+}
+
+/// Says hello to `server` with `session` and `secret`, on a connection that no
+/// application let in: what it is welcomed with.
+async fn welcomed(server: &Arc<LiveServer<EndlessApp>>, session: &str, secret: &str) -> Value {
+    let (near, far) = tokio::io::duplex(1 << 16);
+    let accepting = Arc::clone(server);
+    let serving = tokio::spawn(async move { accepting.accept(far).await });
+    let role = tokio_tungstenite::tungstenite::protocol::Role::Client;
+    let mut client = WebSocketStream::from_raw_socket(near, role, None).await;
+    let hello = serde_json::json!({
+        "frame": "hello", "protocol": LIVE_PROTOCOL, "session": session, "secret": secret,
+    });
+    client.send(Message::Text(hello.to_string())).await.unwrap();
+    let told = tokio::time::timeout(LONG, client.next()).await.unwrap().unwrap().unwrap();
+    drop(client);
+    tokio::time::timeout(LONG, serving).await.unwrap().unwrap();
+    let told: Value = serde_json::from_str(told.to_text().unwrap()).unwrap();
+    assert_eq!(told["frame"], "welcome");
+    told
+}
+
+// Whose session it is, only the server says.
+#[tokio::test]
+async fn a_secret_is_only_what_the_server_sent() {
+    let server = LiveServer::new(EndlessApp, NEVER);
+    let (outbound, _frames) = async_mpsc::channel(BATCHES);
+    let visit = Visit {
+        who: "ada".to_owned(),
+        page: page(),
+        check: Box::new(|| None),
+        at: Instant::now(),
+        every: LONGEST_CHECK,
+    };
+    let arrival = Arrival {
+        attachment: 1,
+        cut: Arc::default(),
+        outbound,
+        browser: None,
+        visit: Some(visit),
+        place: Box::default(),
+    };
+    let hers = server.start_session(None, None, arrival, Services::default()).await.unwrap().id;
+    let held = server.sessions.lock().unwrap()[&hers].secret.expose().to_owned();
+    assert!(held.ends_with("ada"), "it says whose it is");
+    let other = welcomed(&server, &hers, &held).await;
+    assert_ne!(other["session"], hers.as_str(), "it is somebody else's");
+    // Each that the server makes is one it takes.
+    let own = |told: &Value, name: &str| told[name].as_str().unwrap().to_owned();
+    let (session, secret) = (own(&other, "session"), own(&other, "secret"));
+    let again = welcomed(&server, &session, &secret).await;
+    assert_eq!(own(&again, "session"), session, "its own client is sent away");
+    assert!(token().unwrap().chars().all(|digit| digit.is_ascii_hexdigit()));
 }

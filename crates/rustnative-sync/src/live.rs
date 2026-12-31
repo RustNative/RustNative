@@ -1218,6 +1218,13 @@ fn bound(secret: &str, who: &str) -> Secret<String> {
     Secret::new(if who.is_empty() { secret.to_owned() } else { format!("{secret}\n{who}") })
 }
 
+/// [`bound`] for the secret a client says it was sent. None the server sends
+/// has a line break ([`token`]), and one that has is not taken for one.
+fn claimed(secret: Option<Secret<String>>, who: &str) -> Option<Secret<String>> {
+    let secret = secret.filter(|secret| !secret.expose().contains('\n'))?;
+    Some(bound(secret.expose(), who))
+}
+
 /// The secret in [`bound`]: all of it that goes to the client, which is told
 /// nothing of who the server takes it for.
 fn unbound(bound: &Secret<String>) -> Secret<String> {
@@ -3557,7 +3564,7 @@ impl<A: LiveApp> LiveServer<A> {
         let (outbound, mut frames) = async_mpsc::channel(BATCHES);
         let place = Box::new(env.unwrap_or_default());
         let arrival = Arrival { attachment, cut: Arc::clone(cut), outbound, browser, visit, place };
-        let secret = secret.map(|secret| bound(secret.expose(), arrival.who()));
+        let secret = claimed(secret, arrival.who());
         // Only state this deployment sealed for this very session and secret
         // becomes a session's state; anything else starts fresh.
         let seal = self.seal.lock().unwrap_or_else(PoisonError::into_inner).clone();
