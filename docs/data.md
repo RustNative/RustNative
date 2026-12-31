@@ -487,7 +487,7 @@ code and the hosts' own):
 
 | | Windows (`WinHttp`) | Linux (`SoupHttp`) | Android (`AndroidHttp`) |
 |---|---|---|---|
-| Cookies an answer sets | Kept while the redirects of that one request are followed, and sent with them to every host the cookie names; then forgotten | Never kept | Never kept, unless the application sets a `CookieHandler` for its process |
+| Cookies an answer sets | Never kept | Never kept | Never kept, unless the application sets a `CookieHandler` for its process |
 | A body without a `Content-Type` | Sent without one | Sent without one | A POST, PUT or PATCH is sent as `application/x-www-form-urlencoded` |
 | Compression | Asks for none. An answer that comes compressed is handed over as it came, with its `Content-Encoding` | Asks for it, also where the request does not, and hands over the text; the answer's `Content-Encoding` stays | Asks for gzip where the request has no `Accept-Encoding`, and hands over the text without a `Content-Encoding`; where the request has one, as it came |
 | A GET or HEAD with a body | Sent | Sent | An error, and nothing is sent: Android would make a POST of it |

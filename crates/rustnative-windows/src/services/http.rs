@@ -54,7 +54,7 @@ use windows_sys::Win32::Networking::WinHttp::{
     WINHTTP_CALLBACK_STATUS_READ_COMPLETE, WINHTTP_CALLBACK_STATUS_REQUEST_ERROR,
     WINHTTP_CALLBACK_STATUS_SENDING_REQUEST, WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
     WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE, WINHTTP_DISABLE_AUTHENTICATION,
-    WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_ASYNC, WINHTTP_FLAG_SECURE,
+    WINHTTP_DISABLE_COOKIES, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_ASYNC, WINHTTP_FLAG_SECURE,
     WINHTTP_INTERNET_SCHEME_HTTPS, WINHTTP_OPTION_CLIENT_CERT_CONTEXT,
     WINHTTP_OPTION_CONNECT_TIMEOUT, WINHTTP_OPTION_CONTEXT_VALUE, WINHTTP_OPTION_DISABLE_FEATURE,
     WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, WINHTTP_OPTION_RECEIVE_TIMEOUT,
@@ -717,8 +717,10 @@ fn prepare(
     // answers no server and no proxy that asks for a sign-in: on loopback, and
     // by its documentation on the local intranet, it did so with the Windows
     // account, unasked, and where it could not send the body again the
-    // application got an error in place of the 401.
-    let off = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION;
+    // application got an error in place of the 401. Nor does it keep cookies,
+    // which are the application's: those of a redirecting answer went on to the
+    // next server, at another port of the host too.
+    let off = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION | WINHTTP_DISABLE_COOKIES;
     set_option(&handle, WINHTTP_OPTION_DISABLE_FEATURE, off)?;
     if target.secure {
         no_client_certificate(&handle)?;
@@ -1354,6 +1356,41 @@ ok",
         );
         assert!(abroad.starts_with("GET /foreign") && abroad.contains("X-Kept: yes"), "{abroad}");
         assert!(!abroad.contains("secret"), "{abroad}");
+    }
+
+    // The hosts, second pass, 5: `WinHTTP` kept the cookie of a redirecting
+    // answer and sent it on, to a server at another port too.
+    #[test]
+    fn a_cookie_a_redirect_sets_goes_nowhere() {
+        for own in [None, Some("mine=1")] {
+            let (other, foreign) = serve(1, |_, _| EMPTY.to_vec());
+            let (port, home) = serve(2, move |_, n| {
+                let to = if n == 0 {
+                    "/same".to_owned()
+                } else {
+                    format!("http://127.0.0.1:{other}/foreign")
+                };
+                format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nSet-Cookie: session=secret; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes()
+            });
+            let request = HttpRequest::get(format!("http://127.0.0.1:{port}/"));
+            let request = match own {
+                Some(cookie) => request.header("Cookie", cookie).unwrap(),
+                None => request,
+            };
+            let outcome = send("test", &CertificatePins::new(), &request);
+            let at_home = finish(port, 2, home);
+            let abroad = finish(other, 1, foreign);
+            assert_eq!(outcome.map(|response| response.status()).ok(), Some(200));
+            let cookies = |seen: &[String]| {
+                let lines = seen.iter().flat_map(|head| head.lines());
+                let cookies = lines.filter_map(|line| line.split_once(": "));
+                let cookies = cookies.filter(|(name, _)| name.eq_ignore_ascii_case("cookie"));
+                cookies.map(|(_, value)| value.to_owned()).collect::<Vec<_>>()
+            };
+            assert_eq!((at_home.len(), abroad.len()), (2, 1), "each was asked");
+            assert_eq!(cookies(&at_home), [own, own].into_iter().flatten().collect::<Vec<_>>());
+            assert_eq!(cookies(&abroad), [""; 0], "another origin");
+        }
     }
 
     #[test]

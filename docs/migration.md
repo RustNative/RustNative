@@ -799,6 +799,12 @@ framework's own tables from before with other columns is refused
   tray host has taken the icon. Handle it there, or pass `|_| {}` to go without.
 - An answer that breaks off is an error on Windows, where the part that came was
   handed on. On Linux a request's own `User-Agent` goes out alone.
+- **On Windows, a cookie that an answer sets** is no longer sent with the request
+  its redirect leads to. So a sign-in that answered 303 with a cookie ended on the
+  signed-in page there, and on no other host. Send such a
+  request with `Redirects::Stop`, keep the cookie of its answer, and put it on the
+  request that `HttpRequest::redirected` makes of the two. A `Cookie` you set goes
+  along on the same origin and stays behind on another, as before.
 
 ### An application that updates itself
 

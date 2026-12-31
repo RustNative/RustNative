@@ -696,6 +696,9 @@ pub const PARTS: &[Part] = &[
             ),
             ask("an answer that breaks off is an error on Windows"),
             ask("on Linux a request's own `User-Agent` goes out alone"),
+            ask(
+                "on Windows a cookie that a redirecting answer sets is not sent on with the next request",
+            ),
         ],
     },
     Part {
