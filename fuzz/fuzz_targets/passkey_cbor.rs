@@ -29,7 +29,7 @@ fuzz_target!(|data: &[u8]| {
     }
     let passkeys = Passkeys::new("example.com", "https://example.com");
     let session = Session::default();
-    let challenge = passkeys.start_registration(&session, b"ada");
+    let challenge = passkeys.start_registration(&session, b"ada").expect("it is kept in memory");
     let client = serde_json::json!({
         "type": "webauthn.create",
         "challenge": challenge,
