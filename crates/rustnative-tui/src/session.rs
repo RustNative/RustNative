@@ -165,6 +165,7 @@ impl From<io::Error> for SessionError {
 
 /// The capabilities a terminal session realizes, given what the terminal
 /// answered (`PLAN.md` Milestone 38's list; `docs/tui.md`).
+#[doc(hidden)]
 #[must_use]
 pub fn capabilities_for(profile: &TerminalProfile) -> PlatformCapabilities {
     let mut set = vec![
@@ -393,6 +394,7 @@ impl<T: Terminal> Session<T> {
     }
 
     /// What is known about the terminal.
+    #[doc(hidden)]
     pub const fn profile(&self) -> &TerminalProfile {
         &self.profile
     }
@@ -714,6 +716,7 @@ impl<T: Terminal> Session<T> {
     }
 
     /// Handles what a wait found.
+    #[doc(hidden)]
     pub fn handle(&mut self, readiness: Readiness) {
         if readiness.resized {
             self.contained(Self::resized);
