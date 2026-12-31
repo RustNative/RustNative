@@ -464,6 +464,11 @@ impl std::fmt::Debug for SessionInfo {
 /// they are, and the reason is logged. It is asked on the request's own task
 /// and is not async: answer from memory, or give what waits for a database a
 /// time limit of its own.
+///
+/// Judge by the session's id, by when it was issued, by who is signed in, or
+/// by what the server itself keeps. The other values are kept in the cookie
+/// alone, and the browser may send an older one. To end a session from a
+/// handler, call [`Session::clear`].
 pub type Revocation = Arc<dyn Fn(&SessionInfo) -> Result<bool, ServerError> + Send + Sync>;
 
 impl FromRequest for Session {

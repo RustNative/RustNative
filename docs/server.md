@@ -433,6 +433,9 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
   The same goes for an error of a `Revocation`, whose answer is always `503`.
   `end` is async, and an answer that ends a session waits for it: a store of
   your own needs `#[async_trait::async_trait]` and `async fn end` (`L9-F40`).
+- Let a `Revocation` judge by the session's id, its issue time or its principal, or
+  by what the server itself keeps. The other values are kept in the cookie alone, and
+  the browser may send an older one. A handler ends a session with `Session::clear`.
 - A write repeated with its `Idempotency-Key` gets `409` instead of the first
   answer when that one set a cookie on a success, was a redirect, or had been
   made a `5xx` by `after`. Decide by `x-rn-first-status`, not by the body's
