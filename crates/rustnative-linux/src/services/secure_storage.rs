@@ -568,38 +568,114 @@ mod tests {
         }
     }
 
+    /// The folder of the keyring that is to answer as `service`.
+    fn home_of(service: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("rustnative-keyring-{}-{service}", std::process::id()))
+    }
+
     /// A real GNOME Keyring on the test's private bus, its login keyring
     /// created and unlocked with a throwaway password in a scratch home.
-    fn keyring() -> Option<Daemon> {
+    fn keyring() -> Result<Option<Daemon>, String> {
+        let mut program = std::process::Command::new("gnome-keyring-daemon");
+        program.args(["--foreground", "--unlock", "--components=secrets"]);
+        start(program, SERVICE, Duration::from_secs(60))
+    }
+
+    /// Starts `program` and waits until its default keyring answers as
+    /// `service`. `None` if there is no such program, which is all that a test
+    /// may skip for; the error says what else went wrong.
+    fn start(
+        mut program: std::process::Command,
+        service: &'static str,
+        limit: Duration,
+    ) -> Result<Option<Daemon>, String> {
         use std::io::Write as _;
-        let home = std::env::temp_dir().join(format!("rustnative-keyring-{}", std::process::id()));
+        // The person's own, say: the test would write to it.
+        if Session::open(service).is_ok() {
+            return Err("a keyring answers already; run under tools/linux-session.sh".to_owned());
+        }
+        let home = home_of(service);
         #[expect(
             clippy::let_underscore_must_use,
             reason = "best-effort cleanup: the path may already be gone"
         )]
         let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).ok()?;
+        std::fs::create_dir_all(&home).map_err(|e| format!("the keyring has no folder: {e}"))?;
         let mut daemon = Daemon { home: home.clone(), child: None };
-        let child = std::process::Command::new("gnome-keyring-daemon")
-            .args(["--foreground", "--unlock", "--components=secrets"])
+        let said = home.join("stderr");
+        let stderr =
+            std::fs::File::create(&said).map_err(|e| format!("the keyring has no stderr: {e}"))?;
+        let child = program
             .env("HOME", &home)
             .env("XDG_DATA_HOME", home.join("data"))
             .env("XDG_RUNTIME_DIR", &home)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .ok()?;
-        daemon.child.insert(child).stdin.take()?.write_all(b"test-only-password").ok()?;
-        // Ready once the default keyring answers.
-        let until = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < until {
-            if Session::open(SERVICE).and_then(|session| session.collection()).is_ok() {
-                return Some(daemon);
+            .stderr(stderr)
+            .spawn();
+        let child = match child {
+            Ok(child) => daemon.child.insert(child),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("the keyring cannot be started: {error}")),
+        };
+        // One that has ended takes none, and is found below.
+        let password = child.stdin.take().map(|mut stdin| stdin.write_all(b"test-only-password"));
+        let until = Instant::now() + limit;
+        let why = loop {
+            if Session::open(service).and_then(|session| session.collection()).is_ok() {
+                return Ok(Some(daemon));
             }
-            std::thread::sleep(Duration::from_millis(100));
+            match child.try_wait() {
+                Ok(None) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Ok(None) => break format!("the keyring runs, but did not answer in {limit:?}"),
+                Ok(Some(status)) => {
+                    break format!("the keyring ended before it answered, {status}");
+                }
+                Err(error) => break format!("whether the keyring runs is not known: {error}"),
+            }
+        };
+        let said = std::fs::read_to_string(&said).unwrap_or_else(|error| error.to_string());
+        Err(format!("{why}; it was given its password: {password:?}; it said: {said}"))
+    }
+
+    // All were skipped as "not installed"; only the first one is.
+    #[test]
+    fn a_keyring_that_is_there_and_does_not_answer_is_no_reason_to_skip() {
+        use std::process::Command;
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+            crate::skip::skip("no session bus (run under tools/linux-session.sh)");
+            return;
         }
-        None
+        let shell = |script: &str| {
+            let mut shell = Command::new("sh");
+            shell.args(["-c", script]);
+            shell
+        };
+        let (long, short) = (Duration::from_secs(60), Duration::from_millis(300));
+        let folder = Command::new(std::env::temp_dir());
+        let cases: [(_, _, _, &[&str]); 4] = [
+            ("dev.rustnative.KeyringMissing", Command::new("rustnative-no-keyring"), long, &[]),
+            ("dev.rustnative.KeyringNoProgram", folder, long, &["cannot be started"]),
+            (
+                "dev.rustnative.KeyringEnds",
+                shell("echo made up >&2; exit 3"),
+                long,
+                &["ended before it answered, exit status: 3", "it said: made up"],
+            ),
+            ("dev.rustnative.KeyringSilent", shell("exec sleep 60"), short, &["did not answer"]),
+        ];
+        for (service, program, limit, why) in cases {
+            let missing = start(program, service, limit).map(|daemon| daemon.is_none());
+            if why.is_empty() {
+                assert_eq!(missing, Ok(true), "{service}");
+            } else {
+                let said = missing.expect_err(service);
+                assert!(why.iter().all(|why| said.contains(why)), "{service}: {said}");
+            }
+            assert!(!home_of(service).exists(), "{service}: its folder is left");
+        }
     }
 
     // Task 6.5
@@ -924,7 +1000,7 @@ mod tests {
             crate::skip::skip("no session bus (run under tools/linux-session.sh)");
             return;
         }
-        let Some(daemon) = keyring() else {
+        let Some(daemon) = keyring().unwrap_or_else(|why| panic!("{why}")) else {
             crate::skip::skip("gnome-keyring-daemon is not installed");
             return;
         };
