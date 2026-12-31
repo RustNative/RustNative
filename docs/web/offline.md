@@ -46,11 +46,17 @@ Migration, 2026-12: only what the handler read counted, and `headers` and
 with `into`.
 
 The start address and the pages of `precache` are kept as the worker installs,
-if they are marked so. They stay when the first page through the worker says
-that it is the same person, or the pages are the same for everybody (they name
-nobody), and go when the person changes, with every other page kept: after
-somebody signs in or out, a page works offline once it has been visited again.
-A kept page that names another person than the one who is known is not shown.
+if they are marked so, and stay for whoever they name (or for everybody, if they
+name nobody). When the person changes every kept page goes, and the worker
+fetches these again, each once, for whoever is there now: a page that person
+visited before works offline again only after another visit. Signing out is a
+change too: the same addresses are fetched as the browser asks for them signed
+out, and kept if the server marks them then. Nothing waits for these fetches.
+One that fails is not repeated: the page is kept when it is next visited, or
+after the next change. A kept page that names another person than the one who is
+known is not shown. Without the framework's sessions or bearer tokens a person is
+told by the request's cookies, so each cookie that changes is a change of person
+and fetches the pages again; list few pages there, or use `Sessions`.
 Migration, 2026-12: they went with the first page through the worker. A worker
 from before that has no note that nobody was known, so its pages go once more.
 

@@ -410,7 +410,7 @@ fn the_start_page_and_the_precached_ones_open_offline_without_a_visit() {
 }
 
 // L7-F24, L7-F7: the pages kept at install are the first person's too; the
-// next one to sign in meets none that were kept before.
+// next one to sign in has them anew, and meets none the first one visited.
 #[test]
 fn the_next_person_meets_no_page_that_was_kept_for_the_first() {
     let _alone = one_at_a_time();
@@ -437,8 +437,11 @@ fn the_next_person_meets_no_page_that_was_kept_for_the_first() {
     page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
     assert_eq!(offline(["/", "/tinted", "/visited"]), [true; 3], "Alice's");
 
+    let marked = "caches.match('/tinted').then((kept) => kept?.headers.get('x-rn-owner') ?? '')";
+    let of_alice = page.eval(marked).unwrap();
     controlled_as(&page, &origin, "bob");
-    assert_eq!(offline(["/", "/tinted", "/visited"]), [true, false, false], "Bob's");
+    page.wait_until(&format!("{marked}.then((of) => of && of !== {of_alice})"), WAIT).unwrap();
+    assert_eq!(offline(["/", "/tinted", "/visited"]), [true, true, false], "Bob's");
 }
 
 // L7-F7, found by its review: a page kept as the worker installed, signed out,
@@ -466,12 +469,15 @@ fn a_page_kept_before_somebody_signed_in_takes_nothing_of_theirs() {
     ready();
     page.click("#i0-add").unwrap();
     page.wait_until("document.getElementById('i0-count').textContent === '1'", WAIT).unwrap();
+    // Alice's by now.
+    page.wait_until("caches.match('/tinted')", WAIT).unwrap();
 
     page.set_offline_everywhere(true).unwrap();
     page.goto(&format!("{origin}/tinted")).unwrap();
     // The page that says there is no network has no runtime.
     let over = "!document.getElementById('rn-data') || document.documentElement.hasAttribute('data-rn-ready')";
     page.wait_until(over, WAIT).unwrap();
+    assert_eq!(page.eval("Boolean(document.getElementById('rn-data'))").unwrap(), true);
     page.set_offline_everywhere(false).unwrap();
     page.goto(&format!("{origin}/kept")).unwrap();
     ready();

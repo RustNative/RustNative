@@ -35,6 +35,22 @@ function keepable(response) {
   return response.ok && response.headers.get("x-rn-offline") === "keep";
 }
 
+/// Keeps the start address and the precached pages where the navigation
+/// fallback looks (`L7-F24`): each answer the server marks and `ours` takes,
+/// asked right before it is kept.
+/** @param {(response: Response) => boolean} ours @param {AbortSignal} [signal] */
+async function keepPages(ours, signal) {
+  for (const path of KEEP) {
+    try {
+      const response = await fetch(BASE + path, { credentials: "same-origin", signal });
+      if (!keepable(response)) continue;
+      const pages = await caches.open(PAGES);
+      // Anew: a browser refuses one that was redirected as a page.
+      if (ours(response)) await pages.put(BASE + path, new Response(response.body, response));
+    } catch (_) { /* kept when it is next visited */ }
+  }
+}
+
 worker.addEventListener("install", (event) => {
   // The new build waits until the page applies it (`rn:update`).
   event.waitUntil((async () => {
@@ -43,20 +59,14 @@ worker.addEventListener("install", (event) => {
     const nobody = await store("meta", "readonly", (meta) => meta.get("owner")).then((owner) => owner === undefined, () => false);
     if (nobody) await caches.delete(PAGES);
     await (await caches.open(ASSETS)).addAll(PRECACHE.map((path) => BASE + path));
-    // The start address and the precached pages, where the navigation
-    // fallback looks (`L7-F24`), and whom they name: who is signed in now.
+    // Whom they name: who is signed in now.
     /** @type {string[]} */
     const names = [];
-    const pages = await caches.open(PAGES);
-    for (const path of KEEP) {
-      try {
-        const response = await fetch(BASE + path, { credentials: "same-origin" });
-        const owner = response.headers.get("x-rn-owner");
-        if (owner !== null) names.push(owner);
-        // Anew: a browser refuses one that was redirected as a page.
-        if (keepable(response)) await pages.put(BASE + path, new Response(response.body, response));
-      } catch (_) { /* kept when it is next visited */ }
-    }
+    await keepPages((response) => {
+      const owner = response.headers.get("x-rn-owner");
+      if (owner !== null) names.push(owner);
+      return true;
+    });
     if (nobody) await noteNobody(names).catch(() => { /* they go with the first person */ });
   })());
 });
@@ -72,11 +82,11 @@ worker.addEventListener("activate", (event) => {
 
 worker.addEventListener("message", (event) => {
   if (event.data === "rn:apply-update") worker.skipWaiting();
-  if (event.data === "rn:replay") event.waitUntil(replay());
+  if (event.data === "rn:replay") event.waitUntil(replay().then(() => refilled));
 });
 
 worker.addEventListener("sync", (/** @type {any} */ event) => {
-  if (event.tag === "rn-calls") event.waitUntil(replay());
+  if (event.tag === "rn-calls") event.waitUntil(replay().then(() => refilled));
 });
 
 /// Whether a framework's file is kept for good. The file says so itself: one
@@ -119,7 +129,7 @@ worker.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== worker.location.origin || !url.pathname.startsWith(`${BASE}/`)) return;
   if (request.method === "POST" && url.pathname.startsWith(`${BASE}/_fn/`)) {
-    event.respondWith(call(request));
+    event.respondWith(call(request, event));
     return;
   }
   if (request.method !== "GET") return;
@@ -147,7 +157,9 @@ worker.addEventListener("fetch", (event) => {
           || (await caches.match(BASE + OFFLINE, { cacheName: ASSETS }))
           || Response.error();
       }
-      if (await owned(response) && keepable(response)) event.waitUntil(put(PAGES, request, response.clone()));
+      const known = await owned(response);
+      event.waitUntil(refilled);
+      if (known && keepable(response)) event.waitUntil(put(PAGES, request, response.clone()));
       return response;
     })());
   }
@@ -209,7 +221,8 @@ async function putBack(call) {
 /// Notes the owner the server named on `response` (who is signed in).
 /// When it changes, the pages kept for the previous owner and the calls
 /// queued under any other owner are dropped: signing out clears both. The
-/// first owner after an install is no change (`firstOwner`).
+/// pages kept at install are then fetched again (`refill`). The first owner
+/// after an install is no change (`firstOwner`).
 /// Whether it could: a storage that fails takes no answer from the page, but
 /// nothing may be kept then, for nobody can say whose it is, and the pages
 /// kept before are dropped.
@@ -221,7 +234,7 @@ async function owned(response) {
     await own(owner);
     return true;
   } catch (_) {
-    await caches.delete(PAGES).catch(() => false);
+    await dropPages().catch(() => false);
     return false;
   }
 }
@@ -263,12 +276,48 @@ function firstOwner(owner) {
   });
 }
 
+/// The fetches for the last person who came, and when they are over. They
+/// hold up nothing: whoever has an event keeps the worker awake for them.
+let round = new AbortController();
+let refilled = Promise.resolve();
+
+/// Drops the kept pages, and what is still on its way for whose they were.
+function dropPages() {
+  round.abort();
+  return caches.delete(PAGES);
+}
+
+/// Gets the pages kept at install again, for the person who came. An answer
+/// is kept only while that person is the last who came, and if it names
+/// nobody else: the browser may have the next one's cookies by then. One that
+/// names nobody is the same for everybody.
 /** @param {string} owner */
-async function own(owner) {
+function refill(owner) {
+  round = new AbortController();
+  const { signal } = round;
+  refilled = keepPages((response) => !signal.aborted && (response.headers.get("x-rn-owner") ?? owner) === owner, signal);
+}
+
+/// One change after another, in the order their answers came: of two pages
+/// that load at once with the same person, the second finds the person known.
+/// One that a storage holds up holds up those behind it for five seconds and
+/// not for good.
+let owning = Promise.resolve();
+/** @param {string} owner */
+function own(owner) {
+  const changed = owning.then(() => change(owner));
+  let late = 0;
+  owning = Promise.race([changed, new Promise((over) => { late = setTimeout(over, 5000); })])
+    .catch(() => { /* `owned` hears of it */ }).then(() => clearTimeout(late));
+  return changed;
+}
+
+/** @param {string} owner */
+async function change(owner) {
   if (await store("meta", "readonly", (meta) => meta.get("owner")) === owner) return;
   // The pages kept at install stay for the first person (`L7-F24`).
   if (await firstOwner(owner)) return;
-  await caches.delete(PAGES);
+  await dropPages();
   await store("calls", "readwrite", (calls) => {
     const cursor = calls.openCursor();
     cursor.onsuccess = () => {
@@ -280,6 +329,7 @@ async function own(owner) {
     return null;
   });
   await store("meta", "readwrite", (meta) => meta.put(owner, "owner"));
+  refill(owner);
 }
 
 /** @param {number} status @param {string} error @param {boolean} queued */
@@ -299,13 +349,14 @@ function answer(status, error, queued) {
 /// known now, and while fewer than `LIMIT` wait; otherwise it is answered
 /// `503` unqueued. Any other answer that came is handed back, whatever the
 /// storage does: the call may have run.
-/** @param {Request} request */
-async function call(request) {
+/** @param {Request} request @param {ExtendableEvent} event */
+async function call(request, event) {
   const copy = request.clone();
   let response = null;
   try { response = await fetch(request); } catch (_) { /* no network */ }
   if (response !== null) {
     const known = await owned(response);
+    event.waitUntil(refilled);
     if (!known || response.status !== 409 || !response.headers.has("retry-after")) return response;
   }
   try { return await keep(copy, response); } catch (_) { return response ?? unsent(); }

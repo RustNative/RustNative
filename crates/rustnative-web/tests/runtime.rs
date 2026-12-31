@@ -974,8 +974,9 @@ process.stdout.write(JSON.stringify(out));
 }
 
 /// The worker an application is served, in Node, before a server the test
-/// writes (`pages`: a path's text, headers and status) and the caches and
-/// the database a browser has. `offline` takes the network away.
+/// writes (`pages`: a path's text, headers and status, or what gives them) and
+/// the caches and the database a browser has. `offline` takes the network
+/// away, `asked` is what the worker asked for by itself.
 const SERVED_WORKER: &str = r#"
 import { readFileSync } from "node:fs";
 const input = JSON.parse(readFileSync(process.argv[2], "utf8"));
@@ -983,6 +984,7 @@ const at = (request) => new URL(request.url ?? request, "https://example.test");
 const handlers = {};
 const pages = {};
 const sent = [];
+const asked = [];
 let offline = false;
 globalThis.self = {
   location: at("/_rn/sw.js"),
@@ -993,7 +995,13 @@ globalThis.self = {
 globalThis.fetch = async (request, init) => {
   if (offline) throw new TypeError("no network");
   if (init?.method === "POST") sent.push(init.body);
-  const [text, headers, status] = pages[at(request).pathname] ?? ["an asset", {}, 200];
+  const path = at(request).pathname, page = pages[path], signal = init?.signal;
+  const lost = new Promise((_, fail) => signal?.addEventListener("abort", () => fail(signal.reason)));
+  lost.catch(() => {});
+  signal?.throwIfAborted();
+  if (typeof request === "string" && !init?.method) asked.push(path);
+  const answer = typeof page === "function" ? Promise.race([page(), lost]) : page;
+  const [text, headers, status] = (await answer) ?? ["an asset", {}, 200];
   return new Response(text, { headers, status });
 };
 const kept = new Map();
@@ -1062,19 +1070,20 @@ const event = async (type, fields = {}) => {
   await handlers[type]({ ...fields, waitUntil: (work) => waits.push(work) });
   await Promise.all(waits);
 };
-const ask = async (request) => {
+/// The answer, and what the worker is kept awake for after it.
+const answered = async (request) => {
   let answer;
   const waits = [];
   handlers.fetch({ request, respondWith: (response) => { answer = response; }, waitUntil: (work) => waits.push(work) });
-  const response = await answer;
-  await Promise.all(waits);
+  return [await answer, () => Promise.all(waits)];
+};
+const ask = async (request) => {
+  const [response, rest] = await answered(request);
+  await rest();
   return response;
 };
-const visit = async (path) => {
-  const request = new Request(at(path));
-  Object.defineProperty(request, "mode", { value: "navigate" });
-  return (await ask(request)).text();
-};
+const navigation = (path) => Object.defineProperty(new Request(at(path)), "mode", { value: "navigate" });
+const visit = async (path) => (await ask(navigation(path))).text();
 "#;
 
 /// [`SERVED_WORKER`]'s input: the worker of an application that keeps
@@ -1145,12 +1154,17 @@ const keep = { "x-rn-offline": "keep" };
 const adas = { ...keep, "x-rn-owner": "ada" };
 const bobs = { ...keep, "x-rn-owner": "bob" };
 Object.assign(pages, {
-  "/": ["start", keep, 200],
-  "/about": ["about", keep, 200],
   "/ada": ["Ada was here", adas, 200],
   "/ada/2": ["Ada was here too", adas, 200],
   "/bob": ["Bob was here", bobs, 200],
 });
+/// The server has the pages of the install no more: any that are there are
+/// the ones that were kept then.
+const install = async () => {
+  Object.assign(pages, { "/": ["start", keep, 200], "/about": ["about", keep, 200] });
+  await event("install");
+  pages["/"] = pages["/about"] = ["gone", {}, 404];
+};
 const fresh = () => { kept.clear(); calls.clear(); meta.clear(); };
 const held = () => [...(kept.get("rn-pages-b")?.keys() ?? [])].sort();
 const tell = (value) => process.stdout.write(JSON.stringify(value));
@@ -1174,7 +1188,7 @@ fn what_the_install_kept_stays_for_the_first_person_and_for_no_other() {
     let Some(told) = first_owner(
         r#"
 fresh();
-await event("install");
+await install();
 const out = [[held(), Object.fromEntries(meta)]];
 for (const path of ["/ada", "/ada/2", "/bob", "/ada"]) {
   await visit(path);
@@ -1215,7 +1229,7 @@ const cases = {
 };
 for (const [name, change] of Object.entries(cases)) {
   fresh();
-  await event("install");
+  await install();
   change();
   await visit("/ada");
   out[name] = [held(), meta.get("owner")];
@@ -1227,7 +1241,7 @@ for (const [name, early] of [["no storage", true], ["no storage for the note", f
   fresh();
   refused = early;
   globalThis.fetch = async (...given) => { refused = true; return served(...given); };
-  await event("install");
+  await install();
   const before = [held(), meta.size];
   globalThis.fetch = served;
   refused = false;
@@ -1352,16 +1366,20 @@ tell(out);
     );
 }
 
-/// L7-F7: the note is taken once, however many pages load at the same time.
+/// L7-F7: the note is taken once, however many pages load at the same time,
+/// also in two workers, which know nothing of each other but the database.
 #[test]
 fn of_two_people_at_once_only_one_is_the_first() {
     let Some(told) = first_owner(
         r#"
 const out = [];
+const one = handlers.fetch;
+new Function(input.worker)();
+const two = handlers.fetch;
 for (const both of [["/ada", "/bob"], ["/bob", "/ada"], ["/ada", "/ada/2"]]) {
   fresh();
-  await event("install");
-  await Promise.all(both.map(visit));
+  await install();
+  await Promise.all(both.map((path, at) => { handlers.fetch = [one, two][at]; return visit(path); }));
   out.push([held().filter((path) => path === "/" || path === "/about"), meta.get("owner")]);
 }
 tell(out);
@@ -1380,6 +1398,7 @@ fn an_install_says_that_nobody_is_known_only_of_pages_of_its_own() {
     let Some(told) = first_owner(
         r#"
 const out = [];
+Object.assign(pages, { "/": ["start", keep, 200], "/about": ["about", keep, 200] });
 for (const owner of [undefined, "ada"]) {
   fresh();
   if (owner) meta.set("owner", owner);
@@ -1406,6 +1425,272 @@ tell(out);
             [["/", "/about"], { "owner": "ada" }],
         ])
     );
+}
+
+/// [`FIRST_OWNER`] with a server that knows who is signed in (`who`): Ada was
+/// there first, and the worker has the pages kept at install.
+const NEXT_OWNER: &str = r#"
+let who = "ada";
+const here = (text) => () => [`${text} for ${who}`, { ...keep, "x-rn-owner": who }, 200];
+Object.assign(pages, { "/in": here("in"), "/in/2": here("in"), "/": here("start"), "/about": here("about") });
+const texts = () => Object.fromEntries([...(kept.get("rn-pages-b") ?? [])].map(([path, [text]]) => [path, text]).sort());
+/// Until all that can go on has.
+const settle = async () => { for (let i = 0; i < 80; i += 1) await new Promise((next) => setImmediate(next)); };
+/// Holds `path`'s next answer, made for who is signed in now, until it is let go.
+const hold = (path) => {
+  const page = pages[path];
+  let go;
+  const gone = new Promise((next) => { go = next; });
+  pages[path] = async () => { pages[path] = page; const made = page(); await gone; return made; };
+  return go;
+};
+fresh();
+await event("install");
+asked.length = 0;
+await visit("/in");
+"#;
+
+/// What `script` tells after [`NEXT_OWNER`], or `None` without node.
+fn next_owner(script: &str) -> Option<Value> {
+    first_owner(&[NEXT_OWNER, script].concat())
+}
+
+/// L7-F24: signing in is a change of person too, and took the pages kept at
+/// install with it. They are fetched again for whoever came, once.
+#[test]
+fn the_pages_kept_at_install_are_fetched_again_for_the_next_person() {
+    let Some(told) = next_owner(
+        r#"
+const out = {};
+const told = (name) => { out[name] = [asked.splice(0), texts()]; };
+told("first");
+// Signed out as it installs, and signed in before the next page.
+fresh();
+who = "";
+await event("install");
+asked.length = 0;
+who = "ada";
+await visit("/in");
+told("first, signed in since");
+who = "bob";
+await visit("/in");
+told("signed in");
+await visit("/in");
+told("again");
+who = "";
+await visit("/in");
+told("signed out");
+// Said by the answer of a server call, and of one that waited.
+who = "bob";
+pages["/_fn/save"] = () => ["{}", { "x-rn-owner": who }, 200];
+await ask(new Request(at("/_fn/save"), { method: "POST", body: "1" }));
+told("by a server call");
+globalThis.setTimeout = () => 0;
+for (const [next, type, fields] of [["cy", "message", { data: "rn:replay" }], ["dee", "sync", { tag: "rn-calls" }]]) {
+  offline = true;
+  await ask(new Request(at("/_fn/save"), { method: "POST", body: "2", headers: { "idempotency-key": next } }));
+  offline = false;
+  who = next;
+  // The worker is kept awake until the last of them has come.
+  const go = hold("/about");
+  const done = event(type, fields);
+  await settle();
+  go();
+  await done;
+  told(`by one that waited for a ${type}`);
+}
+tell(out);
+"#,
+    ) else {
+        return;
+    };
+    let both = json!(["/", "/about"]);
+    let of = |who: &str| json!({ "/": format!("start for {who}"), "/about": format!("about for {who}") });
+    let and_in = |who: &str| {
+        let mut pages = of(who);
+        pages["/in"] = format!("in for {who}").into();
+        pages
+    };
+    assert_eq!(
+        told,
+        json!({
+            "first": [[], and_in("ada")],
+            "first, signed in since": [both, and_in("ada")],
+            "signed in": [both, and_in("bob")],
+            "again": [[], and_in("bob")],
+            "signed out": [both, and_in("")],
+            "by a server call": [both, of("bob")],
+            "by one that waited for a message": [both, of("cy")],
+            "by one that waited for a sync": [both, of("dee")],
+        })
+    );
+}
+
+/// L7-F7: what is still on its way for one person is not kept for the next,
+/// whether the worker knows of the change by then or only the server does.
+#[test]
+fn a_page_fetched_for_one_person_is_not_kept_for_the_next() {
+    let Some(told) = next_owner(
+        r#"
+const out = {};
+// Somebody else comes while an answer is on its way.
+asked.length = 0;
+let go = hold("/");
+who = "bob";
+let [, rest] = await answered(navigation("/in"));
+await settle();
+who = "";
+pages["/"] = pages["/about"] = ["gone", {}, 404];
+await visit("/in");
+go();
+await rest();
+out["on its way"] = [asked.splice(0), texts()];
+
+// And as it is about to be kept.
+const open = caches.open;
+let opened;
+const opening = new Promise((next) => { opened = next; });
+Object.assign(pages, { "/": here("start") });
+who = "bob";
+caches.open = async (name) => { if (name === "rn-pages-b") await opening; return open(name); };
+[, rest] = await answered(navigation("/in"));
+await settle();
+who = "";
+pages["/"] = ["gone", {}, 404];
+caches.open = open;
+const next = await answered(navigation("/in"));
+await settle();
+opened();
+await Promise.all([rest(), next[1]()]);
+out["about to be kept"] = Object.keys(texts());
+
+// The server knows of somebody the worker has not heard of yet. A page that
+// names nobody is everybody's.
+pages["/in"] = ["in for bob", { ...keep, "x-rn-owner": "bob" }, 200];
+who = "cy";
+pages["/"] = here("start");
+pages["/about"] = ["about us", keep, 200];
+await visit("/in");
+out["not known yet"] = texts();
+
+// The storage fails for the next one: nothing is kept, not for the last either.
+pages["/in"] = here("in");
+go = hold("/");
+who = "dee";
+[, rest] = await answered(navigation("/in"));
+await settle();
+refused = true;
+who = "eve";
+await visit("/in");
+go();
+await rest();
+out["no storage"] = texts();
+refused = false;
+await visit("/in");
+out["after it"] = Object.keys(texts());
+tell(out);
+"#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        told,
+        json!({
+            "on its way": [["/", "/", "/about"], { "/in": "in for " }],
+            "about to be kept": ["/in"],
+            "not known yet": { "/about": "about us", "/in": "in for bob" },
+            "no storage": {},
+            "after it": ["/", "/about", "/in"],
+        })
+    );
+}
+
+/// L7-F7: whoever answers last is who is there, however quickly people change.
+#[test]
+fn quick_changes_of_person_end_with_the_last_ones_pages() {
+    let Some(told) = next_owner(
+        r#"
+const visits = [];
+for (who of ["bob", "ada"]) { visits.push(visit("/in")); await new Promise((next) => setImmediate(next)); }
+await Promise.all(visits);
+const out = [meta.get("owner"), texts()];
+// A storage that answers nothing about Bob holds up his page, and Cy's for
+// five seconds.
+let timers = [];
+globalThis.setTimeout = (run, wait) => { const timer = [run, wait]; timers.push(timer); return timer; };
+globalThis.clearTimeout = (timer) => { timers = timers.filter((each) => each !== timer); };
+const drop = caches.delete;
+caches.delete = () => new Promise(() => {});
+who = "bob";
+visit("/in");
+await settle();
+caches.delete = drop;
+who = "cy";
+const page = visit("/in");
+await settle();
+const waits = timers.map(([, wait]) => wait);
+for (const [run] of timers) run();
+out.push(await page, meta.get("owner"), waits, timers);
+tell(out);
+"#,
+    ) else {
+        return;
+    };
+    let ada = json!({ "/": "start for ada", "/about": "about for ada", "/in": "in for ada" });
+    assert_eq!(told, json!(["ada", ada, "in for cy", "cy", [5000, 5000], []]));
+}
+
+/// L7-F24: the person's own page waits for none of it, two pages at once ask
+/// once, and what fails is not asked for again before somebody else comes.
+#[test]
+fn the_pages_fetched_again_hold_up_nothing_and_are_asked_for_once() {
+    let Some(told) = next_owner(
+        r#"
+const out = {};
+let go = hold("/");
+who = "bob";
+const [page, rest] = await answered(navigation("/in"));
+out["the page came first"] = [await page.text(), asked.length];
+go();
+await rest();
+asked.length = 0;
+
+who = "cy";
+await Promise.all(["/in", "/in/2"].map(visit));
+out["two at once"] = [asked.splice(0), Object.keys(texts())];
+
+// No network but for the page itself.
+who = "bob";
+const works = [pages["/"], pages["/about"]];
+pages["/"] = pages["/about"] = async () => { throw new TypeError("no network"); };
+await visit("/in");
+await visit("/in");
+await settle();
+out["no network"] = [asked.splice(0), Object.keys(texts())];
+// It goes in the middle: what came by then is there.
+who = "dee";
+pages["/"] = works[0];
+await visit("/in");
+out["half of it"] = [asked.splice(0), Object.keys(texts()), meta.get("owner")];
+[pages["/"], pages["/about"]] = works;
+await visit("/in");
+out["the same person"] = asked.splice(0);
+who = "cy";
+await visit("/in");
+out["the next"] = [asked.splice(0), Object.keys(texts())];
+tell(out);
+"#,
+    ) else {
+        return;
+    };
+    let both = json!(["/", "/about"]);
+    assert_eq!(told["the page came first"][0], "in for bob");
+    assert!(told["the page came first"][1].as_u64() <= Some(1), "{told}");
+    assert_eq!(told["two at once"], json!([both, ["/", "/about", "/in", "/in/2"]]));
+    assert_eq!(told["no network"], json!([both, ["/in"]]));
+    assert_eq!(told["half of it"], json!([both, ["/", "/in"], "dee"]));
+    assert_eq!(told["the same person"], json!([]));
+    assert_eq!(told["the next"], json!([both, ["/", "/about", "/in"]]));
 }
 
 /// L7-F6: a call made offline is dropped unsent once its lifetime is over,
