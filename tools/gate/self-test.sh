@@ -337,6 +337,10 @@ FAKE
     [[ "$said" == *"2 of 3 mutants were not reached"* ]] || fail "mutants.sh: does not say how many it did not reach: $said"
     said="$(part "" 0)" && [[ "$said" == *"no mutant in what changed"* ]] || fail "mutants.sh: a change without a mutant: $said"
     part "" 4 > /dev/null && fail "mutants.sh: is green where the tests fail without a mutant"
+    grep -q '^| a 0/2 | NO mutant was tried: the tests are red without one |$' "$at/run/summary" ||
+        fail "mutants.sh: does not say in the summary that it tried no mutant"
+    part "" 70 > /dev/null && fail "mutants.sh: is green where cargo-mutants fails"
+    grep -q 'NO mutant was tried: cargo-mutants ended with 70' "$at/run/summary" || fail "mutants.sh: does not say how it ended"
     part "" 0 124 > /dev/null && fail "mutants.sh: is green where the limit came before the first mutant"
     return 0
 }

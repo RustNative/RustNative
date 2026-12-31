@@ -58,7 +58,12 @@ timeout --signal=INT --kill-after=120 "${minutes}m" cargo-mutants mutants \
 case $code in
 0 | 2 | 3) ;;
 124 | 137) echo "mutants: stopped after $minutes minutes" ;;
-*) exit "$code" ;;
+*)
+    why="cargo-mutants ended with $code"
+    [ $code != 4 ] || why="the tests are red without one"
+    echo "| $name $part | NO mutant was tried: $why |" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+    exit "$code"
+    ;;
 esac
 if [ $code = 0 ] && [ ! -e mutants/mutants.out/mutants.json ]; then
     echo "| $name $part | no mutant in what changed |" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

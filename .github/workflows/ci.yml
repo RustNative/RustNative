@@ -1219,6 +1219,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.99.1
+          # The serverless and web tests of the command build these.
+          targets: wasm32-unknown-unknown, wasm32-wasip1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: mutants
@@ -1238,7 +1240,9 @@ jobs:
           update) paths="$UPDATE" ;;
           server) paths="$SERVER" ;;
           translator) paths="$TRANSLATOR" ;;
-          rest) paths="crates $(printf ':!%s ' $UPDATE $SERVER $TRANSLATOR crates/rustnative-windows crates/rustnative-android)" ;;
+          # Not the crates whose tests want what this job has not: Windows,
+          # Android, and the display the GTK backend's tests need.
+          rest) paths="crates $(printf ':!%s ' $UPDATE $SERVER $TRANSLATOR crates/rustnative-windows crates/rustnative-android crates/rustnative-linux)" ;;
           esac
           tools/gate/changed.sh diff "$base" changed.diff $paths
           if [ -s changed.diff ]; then echo "CHANGED=1" >> "$GITHUB_ENV"; fi
