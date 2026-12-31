@@ -249,7 +249,8 @@ mod tests {
     // asked for the members, and nobody was told.
     #[tokio::test]
     async fn who_listens_is_told_of_a_member_that_went_silent() {
-        let hub = LocalHub::new(Duration::from_millis(300));
+        // Fifty heartbeats long, for a machine that is busy for a while.
+        let hub = LocalHub::new(Duration::from_secs(1));
         let mut listener = hub.subscribe("presence:doc");
         hub.join("doc", "ada", Value::Null);
         assert_eq!(told(&mut listener).await, ["ada"]);

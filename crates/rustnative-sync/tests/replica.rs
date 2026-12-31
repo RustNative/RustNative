@@ -284,20 +284,24 @@ async fn the_server_pushes_a_signal_when_something_changes() {
 
 #[tokio::test]
 async fn presence_follows_heartbeats_and_channels_deliver() {
-    let hub = LocalHub::new(Duration::from_millis(80));
+    // Fifty heartbeats long, so that a machine that is busy for a while does
+    // not silence Ada as well.
+    let hub = LocalHub::new(Duration::from_secs(2));
     let mut room = hub.subscribe("room");
     assert_eq!(hub.publish("room", json!("hello")), 1);
     assert_eq!(room.recv().await.unwrap(), json!("hello"));
 
+    let joined = std::time::Instant::now();
     hub.join("doc-1", "ada", json!({ "cursor": 3 }));
     hub.join("doc-1", "grace", json!({ "cursor": 9 }));
     assert_eq!(hub.members("doc-1").len(), 2);
-    for _ in 0..3 {
+    while hub.members("doc-1").contains_key("grace") {
+        assert!(joined.elapsed() < Duration::from_secs(30), "Grace stopped heartbeating");
         tokio::time::sleep(Duration::from_millis(40)).await;
         hub.heartbeat("doc-1", "ada");
     }
-    let members = hub.members("doc-1");
-    assert_eq!(members.keys().collect::<Vec<_>>(), ["ada"], "Grace stopped heartbeating");
+    assert!(joined.elapsed() >= Duration::from_secs(2), "she had her time");
+    assert_eq!(hub.members("doc-1").keys().collect::<Vec<_>>(), ["ada"]);
     hub.leave("doc-1", "ada");
     assert!(hub.members("doc-1").is_empty());
 }
