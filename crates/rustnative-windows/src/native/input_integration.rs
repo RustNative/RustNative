@@ -271,19 +271,39 @@ fn wheel_wparam(delta: i16) -> WPARAM {
 /// recognition never fed from the mouse.
 #[test]
 fn native_pointer_events_reach_only_the_interested_node_in_local_coordinates() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::MSG;
+
     let fixture = Fixture::new();
     let mut application = fixture.application(false);
     // SAFETY: `application` outlives `harness`.
-    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let harness = unsafe { NativeHarness::attach(&mut application) };
     let pad = harness.expect_control(WindowId::PRIMARY, "pad");
     let plain = harness.expect_control(WindowId::PRIMARY, "plain");
     fixture.take();
 
-    harness.post(pad, WM_LBUTTONDOWN, 0x0001, client_point(10, 20));
-    harness.post(pad, WM_MOUSEMOVE, 0x0001, client_point(13, 22));
-    harness.post(pad, WM_LBUTTONUP, 0, client_point(13, 22));
-    harness.post(plain, WM_LBUTTONDOWN, 0x0001, client_point(3, 3));
-    harness.post(plain, WM_LBUTTONUP, 0, client_point(3, 3));
+    // Windows says of its own accord, once a window has the mouse, where the
+    // real one is: a move from far away, which made the tap a pan. One lies
+    // in the queue here each time, and what is below goes past the queue.
+    // SAFETY: a live window of this thread; the parameters are no pointers.
+    let posted = unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+            pad,
+            WM_MOUSEMOVE,
+            1,
+            client_point(-25, -48),
+        )
+    };
+    assert_ne!(posted, 0);
+    for (hwnd, message, held, at) in [
+        (pad, WM_LBUTTONDOWN, 1, client_point(10, 20)),
+        (pad, WM_MOUSEMOVE, 1, client_point(13, 22)),
+        (pad, WM_LBUTTONUP, 0, client_point(13, 22)),
+        (plain, WM_LBUTTONDOWN, 1, client_point(3, 3)),
+        (plain, WM_LBUTTONUP, 0, client_point(3, 3)),
+    ] {
+        let message = MSG { hwnd, message, wParam: held, lParam: at, ..MSG::default() };
+        super::message_loop::handle_message(&message).unwrap();
+    }
     // Hover is decided by where the real cursor is, which this test does not
     // control; `native_pointer_hover_follows_the_real_cursor` covers it.
     let log: Vec<String> = fixture
