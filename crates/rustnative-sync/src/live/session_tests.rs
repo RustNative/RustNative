@@ -390,7 +390,7 @@ fn nothing_is_shown_to_somebody_on_an_answer_that_is_old_by_then() {
     let visit = Visit {
         who: "ada".to_owned(),
         page: page(),
-        check: Box::new(|| None),
+        check: Box::new(|| Err(Over::Withdrawn)),
         at: Instant::now().checked_sub(2 * EVENT_CHECK).unwrap(),
         every: LONGEST_CHECK,
     };
@@ -410,10 +410,11 @@ fn a_move_of_the_focus_is_not_handled_on_an_old_answer() {
         page: page(),
         check: Box::new(move || {
             // The one yes there is takes so long that it is old when it comes.
-            (!asked.replace(true)).then(|| {
-                std::thread::sleep(EVENT_CHECK);
-                "ada".to_owned()
-            })
+            if asked.replace(true) {
+                return Err(Over::Withdrawn);
+            }
+            std::thread::sleep(EVENT_CHECK);
+            Ok("ada".to_owned())
         }),
         at: Instant::now().checked_sub(2 * EVENT_CHECK).unwrap(),
         every: LONGEST_CHECK,
@@ -470,7 +471,8 @@ impl LiveApp for EndlessApp {
 // Who may not be here any more gets nothing done on their way out.
 #[test]
 fn a_session_whose_right_was_withdrawn_ends_in_the_middle_of_what_was_begun() {
-    for withdrawn in [false, true] {
+    // One that could not be asked about just then is not known to be withdrawn.
+    for over in [None, Some(Over::Unasked), Some(Over::Withdrawn)] {
         let (commands, inbox) = Inbox::new();
         let (ended, end) = mpsc::channel();
         std::thread::spawn(move || {
@@ -485,12 +487,12 @@ fn a_session_whose_right_was_withdrawn_ends_in_the_middle_of_what_was_begun() {
             );
             ended.send(())
         });
-        let allowed = Arc::new(AtomicBool::new(true));
-        let asked = Arc::clone(&allowed);
+        let answer = Arc::new(Mutex::new(Ok("ada".to_owned())));
+        let asked = Arc::clone(&answer);
         let visit = Visit {
             who: "ada".to_owned(),
             page: page(),
-            check: Box::new(move || asked.load(Ordering::SeqCst).then(|| "ada".to_owned())),
+            check: Box::new(move || asked.lock().unwrap().clone()),
             at: Instant::now(),
             every: LONGEST_CHECK,
         };
@@ -506,14 +508,16 @@ fn a_session_whose_right_was_withdrawn_ends_in_the_middle_of_what_was_begun() {
         let click = WireEvent::Click { target: "begin".into() };
         tell(Command::Event(Ok(click), 1, None));
         assert!(settle());
-        allowed.store(!withdrawn, Ordering::SeqCst);
+        if let Some(over) = over {
+            *answer.lock().unwrap() = Err(over);
+        }
         tell(Command::Check);
         tell(Command::Detach(Some(1)));
         tell(Command::Finish(Leaving::of(&commands, None)));
-        if withdrawn {
+        if over == Some(Over::Withdrawn) {
             end.recv_timeout(LONG).expect("it goes on for somebody who may not be here");
         } else {
-            assert!(settle(), "what they began was dropped");
+            assert!(settle(), "what they began was dropped ({over:?})");
             tell(Command::Stop);
             end.recv_timeout(LONG).unwrap();
         }
@@ -548,7 +552,7 @@ async fn a_secret_is_only_what_the_server_sent() {
     let visit = Visit {
         who: "ada".to_owned(),
         page: page(),
-        check: Box::new(|| None),
+        check: Box::new(|| Err(Over::Withdrawn)),
         at: Instant::now(),
         every: LONGEST_CHECK,
     };

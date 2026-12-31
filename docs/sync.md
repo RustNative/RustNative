@@ -446,6 +446,8 @@ let client = LiveConnect::to("wss://live.example.com")
   - It ends at once where it was known as they left that their right to be there
     had been withdrawn. Otherwise what they had started runs on, for the grace
     period at most: a task that needs the right at its end asks for it itself.
+    A check that could not be made (`5xx`, `429`) ends the connection, and says
+    nothing about the right.
 - **A connection that is gone.** Often nothing says so. The server asks a client
   that is silent, and a `LiveClient` a server that is: after 20 s, and it leaves
   the connection when no answer comes within 40 s and the time a slow line needs

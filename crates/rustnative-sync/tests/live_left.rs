@@ -4,13 +4,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use rustnative_core::{Component, ComponentContext, Event, Node, NodeId};
-use rustnative_server::{MethodRouter, ServerApp};
+use rustnative_server::{MethodRouter, RequestContext, ServerApp, ServerError};
 use rustnative_sync::live::{LIVE_PROTOCOL, LiveApp, LiveClient, LiveServer};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
@@ -116,6 +116,8 @@ struct Site {
     address: SocketAddr,
     live: Arc<LiveServer<FormApp>>,
     desk: Desk,
+    /// The status by which its middleware refuses everybody, or 0.
+    refuses: Arc<AtomicU16>,
     /// Ends the application, and its end.
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     stopped: tokio::task::JoinHandle<std::io::Result<()>>,
@@ -129,14 +131,22 @@ async fn site(grace: Duration) -> Site {
     };
     let live = LiveServer::new(FormApp(desk.clone()), grace);
     live.set_browser_encoding(Arc::new(rustnative_web::live::encode));
-    let app = live.mount::<()>(ServerApp::new(), "/form/:id", MethodRouter::public);
+    let refuses = Arc::new(AtomicU16::new(0));
+    let asked = Arc::clone(&refuses);
+    let app = ServerApp::new().before(Arc::new(move |_: &mut RequestContext| {
+        match http::StatusCode::from_u16(asked.load(Ordering::SeqCst)) {
+            Ok(status) => Err(ServerError::new(status, "not now")),
+            Err(_) => Ok(()),
+        }
+    }));
+    let app = live.mount::<()>(app, "/form/:id", MethodRouter::public);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (stop, told) = tokio::sync::oneshot::channel();
     let stopped = tokio::spawn(app.into_service().serve(listener, async {
         drop(told.await);
     }));
-    Site { address, live, desk, stop: Some(stop), stopped }
+    Site { address, live, desk, refuses, stop: Some(stop), stopped }
 }
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -317,6 +327,39 @@ async fn what_leaving_a_field_began_is_done_too() {
     site.go_on();
     site.holds(0).await;
     assert_eq!(site.saved(), 1);
+}
+
+// A store of the sessions that is down for a moment says nothing of the person.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_was_begun_is_dropped_at_once_for_a_refusal_and_not_for_want_of_an_answer() {
+    let cases = [(503, true), (429, true), (403, false), (303, false)];
+    futures_util::future::join_all(cases.map(|(status, goes_on)| async move {
+        let site = site(NEVER).await;
+        let Person::Page(mut socket) = site.come(By::Page).await else { unreachable!() };
+        let event = json!({ "event": "click", "target": "save" });
+        let click = json!({ "frame": "event", "sequence": 1, "event": event });
+        socket.send(Message::Text(click.to_string())).await.unwrap();
+        site.began(1).await;
+        // What they do is asked about once the last answer is a second old. The
+        // server asks by itself much later.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        site.refuses.store(status, Ordering::SeqCst);
+        let look = json!({ "event": "click", "target": "look" });
+        let look = json!({ "frame": "event", "sequence": 2, "event": look });
+        // Fed and not sent, so it goes out in one write with the goodbye. The
+        // answer to it ends the connection, and one that ends before the
+        // goodbye is read was lost: its session waits for the grace period.
+        socket.feed(Message::Text(look.to_string())).await.unwrap();
+        Person::Page(socket).leave().await;
+        if goes_on {
+            assert!(site.still_waits().await, "{status}: what they began was dropped");
+            site.go_on();
+        }
+        site.holds(0).await;
+        until("the end of the save", || site.desk.open.receiver_count() == 0).await;
+        assert_eq!(site.saved(), usize::from(goes_on), "{status}");
+    }))
+    .await;
 }
 
 // Nobody gets work done for nothing by coming and going.

@@ -960,7 +960,17 @@ impl<A: LiveApp> LiveServer<A> {
         let check: Check = Box::new(move || {
             // As the middleware has it for any other request.
             let _entered = runtime.enter();
-            Self::admitted::<P>(&asked, Services::default()).ok().map(|allowed| allowed.who)
+            match Self::admitted::<P>(&asked, Services::default()) {
+                Ok(allowed) => Ok(allowed.who),
+                // Nobody knows just now, or it was asked too often.
+                Err(error)
+                    if error.status().is_server_error()
+                        || error.status() == http::StatusCode::TOO_MANY_REQUESTS =>
+                {
+                    Err(Over::Unasked)
+                }
+                Err(_) => Err(Over::Withdrawn),
+            }
         });
         Ok(Guest {
             visit: Visit { who, page: Arc::new(page), check, at, every: self.check_every() },
@@ -1139,9 +1149,19 @@ fn in_order(value: &Value) -> String {
     }
 }
 
-/// Asks the page's check now: who is there ([`Visit::who`]), if they are let in
-/// and that can be known.
-type Check = Box<dyn Fn() -> Option<String> + Send>;
+/// Asks the page's check now: who is there ([`Visit::who`]), or why nobody is
+/// let in.
+type Check = Box<dyn Fn() -> Result<String, Over> + Send>;
+
+/// Why a visit is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Over {
+    /// They may not be here, or it is somebody else.
+    Withdrawn,
+    /// It could not be found out: a store is down, say.
+    #[cfg(feature = "server")]
+    Unasked,
+}
 
 /// Resolves when the person's session ends on this instance.
 type Ended = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -1176,19 +1196,22 @@ struct Visit {
 }
 
 impl Visit {
-    /// Whether they may be here, asked again where the last answer is older
-    /// than `age`.
+    /// Why they may not be here any more, if so: asked again where the last
+    /// answer is older than `age`.
     ///
-    /// Where they may not, the connection ends and nothing says why: it is
-    /// asked of what the connection came with, and the client may have
-    /// something newer by now (a session renewed, or somebody else's). It comes
-    /// back with that, and is let in or told ([`ServerFrame::Denied`]) then.
-    fn may_stay(&mut self, age: Duration) -> bool {
+    /// Then the connection ends and nothing says why: it is asked of what the
+    /// connection came with, and the client may have something newer by now (a
+    /// session renewed, or somebody else's). It comes back with that, and is
+    /// let in or told ([`ServerFrame::Denied`]) then.
+    fn over(&mut self, age: Duration) -> Option<Over> {
         if self.at.elapsed() < age {
-            return true;
+            return None;
         }
         self.at = Instant::now();
-        (self.check)().as_deref() == Some(&*self.who)
+        match (self.check)() {
+            Ok(who) => (who != self.who).then_some(Over::Withdrawn),
+            Err(over) => Some(over),
+        }
     }
 
     /// How old the answer may be on which `command` is done.
@@ -2197,7 +2220,7 @@ static NOT_ASKED: Mutex<Seldom> = Mutex::new(Seldom::new());
 static NOT_RESUMED: Mutex<Seldom> = Mutex::new(Seldom::new());
 
 /// Something a person had begun was not done before its session had to go.
-static NOT_DONE: Mutex<Seldom> = Mutex::new(Seldom { said: None, left_out: 0 });
+static NOT_DONE: Mutex<Seldom> = Mutex::new(Seldom::new());
 
 /// A state for which no seal could be made.
 static NOT_SEALED: Mutex<Seldom> = Mutex::new(Seldom::new());
@@ -2641,8 +2664,9 @@ fn run_session<A: LiveApp>(
         // Asked here, and not where the connection is read: however long an
         // event waited for this thread, the answer is new when it is handled,
         // and so it is when something is shown.
-        if visit.as_mut().is_some_and(|visit| !visit.may_stay(visit.age_for(&command))) {
-            (visit, outbound, stopped, withdrawn) = (None, None, true, true);
+        if let Some(over) = visit.as_mut().and_then(|visit| visit.over(visit.age_for(&command))) {
+            (visit, outbound, stopped) = (None, None, true);
+            withdrawn = over == Over::Withdrawn;
         }
         match command {
             Command::Room if !behind => continue,
@@ -2706,8 +2730,9 @@ fn run_session<A: LiveApp>(
                 refused.again();
                 // Nor shown anything on an old answer, however long this
                 // waited for the thread.
-                if visit.as_mut().is_some_and(|visit| !visit.may_stay(EVENT_CHECK)) {
-                    (visit, outbound, stopped, withdrawn) = (None, None, true, true);
+                if let Some(over) = visit.as_mut().and_then(|visit| visit.over(EVENT_CHECK)) {
+                    (visit, outbound, stopped) = (None, None, true);
+                    withdrawn = over == Over::Withdrawn;
                 }
             }
             // Only the connection still attached detaches: one replaced by a
@@ -3538,7 +3563,7 @@ impl<A: LiveApp> LiveServer<A> {
             Some(Guest { visit, services, ended }) => (Some(visit), services, Some(ended)),
             None => (None, self.own_services(), None),
         };
-        if visit.as_mut().is_some_and(|visit| !visit.may_stay(EVENT_CHECK)) {
+        if visit.as_mut().is_some_and(|visit| visit.over(EVENT_CHECK).is_some()) {
             return;
         }
         let every = visit.as_ref().map(|visit| visit.every);
