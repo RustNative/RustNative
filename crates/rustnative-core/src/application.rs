@@ -678,8 +678,8 @@ impl Application {
     ///
     /// # Panics
     ///
-    /// Never through this API: there always is a primary window. It cannot
-    /// be closed, and [`Self::take`] leaves an empty one.
+    /// Never through this API: there always is a primary window, which
+    /// cannot be closed.
     #[must_use]
     #[allow(
         clippy::expect_used,

@@ -111,10 +111,10 @@ What the suites accept from more than one backend, and why:
   several texts a page narrows them all in proportion, where every other
   backend begins with the longest, so a short one beside a long one can wrap
   on the page alone (labels of 405 and 79 px in 250: 206 and 44 there, 171 and
-  79 elsewhere). A minimum or fixed width keeps it whole everywhere. The rest,
-  with the browsers that cap a height otherwise (Firefox 162: with margins, and
-  in a container as high as its content; Safari 27.3: the latter), is in
-  `docs/web/layout-mapping.md`.
+  79 elsewhere). A minimum or fixed width that it fits in keeps it whole
+  everywhere. The rest, with the browsers that cap a height otherwise (Firefox
+  162: with margins, and in a container as high as its content; Safari 27.3:
+  the latter), is in `docs/web/layout-mapping.md`.
 - **The terminal works in cells.** Its layout is quantized to cells of 8 × 16
   logical pixels (`rustnative_style::TUI_UNITS`), a wheel notch scrolls three
   rows, and a resize or a drag lands on the nearest cell; the resize and drag

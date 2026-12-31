@@ -41,14 +41,14 @@ figure. A job's `timeout-minutes` caps it whatever the estimate says.
 | fuzz smoke (20 legs, U23) | ~4 each (build + 60 s) | estimate |
 | feature combinations (2 legs) | ~10 | estimate: 119 `cargo check`s on Ubuntu took 6 minutes on the development machine (6 jobs, the dependencies partly built) |
 | claimed targets (3 legs) | ~10 | estimate |
-| cargo publish --dry-run (2 legs, master only, U50) | ~25 | estimate: the 29 packages built one after another |
+| cargo publish --dry-run (2 legs, master only, U50) | ~25 | estimate: the 30 packages built one after another |
 | Windows cross + Wine | ~20 | estimate |
 | terminal tests (macOS) | ~5 | estimate |
 | browser runtime in Firefox, in Safari (2 jobs, U41) | ~10 each | estimate |
 | coverage | ~20 | estimate: an instrumented workspace test run |
 | mutants on changed lines | 0–90 | depends on the diff, which is that of all the commits pushed; capped at 90. If a push of many commits reaches the cap, split the rest that is only reported, not the critical set |
 | deployment exports (U47) | ~20 | estimate: a release build of the notes server, an image build, and a ZAP baseline |
-| public API snapshots (U26) | ~30 | estimate: `cargo install cargo-public-api` and 29 nightly rustdoc builds |
+| public API snapshots (U26) | ~30 | estimate: `cargo install cargo-public-api` and 30 nightly rustdoc builds |
 
 Wall clock is the slowest job: about 25 minutes, inside the hour. The jobs run
 in parallel, so the 20 fuzz legs and the new matrix jobs cost slots, not

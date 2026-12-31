@@ -10,8 +10,8 @@
 //!
 //! A new file takes the access list its folder hands down. Replacing a file
 //! with a new one would so open a file its owner had closed to others.
-//! [`Access::of`] reads what the old file allows, and
-//! [`Access::create_new`] makes the new one with that from its first
+//! `Access::of` reads what the old file allows, and
+//! `Access::create_new` makes the new one with that from its first
 //! moment, and looks at what came of it before it hands the file out:
 //!
 //! - **The owner** is kept where the process may set it. Another person's

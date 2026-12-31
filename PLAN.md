@@ -1145,7 +1145,7 @@ Native Android view hierarchy, lifecycle integration, and a disciplined JNI boun
 
 Implemented (`rustnative-android`; guide: `docs/android.md`):
 
-- the runtime on the main `Looper`'s thread, behind one JNI ownership module (`jni_host`) with a Java host library of platform APIs only; `export_main!` and `AndroidPlatform::run`, which adopts the application (`Application::take`) and returns;
+- the runtime on the main `Looper`'s thread, behind one JNI ownership module (`jni_host`) with a Java host library of platform APIs only; `export_main!` and `AndroidPlatform::run`, which takes the application, keeps it from then on, and returns;
 - every node kind as a platform `View` in `RnLayout`, measured by prototype views and `StaticLayout`, kept clear of the safe area; styles as a diff against the device theme (`rustnative_style::ANDROID`, `ANDROID_UNITS`); `Choreographer` animation, recycling virtual lists, the canvas, native surfaces as `ANativeWindow`s, `WebView` host content, `PointerIcon` cursors, per-property mappers;
 - input: pointer (touch, mouse, stylus, hover, wheel), keys and shortcuts, system and predictive back (`BACK`, `Event::BackProgress`), game controllers, the input method for custom text targets, drag and drop;
 - accessibility through `AccessibilityNodeInfo` delegates and a node provider, verified through `UiAutomation` and with TalkBack running;

@@ -555,8 +555,9 @@ pub trait HttpService: Send + Sync {
 /// the SHA-256 digest of the certificate's subject public key info
 /// ([`subject_public_key_info`]). An [`HttpService`] that enforces pins (on
 /// Windows, `rustnative_windows::WinHttp`) refuses a connection to a pinned
-/// host whose certificate is for none of its keys, before the request body is
-/// sent. A host with no pins is checked by the system's trust store alone.
+/// host whose certificate is for none of its keys, before anything of the
+/// request is sent. A host with no pins is checked by the system's trust
+/// store alone.
 ///
 /// A key outlives its certificates: one renewed for the same key passes. A
 /// key can be lost all the same, so each host has at least two: the one it
