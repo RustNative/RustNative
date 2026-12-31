@@ -173,11 +173,14 @@ final class RnProbe {
         return new android.content.Intent().setData(Uri.parse(uri));
     }
 
-    /** How long pending job {@code id} may wait for its constraints (0: for ever), or -1 when it is not pending. */
+    /** How long job {@code id} may wait for its constraints (0: for ever). */
     static long jobDelay(int id) {
         android.app.job.JobInfo job = RnServices.context()
             .getSystemService(android.app.job.JobScheduler.class).getPendingJob(id);
-        return job == null ? -1 : job.getMaxExecutionDelayMillis();
+        if (job == null) {
+            throw new IllegalStateException("Android has no job " + id + ": it ended, or never was");
+        }
+        return job.getMaxExecutionDelayMillis();
     }
 
     /**

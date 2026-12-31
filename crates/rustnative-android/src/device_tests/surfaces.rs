@@ -9,8 +9,8 @@ use rustnative_core::surfaces::{
     JumpTask, OngoingActivity, SurfaceCommand, TileState, TrayMenuItem, WidgetContent,
 };
 use rustnative_core::{
-    Application, Component, Event, Node, Permission, PermissionService, PermissionState, Size,
-    Window,
+    Application, Component, Event, Node, Permission, PermissionService, PermissionState,
+    ServiceError, Size, Window,
 };
 use rustnative_data::Constraints;
 
@@ -540,16 +540,27 @@ pub(super) fn the_jump_list_becomes_launcher_shortcuts(_: &Instrumentation) {
 }
 
 static RAN: AtomicBool = AtomicBool::new(false);
+/// Whether [`a_constrained_job_runs_through_job_scheduler`] has asked for its job.
+static ASKED: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn a_constrained_job_runs_through_job_scheduler(instrumentation: &Instrumentation) {
     RAN.store(false, Ordering::SeqCst);
+    ASKED.store(false, Ordering::SeqCst);
+    // Where there is a network the job may begin at once, and one that has
+    // ended is no longer pending: it does not end before the test has asked.
     AndroidWork::register("suite", || {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !ASKED.load(Ordering::SeqCst) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         RAN.store(true, Ordering::SeqCst);
         false
     });
     AndroidWork::schedule("suite", Constraints { network: true, charging: false, max_delay: None })
         .expect("scheduled");
-    assert!(AndroidWork::is_pending("suite").expect("asked"), "the job waits for its constraints");
+    let pending = AndroidWork::is_pending("suite");
+    ASKED.store(true, Ordering::SeqCst);
+    assert!(pending.expect("asked"), "the job waits for its constraints");
     // Forced, as `adb shell cmd jobscheduler run -f` does: the scheduler
     // starts `RnJobService`, which runs the registered handler.
     instrumentation.shell(&format!("cmd jobscheduler run -f {} {}", package(), job_id("suite")));
@@ -629,12 +640,21 @@ pub(super) fn a_job_that_panics_is_tried_again(instrumentation: &Instrumentation
 
 // What Android keeps of the job, and not what it was asked.
 pub(super) fn a_job_waits_no_longer_than_it_was_told(_: &Instrumentation) {
+    // A device that charges may begin the job at once, and one that has ended
+    // is no longer known: this one works until it is stopped.
+    AndroidWork::register("late", || {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !AndroidWork::is_stopped() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    });
     let kept = |max_delay| {
         let constraints = Constraints { network: false, charging: true, max_delay };
-        let scheduled = AndroidWork::schedule("late", constraints);
+        AndroidWork::schedule("late", constraints)?;
         let delay = java(Class::Probe, "jobDelay", "(I)J", &[Arg::Int(job_id("late"))]).long();
-        AndroidWork::cancel("late").expect("cancelled");
-        scheduled.map(|()| delay)
+        AndroidWork::cancel("late")?;
+        Ok::<_, ServiceError>(delay)
     };
     assert_eq!(kept(Some(Duration::from_secs(3_600))), Ok(3_600_000), "an hour");
     assert_eq!(kept(None), Ok(0), "no limit, and none left of the last");
