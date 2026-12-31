@@ -277,6 +277,7 @@ export default (rn) => {
     }
 
     realize() {
+      /** @type {{ element: any, rules: any, carets: any, focus?: [string, string | null] }} */
       const { element, rules, carets, focus } = this.latest ?? this.subtree.view(false);
       this.carets = new Map(carets);
       // Once this view is in the page.
