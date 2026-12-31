@@ -38,6 +38,10 @@ function keepable(response) {
 worker.addEventListener("install", (event) => {
   // The new build waits until the page applies it (`rn:update`).
   event.waitUntil((async () => {
+    // Pages found where nobody is known may be of somebody the browser has
+    // forgotten: those of this install alone wait for the first person.
+    const nobody = await store("meta", "readonly", (meta) => meta.get("owner")).then((owner) => owner === undefined, () => false);
+    if (nobody) await caches.delete(PAGES);
     await (await caches.open(ASSETS)).addAll(PRECACHE.map((path) => BASE + path));
     // The start address and the precached pages, where the navigation
     // fallback looks (`L7-F24`).
@@ -49,6 +53,7 @@ worker.addEventListener("install", (event) => {
         if (keepable(response)) await pages.put(BASE + path, new Response(response.body, response));
       } catch (_) { /* kept when it is next visited */ }
     }
+    if (nobody) await noteNobody().catch(() => { /* they go with the first person */ });
   })());
 });
 
@@ -181,7 +186,8 @@ async function putBack(call) {
 
 /// Notes the owner the server named on `response` (who is signed in).
 /// When it changes, the pages kept for the previous owner and the calls
-/// queued under any other owner are dropped: signing out clears both.
+/// queued under any other owner are dropped: signing out clears both. The
+/// first owner after an install is no change (`firstOwner`).
 /// Whether it could: a storage that fails takes no answer from the page, but
 /// nothing may be kept then, for nobody can say whose it is, and the pages
 /// kept before are dropped.
@@ -198,9 +204,40 @@ async function owned(response) {
   }
 }
 
+/// Notes that nobody is known yet and the pages kept are the install's own,
+/// if that is still so. The note is this build's: an earlier worker's pages
+/// are not meant.
+function noteNobody() {
+  return store("meta", "readwrite", (meta) => {
+    const known = meta.get("owner");
+    known.onsuccess = () => { if (known.result === undefined) meta.put(VERSION, "nobody"); };
+    return null;
+  });
+}
+
+/// Whether `owner` is the first person since the install, who is noted in the
+/// same transaction: of two at once only one is. Without the install's note
+/// nobody is: whose the pages are is not known then.
+/** @param {string} owner @returns {Promise<boolean>} */
+function firstOwner(owner) {
+  return store("meta", "readwrite", (meta) => {
+    let first = false;
+    const known = meta.get("owner"), note = meta.get("nobody");
+    note.onsuccess = () => {
+      // Or was by now, in another page.
+      first = known.result === owner || (known.result === undefined && note.result === VERSION);
+      if (first) meta.put(owner, "owner");
+      meta.delete("nobody");
+    };
+    return { get result() { return first; } };
+  });
+}
+
 /** @param {string} owner */
 async function own(owner) {
   if (await store("meta", "readonly", (meta) => meta.get("owner")) === owner) return;
+  // The pages kept at install stay for the first person (`L7-F24`).
+  if (await firstOwner(owner)) return;
   await caches.delete(PAGES);
   await store("calls", "readwrite", (calls) => {
     const cursor = calls.openCursor();

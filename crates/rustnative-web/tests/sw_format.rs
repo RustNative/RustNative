@@ -58,6 +58,8 @@ fn rn_sw_v2_is_what_the_worker_opens_writes_and_reads() {
     assert!(SW_JS.contains(r#"createObjectStore("meta")"#));
     assert!(SW_JS.contains(r#"meta.put(owner, "owner")"#), "meta holds the owner under `owner`");
     assert_eq!(frozen["meta"]["owner"], "ada");
+    // Beside it, and never under it: an earlier worker takes that for a person.
+    assert!(SW_JS.contains(r#"meta.put(VERSION, "nobody")"#), "meta holds that nobody is known");
 
     let call = frozen["call"].as_object().unwrap();
     let fixture_fields: BTreeSet<String> = call.keys().cloned().collect();

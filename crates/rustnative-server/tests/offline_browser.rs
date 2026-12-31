@@ -396,6 +396,9 @@ fn the_start_page_and_the_precached_ones_open_offline_without_a_visit() {
     // The worker installs from another page.
     page.goto(&format!("{origin}/other")).unwrap();
     page.wait_until("navigator.serviceWorker.controller !== null", WAIT).unwrap();
+    // The first page through the worker says who is there: they stay.
+    page.goto(&format!("{origin}/other?again")).unwrap();
+    page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
     page.set_offline_everywhere(true).unwrap();
     let text = |path: &str| {
         page.goto(&format!("{origin}{path}")).unwrap();
@@ -404,6 +407,38 @@ fn the_start_page_and_the_precached_ones_open_offline_without_a_visit() {
     assert!(text("/").contains("Send"), "the start page");
     assert!(text("/about").contains("Tinted"), "the precached page");
     assert!(text("/other").contains("You are offline"), "a page the worker never saw");
+}
+
+// L7-F24, L7-F7: the pages kept at install are the first person's too; the
+// next one to sign in meets none that were kept before.
+#[test]
+fn the_next_person_meets_no_page_that_was_kept_for_the_first() {
+    let _alone = one_at_a_time();
+    let Some(browser) = browser_with_or_skip(
+        "the_next_person_meets_no_page_that_was_kept_for_the_first",
+        &["Target.getTargets", "Network.emulateNetworkConditions"],
+    ) else {
+        return;
+    };
+    let (origin, _service) = serve_signed(Arc::default(), Duration::ZERO);
+    let page = browser.page().unwrap();
+    let offline = |paths: [&str; 3]| {
+        page.set_offline_everywhere(true).unwrap();
+        let shown = paths.map(|path| {
+            page.goto(&format!("{origin}{path}")).unwrap();
+            let text = page.eval("document.body.textContent").unwrap();
+            !text.as_str().unwrap().contains("You are offline")
+        });
+        page.set_offline_everywhere(false).unwrap();
+        shown
+    };
+    controlled_as(&page, &origin, "alice");
+    page.goto(&format!("{origin}/visited")).unwrap();
+    page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+    assert_eq!(offline(["/", "/tinted", "/visited"]), [true; 3], "Alice's");
+
+    controlled_as(&page, &origin, "bob");
+    assert_eq!(offline(["/", "/tinted", "/visited"]), [true, false, false], "Bob's");
 }
 
 /// A page whose subtree is held on a server until the browser has its module.
@@ -532,6 +567,7 @@ fn serve_signed(seen: Arc<Seen>, hold: Duration) -> (String, AppService) {
         .route("/sign-in/:name", get(sign_in).public())
         .route("/kept", get(kept).public())
         .route("/tinted", get(tinted).public())
+        .route("/visited", get(home).public())
         .function::<sender::Record>(
             server_fn_with::<sender::Record, Session, _, _>(move |count: i32, session: Session| {
                 let seen = Arc::clone(&seen);
@@ -555,7 +591,7 @@ fn serve_signed(seen: Arc<Seen>, hold: Duration) -> (String, AppService) {
             })
             .public(),
         )
-        .pwa(Pwa::new("Offline test").short_name("Offline"))
+        .pwa(Pwa::new("Offline test").short_name("Offline").precache("/tinted"))
         // A build version, so a call of another build is refused (`409`).
         .version("build-1")
         .into_service();

@@ -1009,32 +1009,50 @@ globalThis.caches = {
     const text = kept.get(cacheName)?.get(at(request).pathname);
     return text === undefined ? undefined : new Response(text);
   },
+  delete: async (name) => kept.delete(name),
 };
-// Two stores; a request is answered, and then its transaction completes.
+// Two stores. As in a browser, transactions run one after another, and one
+// is over when it has answered what was asked in it, and in its answers.
 const calls = new Map();
-const owner = new Map([["owner", "ada"]]);
+const meta = new Map([["owner", "ada"]]);
+let refused = false;
 let id = 0;
 const stores = {
-  meta: { get: (key) => owner.get(key) },
+  meta: {
+    get: (key) => meta.get(key),
+    put: (value, key) => { meta.set(key, value); },
+    delete: (key) => { meta.delete(key); },
+  },
   calls: {
     add: (call) => { id += 1; calls.set(id, { ...call, id }); },
     count: () => calls.size,
     getAll: () => [...calls.values()],
     delete: (key) => { calls.delete(key); },
+    openCursor: () => null,
   },
 };
+let turn = Promise.resolve();
 const transaction = (name) => {
+  const asked = [];
   const made = {
-    objectStore: () => Object.fromEntries(
-      Object.entries(stores[name]).map(([act, run]) => [act, (...given) => ({ result: run(...given) })]),
-    ),
+    objectStore: () => Object.fromEntries(Object.entries(stores[name]).map(([act, run]) => [act, (...given) => {
+      const request = {};
+      asked.push(() => { request.result = run(...given); request.onsuccess?.(); });
+      return request;
+    }])),
   };
-  setImmediate(() => made.oncomplete());
+  turn = turn.then(async () => {
+    for (let next; (next = asked.shift());) {
+      next();
+      await new Promise((later) => setImmediate(later));
+    }
+    made.oncomplete();
+  });
   return made;
 };
 globalThis.indexedDB = { open() {
-  const open = { result: { close() {}, transaction } };
-  setImmediate(() => open.onsuccess());
+  const open = { result: { close() {}, transaction }, error: new Error("no storage") };
+  setImmediate(() => (refused ? open.onerror() : open.onsuccess()));
   return open;
 } };
 new Function(input.worker)();
@@ -1117,6 +1135,178 @@ process.stdout.write(JSON.stringify(out));
             "online": ["visited", "Ada's inbox"],
             "after": ["visited", "offline"],
         })
+    );
+}
+
+/// [`SERVED_WORKER`] for the pages kept at install: what a browser holds when
+/// nobody is known, pages of Ada's and of Bob's, and which pages it keeps.
+const FIRST_OWNER: &str = r#"
+const keep = { "x-rn-offline": "keep" };
+const adas = { ...keep, "x-rn-owner": "ada" };
+const bobs = { ...keep, "x-rn-owner": "bob" };
+Object.assign(pages, {
+  "/": ["start", keep, 200],
+  "/about": ["about", keep, 200],
+  "/ada": ["Ada was here", adas, 200],
+  "/ada/2": ["Ada was here too", adas, 200],
+  "/bob": ["Bob was here", bobs, 200],
+});
+const fresh = () => { kept.clear(); calls.clear(); meta.clear(); };
+const held = () => [...(kept.get("rn-pages-b")?.keys() ?? [])].sort();
+const tell = (value) => process.stdout.write(JSON.stringify(value));
+"#;
+
+/// What `script` tells after [`FIRST_OWNER`], or `None` without node.
+fn first_owner(script: &str) -> Option<Value> {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return None;
+    }
+    let script = [SERVED_WORKER, FIRST_OWNER, script].concat();
+    Some(run_node(&script, &served_worker(&["/about"])))
+}
+
+/// L7-F24, L7-F7: what the install kept was dropped with the first page that
+/// came through the worker, as if it were another person's. It stays for the
+/// first person, and for nobody after that one.
+#[test]
+fn what_the_install_kept_stays_for_the_first_person_and_for_no_other() {
+    let Some(told) = first_owner(
+        r#"
+fresh();
+await event("install");
+const out = [[held(), Object.fromEntries(meta)]];
+for (const path of ["/ada", "/ada/2", "/bob", "/ada"]) {
+  await visit(path);
+  out.push([held(), Object.fromEntries(meta)]);
+}
+tell(out);
+"#,
+    ) else {
+        return;
+    };
+    let ada = json!({ "owner": "ada" });
+    assert_eq!(
+        told,
+        json!([
+            [["/", "/about"], { "nobody": "b" }],
+            [["/", "/about", "/ada"], ada],
+            [["/", "/about", "/ada", "/ada/2"], ada],
+            [["/bob"], { "owner": "bob" }],
+            [["/ada"], ada],
+        ])
+    );
+}
+
+/// L7-F7: only the install's own word that nobody is known yet lets pages
+/// stay. Without it they may be anybody's.
+#[test]
+fn kept_pages_go_when_the_install_did_not_say_that_nobody_is_known() {
+    let Some(told) = first_owner(
+        r#"
+const out = {};
+const cases = {
+  "no note": () => meta.clear(),
+  "another build's": () => meta.set("nobody", "a"),
+  "half a note": () => meta.set("nobody", ""),
+  "not a note": () => meta.set("nobody", true),
+  "somebody is known": () => meta.set("owner", "bob"),
+};
+for (const [name, change] of Object.entries(cases)) {
+  fresh();
+  await event("install");
+  change();
+  await visit("/ada");
+  out[name] = [held(), meta.get("owner")];
+}
+// A storage that fails while the worker installs, from the start or before the
+// note: it installs all the same.
+const served = fetch;
+for (const [name, early] of [["no storage", true], ["no storage for the note", false]]) {
+  fresh();
+  refused = early;
+  globalThis.fetch = async (...given) => { refused = true; return served(...given); };
+  await event("install");
+  const before = [held(), meta.size];
+  globalThis.fetch = served;
+  refused = false;
+  await visit("/ada");
+  out[name] = [before, held(), meta.get("owner")];
+}
+tell(out);
+"#,
+    ) else {
+        return;
+    };
+    let gone = json!([["/ada"], "ada"]);
+    let unsaid = json!([[["/", "/about"], 0], ["/ada"], "ada"]);
+    assert_eq!(
+        told,
+        json!({
+            "no note": gone,
+            "another build's": gone,
+            "half a note": gone,
+            "not a note": gone,
+            "somebody is known": gone,
+            "no storage": unsaid,
+            "no storage for the note": unsaid,
+        })
+    );
+}
+
+/// L7-F7: the note is taken once, however many pages load at the same time.
+#[test]
+fn of_two_people_at_once_only_one_is_the_first() {
+    let Some(told) = first_owner(
+        r#"
+const out = [];
+for (const both of [["/ada", "/bob"], ["/bob", "/ada"], ["/ada", "/ada/2"]]) {
+  fresh();
+  await event("install");
+  await Promise.all(both.map(visit));
+  out.push([held().filter((path) => path === "/" || path === "/about"), meta.get("owner")]);
+}
+tell(out);
+"#,
+    ) else {
+        return;
+    };
+    assert_eq!(told, json!([[[], "bob"], [[], "ada"], [["/", "/about"], "ada"]]));
+}
+
+/// L7-F7: a worker that installs where nobody is known drops what it finds,
+/// which may be of somebody the browser has forgotten. Where somebody is
+/// known it says nothing of nobody and leaves their pages.
+#[test]
+fn an_install_says_that_nobody_is_known_only_of_pages_of_its_own() {
+    let Some(told) = first_owner(
+        r#"
+const out = [];
+for (const owner of [undefined, "ada"]) {
+  fresh();
+  if (owner) meta.set("owner", owner);
+  await (await caches.open("rn-pages-b")).put("/left", new Response("whose?"));
+  await event("install");
+  out.push([held(), Object.fromEntries(meta)]);
+}
+// Somebody comes while it installs, by an earlier worker.
+fresh();
+const served = fetch;
+globalThis.fetch = async (...given) => { meta.set("owner", "ada"); return served(...given); };
+await event("install");
+out.push([held(), Object.fromEntries(meta)]);
+tell(out);
+"#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        told,
+        json!([
+            [["/", "/about"], { "nobody": "b" }],
+            [["/", "/about", "/left"], { "owner": "ada" }],
+            [["/", "/about"], { "owner": "ada" }],
+        ])
     );
 }
 

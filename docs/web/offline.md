@@ -45,6 +45,13 @@ Migration, 2026-12: only what the handler read counted, and `headers` and
 `owner` of `RequestInfo` are a `Personal<_>`, which is read as before and made
 with `into`.
 
+The start address and the pages of `precache` are kept as the worker installs,
+if they are marked so. They stay when the first page through the worker says
+who is there, and go when that changes, with every other page kept: after
+somebody signs in or out, a page works offline once it has been visited again.
+Migration, 2026-12: they went with the first page through the worker. A worker
+from before that has no note that nobody was known, so its pages go once more.
+
 A browser that gives the application no storage usually installs no worker,
 since it could not keep the runtime. (A Safari that has lost its storage may
 say that it kept a file and not have it; the worker then asks the network.)
