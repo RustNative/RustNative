@@ -177,10 +177,18 @@ jobs:
           - distro: arch
             image: archlinux:latest
             packaging: pacman gzip
+            # The image keeps pacman from unpacking most locales' sources, and
+            # locale-gen ends with 0 without them: so let them in, unpack
+            # glibc again, and look for each locale that was asked for.
             setup: |
+              printf '[options]\nNoExtract = !usr/share/i18n/locales/*\n' >> /etc/pacman.conf
               pacman -Syu --noconfirm --needed base-devel git curl gtk4 libsoup3 xorg-server-xvfb xorg-setxkbmap xdotool dbus at-spi2-core gnome-keyring mesa ttf-dejavu noto-fonts python util-linux shadow
+              pacman -S --noconfirm glibc
               sed -i 's/^#\(en_US\|en_NZ\|de_DE\|fr_FR\|tr_TR\)\.UTF-8/\1.UTF-8/' /etc/locale.gen
               locale-gen
+              for name in en_US en_NZ de_DE fr_FR tr_TR; do
+                locale -a | grep -qixE "$name\.utf-?8" || { echo "no locale $name was made" >&2; exit 1; }
+              done
     container: ${{ matrix.image }}
     env:
       # As `linux-backend`, and the distribution's own packaging tools (L11-F2).
