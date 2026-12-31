@@ -1003,12 +1003,10 @@ jobs:
     # Task 1.12: the public API of every published crate, as text, diffed
     # against the committed snapshots in `docs/api/crates/` — an API change
     # is a reviewed diff. Then the sealing audit, and that no signature
-    # returns `Result<_, String>` (`tools/ratchets/sealing.py`). Non-blocking
-    # until its first green run: the first run's artifact holds the first
-    # snapshots, which are committed by hand.
+    # returns `Result<_, String>` (`tools/ratchets/sealing.py`). When it is
+    # red, its artifact holds the snapshots as they are now.
     name: public API snapshots (nightly rustdoc)
     runs-on: ubuntu-latest
-    continue-on-error: true
     timeout-minutes: 60
     env:
       # Over the pinned `rust-toolchain.toml`: rustdoc's JSON is nightly-only.

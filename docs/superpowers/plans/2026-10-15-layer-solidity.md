@@ -1063,9 +1063,9 @@ All four realize the core's tree on a host. They share one indicator set (L6.0, 
 >
 > By reading: a box is ticked where the code and its test are in the tree and say what the step says. **CI ran on this work for the first time on that day**, after the boxes were ticked, so no tick means that a job was green. What needs a run of CI, a device or a person is owed, and [`OWED.md`](layer-solidity/OWED.md) names it. A step that only says "commit" is ticked with the steps it belongs to.
 >
-> **Two boxes stay open:**
-> - Task 1.12, step 2: CI's `public-api` job made the first snapshots and was red, as none were committed. It has still to be green with them.
-> - Task 1.14, step 4: Miri and ThreadSanitizer block only after green runs, and they have not run.
+> **One box was ticked later:** Task 1.12, step 2. CI's `public-api` job made the snapshots anew in run 52991045952, on the 31st, found them the same as those committed, and was green. It blocks since then.
+>
+> **One box stays open:** Task 1.14, step 4: Miri and ThreadSanitizer block only after green runs, and they have not run.
 >
 > **These steps were done otherwise than they are written.** They are ticked, and what differs is this:
 >
@@ -1091,7 +1091,7 @@ All four realize the core's tree on a host. They share one indicator set (L6.0, 
 > | 2.2 | 1 | Ten minutes for each target were run by hand; the hour is the nightly job's | first nightly run |
 > | 2.2 | 4 | A real browser is the oracle and not `cssparser`, because of its licence (`crates/rustnative-web/tests/differential.rs`) | — |
 > | 2.3 | 2 | 160 levels and not 256, which did not fit a stack of 2 MiB (`crates/rustnative-markup/src/parse.rs`) | — |
-> | 2.4 | 1, 2 | `tools/ratchets/string_errors.py`, with a limit of 0, runs in the lint gate; `sealing.py` finds none in the first snapshots | a green run of `public-api` |
+> | 2.4 | 1, 2 | `tools/ratchets/string_errors.py`, with a limit of 0, runs in the lint gate; `sealing.py` finds none in the snapshots | — |
 > | 3.4 | 3 | `claim` was made private at once, without a release in which it is deprecated | — |
 > | 3.5 | 1 | An ordering that no loom model can turn red has none; `scheduler/models.rs` says what does its work | — |
 > | 3.6 | 2 | The terminal's test of its keys runs on Unix alone (`crates/rustnative-tui/tests/host_traits.rs`) | the terminal on Windows |
@@ -1551,7 +1551,7 @@ fn no_backend_depends_on_another_backend() {
 **Files:** Create `docs/api/crates/<crate>.txt` per published crate; `tools/ratchets/sealing.py`; CI job `public-api` (nightly toolchain for rustdoc JSON).
 
 - [x] **Step 1:** `cargo install cargo-public-api --locked`; for each published crate: `cargo +nightly public-api -p <crate> --simplified > docs/api/crates/<crate>.txt`.
-- [ ] **Step 2:** CI `public-api`: regenerate and `git diff --exit-code docs/api/crates`; the failure message says "public API changed: regenerate with … and bump the version if breaking".
+- [x] **Step 2:** CI `public-api`: regenerate and `git diff --exit-code docs/api/crates`; the failure message says "public API changed: regenerate with … and bump the version if breaking".
 - [x] **Step 3:** `cargo semver-checks` job, enabled after the first `v0.1.0` tag (until then the snapshot diff is the gate). Record the activation in `docs/stability.md` (exists? if not, part of M52).
 - [x] **Step 4:** `sealing.py`: from the snapshot text, list `pub enum` lines not preceded by `#[non_exhaustive]` and `pub trait` lines not marked sealed (convention: a `Sealed` supertrait from a private module); output as a review list in `docs/api/sealing-audit.md`; decisions are made per item (some enums are deliberately exhaustive — e.g. `PointerPhase`); the script then gates *new* unsealed items only (ratchet by name list).
 - [x] **Step 5: Commit** `Public API: per-crate snapshots diffed in CI, and the sealing audit`.

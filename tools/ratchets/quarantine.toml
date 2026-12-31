@@ -161,13 +161,6 @@ reason = "new (tasks 1.8, 4.2): fails under 90 % for the update channel and the 
 
 [[gate]]
 workflow = "ci.yml"
-job = "public-api"
-owner = "omar"
-expires = 2027-01-31
-reason = "new (U26, task 1.12): its first run produces the first snapshots, committed by hand; blocking once they are in and a run is green"
-
-[[gate]]
-workflow = "ci.yml"
 job = "deploy-exports"
 owner = "omar"
 expires = 2027-01-31

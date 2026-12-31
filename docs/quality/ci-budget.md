@@ -49,7 +49,7 @@ figure. A job's `timeout-minutes` caps it whatever the estimate says.
 | coverage | ~20 | estimate: an instrumented workspace test run |
 | mutants on changed lines (11 parts, 8 at a time) | 0–120 | depends on the diff, which is that of all the commits pushed. Estimate: a minute a mutant without the browser tests, against the three measured with them (575 mutants, 2026-12-30). A part stops at 100 and says how many it did not reach: then divide its set into more |
 | deployment exports (U47) | ~20 | estimate: a release build of the notes server, an image build, and a ZAP baseline |
-| public API snapshots (U26) | ~30 | estimate: `cargo install cargo-public-api` and 30 nightly rustdoc builds |
+| public API snapshots (U26) | 3.4 | measured: run 52991045952 (2026-12-31) |
 
 Wall clock is the slowest job: about 25 minutes, inside the hour. The jobs run
 in parallel, so the 20 fuzz legs and the new matrix jobs cost slots, not
