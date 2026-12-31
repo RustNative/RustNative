@@ -547,9 +547,30 @@ impl SecureStorage for LinuxSecureStorage {
 mod tests {
     use super::*;
 
+    /// A keyring's daemon in a folder of its own. However the test ends, the
+    /// daemon is ended first, and then the folder goes.
+    struct Daemon {
+        home: std::path::PathBuf,
+        child: Option<std::process::Child>,
+    }
+
+    impl Drop for Daemon {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the daemon may have exited and the folder be gone; the test looks for it"
+        )]
+        fn drop(&mut self) {
+            if let Some(child) = &mut self.child {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            let _ = std::fs::remove_dir_all(&self.home);
+        }
+    }
+
     /// A real GNOME Keyring on the test's private bus, its login keyring
     /// created and unlocked with a throwaway password in a scratch home.
-    fn keyring() -> Option<std::process::Child> {
+    fn keyring() -> Option<Daemon> {
         use std::io::Write as _;
         let home = std::env::temp_dir().join(format!("rustnative-keyring-{}", std::process::id()));
         #[expect(
@@ -558,7 +579,8 @@ mod tests {
         )]
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).ok()?;
-        let mut daemon = std::process::Command::new("gnome-keyring-daemon")
+        let mut daemon = Daemon { home: home.clone(), child: None };
+        let child = std::process::Command::new("gnome-keyring-daemon")
             .args(["--foreground", "--unlock", "--components=secrets"])
             .env("HOME", &home)
             .env("XDG_DATA_HOME", home.join("data"))
@@ -568,7 +590,7 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .spawn()
             .ok()?;
-        daemon.stdin.take()?.write_all(b"test-only-password").ok()?;
+        daemon.child.insert(child).stdin.take()?.write_all(b"test-only-password").ok()?;
         // Ready once the default keyring answers.
         let until = Instant::now() + Duration::from_secs(10);
         while Instant::now() < until {
@@ -577,8 +599,6 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        #[expect(clippy::let_underscore_must_use, reason = "the child may already have exited")]
-        let _ = daemon.kill();
         None
     }
 
@@ -904,7 +924,7 @@ mod tests {
             crate::skip::skip("no session bus (run under tools/linux-session.sh)");
             return;
         }
-        let Some(mut daemon) = keyring() else {
+        let Some(daemon) = keyring() else {
             crate::skip::skip("gnome-keyring-daemon is not installed");
             return;
         };
@@ -929,12 +949,9 @@ mod tests {
             rustnative_conformance::services::secure_storage(&Keyring(store)),
             rustnative_conformance::services::Outcome::Passed
         );
-        #[expect(clippy::let_underscore_must_use, reason = "the child may already have exited")]
-        let _ = daemon.kill();
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "only reaps the child; its exit status is not needed here"
-        )]
-        let _ = daemon.wait();
+        let home = daemon.home.clone();
+        assert!(home.exists());
+        drop(daemon);
+        assert!(!home.exists(), "{} is left", home.display());
     }
 }
