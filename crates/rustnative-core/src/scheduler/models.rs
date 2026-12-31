@@ -14,7 +14,16 @@
 //! local task begins, nothing is read by way of `cancelled`, and a cancel that
 //! came before is seen in any ordering. A counter of ids is `Relaxed`: a
 //! read-modify-write gives each caller a number of its own, and nothing is read
-//! by way of the number. No model reaches `Offloaded`'s slot, which is a lock.
+//! by way of the number.
+//!
+//! So it is in the run queue. A pass that reads `aborted` has swapped `queued`
+//! before, as the abort did after its write. A pass that finds a task being
+//! polled clears `queued` by a swap, which keeps what the wake handed over for
+//! the swap that queues the task again. A close marks its tasks as queued under
+//! the tasks' lock, and nothing is read by way of that.
+//!
+//! No model reaches `finished` as a task that panicked leaves it, nor
+//! `Offloaded`'s slot, which is a lock.
 
 use std::future::Future;
 use std::pin::pin;
@@ -29,7 +38,9 @@ use loom::thread;
 use super::queue::RunQueue;
 use super::supervise::{Acquire, Credit};
 use super::suspend::{Gated, Suspension};
-use super::{Executor, HostExecutor, HostWake, LocalPool, Resumed, Scheduler, TaskScope};
+use super::{
+    Executor, HostExecutor, HostWake, LocalPool, Resumed, Scheduler, TaskHandle, TaskScope,
+};
 use crate::clock::ManualClock;
 use crate::identity::ComponentId;
 
@@ -354,4 +365,41 @@ fn a_task_cancelled_while_it_ends_leaves_no_entry_in_its_scope() {
         settle(&executor);
         assert!(scope.inner.tasks.lock().is_empty(), "an entry for a task that is over");
     });
+}
+
+// Never: a task seen as finished, and not what it did. `TaskHandle::is_finished`
+// too is for any thread, and asks nothing but the flags.
+#[test]
+fn who_sees_a_task_finished_sees_what_it_did() {
+    explore(|| {
+        let (scheduler, executor) = scheduler();
+        let written = Arc::new(AtomicUsize::new(0));
+        let by = Arc::clone(&written);
+        let handle =
+            scheduler.spawn(ComponentId::ROOT, async move { by.store(1, Ordering::Relaxed) });
+        let running = thread::spawn(move || executor.run_ready());
+        assert!(!handle.is_finished() || written.load(Ordering::Relaxed) == 1, "not what it did");
+        running.join().unwrap();
+    });
+}
+
+// Never: a task seen as over by a cancel or a shutdown, and not why.
+#[test]
+fn who_sees_a_task_ended_from_outside_sees_what_was_written_before() {
+    let ends: [fn(&TaskHandle, &HostExecutor); 2] =
+        [|task, _| task.cancel(), |_, executor| executor.shutdown()];
+    for end in ends {
+        explore(move || {
+            let (scheduler, executor) = scheduler();
+            let handle = scheduler.spawn(ComponentId::ROOT, async {});
+            let written = Arc::new(AtomicUsize::new(0));
+            let (seen, asked) = (Arc::clone(&written), handle.clone());
+            let asking = thread::spawn(move || {
+                assert!(!asked.is_finished() || seen.load(Ordering::Relaxed) == 1, "and not why");
+            });
+            written.store(1, Ordering::Relaxed);
+            end(&handle, &executor);
+            asking.join().unwrap();
+        });
+    }
 }
