@@ -25,7 +25,7 @@ use rustnative_core::{Component, ComponentContext, Event, Node};
 use rustnative_server::{ServerApp, get};
 use rustnative_web::form::link;
 use rustnative_web::{Client, Head, Page, request};
-use rustnative_web_testing::{browser_or_skip, browser_with_or_skip};
+use rustnative_web_testing::{browser_or_skip, browser_with_or_skip, skipped};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -903,9 +903,6 @@ fn a_press_in_a_long_editor_leaves_the_page_where_it_is() {
     }
 }
 
-// By itself, for the test below writes the browser's clipboard, which is the
-// person's where they run it: so it is left out there, and the runtime asked
-// for `hidden` for a day while this told `visibilityState` alone.
 #[test]
 fn a_page_that_is_left_and_come_back_to_tells_its_components() {
     let Some(browser) =
@@ -932,15 +929,49 @@ fn a_page_that_is_left_and_come_back_to_tells_its_components() {
     }
 }
 
+/// Whether `test` may write the clipboard; if not, says that it is skipped.
+/// A browser's clipboard is the system's, without a window too: on the
+/// computer of whoever runs the tests, their own.
+fn clipboard_or_skip(test: &str) -> bool {
+    let may = std::env::var("RUSTNATIVE_CLIPBOARD_TESTS").as_deref() == Ok("1");
+    if !may {
+        skipped(
+            test,
+            "it overwrites the system's clipboard, so it runs only with RUSTNATIVE_CLIPBOARD_TESTS=1",
+        );
+    }
+    may
+}
+
+// By itself, for it alone writes the clipboard.
+#[test]
+fn what_is_copied_in_a_browser_can_be_pasted() {
+    const NAME: &str = "what_is_copied_in_a_browser_can_be_pasted";
+    if !clipboard_or_skip(NAME) {
+        return;
+    }
+    let Some(browser) = browser_with_or_skip(NAME, &["Browser.grantPermissions"]) else {
+        return;
+    };
+    let origin = serve();
+    let page = browser.page().unwrap();
+    page.call("Emulation.setFocusEmulationEnabled", json!({ "enabled": true })).unwrap();
+    page.goto(&format!("{origin}/input")).unwrap();
+    ready(&page);
+    page.grant(&origin, &["clipboardReadWrite", "clipboardSanitizedWrite"]).unwrap();
+    page.click("#i1-copy").unwrap();
+    page.click("#i1-paste").unwrap();
+    page.wait_until("document.getElementById('i1-pasted').textContent !== ''", WAIT).unwrap();
+    // Not `assert_eq!`: it prints what was read, perhaps the person's own.
+    let pasted = page.eval("document.getElementById('i1-pasted').textContent").unwrap();
+    assert!(pasted == "copied text", "another text was pasted");
+}
+
 #[test]
 fn input_navigation_and_services_in_a_browser() {
     let Some(browser) = browser_with_or_skip(
         "input_navigation_and_services_in_a_browser",
-        &[
-            "Input.imeSetComposition",
-            "Browser.grantPermissions",
-            "Emulation.setScriptExecutionDisabled",
-        ],
+        &["Input.imeSetComposition", "Emulation.setScriptExecutionDisabled"],
     ) else {
         return;
     };
@@ -1003,17 +1034,9 @@ fn input_navigation_and_services_in_a_browser() {
     assert!(outside, "a move outside the pad reached it: {log:?}");
     assert_eq!(log.last().map(String::as_str), Some("up"), "{log:?}");
 
-    // Storage, the clipboard, and HTTP.
-    page.grant(&origin, &["clipboardReadWrite", "clipboardSanitizedWrite"]).unwrap();
+    // Storage and HTTP.
     page.click("#i1-save").unwrap();
     page.wait_until("document.getElementById('i1-stored').textContent === 'kept'", WAIT).unwrap();
-    page.click("#i1-copy").unwrap();
-    page.click("#i1-paste").unwrap();
-    page.wait_until("document.getElementById('i1-pasted').textContent !== ''", WAIT).unwrap();
-    assert_eq!(
-        page.eval("document.getElementById('i1-pasted').textContent").unwrap(),
-        "copied text"
-    );
     page.click("#i1-fetch").unwrap();
     page.wait_until("document.getElementById('i1-fetched').textContent === 'pong'", WAIT).unwrap();
 

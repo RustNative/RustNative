@@ -29,6 +29,9 @@ env:
   # crates carry `#![deny(missing_docs)]`; this is what makes the rest of
   # rustdoc's lints equally binding.
   RUSTDOCFLAGS: -D warnings
+  # The tests that write the system's clipboard run only where it is no
+  # person's, as a runner's is (CONTRIBUTING.md).
+  RUSTNATIVE_CLIPBOARD_TESTS: "1"
 
 jobs:
   lint:

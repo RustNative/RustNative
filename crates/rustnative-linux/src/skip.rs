@@ -16,6 +16,24 @@ pub(crate) fn skip(reason: &str) {
     say(reason);
 }
 
+/// Whether the calling test may write the clipboard of its display; if not,
+/// says that it, or the part of it that would, is skipped. On a person's own
+/// desktop the clipboard is theirs.
+///
+/// # Panics
+///
+/// As [`skip`].
+pub(crate) fn clipboard_or_skip() -> bool {
+    let may = std::env::var("RUSTNATIVE_CLIPBOARD_TESTS").as_deref() == Ok("1");
+    if !may {
+        skip(
+            "it overwrites the display's clipboard, so it runs only with \
+             RUSTNATIVE_CLIPBOARD_TESTS=1 (tools/linux-session.sh sets it for a server of its own)",
+        );
+    }
+    may
+}
+
 /// Fails where no skip is allowed. It says nothing itself: the gate takes
 /// each line of a skip for a test that did not run.
 fn may_skip(reason: &str, required: bool) {

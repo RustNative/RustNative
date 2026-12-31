@@ -1102,6 +1102,9 @@ fn a_drop_negotiates_through_the_component() {
 
 #[test]
 fn clipboard_changes_and_shortcuts_are_reported() {
+    if !crate::skip::clipboard_or_skip() {
+        return;
+    }
     on_gtk(|| {
         let log: Log = Rc::default();
         let (mut application, log) = launch(&log);

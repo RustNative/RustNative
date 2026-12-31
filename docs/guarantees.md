@@ -72,7 +72,7 @@ Firefox and Safari are not run.
 | **Loading path**: responsive images, subset fonts, no layout shift, budgets for startup, LCP, CLS, INP | `rustnative-server/tests/loading_browser.rs::the_loading_path_in_a_browser`; `budgets/web.toml` |
 | **Static export**: an exported site works from a static host; source maps lead back to the Rust | `rustnative-web/tests/export.rs` |
 | **Custom elements** (`C43-1`): a client component as a custom element on a page the framework did not render | `rustnative-web/tests/element.rs::a_custom_element_on_a_plain_page` |
-| **Input and capabilities**: pointer, wheel, composed text (as `TextChanged` alone; U36), clipboard, navigation, and permission-gated capabilities | `rustnative-server/tests/input_browser.rs::input_navigation_and_services_in_a_browser`; the permissions policy opens only declared capabilities: `rustnative-server/tests/pages.rs::the_permissions_policy_opens_only_declared_capabilities` |
+| **Input and capabilities**: pointer, wheel, composed text (as `TextChanged` alone; U36), clipboard, navigation, and permission-gated capabilities | `rustnative-server/tests/input_browser.rs::input_navigation_and_services_in_a_browser`, `rustnative-server/tests/input_browser.rs::what_is_copied_in_a_browser_can_be_pasted`; the permissions policy opens only declared capabilities: `rustnative-server/tests/pages.rs::the_permissions_policy_opens_only_declared_capabilities` |
 | **The development loop**: a new web application reloads on save with its islands' state, and shows a broken build over the page | `rustnative/tests/web_dev.rs::a_new_web_application_develops_in_the_browser` |
 
 ## Panics

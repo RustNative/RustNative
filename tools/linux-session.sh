@@ -158,6 +158,7 @@ wayland)
     # inherited connection would go before the name.
     unset DISPLAY WAYLAND_SOCKET
     export GDK_BACKEND=wayland
+    export RUSTNATIVE_CLIPBOARD_TESTS=1
     ;;
 x11 | xvfb)
     # `xvfb` always starts a private X server: the one place a test can
@@ -165,6 +166,8 @@ x11 | xvfb)
     # decides focus there. `x11` prefers the session's own server.
     if [[ "$server" == "xvfb" ]] || ! x11_reachable; then
         start_xvfb
+        # The tests that write the clipboard run where it is nobody's.
+        export RUSTNATIVE_CLIPBOARD_TESTS=1
     fi
     export GDK_BACKEND=x11
     if [[ "$server" == "xvfb" ]]; then

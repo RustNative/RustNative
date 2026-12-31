@@ -145,14 +145,17 @@ Each backend is verified on its own host:
   again. So they are ignored, and refuse to run unless
   `RUSTNATIVE_SIGNING_TESTS` is `1`. CI sets it; set it yourself only on a
   machine that is thrown away.
+- The tests that write the system's clipboard, in a browser and on GTK, would
+  overwrite what you have copied. So they are skipped, and say so, unless
+  `RUSTNATIVE_CLIPBOARD_TESTS` is `1`. CI sets it, and `tools/linux-session.sh`
+  does where it starts a display server of its own. Those on Windows are
+  ignored; run them in a window station of their own.
 
 `cargo test --workspace` on a Linux machine without a display excludes the
 GTK backend's own tests (`--exclude rustnative-linux`); run them through
 `tools/linux-session.sh` instead.
 
-The GTK tests write the clipboard of the display they run on, so on your own
-desktop start them through `tools/linux-session.sh xvfb` (or `wayland`), and
-the Android tests write the clipboard of the device.
+The Android tests write the clipboard of the device they run on.
 
 ## Releasing
 

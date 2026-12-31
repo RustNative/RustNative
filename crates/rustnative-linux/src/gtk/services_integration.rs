@@ -43,6 +43,9 @@ fn drive<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) ->
 
 #[test]
 fn the_clipboard_round_trips_through_gdk() {
+    if !crate::skip::clipboard_or_skip() {
+        return;
+    }
     on_gtk(|| {
         drive(async { crate::LinuxClipboard.write_text("from a task".into()).await })
             .expect("written");
@@ -164,7 +167,7 @@ impl Drop for Desktop {
     }
 }
 
-/// The suites [`Desktop`] does not run.
+/// The suites [`Desktop`] never runs.
 const LEFT_OUT: [(&str, &str); 5] = [
     ("storage", "the backend implements no `StorageService`: an application brings its own"),
     (
@@ -213,12 +216,16 @@ impl rustnative_conformance::services::ServiceHost for Desktop {
 // Task 6.2; Task 3.10 step 2
 #[test]
 fn the_services_keep_the_conformance_suites_promises() {
-    on_gtk(|| {
+    let mut left_out = LEFT_OUT.to_vec();
+    if !crate::skip::clipboard_or_skip() {
+        left_out.push(("clipboard", "it would overwrite the display's clipboard"));
+    }
+    on_gtk(move || {
         let directory =
             std::env::temp_dir().join(format!("rustnative-services-{}", std::process::id()));
         std::fs::create_dir_all(&directory).expect("a folder");
         let server = notification_server(Arc::default(), &["body"]);
-        rustnative_conformance::services::all(&Desktop { server, directory }, &LEFT_OUT);
+        rustnative_conformance::services::all(&Desktop { server, directory }, &left_out);
     });
 }
 

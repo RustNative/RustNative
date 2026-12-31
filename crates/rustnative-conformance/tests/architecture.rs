@@ -1296,6 +1296,73 @@ fn no_test_opens_the_clipboard_unless_it_is_asked_for() {
     );
 }
 
+/// What writes the system's clipboard on Linux or in a browser: with the
+/// spaces between tokens left out, as rustfmt breaks lines.
+const WRITES_CLIPBOARD: [&str; 5] = [
+    ".clipboard().set_",
+    "LinuxClipboard.write_text(",
+    "services::all(&Desktop",
+    "\"clipboardReadWrite\"",
+    "\"clipboardSanitizedWrite\"",
+];
+
+/// What a test asks before it does: the switch, or a private X server.
+const ASKS_FIRST: [&str; 2] = ["clipboard_or_skip(", "\"RUSTNATIVE_PRIVATE_X\""];
+
+/// How many tests outside the Windows backend write the system's clipboard
+/// themselves, and each that does not ask first. (One that does it through a
+/// function, or a driver, goes unseen.)
+fn clipboard_writers(root: &Path) -> (usize, Vec<String>) {
+    struct Tests(Vec<(String, usize, String)>);
+    impl<'ast> syn::visit::Visit<'ast> for Tests {
+        fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
+            if function.attrs.iter().any(|attr| attr.path().is_ident("test")) {
+                let mut body = function.block.to_token_stream().to_string();
+                body.retain(|c| !c.is_whitespace());
+                let name = &function.sig.ident;
+                self.0.push((name.to_string(), name.span().start().line, body));
+            }
+        }
+    }
+    let (mut found, mut bad) = (0, Vec::new());
+    for path in rust_files(&root.join("crates")) {
+        let text = std::fs::read_to_string(&path).unwrap();
+        // The canary's files, seen from the repository, are no tests of it;
+        // those of the Windows backend have the check above.
+        let other = path.strip_prefix(root).unwrap().components().any(|part| {
+            ["architecture-canary", "rustnative-windows"]
+                .map(Some)
+                .contains(&part.as_os_str().to_str())
+        });
+        if other || !text.to_lowercase().contains("clipboard") {
+            continue;
+        }
+        let mut tests = Tests(Vec::new());
+        syn::visit::visit_file(&mut tests, &syn::parse_file(&text).unwrap());
+        for (name, line, body) in tests.0 {
+            if WRITES_CLIPBOARD.iter().any(|write| body.contains(write)) {
+                found += 1;
+                if !ASKS_FIRST.iter().any(|ask| body.contains(ask)) {
+                    let at = located(root, &path, line);
+                    bad.push(format!("`{name}` writes the clipboard, at {at}"));
+                }
+            }
+        }
+    }
+    (found, bad)
+}
+
+#[test]
+fn no_test_writes_the_clipboard_unless_it_is_asked_to() {
+    let (found, bad) = clipboard_writers(&repository());
+    assert!(found >= 5, "only {found} tests that write the clipboard found: the walk misses them");
+    assert!(
+        bad.is_empty(),
+        "skip it, or the part that does, unless RUSTNATIVE_CLIPBOARD_TESTS is 1 \
+         (`clipboard_or_skip`): {bad:#?}"
+    );
+}
+
 // ---- E12: every check rejects the canary ----------------------------------
 
 #[test]
@@ -1411,6 +1478,11 @@ fn every_check_rejects_the_canary() {
             "`it_copies` opens",
             "`it_holds_it` opens",
         ],
+    );
+    expect(
+        "the clipboard on Linux and in a browser",
+        &clipboard_writers(&root).1,
+        &["`it_copies_on_gtk` writes", "`it_copies_in_a_browser` writes"],
     );
 }
 
