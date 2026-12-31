@@ -207,6 +207,7 @@ const TESTS: &[(&str, Test)] = &[
         "styling::night_mode_reaches_the_environment_and_keeps_the_views",
         styling::night_mode_reaches_the_environment_and_keeps_the_views,
     ),
+    ("styling::the_accent_is_of_the_scheme_that_is_shown", styling::the_accent_is_of_the_scheme_that_is_shown),
     (
         "styling::font_scale_reaches_the_environment_and_remeasures",
         styling::font_scale_reaches_the_environment_and_remeasures,

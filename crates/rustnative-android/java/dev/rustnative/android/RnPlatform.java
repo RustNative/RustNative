@@ -156,8 +156,12 @@ final class RnPlatform {
             }
         }
         if (Build.VERSION.SDK_INT >= 31) {
-            // The person's wallpaper-derived accent (dynamic colour).
-            out[0] = activity.getColor(android.R.color.system_accent1_600);
+            // The person's wallpaper-derived accent (dynamic colour), in the
+            // tone that Android's own light and dark themes take of it.
+            boolean night = (activity.getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+            out[0] = activity.getColor(night ? android.R.color.system_accent1_100
+                : android.R.color.system_accent1_600);
         }
         return out;
     }

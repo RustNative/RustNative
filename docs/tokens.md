@@ -87,6 +87,10 @@ The host roles are `accent`, `on-accent`, `surface`, `on-surface`,
 | `border` | `COLOR_BTNSHADOW` |
 | `muted` | `COLOR_GRAYTEXT` |
 
+On Android the accent is the one made from the wallpaper (`system_accent1`, from
+Android 12 on), in the tone of Android's own themes: 600 in the light scheme,
+100 in the dark one. Before that it is the theme's `colorAccent`.
+
 On Windows the palette is read at start. It is read again on
 `WM_SETTINGCHANGE` and `WM_DWMCOLORIZATIONCOLORCHANGED`, so a new accent
 restyles the running application. The headless backend uses a fixed

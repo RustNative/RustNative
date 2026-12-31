@@ -190,6 +190,28 @@ pub(super) fn night_mode_reaches_the_environment_and_keeps_the_views(
     assert_eq!(before.0, after, "the same view, restyled in place");
 }
 
+// The accent was the light theme's in the dark too: dark blue on black.
+pub(super) fn the_accent_is_of_the_scheme_that_is_shown(instrumentation: &Instrumentation) {
+    if instrumentation.api_level() < 31 {
+        super::harness::skip("before Android 12 the accent is the theme's own");
+    }
+    on_main(|| {
+        keep(Harness::launch(Application::new(Styled, Window::new("Styled", Size::new(360, 400)))));
+    });
+    for (night, scheme) in [(true, ColorScheme::Dark), (false, ColorScheme::Light)] {
+        let _night = instrumentation.night(night);
+        instrumentation.wait_for("the scheme", Duration::from_secs(10), move || {
+            with_kept(|harness| harness.with_registry(|registry| registry.traits.scheme == scheme))
+        });
+        let palette = on_main(|| {
+            with_kept(|harness| harness.with_registry(|registry| registry.traits.palette))
+        });
+        // What reads on it says whether it is light or dark.
+        let black = rustnative_core::Color::rgb(0, 0, 0);
+        assert_eq!(palette.on_accent == black, night, "{scheme:?}: {palette:?}");
+    }
+}
+
 pub(super) fn font_scale_reaches_the_environment_and_remeasures(instrumentation: &Instrumentation) {
     let height = on_main(|| {
         let harness =
