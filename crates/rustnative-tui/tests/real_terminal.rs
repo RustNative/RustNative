@@ -936,22 +936,33 @@ fn contained_panics_in_a_callback_leave_one_bounded_report() {
 }
 
 // Plan 6.1 step 3: a panic that ends the run is one crash report, whether
-// an event, a render, or nothing the session guards raised it.
+// an event, a render, or nothing the session guards raised it. A render that
+// panics again as the application is told of the end (finding 4 of the hosts'
+// second pass) is reported as what it is: it ended nothing.
 #[cfg(unix)]
 #[test]
 fn a_panic_that_ends_the_run_leaves_one_crash_report() {
-    for (scenario, shown, typed, message) in [
-        ("probe", "hello pty", &b"\t\r"[..], "the terminal loop: a component panicked on purpose"),
-        ("probe", "hello pty", b"P", "the terminal loop: a render panicked on purpose"),
-        ("raw-panic", "held", b"", "raw panic with the terminal held"),
+    for (scenario, shown, typed, message, again) in [
+        (
+            "probe",
+            "hello pty",
+            &b"\t\r"[..],
+            "the terminal loop: a component panicked on purpose",
+            0,
+        ),
+        ("probe", "hello pty", b"P", "the terminal loop: a render panicked on purpose", 1),
+        ("raw-panic", "held", b"", "raw panic with the terminal held", 0),
     ] {
         let reports = reports_of(scenario, |terminal| {
             assert!(terminal.wait_for(shown, WAIT), "{}", terminal.screen.text());
             terminal.send(typed);
         });
-        assert_eq!(reports.len(), 1, "{message}: {reports:#?}");
-        assert!(!reports[0].contained, "{:#?}", reports[0]);
-        assert!(reports[0].message.contains(message), "{:#?}", reports[0]);
+        let (contained, crashes): (Vec<_>, Vec<_>) =
+            reports.into_iter().partition(|report| report.contained);
+        assert_eq!(crashes.len(), 1, "{message}: {crashes:#?}");
+        assert!(crashes[0].message.contains(message), "{:#?}", crashes[0]);
+        assert_eq!(contained.len(), again, "{message}: {contained:#?}");
+        assert!(contained.iter().all(|report| report.message.contains("the end of the run")));
     }
 }
 

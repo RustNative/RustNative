@@ -242,6 +242,8 @@ pub struct Session<T: Terminal> {
     /// How often a pump changed what the application shows.
     changes: u64,
     quit: bool,
+    /// Whether the application was told that the run ends.
+    told_end: bool,
     failure: Option<SessionError>,
     entered: bool,
     motion: MotionPreference,
@@ -345,6 +347,7 @@ impl<T: Terminal> Session<T> {
             stats: SessionStats::default(),
             changes: 0,
             quit: false,
+            told_end: false,
             failure: None,
             entered: false,
             motion: reduced_motion_from(input),
@@ -509,8 +512,8 @@ impl<T: Terminal> Session<T> {
             self.failure = Some(error);
         }
         // Not `end`: this answers a panic, or a terminal or a tree that is
-        // broken, also from inside a lifecycle handler, and the application
-        // is not called again. `finish` still saves its state.
+        // broken, also from inside a lifecycle handler. `finish` tells the
+        // application, once nothing of it runs any more.
         self.quit = true;
     }
 
@@ -521,7 +524,14 @@ impl<T: Terminal> Session<T> {
             return;
         }
         self.quit = true;
-        self.lifecycle(Lifecycle::Terminating);
+        self.tell_end();
+    }
+
+    /// Tells the application that the run ends, once.
+    fn tell_end(&mut self) {
+        if !std::mem::replace(&mut self.told_end, true) {
+            self.lifecycle(Lifecycle::Terminating);
+        }
     }
 
     /// Pushes `entry` onto the terminal's stack, once however often it is
@@ -1408,7 +1418,8 @@ impl<T: Terminal> Session<T> {
         rustnative_core::perf::frame();
     }
 
-    /// Ends the session: state flushed, the terminal given back.
+    /// Ends the session: the application told, unless it was, state flushed,
+    /// the terminal given back.
     ///
     /// # Errors
     ///
@@ -1421,6 +1432,16 @@ impl<T: Terminal> Session<T> {
             return Ok(());
         }
         self.next_save = None;
+        // A run that failed has told nobody yet. The failure stays the reason
+        // the run ended, whatever comes of this. After a panic, which gave the
+        // terminal back, one here ends nothing and is no second crash: what
+        // could not render may be asked to once more.
+        let ended = matches!(self.failure, Some(SessionError::ComponentPanicked(_)));
+        if let Err(panicked) =
+            rustnative_core::panic::guarded("the end of the run", ended, || self.tell_end())
+        {
+            self.fail(SessionError::ComponentPanicked(panicked.message));
+        }
         let flushed =
             rustnative_core::panic::guarded("the final save", false, || self.app.flush_state());
         self.terminal.restore();
@@ -3229,6 +3250,85 @@ mod tests {
             ),
             "the panic is why it ended"
         );
+    }
+
+    /// Keeps a draft only once it is told that the run ends, and hears
+    /// itself told; `P` panics its render, `D` gives two nodes one key.
+    struct Drafting {
+        heard: Rc<RefCell<Vec<Lifecycle>>>,
+        typed: String,
+        /// Whether hearing of the end panics too.
+        panics: bool,
+    }
+
+    impl Component for Drafting {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self { heard: Rc::default(), typed: String::new(), panics: false }
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            assert!(self.typed != "P", "the render panicked");
+            let other = if self.typed == "D" { "typed" } else { "other" };
+            let labels = ["typed", other].map(|key| Node::label(key, format!("<{}>", self.typed)));
+            Node::column("root", labels)
+        }
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            let ended = self.heard.borrow().last() == Some(&Lifecycle::Terminating);
+            let draft = context.persisted("draft", String::new());
+            if ended {
+                draft.set(&"kept".to_owned());
+            }
+            self.view()
+        }
+        fn update(&mut self, event: Event) {
+            match event {
+                Event::TextInput { text, .. } => self.typed = text,
+                Event::Lifecycle(lifecycle) => {
+                    self.heard.borrow_mut().push(lifecycle);
+                    assert!(!self.panics, "the end panicked");
+                    self.typed.clear();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Finding 4 of the hosts' second pass: a run that failed ended without a
+    // word, so what a component saves only on `Terminating` was lost, though
+    // Windows and GTK tell it there too.
+    #[test]
+    fn a_run_that_ends_by_a_failure_tells_the_application_once_and_saves() {
+        for (key, failure) in [("P", "the render panicked"), ("D", "DuplicateNodeId")] {
+            for panics in [false, true] {
+                let terminal = SyntheticTerminal::new(40, 10, Answers::modern());
+                let store = Store::new(Write::Take);
+                let component = Drafting { panics, ..Drafting::new(()) };
+                let heard = Rc::clone(&component.heard);
+                let mut session = session(terminal.clone(), component, &store, false);
+                session.start();
+                turn(&mut session);
+                terminal.send(key.as_bytes());
+                turn(&mut session);
+                assert!(session.is_finished(), "{key}");
+                session.finish().expect("the state was saved");
+                assert_eq!(*heard.borrow(), [Lifecycle::Terminating], "{key}: told once");
+                assert_eq!(store.saves() > 0, !panics, "{key}: what it kept then is saved");
+                assert!(terminal.is_given_back(), "{key}");
+                let error = match session.take_failure() {
+                    Some(SessionError::ComponentPanicked(message)) => message,
+                    Some(SessionError::Tree(error)) => format!("{error:?}"),
+                    other => panic!("{key}: {other:?}"),
+                };
+                assert!(error.contains(failure), "{key}: the first failure is why: {error}");
+                session.finish().expect("nothing is left");
+                assert_eq!(heard.borrow().len(), 1, "{key}: and not again");
+            }
+        }
     }
 
     // L6-F3: one the policy survives costs that frame, and the next is
