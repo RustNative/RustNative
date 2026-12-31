@@ -6,7 +6,9 @@
 //! Each secret is an item in the default collection (the "login" keyring),
 //! found by the attributes `application` (the app id) and `name`. A locked
 //! collection or item is unlocked through the service, which prompts the
-//! person if it must.
+//! person if it must. A secret in the default collection is read before one
+//! of the same name in another, such as a default of before; `delete` removes
+//! both.
 //!
 //! Traits, stated: `hardware_backed` is false — the keyring is encrypted
 //! with the person's login password, not a TPM; `biometric_gating` is
@@ -36,8 +38,8 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gio::prelude::*;
-use rustnative_core::ServiceError;
 use rustnative_core::product::{SecureStorage, SecureStorageTraits};
+use rustnative_core::{ServiceError, ServiceErrorKind};
 
 use crate::desktop::held::{Held, Method};
 
@@ -149,6 +151,14 @@ const fn prompt_at(at: usize) -> Given {
 /// An object given: its path, and what gives it back; no such thing for the
 /// path `/`, which is none.
 type Object = (glib::variant::ObjectPath, Option<Held>);
+
+/// Items: those that are unlocked, and those that are locked.
+type Items = (Vec<glib::variant::ObjectPath>, Vec<glib::variant::ObjectPath>);
+
+/// Whether `item` is one of `collection`'s.
+fn is_in(item: &glib::variant::ObjectPath, collection: &glib::variant::ObjectPath) -> bool {
+    item.as_str().strip_prefix(collection.as_str()).is_some_and(|rest| rest.starts_with('/'))
+}
 
 /// A connection with a session open on it: the session is the connection's.
 struct Session {
@@ -353,11 +363,8 @@ impl Session {
         Ok(collection)
     }
 
-    /// The items matching `attributes`, unlocked.
-    fn search(
-        &self,
-        attributes: &HashMap<String, String>,
-    ) -> Result<Vec<glib::variant::ObjectPath>, ServiceError> {
+    /// The items matching `attributes`.
+    fn search(&self, attributes: &HashMap<String, String>) -> Result<Items, ServiceError> {
         let reply = self.call(
             SERVICE_PATH,
             SERVICE_INTERFACE,
@@ -365,14 +372,45 @@ impl Session {
             &(attributes,).to_variant(),
             "search",
         )?;
-        let mut unlocked: Vec<glib::variant::ObjectPath> =
-            reply.child_value(0).get().unwrap_or_default();
-        let locked: Vec<glib::variant::ObjectPath> = reply.child_value(1).get().unwrap_or_default();
+        Ok((
+            reply.child_value(0).get().unwrap_or_default(),
+            reply.child_value(1).get().unwrap_or_default(),
+        ))
+    }
+
+    /// All of `items`, once the locked ones are not any more.
+    fn unlocked(
+        &self,
+        (mut unlocked, locked): Items,
+    ) -> Result<Vec<glib::variant::ObjectPath>, ServiceError> {
         if !locked.is_empty() {
             self.unlock(locked.clone())?;
             unlocked.extend(locked);
         }
         Ok(unlocked)
+    }
+
+    /// Which of `items` to read, unlocked: one in the default collection,
+    /// where `put` stores, before any other, which may be older.
+    fn newest(&self, items: Items) -> Result<Option<glib::variant::ObjectPath>, ServiceError> {
+        let (unlocked, locked) = &items;
+        if unlocked.len() + locked.len() > 1 {
+            match self.collection() {
+                Ok(default) => {
+                    if let Some(item) = unlocked.iter().find(|item| is_in(item, &default)) {
+                        return Ok(Some(item.clone()));
+                    }
+                    if let Some(item) = locked.iter().find(|item| is_in(item, &default)) {
+                        self.unlock(vec![item.clone()])?;
+                        return Ok(Some(item.clone()));
+                    }
+                }
+                // There is no default collection.
+                Err(error) if error.kind() == ServiceErrorKind::Unavailable => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(self.unlocked(items)?.into_iter().next())
     }
 
     fn secret(&self, value: &[u8]) -> Secret {
@@ -444,7 +482,7 @@ impl SecureStorage for LinuxSecureStorage {
 
     fn get(&self, name: &str) -> Result<Option<Vec<u8>>, ServiceError> {
         let session = Session::open(self.service)?;
-        let Some(item) = session.search(&self.attributes(name))?.into_iter().next() else {
+        let Some(item) = session.newest(session.search(&self.attributes(name))?)? else {
             return Ok(None);
         };
         let reply = session.call(
@@ -463,7 +501,7 @@ impl SecureStorage for LinuxSecureStorage {
 
     fn delete(&self, name: &str) -> Result<(), ServiceError> {
         let session = Session::open(self.service)?;
-        for item in session.search(&self.attributes(name))? {
+        for item in session.unlocked(session.search(&self.attributes(name))?)? {
             let prompt = session.ask_for(
                 prompt_at(0),
                 item.as_str(),
@@ -482,8 +520,6 @@ impl SecureStorage for LinuxSecureStorage {
 
 #[cfg(test)]
 mod tests {
-    use rustnative_core::ServiceErrorKind;
-
     use super::*;
 
     /// A real GNOME Keyring on the test's private bus, its login keyring
@@ -562,6 +598,11 @@ mod tests {
         }
     }
 
+    /// An item of the default collection, and one of another, whose name only
+    /// begins like that one's.
+    const NEW: &str = "/collection/1";
+    const OLD: &str = "/collection_old/1";
+
     /// A Secret Service whose methods all answer through `handler`.
     fn secret_service(
         name: &str,
@@ -587,11 +628,17 @@ mod tests {
               <arg type="(oayays)" direction="in"/><arg type="b" direction="in"/>
               <arg type="o" direction="out"/><arg type="o" direction="out"/></method>
             </interface></node>"#;
+        let item = r#"<node><interface name="org.freedesktop.Secret.Item">
+            <method name="GetSecret"><arg type="o" direction="in"/>
+              <arg type="(oayays)" direction="out"/></method>
+            </interface></node>"#;
         let objects = [
             (SERVICE_PATH, service),
             ("/session", session),
             ("/prompt", prompt),
             ("/collection", collection),
+            (NEW, item),
+            (OLD, item),
         ];
         crate::desktop::fake_bus::FakeService::start(
             name,
@@ -683,6 +730,67 @@ mod tests {
         assert_eq!(refused.kind(), ServiceErrorKind::Other, "a keyring that answers is there");
         assert!(keyring.service.calls_to("Unlock").is_empty(), "it was not locked");
         assert_eq!(keyring.service.calls_to("CreateItem").len(), 1, "nor is it asked again");
+    }
+
+    type Names = &'static [&'static str];
+
+    /// A person's keyrings that hold the items `unlocked` and `locked`, and
+    /// what the service answers for the default one.
+    fn holding(
+        name: &'static str,
+        (unlocked, locked): (Names, Names),
+        default: Result<&str, &str>,
+    ) -> Storing {
+        let paths = |items: &[&str]| items.iter().map(|item| path_of(item)).collect::<Vec<_>>();
+        let found = (paths(unlocked), paths(locked)).to_variant();
+        let default = default.map(|path| (path_of(path),).to_variant()).map_err(str::to_owned);
+        let nothing = (paths(&[]), path_of("/")).to_variant();
+        let secret: Secret = (path_of("/session"), Vec::new(), b"secret".to_vec(), String::new());
+        let secret = (secret,).to_variant();
+        let service = secret_service(
+            name,
+            std::sync::Arc::new(move |method, _| match method {
+                "OpenSession" => Ok(("".to_variant(), path_of("/session")).to_variant()),
+                "ReadAlias" => default.clone(),
+                "SearchItems" => Ok(found.clone()),
+                "Unlock" => Ok(nothing.clone()),
+                "GetSecret" => Ok(secret.clone()),
+                _ => Ok(().to_variant()),
+            }),
+        );
+        let store = LinuxSecureStorage { app: "com.example.Tests".to_owned(), service: name };
+        Storing { service, store }
+    }
+
+    // `get` read whichever came first, and so the old secret after the
+    // person had made another keyring the default.
+    #[test]
+    fn a_secret_in_the_default_keyring_is_read_before_one_in_another() {
+        let there = Ok("/collection");
+        // (name, the items found, the default, the one read, the ones unlocked)
+        let cases: [(_, (Names, Names), _, _, Names); 5] = [
+            ("dev.rustnative.BothOpen", (&[OLD, NEW], &[]), there, NEW, &[]),
+            ("dev.rustnative.NewLocked", (&[OLD], &[NEW]), there, NEW, &[NEW]),
+            ("dev.rustnative.OldLocked", (&[NEW], &[OLD]), there, NEW, &[]),
+            ("dev.rustnative.OldAlone", (&[], &[OLD]), there, OLD, &[OLD]),
+            // `/` is none.
+            ("dev.rustnative.NoDefault", (&[OLD, NEW], &[]), Ok("/"), OLD, &[]),
+        ];
+        for (name, items, default, wanted, unlocked) in cases {
+            let keyring = holding(name, items, default);
+            assert_eq!(keyring.store.get("token").unwrap().as_deref(), Some(&b"secret"[..]));
+            let read = keyring.service.calls_to("GetSecret");
+            let read: Vec<&str> = read.iter().map(|call| call.path.as_str()).collect();
+            assert_eq!(read, [wanted], "{name}");
+            let asked = keyring.service.calls_to("Unlock");
+            let asked: Vec<_> = asked.iter().map(|call| call.parameters.clone()).collect();
+            let wanted = unlocked.iter().map(|item| (vec![path_of(item)],).to_variant());
+            assert_eq!(asked, wanted.collect::<Vec<_>>(), "{name}: unlocks no other");
+        }
+        // Which is the default is not known: neither is which is the newest.
+        let keyring = holding("dev.rustnative.NoAnswer", (&[OLD, NEW], &[]), Err("failed"));
+        assert!(keyring.store.get("token").is_err());
+        assert!(keyring.service.calls_to("GetSecret").is_empty());
     }
 
     // Review A4: the calls share one limit, on whichever thread they are made.
