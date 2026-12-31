@@ -965,30 +965,75 @@ final class RnProbe {
     }
 
     /**
-     * How many of the views watched something still holds: all were taken
-     * out of the tree, so one in a window yet is as much left behind as one
-     * out of it. Forgets them.
+     * Which of the views watched something still holds, and what is known of
+     * each: all were taken out of the tree, so one in a window yet is as much
+     * left behind as one out of it. Forgets them.
      */
-    static int leaked() {
-        int held = 0;
+    static String leaked() {
         // A weak reference may outlive one collection, and a view a few of
         // them (Android 17 took 1.5 s to let the last one go).
+        String held = "";
         for (int attempt = 0; attempt < 200; attempt++) {
             Runtime.getRuntime().gc();
             System.runFinalization();
-            held = 0;
-            for (WeakReference<View> seen : SEEN) {
-                if (seen.get() != null) {
-                    held++;
-                }
-            }
-            if (held == 0) {
+            held = held();
+            if (held.isEmpty()) {
                 break;
             }
             android.os.SystemClock.sleep(50);
         }
         SEEN.clear();
         return held;
+    }
+
+    /**
+     * The watched views that are still there. A method of its own, as its
+     * frame goes with the views in it before the next collection.
+     */
+    private static String held() {
+        StringBuilder said = new StringBuilder();
+        for (int i = 0; i < SEEN.size(); i++) {
+            View view = SEEN.get(i).get();
+            if (view != null) {
+                said.append(i).append(" of ").append(SEEN.size()).append(": ").append(about(view))
+                    .append('\n');
+            }
+        }
+        return said.toString();
+    }
+
+    /** What may tell who holds {@code view}. */
+    private static String about(View view) {
+        String said = view.getClass().getName() + (view.isAttachedToWindow() ? ", attached" : "")
+            + (view.isFocused() ? ", focused" : "");
+        // The input method manager keeps the view it serves, and the next one.
+        Object manager = view.getContext().getSystemService(
+            android.content.Context.INPUT_METHOD_SERVICE);
+        for (String name : new String[] {"mServedView", "mNextServedView"}) {
+            said += inside(manager, name) == view ? ", " + name : "";
+        }
+        // A window keeps the view whose change it has yet to tell of.
+        if (view.getContext() instanceof android.app.Activity) {
+            Object root = ((android.app.Activity) view.getContext()).getWindow().getDecorView()
+                .getParent();
+            Object change = inside(root, "mSendWindowContentChangedAccessibilityEvent");
+            said += inside(change, "mSource") == view ? ", mSource" : "";
+        }
+        return said;
+    }
+
+    /** What the field {@code name} of {@code object} holds; null too where Android does not say. */
+    private static Object inside(Object object, String name) {
+        if (object == null) {
+            return null;
+        }
+        try {
+            java.lang.reflect.Field field = object.getClass().getDeclaredField(name);
+            field.setAccessible(true);
+            return field.get(object);
+        } catch (ReflectiveOperationException | RuntimeException kept) {
+            return null;
+        }
     }
 
     /** {@link RnTlsServer#start}. */
