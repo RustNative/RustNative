@@ -145,6 +145,11 @@ fi
 echo "== Building workspace for $TARGET (this recompiles core/alloc/std" \
      "from source; expect it to take a minute or two the first time) =="
 cd "$REPO_ROOT"
+# A library that exports nothing (`web-subtree`, whose exports are for the
+# browser) would export all its symbols otherwise, as mingw's linker does
+# where none is named, and a DLL has room for 65,535. Here and not in the
+# target's own setting, over which an empty `RUSTFLAGS` goes, as CI sets it.
+export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,--exclude-all-symbols"
 RUSTC_BOOTSTRAP=1 cargo build \
     -Z build-std=core,alloc,std,panic_abort,test \
     --target "$TARGET" --workspace --all-targets
