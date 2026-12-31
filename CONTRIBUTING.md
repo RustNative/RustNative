@@ -142,6 +142,11 @@ Each backend is verified on its own host:
   The tests of WebAssembly subtrees also need the target
   `wasm32-unknown-unknown`, on the same terms; an example that does not
   build always fails them.
+- What runs in Node.js (`rustnative-web`, and the table of formats in
+  `rustnative-i18n`) runs with the version CI's runners have as well as with
+  a newer one, before a push: `RUSTNATIVE_NODE` names a Node other than the
+  one on `PATH`. CI has 24, and 26 is not the same: two tests that were green
+  with 26 failed with 24.
 - The same holds for the Linux packaging read-back tests
   (`RUSTNATIVE_PACKAGING_REQUIRED`, the space-separated tools that must be
   there, such as `rpm gzip`) and for the GTK backend's session tests
