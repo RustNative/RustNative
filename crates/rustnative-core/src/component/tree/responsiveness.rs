@@ -103,7 +103,11 @@ impl ComponentTree {
     /// resumes those shown again (see [`crate::scheduler::suspend`]).
     pub(super) fn update_visibility(&mut self) {
         let all = self.components.keys().copied().collect::<Vec<_>>();
-        if let Some(root) = self.root_view.clone() {
+        // The root's own output, not the assembled view: outside a render that
+        // has each disabled command's state in it, which is read when it is
+        // needed and would stay here once the command is enabled again.
+        let root = self.components.get(&ComponentId::ROOT).and_then(|entry| entry.view.clone());
+        if let Some(root) = root {
             self.walk_visibility(Some(&root), &Above::default(), &all);
         }
     }

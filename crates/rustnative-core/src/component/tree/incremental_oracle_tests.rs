@@ -1107,3 +1107,35 @@ fn what_a_card_hands_to_its_own_child_is_as_new_as_a_fresh_tree_has_it() {
         ],
     );
 }
+
+/// The smallest case of seed `d418d0d2`: a column is bound to a command that
+/// a sibling disables, the window goes to the background or comes back from
+/// there, and then only the sibling renders, to enable the command again.
+#[test]
+fn a_window_minimized_while_a_command_is_off_hears_its_controls_when_it_is_on() {
+    let child = |key: &str| Slot { key: key.to_owned(), ..Slot::default() };
+    let declares = |enabled| Spec { declares: Some((0, enabled)), ..Spec::default() };
+    let mut specs = HashMap::new();
+    let children = vec![child("a"), Slot { command: Some(0), ..child("b") }];
+    specs.insert("r".to_owned(), Spec { children, ..Spec::default() });
+    specs.insert("r/a".to_owned(), declares(false));
+    specs.insert("r/b".to_owned(), Spec { buttons: 1, ..Spec::default() });
+    install(specs.clone());
+    let mut tree = ComponentTree::new(Part::new(("r".to_owned(), Vec::new())));
+    let b = component_of(&tree, "r/b").expect("b is mounted");
+    let button = tree
+        .node_owners
+        .iter()
+        .find(|(_, (owner, local))| *owner == b && *local == NodeId::from_key("b0"))
+        .map(|(global, _)| *global)
+        .expect("b's button is owned by b");
+    tree.set_backgrounded(true);
+    tree.set_backgrounded(false);
+    assert!(!tree.dispatch(Event::Click { target: button }), "the command is off");
+
+    specs.insert("r/a".to_owned(), declares(true));
+    install(specs);
+    tree.mark_dirty(component_of(&tree, "r/a").expect("a is mounted"), RenderCause::Event);
+    tree.render_pass(false).expect("renders");
+    assert!(tree.dispatch(Event::Click { target: button }), "the command is on again");
+}
