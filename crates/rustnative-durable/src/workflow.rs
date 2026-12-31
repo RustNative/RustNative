@@ -74,9 +74,10 @@ use rustnative_server::RequestScope;
 use rustnative_server::db::{
     Db, DbError, OwnTables, again_while_locked, still_open, transaction_while_locked,
 };
-use rustnative_server::jobs::{Jobs, heartbeat};
+use rustnative_server::jobs::{Jobs, heartbeat_until};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use tokio::time::Instant;
 
 /// Why a workflow did not finish (yet).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -812,6 +813,18 @@ type Erased = Arc<
     dyn Fn(WorkflowContext, String) -> Pin<Box<dyn Future<Output = Outcome> + Send>> + Send + Sync,
 >;
 
+/// An execution that this runner holds.
+struct Claimed {
+    lease: String,
+    /// When the claim was written: the lease counts from here, however long
+    /// the write took.
+    began: Instant,
+    /// How many runs it has had without an outcome, with this one.
+    attempt: u32,
+    /// Whether its steps are being undone.
+    undoing: bool,
+}
+
 /// Where an execution is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -1102,15 +1115,15 @@ impl LocalEngine {
     }
 
     /// Claims `id` with a fresh lease, counting the attempt before it runs.
-    /// Returns the lease, the attempt, and whether its steps are being
-    /// undone, or `None` if another runner holds it or it is not due.
-    async fn claim(&self, id: &str) -> Result<Option<(String, u32, bool)>, DbError> {
+    /// `None` if another runner holds it or it is not due.
+    async fn claim(&self, id: &str) -> Result<Option<Claimed>, DbError> {
         let (id, length, clock) = (id.to_owned(), ms(self.lease), self.clock.clone());
         let claim = move |transaction: &rusqlite::Transaction<'_>| {
             let lease = rustnative_server::random_token(16);
             // Read once it may write (U51 D2): the wait for that, behind this
             // process's writers and other ones', would come off the lease.
-            let now = clock.now();
+            // What the write takes itself does.
+            let (began, now) = (Instant::now(), clock.now());
             let claimed = transaction.execute(
                 "UPDATE _workflows SET lease = ?2, lease_until = ?4, crashes = crashes + 1
              WHERE id = ?1 AND status IN ('running', 'compensating') AND wake_at <= ?3 AND lease_until <= ?3",
@@ -1119,12 +1132,12 @@ impl LocalEngine {
             if claimed == 0 {
                 return Ok(None);
             }
-            let (crashes, undoing) = transaction.query_row(
+            let (attempt, undoing) = transaction.query_row(
                 "SELECT crashes, status = 'compensating' FROM _workflows WHERE id = ?1",
                 [&id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
-            Ok(Some((lease, crashes, undoing)))
+            Ok(Some(Claimed { lease, began, attempt, undoing }))
         };
         let claim = move |connection: &mut rusqlite::Connection| {
             transaction_while_locked(connection, &claim)
@@ -1177,7 +1190,19 @@ impl LocalEngine {
             }
             return Ok(());
         };
-        let Some((lease, attempt, undoing)) = self.claim(&id).await? else { return Ok(()) };
+        let Some(claimed) = self.claim(&id).await? else { return Ok(()) };
+        self.run_claimed(workflow, id, input, claimed).await
+    }
+
+    /// Runs a claimed execution for as long as its lease holds, and stores how
+    /// the run ended.
+    async fn run_claimed(
+        &self,
+        workflow: &Erased,
+        id: String,
+        input: String,
+        Claimed { lease, began, attempt, undoing }: Claimed,
+    ) -> Result<(), DbError> {
         let held = (id.as_str(), lease.as_str());
         if attempt > self.crash_limit {
             let last = "SELECT last_error FROM _workflows WHERE id = ?1";
@@ -1227,12 +1252,12 @@ impl LocalEngine {
                 result => Ok(Some(result)),
             }
         };
-        let ended = heartbeat(run, self.lease, renew).await;
+        let ended = heartbeat_until(run, self.lease, began + self.lease, renew).await;
         let retry = Value::from(as_i64(self.now().saturating_add(ms(Jobs::backoff(attempt)))));
         // The lease could not be renewed in time: the run was stopped, and
         // whoever holds the execution now decides it (the retry below is
         // compare-and-set on this runner's lease).
-        let Ok(ended) = ended else {
+        let Ok((ended, _)) = ended else {
             rustnative_core::log::error(&format!(
                 "rustnative-durable: workflows: {id}: the lease ran out before it could be renewed; stopped its run"
             ));
@@ -1504,5 +1529,73 @@ impl WorkflowEngine for LocalEngine {
         if let Err(error) = self.prune().await {
             rustnative_core::log::error(&format!("rustnative-durable: workflows: {error}"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// Counts its runs, and takes that many seconds.
+    struct Takes(Arc<AtomicU32>);
+
+    #[async_trait::async_trait]
+    impl Workflow for Takes {
+        const KIND: &'static str = "takes";
+        type Input = u64;
+        type Output = ();
+
+        async fn run(&self, _: &mut WorkflowContext, seconds: u64) -> Result<(), WorkflowError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_secs(seconds)).await;
+            Ok(())
+        }
+    }
+
+    /// An engine with the execution `it`, its clock, and the runs begun.
+    async fn engine(name: &str, seconds: u64) -> (LocalEngine, Arc<AtomicU64>, Arc<AtomicU32>) {
+        let (clock, begun) = (Arc::new(AtomicU64::new(1_000_000)), Arc::default());
+        let engine = LocalEngine::new(Db::memory(name, 2).unwrap())
+            .unwrap()
+            .with_clock(Arc::clone(&clock))
+            .register(Takes(Arc::clone(&begun)));
+        engine.start::<Takes>("it", &seconds).await.unwrap();
+        (engine, clock, begun)
+    }
+
+    /// Claims `it`, and runs it when the claim has taken `late` to come back.
+    async fn run_late(engine: &LocalEngine, seconds: u64, late: Duration) {
+        let claimed = engine.claim("it").await.unwrap().unwrap();
+        tokio::time::advance(late).await;
+        let workflow = &engine.workflows["takes"];
+        engine.run_claimed(workflow, "it".into(), seconds.to_string(), claimed).await.unwrap();
+    }
+
+    // The lease was counted from when the claim had come back, and the table
+    // has it from when it was written: with a disk that stalls, another runner
+    // had the execution at the same time.
+    #[tokio::test(start_paused = true)]
+    async fn a_claim_that_comes_back_after_its_lease_begins_no_run() {
+        let (engine, clock, begun) = engine("workflow-claim-over", 0).await;
+        run_late(&engine, 0, engine.lease).await;
+        assert_eq!(begun.load(Ordering::SeqCst), 0, "another runner may have it by now");
+
+        clock.fetch_add(60_000, Ordering::SeqCst);
+        engine.run_until_idle().await;
+        assert_eq!(begun.load(Ordering::SeqCst), 1, "the next one runs it");
+        assert_eq!(engine.status("it").unwrap(), Some(Status::Completed("null".into())));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_claim_that_comes_back_late_has_what_is_left_of_its_lease() {
+        let (engine, _, begun) = engine("workflow-rest-of-lease", 300).await;
+        let refuse = "CREATE TRIGGER refuse BEFORE UPDATE OF lease_until ON _workflows
+            WHEN NEW.lease = OLD.lease BEGIN SELECT RAISE(ABORT, 'no renewal'); END";
+        engine.db.blocking_writer().unwrap().execute_batch(refuse).unwrap();
+        let before = Instant::now();
+        run_late(&engine, 300, engine.lease / 2).await;
+        assert_eq!(begun.load(Ordering::SeqCst), 1);
+        assert!(before.elapsed() < engine.lease, "{:?}", before.elapsed());
     }
 }

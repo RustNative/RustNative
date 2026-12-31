@@ -555,6 +555,10 @@ fn a_daily_schedule_runs_once_each_day_through_the_changes() {
 }
 
 static HOLDER_RUNS: AtomicU32 = AtomicU32::new(0);
+static HOLDER_ENDS: AtomicU32 = AtomicU32::new(0);
+
+/// Another process's worker, and the clock that both read.
+static BESIDE: std::sync::OnceLock<(Jobs, Arc<AtomicU64>)> = std::sync::OnceLock::new();
 
 #[derive(Serialize, Deserialize)]
 struct HoldsTheConnection;
@@ -563,10 +567,18 @@ struct HoldsTheConnection;
 impl Job for HoldsTheConnection {
     const KIND: &'static str = "holds-the-connection";
     async fn run(&self, context: &JobContext) -> Result<(), rustnative_core::AppError> {
-        HOLDER_RUNS.fetch_add(1, Ordering::SeqCst);
+        if HOLDER_RUNS.fetch_add(1, Ordering::SeqCst) > 0 {
+            return Ok(());
+        }
         let connection = context.db.get().unwrap();
-        tokio::time::sleep(Duration::from_secs(10)).await;
+        let (second, clock) = BESIDE.get().unwrap();
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            clock.fetch_add(1, Ordering::SeqCst);
+            second.work_one().await.unwrap();
+        }
         drop(connection);
+        HOLDER_ENDS.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 }
@@ -574,51 +586,28 @@ impl Job for HoldsTheConnection {
 // I4 (U14 review rounds 1 and 2): a job holding its pool's only connection
 // across an await, past its lease, neither hangs its worker nor loses its
 // lease: renewals use the connection reserved beside the pool, so a second
-// worker (another process, with its own pool) polling all the while never
-// takes the job.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// worker (another process, with its own pool) looking all the while never
+// takes the job. On held time, which stands still while a renewal is written:
+// with a disk that stalls for longer than the lease, it rightly would.
+#[tokio::test(start_paused = true)]
 async fn a_job_holding_the_whole_pool_past_its_lease_keeps_it() {
     // A file, as two processes would share it.
-    let path =
-        std::env::temp_dir().join(format!("rustnative-whole-pool-{}.db", std::process::id()));
-    let path = path.to_str().unwrap().to_owned();
-    for suffix in ["", "-wal", "-shm"] {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "best-effort cleanup: the path may already be gone"
-        )]
-        let _ = std::fs::remove_file(format!("{path}{suffix}"));
-    }
-    let first = Jobs::new(Db::open(&path, 1).unwrap())
-        .unwrap()
-        .lease(Duration::from_secs(6))
-        .register::<HoldsTheConnection>();
+    let (path, clean) = file_database("whole-pool");
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let worker = || {
+        Jobs::new(Db::open(&path, 1).unwrap())
+            .unwrap()
+            .with_clock(Arc::clone(&clock))
+            .lease(Duration::from_secs(6))
+            .register::<HoldsTheConnection>()
+    };
+    let first = worker();
     first.enqueue(&HoldsTheConnection, None).await.unwrap();
-    let second = Jobs::new(Db::open(&path, 1).unwrap())
-        .unwrap()
-        .lease(Duration::from_secs(6))
-        .register::<HoldsTheConnection>();
-    let polling = tokio::spawn(async move {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
-        while tokio::time::Instant::now() < deadline {
-            second.work_until_idle().await.unwrap();
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    });
-    tokio::time::timeout(Duration::from_secs(30), first.work_until_idle())
-        .await
-        .expect("the worker did not hang")
-        .unwrap();
-    polling.await.unwrap();
+    assert!(BESIDE.set((worker(), Arc::clone(&clock))).is_ok());
+    first.work_until_idle().await.unwrap();
     assert_eq!(HOLDER_RUNS.load(Ordering::SeqCst), 1, "the second worker never took it");
-    drop(first);
-    for suffix in ["", "-wal", "-shm"] {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "best-effort cleanup: the path may already be gone"
-        )]
-        let _ = std::fs::remove_file(format!("{path}{suffix}"));
-    }
+    assert_eq!(HOLDER_ENDS.load(Ordering::SeqCst), 1, "its own never stopped it");
+    clean();
 }
 
 /// A fresh database file for a test, and a way to remove it.

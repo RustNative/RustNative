@@ -19,6 +19,12 @@
 //! was shut down) is cancelled, not panicked: like one whose worker
 //! stopped, it runs again when its lease expires.
 //!
+//! **A job may run again after it began.** A worker that dies, or that
+//! cannot renew its lease in time, leaves a job half done, and the next run
+//! begins it anew. No lease can rule that out, so what a job does has to bear
+//! a repeat: give the systems it calls a key that is the same in every run,
+//! such as one in its payload.
+//!
 //! **Kinds.** A worker claims only jobs of the kinds it registered, and
 //! enqueues only their schedules: in a rolling deploy, an old worker leaves a
 //! new kind's jobs, with all their attempts, to the workers that have it. A
@@ -430,6 +436,8 @@ const SHORTEST_HOLD: Duration = Duration::from_millis(4);
 /// Runs `work` while keeping its lease, which holds for `hold` after each
 /// successful renewal: how a queue keeps an item that a worker is still
 /// working on, so that only an item whose worker died is claimed again.
+/// It takes the lease to begin now: where the claim was written before, and
+/// may have taken long, use [`heartbeat_until`] with the time it was made.
 ///
 /// Every quarter of `hold`, `renew` runs on the blocking pool (never on
 /// the task it protects), and retries while the database is busy until
@@ -545,6 +553,25 @@ pub const CLAIM: &str = "SELECT id, kind, payload, max_attempts FROM _jobs
     WHERE status IN ('queued', 'running') AND run_at <= ?1
         AND kind IN (SELECT value FROM json_each(?2))
     ORDER BY run_at, id LIMIT 1";
+
+/// A job that may be claimed.
+struct Due {
+    id: i64,
+    kind: String,
+    payload: String,
+    /// The most attempts it gets.
+    max: u32,
+}
+
+/// A job that this worker holds.
+struct Claimed {
+    due: Due,
+    lease: String,
+    /// When the claim was written: the lease counts from here, however long
+    /// the write took.
+    began: tokio::time::Instant,
+    attempt: u32,
+}
 
 /// The queue's tables. (`_jobs` in format 1 had no `lease` and no
 /// `finished_at`.)
@@ -882,46 +909,72 @@ impl Jobs {
     /// SQLite refused.
     pub async fn work_one(&self) -> Result<bool, DbError> {
         self.enqueue_scheduled().await;
+        let Some(due) = self.due().await? else { return Ok(false) };
+        // Where another worker took it first, something is still due.
+        if let Some(claimed) = self.claim(due).await? {
+            self.run_claimed(claimed).await?;
+        }
+        Ok(true)
+    }
+
+    /// The first job that is due and of a kind registered here.
+    async fn due(&self) -> Result<Option<Due>, DbError> {
         let kinds = serde_json::to_string(&self.runners.keys().collect::<Vec<_>>())
             .map_err(|error| DbError::Task(error.to_string()))?;
-        let lease = crate::random_token(16);
-        let lease_secs = self.lease.as_secs().max(1);
         let now = as_i64(self.now());
         // It passes over what is due and not registered here, which may be
         // much: not on the thread of other tasks.
         let due = self.db.run(move |connection| {
             again_while_locked(|| {
                 let due = connection.query_row(CLAIM, rusqlite::params![now, kinds], |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, u32>(3)?,
-                    ))
+                    Ok(Due {
+                        id: row.get(0)?,
+                        kind: row.get(1)?,
+                        payload: row.get(2)?,
+                        max: row.get(3)?,
+                    })
                 });
                 Ok(due.optional()?)
             })
         });
-        let Some((id, kind, payload, max)) = due.await? else { return Ok(false) };
+        due.await
+    }
+
+    /// Takes the lease of `due`, counting the attempt before it runs. `None`
+    /// when another worker has it.
+    async fn claim(&self, due: Due) -> Result<Option<Claimed>, DbError> {
+        let lease = crate::random_token(16);
+        let (id, lease_secs) = (due.id, self.lease_secs());
         let (token, clock) = (lease.clone(), self.clock.clone());
         let claim = move |connection: &mut rusqlite::Connection| {
             transaction_while_locked(connection, |transaction| {
                 // Read once it may write (U51 D2): the wait for that, behind this
                 // process's writers and other ones', would come off the lease.
-                let now = clock_now(clock.as_ref());
+                // What the write takes itself does.
+                let (began, now) = (tokio::time::Instant::now(), clock_now(clock.as_ref()));
                 let claimed = transaction.query_row(
                     "UPDATE _jobs SET status = 'running', attempts = attempts + 1, run_at = ?3, lease = ?4
                      WHERE id = ?1 AND status IN ('queued', 'running') AND run_at <= ?2 RETURNING attempts",
                     rusqlite::params![id, as_i64(now), as_i64(now + lease_secs), token],
-                    |row| row.get::<_, u32>(0),
+                    |row| Ok((row.get::<_, u32>(0)?, began)),
                 );
                 Ok(claimed.optional()?)
             })
         };
-        let Some(attempt) = self.db.write(claim).await? else {
-            // Another worker took it first: something is still due.
-            return Ok(true);
-        };
+        let claimed = self.db.write(claim).await?;
+        Ok(claimed.map(|(attempt, began)| Claimed { due, lease, began, attempt }))
+    }
+
+    /// The length of a lease, in the whole seconds that the queue keeps.
+    fn lease_secs(&self) -> u64 {
+        self.lease.as_secs().max(1)
+    }
+
+    /// Runs a claimed job for as long as its lease holds, and stores how it
+    /// ended.
+    async fn run_claimed(&self, claimed: Claimed) -> Result<(), DbError> {
+        let Claimed { due: Due { id, kind, payload, max }, lease, began, attempt } = claimed;
+        let lease_secs = self.lease_secs();
         let result = if attempt > max {
             Err("its worker stopped without an outcome on every attempt".into())
         } else {
@@ -943,11 +996,12 @@ impl Jobs {
                     // Whole seconds: a renewal at r holds until floor(r) +
                     // lease_secs, at least lease_secs - 1 s of real time.
                     let hold = Duration::from_secs(lease_secs - 1);
-                    let Ok(result) = heartbeat(run, hold, renew).await else {
+                    let Ok((result, _)) = heartbeat_until(run, hold, began + hold, renew).await
+                    else {
                         rustnative_core::log::error(&format!(
                             "rustnative-server: jobs: job {id}: the lease ran out before it could be renewed; stopped it"
                         ));
-                        return Ok(true);
+                        return Ok(());
                     };
                     match result {
                         Ok(result) => result,
@@ -955,7 +1009,7 @@ impl Jobs {
                             rustnative_core::log::error(&format!(
                                 "rustnative-server: jobs: job {id}: its offloaded work was dropped; it runs again when its lease expires"
                             ));
-                            return Ok(true);
+                            return Ok(());
                         }
                         Err(_) => Err("the job panicked".into()),
                     }
@@ -989,7 +1043,7 @@ impl Jobs {
             }?)
         };
         self.db.write(move |connection| again_while_locked(|| settle(connection))).await?;
-        Ok(true)
+        Ok(())
     }
 
     /// The wait before attempt `attempt + 1`: 2, 4, 8, … seconds, capped at
@@ -1131,5 +1185,87 @@ impl crate::ServerApp {
                 async move { crate::Json(answer(&jobs, &request)) }
             };
         self.route("/__inspect", crate::post(handler).authorized::<P, Pol>())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Due, Job, JobContext, Jobs};
+    use crate::db::Db;
+    use rustnative_core::AppError;
+    use serde::{Deserialize, Serialize};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    /// Notes that it began, and takes that many seconds.
+    #[derive(Serialize, Deserialize)]
+    struct Takes(u64);
+
+    #[async_trait::async_trait]
+    impl Job for Takes {
+        const KIND: &'static str = "takes";
+
+        async fn run(&self, context: &JobContext) -> Result<(), AppError> {
+            let note = "INSERT INTO begun VALUES (1)";
+            context.db.write(move |connection| Ok(connection.execute(note, [])?)).await?;
+            tokio::time::sleep(Duration::from_secs(self.0)).await;
+            Ok(())
+        }
+    }
+
+    /// A queue with one job, its first look at it, and its clock.
+    async fn queue(name: &str, seconds: u64) -> (Db, Jobs, Due, Arc<AtomicU64>) {
+        let db = Db::memory(name, 2).unwrap();
+        db.blocking_writer().unwrap().execute_batch("CREATE TABLE begun (it INTEGER)").unwrap();
+        let clock = Arc::new(AtomicU64::new(1_000_000));
+        let jobs = Jobs::new(db.clone())
+            .unwrap()
+            .with_clock(Arc::clone(&clock))
+            .lease(Duration::from_secs(6))
+            .register::<Takes>();
+        jobs.enqueue(&Takes(seconds), None).await.unwrap();
+        let due = jobs.due().await.unwrap().unwrap();
+        (db, jobs, due, clock)
+    }
+
+    fn begun(db: &Db) -> u32 {
+        let count = "SELECT count(*) FROM begun";
+        db.get().unwrap().query_row(count, [], |row| row.get(0)).unwrap()
+    }
+
+    // The lease was counted from when the claim had come back, and the table
+    // has it from when it was written: with a disk that stalls, another worker
+    // ran the job at the same time.
+    #[tokio::test(start_paused = true)]
+    async fn a_claim_that_comes_back_after_its_lease_begins_nothing() {
+        let (db, jobs, due, clock) = queue("jobs-late-claim", 0).await;
+        let claimed = jobs.claim(due).await.unwrap().unwrap();
+        tokio::time::advance(Duration::from_secs(5)).await;
+        jobs.run_claimed(claimed).await.unwrap();
+        assert_eq!(begun(&db), 0, "another worker may have it by now");
+
+        clock.fetch_add(6, Ordering::SeqCst);
+        jobs.work_until_idle().await.unwrap();
+        assert_eq!(begun(&db), 1, "the next one does it");
+        let ended = "SELECT status, attempts FROM _jobs";
+        let ended: (String, u32) =
+            db.get().unwrap().query_row(ended, [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        assert_eq!(ended, ("done".into(), 2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_claim_that_comes_back_late_has_what_is_left_of_its_lease() {
+        let (db, jobs, due, _) = queue("jobs-rest-of-lease", 60).await;
+        let refuse = "CREATE TRIGGER refuse BEFORE UPDATE OF run_at ON _jobs
+            WHEN NEW.lease = OLD.lease BEGIN SELECT RAISE(ABORT, 'no renewal'); END";
+        db.blocking_writer().unwrap().execute_batch(refuse).unwrap();
+        let claimed = jobs.claim(due).await.unwrap().unwrap();
+        let written = Instant::now();
+        tokio::time::advance(Duration::from_secs(3)).await;
+        jobs.run_claimed(claimed).await.unwrap();
+        assert_eq!(begun(&db), 1);
+        assert!(written.elapsed() < Duration::from_secs(5), "{:?}", written.elapsed());
     }
 }
