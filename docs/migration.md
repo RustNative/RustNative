@@ -177,8 +177,9 @@ as before.
 | linux | `DisplayServer`, `MapperMode`, `MapperTarget`, `desktop::notifications::Delivered`, `desktop::open_uri::Opened`, `desktop::single_instance::Claim` |
 | windows | `MapperMode`, `MapperTarget`, `update::Launch` |
 
-The others are complete, or are matched in full by every backend, `Node` and
-`DrawCommand` among them: the compiler tells you of a new case.
+The others are complete, or are matched in full by every backend, `Node`, `NodeKind`
+and `DrawCommand` among them. A new kind of node may therefore break an application
+that matches on a node in full, and that is meant: the compiler tells it of the kind.
 
 These traits are sealed. They were for the framework's own types, and nobody else can
 implement them any more:
