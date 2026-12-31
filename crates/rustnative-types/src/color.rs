@@ -13,7 +13,7 @@
 /// [`Color::from_rgba_u32`], so there is no `From<u32>` that could read
 /// one as the other.
 ///
-/// ```compile_fail,E0277
+/// ```compile_fail,E0308
 /// let color = rustnative_types::Color::from(0x3366_99CC_u32);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
