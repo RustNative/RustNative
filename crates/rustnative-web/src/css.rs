@@ -60,7 +60,7 @@ pub use rustnative_style::web::{
 /// alignment the parent gives children that do not choose their own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Flow {
+pub(crate) enum Flow {
     /// A column: height is the main axis.
     Column(Alignment),
     /// A row: width is the main axis.
@@ -112,7 +112,7 @@ impl Flow {
 /// A container's own layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Container<'a> {
+pub(crate) enum Container<'a> {
     /// Not a container.
     None,
     /// A column or a row.
@@ -315,7 +315,7 @@ fn size_css(flow: Flow, sizes: &Sizes, own: Option<Alignment>, conditional: bool
 /// JavaScript runtime's `rn.layoutCss` produces the same text for the same
 /// input (`tests/runtime.rs`).
 #[must_use]
-pub fn layout_css(layout: &LayoutStyle, flow: Flow, container: &Container<'_>) -> String {
+pub(crate) fn layout_css(layout: &LayoutStyle, flow: Flow, container: &Container<'_>) -> String {
     let mut out = size_css(flow, &Sizes::of(layout), layout.align_self, false);
     if let (Flow::Grid(columns), Some(placement)) = (flow, layout.grid) {
         // Within the grid (L3-F26), so the additions hold.
@@ -608,7 +608,7 @@ pub fn theme_css(theme: &Theme) -> String {
 /// What a node is, for the display its `display:` declarations restore.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Display {
+pub(crate) enum Display {
     /// A column or a row.
     Flex,
     /// A grid.
@@ -651,7 +651,7 @@ fn size_mode_value(mode: SizeMode) -> SizeValue {
 /// ([`conjunctions`]), so where several hold the last rule is the one
 /// stating all of them — what the native resolver computes (`L1-F1`).
 #[must_use]
-pub fn node_rules(
+pub(crate) fn node_rules(
     layout: &LayoutStyle,
     flow: Flow,
     sets: &[DeclarationSet],
@@ -723,7 +723,7 @@ pub fn node_rules(
 /// Which layer a rule belongs to; see the module documentation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
-pub enum Layer {
+pub(crate) enum Layer {
     /// `l…`.
     Layout,
     /// `v…`.
@@ -764,7 +764,7 @@ impl StyleSheet {
 
     /// Adds `text` (rule text with `&` for the class) in `layer`, returning
     /// the class it is named by.
-    pub fn add(&mut self, layer: Layer, text: &str) -> String {
+    pub(crate) fn add(&mut self, layer: Layer, text: &str) -> String {
         let class = class_name(layer.prefix(), text);
         self.rules
             .entry(layer)

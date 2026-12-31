@@ -5,7 +5,7 @@
 //! [`Element`] is the browser's form of the tree, and the only one: the
 //! HTML renderer writes it, the runtime realizes and patches it, generated
 //! client views build it, WebAssembly subtrees send it, and the live mode
-//! streams it. [`Realizer::element`] is the one conversion from a core
+//! streams it. `Realizer::element` is the one conversion from a core
 //! [`Node`]; `docs/web/dom-mapping.md` is its table in prose.
 //!
 //! | Node | Element |
@@ -32,8 +32,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use rustnative_core::accessibility::{CheckedState, LiveRegion};
 use rustnative_core::wire::{ComponentNames, key_of};
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, AccessibleValue, Alignment, Children, ComponentId,
-    Control, ExtentCache, ImageData, Node, NodeId, SurfaceContent, VirtualElement,
+    AccessibilityInfo, AccessibilityRole, AccessibleValue, Children, ComponentId, Control,
+    ExtentCache, ImageData, Node, NodeId, SurfaceContent, VirtualElement,
 };
 use serde::{Deserialize, Serialize};
 
@@ -342,17 +342,20 @@ fn is_focusable_tag(tag: &str) -> bool {
     matches!(tag, "button" | "input" | "select" | "textarea" | "a")
 }
 
+/// The framework's own, public for its tests; no promise.
+///
 /// What a page render marks in the tree it realizes: which components are
 /// interactive islands (by their index in the page data), which nodes are
 /// forms that post without JavaScript, and the request-forgery token those
 /// forms carry, which its `Debug` does not print.
+#[doc(hidden)]
 #[derive(Clone, Default)]
 pub struct Marks {
     /// Island owners, with each island's index.
     pub islands: HashMap<ComponentId, usize>,
     /// What the components said of their nodes: which is a form, and where
     /// each link goes.
-    pub notes: HashMap<NodeId, Note>,
+    pub(crate) notes: HashMap<NodeId, Note>,
     /// The request-forgery token.
     pub csrf: String,
     /// Which of the islands are live: the server makes every tree of theirs.
@@ -391,7 +394,8 @@ impl std::fmt::Debug for Marks {
 }
 
 /// Converts core nodes to [`Element`]s, collecting the stylesheet rules
-/// they need.
+/// they need. The framework's own, public for its tests; no promise.
+#[doc(hidden)]
 pub struct Realizer<'a> {
     sheet: &'a mut StyleSheet,
     scope: String,
@@ -674,7 +678,7 @@ impl<'a> Realizer<'a> {
 
     /// The element for `node`, laid out in `flow`.
     #[must_use]
-    pub fn element(&mut self, node: &Node, flow: Flow) -> Element {
+    pub(crate) fn element(&mut self, node: &Node, flow: Flow) -> Element {
         let above = self.disabled;
         self.disabled = above || node.is_disabled();
         let element = self.placed(node, flow, above);
@@ -1630,13 +1634,6 @@ fn column_inner(node: &Node) -> Flow {
         || Flow::Column(node.column_style().unwrap_or_default().align_items),
         |grid| Flow::Grid(grid.columns.len()),
     )
-}
-
-/// The flow a column's children are laid out in, for a caller realizing
-/// one child outside a whole tree.
-#[must_use]
-pub const fn column_flow(align_items: Alignment) -> Flow {
-    Flow::Column(align_items)
 }
 
 #[cfg(test)]

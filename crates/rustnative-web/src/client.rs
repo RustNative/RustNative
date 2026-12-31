@@ -725,7 +725,7 @@ struct RenderMarks {
 /// (`L7-F1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Note {
+pub(crate) enum Note {
     /// A form, and where it posts.
     Form(crate::html::SafeUrl),
     /// A link, and where it goes.
@@ -743,7 +743,7 @@ pub fn global_id(owner: ComponentId, key: &str) -> NodeId {
 
 /// What a page's interactive subtree needs in the browser.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Island {
+pub(crate) struct Island {
     /// The component whose view is the subtree's root.
     pub owner: ComponentId,
     /// Where another process goes on with the subtree (live and WebAssembly):
@@ -762,7 +762,7 @@ pub struct Island {
 /// How an island runs in the browser.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub enum IslandKind {
+pub(crate) enum IslandKind {
     /// Generated JavaScript.
     Client(&'static ClientModule),
     /// A component in a WebAssembly module (`crate::wasm`).
@@ -808,7 +808,7 @@ impl ServerRender {
     /// Records `island`, in the place of the one its owner registered
     /// before: an island's position is what its element and its data carry
     /// to find each other, so it never changes in a render (`L7-F19`).
-    pub fn register(&self, island: Island) {
+    pub(crate) fn register(&self, island: Island) {
         let mut islands = self.islands.lock().unwrap_or_else(PoisonError::into_inner);
         match islands.iter_mut().find(|existing| existing.owner == island.owner) {
             Some(existing) => *existing = island,
@@ -818,7 +818,7 @@ impl ServerRender {
 
     /// The islands registered, in the order they first were.
     #[must_use]
-    pub fn islands(&self) -> Vec<Island> {
+    pub(crate) fn islands(&self) -> Vec<Island> {
         self.islands.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
@@ -1418,7 +1418,9 @@ pub struct Client<S: ClientLogic, const PERSIST: bool = false> {
     channels: Vec<(Arc<Channel>, Reply<S::Message>, bool)>,
 }
 
-/// What a [`Client`]'s own tasks deliver.
+/// What a [`Client`]'s own tasks deliver. Public because `Client` is a
+/// component, whose message everybody can name; no promise.
+#[doc(hidden)]
 #[non_exhaustive]
 pub enum ClientMessage<M> {
     /// An effect's answer, for the logic's `message`.
@@ -1597,7 +1599,9 @@ impl<S: ClientLogic, const PERSIST: bool> Component for Client<S, PERSIST> {
 /// generated code throws).
 ///
 /// Its traits are sealed: they are for Rust's integers and references to
-/// them, which is what the generated code computes with.
+/// them, which is what the generated code computes with. What `#[client]`
+/// writes stands in the application's crate, so it is public; no promise.
+#[doc(hidden)]
 pub mod rt {
     mod sealed {
         /// What the traits of [`super`] are implemented for.

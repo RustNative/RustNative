@@ -98,9 +98,8 @@
 //!   `WINDOW_WIDTH`, `SIZE_CLASS`), where it read the defaults, and
 //!   `keys::CAPABILITIES` is what a module can do: HTTP, storage, the
 //!   clipboard, its input and its drawing, also in the page's markup.
-//! - **[`client::IslandKind::Wasm`] and `Live` have a field `env`**, the language and
-//!   direction its module starts in. A module and the page it runs on are of
-//!   one build, so both sides change together.
+//! - **A module starts in the page's language and direction.** A module and the
+//!   page it runs on are of one build, so both sides change together.
 //!
 //! From the versions before the typed errors (2026-12):
 //!
@@ -207,6 +206,8 @@
 pub mod answers;
 pub mod capability;
 pub mod client;
+// The page's style sheet is the framework's own: this crate's tests reach it.
+#[doc(hidden)]
 pub mod css;
 pub mod dom;
 pub mod element;
