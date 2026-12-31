@@ -928,11 +928,10 @@ jobs:
     # Plan task 5.3: the runtime's own tests in Firefox, over geckodriver
     # (the runner image has both). What needs the DevTools protocol, which
     # Firefox does not speak, is skipped here by name. The other browser tests
-    # run in Chromium alone. Quarantined until its first green runs.
+    # run in Chromium alone.
     name: browser runtime (Firefox)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    continue-on-error: true
     env:
       RUSTNATIVE_BROWSER_REQUIRED: "1"
     steps:
@@ -946,7 +945,7 @@ jobs:
 
   browser-safari:
     # The same in Safari, which allows one automated session at a time.
-    # Quarantined until its first green runs.
+    # Quarantined until it is green without a second start of Safari.
     name: browser runtime (Safari)
     runs-on: macos-latest
     timeout-minutes: 30
@@ -1365,7 +1364,9 @@ jobs:
           mkdir -m 777 zap
           docker run --rm --network host -v "$PWD/zap:/zap/wrk" ghcr.io/zaproxy/zaproxy:2.16.1 \
             zap-baseline.py -t http://127.0.0.1:8080/ -I -r report.html -J report.json
-          python3 -I tools/gate/zap.py zap/report.json
+          # It reads TOML, which this system's own Python (3.10) cannot.
+          python=$(ls -d /opt/hostedtoolcache/Python/3.1[1-9]*/x64/bin/python3 | tail -1)
+          "$python" -I tools/gate/zap.py zap/report.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

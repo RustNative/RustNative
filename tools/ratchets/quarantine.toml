@@ -158,7 +158,7 @@ job = "deploy-exports"
 step = "ZAP baseline, nothing of medium risk or higher"
 owner = "omar"
 expires = 2027-01-31
-reason = "new (U47, task 8.3): fails on medium or higher, and has never run; blocking after its first green run, its findings fixed or accepted (tools/gate/zap-accepted.toml)"
+reason = "task 8.3: fails on medium or higher; on aadd8f234 the scan ran, but the step was red, as the runner's own Python could not start the script that judges its report (mended, not seen in CI yet); that report, judged on a Mac, names nothing of that kind; blocking after its first green run, its findings fixed or accepted (tools/gate/zap-accepted.toml)"
 
 [[gate]]
 workflow = "ci.yml"
@@ -166,7 +166,7 @@ job = "package-lint"
 step = "the linter finds no error"
 owner = "omar"
 expires = 2027-01-31
-reason = "new (U49, task 9.2): lintian, rpmlint and namcap have not judged these packages yet; blocking once a run is green"
+reason = "task 9.2: on aadd8f234 rpmlint found no error, lintian twelve and namcap one (OWED.md); blocking once a run is green for all three"
 
 [[gate]]
 workflow = "ci.yml"
@@ -174,7 +174,7 @@ job = "mutants-diff"
 step = "everything else that changed (report only)"
 owner = "omar"
 expires = 2027-03-31
-reason = "report only by design (task 1.8): only the security-critical set is to block; renew once the survivors reported here have been looked at"
+reason = "report only by design (task 1.8): only the security-critical set is to block; the translator's two parts measured nothing on 97c3b873a, as their build failed (OWED.md); renew once the survivors reported here have been looked at"
 
 [[gate]]
 workflow = "ci.yml"
@@ -213,14 +213,7 @@ reason = "new (U44, task 6.6): the device suite has not run on API 26 yet; block
 
 [[gate]]
 workflow = "ci.yml"
-job = "browser-firefox"
-owner = "omar"
-expires = 2027-01-31
-reason = "new (task 5.3): Firefox over geckodriver has never run; blocking after the first green runs"
-
-[[gate]]
-workflow = "ci.yml"
 job = "browser-safari"
 owner = "omar"
 expires = 2027-01-31
-reason = "new (task 5.3): Safari over safaridriver has never run; blocking after the first green runs"
+reason = "task 5.3: green on d4eb27a6c; red on 97c3b873a (the test tool took a page that had loaded another for a closed window; mended) and on aadd8f234 (Safari's driver gave no session in 2 of 77 tests; started once more since); blocking after three green runs in a row that needed no second start"
