@@ -634,14 +634,21 @@ impl<T: Terminal> Session<T> {
         self.config.mapping.logical_size(columns, rows)
     }
 
+    /// Takes the terminal's size and draws all of it again. A window hears of
+    /// it where it is not the size it was last told, which its state keeps: a
+    /// stop, or a terminal that only says so again, changes none. One that is
+    /// not on the stack yet hears it when it comes there.
     fn resized(&mut self) {
         let (columns, rows) = self.terminal.size();
         self.shown.resize(columns, rows);
         self.full_redraw = true;
         self.dirty = true;
         let size = self.config.mapping.logical_size(columns, rows);
-        for id in self.app.window_ids() {
-            self.dispatch(id, Event::WindowResized { window: id, size });
+        for id in self.stack.clone() {
+            let told = self.app.window_state(id).map(rustnative_core::WindowState::size);
+            if told.is_some_and(|told| told != size) {
+                self.dispatch(id, Event::WindowResized { window: id, size });
+            }
         }
     }
 

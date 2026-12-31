@@ -16,7 +16,8 @@ use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, Axis, Color, ColumnStyle, Component, ComponentContext,
     Constraints, Control, EdgeInsets, Event, InputInterest, InputRequests, ItemExtent, KeyCode,
     KeyModifiers, LayoutDirection, LayoutStyle, Lifecycle, Node, NodeId, Overflow, Rect, RowStyle,
-    SizeMode, TreeError, VirtualListStyle, VirtualRange, VisualStyle, WindowId, WindowRequests,
+    Size, SizeMode, TreeError, VirtualListStyle, VirtualRange, VisualStyle, WindowId,
+    WindowRequests,
 };
 use rustnative_tui::paint::popup_frame;
 use rustnative_tui::session::SessionError;
@@ -973,6 +974,69 @@ fn the_end_is_asked_for_and_told_once() {
             .collect();
         assert_eq!(told, [Lifecycle::Terminating], "{signals:?}");
         assert_eq!(terminal.terminal().stops(), 0, "{signals:?}");
+    }
+}
+
+fn sizes(log: &common::Log) -> Vec<Size> {
+    let size = |event: &Event| match event {
+        Event::WindowResized { size, .. } => Some(*size),
+        _ => None,
+    };
+    log.borrow().iter().filter_map(size).collect()
+}
+
+// L4.1, found with the reference session: the first size was told twice, and
+// each stop told it again.
+#[test]
+fn a_size_is_told_where_it_changed() {
+    let (log, mut terminal) = launch(20, 3, |_| Node::label("label", "a label"));
+    let first = Size::new(160, 48);
+    assert_eq!(sizes(&log), [first], "at the start");
+    for signal in [Signal::Suspend, Signal::Continue] {
+        terminal.signal(signal);
+        assert_eq!(sizes(&log), [first], "{signal:?}");
+    }
+    terminal.resize(20, 3);
+    assert_eq!(sizes(&log), [first], "the terminal said so, and has the size it had");
+    terminal.resize(30, 3);
+    assert_eq!(sizes(&log), [first, Size::new(240, 48)]);
+
+    // One that opens later hears it once, and so does each at the next.
+    let later = common::Log::default();
+    let shown = Shown { log: common::Log::clone(&later), ..Shown::new(()) };
+    terminal.application_mut().open_window(shown, common::window("second"), None);
+    terminal.settle();
+    assert_eq!(sizes(&later), [Size::new(240, 48)]);
+    terminal.resize(20, 3);
+    assert_eq!(sizes(&later), [Size::new(240, 48), first]);
+    assert_eq!(sizes(&log), [first, Size::new(240, 48), first], "the one beneath too");
+}
+
+#[test]
+fn a_stop_is_drawn_over_whole_and_its_new_size_told() {
+    for signal in [Signal::Suspend, Signal::Continue] {
+        let (log, mut terminal) = launch(20, 3, |_| Node::label("label", "a label"));
+        let screen = |terminal: &TuiHarness| {
+            terminal.terminal().with_emulator(|emulator| emulator.screen().text())
+        };
+        let before = screen(&terminal);
+        assert!(before.contains("a label"), "{before}");
+        // What the shell wrote meanwhile, at the size it had.
+        terminal.terminal().with_emulator(|emulator| emulator.feed(b"\x1b[H\x1b[2Jshell"));
+        terminal.signal(signal);
+        assert_eq!(screen(&terminal), before, "{signal:?}");
+
+        // The terminal says a size that changed meanwhile to the shell, not
+        // to the process that is stopped.
+        terminal.terminal().with_emulator(|emulator| emulator.resize(30, 4));
+        terminal.signal(signal);
+        let size = Size::new(240, 64);
+        let last = [
+            Event::WindowResized { window: WindowId::PRIMARY, size },
+            Event::Lifecycle(Lifecycle::Resuming),
+        ];
+        assert!(log.borrow().ends_with(&last), "{signal:?}: {:?}", log.borrow());
+        assert!(screen(&terminal).contains("a label"));
     }
 }
 
