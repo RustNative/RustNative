@@ -122,6 +122,11 @@ pub fn build(
     host: Option<WebHost>,
     release: bool,
 ) -> Result<PathBuf> {
+    if host.is_some() && mode != WebMode::Serverless {
+        return Err(Error::Usage(
+            "--host is for `build web --mode serverless` only: leave it out".into(),
+        ));
+    }
     build_subtrees(project)?;
     let target = cargo::target_dir(&project.root)?;
     let profile = if release { "release" } else { "debug" };

@@ -28,7 +28,7 @@ pub struct Target {
     #[arg(long)]
     addr: Option<SocketAddr>,
     /// The environment variable that holds the token of `--addr`'s endpoint.
-    #[arg(long, value_name = "VAR", default_value = "RUSTNATIVE_INSPECT_TOKEN")]
+    #[arg(long, value_name = "VAR", default_value = "RUSTNATIVE_INSPECT_TOKEN", requires = "addr")]
     token_env: String,
     /// The process to inspect, among those that published an endpoint.
     #[arg(long, conflicts_with = "addr")]

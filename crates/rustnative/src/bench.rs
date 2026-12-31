@@ -415,6 +415,17 @@ pub struct Options {
 /// Runs the harness.
 pub fn run(here: &Path, target: BenchTarget, options: Options) -> Result<()> {
     let Options { check, low_end, unpaced_display, build } = options;
+    if low_end && !(cfg!(windows) && target.package() == "bench-app") {
+        // The report says that the figures are one core's.
+        let cores = std::thread::available_parallelism().map_or(0, std::num::NonZero::get);
+        if cores != 1 {
+            return Err(Error::Usage(format!(
+                "--low-end: `bench --target {}` does not pin itself to one core here, and this \
+                 process may use {cores}: run it under `taskset -c 0`",
+                target.name()
+            )));
+        }
+    }
     let root = root(here)?;
     let budget_path = root.join("budgets").join(format!("{}.toml", target.name()));
     let text = std::fs::read_to_string(&budget_path)

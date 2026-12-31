@@ -193,8 +193,11 @@ fn an_msix_s_options_are_refused_for_every_other_package() {
             &["--appinstaller", "https://example.com"],
         ] {
             let error = package(&[platform, option].concat());
-            let expected = format!("{} is for the MSIX of `package windows` only", option[0]);
-            assert!(error.contains(&expected), "{platform:?} {option:?}: {error}");
+            assert!(
+                error.contains(&format!("{} is for ", option[0]))
+                    && error.contains("`package windows` only"),
+                "{platform:?} {option:?}: {error}"
+            );
         }
     }
     assert!(package(&["android", "--sign", "key.pfx"]).contains("[android.keystore]"));
@@ -211,6 +214,30 @@ fn an_msix_s_options_are_refused_for_every_other_package() {
         .unwrap();
     assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
     assert!(stderr(&output).contains("no backend for macos yet"), "{}", stderr(&output));
+}
+
+// Second pass, L1: `build web --release --pgo` built without a profile.
+#[test]
+fn an_option_is_refused_before_anything_is_built() {
+    // No project, so that nothing could be built if they were not.
+    let folder = scratch("options");
+    for (line, expected) in [
+        (
+            "build web --release --pgo",
+            "--pgo is for `build windows`, `build linux` and `build tui`",
+        ),
+        ("dev web --remote 127.0.0.1:1", "--remote is for `dev windows`"),
+        ("run windows --inspect", "RUSTNATIVE_INSPECT=1"),
+    ] {
+        let output = rustnative().current_dir(&folder).args(line.split(' ')).output().unwrap();
+        let error = stderr(&output);
+        assert_eq!(output.status.code(), Some(2), "{line}: {error}");
+        assert!(error.contains(expected), "{line}: {error}");
+    }
+    // Where there is no such platform yet, that is what is said.
+    let output =
+        rustnative().current_dir(&folder).args(["build", "macos", "--cache"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
 }
 
 // `packaging.rs` said the same of a project that was built already.

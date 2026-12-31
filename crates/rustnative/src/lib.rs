@@ -56,6 +56,7 @@ mod lsp_assist;
 mod markup;
 mod markup_edit;
 mod net;
+mod options;
 mod output;
 mod package;
 mod packages;
@@ -72,13 +73,11 @@ mod web;
 
 use std::process::ExitCode;
 
-use clap::Parser as _;
-
 /// Runs the command that the process was started as.
 #[doc(hidden)]
 #[must_use]
 pub fn main() -> ExitCode {
-    let run = || match cli::Cli::parse().run() {
+    let run = || match cli::Cli::read().and_then(cli::Cli::run) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error}");

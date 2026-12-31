@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 
 use crate::doctor::Report;
 use crate::error::{Error, Result};
@@ -181,8 +181,9 @@ enum Command {
     Preview {
         /// The preview to open first.
         name: Option<String>,
-        /// Run the previews as golden tests on the headless backend instead.
-        #[arg(long)]
+        /// Run the previews as golden tests on the headless backend instead:
+        /// all of them.
+        #[arg(long, conflicts_with = "name")]
         headless: bool,
     },
     /// Measure the framework's budget scenarios for a target against
@@ -197,6 +198,8 @@ enum Command {
         #[arg(long)]
         check: bool,
         /// Pin the scenarios to one core: the low-end reference profile.
+        /// Only `windows` pins them itself; elsewhere run the command under
+        /// `taskset -c 0`.
         #[arg(long)]
         low_end: bool,
         /// This machine has no display that paces frames (a hosted CI
@@ -294,7 +297,7 @@ enum Command {
         release: bool,
         /// Profile-guided: instrument, run a scripted startup, rebuild with
         /// the profile (needs `rustup component add llvm-tools`).
-        #[arg(long, requires = "release")]
+        #[arg(long, requires = "release", conflicts_with = "cache")]
         pgo: bool,
         /// Build through `sccache`, sharing compiled crates between local
         /// and CI builds (`C64`); without it installed, builds uncached.
@@ -328,9 +331,10 @@ enum Command {
         /// Build with optimizations.
         #[arg(long)]
         release: bool,
-        /// Start it with the inspector attached (Android: then
-        /// `rustnative inspect --android`).
-        #[arg(long)]
+        /// For `android`: start it with the inspector attached, for
+        /// `rustnative inspect --android`. A release build is not
+        /// inspectable; elsewhere set `RUSTNATIVE_INSPECT=1`.
+        #[arg(long, conflicts_with = "release")]
         inspect: bool,
     },
     /// Check the application compiles, without building it fully.
@@ -359,12 +363,17 @@ enum Command {
     Dev {
         /// Which platform to run on.
         platform: Platform,
-        /// Run on another machine, through its `rustnative dev-agent`: the
-        /// loopback address its port is forwarded to over SSH.
+        /// Run a desktop or terminal application on another machine, through
+        /// its `rustnative dev-agent`: the loopback address its port is forwarded to over SSH.
         #[arg(long)]
         remote: Option<std::net::SocketAddr>,
         /// The environment variable that holds the agent's token.
-        #[arg(long, value_name = "VAR", default_value = "RUSTNATIVE_DEV_TOKEN")]
+        #[arg(
+            long,
+            value_name = "VAR",
+            default_value = "RUSTNATIVE_DEV_TOKEN",
+            requires = "remote"
+        )]
         token_env: String,
         /// Restart once after starting, print how long it took as JSON, and
         /// exit — what the budget harness measures.
@@ -386,7 +395,7 @@ enum Command {
     Package {
         /// Which platform to package for.
         platform: Platform,
-        /// Which package to produce.
+        /// Which package to produce (`web` has one).
         #[arg(long, value_enum, default_value = "all")]
         format: crate::package::Format,
         /// A `.pfx` certificate to sign the MSIX with (`package windows`).
@@ -409,7 +418,7 @@ enum Command {
     /// Report what this machine can build.
     Doctor {
         /// Print the findings as JSON.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "install")]
         json: bool,
         /// Install the missing toolchain pieces `rustup` can install
         /// (`PLAN.md` Milestone 43, `C90`).
@@ -422,6 +431,19 @@ enum Command {
 }
 
 impl Cli {
+    /// The command this process was started as. Ends the process, as clap
+    /// does, where the line cannot be read or asks for help.
+    ///
+    /// # Errors
+    ///
+    /// An option that the named target does not read.
+    pub fn read() -> Result<Self> {
+        let command = Self::command();
+        let matches = command.clone().get_matches();
+        crate::options::check(&command, &matches)?;
+        Self::from_arg_matches(&matches).map_err(Error::usage)
+    }
+
     /// Runs the command.
     ///
     /// # Errors
@@ -431,13 +453,19 @@ impl Cli {
     pub fn run(self) -> Result<()> {
         let here = std::env::current_dir()
             .map_err(|cause| Error::Io { what: "find the current folder".to_owned(), cause })?;
-        if let Command::Package { platform, format, sign, appinstaller, .. } = &self.command {
-            // `--password-env` and `--timestamp` do not go without `--sign`.
+        if let Command::Package {
+            platform: Platform::Windows, format, sign, appinstaller, ..
+        } = &self.command
+        {
+            // An unsigned package would pass for signed. `--password-env`
+            // and `--timestamp` do not go without `--sign`.
             for (option, given) in
                 [("--sign", sign.is_some()), ("--appinstaller", appinstaller.is_some())]
             {
-                if given {
-                    only_for_an_msix(option, *platform, *format)?;
+                if given && !format.wants_msix() {
+                    return Err(Error::Usage(format!(
+                        "{option} is for the MSIX of `package windows` only: give --format msix or all"
+                    )));
                 }
             }
         }
@@ -975,7 +1003,7 @@ pub enum ServeCommand {
     /// (WAGI), metered in fuel under a memory ceiling.
     Wagi {
         /// The module (built with `rustnative build web --mode serverless
-        /// --host edge`).
+        /// --host wagi`).
         module: PathBuf,
         /// Where to listen.
         #[arg(long, default_value = "127.0.0.1:9100")]
@@ -1061,30 +1089,8 @@ pub enum BindgenLanguage {
     Rust,
 }
 
-/// Refuses `option`, which says something of an MSIX, for a package that is
-/// none: an unsigned one would pass for signed.
-fn only_for_an_msix(
-    option: &str,
-    platform: Platform,
-    format: crate::package::Format,
-) -> Result<()> {
-    let instead = match platform {
-        Platform::Windows if format.wants_msix() => return Ok(()),
-        Platform::Windows => "give --format msix or all",
-        Platform::Android if option == "--sign" => {
-            "an Android package is signed with the keystore that `[android.keystore]` names in \
-             rustnative.toml"
-        }
-        _ if platform.backend().is_none() => return Ok(()),
-        _ => "leave it out",
-    };
-    Err(Error::Usage(format!("{option} is for the MSIX of `package windows` only: {instead}")))
-}
-
 #[cfg(test)]
 mod tests {
-    use clap::CommandFactory as _;
-
     use super::*;
 
     /// The commands without `--dry-run`, and why each destroys nothing.

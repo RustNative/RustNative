@@ -460,7 +460,7 @@ jobs:
           script: >-
             export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"; red=0;
             tools/android-device-test.sh || { echo "RED: the device suite"; red=1; };
-            cargo run --release -p rustnative-cli -- bench --target android --check --unpaced-display || { echo "RED: the budgets"; red=1; };
+            cargo run --release -p rustnative-cli -- bench --target android --check || { echo "RED: the budgets"; red=1; };
             exit "$red"
 
   android-min-sdk:

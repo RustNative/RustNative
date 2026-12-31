@@ -5,6 +5,31 @@ describes every command; the other pages here describe what each is for.
 
 ## Migration notes
 
+**Options that a target does not read**
+
+- An option that the named target does not read is refused, with the targets it
+  is for; it used to be taken and to do nothing. Leave it out of a script that
+  gives it:
+
+  | Option | Is for |
+  |---|---|
+  | `build --pgo`, `--cache` | `windows`, `linux`, `tui` |
+  | `build --mode` | `web`; `--host` only with `--mode serverless` |
+  | `build --abi` | `android` |
+  | `run --inspect` | `android`, and not with `--release`. Elsewhere start the application with `RUSTNATIVE_INSPECT=1`; a page is inspected through `rn-inspect.js` ([web.md](web.md)) |
+  | `dev --remote`, `--token-env` | `windows`, `linux`, `tui` |
+  | `package --format` | every platform but `web` |
+  | `bench --build-times`, `--unpaced-display` | `windows`, `linux` |
+  | `bench --low-end` | `windows`, `linux`, `headless`, `tui` |
+  | `deploy export --port` | `container`, `compose`, `kubernetes`, `all` |
+
+- `bench --low-end` fails where nothing pins the process to one core: only
+  `examples/bench-app` on Windows does it by itself. Run it under `taskset -c
+  0`. The report said `low_end` all the same.
+- Two options of which one was ignored are refused together: `build --pgo
+  --cache`, `preview NAME --headless`, `doctor --install --json`, and
+  `--token-env` without `dev --remote` or `inspect --addr`.
+
 **Building for the web**
 
 - `build web --mode client` no longer copies the `[web] subtrees` to
