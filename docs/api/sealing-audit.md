@@ -431,14 +431,14 @@ supertrait, then remove its row (`--update`).
 | `rustnative_tui::term::Pushed` | enum | pending |  |
 | `rustnative_tui::term::Signal` | enum | pending |  |
 | `rustnative_tui::term::Terminal` | trait | pending |  |
-| `rustnative_types::Alignment` | enum | pending |  |
-| `rustnative_types::LayoutDirection` | enum | pending |  |
-| `rustnative_types::Overflow` | enum | pending |  |
-| `rustnative_types::SizeMode` | enum | pending |  |
-| `rustnative_types::geometry::Alignment` | enum | pending |  |
-| `rustnative_types::geometry::LayoutDirection` | enum | pending |  |
-| `rustnative_types::geometry::Overflow` | enum | pending |  |
-| `rustnative_types::geometry::SizeMode` | enum | pending |  |
+| `rustnative_types::Alignment` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |
+| `rustnative_types::LayoutDirection` | enum | exhaustive | closed: one or the other, there is no third |
+| `rustnative_types::Overflow` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |
+| `rustnative_types::SizeMode` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |
+| `rustnative_types::geometry::Alignment` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |
+| `rustnative_types::geometry::LayoutDirection` | enum | exhaustive | closed: one or the other, there is no third |
+| `rustnative_types::geometry::Overflow` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |
+| `rustnative_types::geometry::SizeMode` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |
 | `rustnative_update::Decision` | enum | pending |  |
 | `rustnative_update::PayloadKind` | enum | pending |  |
 | `rustnative_update::UpdateError` | enum | pending |  |
