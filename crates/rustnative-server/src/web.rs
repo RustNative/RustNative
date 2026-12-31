@@ -144,6 +144,14 @@ impl WebAssets {
             && rustnative_core::dev::is_dev()
     }
 
+    /// Whether a development run says that `page`, a handler's answer, is not
+    /// kept: only a page is, and only by an offline application.
+    pub(crate) fn says_what_is_not_kept(&self, page: &Response) -> bool {
+        self.develops()
+            && self.pwa.lock().unwrap_or_else(PoisonError::into_inner).is_some()
+            && page.extensions().get::<PendingPage>().is_some()
+    }
+
     /// The offline application's own addresses: the manifest, the service
     /// worker, the offline page, and the framework's icons.
     fn pwa_asset(&self, path: &str, prefix: &str) -> Option<Response> {
@@ -480,13 +488,15 @@ const SHELLS: usize = 256;
 /// method and the response cache's key for the request when the handler read
 /// nothing personal: a partially prerendered page's shell is kept under it and
 /// served to everyone asking the same; otherwise the shell is rendered for
-/// this request alone (`L9-F38`).
+/// this request alone (`L9-F38`). `keep` is whether the service worker may keep
+/// the page, if its render reads nothing personal either.
 pub(crate) async fn render_pending(
     web: &Arc<WebAssets>,
     prefix: &str,
     response: Response,
     request: RequestInfo,
     shared: Option<(Method, String)>,
+    keep: bool,
 ) -> Response {
     let Some(pending) = response.extensions().get::<PendingPage>().cloned() else {
         return response;
@@ -512,13 +522,10 @@ pub(crate) async fn render_pending(
     }
     cx.fonts.clone_from(&web.fonts.lock().unwrap_or_else(PoisonError::into_inner));
     let status = StatusCode::from_u16(page.response_status()).unwrap_or(StatusCode::OK);
-    // Kept for offline use where neither the handler nor the render read what
-    // tells one person from another: asked once the page is rendered.
-    let shareable = shared.is_some();
     // Written for its reader's keyboard, unless its shell is kept for others:
     // that would need a copy for each platform. No other page is shown to
     // anybody but its reader (`html_headers`).
-    if !(shareable && page.is_partial()) {
+    if !(shared.is_some() && page.is_partial()) {
         cx.key_names = request.key_names();
     }
     let web = Arc::clone(web);
@@ -559,7 +566,7 @@ pub(crate) async fn render_pending(
             web.remember(&rendered.modules);
             let mut response = Response::new(Bytes::from(html));
             *response.status_mut() = status;
-            html_headers(&mut response, shareable && !request.is_personal());
+            html_headers(&mut response, keep && !request.is_personal());
             return response;
         }
         let mut head = Response::new(Bytes::new());
@@ -571,7 +578,7 @@ pub(crate) async fn render_pending(
         let render = move || {
             let rendered = page::render_streamed(page, &cx, shell.as_deref(), &mut |chunk| {
                 if let Some(began) = began.take() {
-                    if began.send(shareable && !request.is_personal()).is_err() {
+                    if began.send(keep && !request.is_personal()).is_err() {
                         return false;
                     }
                 }
@@ -594,7 +601,7 @@ pub(crate) async fn render_pending(
     web.remember(&rendered.modules);
     let mut response = Response::new(Bytes::from(rendered.html));
     *response.status_mut() = status;
-    html_headers(&mut response, shareable && !request.is_personal());
+    html_headers(&mut response, keep && !request.is_personal());
     if rendered.wasm {
         response.extensions_mut().insert(crate::security::WasmPage);
     }
@@ -646,9 +653,10 @@ fn html_headers(response: &mut Response, keep: bool) {
     // A page carries the request's nonce and token: never shared.
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     if keep {
-        // Nothing personal shaped it, neither the handler nor the render: the
-        // service worker may keep it for offline use; it keeps no other page
-        // (`L7-F7`).
+        // Nothing personal shaped it, neither the handler nor the render, and
+        // everybody may open it, or its route says that it may stay on the
+        // device: the service worker may keep it for offline use; it keeps no
+        // other page (`L7-F7`).
         response.headers_mut().insert(OFFLINE_KEEP, HeaderValue::from_static("keep"));
     }
 }

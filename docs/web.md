@@ -223,7 +223,8 @@ an identical DOM after the same events. See `docs/web/wasm-subtrees.md`.
 `ServerApp::pwa(…)` adds a manifest, icons, and a service worker:
 
 - assets are precached;
-- pages are served network-first;
+- pages are served network-first; one behind a guard is kept only where its
+  route says `.kept_on_device()`;
 - server calls are queued while offline and replayed when the network
   returns;
 - updates are applied when the person accepts them.

@@ -92,6 +92,7 @@ pub struct MethodRouter<G = Unguarded> {
     pub(crate) csrf_exempt: bool,
     pub(crate) access: &'static str,
     pub(crate) cache: Option<(&'static [&'static str], std::time::Duration)>,
+    pub(crate) kept_on_device: bool,
     #[cfg(feature = "serve")]
     pub(crate) upgrades: Vec<(String, crate::upgrade::GuardedUpgrade)>,
     guard: PhantomData<G>,
@@ -105,6 +106,7 @@ impl<G> Clone for MethodRouter<G> {
             csrf_exempt: self.csrf_exempt,
             access: self.access,
             cache: self.cache,
+            kept_on_device: self.kept_on_device,
             #[cfg(feature = "serve")]
             upgrades: self.upgrades.clone(),
             guard: PhantomData,
@@ -142,6 +144,7 @@ impl Default for MethodRouter<Unguarded> {
             csrf_exempt: false,
             access: "",
             cache: None,
+            kept_on_device: false,
             #[cfg(feature = "serve")]
             upgrades: Vec::new(),
             guard: PhantomData,
@@ -171,6 +174,7 @@ impl MethodRouter<Unguarded> {
             csrf_exempt: self.csrf_exempt,
             access,
             cache: self.cache,
+            kept_on_device: self.kept_on_device,
             #[cfg(feature = "serve")]
             upgrades: self.upgrades,
             guard: PhantomData,
@@ -192,6 +196,26 @@ impl MethodRouter<Guarded> {
     #[must_use]
     pub const fn cached(mut self, tags: &'static [&'static str], ttl: std::time::Duration) -> Self {
         self.cache = Some((tags, ttl));
+        self
+    }
+
+    /// Lets the service worker of an offline application ([`crate::ServerApp::pwa`])
+    /// keep this route's page in the browser, for the person who opened it,
+    /// though a guard decides who may open it: the route's own, or `before`
+    /// middleware. Without this word such a page is not there without a
+    /// network, for anybody.
+    ///
+    /// What you take on: the page stays on the device after they leave it.
+    /// The worker drops it when it hears that somebody else is there, which
+    /// it does from the server's next answer; whoever has the browser's
+    /// files can read it until then. So give the word to a page whose
+    /// content may lie on a shared computer.
+    ///
+    /// A page that read who asks, in its handler or as it rendered, is not
+    /// kept with this word either.
+    #[must_use]
+    pub const fn kept_on_device(mut self) -> Self {
+        self.kept_on_device = true;
         self
     }
 }

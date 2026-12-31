@@ -45,6 +45,47 @@ Migration, 2026-12: only what the handler read counted, and `headers` and
 `owner` of `RequestInfo` are a `Personal<_>`, which is read as before and made
 with `into`.
 
+A page behind a guard is not kept, for anybody: the worker cannot show the
+wrong person what it does not have. A guard is the route's own (`signed_in`,
+`authorized`), also where the page has a live part, and any `before` middleware
+that asked who is there. Where the page may stay in the browser, its route says
+so:
+
+```rust
+.route("/timetable", get(timetable).signed_in::<User>().kept_on_device())
+```
+
+It is then kept like any other page, for whoever opened it, and not if it read
+something personal. What you take on with the word: the page stays on the device
+until the worker hears that somebody else is there. It hears that from the
+server, so not while there is no network, and whoever can read the browser's
+files does not ask it. Give the word to nothing that must not be read on a shared
+computer. The start address and the pages of `precache` need it as well.
+
+Middleware that asks who is there and refuses nobody for it (it reads a theme
+from a cookie, say) is no guard. Say so, or the public pages behind it are not
+kept either:
+
+```rust
+// Before: no page behind it is kept.
+.before(Arc::new(|request| { request.insert(theme(request)); Ok(()) }))
+// After: public pages are kept, as they were.
+.before(turns_nobody_away(Arc::new(|request| { request.insert(theme(request)); Ok(()) })))
+```
+
+A development run says it once for each route: which middleware it is, by its
+place in the source, and which of the two words helps. `turns_nobody_away` is a
+promise. Around a guard it leaves the pages of those it lets in on their devices.
+The first time such middleware does turn somebody away the server notices, says
+so in the error log, and takes it for a guard from then on.
+
+`Sessions`, `Authentication` and the tracing middleware are so already. The server
+does not see a guard that stands in front of it (a proxy) or that refuses in
+`after` middleware: give the pages behind one a guard of their own.
+Migration, 2026-12: a page behind a guard was kept if its handler and its
+components read nothing personal. Add `.kept_on_device()` to the routes that are
+to work offline, and `app::turns_nobody_away` around middleware that is no guard.
+
 The start address and the pages of `precache` are kept as the worker installs,
 if they are marked so, and stay for whoever they name (or for everybody, if they
 name nobody). When the person changes every kept page goes, and the worker

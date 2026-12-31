@@ -74,7 +74,7 @@ impl<P: Serialize + DeserializeOwned + Clone + Send + Sync + 'static> Authentica
     /// session middleware.
     #[must_use]
     pub fn middleware(self) -> crate::app::Before {
-        Arc::new(move |request: &mut RequestContext| {
+        crate::app::asks_only(move |request: &mut RequestContext| {
             let from_token = request
                 .header("authorization")
                 .and_then(|value| value.strip_prefix("Bearer "))

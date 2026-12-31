@@ -737,7 +737,7 @@ impl Sessions {
     #[must_use]
     pub fn middleware(self) -> (crate::app::Before, crate::app::After) {
         let reader = self.clone();
-        let before: crate::app::Before = Arc::new(move |request: &mut RequestContext| {
+        let before = crate::app::asks_only(move |request: &mut RequestContext| {
             let opened = match request.cookie(COOKIE) {
                 Some(sealed) => reader.open(sealed)?,
                 None => None,

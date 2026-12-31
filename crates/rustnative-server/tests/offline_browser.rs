@@ -23,8 +23,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rustnative_core::{Component, ComponentContext, Event, Node, classes};
-use rustnative_server::auth::PRINCIPAL_KEY;
 use rustnative_server::auth::session::{Session, Sessions};
+use rustnative_server::auth::{Authentication, PRINCIPAL_KEY, Policy};
 use rustnative_server::config::Secret;
 use rustnative_server::functions::{server_fn, server_fn_with};
 use rustnative_server::{AppService, Path, RequestContext, ServerApp, ServerError, get};
@@ -442,6 +442,88 @@ fn the_next_person_meets_no_page_that_was_kept_for_the_first() {
     controlled_as(&page, &origin, "bob");
     page.wait_until(&format!("{marked}.then((of) => of && of !== {of_alice})"), WAIT).unwrap();
     assert_eq!(offline(["/", "/tinted", "/visited"]), [true, true, false], "Bob's");
+}
+
+struct AliceAlone;
+
+impl Policy<String> for AliceAlone {
+    const NAME: &'static str = "alice";
+    fn allows(principal: &String, _: &RequestContext) -> bool {
+        principal == "alice"
+    }
+}
+
+/// An application with pages for Alice alone, whose handlers read nothing
+/// personal: the start page, one the worker installs, one that is only visited,
+/// and one with the word that keeps it.
+fn serve_guarded_pages() -> String {
+    let runtime =
+        tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let (before, after) =
+        Sessions::new(&Secret::new([5; 32]), Duration::from_secs(3600)).middleware();
+    let alices = || get(tinted).authorized::<String, AliceAlone>();
+    let service = ServerApp::new()
+        .before(before)
+        .after(after)
+        .before(Authentication::<String>::sessions().middleware())
+        .route("/sign-in/:name", get(sign_in).public())
+        .route("/lobby", get(home).public())
+        .route("/start", alices())
+        .route("/installed", alices())
+        .route("/visited", alices())
+        .route("/named", alices().kept_on_device())
+        .pwa(Pwa::new("Guarded").start_url("/start").precache("/installed").precache("/named"))
+        .into_service();
+    let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || runtime.block_on(service.serve(listener, std::future::pending())));
+    format!("http://localhost:{port}")
+}
+
+// L7-F7: a page behind a guard whose handler read nothing personal was kept,
+// and each time the worker was late to hear who is there, somebody who may
+// not open it was shown it offline. What is not there cannot be shown.
+#[test]
+fn a_page_behind_a_guard_is_offline_only_where_its_route_says_so() {
+    let _alone = one_at_a_time();
+    let Some(browser) = browser_with_or_skip(
+        "a_page_behind_a_guard_is_offline_only_where_its_route_says_so",
+        &["Target.getTargets", "Network.emulateNetworkConditions"],
+    ) else {
+        return;
+    };
+    let origin = serve_guarded_pages();
+
+    let page = browser.page().unwrap();
+    let open = |path: &str| {
+        page.goto(&format!("{origin}{path}")).unwrap();
+        page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+    };
+    let kept = |path: &str| format!("caches.match('{path}').then(Boolean)");
+    let offline = || {
+        page.set_offline_everywhere(true).unwrap();
+        let shown = ["/lobby", "/named", "/start", "/installed", "/visited"].map(|path| {
+            page.goto(&format!("{origin}{path}")).unwrap();
+            let text = page.eval("document.body.textContent").unwrap();
+            !text.as_str().unwrap().contains("You are offline")
+        });
+        page.set_offline_everywhere(false).unwrap();
+        shown
+    };
+    page.goto(&format!("{origin}/sign-in/alice")).unwrap();
+    open("/lobby");
+    page.wait_until("navigator.serviceWorker.controller !== null", WAIT).unwrap();
+    for path in ["/lobby", "/start", "/installed", "/visited", "/named"] {
+        open(path);
+    }
+    page.wait_until(&kept("/named"), WAIT).unwrap();
+    assert_eq!(offline(), [true, true, false, false, false], "Alice's");
+
+    page.goto(&format!("{origin}/sign-in/bob")).unwrap();
+    open("/lobby");
+    page.wait_until(&format!("{}.then((is) => !is)", kept("/named")), WAIT).unwrap();
+    page.wait_until(&kept("/lobby"), WAIT).unwrap();
+    assert_eq!(offline(), [true, false, false, false, false], "Bob's");
 }
 
 // L7-F7, found by its review: a page kept as the worker installed, signed out,

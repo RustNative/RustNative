@@ -5,9 +5,10 @@
 use std::convert::Infallible;
 use std::future::Future;
 use std::net::SocketAddr;
+use std::panic::Location;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Instant;
 
@@ -30,7 +31,87 @@ use crate::security::{
 
 /// Runs on each request for a route, before its handler: may attach values
 /// (a session, a principal) or refuse the request.
+///
+/// Middleware that asks who is there (a cookie, the session, a value, the
+/// address, a header) may be a guard, so a page behind it is not kept for
+/// offline use unless its route says so
+/// ([`MethodRouter::kept_on_device`]). [`turns_nobody_away`] is for one that
+/// is none.
 pub type Before = Arc<dyn Fn(&mut RequestContext) -> Result<(), ServerError> + Send + Sync>;
+
+/// `middleware`, which asks who is there and refuses nobody for it: it attaches
+/// a value, or notes something down. A page behind it counts as one that
+/// everybody may open. The framework's own (`Sessions`, `Authentication`) are
+/// so already.
+///
+/// That is a promise, and nobody can check it beforehand: around a guard, this
+/// leaves the pages of those it lets in on their devices, for whoever is there
+/// next. So put it around no middleware that answers one person otherwise than
+/// another. The first time this one does (a redirect, or a `4xx` but for
+/// `400` and `429`), the error log says so, and it counts as a guard from then
+/// on, until the server starts again. What was kept before stays kept.
+///
+/// ```
+/// use std::sync::Arc;
+/// use rustnative_server::app::turns_nobody_away;
+/// use rustnative_server::ServerApp;
+///
+/// #[derive(Clone)]
+/// struct Theme(String);
+///
+/// let app = ServerApp::new().before(turns_nobody_away(Arc::new(|request| {
+///     let theme = request.cookie("theme").unwrap_or("light").to_owned();
+///     request.insert(Theme(theme));
+///     Ok(())
+/// })));
+/// # drop(app);
+/// ```
+#[must_use]
+pub fn turns_nobody_away(middleware: Before) -> Before {
+    let broken = AtomicBool::new(false);
+    vouched(move |request| {
+        let outcome = middleware(request);
+        if outcome.as_ref().is_err_and(turns_away) && !broken.swap(true, Ordering::Relaxed) {
+            rustnative_core::log::error(
+                "rustnative-server: middleware in `turns_nobody_away` turned somebody away: it \
+                 counts as a guard from now on, and no page behind it is kept for offline use \
+                 unless its route says `.kept_on_device()`",
+            );
+        }
+        (outcome, !broken.load(Ordering::Relaxed))
+    })
+}
+
+/// Whether `error` is an answer to one person and not to another.
+fn turns_away(error: &ServerError) -> bool {
+    let status = error.status();
+    status.is_redirection()
+        || status.is_client_error()
+            && !matches!(status, StatusCode::BAD_REQUEST | StatusCode::TOO_MANY_REQUESTS)
+}
+
+/// [`turns_nobody_away`] for the framework's own middleware: a bearer token
+/// that is not valid is refused, and says nothing about the pages.
+pub(crate) fn asks_only(
+    middleware: impl Fn(&mut RequestContext) -> Result<(), ServerError> + Send + Sync + 'static,
+) -> Before {
+    vouched(move |request| (middleware(request), true))
+}
+
+/// `middleware`, whose reads of the request count only where it says that it
+/// may be a guard.
+fn vouched(
+    middleware: impl Fn(&mut RequestContext) -> (Result<(), ServerError>, bool) + Send + Sync + 'static,
+) -> Before {
+    Arc::new(move |request: &mut RequestContext| {
+        let read = std::mem::take(&mut request.personal);
+        let (outcome, open) = middleware(request);
+        if open || read.read() {
+            request.personal = read;
+        }
+        outcome
+    })
+}
 
 /// Runs on every answer, once, just before it leaves: the handler's, a
 /// refusal, the health and metrics pages, an asset, a `500` for a panic, a
@@ -251,7 +332,8 @@ pub struct ServerApp {
     pub(crate) state: Arc<TypeMap>,
     security: Security,
     prefix: String,
-    pub(crate) before: Vec<Before>,
+    /// With the place in the source that added it.
+    pub(crate) before: Vec<(Before, &'static Location<'static>)>,
     after: Vec<After>,
     readiness: Vec<(String, Arc<dyn Fn() -> bool + Send + Sync>)>,
     report: Vec<String>,
@@ -467,8 +549,9 @@ impl ServerApp {
 
     /// Adds middleware that runs before the handler (see [`Before`]).
     #[must_use]
+    #[track_caller]
     pub fn before(mut self, middleware: Before) -> Self {
-        self.before.push(middleware);
+        self.before.push((middleware, Location::caller()));
         self
     }
 
@@ -574,6 +657,7 @@ impl ServerApp {
             deferred,
             owner_key,
             owner_key_warned: AtomicBool::new(owner_key_configured),
+            not_kept: Mutex::default(),
             requests: AtomicU64::new(0),
             errors: AtomicU64::new(0),
             micros: AtomicU64::new(0),
@@ -623,6 +707,9 @@ pub(crate) struct Inner {
     /// Whether the warning that owners fall back to this process's random
     /// key has been given (or is not needed: a key was configured).
     owner_key_warned: AtomicBool,
+    /// The routes of which a development run has said why their page is not
+    /// kept for offline use.
+    not_kept: Mutex<std::collections::HashSet<usize>>,
     requests: AtomicU64,
     errors: AtomicU64,
     micros: AtomicU64,
@@ -1018,10 +1105,13 @@ impl AppService {
         #[cfg(feature = "db")]
         context.insert(crate::deferred::AppKey(self.0.owner_key.clone()));
 
-        for middleware in &app.before {
+        // Middleware that asked who is there: it may be the page's guard.
+        let mut asked = None;
+        for (middleware, place) in &app.before {
             if let Err(error) = caught(|| middleware(context)) {
                 return fail(error);
             }
+            asked = asked.or_else(|| context.personal.read().then_some(*place));
         }
         // What `before` middleware did, for the answer to a request whose
         // handler does not finish: apart from the handler, which may still
@@ -1148,7 +1238,16 @@ impl AppService {
                     let method = if head { Method::GET } else { context.method.clone() };
                     (method, crate::cache::key(&context.path, &context.query, &context.headers))
                 });
-                crate::web::render_pending(&app.web, &app.prefix, response, request, shared).await
+                // The worker may keep what nobody is turned away from.
+                let open = router.gate.is_none() && asked.is_none();
+                let keep = shared.is_some() && (open || router.kept_on_device);
+                if let (true, false, None, Some(place)) =
+                    (shared.is_some(), keep, &router.gate, asked)
+                {
+                    self.say_not_kept(index, pattern, place, &response);
+                }
+                crate::web::render_pending(&app.web, &app.prefix, response, request, shared, keep)
+                    .await
             }
         };
         drop(guard);
@@ -1174,6 +1273,23 @@ impl AppService {
         exit.nonce = nonce;
         exit.csrf = issued.then_some(csrf);
         response
+    }
+
+    /// In a development run of an offline application, says once for each
+    /// route that its page is not kept because of the middleware added at
+    /// `place`, and what helps.
+    fn say_not_kept(&self, index: usize, route: &str, place: &Location<'_>, page: &Response) {
+        if !self.0.app.web.says_what_is_not_kept(page)
+            || !self.0.not_kept.lock().unwrap_or_else(PoisonError::into_inner).insert(index)
+        {
+            return;
+        }
+        rustnative_core::log::error(&format!(
+            "rustnative-server: {route} is not kept for offline use: the middleware added at \
+             {place} asked who is there, so it may be a guard. If it turns nobody away, put \
+             `turns_nobody_away` around it; if it does, and the page may stay on the device, \
+             give its route `.kept_on_device()` (docs/web/offline.md; said once for each route)"
+        ));
     }
 
     /// `/healthz`, `/readyz`, and `/metrics`.

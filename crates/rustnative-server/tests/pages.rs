@@ -8,11 +8,17 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use rustnative_core::{Component, ComponentContext, Event, ImageData, Node};
-use rustnative_server::{AppService, Path, ServerApp, get};
+use rustnative_server::app::turns_nobody_away;
+use rustnative_server::auth::session::Sessions;
+use rustnative_server::auth::token::TokenSigner;
+use rustnative_server::auth::{Authentication, Policy, Principal};
+use rustnative_server::config::Secret;
+use rustnative_server::{AppService, Path, RequestContext, ServerApp, ServerError, get};
 use rustnative_web::wasm::{WasmProps, WasmSubtree};
 use rustnative_web::{Head, Page, Strategy, pending, request, runtime};
 
@@ -96,6 +102,131 @@ async fn a_page_whose_render_read_who_asks_is_not_kept_for_offline_use() {
     }
     assert!(kept(&service, "/whole").await, "it waits for data, and reads nothing personal");
     assert!(!kept(&service, "/stream").await, "its head goes before the rest is known");
+}
+
+struct AdaAlone;
+
+impl Policy<String> for AdaAlone {
+    const NAME: &'static str = "ada";
+    fn allows(principal: &String, _: &RequestContext) -> bool {
+        principal == "ada"
+    }
+}
+
+/// An application whose proxy says who is signed in, beside the framework's
+/// sessions.
+fn signed_in() -> ServerApp {
+    let signer = TokenSigner::new(Secret::new([9; 32]));
+    let (before, after) =
+        Sessions::new(&Secret::new([5; 32]), Duration::from_secs(3600)).middleware();
+    ServerApp::new()
+        .before(before)
+        .after(after)
+        .before(Authentication::<String>::sessions().tokens(signer).middleware())
+        .before(turns_nobody_away(Arc::new(|request: &mut RequestContext| {
+            if let Some(name) = request.header("x-forwarded-user").map(str::to_owned) {
+                request.insert(Principal(name));
+            }
+            Ok(())
+        })))
+}
+
+// L7-F7: a page only some may open was kept in the browser when its handler
+// read nothing personal, and the next person there was shown it offline.
+#[tokio::test]
+async fn a_page_behind_a_guard_is_kept_only_where_its_route_says_so() {
+    let page = || async { Page::new::<Reads>(head(), "nothing") };
+    let streamed = || async { Page::new::<Reads>(head(), "nothing").strategy(Strategy::Streamed) };
+    let personal = || async { Page::new::<Reads>(head(), "header") };
+    let upgrade = || -> rustnative_server::upgrade::GuardedUpgrade {
+        Arc::new(|_, _| Err(ServerError::not_found()))
+    };
+    let service = signed_in()
+        .route("/open", get(page).public())
+        .route("/open-live", get(page).public().upgrade("table", upgrade()))
+        .route("/signed-in", get(page).signed_in::<String>())
+        .route("/policy", get(page).authorized::<String, AdaAlone>())
+        .route("/streamed", get(streamed).authorized::<String, AdaAlone>())
+        .route("/live", get(page).signed_in::<String>().upgrade("table", upgrade()))
+        .route("/signed-in/kept", get(page).signed_in::<String>().kept_on_device())
+        .route("/policy/kept", get(page).authorized::<String, AdaAlone>().kept_on_device())
+        .route("/streamed/kept", get(streamed).authorized::<String, AdaAlone>().kept_on_device())
+        .route("/personal/kept", get(personal).signed_in::<String>().kept_on_device())
+        .into_service();
+    for (path, keeps) in [
+        ("/open", true),
+        ("/open-live", true),
+        ("/signed-in", false),
+        ("/policy", false),
+        ("/streamed", false),
+        ("/live", false),
+        ("/signed-in/kept", true),
+        ("/policy/kept", true),
+        ("/streamed/kept", true),
+        ("/personal/kept", false),
+    ] {
+        assert_eq!(kept(&service, path).await, keeps, "{path}");
+        let head = http::Request::head(path).header("x-forwarded-user", "ada");
+        let head = service.handle(head.body(Bytes::new()).unwrap(), None).await;
+        assert_eq!(head.headers().contains_key("x-rn-offline"), keeps, "HEAD {path}");
+    }
+    let below = signed_in()
+        .prefix("/app")
+        .route("/policy", get(page).authorized::<String, AdaAlone>())
+        .route("/policy/kept", get(page).authorized::<String, AdaAlone>().kept_on_device())
+        .into_service();
+    assert!(!kept(&below, "/app/policy").await);
+    assert!(kept(&below, "/app/policy/kept").await);
+}
+
+// L7-F7: middleware may be the guard. Nobody can tell from outside, so what
+// asked who is there counts as one, unless it says that it is none.
+#[tokio::test]
+async fn a_page_behind_middleware_that_asks_who_is_there_is_kept_only_where_its_route_says_so() {
+    let guard = |asks: fn(&RequestContext) -> bool| -> rustnative_server::app::Before {
+        Arc::new(
+            move |request: &mut RequestContext| {
+                if asks(request) { Ok(()) } else { Err(ServerError::forbidden()) }
+            },
+        )
+    };
+    let guarded = |guard| {
+        let page = || async { Page::new::<Reads>(head(), "nothing") };
+        signed_in()
+            .before(guard)
+            .route("/page", get(page).public())
+            .route("/page/kept", get(page).public().kept_on_device())
+            .into_service()
+    };
+    let asks_who: [fn(&RequestContext) -> bool; 3] = [
+        |request| request.value::<Principal<String>>().is_some_and(|who| who.0 == "ada"),
+        |request| request.header("x-forwarded-user") == Some("ada"),
+        |request| request.client_address().is_none(),
+    ];
+    for asks in asks_who {
+        let service = guarded(guard(asks));
+        assert!(!kept(&service, "/page").await);
+        assert!(kept(&service, "/page/kept").await);
+        let service = guarded(turns_nobody_away(guard(asks)));
+        assert!(kept(&service, "/page").await, "it says that it is no guard");
+    }
+    // Which is not true: it is found out once it turns somebody away.
+    let service = guarded(turns_nobody_away(guard(asks_who[1])));
+    let bob = http::Request::get("/page").header("x-forwarded-user", "bob");
+    let refused = service.handle(bob.body(Bytes::new()).unwrap(), None).await;
+    assert_eq!(refused.status(), 403);
+    assert!(refused.headers().get("x-rn-offline").is_none());
+    assert!(!kept(&service, "/page").await, "it is a guard");
+    assert!(kept(&service, "/page/kept").await);
+    // A bearer token nobody issued is refused, and the page is no less public.
+    let service = signed_in()
+        .route("/page", get(|| async { Page::new::<Reads>(head(), "nothing") }).public())
+        .into_service();
+    let forged = http::Request::get("/page").header("authorization", "Bearer none");
+    service.handle(forged.body(Bytes::new()).unwrap(), None).await;
+    assert!(kept(&service, "/page").await);
+    let service = guarded(guard(|request| request.path().starts_with("/page")));
+    assert!(kept(&service, "/page").await, "it asked nothing about the person");
 }
 
 // It was a `200` whose body ended at once: its head went before the render.

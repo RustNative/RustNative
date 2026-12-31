@@ -42,7 +42,9 @@ ServerApp::new()
 ## Middleware
 
 `before` middleware runs in the order it was added, before the handler and
-the route's policy. It attaches values, and may refuse.
+the route's policy. It attaches values, and may refuse. If it asks who is there
+and refuses nobody for it, wrap it in `app::turns_nobody_away`, so that the pages
+behind it still work offline (`docs/web/offline.md`).
 
 `after` middleware runs once on every answer, in the order it was added, just
 before the answer leaves: the handler's, a refusal, the health and metrics

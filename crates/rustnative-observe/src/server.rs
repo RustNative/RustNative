@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rustnative_server::RequestContext;
-use rustnative_server::app::{After, Before, Outcome};
+use rustnative_server::app::{After, Before, Outcome, turns_nobody_away};
 
 use crate::conventions::{HTTP_METHOD, HTTP_ROUTE, HTTP_STATUS, verb};
 use crate::trace::{ActiveSpan, SpanContext, SpanKind, Tracer};
@@ -61,7 +61,7 @@ fn conclude(span: &ActiveSpan, status: u16, interrupted: bool) {
 /// span to cover the others. Requests that reach no route have no span.
 #[must_use]
 pub fn middleware(tracer: Tracer, caller: Caller) -> (Before, After) {
-    let before: Before = Arc::new(move |request: &mut RequestContext| {
+    let before = turns_nobody_away(Arc::new(move |request: &mut RequestContext| {
         let parent = match caller {
             Caller::Trusted => {
                 request.header("traceparent").and_then(SpanContext::from_traceparent)
@@ -81,7 +81,7 @@ pub fn middleware(tracer: Tracer, caller: Caller) -> (Before, After) {
             request.insert(Open(Arc::new(Mutex::new(Some(span)))));
         }
         Ok(())
-    });
+    }));
     let after: After =
         Arc::new(|request: &RequestContext, response: &mut rustnative_server::Response| {
             if let Some(Open(open)) = request.value::<Open>() {

@@ -131,7 +131,7 @@ impl Admission {
         app.introduce(&mut context);
         #[cfg(feature = "db")]
         context.insert(crate::deferred::AppKey(self.service.0.owner_key.clone()));
-        for middleware in &app.before {
+        for (middleware, _) in &app.before {
             caught(|| middleware(&mut context))?;
         }
         if let Some(gate) = &router.gate {

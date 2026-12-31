@@ -18,7 +18,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustnative_server::app::Before;
+use rustnative_server::app::{Before, turns_nobody_away};
 use rustnative_server::auth::password;
 use rustnative_server::auth::session::{DatabaseEnded, Session, Sessions};
 use rustnative_server::auth::{Authentication, PRINCIPAL_KEY, Principal};
@@ -169,7 +169,7 @@ async fn me(Principal(account): Principal<Account>) -> Json<Account> {
 /// pool. Past a few thousand signed-in requests a second, cache the answer
 /// per session for a few seconds, or move the read into `Db::run`.
 fn current_sessions(db: Db) -> Before {
-    Arc::new(move |request: &mut RequestContext| {
+    turns_nobody_away(Arc::new(move |request: &mut RequestContext| {
         let Some(session) = request.value::<Session>() else { return Ok(()) };
         let Some(account) = session.get::<Account>(PRINCIPAL_KEY) else { return Ok(()) };
         let good = db
@@ -184,7 +184,7 @@ fn current_sessions(db: Db) -> Before {
             session.clear();
         }
         Ok(())
-    })
+    }))
 }
 
 /// Adds sessions and the account routes to `app`, sealing sessions with
