@@ -542,10 +542,12 @@ removes or changes in other tables, and what a trigger writes.
 `Jobs` is a queue in the database:
 
 - It survives a restart. Running jobs are queued again.
-- A job runs in one worker at a time, and may run again after it began: its
-  worker died, or could not renew its lease in time. So what a job does has to
-  bear a repeat. Give the systems it calls a key that is the same in every
-  run, such as one in its payload.
+- Normally one worker at a time runs a job. It may run again after it began:
+  its worker died, or could not renew its lease in time. And where a worker
+  stood still (the machine slept, a virtual machine was paused), the next one
+  may have begun, and the two overlap for a moment when the first wakes. So
+  what a job does has to bear a repeat. Give the systems it calls a key that
+  is the same in every run, such as one in its payload.
 - An idempotency key makes an enqueue happen at most once.
 - `enqueue_in(transaction, …)` stores a job with the rows it belongs to, or
   neither.

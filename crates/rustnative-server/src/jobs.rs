@@ -10,8 +10,8 @@
 //!
 //! **Several workers.** Workers may share one database (a rolling deploy,
 //! a scale-out). A worker claims a job with a lease before running it and
-//! renews the lease while the job runs, so each job runs in one worker at a
-//! time. A worker that dies leaves a lease that expires, and another
+//! renews the lease while the job runs, so normally one worker at a time runs
+//! it. A worker that dies leaves a lease that expires, and another
 //! worker runs the job again. The attempt is counted at the claim, before
 //! the job runs, and a job that panics is a failed attempt: a job that
 //! keeps killing its worker is dead after its last attempt, and the jobs
@@ -21,9 +21,11 @@
 //!
 //! **A job may run again after it began.** A worker that dies, or that
 //! cannot renew its lease in time, leaves a job half done, and the next run
-//! begins it anew. No lease can rule that out, so what a job does has to bear
-//! a repeat: give the systems it calls a key that is the same in every run,
-//! such as one in its payload.
+//! begins it anew. A worker that stood still (the machine slept, a virtual
+//! machine was paused) cannot stop itself meanwhile: the next one may have
+//! begun, and the two overlap for a moment when the first wakes. No lease can
+//! rule that out, so what a job does has to bear a repeat: give the systems it
+//! calls a key that is the same in every run, such as one in its payload.
 //!
 //! **Kinds.** A worker claims only jobs of the kinds it registered, and
 //! enqueues only their schedules: in a rolling deploy, an old worker leaves a

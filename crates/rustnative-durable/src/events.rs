@@ -7,8 +7,11 @@
 //!   ([`BatchResult`]). The rest are done. A failed event is retried with
 //!   backoff. After its last attempt it goes to the dead-letter table with
 //!   its error.
-//! - Deduplication: an event id is processed once, however often it is
-//!   published within the retention window (seven days by default).
+//! - Deduplication: an event id is one event, however often it is published
+//!   within the retention window (seven days by default). A handler may still
+//!   be given it again after it began, by a runner that took over from one that
+//!   died, lost its lease or stood still, so what it does has to bear a repeat:
+//!   the id is the key to pass on.
 //! - Poison: an attempt is counted when an event is handed to its handler,
 //!   before that runs, so a panicking handler or a runner that dies still
 //!   uses up attempts, but only those of the events it was given: the ones

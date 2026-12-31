@@ -106,14 +106,18 @@ assert_eq!(sent, Signalled::Taken); // `Refused`: nobody has it
   before replaying it. A runner that cannot renew in time stops the run
   and records nothing: a write transaction held for longer than the lease
   causes that, and is an application error. Every journal write and
-  status change holds only while the runner holds the lease, so a step
-  never runs in two runners at once, and a runner that lost the lease
-  stops with `WorkflowError::Interrupted` instead of failing the
-  execution. A runner that died leaves a lease that expires; the next
-  runner carries on from the journal, and a step interrupted mid-way runs
-  again with the same idempotency key. A process restarted after a crash is such a
-  runner: it resumes its executions once their leases expire
-  (`LocalEngine::with_lease` shortens the wait).
+  status change holds only while the runner holds the lease, so only one
+  runner records a step, and a runner that lost the lease stops with
+  `WorkflowError::Interrupted` instead of failing the execution. A runner
+  that died leaves a lease that expires; the next runner carries on from
+  the journal, and a step interrupted mid-way runs again with the same
+  idempotency key. A process restarted after a crash is such a runner: it
+  resumes its executions once their leases expire
+  (`LocalEngine::with_lease` shortens the wait). Where a runner stood still
+  (the machine slept, a virtual machine was paused), the next one may have
+  begun, and the work of a step that was not recorded can overlap for a
+  moment when the first wakes: no lease can rule that out, so that work has
+  to bear a repeat.
 - **Crashes.** A workflow that panics, or whose run is interrupted, is
   retried with backoff. Each claim counts as an attempt before the run
   starts, so one that keeps killing its runner is parked after five
@@ -285,8 +289,11 @@ runner.run_until_idle().await?;
   event that was handed out before runs in a batch of its own, and a row that
   no longer decodes is dead-lettered at once as an `undecodable` event.
 - **Deduplication.** An id published twice within the retention window
-  (`EventRunner::retain`, seven days) is processed once. Finished rows are
-  then deleted; dead letters are kept.
+  (`EventRunner::retain`, seven days) is one event. Finished rows are
+  then deleted; dead letters are kept. A handler may still be given an event
+  again after it began: its runner died, lost the lease, or stood still, and
+  then the two can overlap for a moment. So what it does has to bear a repeat;
+  the event's id is the key to pass on.
 - **Task scope.** Each invocation runs in a task scope that is cancelled
   when the invocation ends.
 - **Serverless platforms.** `events::sqs_batch(handler)` runs a handler as

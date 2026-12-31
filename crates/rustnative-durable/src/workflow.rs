@@ -24,12 +24,15 @@
 //! **One runner at a time.** A runner claims an execution with a lease
 //! before replaying it, and renews the lease while it runs and while it is
 //! undone. Every journal write and status change is conditional on still
-//! holding that lease, so two runners (two server instances, or a timer
-//! beside a "run now" call) never both run a step or an undo, and a runner
+//! holding that lease, so of two runners (two server instances, or a timer
+//! beside a "run now" call) only one records a step or an undo, and a runner
 //! that lost its lease stops with
 //! [`WorkflowError::Interrupted`] instead of failing the execution. A
 //! runner that died leaves a lease that expires, and the next runner
-//! carries on from the journal.
+//! carries on from the journal. The work of a step or an undo that was not
+//! recorded runs again, and where a runner stood still (the machine slept, a
+//! virtual machine was paused), the two may overlap for a moment when it
+//! wakes. No lease can rule that out: pass on the idempotency key.
 //!
 //! **Determinism.** Replay only works if the workflow makes the same
 //! decisions again. Time, randomness, and I/O are reachable only through
