@@ -1514,8 +1514,10 @@ impl core::marker::UnsafeUnpin for rustnative_sync::replica::PullReply
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::replica::PullReply
 impl core::panic::unwind_safe::UnwindSafe for rustnative_sync::replica::PullReply
 pub enum rustnative_sync::replica::SyncError
+pub rustnative_sync::replica::SyncError::AnotherOwner
 pub rustnative_sync::replica::SyncError::Decode(alloc::string::String)
 pub rustnative_sync::replica::SyncError::NeedsUpgrade(u32)
+pub rustnative_sync::replica::SyncError::NoOwner
 pub rustnative_sync::replica::SyncError::TooLarge
 pub rustnative_sync::replica::SyncError::Unreachable(rustnative_core::error::AppError)
 impl core::clone::Clone for rustnative_sync::replica::SyncError
@@ -1786,6 +1788,8 @@ pub fn rustnative_sync::replica::SyncedCollection<T>::new(alloc::rcs::arc::Arc<r
 pub fn rustnative_sync::replica::SyncedCollection<T>::pending(&self) -> usize
 pub fn rustnative_sync::replica::SyncedCollection<T>::put(&mut self, &T) -> core::result::Result<(), rustnative_sync::replica::SyncError>
 pub fn rustnative_sync::replica::SyncedCollection<T>::restore(&mut self, serde_json::value::Value) -> core::result::Result<(), rustnative_sync::replica::SyncError>
+pub fn rustnative_sync::replica::SyncedCollection<T>::restore_unowned(&mut self, serde_json::value::Value) -> core::result::Result<(), rustnative_sync::replica::SyncError>
+pub fn rustnative_sync::replica::SyncedCollection<T>::set_owner(&mut self, impl core::convert::Into<alloc::string::String>)
 pub fn rustnative_sync::replica::SyncedCollection<T>::snapshot(&self) -> core::result::Result<serde_json::value::Value, rustnative_sync::replica::SyncError>
 pub async fn rustnative_sync::replica::SyncedCollection<T>::sync(&mut self, &dyn rustnative_sync::replica::SyncTransport) -> core::result::Result<rustnative_sync::replica::SyncReport, rustnative_sync::replica::SyncError>
 pub async fn rustnative_sync::replica::SyncedCollection<T>::sync_shared(&std::sync::poison::mutex::Mutex<Self>, &dyn rustnative_sync::replica::SyncTransport) -> core::result::Result<rustnative_sync::replica::SyncReport, rustnative_sync::replica::SyncError>
@@ -1952,8 +1956,10 @@ impl core::marker::UnsafeUnpin for rustnative_sync::replica::PullReply
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::replica::PullReply
 impl core::panic::unwind_safe::UnwindSafe for rustnative_sync::replica::PullReply
 pub enum rustnative_sync::SyncError
+pub rustnative_sync::SyncError::AnotherOwner
 pub rustnative_sync::SyncError::Decode(alloc::string::String)
 pub rustnative_sync::SyncError::NeedsUpgrade(u32)
+pub rustnative_sync::SyncError::NoOwner
 pub rustnative_sync::SyncError::TooLarge
 pub rustnative_sync::SyncError::Unreachable(rustnative_core::error::AppError)
 impl core::clone::Clone for rustnative_sync::replica::SyncError
@@ -2511,6 +2517,8 @@ pub fn rustnative_sync::replica::SyncedCollection<T>::new(alloc::rcs::arc::Arc<r
 pub fn rustnative_sync::replica::SyncedCollection<T>::pending(&self) -> usize
 pub fn rustnative_sync::replica::SyncedCollection<T>::put(&mut self, &T) -> core::result::Result<(), rustnative_sync::replica::SyncError>
 pub fn rustnative_sync::replica::SyncedCollection<T>::restore(&mut self, serde_json::value::Value) -> core::result::Result<(), rustnative_sync::replica::SyncError>
+pub fn rustnative_sync::replica::SyncedCollection<T>::restore_unowned(&mut self, serde_json::value::Value) -> core::result::Result<(), rustnative_sync::replica::SyncError>
+pub fn rustnative_sync::replica::SyncedCollection<T>::set_owner(&mut self, impl core::convert::Into<alloc::string::String>)
 pub fn rustnative_sync::replica::SyncedCollection<T>::snapshot(&self) -> core::result::Result<serde_json::value::Value, rustnative_sync::replica::SyncError>
 pub async fn rustnative_sync::replica::SyncedCollection<T>::sync(&mut self, &dyn rustnative_sync::replica::SyncTransport) -> core::result::Result<rustnative_sync::replica::SyncReport, rustnative_sync::replica::SyncError>
 pub async fn rustnative_sync::replica::SyncedCollection<T>::sync_shared(&std::sync::poison::mutex::Mutex<Self>, &dyn rustnative_sync::replica::SyncTransport) -> core::result::Result<rustnative_sync::replica::SyncReport, rustnative_sync::replica::SyncError>

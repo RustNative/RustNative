@@ -16,7 +16,7 @@ use rustnative_sync::http::HttpSync;
 use rustnative_sync::replica::SyncTransport as _;
 use rustnative_sync::{
     Access, Change, ConflictPolicy, Hlc, HlcClock, Pull, PullReply, Push, PushReply, Record,
-    SyncServer, SyncedCollection, Waited,
+    SyncError, SyncServer, SyncedCollection, Waited,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -39,41 +39,84 @@ fn note(id: &str, text: &str) -> Note {
     Note { id: id.into(), owner: "ada".into(), text: text.into() }
 }
 
-#[test]
-fn snapshot_v1_still_restores() {
-    let frozen: Value =
-        serde_json::from_str(include_str!("fixtures/replica/snapshot-v1.json")).unwrap();
-    let mut notes = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(1)));
-    notes.restore(frozen.clone()).unwrap();
+fn frozen(text: &str) -> Value {
+    serde_json::from_str(text).unwrap()
+}
+
+fn snapshot_v1() -> Value {
+    frozen(include_str!("fixtures/replica/snapshot-v1.json"))
+}
+
+fn snapshot_v2() -> Value {
+    frozen(include_str!("fixtures/replica/snapshot-v2.json"))
+}
+
+/// The empty collection of `owner`, or of nobody named.
+fn notes_of(owner: Option<&str>) -> SyncedCollection<Note> {
+    let mut notes = SyncedCollection::new(Arc::new(HlcClock::new(1)));
+    if let Some(owner) = owner {
+        notes.set_owner(owner);
+    }
+    notes
+}
+
+fn holds_the_frozen_notes(notes: &SyncedCollection<Note>) {
     assert_eq!(notes.get("n1"), Some(note("n1", "Buy milk")));
     assert_eq!(notes.get("n2"), Some(note("n2", "Call Grace")));
     assert_eq!(notes.pending(), 1, "the unsent write is still to be sent");
-    assert_eq!(notes.snapshot().unwrap(), frozen, "it writes back what it read");
+}
+
+#[test]
+fn snapshot_v2_still_restores() {
+    let mut notes = notes_of(Some("ada"));
+    notes.restore(snapshot_v2()).unwrap();
+    holds_the_frozen_notes(&notes);
+    assert_eq!(notes.snapshot().unwrap(), snapshot_v2(), "it writes back what it read");
+}
+
+// It does not say whose it is, so the application has to.
+#[test]
+fn snapshot_v1_still_restores() {
+    for owner in [Some("ada"), None] {
+        let mut notes = notes_of(owner);
+        assert_eq!(notes.restore(snapshot_v1()), Err(SyncError::NoOwner));
+        assert_eq!((notes.list(), notes.pending()), (vec![], 0));
+        notes.restore_unowned(snapshot_v1()).unwrap();
+        holds_the_frozen_notes(&notes);
+        let mut now = snapshot_v2();
+        if owner.is_none() {
+            now.as_object_mut().unwrap().remove("owner");
+        }
+        assert_eq!(notes.snapshot().unwrap(), now, "and says whose it is, if anybody's");
+        let again = notes_of(owner).restore(now);
+        assert_eq!(again, if owner.is_some() { Ok(()) } else { Err(SyncError::NoOwner) });
+    }
 }
 
 #[test]
 fn a_snapshot_of_another_format_is_refused_and_changes_nothing() {
-    let frozen: Value =
-        serde_json::from_str(include_str!("fixtures/replica/snapshot-v1.json")).unwrap();
-    let mut notes = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(1)));
-    notes.restore(frozen.clone()).unwrap();
+    let mut notes = notes_of(Some("ada"));
+    notes.restore(snapshot_v2()).unwrap();
     let refused = |notes: &mut SyncedCollection<Note>, format: Option<Value>| {
-        let mut other = frozen.clone();
+        let mut other = snapshot_v2();
         other.as_object_mut().unwrap().remove("format");
         if let Some(format) = format {
             other["format"] = format;
         }
         notes.restore(other).unwrap_err().to_string()
     };
-    let newer = refused(&mut notes, Some(json!(2)));
-    assert!(newer.contains("has format 2, and this version reads format 1 only"), "{newer}");
-    for none in [None, Some(json!("1")), Some(json!(null))] {
+    let newer = refused(&mut notes, Some(json!(3)));
+    assert!(newer.contains("has format 3, and this version reads format 2 only"), "{newer}");
+    for none in [None, Some(json!("2")), Some(json!(null))] {
         let unnumbered = refused(&mut notes, none);
         assert!(unnumbered.contains("no format number"), "{unnumbered}");
-        assert!(unnumbered.contains("reads format 1 only"), "{unnumbered}");
+        assert!(unnumbered.contains("reads format 2 only"), "{unnumbered}");
         assert!(unnumbered.contains("Delete the file"), "{unnumbered}");
     }
-    assert_eq!(notes.snapshot().unwrap(), frozen);
+    let mut odd = snapshot_v2();
+    odd["owner"] = json!(7);
+    assert!(matches!(notes.restore(odd), Err(SyncError::Decode(_))));
+    assert_eq!(notes.snapshot().unwrap(), snapshot_v2());
 }
 
 /// Sends the frozen request to a server, and answers a replica with the

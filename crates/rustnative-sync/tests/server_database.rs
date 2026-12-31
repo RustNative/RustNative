@@ -107,7 +107,7 @@ async fn a_write_sent_again_after_a_restart_keeps_its_first_owner() {
 
     // The answer to ada's write was lost: she sends it again.
     let link = InMemory::new(again, "ada");
-    ada.restore(unsent).unwrap();
+    ada.restore_unowned(unsent).unwrap();
     ada.sync(&link).await.unwrap();
     assert_eq!((ada.pending(), ada.get("n1").unwrap().text.as_str()), (0, "ada's"));
     assert_eq!(ada.conflicts(), Vec::new(), "the server has just what she wrote");
@@ -303,7 +303,7 @@ impl SyncTransport for Breaking {
 /// The replica as the next start of its app finds it.
 fn started_again(closed: &SyncedCollection<Note>, id: u64) -> SyncedCollection<Note> {
     let mut again = replica(id);
-    again.restore(closed.snapshot().unwrap()).unwrap();
+    again.restore_unowned(closed.snapshot().unwrap()).unwrap();
     again
 }
 
@@ -488,7 +488,7 @@ async fn a_refused_text_is_never_taken_for_a_deletion() {
     assert_eq!(laptop.conflicts(), [Conflict { id: "n0000".into(), wrote }]);
 
     let mut updated = SyncedCollection::<Titled>::new(Arc::new(HlcClock::new(1)));
-    updated.restore(laptop.snapshot().unwrap()).unwrap();
+    updated.restore_unowned(laptop.snapshot().unwrap()).unwrap();
     let wrote = Wrote::Unreadable { value: serde_json::to_value(&mine).unwrap(), version: 1 };
     assert_eq!(updated.conflicts(), [Conflict { id: "n0000".into(), wrote }]);
 }

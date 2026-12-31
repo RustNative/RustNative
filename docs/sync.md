@@ -22,13 +22,34 @@ notes.sync(&transport).await?; // push what changed, pull what others changed
 - **Local first.** Reads and writes use the local copy. Writes made
   offline stay pending until a sync succeeds. `snapshot` and `restore`
   persist the copy across restarts (`restore` refuses what is not a
-  snapshot). `sync` has the collection to itself for as long as the network
+  snapshot, and one that is somebody else's or names nobody: see "Whose copy
+  it is"). `sync` has the collection to itself for as long as the network
   takes. An application that shows it meanwhile keeps it in an
   `Arc<Mutex<_>>` and calls `SyncedCollection::sync_shared(&notes,
   &transport)`, which locks it to make a request and to settle the answer
   only. What is written in between is sent by the next sync. For another
   person's copy put a new collection in its place: a sync under way ends then,
   and takes nothing into the new one.
+- **Whose copy it is.** Where people sign in, call `notes.set_owner(owner)`
+  before `restore`, with a name that is one person's (what the server's
+  answers have in `x-rn-owner`, say). A snapshot then says whose it is. **Where
+  nobody signs in, call `restore_unowned` in place of `restore`.**
+  - `restore` takes nothing of another person's: it answers
+    `SyncError::AnotherOwner`, shows none of their records and sends none of
+    their edits.
+  - **Keep a file for each person.** What somebody did not send yet is only
+    there. It is theirs again when they come back, unless the next person's
+    snapshot was written over it.
+  - The rule is that of `QueryClient::set_owner` ([data.md](data.md)). The
+    first owner named takes over what is in the collection. Naming another one
+    after that starts over with nothing, and ends a sync that is under way.
+  - `restore` refuses a snapshot that names nobody with `SyncError::NoOwner`,
+    also in a collection without an owner. So an application that people sign
+    in to, and that forgot `set_owner`, is told at its first restart, and does
+    not show one person's records to the next.
+  - Where people sign in, such a snapshot is one from before December 2026, or
+    was made before the owner was named. `restore_unowned` takes it as this
+    owner's: call it only if you know that it is.
 - **Access.** Every push and pull is made as a principal (over HTTP, the
   request's `Principal<P>`; `InMemory::new(server, principal)` in
   process). The collection's `Access` decides, record by record: `Owner`

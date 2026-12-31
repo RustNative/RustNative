@@ -66,6 +66,17 @@
 //! the writes only: push the rest again, as [`SyncedCollection::sync`] does.
 //! It has a field `epoch`, which code that builds one names
 //! ([`SyncServer::epoch`]).
+//!
+//! Migration, 2026-12, whose a snapshot is: [`SyncedCollection::snapshot`]
+//! names the owner given to [`SyncedCollection::set_owner`], and
+//! [`SyncedCollection::restore`] takes only one of the same. An application
+//! that people sign in to calls `set_owner` before it restores, and keeps a
+//! file for each. One that nobody signs in to calls
+//! [`SyncedCollection::restore_unowned`] in place of `restore`, which takes no
+//! snapshot without an owner and answers [`SyncError::NoOwner`]. So it does for
+//! each one from before: give it to `restore_unowned` if you know whose it is,
+//! and what was not sent yet is kept. [`SyncError::AnotherOwner`] and `NoOwner`
+//! are new.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -377,6 +388,17 @@ pub enum SyncError {
     /// The server takes no request as large as this one (`413`). A
     /// [`SyncedCollection`] sends less at a time then.
     TooLarge,
+    /// The snapshot is of another person's collection, or of a named person's
+    /// where this one has no owner ([`SyncedCollection::set_owner`]).
+    /// Nothing of it was taken. Keep it: it has what that person wrote and
+    /// did not send.
+    AnotherOwner,
+    /// The snapshot does not say whose it is, as one from before December 2026
+    /// or of a collection without an owner. Nothing of it was taken. An
+    /// application that people sign in to names the person
+    /// ([`SyncedCollection::set_owner`]); one without sign-in calls
+    /// [`SyncedCollection::restore_unowned`].
+    NoOwner,
 }
 
 impl std::fmt::Display for SyncError {
@@ -388,6 +410,11 @@ impl std::fmt::Display for SyncError {
             }
             Self::Decode(error) => write!(formatter, "a record could not be read: {error}"),
             Self::TooLarge => formatter.write_str("the server takes no request as large as this"),
+            Self::AnotherOwner => formatter.write_str("the snapshot is another owner's"),
+            Self::NoOwner => formatter.write_str(
+                "the snapshot does not say whose it is. Where people sign in, call `set_owner` \
+                 before `snapshot` and `restore`; where nobody does, call `restore_unowned`",
+            ),
         }
     }
 }
@@ -397,7 +424,11 @@ impl std::error::Error for SyncError {
         match self {
             Self::Unreachable(error) => Some(error.as_error()),
             // A JSON error is text with the values taken out.
-            Self::NeedsUpgrade(_) | Self::Decode(_) | Self::TooLarge => None,
+            Self::NeedsUpgrade(_)
+            | Self::Decode(_)
+            | Self::TooLarge
+            | Self::AnotherOwner
+            | Self::NoOwner => None,
         }
     }
 }
@@ -997,7 +1028,10 @@ impl SyncTransport for InMemory {
 }
 
 /// The format of a [`SyncedCollection::snapshot`], in its `format`.
-const FORMAT: u64 = 1;
+const FORMAT: u64 = 2;
+
+/// The one before, which is the same but for the `owner`, which it lacks.
+const WITHOUT_OWNER: u64 = 1;
 
 /// The records a replica holds, with what it has not sent yet.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1136,6 +1170,8 @@ impl Local {
 /// A local-first replicated collection of `T`.
 pub struct SyncedCollection<T: Record> {
     local: Local,
+    /// Whose it is ([`Self::set_owner`]).
+    owner: Option<String>,
     /// Written records that the server did not take, each alone in a push.
     /// Not in the snapshot: a restart tries them again, for the server's
     /// limit may be another by then.
@@ -1146,7 +1182,8 @@ pub struct SyncedCollection<T: Record> {
     /// How often it was restored: an answer to a request made before is none
     /// for what is here now.
     restored: u64,
-    /// Held by the one [`Self::sync_shared`] that runs.
+    /// Held by the one [`Self::sync_shared`] that runs. A new one for another
+    /// owner: whoever holds or awaits the old one syncs for the owner before.
     turn: Arc<tokio::sync::Mutex<()>>,
     clock: Arc<HlcClock>,
     filter: Option<Filter>,
@@ -1274,6 +1311,7 @@ impl<T: Record> SyncedCollection<T> {
     pub fn new(clock: Arc<HlcClock>) -> Self {
         Self {
             local: Local::default(),
+            owner: None,
             too_large: BTreeSet::new(),
             part: PAGE_BYTES,
             restored: 0,
@@ -1294,7 +1332,39 @@ impl<T: Record> SyncedCollection<T> {
         self
     }
 
-    /// The local copy, serialized, to persist (offline survives a restart).
+    /// Names whose collection this is: whoever is signed in, by a name that is
+    /// one person's, such as the one a `RustNative` server gives in the
+    /// `x-rn-owner` header of its answers. Call it before [`Self::restore`].
+    /// Where nobody signs in it is not needed: such an application calls
+    /// [`Self::restore_unowned`].
+    ///
+    /// The rule is that of `rustnative_data`'s `QueryClient::set_owner`. The
+    /// first owner named takes over what is here already. **Naming another one
+    /// after that starts over**: nothing of the previous owner's is shown or
+    /// sent, and a sync under way ends. What of theirs is to be there when they
+    /// come back, they have in a [`Self::snapshot`] made before.
+    pub fn set_owner(&mut self, owner: impl Into<String>) {
+        let owner = owner.into();
+        if self.owner.as_ref().is_some_and(|known| *known != owner) {
+            self.put_in_place(Local::default());
+            // A sync under way has the transport of the owner before.
+            self.turn = Arc::default();
+        }
+        self.owner = Some(owner);
+    }
+
+    /// Begins with `local` instead of what is here.
+    fn put_in_place(&mut self, local: Local) {
+        self.local = local;
+        self.too_large.clear();
+        self.part = PAGE_BYTES;
+        self.restored += 1;
+    }
+
+    /// The local copy, serialized, to persist (offline survives a restart). It
+    /// says whose it is ([`Self::set_owner`]), and nobody else's collection
+    /// takes it. Keep one for each person, under a name of theirs: one written
+    /// over another's loses what that person did not send yet.
     ///
     /// # Errors
     ///
@@ -1303,26 +1373,66 @@ impl<T: Record> SyncedCollection<T> {
         let mut snapshot = serde_json::to_value(&self.local)
             .map_err(|error| SyncError::Decode(error.to_string()))?;
         snapshot["format"] = FORMAT.into();
+        if let Some(owner) = &self.owner {
+            snapshot["owner"] = owner.as_str().into();
+        }
         Ok(snapshot)
     }
 
-    /// Restores a [`Self::snapshot`].
+    /// Restores a [`Self::snapshot`] of this collection's owner
+    /// ([`Self::set_owner`]). An application that nobody signs in to calls
+    /// [`Self::restore_unowned`] instead.
     ///
     /// # Errors
     ///
-    /// `snapshot` is not one, or has another format than this version
-    /// writes; the local copy is left as it was.
+    /// [`SyncError::AnotherOwner`] and [`SyncError::NoOwner`]: it is somebody
+    /// else's, or does not say whose, also where this collection has no owner
+    /// either. `snapshot` is not one, or has another format than this version
+    /// writes. The local copy is left as it was.
     pub fn restore(&mut self, snapshot: Value) -> Result<(), SyncError> {
+        self.restore_from(snapshot, false)
+    }
+
+    /// As [`Self::restore`], and takes a snapshot that does not say whose it is
+    /// as well. For an application that nobody signs in to, this is the one to
+    /// call.
+    ///
+    /// Where people do sign in, such a snapshot is from before December 2026,
+    /// or was made before the owner was named. It is then taken for this
+    /// collection's owner's, and the next [`Self::snapshot`] says so. Only the
+    /// application can know that it is. If several people may have used it on
+    /// this device, ask whose it is or leave it: what is in it is shown to
+    /// whoever is here now, and what was not sent is sent as theirs.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::restore`], but for [`SyncError::NoOwner`].
+    pub fn restore_unowned(&mut self, snapshot: Value) -> Result<(), SyncError> {
+        self.restore_from(snapshot, true)
+    }
+
+    fn restore_from(&mut self, snapshot: Value, unowned: bool) -> Result<(), SyncError> {
         let without = "it is from a version before the first release. Delete the file or the \
                        state it is kept in; the server's records come back with the next sync, \
                        writes that were never sent do not";
-        crate::format::check(snapshot.get("format"), FORMAT, "the replica's snapshot", without)
-            .map_err(SyncError::Decode)?;
-        self.local = serde_json::from_value(snapshot)
+        let format = snapshot.get("format");
+        if format.and_then(Value::as_u64) != Some(WITHOUT_OWNER) {
+            crate::format::check(format, FORMAT, "the replica's snapshot", without)
+                .map_err(SyncError::Decode)?;
+        }
+        match snapshot.get("owner") {
+            Some(Value::String(owner)) if self.owner.as_ref() == Some(owner) => {}
+            Some(Value::String(_)) => return Err(SyncError::AnotherOwner),
+            Some(_) => {
+                let why = "the owner in the replica's snapshot is no text";
+                return Err(SyncError::Decode(why.to_owned()));
+            }
+            None if !unowned => return Err(SyncError::NoOwner),
+            None => {}
+        }
+        let local = serde_json::from_value(snapshot)
             .map_err(|error| SyncError::Decode(rustnative_core::log::json_error(&error)))?;
-        self.too_large.clear();
-        self.part = PAGE_BYTES;
-        self.restored += 1;
+        self.put_in_place(local);
         Ok(())
     }
 
@@ -1729,7 +1839,8 @@ impl<T: Record> SyncedCollection<T> {
     /// To open another person's copy, or another file's, put a new collection
     /// in the place of this one: a sync that is under way ends then, and takes
     /// nothing into the new one. One that waited for it ends too, with an empty
-    /// report: sync the new one with a call of its own. After a
+    /// report: sync the new one with a call of its own. Naming another owner
+    /// ([`Self::set_owner`]) ends them in the same way. After a
     /// [`Self::restore`] into this one it goes on over the same `transport`,
     /// and sends what waits in the snapshot: restore only a copy of the same
     /// person here.

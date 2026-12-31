@@ -76,6 +76,11 @@
 //!   `Unreachable`: an exhaustive `match` names it.
 //! - A [`PushReply`] may answer for the first of the writes only; push the rest
 //!   again. It has a field `epoch`, which code that builds one names.
+//! - A [`SyncedCollection`]'s snapshot says whose it is
+//!   ([`SyncedCollection::set_owner`]). One that does not, as each from before,
+//!   is refused with [`SyncError::NoOwner`]. An application that nobody signs in
+//!   to calls [`SyncedCollection::restore_unowned`] in place of `restore`. That
+//!   variant and [`SyncError::AnotherOwner`] are new.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

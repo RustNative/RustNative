@@ -126,7 +126,7 @@ async fn edits_made_between_two_syncs_are_based_on_the_copy_the_first_was() {
     // Over a restart as well.
     notes.put(&note("n1", "ada", "v5")).unwrap();
     let mut again = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(1)));
-    again.restore(notes.snapshot().unwrap()).unwrap();
+    again.restore_unowned(notes.snapshot().unwrap()).unwrap();
     again.put(&note("n1", "ada", "v6")).unwrap();
     assert_eq!(again.sync(&transport).await.unwrap().refused, 0);
     assert_eq!(again.get("n1").unwrap().text, "v6");
@@ -412,13 +412,13 @@ async fn a_record_too_large_for_the_server_is_named_and_stops_no_other() {
     assert_eq!(*refused.refused.lock().unwrap(), 0);
     assert!(!notes.too_large().is_empty());
     let mut again = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(1)));
-    again.restore(notes.snapshot().unwrap()).unwrap();
+    again.restore_unowned(notes.snapshot().unwrap()).unwrap();
     assert!(again.too_large().is_empty());
     again.sync(&link).await.unwrap();
     assert_eq!(again.too_large().len(), 1);
 
     // Nor is one named that the restored copy may not have.
-    again.restore(again.snapshot().unwrap()).unwrap();
+    again.restore_unowned(again.snapshot().unwrap()).unwrap();
     assert!(again.too_large().is_empty());
 
     // One of more than a part, and less than the server's limit, goes alone.
@@ -553,7 +553,7 @@ async fn another_filter_after_a_restore_reads_everything_again() {
         if let Some(filter) = filter {
             notes = notes.filtered(filter);
         }
-        notes.restore(from.snapshot().unwrap()).unwrap();
+        notes.restore_unowned(from.snapshot().unwrap()).unwrap();
         notes
     };
     let mut grace = restored(Some(of("grace")), &ada);
@@ -920,7 +920,7 @@ async fn what_is_written_while_another_filter_is_read_keeps_its_base() {
     before.sync(&link).await.unwrap();
 
     let mut filtered = SyncedCollection::new(Arc::new(HlcClock::new(1))).filtered(of("ada"));
-    filtered.restore(before.snapshot().unwrap()).unwrap();
+    filtered.restore_unowned(before.snapshot().unwrap()).unwrap();
     let notes: Shared = Arc::new(Mutex::new(filtered));
     let busy =
         Busy::new(&link, &notes).during_pull(|notes| notes.put(&note("n1", "ada", "v2")).unwrap());
@@ -1039,13 +1039,13 @@ async fn a_collection_put_in_the_place_of_another_gets_none_of_its_answers() {
         let mut file = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(2)));
         file.put(&note("n2", "grace", "hers")).unwrap();
         let mut opened = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(2)));
-        opened.restore(file.snapshot().unwrap()).unwrap();
+        opened.restore_unowned(file.snapshot().unwrap()).unwrap();
         opened
     };
     let mine = || {
         let notes = shared(1);
         let saved = notes.lock().unwrap().snapshot().unwrap();
-        notes.lock().unwrap().restore(saved).unwrap();
+        notes.lock().unwrap().restore_unowned(saved).unwrap();
         notes.lock().unwrap().put(&note("n1", "ada", "mine")).unwrap();
         notes
     };
@@ -1074,6 +1074,39 @@ async fn a_collection_put_in_the_place_of_another_gets_none_of_its_answers() {
     assert_eq!(ids(&ada), ["n1"], "and none of hers is on the server as Ada's");
 }
 
+// Review of the mends for security: the first person's sync went on after the
+// next one had been named, over the first one's transport. It read her records
+// into his copy, and sent what he had written by then as hers.
+#[tokio::test]
+async fn naming_another_owner_ends_the_sync_of_the_one_before() {
+    let link = InMemory::new(server(ConflictPolicy::ServerAuthority), "ada");
+    for pushes in [true, false] {
+        let notes = shared(1);
+        notes.lock().unwrap().set_owner("ada");
+        notes.lock().unwrap().put(&note("n1", "ada", "mine")).unwrap();
+        let his = |notes: &mut SyncedCollection<Note>| {
+            notes.set_owner("bob");
+            notes.put(&note("n2", "bob", "his")).unwrap();
+        };
+        let busy = Busy::new(&link, &notes);
+        let busy = if pushes { busy.during_push(his) } else { busy.during_pull(his) };
+        // The second one waits for its turn, and is Ada's as well.
+        let (first, second) = tokio::join!(
+            SyncedCollection::sync_shared(&notes, &busy),
+            SyncedCollection::sync_shared(&notes, &busy),
+        );
+        first.unwrap();
+        assert_eq!(second.unwrap(), SyncReport::default());
+        let asked = busy.asked.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(asked, if pushes { 1 } else { 2 }, "nothing is asked for him as her");
+        let notes = notes.lock().unwrap();
+        assert_eq!((ids(&notes), notes.pending(), notes.epoch()), (vec!["n2".to_owned()], 1, 0));
+    }
+    let mut ada = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(3)));
+    ada.sync(&link).await.unwrap();
+    assert_eq!(ids(&ada), ["n1"], "and none of his is on the server as hers");
+}
+
 #[tokio::test]
 async fn an_answer_from_before_a_restore_is_not_taken() {
     let server = server(ConflictPolicy::ServerAuthority);
@@ -1086,8 +1119,87 @@ async fn an_answer_from_before_a_restore_is_not_taken() {
     theirs.lock().unwrap().put(&note("n2", "ada", "v1")).unwrap();
     SyncedCollection::sync_shared(&theirs, &link).await.unwrap();
 
-    let busy = Busy::new(&link, &notes).during_pull(move |notes| notes.restore(empty).unwrap());
+    let busy =
+        Busy::new(&link, &notes).during_pull(move |notes| notes.restore_unowned(empty).unwrap());
     let report = SyncedCollection::sync_shared(&notes, &busy).await.unwrap();
     assert_eq!(report.received, 2, "both are read for the copy that was restored");
     assert_eq!(notes.lock().unwrap().list(), theirs.lock().unwrap().list());
+}
+
+// A snapshot said nothing of whose it was. The next person at the device saw
+// the first one's records, and the next sync sent the first one's edits as
+// theirs.
+#[tokio::test]
+async fn a_snapshot_is_taken_by_nobody_but_its_owner() {
+    let server =
+        SyncServer::new().collection::<Note>(ConflictPolicy::LastWriterWins, 1, Access::Owner);
+    let server = Arc::new(Mutex::new(server));
+    let of = |owner: Option<&str>| {
+        let mut notes = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(1)));
+        if let Some(owner) = owner {
+            notes.set_owner(owner);
+        }
+        notes
+    };
+    let mut ada = of(Some("ada"));
+    ada.put(&note("n1", "ada", "sent")).unwrap();
+    ada.sync(&InMemory::new(Arc::clone(&server), "ada")).await.unwrap();
+    ada.put(&note("n2", "ada", "not sent yet")).unwrap();
+    let kept = ada.snapshot().unwrap();
+
+    let mut bob = of(Some("bob"));
+    assert_eq!(bob.restore(kept.clone()), Err(SyncError::AnotherOwner));
+    assert_eq!(bob.restore_unowned(kept.clone()), Err(SyncError::AnotherOwner), "it does say");
+    assert_eq!(of(None).restore(kept.clone()), Err(SyncError::AnotherOwner));
+    assert_eq!((bob.list(), bob.pending()), (vec![], 0));
+    bob.sync(&InMemory::new(Arc::clone(&server), "bob")).await.unwrap();
+    bob.put(&note("n1", "bob", "his")).unwrap();
+    bob.sync(&InMemory::new(Arc::clone(&server), "bob")).await.unwrap();
+    assert_eq!(bob.list(), [note("n1", "bob", "his")]);
+
+    // Hers is all there when she comes back, and goes out as hers.
+    let mut again = of(Some("ada"));
+    again.restore(kept).unwrap();
+    assert_eq!((again.list().len(), again.pending()), (2, 1));
+    again.sync(&InMemory::new(Arc::clone(&server), "ada")).await.unwrap();
+    assert_eq!((again.list().len(), again.pending()), (2, 0));
+
+    // One made before anybody was named is nobody's in particular.
+    let mut early = of(None);
+    early.put(&note("n9", "ada", "early")).unwrap();
+    let unowned = early.snapshot().unwrap();
+    assert_eq!(bob.restore(unowned.clone()), Err(SyncError::NoOwner));
+    assert_eq!(bob.list(), [note("n1", "bob", "his")]);
+    // Nor is it taken in silence where nobody is named: an application that
+    // people sign in to, and that forgot to say who, would show it to anybody.
+    let mut nobody = of(None);
+    let refused = nobody.restore(unowned.clone()).unwrap_err();
+    assert_eq!(refused, SyncError::NoOwner);
+    let said = refused.to_string();
+    assert!(said.contains("`set_owner`") && said.contains("`restore_unowned`"), "{said}");
+    assert_eq!((nobody.list(), nobody.pending()), (vec![], 0));
+    nobody.restore_unowned(unowned.clone()).unwrap();
+    assert_eq!(nobody.list(), [note("n9", "ada", "early")]);
+    again.restore_unowned(unowned).unwrap();
+    assert_eq!(again.list(), [note("n9", "ada", "early")]);
+}
+
+// As `QueryClient::set_owner` has it.
+#[tokio::test]
+async fn naming_the_first_owner_keeps_what_is_there_and_another_one_starts_over() {
+    let server =
+        SyncServer::new().collection::<Note>(ConflictPolicy::LastWriterWins, 1, Access::Owner);
+    let server = Arc::new(Mutex::new(server));
+    let mut notes = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(1)));
+    notes.put(&note("n1", "ada", "before she signed in")).unwrap();
+    notes.set_owner("ada");
+    notes.set_owner("ada");
+    assert_eq!((notes.list().len(), notes.pending()), (1, 1));
+    notes.sync(&InMemory::new(Arc::clone(&server), "ada")).await.unwrap();
+    notes.put(&note("n2", "ada", "not sent")).unwrap();
+
+    notes.set_owner("bob");
+    assert_eq!((notes.list(), notes.pending(), notes.cursor()), (vec![], 0, 0));
+    notes.sync(&InMemory::new(Arc::clone(&server), "bob")).await.unwrap();
+    assert_eq!(notes.list(), []);
 }

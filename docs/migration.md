@@ -536,6 +536,15 @@ The message prints the line to write ([web/client-subset.md](web/client-subset.m
 
 The rest: [data.md](data.md), and `rustnative_data`'s crate documentation.
 
+- **A `SyncedCollection`'s snapshot says whose it is.** `restore` answers
+  `SyncError::NoOwner` for one that does not, as each from before, and your
+  application starts empty until you act. If people sign in: call
+  `set_owner(…)` before `restore`, keep a file for each of them, and give an old
+  file to `restore_unowned` once you know whose it is. If nobody does: call
+  `restore_unowned` where you called `restore`, for good. Do not write a new snapshot over
+  an old one that was refused: what was not sent yet is only there.
+  `SyncError::AnotherOwner` is new too ([sync.md](sync.md), "Whose copy it is").
+
 ### Durable work
 
 - `LocalEngine::signal` and `WorkflowEngine::signal_raw` answer `Signalled`. A signal
