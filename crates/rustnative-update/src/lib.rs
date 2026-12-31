@@ -60,6 +60,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ed25519_dalek::{Signature, Signer as _, SigningKey, Verifier as _, VerifyingKey};
+use rustnative_core::fs::{FileLock, try_lock};
 use rustnative_core::{AppError, ServiceError};
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
@@ -636,11 +637,14 @@ pub fn read_version_record(
 /// Waits for the turn to change what is current in `models`, a model's folder;
 /// it ends when the lock is dropped. `None` where the file system has no locks.
 /// Whoever has it reads a folder and writes one small file, so ten seconds are
-/// a fault, not a queue.
-fn turn(models: &Path) -> Result<Option<rustnative_core::fs::FileLock>, UpdateError> {
+/// a fault, not a queue. `try_lock` is `rustnative_core::fs::try_lock`.
+fn turn(
+    models: &Path,
+    try_lock: impl Fn(&Path) -> std::io::Result<Option<FileLock>>,
+) -> Result<Option<FileLock>, UpdateError> {
     std::fs::create_dir_all(models).map_err(io)?;
     for _ in 0..1000 {
-        match rustnative_core::fs::try_lock(&models.join(".lock")) {
+        match try_lock(&models.join(".lock")) {
             Ok(Some(turn)) => return Ok(Some(turn)),
             Ok(None) => std::thread::sleep(Duration::from_millis(10)),
             Err(error) if error.kind() == std::io::ErrorKind::Unsupported => return Ok(None),
@@ -936,7 +940,7 @@ impl Installation {
             return Err(UpdateError::BadManifest("not a model payload".to_owned()));
         };
         let models = self.model_directory(name)?;
-        let _turn = turn(&models)?;
+        let _turn = turn(&models, try_lock)?;
         self.refuse_downgrade(manifest)?;
         write_atomically(&models.join("current"), manifest.version.as_str().as_bytes())
     }
@@ -990,6 +994,22 @@ impl Installation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_longer_number_in_a_pre_release_is_the_larger() {
+        let number = |digits: &str| Identifier::Numeric(digits.to_owned());
+        assert!(number("9") < number("10") && number("10") < Identifier::Alphanumeric("1a".into()));
+    }
+
+    // Without locks an update goes on; a lock that fails is no such disk.
+    #[test]
+    fn only_a_disk_without_locks_gives_no_turn() {
+        use std::io::ErrorKind::{PermissionDenied, Unsupported};
+        let models = std::env::temp_dir();
+        assert!(matches!(turn(&models, |_| Err(Unsupported.into())), Ok(None)));
+        let failed = turn(&models, |_| Err(PermissionDenied.into()));
+        assert!(matches!(failed, Err(UpdateError::Io(_))));
+    }
 
     #[test]
     fn fresh_ids_spread_evenly_over_the_buckets() {

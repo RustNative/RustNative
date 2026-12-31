@@ -599,6 +599,7 @@ mod tests {
         };
         let (some, none) = (of("zq-marker"), of(""));
         assert!(!some.contains("zq-marker") && some.contains("name: \"sid\""), "{some}");
+        assert!(some.contains("CsrfToken(\"[redacted]\") CspNonce(\"[redacted]\")"), "{some}");
         assert!(none.contains("CsrfToken(\"\") CspNonce(\"\")"), "{none}");
         assert!(none.contains("value: \"\""), "{none}");
     }
@@ -767,6 +768,21 @@ mod tests {
         let limit = (1, Duration::from_secs(10));
         assert_eq!(limiter.take_at("limited-7", limit, now), Err(Duration::from_secs(10)));
         assert!(!limiter.buckets.lock().unwrap().by_client.contains_key(OVERFLOW));
+    }
+
+    #[test]
+    fn a_limited_client_waits_for_what_its_token_still_lacks() {
+        let (limiter, start) = (RateLimiter::default(), Instant::now());
+        let take = |seconds| {
+            limiter.take_at(
+                "one",
+                (1, Duration::from_secs(10)),
+                start + Duration::from_secs(seconds),
+            )
+        };
+        assert_eq!(take(0), Ok(()));
+        assert_eq!(take(5), Err(Duration::from_secs(5)), "half of one is there");
+        assert_eq!(take(10), Ok(()));
     }
 
     // L9-F54: what a full table drops is what has refilled, that and no more.

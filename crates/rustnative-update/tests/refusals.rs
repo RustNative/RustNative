@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ed25519_dalek::{Signer as _, SigningKey};
 use rustnative_update::{
     Decision, Installation, PayloadKind, TrustedKey, UpdateError, UpdateManifest, VerifiedManifest,
-    public_key, sha256_hex,
+    Version, public_key, sha256_hex,
 };
 
 const SECRET: [u8; 32] = [7; 32];
@@ -182,11 +182,26 @@ fn malformed_manifests_are_refused() {
     ] {
         refused(&model("2.0.0", name, "1.0").sign(&SECRET));
     }
-    refused(&model("2.0.0", "ranker", "1.x").sign(&SECRET));
+    for compatible in ["1.x", "+1", "01", "", "1."] {
+        refused(&model("2.0.0", "ranker", compatible).sign(&SECRET));
+    }
     assert!(matches!(here.model_directory("../escaped"), Err(UpdateError::BadManifest(_))));
     for name in ["ranker", "ranker.v2", "console", "com10", "nullable", "lpt"] {
         assert!(here.model_directory(name).is_ok(), "{name}");
     }
+}
+
+#[test]
+fn a_refused_update_says_why() {
+    let version = |text: &str| text.parse::<Version>();
+    assert_eq!(version("1.3.0-beta.1+b7").unwrap().to_string(), "1.3.0-beta.1+b7");
+    assert_eq!(
+        version("v1").unwrap_err().to_string(),
+        "\"v1\" is not a Semantic Versioning 2.0.0 version"
+    );
+    let size = |found| UpdateError::WrongSize { expected: 7, found }.to_string();
+    assert_eq!(size(8), "the package is longer than the 7 bytes its manifest signs");
+    assert_eq!(size(4), "the package is 4 bytes, not the 7 its manifest signs");
 }
 
 #[test]
@@ -475,6 +490,35 @@ fn rollout_and_pinning_decide() {
         here.check_at(&manifest("1.1.0").sign(&SECRET), at(NOW)),
         Ok(Decision::Update(_))
     ));
+}
+
+#[test]
+fn a_pin_that_cannot_be_released_is_an_error() {
+    let here = installation("stuck-pin", "1.0.0");
+    // No file, so it is not removed as one.
+    std::fs::create_dir_all(here.root().join("pinned")).unwrap();
+    assert!(matches!(here.pin(false), Err(UpdateError::Io(_))));
+}
+
+// It would have another bucket after each time its disk failed.
+#[cfg(unix)]
+#[test]
+fn an_installation_id_that_cannot_be_read_is_an_error_and_stays() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let here = installation("unread-id", "1.0.0");
+    std::fs::create_dir_all(here.root()).unwrap();
+    let path = here.root().join("installation-id");
+    std::fs::write(&path, "142").unwrap();
+    let mode = |mode| {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o000);
+    // The superuser reads it anyway.
+    let read = std::fs::read(&path).is_ok();
+    let bucket = here.bucket();
+    mode(0o600);
+    assert!(if read { bucket == Ok(42) } else { matches!(bucket, Err(UpdateError::Io(_))) });
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "142");
 }
 
 #[test]

@@ -720,6 +720,40 @@ mod tests {
         assert!(!issued.take("at the end", now), "taken, though too late");
     }
 
+    #[test]
+    fn a_cbor_number_is_read_in_each_of_its_lengths() {
+        let numbers: [(&[u8], i64); 6] = [
+            (&[0x17], 23),
+            (&[0x18, 0xff], 255),
+            (&[0x19, 1, 0], 256),
+            (&[0x1a, 0, 1, 0, 0], 65_536),
+            (&[0x1b, 0, 0, 0, 1, 0, 0, 0, 0], 4_294_967_296),
+            (&[0x3a, 0, 1, 0, 0], -65_537),
+        ];
+        for (bytes, number) in numbers {
+            assert_eq!(cbor::read(bytes), Some((cbor::Value::Int(number), bytes.len())));
+            assert_eq!(cbor::read(&bytes[..bytes.len() - 1]), None, "{number}, cut short");
+        }
+    }
+
+    // Each level is a call: without an end, a few kilobytes of them take the
+    // server's stack.
+    #[test]
+    fn cbor_nested_deeper_than_sixteen_is_refused() {
+        // What opens a level, and what closes it.
+        let levels: [(&str, &[u8], &[u8]); 3] = [
+            ("an array", &[0x81], &[]),
+            ("a map's value", &[0xa1, 0], &[]),
+            ("a map's key", &[0xa1], &[0]),
+        ];
+        for (what, open, close) in levels {
+            for (depth, reads) in [(16, true), (17, false)] {
+                let bytes = [&open.repeat(depth)[..], &[0], &close.repeat(depth)].concat();
+                assert_eq!(cbor::read(&bytes).is_some(), reads, "{what}, {depth} deep");
+            }
+        }
+    }
+
     // L9-F13 (sibling): entry 1,025 was read as whatever came next.
     #[test]
     fn a_cbor_array_or_map_too_long_is_refused_not_cut_short() {

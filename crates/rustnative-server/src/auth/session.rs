@@ -352,19 +352,24 @@ pub struct MemoryEnded(Mutex<(HashMap<String, u64>, usize)>);
 #[async_trait::async_trait]
 impl EndedSessions for MemoryEnded {
     async fn end(&self, key: &str, until: u64) -> Result<(), ServerError> {
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let (ended, sweep_at) = &mut *held;
-        if ended.len() >= *sweep_at {
-            let now = now().unwrap_or_default();
-            ended.retain(|_, until| *until > now);
-            *sweep_at = (ended.len() * 2).max(1024);
-        }
-        ended.insert(key.to_owned(), until);
+        self.end_at(key, until, now().unwrap_or_default());
         Ok(())
     }
 
     fn has_ended(&self, key: &str) -> Result<bool, ServerError> {
         Ok(self.0.lock().unwrap_or_else(PoisonError::into_inner).0.contains_key(key))
+    }
+}
+
+impl MemoryEnded {
+    fn end_at(&self, key: &str, until: u64, now: u64) {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (ended, sweep_at) = &mut *held;
+        if ended.len() >= *sweep_at {
+            ended.retain(|_, until| *until > now);
+            *sweep_at = (ended.len() * 2).max(1024);
+        }
+        ended.insert(key.to_owned(), until);
     }
 }
 
@@ -650,15 +655,19 @@ impl Sessions {
 
     /// [`Self::open`], from the cookie alone.
     fn read(&self, sealed: &str) -> Option<(Data, bool)> {
+        // A clock before 1970 opens nothing rather than everything
+        // (`L9-F21`).
+        self.read_at(sealed, now()?)
+    }
+
+    fn read_at(&self, sealed: &str, now: u64) -> Option<(Data, bool)> {
         let (plain, rotated) = self.sealer.open(COOKIE_PURPOSE, sealed)?;
         let mut data: Data = serde_json::from_slice(&plain).ok()?;
         if data.family.is_empty() {
             data.family.clone_from(&data.id);
             data.started = data.issued;
         }
-        // A clock before 1970 opens nothing rather than everything
-        // (`L9-F21`).
-        (data.expires.min(self.last(data.started)) > now()?).then_some((data, rotated))
+        (data.expires.min(self.last(data.started)) > now).then_some((data, rotated))
     }
 
     /// Whether `sealed` opens as a session (the `session_cookie` fuzz
@@ -847,6 +856,7 @@ mod tests {
         session.set(PRINCIPAL_KEY, &"Ada");
         assert_eq!(session.id(), "seen");
         assert_eq!(session.ended(), None);
+        assert_eq!(session.issued(), 1);
         // A new id for the same person keeps the values and the family.
         assert_eq!(session.renew().unwrap().id, "seen");
         assert_eq!(session.get::<String>("theme").as_deref(), Some("light"));
@@ -1022,6 +1032,77 @@ mod tests {
         session.clear();
         answered(&one, &session);
         assert!(opened(&other, &cookie).is_none());
+    }
+
+    // What a live session goes by: whose page it is, and who has left it.
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_session_tells_its_family_and_who_was_signed_out_of_it() {
+        let changes: [(Change, &str, Option<&str>); 5] = [
+            (("nothing", |_| ()), "first", None),
+            (("renew", |session| drop(session.renew())), "first", None),
+            (("clear", |session| drop(session.clear())), "", Some("first")),
+            (("remove", |session| session.remove(PRINCIPAL_KEY)), "", Some("first")),
+            (("sign_in", |session| drop(session.sign_in(&"Ada"))), "", None),
+        ];
+        for ((name, change), family, signed_out) in changes {
+            let session = seen(&[(PRINCIPAL_KEY, "Grace")]);
+            change(&session);
+            assert_eq!(session.family(), family, "{name}");
+            assert_eq!(session.signed_out().as_deref(), signed_out, "{name}");
+        }
+        assert_eq!(Session::default().signed_out(), None, "nobody came");
+    }
+
+    #[test]
+    fn a_session_opens_until_the_second_it_ends() {
+        let data = |expires, started| Data {
+            values: BTreeMap::from([(PRINCIPAL_KEY.to_owned(), "\"Ada\"".to_owned())]),
+            expires,
+            id: "it".into(),
+            issued: started,
+            family: "it".into(),
+            started,
+        };
+        let opens = |sessions: &Sessions, data: &Data, now| {
+            sessions.read_at(&sessions.seal(data).unwrap(), now).is_some()
+        };
+        let (plain, longest) = (sessions(), sessions().with_longest(Duration::from_secs(60)));
+        for (sessions, data) in [(&plain, data(160, 0)), (&longest, data(9000, 100))] {
+            assert!(opens(sessions, &data, 159));
+            assert!(!opens(sessions, &data, 160));
+        }
+    }
+
+    // One forgotten too early is signed in again; one kept for good is memory
+    // that anybody can fill.
+    #[test]
+    fn ended_sessions_are_remembered_until_no_cookie_of_theirs_opens() {
+        let store = MemoryEnded::default();
+        let held = || {
+            let held = store.0.lock().unwrap();
+            (held.0.len(), held.1)
+        };
+        for index in 0..1024 {
+            store.end_at(&index.to_string(), if index < 600 { 11 } else { 10 }, 9);
+        }
+        assert_eq!(held(), (1024, 1024));
+        store.end_at("next", 11, 10);
+        assert_eq!(held(), (601, 1200), "swept, and again once there are twice as many");
+        assert!(store.has_ended("599").unwrap());
+        assert!(!store.has_ended("600").unwrap(), "its cookies opened until 10");
+    }
+
+    // A browser keeps a cookie whose name and value have 4096 bytes together.
+    #[test]
+    fn a_session_is_sealed_up_to_the_largest_cookie_a_browser_keeps() {
+        let sessions = sessions();
+        let session = opened(&sessions, &signed_in(&sessions)).unwrap();
+        let sizes = (2700..3100).filter_map(|length| {
+            session.set("notes", &"x".repeat(length));
+            Some(COOKIE.len() + sessions.seal(&session.state().data)?.len())
+        });
+        assert_eq!(sizes.max(), Some(4096));
     }
 
     #[test]

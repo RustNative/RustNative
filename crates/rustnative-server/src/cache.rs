@@ -317,6 +317,7 @@ mod tests {
         }
         assert_eq!(cache.len(), 1);
         assert!(cache.get("public").is_some());
+        assert!(!cache.is_empty());
     }
 
     #[test]
@@ -391,5 +392,7 @@ mod tests {
         assert_eq!(kept, ["users"], "the notes changed while their answer was made");
         // Each request adds one: what stays is never given back.
         assert!(cache.lock().making.is_empty());
+        cache.fill("notes".into(), &["notes"], Duration::from_secs(60)).put(&response(None));
+        assert_eq!(cache.invalidate("notes"), 1, "of two");
     }
 }

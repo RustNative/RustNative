@@ -17,6 +17,7 @@ use p256::ecdsa::{DerSignature, SigningKey};
 use rustnative_core::{HttpRequest, HttpResponse, HttpService, ServiceError};
 use rustnative_server::auth::oauth::{Callback, OAuthClient, OAuthError, Tokens};
 use rustnative_server::auth::passkey::{Assertion, Credential, PasskeyError, Passkeys};
+use rustnative_server::auth::password::{self, PasswordError};
 use rustnative_server::auth::session::{Session, Sessions};
 use rustnative_server::auth::token::TokenSigner;
 use rustnative_server::auth::{Authentication, PRINCIPAL_KEY, Policy, Principal};
@@ -323,6 +324,44 @@ async fn a_revoked_session_opens_as_none() {
     );
 }
 
+// --- Passwords -----------------------------------------------------------
+
+#[test]
+fn only_the_password_that_was_hashed_is_taken_and_no_damaged_hash() {
+    let stored = password::hash("correct horse").unwrap();
+    assert!(password::verify("correct horse", &stored));
+    for wrong in ["", "correct hors", "correct horse ", "Correct horse"] {
+        assert!(!password::verify(wrong, &stored), "{wrong:?}");
+    }
+    let (head, hash) = stored.rsplit_once('$').unwrap();
+    let (first, rest) = hash.split_at(1);
+    let (cut, _) = hash.split_at(hash.len() - 2);
+    let other = if first == "A" { "B" } else { "A" };
+    for damaged in [
+        String::new(),
+        "correct horse".to_owned(),
+        head.to_owned(),
+        format!("{head}$"),
+        format!("{head}${cut}"),
+        format!("{head}${other}{rest}"),
+        stored.replace("$argon2id$", "$argon2i$"),
+        stored.replace("$argon2id$", "$plain$"),
+    ] {
+        assert!(!password::verify("correct horse", &damaged), "{damaged}");
+    }
+}
+
+// What an operator reads in the log.
+#[test]
+fn a_password_that_could_not_be_hashed_says_why() {
+    let why = || rustnative_core::AppError::from("the system has no randomness");
+    for error in [PasswordError::NoRandomness(why()), PasswordError::Unusable(why())] {
+        assert_eq!(error.to_string(), "the system has no randomness");
+        let source = std::error::Error::source(&error).unwrap();
+        assert_eq!(source.to_string(), "the system has no randomness");
+    }
+}
+
 // --- Passkeys ------------------------------------------------------------
 
 fn cbor_head(major: u8, value: usize) -> Vec<u8> {
@@ -373,10 +412,15 @@ fn auth_data(flags: u8, count: u32) -> Vec<u8> {
 /// `algorithm` of its P-256 `point`: kty, alg, and crv.
 fn attestation(algorithm: [i64; 3], point: &p256::Sec1Point) -> Vec<u8> {
     // Flags: present, verified, attested.
-    let mut registration = auth_data(0x45, 0);
+    attested(&registration(0x45, b"cred", algorithm, point))
+}
+
+/// The authenticator's data for the new credential `id`.
+fn registration(flags: u8, id: &[u8], algorithm: [i64; 3], point: &p256::Sec1Point) -> Vec<u8> {
+    let mut registration = auth_data(flags, 0);
     registration.extend_from_slice(&[0; 16]); // AAGUID
-    registration.extend_from_slice(&[0, 4]);
-    registration.extend_from_slice(b"cred");
+    registration.extend_from_slice(&u16::try_from(id.len()).unwrap().to_be_bytes());
+    registration.extend_from_slice(id);
     let mut cose = cbor_head(5, 5);
     for (label, value) in [1, 3, -1].into_iter().zip(algorithm) {
         cose.extend(cbor_int(label));
@@ -387,13 +431,18 @@ fn attestation(algorithm: [i64; 3], point: &p256::Sec1Point) -> Vec<u8> {
     cose.extend(cbor_int(-3));
     cose.extend(cbor_bytes(point.y().unwrap()));
     registration.extend(cose);
+    registration
+}
+
+/// The attestation (`none`) of what the authenticator says.
+fn attested(registration: &[u8]) -> Vec<u8> {
     let mut attestation = cbor_head(5, 3);
     attestation.extend(cbor_text("fmt"));
     attestation.extend(cbor_text("none"));
     attestation.extend(cbor_text("attStmt"));
     attestation.extend(cbor_head(5, 0));
     attestation.extend(cbor_text("authData"));
-    attestation.extend(cbor_bytes(&registration));
+    attestation.extend(cbor_bytes(registration));
     attestation
 }
 
@@ -415,6 +464,33 @@ fn a_passkey_key_that_is_not_es256_on_p256_is_refused() {
     {
         assert!(!register(algorithm), "{what}");
     }
+}
+
+#[test]
+fn a_registration_without_a_whole_credential_is_refused() {
+    let key = SigningKey::from_slice(&[3; 32]).unwrap();
+    let point = key.verifying_key().to_sec1_point(false);
+    let passkeys = Passkeys::new("example.com", "https://example.com");
+    let with = |flags, id: &[u8]| registration(flags, id, [2, -7, 1], &point);
+    let register = |registration: &[u8]| {
+        let session = Session::default();
+        let challenge = passkeys.start_registration(&session, b"ada").unwrap();
+        let client = client_data("webauthn.create", &challenge);
+        passkeys.register(&session, b"ada", &client, &attested(registration))
+    };
+    let whole = with(0x45, b"cred");
+    let refused: [(&str, &[u8], &'static str); 6] = [
+        ("nobody was there", &with(0x44, b"cred"), "user not present"),
+        ("it says that there is none", &with(0x05, b"cred"), "no credential"),
+        ("cut in the length of its id", &whole[..54], "no credential"),
+        ("cut in its id", &whole[..58], "credential id"),
+        ("cut before its key", &with(0x45, b"")[..55], "public key"),
+        ("an id longer than the standard has", &with(0x45, &[7; 1024]), "credential id"),
+    ];
+    for (what, registration, why) in refused {
+        assert_eq!(register(registration), Err(PasskeyError::Refused(why)), "{what}");
+    }
+    assert_eq!(register(&with(0x45, &[7; 1023])).unwrap().id, [7; 1023], "the longest");
 }
 
 // L9-F13: a challenge another server issued fails as a replay does; the
@@ -503,12 +579,18 @@ fn a_passkey_registers_then_signs_in_once_per_counter() {
     );
     assert_eq!(sign_in(0x05, 2, true), Err(PasskeyError::Refused("signature")));
     assert_eq!(sign_in(0x01, 3, false), Err(PasskeyError::Refused("user not verified")));
+    assert_eq!(sign_in(0x04, 3, false), Err(PasskeyError::Refused("user not present")));
     // Backed up without being eligible to be: no authenticator says so.
     assert_eq!(
         sign_in(0x15, 4, false),
         Err(PasskeyError::Refused("backed up, but not eligible to be"))
     );
     assert_eq!(sign_in(0x1d, 5, false), Ok(5), "a synced passkey");
+    assert_eq!(
+        sign_in(0x1d, 0, false),
+        Err(PasskeyError::Refused("counter went backwards: a cloned authenticator")),
+        "one that counted does not stop"
+    );
 }
 
 #[test]
@@ -723,6 +805,20 @@ fn parameter(url: &str, name: &str) -> Option<String> {
 
 fn callback(state: Option<String>) -> Callback {
     Callback { code: Some("the code&x=1".into()), state, ..Callback::default() }
+}
+
+#[test]
+fn a_printed_callback_or_relying_party_says_whose_it_is_and_no_secret() {
+    let callback = Callback {
+        iss: Some("https://id.example.com".into()),
+        error: Some("access_denied".into()),
+        ..callback(Some("the state".into()))
+    };
+    let printed = format!("{callback:?}");
+    assert!(printed.contains("id.example.com") && printed.contains("access_denied"), "{printed}");
+    assert!(!printed.contains("the state") && !printed.contains("the code"), "{printed}");
+    let printed = format!("{:?}", Passkeys::new("example.com", "https://login.example.com"));
+    assert!(printed.contains("\"example.com\"") && printed.contains("login."), "{printed}");
 }
 
 fn identity_token(nonce: &str) -> String {

@@ -1,6 +1,15 @@
 # cargo-mutants (plan Task 1.8): CI's `mutants-diff` (per push, the lines
 # the push changed) and `mutants-weekly` (whole crates, `mutants.yml`).
 # A mutant that no test below a browser can notice goes into `exclude_re`, each
-# with its reason (`tools/gate/mutants.sh`). None yet.
+# with its reason (`tools/gate/mutants.sh`), if the pattern hides no other.
+exclude_re = [
+    # Only the fuzz target `session_cookie` has these two: they are not built
+    # without the feature `fuzzing`, and no test turns it on.
+    'replace Sessions::opens ',
+    'replace Sessions::seal_bytes ',
+    # A package as long as its manifest says is of no wrong size, so no such
+    # error has two equal numbers.
+    'replace > with >= in <impl std::fmt::Display for UpdateError>::fmt',
+]
 exclude_globs = ["**/tests/**", "**/device_tests/**", "examples/**", "fuzz/**"]
 timeout_multiplier = 3.0
