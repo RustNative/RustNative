@@ -895,6 +895,309 @@ fn a_loops_own_variable_and_a_shadowed_builder_agree() {
     agree(counted::Counted { log: Vec::new() }, &[click("a")], false);
 }
 
+/// A `match` that is a statement of another one, both through a `&mut`: their
+/// blocks had one label, and the module did not load.
+#[rustnative_web::client]
+#[allow(clippy::single_match, clippy::single_match_else, reason = "what the module is about")]
+pub mod nested {
+    use rustnative_core::{Event, Node};
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub enum Step {
+        Name(String),
+        Age(u32),
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub enum Page {
+        Edit(Step),
+        Done,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Nested {
+        pub page: Page,
+        pub log: Vec<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Msg {}
+
+    impl Nested {
+        pub fn update(&mut self, _event: Event, _fx: &mut Effects<Msg>) {
+            match self.page {
+                Page::Edit(ref mut step) => match step {
+                    Step::Name(name) => name.push('!'),
+                    Step::Age(age) => match age {
+                        3 => self.page = Page::Done,
+                        _ => *age += 1,
+                    },
+                },
+                Page::Done => {}
+            }
+            match &mut self.page {
+                Page::Edit(step) => match step {
+                    Step::Name(name) => match name.len() {
+                        2 => *step = Step::Age(1),
+                        _ => {}
+                    },
+                    Step::Age(age) => *age += 1,
+                },
+                Page::Done => self.log.push("done".to_owned()),
+            }
+        }
+
+        pub fn view(&self) -> Node {
+            Node::label("root", self.log.join("; "))
+        }
+    }
+}
+
+#[test]
+fn a_match_directly_inside_another_agrees() {
+    let events = [click("a"), click("b"), click("c")];
+    for step in [nested::Step::Name("a".to_owned()), nested::Step::Age(1)] {
+        let page = nested::Page::Edit(step);
+        agree(nested::Nested { page, log: Vec::new() }, &events, false);
+    }
+}
+
+/// An array's `map` makes an array, and one that is `Copy` is gone over as it
+/// was when that began.
+#[rustnative_web::client]
+#[allow(clippy::explicit_into_iter_loop, reason = "what the module is about")]
+pub mod arrays {
+    use rustnative_core::{Event, Node};
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+    pub struct Spot {
+        pub x: i32,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Arrays {
+        pub cells: [i32; 3],
+        pub spots: [Spot; 2],
+        pub log: Vec<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Msg {}
+
+    impl Arrays {
+        pub fn update(&mut self, _event: Event, _fx: &mut Effects<Msg>) {
+            self.cells = self.cells.map(|cell| cell * 2);
+            let words = self.cells.map(|cell| format!("{cell}"));
+            self.log.push(format!("{} {}", words.len(), words.join("-")));
+            self.log.push(words[2].clone());
+            let mut moved = self.spots.map(|spot| spot);
+            moved[0].x += 1;
+            self.log.push(format!("{} {}", moved[0].x, self.spots[0].x));
+            for cell in self.cells {
+                self.cells[2] = 9;
+                self.log.push(format!("{cell}"));
+            }
+            for spot in self.spots.into_iter() {
+                self.spots[1].x = 50;
+                self.log.push(format!("{}", spot.x));
+            }
+            let doubled = self.spots.map(|spot| {
+                self.spots[1].x += 1;
+                spot.x * 2
+            });
+            self.log.push(format!("{} {}", doubled[0], doubled[1]));
+        }
+
+        pub fn view(&self) -> Node {
+            Node::label("root", self.log.join("; "))
+        }
+    }
+}
+
+#[test]
+fn an_array_is_mapped_and_gone_over_alike() {
+    let start = arrays::Arrays {
+        cells: [1, 2, 3],
+        spots: [arrays::Spot { x: 1 }, arrays::Spot { x: 2 }],
+        log: Vec::new(),
+    };
+    agree(start, &[click("a"), click("b")], false);
+}
+
+/// An index that does something does it once, in Rust as rewritten and in the
+/// browser, and is not read again after what comes later.
+#[rustnative_web::client]
+#[allow(clippy::single_char_add_str, clippy::useless_vec, reason = "what the module is about")]
+pub mod places {
+    use rustnative_core::{Event, Node};
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Places {
+        pub counts: Vec<i32>,
+        pub sums: Vec<f64>,
+        pub grid: Vec<Vec<i32>>,
+        pub table: [[i32; 2]; 2],
+        pub queue: Vec<usize>,
+        pub turns: usize,
+        pub log: Vec<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Msg {}
+
+    impl Places {
+        fn turn(&mut self) -> usize {
+            self.turns += 1;
+            self.turns % 2
+        }
+
+        fn new_table(&mut self) -> usize {
+            self.table = [[10, 20], [30, 40]];
+            1
+        }
+
+        pub fn update(&mut self, _event: Event, _fx: &mut Effects<Msg>) {
+            self.queue.push(0);
+            self.queue.push(1);
+            self.counts[self.queue.pop().unwrap()] += 5;
+            self.counts[self.queue.pop().unwrap_or(0)] -= 1;
+            let turn = self.turn();
+            self.counts[turn] *= 2;
+            let last = self.counts.len() - 1;
+            self.counts[last] += 1;
+            self.sums[self.queue.len()] += 0.5;
+            let mut row = 0_usize;
+            self.grid[row][{
+                row += 1;
+                row
+            }] = 5;
+            let mut at = 0_usize;
+            let was = std::mem::replace(&mut self.counts[at], {
+                at += 1;
+                40
+            });
+            self.log.push(format!("{row} {at} {was}"));
+            let mut grid = [[0, 0], [0, 0]];
+            grid[self.turn()][0] = 1;
+            grid[self.turn()][1] += 2;
+            self.log.push(format!("{} {} {} {}", grid[0][0], grid[0][1], grid[1][0], grid[1][1]));
+            let mut words = vec!["a".to_owned(), "b".to_owned()];
+            words[self.turn()].push_str("c");
+            self.log.push(format!("{} {}", words.join(" "), self.turns));
+            let cell = self.table[self.new_table()][0];
+            self.log.push(format!("{cell}"));
+        }
+
+        pub fn view(&self) -> Node {
+            Node::label("root", self.log.join("; "))
+        }
+    }
+}
+
+#[test]
+fn an_index_is_computed_once_and_in_its_turn() {
+    let start = places::Places {
+        counts: vec![1, 2, 3],
+        sums: vec![1.0],
+        grid: vec![vec![0, 0], vec![0, 0]],
+        table: [[1, 2], [3, 4]],
+        queue: Vec::new(),
+        turns: 0,
+        log: Vec::new(),
+    };
+    agree(start, &[click("a"), click("b")], false);
+}
+
+/// A `Copy` receiver is read before the arguments, which may change the place
+/// it came from; what the browser has no use for is still computed.
+#[rustnative_web::client]
+pub mod receivers {
+    use rustnative_core::{Event, Node};
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+    pub struct Spot {
+        pub x: i32,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Receivers {
+        pub chosen: Option<i32>,
+        pub spot: Option<Spot>,
+        pub turns: usize,
+        pub log: Vec<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Msg {}
+
+    impl Receivers {
+        fn turn(&mut self) -> usize {
+            self.turns += 1;
+            self.turns % 2
+        }
+
+        fn drop_chosen(&mut self) -> i32 {
+            self.chosen = None;
+            self.spot = None;
+            7
+        }
+
+        fn drop_spot(&mut self) -> Spot {
+            if let Some(spot) = &mut self.spot {
+                spot.x += 100;
+            }
+            Spot { x: 7 }
+        }
+
+        pub fn update(&mut self, _event: Event, _fx: &mut Effects<Msg>) {
+            let (chosen, spot) = (self.chosen, self.spot);
+            let first = self.chosen.unwrap_or(self.drop_chosen());
+            self.chosen = chosen;
+            let second = self.chosen.map_or(self.drop_chosen(), |it| it + 1);
+            self.chosen = chosen;
+            let other = self.chosen.or(Some(self.drop_chosen()));
+            self.log.push(format!("{first} {second} {}", other.unwrap_or(0)));
+            self.chosen = chosen;
+            let kept = self.chosen.filter(|it| {
+                self.chosen = None;
+                *it > 0
+            });
+            self.log.push(format!("{}", kept.is_some()));
+            self.spot = spot;
+            let was = self.spot.unwrap_or(self.drop_spot());
+            self.log.push(format!("{}", was.x));
+            self.chosen = chosen;
+            self.spot = spot;
+            let room: Vec<i32> = Vec::with_capacity(self.turn());
+            let text = String::with_capacity(self.turn());
+            self.log.push(format!("{} {} {}", room.len(), text.len(), self.turns));
+        }
+
+        pub fn view(&self) -> Node {
+            Node::label("root", self.log.join("; "))
+        }
+    }
+}
+
+#[test]
+fn a_receiver_is_read_before_its_arguments() {
+    let start = receivers::Receivers {
+        chosen: Some(1),
+        spot: Some(receivers::Spot { x: 3 }),
+        turns: 0,
+        log: Vec::new(),
+    };
+    agree(start, &[click("a"), click("b")], false);
+}
+
 /// Variables called what the translator calls its own.
 #[rustnative_web::client]
 #[allow(
@@ -948,4 +1251,76 @@ pub mod captured {
 fn a_variable_named_as_the_translators_own_is_not_taken_for_it() {
     let start = captured::Captured { list: vec![1, 2, 3], log: Vec::new() };
     agree(start, &[click("a")], false);
+}
+
+/// The value is computed before the place it is written to is read, and an
+/// argument written to four sides is computed once.
+#[rustnative_web::client]
+pub mod written {
+    use rustnative_core::{EdgeInsets, Event, Margin, Node};
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct Part {
+        pub b: i32,
+        pub half: f64,
+        pub name: String,
+    }
+
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct Written {
+        pub count: i32,
+        pub part: Part,
+        pub list: Vec<i32>,
+        pub log: Vec<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Msg {}
+
+    impl Written {
+        fn bump(&mut self) -> i32 {
+            self.count += 10;
+            self.part = Part { b: 7, half: 7.0, name: "new".to_owned() };
+            self.list = vec![8, 9];
+            1
+        }
+
+        fn side(&mut self) -> u32 {
+            self.count += 1;
+            4
+        }
+
+        pub fn update(&mut self, _event: Event, _fx: &mut Effects<Msg>) {
+            self.count += self.bump();
+            self.log.push(format!("{}", self.count));
+            self.part.b = self.bump();
+            self.log.push(format!("{} {}", self.part.b, self.part.name));
+            self.part.b -= self.bump();
+            self.part.half += f64::from(self.bump());
+            self.log.push(format!("{} {}", self.part.b, self.part.half));
+            self.list[0] = self.bump();
+            self.list[1] += self.bump();
+            self.log.push(format!("{} {}", self.list[0], self.list[1]));
+            self.part.name = format!("{}{}", self.bump(), self.part.name);
+            self.log.push(self.part.name.clone());
+            self.part.b = 6;
+            self.list[(self.part.b - 6) as usize] = self.bump();
+            self.log.push(format!("{} {}", self.list[0], self.list[1]));
+            let sides = EdgeInsets::all(self.side());
+            let two = EdgeInsets::symmetric(self.side(), 2);
+            let _margin = Margin::all(self.side() as i32);
+            self.log.push(format!("{} {} {}", sides.top, two.top, self.count));
+        }
+
+        pub fn view(&self) -> Node {
+            Node::label("root", self.log.join("; "))
+        }
+    }
+}
+
+#[test]
+fn a_value_is_computed_before_its_place_is_read() {
+    agree(written::Written { list: vec![1, 2], ..Default::default() }, &[click("a")], false);
 }

@@ -9,7 +9,7 @@ use syn::spanned::Spanned;
 
 use crate::compare::Written;
 use crate::emit::{ident, string, unraw};
-use crate::expr::{R, paren, seq};
+use crate::expr::{R, paren, reads_place, seq};
 use crate::ir::Seq;
 use crate::items::{Cx, Shape, V};
 use crate::ty::{FloatK, IntK, Ty, is_own, last_segment};
@@ -859,7 +859,10 @@ impl Cx<'_> {
                       js: &dyn Fn(&[String]) -> String,
                       ty: Ty|
          -> R<V> {
-            let (pre, args, _) = arguments(cx, &mut call.args, expected)?;
+            // These write one of theirs to more than one side.
+            let twice = matches!(name, "all" | "symmetric");
+            let mut pre = Seq::new();
+            let (args, _) = arguments_with(cx, &mut pre, &mut call.args, expected, twice)?;
             Ok(pre.finish(js(&args), ty))
         };
         let node_key = |args: &[String]| format!("String({})", args[0]);
@@ -1129,7 +1132,10 @@ impl Cx<'_> {
                 simple(self, call, &[Ty::Str], &|a| format!("String({})", a[0]), Ty::Str)
             }
             ("String", "with_capacity") => {
-                simple(self, call, &[USIZE], &|_| "\"\"".into(), Ty::Str)
+                let (mut pre, ..) = arguments(self, &mut call.args, &[USIZE])?;
+                // What the browser has no use for is still computed.
+                pre.settle(self);
+                Ok(pre.finish("\"\"", Ty::Str))
             }
             ("Vec", "new") => Ok(V::new(
                 "[]",
@@ -1139,8 +1145,9 @@ impl Cx<'_> {
                     .unwrap_or_else(|| Ty::Vec(Box::new(Ty::Opaque("_".into())))),
             )),
             ("Vec", "with_capacity") => {
-                let _ = arguments(self, &mut call.args, &[USIZE])?;
-                Ok(V::new(
+                let (mut pre, ..) = arguments(self, &mut call.args, &[USIZE])?;
+                pre.settle(self);
+                Ok(pre.finish(
                     "[]",
                     expect
                         .filter(|ty| matches!(ty, Ty::Vec(_)))
@@ -1780,7 +1787,18 @@ impl Cx<'_> {
         let mut all = Seq::new();
         // The receiver is read first, and once: a by-value one into a
         // constant, so arguments read after it cannot change it.
+        // One that is `Copy` too, where it is taken whole.
+        let taken = match &ty {
+            Ty::Array(_) => matches!(method, "into_iter" | "map" | "into"),
+            Ty::Opt(_) | Ty::Res(..) => !call.args.is_empty(),
+            _ => false,
+        };
         let receiver = if ty.is_primitive() {
+            all.add_const(self, receiver)
+        } else if taken && self.module.is_copy(&ty) && reads_place(&call.receiver) {
+            let own = self.module.copies(&ty);
+            let receiver =
+                if own { receiver.map(|js| format!("rn.clone({js})")) } else { receiver };
             all.add_const(self, receiver)
         } else {
             all.add_once(self, receiver)
@@ -2226,6 +2244,13 @@ impl Cx<'_> {
                     }
                     _ => unknown(self, &Ty::Res(Box::new(ok), Box::new(err))),
                 }
+            }
+            // The browser has one list for both, and the array's `map` gives
+            // an array: made here, as Rust makes it.
+            Ty::Array(element) if method == "map" => {
+                let mapped = self.iter_method(all, &r, *element, false, method, turbofish, call, expect, span)?;
+                let item = mapped.ty.element().unwrap_or(Ty::Opaque("_".into()));
+                Ok(mapped.map(|js| format!("{js}.collect()")).typed(Ty::Array(Box::new(item))))
             }
             Ty::Vec(element) | Ty::Array(element) => self.vec_method(all, &r, *element, method, turbofish, call, expect, written, span),
             Ty::Iter(element, pulls) => self.iter_method(all, &r, *element, pulls, method, turbofish, call, expect, span),

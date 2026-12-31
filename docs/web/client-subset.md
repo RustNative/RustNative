@@ -330,7 +330,11 @@ statements (a `match`, a block, `v.pop()`) is evaluated in written order,
 and the operands before it are read into temporaries first, so a later
 side effect never changes an earlier operand. Struct fields are evaluated
 before `..base`, an assignment's value before its place, and a compound
-assignment of numbers its right side before the place it updates; `String
+assignment of numbers its right side before the place it updates (`self.n +=
+self.bump()` reads `self.n` after `bump`); an index is computed once and an
+array is read after its index; an argument the browser has no use for
+(`Vec::with_capacity(self.next())`) is still computed; and a `Copy` receiver
+is read before the arguments. `String
 +=` is `AddAssign::add_assign(&mut place, ..)`, a call, so it borrows (and
 indexes) the place first, then evaluates the right side.
 
@@ -400,6 +404,15 @@ refused, or mean what Rust means where it did not before:
   translator's own.** `list.contains(&x)` was always `true` in the browser,
   and a sort whose key function read a variable `k`, `keyed` or `i` read the
   translator's: the names it writes hold a `$` now, which no Rust name has.
+- **Different results, now Rust's (2026-12): what is done once, and when.**
+  `self.n += self.bump()` lost what `bump` did to `n`, and `self.part.b =
+  self.reset()` wrote into the part that `reset` had taken out; an index that
+  does something (`counts[queue.pop().unwrap()] += 1`) did it twice, on the
+  server too; `EdgeInsets::all(self.side())` called `side` four times, and
+  `Vec::with_capacity(self.next())` never; `self.chosen.unwrap_or(self.drop())`
+  read `chosen` after `drop`; `for cell in self.cells` over an array saw what
+  the loop wrote to it; `[1, 2].map(f)` gave no array. A `match` directly
+  inside another through a `&mut` was a module the browser did not load.
 - **`parse` is stricter than Rust (layer-solidity U41).** `parse` of an
   `i64`, `u64`, `isize` or `usize` past ±(2⁵³ − 1) is an `Err` ("number too
   large to fit in target type", or "too small") in both languages: the

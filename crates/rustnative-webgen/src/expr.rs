@@ -17,7 +17,7 @@ use syn::spanned::Spanned;
 
 use crate::compare::Written;
 use crate::emit::{string, unraw};
-use crate::ir::{Seq, V};
+use crate::ir::{Seq, V, simple_read};
 use crate::items::{Cx, FLOAT_SUFFIX, Shape, writable};
 use crate::refuse;
 use crate::ty::{FloatK, IntK, Ty, is_own, last_segment};
@@ -28,7 +28,7 @@ const RT: &str = "::rustnative_web::client::rt";
 
 /// `expr` without the parentheses around it, which a function argument
 /// does not need (and `unused_parens` would flag in the user's crate).
-fn bare(mut expr: &syn::Expr) -> &syn::Expr {
+pub(crate) fn bare(mut expr: &syn::Expr) -> &syn::Expr {
     while let syn::Expr::Paren(inner) = expr {
         expr = &inner.expr;
     }
@@ -664,7 +664,7 @@ impl Cx<'_> {
                 let value = self.expr(&mut assign.right, Some(&ty))?;
                 self.unify(&ty, &value.ty);
                 let mut seq = Seq::new();
-                let value = seq.add(self, value);
+                let value = seq.add_written(self, value, &place, false);
                 let place = seq.place(self, place);
                 Ok(seq.finish_statement(|operands| format!("{place} = {};", operands[value])))
             }
@@ -686,8 +686,19 @@ impl Cx<'_> {
                     return self.fail(span, &format!("indexing a {}", base.ty), "strings are indexed by bytes in Rust and by UTF-16 units in JavaScript");
                 };
                 let mut seq = Seq::new();
-                let base = seq.add(self, base);
-                let position = seq.add(self, position);
+                // An array is read after its index, which may put another in
+                // its place; a `Vec` is borrowed, and nothing can.
+                let late = matches!(base.ty, Ty::Array(_))
+                    && !base.has_statements()
+                    && simple_read(&base.js)
+                    && !simple_read(&position.js);
+                let (base, position) = if late {
+                    let position = seq.add_const(self, position);
+                    (seq.add(self, base), position)
+                } else {
+                    let base = seq.add(self, base);
+                    (base, seq.add(self, position))
+                };
                 let js = format!("rn.at({}, {})", seq.get(base), seq.get(position));
                 Ok(seq.finish(js, element))
             }
@@ -953,11 +964,14 @@ impl Cx<'_> {
                     return self.fail(span, "this index", "only a `Vec` is indexed in the subset");
                 };
                 let position = self.expr(&mut index.index, Some(&Ty::Int(IntK::Usize)))?;
+                // Read once, here: what is written may use the place twice,
+                // and a later index may change what this one reads.
                 let mut seq = Seq::new();
                 let base = seq.place(self, base);
                 let position = seq.add(self, position);
-                let js = format!("{base}[rn.idx({base}, {})]", seq.get(position));
-                Ok(seq.finish(js, *element))
+                let at = self.temp();
+                seq.statement(format!("const {at} = rn.idx({base}, {});", seq.get(position)));
+                Ok(seq.finish(format!("{base}[{at}]"), *element))
             }
             syn::Expr::MethodCall(_) | syn::Expr::Call(_) => {
                 // A `&mut` a call returns (`v.get_mut(0)`, unwrapped).
@@ -1145,8 +1159,21 @@ impl Cx<'_> {
                 let rhs = (*binary.right).clone();
                 let local = syn::Ident::new("__rn_rhs", span);
                 let kind_ty = self.kind_type(*kind, span);
-                let call = rt_call(name, &kind_ty, span, &[&left, &syn::parse_quote!(#local)]);
-                *expr = syn::parse_quote_spanned!(span=> { let #local = #rhs; #left = #call; });
+                if plain_place(&left) {
+                    let call = rt_call(name, &kind_ty, span, &[&left, &syn::parse_quote!(#local)]);
+                    *expr = syn::parse_quote_spanned!(span=> { let #local = #rhs; #left = #call; });
+                } else {
+                    // Its index may do something, so the place is found once.
+                    let left = bare(&left);
+                    let place = syn::Ident::new("__rn_place", span);
+                    let operands = [&syn::parse_quote!(*#place), &syn::parse_quote!(#local)];
+                    let call = rt_call(name, &kind_ty, span, &operands);
+                    *expr = syn::parse_quote_spanned!(span=> {
+                        let #local = #rhs;
+                        let #place = &mut #left;
+                        *#place = #call;
+                    });
+                }
             } else if !(matches!(ty, Ty::Float(_)) || ty == Ty::Str && name == "add") {
                 return self.fail(
                     span,
@@ -1160,7 +1187,7 @@ impl Cx<'_> {
                 let place = seq.place(self, place);
                 (place, seq.add(self, right))
             } else {
-                let right = seq.add(self, right);
+                let right = seq.add_written(self, right, &place, true);
                 (seq.place(self, place), right)
             };
             return Ok(seq.finish_statement(|operands| {
@@ -1452,7 +1479,8 @@ impl Cx<'_> {
             cases: arms.into_iter().collect(),
         });
         let (scrutinee, ty, through_mut) = self.scrutinee_of(&mut match_expr.expr, &any, span)?;
-        let label = format!("$m{}", self.temps);
+        // A name of its own: a match in this one may make no temporary.
+        let label = self.temp().replacen("$t", "$m", 1);
         self.w.open(&format!("{label}: {{"), Some(span));
         let mut result = Ty::Unit;
         for arm in &mut match_expr.arms {
@@ -1613,8 +1641,9 @@ impl Cx<'_> {
                     self.pop_scope();
                     return Ok(Ty::Unit);
                 }
-                let iterable = self.expr_ref(&mut looped.expr, None)?;
-                let iterable = self.own_const(&looped.expr, iterable);
+                // An array that is `Copy` is gone over as it was: the body
+                // may write into it.
+                let iterable = self.expr(&mut looped.expr, None)?;
                 // `for x in &mut v`: `x` is a `&mut` to each element.
                 let iterable = lent_each(iterable);
                 self.for_each(looped, iterable, &label, span)
@@ -2053,6 +2082,19 @@ pub fn mut_allowed(ty: &Ty) -> bool {
             other => item(other),
         },
         other => none(other),
+    }
+}
+
+/// Whether finding the place `expr` twice does nothing: a variable, or a
+/// field of one.
+fn plain_place(expr: &syn::Expr) -> bool {
+    match expr {
+        syn::Expr::Paren(inner) => plain_place(&inner.expr),
+        syn::Expr::Group(inner) => plain_place(&inner.expr),
+        syn::Expr::Field(field) => plain_place(&field.base),
+        syn::Expr::Unary(unary) => plain_place(&unary.expr),
+        syn::Expr::Path(_) => true,
+        _ => false,
     }
 }
 

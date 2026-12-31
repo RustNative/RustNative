@@ -118,6 +118,50 @@ pub fn simple_read(js: &str) -> bool {
             && js.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$' || c == '.'))
 }
 
+/// The functions of the runtime that only read, and are written most.
+const READING: &[&str] = &[
+    "rn.add",
+    "rn.at",
+    "rn.castFloat",
+    "rn.castInt",
+    "rn.checked",
+    "rn.clamp",
+    "rn.clone",
+    "rn.cmp",
+    "rn.div",
+    "rn.eq",
+    "rn.fixed",
+    "rn.float",
+    "rn.idx",
+    "rn.mul",
+    "rn.neg",
+    "rn.pad",
+    "rn.pow",
+    "rn.rem",
+    "rn.saturating",
+    "rn.sub",
+    "rn.trim",
+    "rn.unwrap",
+];
+
+/// Whether evaluating `js` certainly writes nothing: it calls only what is
+/// known to read, and holds no function that may be called.
+fn quiet(js: &str) -> bool {
+    let mut parts: Vec<&str> = js.split('(').collect();
+    // What follows the last bracket is not called.
+    parts.pop();
+    !js.contains("=>")
+        && parts.iter().all(|before| {
+            let called = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.');
+            let rest = before.trim_end_matches(called);
+            match before.strip_prefix(rest).unwrap_or(before) {
+                "" => !before.ends_with([')', ']']),
+                "String" | "Object.is" => true,
+                name => name.starts_with("Math.") || READING.contains(&name),
+            }
+        })
+}
+
 /// Operands in Rust's order (see the module docs).
 #[derive(Debug, Default)]
 pub struct Seq {
@@ -198,6 +242,20 @@ impl Seq {
             self.pre.push(format!("const {temp} = {operand};"));
         }
         index
+    }
+
+    /// Adds the value that is written to `place`, which Rust computes before
+    /// it finds the place: as its own constant, if it may write anything that
+    /// is read to find it.
+    pub fn add_written(&mut self, cx: &mut Cx<'_>, value: V, place: &V, updates: bool) -> usize {
+        // JavaScript finds the object, then the value, then writes; into a
+        // variable it writes at once.
+        let found_first = updates || place.js.contains(['.', '[']);
+        if found_first && !quiet(&value.js) {
+            self.add_const(cx, value)
+        } else {
+            self.add(cx, value)
+        }
     }
 
     /// Adds an assignable place, evaluated after every operand so far: its
