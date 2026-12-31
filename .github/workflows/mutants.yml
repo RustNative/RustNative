@@ -25,7 +25,6 @@ jobs:
     # Red where a mutant was not reached. The scores are the next job's.
     name: mutants (${{ matrix.crate }}, part ${{ matrix.part }})
     runs-on: ubuntu-latest
-    continue-on-error: true
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -34,20 +33,20 @@ jobs:
         include:
           - { crate: types, part: 0/1 }
           - { crate: update, part: 0/1 }
-          - { crate: i18n, part: 0/2 }
-          - { crate: i18n, part: 1/2 }
+          - { crate: i18n, part: 0/3 }
+          - { crate: i18n, part: 1/3 }
+          - { crate: i18n, part: 2/3 }
           - { crate: markup, part: 0/2 }
           - { crate: markup, part: 1/2 }
           - { crate: style, part: 0/3 }
           - { crate: style, part: 1/3 }
           - { crate: style, part: 2/3 }
-          - { crate: server, part: 0/7 }
-          - { crate: server, part: 1/7 }
-          - { crate: server, part: 2/7 }
-          - { crate: server, part: 3/7 }
-          - { crate: server, part: 4/7 }
-          - { crate: server, part: 5/7 }
-          - { crate: server, part: 6/7 }
+          - { crate: server, part: 0/6 }
+          - { crate: server, part: 1/6 }
+          - { crate: server, part: 2/6 }
+          - { crate: server, part: 3/6 }
+          - { crate: server, part: 4/6 }
+          - { crate: server, part: 5/6 }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -90,7 +89,6 @@ jobs:
     needs: mutants-weekly
     if: "!cancelled()"
     runs-on: ubuntu-latest
-    continue-on-error: true
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -107,9 +105,9 @@ jobs:
             python3 -I tools/gate/mutants.py "$1" parts/mutants-"$1"-* --parts "$2" "${@:3}" | tee -a "$GITHUB_STEP_SUMMARY" || code=1
           }
           score update 1 --least 90
-          score server 7 --least 90
+          score server 6 --least 90
           score types 1
-          score i18n 2
+          score i18n 3
           score markup 2
           score style 3
           exit $code
