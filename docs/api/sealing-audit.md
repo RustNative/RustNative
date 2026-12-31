@@ -17,9 +17,7 @@ supertrait, then remove its row (`--update`).
 
 | Item | Kind | Decision | Why |
 |---|---|---|---|
-| `rustnative_android::MapperMode` | enum | pending |  |
-| `rustnative_android::MapperTarget` | enum | pending |  |
-| `rustnative_android::Ownership` | enum | pending |  |
+| `rustnative_android::Ownership` | enum | exhaustive | closed: one or the other, there is no third |
 | `rustnative_components::behaviour::DateSegment` | enum | exhaustive | closed: a date has a year, a month and a day |
 | `rustnative_conformance::gaps::Kind` | enum | exhaustive | closed: the platform cannot, or the harness does not yet |
 | `rustnative_conformance::host::ConformanceHost` | trait | pending |  |
