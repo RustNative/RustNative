@@ -702,14 +702,19 @@ impl Events {
         unsafe extern "system" fn hear(
             _: HWINEVENTHOOK,
             event: u32,
-            _: HWND,
+            hwnd: HWND,
             object: i32,
             _: i32,
             _: u32,
             _: u32,
         ) {
             // Each event, and what of a window it is about.
-            EVENTS.with_borrow_mut(|events| events.push((event, object)));
+            super::message_loop::guarded(
+                "test listener",
+                hwnd,
+                || (),
+                || EVENTS.with_borrow_mut(|events| events.push((event, object))),
+            );
         }
         EVENTS.with_borrow_mut(Vec::clear);
         let events = EVENT_OBJECT_CREATE..=EVENT_OBJECT_LOCATIONCHANGE;
