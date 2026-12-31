@@ -68,7 +68,7 @@ async fn a_revision_on_another_machine_is_refused_unless_plain_http_is_allowed()
         assert!(said.contains(&address.ip().to_string()), "{said}");
         assert!(said.contains("allow_plain_http"), "{said}");
     }
-    assert_eq!(adapter.status().revisions, [], "it is refused before any visitor comes");
+    assert_eq!(adapter.status().unwrap().revisions, [], "it is refused before any visitor comes");
     adapter.deploy(local).await.unwrap();
     adapter
         .deploy(Revision { name: "six".into(), address: "[::1]:9".parse().unwrap() })
@@ -119,7 +119,7 @@ async fn revisions_are_previewed_promoted_by_percentage_and_rolled_back() {
     for n in 0..20 {
         assert_eq!(served_by(&adapter, client(n), None).await, "r1", "rolled back");
     }
-    assert_eq!(adapter.status().weights.get("r1"), Some(&100));
+    assert_eq!(adapter.status().unwrap().weights.get("r1"), Some(&100));
 }
 
 // Review of server and sync, 6: promoting the revision that already had the
@@ -131,12 +131,12 @@ async fn every_client_is_served_at_every_step_of_a_promotion() {
     let refused = adapter.promote("r1", 40).await.unwrap_err();
     assert_eq!(refused, DeployError::NoOther(60));
     assert!(refused.to_string().contains("the remaining 60% of clients"), "{refused}");
-    assert_eq!(adapter.status().weights.get("r1"), Some(&100), "and nothing was changed");
+    assert_eq!(adapter.status().unwrap().weights.get("r1"), Some(&100), "and nothing was changed");
 
     adapter.deploy(revision("r2").await).await.unwrap();
     for percent in [10, 50, 60, 80, 100, 70, 0, 100] {
         adapter.promote("r2", percent).await.unwrap();
-        let weights = adapter.status().weights;
+        let weights = adapter.status().unwrap().weights;
         assert_eq!(weights.values().map(|weight| u32::from(*weight)).sum::<u32>(), 100);
         assert_eq!(weights.get("r2"), Some(&percent));
         for n in 0..200 {
@@ -144,12 +144,12 @@ async fn every_client_is_served_at_every_step_of_a_promotion() {
         }
     }
     adapter.rollback().await.unwrap();
-    assert_eq!(adapter.status().weights.get("r1"), Some(&100), "back to the other one");
+    assert_eq!(adapter.status().unwrap().weights.get("r1"), Some(&100), "back to the other one");
 
     // The one that serves most, and that a rollback goes to, takes more.
     adapter.promote("r2", 10).await.unwrap();
     adapter.promote("r1", 95).await.unwrap();
-    let weights = adapter.status().weights;
+    let weights = adapter.status().unwrap().weights;
     assert_eq!((weights.get("r1"), weights.get("r2")), (Some(&95), Some(&5)));
 }
 
@@ -162,7 +162,7 @@ async fn a_rollback_never_goes_to_a_canary_that_was_given_up() {
         adapter.promote("r2", canary).await.unwrap();
         adapter.promote("r1", taken_back).await.unwrap();
         adapter.rollback().await.unwrap();
-        let weights = adapter.status().weights;
+        let weights = adapter.status().unwrap().weights;
         assert_eq!(weights.get("r1"), Some(&100), "{canary}, then {taken_back}: {weights:?}");
     }
 
@@ -170,7 +170,7 @@ async fn a_rollback_never_goes_to_a_canary_that_was_given_up() {
     adapter.promote("r2", 100).await.unwrap();
     adapter.promote("r1", 100).await.unwrap();
     adapter.rollback().await.unwrap();
-    assert_eq!(adapter.status().weights.get("r2"), Some(&100));
+    assert_eq!(adapter.status().unwrap().weights.get("r2"), Some(&100));
 }
 
 /// Any client of the public proxy could otherwise reach a revision nobody
@@ -265,7 +265,7 @@ async fn the_control_api_drives_the_same_adapter() {
         )
         .await;
     assert!(localhost.status().is_success(), "localhost names the same listener");
-    assert_eq!(adapter.status().revisions, vec![r1]);
+    assert_eq!(adapter.status().unwrap().revisions, vec![r1]);
 }
 
 /// The attack: a page on any origin posts `text/plain` (no preflight) to
@@ -322,7 +322,7 @@ async fn a_cross_site_page_cannot_redirect_the_deployment() {
         let answer = control.handle(request.body(Bytes::new()).unwrap(), None).await;
         assert_eq!(answer.status(), http::StatusCode::FORBIDDEN, "{lines:?}");
     }
-    assert_eq!(adapter.status(), rustnative_server::deploy::DeploymentStatus::default());
+    assert_eq!(adapter.status().unwrap(), rustnative_server::deploy::DeploymentStatus::default());
 }
 
 #[tokio::test]
@@ -341,7 +341,7 @@ async fn the_control_api_needs_this_run_s_token() {
     assert_eq!(control.handle(wrong, None).await.status(), http::StatusCode::UNAUTHORIZED);
     let status = to_control("GET", "/status", &host, None).body(Bytes::new()).unwrap();
     assert_eq!(control.handle(status, None).await.status(), http::StatusCode::UNAUTHORIZED);
-    assert_eq!(adapter.status().revisions, Vec::new());
+    assert_eq!(adapter.status().unwrap().revisions, Vec::new());
 }
 
 /// DNS rebinding: a page whose name now resolves to 127.0.0.1 still sends

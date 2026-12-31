@@ -110,8 +110,8 @@ struct AdaAlone;
 
 impl Policy<String> for AdaAlone {
     const NAME: &'static str = "ada";
-    fn allows(principal: &String, _: &RequestContext) -> bool {
-        principal == "ada"
+    fn allows(principal: &String, _: &RequestContext) -> Result<bool, ServerError> {
+        Ok(principal == "ada")
     }
 }
 

@@ -21,7 +21,7 @@ use rustnative_server::auth::session::{Session, Sessions};
 use rustnative_server::auth::token::TokenSigner;
 use rustnative_server::auth::{Authentication, PRINCIPAL_KEY, Policy, Principal};
 use rustnative_server::config::Secret;
-use rustnative_server::{AppService, RequestContext, ServerApp, get, post};
+use rustnative_server::{AppService, RequestContext, ServerApp, ServerError, get, post};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -35,8 +35,8 @@ struct Admins;
 
 impl Policy<User> for Admins {
     const NAME: &'static str = "admins";
-    fn allows(user: &User, _: &RequestContext) -> bool {
-        user.admin
+    fn allows(user: &User, _: &RequestContext) -> Result<bool, ServerError> {
+        Ok(user.admin)
     }
 }
 
@@ -404,7 +404,7 @@ fn a_passkey_key_that_is_not_es256_on_p256_is_refused() {
     let passkeys = Passkeys::new("example.com", "https://example.com");
     let register = |algorithm| {
         let session = Session::default();
-        let challenge = passkeys.start_registration(&session, b"ada");
+        let challenge = passkeys.start_registration(&session, b"ada").unwrap();
         let client = client_data("webauthn.create", &challenge);
         passkeys.register(&session, b"ada", &client, &attestation(algorithm, &point)).is_ok()
     };
@@ -422,8 +422,9 @@ fn a_passkey_key_that_is_not_es256_on_p256_is_refused() {
 fn an_unknown_challenge_s_refusal_names_the_shared_store() {
     let passkeys = Passkeys::new("example.com", "https://example.com");
     let session = Session::default();
-    let elsewhere =
-        Passkeys::new("example.com", "https://example.com").start_registration(&session, b"ada");
+    let elsewhere = Passkeys::new("example.com", "https://example.com")
+        .start_registration(&session, b"ada")
+        .unwrap();
     let key = SigningKey::from_slice(&[3; 32]).unwrap();
     let point = key.verifying_key().to_sec1_point(false);
     let client = client_data("webauthn.create", &elsewhere);
@@ -472,19 +473,19 @@ fn a_passkey_registers_then_signs_in_once_per_counter() {
 
     // Registration: authData with the attested credential and its COSE key.
     let attestation = attestation([2, -7, 1], &point);
-    let challenge = passkeys.start_registration(&session, b"ada");
+    let challenge = passkeys.start_registration(&session, b"ada").unwrap();
     let client = client_data("webauthn.create", &challenge);
     let mut credential = passkeys.register(&session, b"ada", &client, &attestation).unwrap();
     assert_eq!(credential.id, b"cred");
-    drop(passkeys.start_registration(&session, b"ada"));
+    passkeys.start_registration(&session, b"ada").unwrap();
     let other = client_data("webauthn.create", "other");
     assert_eq!(
         passkeys.register(&session, b"ada", &other, &attestation),
-        Err(PasskeyError("challenge"))
+        Err(PasskeyError::Refused("challenge"))
     );
 
     let mut sign_in = |flags: u8, count: u32, spoil: bool| {
-        let challenge = passkeys.start_sign_in(&session, Some(b"ada"));
+        let challenge = passkeys.start_sign_in(&session, Some(b"ada")).unwrap();
         let client = client_data("webauthn.get", &challenge);
         let mut signed = Signed::new(&key, flags, count, client);
         if spoil {
@@ -497,12 +498,15 @@ fn a_passkey_registers_then_signs_in_once_per_counter() {
     assert_eq!(sign_in(0x05, 1, false), Ok(1));
     assert_eq!(
         sign_in(0x05, 1, false),
-        Err(PasskeyError("counter went backwards: a cloned authenticator"))
+        Err(PasskeyError::Refused("counter went backwards: a cloned authenticator"))
     );
-    assert_eq!(sign_in(0x05, 2, true), Err(PasskeyError("signature")));
-    assert_eq!(sign_in(0x01, 3, false), Err(PasskeyError("user not verified")));
+    assert_eq!(sign_in(0x05, 2, true), Err(PasskeyError::Refused("signature")));
+    assert_eq!(sign_in(0x01, 3, false), Err(PasskeyError::Refused("user not verified")));
     // Backed up without being eligible to be: no authenticator says so.
-    assert_eq!(sign_in(0x15, 4, false), Err(PasskeyError("backed up, but not eligible to be")));
+    assert_eq!(
+        sign_in(0x15, 4, false),
+        Err(PasskeyError::Refused("backed up, but not eligible to be"))
+    );
     assert_eq!(sign_in(0x1d, 5, false), Ok(5), "a synced passkey");
 }
 
@@ -515,7 +519,7 @@ fn a_synced_passkey_s_assertion_cannot_be_replayed() {
     let passkeys = Passkeys::new("example.com", "https://example.com");
     let mut credential = credential(&key);
     let session = Session::default();
-    let challenge = passkeys.start_sign_in(&session, None);
+    let challenge = passkeys.start_sign_in(&session, None).unwrap();
     // The cookie from before the sign-in, sent again after it.
     let kept: serde_json::Value = session.get("passkey").unwrap();
     let signed = Signed::new(&key, 0x05, 0, client_data("webauthn.get", &challenge));
@@ -526,7 +530,7 @@ fn a_synced_passkey_s_assertion_cannot_be_replayed() {
     let replayed = passkeys.verify(&session, b"ada", &mut credential, &assertion).unwrap_err();
     assert!(replayed.to_string().contains("already used"), "{replayed}");
     let never = passkeys.verify(&Session::default(), b"ada", &mut credential, &assertion);
-    assert_eq!(never, Err(PasskeyError("no ceremony was started in this session")));
+    assert_eq!(never, Err(PasskeyError::Refused("no ceremony was started in this session")));
 }
 
 /// Starts a ceremony, and returns its challenge.
@@ -543,10 +547,10 @@ fn a_passkey_challenge_is_for_one_session_one_ceremony_and_one_person() {
     let passkeys = Passkeys::new("example.com", "https://example.com");
     let point = key.verifying_key().to_sec1_point(false);
     let attestation = attestation([2, -7, 1], &point);
-    let register: Start = |passkeys, session| passkeys.start_registration(session, b"ada");
-    let ada: Start = |passkeys, session| passkeys.start_sign_in(session, Some(b"ada"));
-    let anyone: Start = |passkeys, session| passkeys.start_sign_in(session, None);
-    let someone_elses = Err(PasskeyError("the credential is someone else's"));
+    let register: Start = |passkeys, session| passkeys.start_registration(session, b"ada").unwrap();
+    let ada: Start = |passkeys, session| passkeys.start_sign_in(session, Some(b"ada")).unwrap();
+    let anyone: Start = |passkeys, session| passkeys.start_sign_in(session, None).unwrap();
+    let someone_elses = Err(PasskeyError::Refused("the credential is someone else's"));
     let cases: [Ceremony<'_>; 8] = [
         ("as asked", ada, b"ada", None, Ok(())),
         ("named by the authenticator", anyone, b"ada", Some(b"ada"), Ok(())),
@@ -556,12 +560,18 @@ fn a_passkey_challenge_is_for_one_session_one_ceremony_and_one_person() {
             register,
             b"ada",
             None,
-            Err(PasskeyError("the challenge was issued for another ceremony")),
+            Err(PasskeyError::Refused("the challenge was issued for another ceremony")),
         ),
         ("another's passkey", ada, b"grace", None, someone_elses.clone()),
         ("another's handle", ada, b"ada", Some(b"grace"), someone_elses.clone()),
         ("an owner nobody named", anyone, b"ada", Some(b"grace"), someone_elses),
-        ("nobody", anyone, b"ada", None, Err(PasskeyError("nothing says who is signing in"))),
+        (
+            "nobody",
+            anyone,
+            b"ada",
+            None,
+            Err(PasskeyError::Refused("nothing says who is signing in")),
+        ),
     ];
     for (what, start, owner, handle, expected) in cases {
         let session = Session::default();
@@ -581,7 +591,7 @@ fn a_passkey_challenge_is_for_one_session_one_ceremony_and_one_person() {
         let client = client_data("webauthn.create", &start(&passkeys, &session));
         assert_eq!(
             passkeys.register(&session, user, &client, &attestation),
-            Err(PasskeyError(expected)),
+            Err(PasskeyError::Refused(expected)),
             "{what}"
         );
     }
@@ -594,7 +604,7 @@ fn a_passkey_challenge_is_for_one_session_one_ceremony_and_one_person() {
     let signed = Signed::new(&key, 0x05, 0, framed.into_bytes());
     let verified =
         passkeys.verify(&session, b"ada", &mut credential(&key), &signed.assertion(None));
-    assert_eq!(verified, Err(PasskeyError("origin")));
+    assert_eq!(verified, Err(PasskeyError::Refused("origin")));
 }
 
 // L9-F5: whichever answer comes last, a signed-out session stays signed

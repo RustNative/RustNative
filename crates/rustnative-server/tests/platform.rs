@@ -497,8 +497,8 @@ struct Staff {
 struct Admins;
 impl Policy<Staff> for Admins {
     const NAME: &'static str = "admins";
-    fn allows(staff: &Staff, _: &RequestContext) -> bool {
-        staff.admin
+    fn allows(staff: &Staff, _: &RequestContext) -> Result<bool, ServerError> {
+        Ok(staff.admin)
     }
 }
 

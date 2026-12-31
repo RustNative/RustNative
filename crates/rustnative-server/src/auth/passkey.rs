@@ -54,6 +54,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::session::Session;
+use crate::response::ServerError;
 
 /// A registered credential, to store with its user.
 ///
@@ -109,27 +110,60 @@ impl From<Stored> for Credential {
     }
 }
 
-/// Why a ceremony was refused.
+/// Why a ceremony did not start, or did not finish. Nobody is signed in or
+/// registered by one that ends so.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PasskeyError(pub &'static str);
+#[non_exhaustive]
+pub enum PasskeyError {
+    /// What the browser sent does not check out.
+    Refused(&'static str),
+    /// The [`ChallengeStore`] could not be asked, so nobody knows whether the
+    /// ceremony is right. Answer it as the failure it is, not as a refusal:
+    /// the person did nothing wrong, and starts again.
+    Store(ServerError),
+}
 
 impl std::fmt::Display for PasskeyError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "passkey refused: {}", self.0)
+        match self {
+            Self::Refused(reason) => write!(formatter, "passkey refused: {reason}"),
+            Self::Store(error) => write!(formatter, "the passkey challenges' store: {error}"),
+        }
     }
 }
 
-impl std::error::Error for PasskeyError {}
+impl std::error::Error for PasskeyError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Refused(_) => None,
+            Self::Store(error) => Some(error),
+        }
+    }
+}
 
 /// Where issued challenges are remembered until used, so each is accepted
 /// once (see the module documentation for why the session cannot hold
 /// them).
+///
+/// Both are asked on the thread of the handler that calls [`Passkeys`], and
+/// neither is async. A store that waits for a database or a network holds that
+/// thread up: call `Passkeys` inside `tokio::task::spawn_blocking` then, with
+/// a clone of the [`Session`].
 pub trait ChallengeStore: Send + Sync {
     /// Records `challenge` as issued, valid for `lifetime`.
-    fn issue(&self, challenge: &str, lifetime: Duration);
+    ///
+    /// # Errors
+    ///
+    /// It could not be recorded: the ceremony does not start.
+    fn issue(&self, challenge: &str, lifetime: Duration) -> Result<(), ServerError>;
     /// Consumes `challenge`: `true` exactly once for an issued, unexpired
     /// challenge, `false` for anything else.
-    fn take(&self, challenge: &str) -> bool;
+    ///
+    /// # Errors
+    ///
+    /// It could not be asked, or not be used up. Nobody is signed in then: a
+    /// challenge that stays unused could be answered twice.
+    fn take(&self, challenge: &str) -> Result<bool, ServerError>;
 }
 
 /// Challenges remembered in this process — right for one server instance.
@@ -170,14 +204,15 @@ impl Issued {
 }
 
 impl ChallengeStore for MemoryChallenges {
-    fn issue(&self, challenge: &str, lifetime: Duration) {
+    fn issue(&self, challenge: &str, lifetime: Duration) -> Result<(), ServerError> {
         let mut issued = self.issued.lock().unwrap_or_else(PoisonError::into_inner);
         issued.add(challenge, Instant::now(), lifetime, CHALLENGES);
+        Ok(())
     }
 
-    fn take(&self, challenge: &str) -> bool {
+    fn take(&self, challenge: &str) -> Result<bool, ServerError> {
         let mut issued = self.issued.lock().unwrap_or_else(PoisonError::into_inner);
-        issued.expires.remove(challenge).is_some_and(|expires| expires > Instant::now())
+        Ok(issued.expires.remove(challenge).is_some_and(|expires| expires > Instant::now()))
     }
 }
 
@@ -255,7 +290,17 @@ const BACKED_UP: u8 = 0x10;
 const ATTESTED: u8 = 0x40;
 
 fn fail<T>(reason: &'static str) -> Result<T, PasskeyError> {
-    Err(PasskeyError(reason))
+    Err(PasskeyError::Refused(reason))
+}
+
+/// The store's own error, also in the log: an application may answer every
+/// error of a ceremony alike.
+fn unasked(error: ServerError) -> PasskeyError {
+    rustnative_core::log::error(&format!(
+        "rustnative-server: the store of passkey challenges could not be asked, so the ceremony \
+         is over: {error}"
+    ));
+    PasskeyError::Store(error)
 }
 
 impl Passkeys {
@@ -291,20 +336,32 @@ impl Passkeys {
         self
     }
 
-    fn start(&self, session: &Session, purpose: Purpose, user: Option<&[u8]>) -> String {
+    fn start(
+        &self,
+        session: &Session,
+        purpose: Purpose,
+        user: Option<&[u8]>,
+    ) -> Result<String, PasskeyError> {
         let challenge = crate::security::random_token(32);
-        self.challenges.issue(&challenge, self.lifetime);
+        self.challenges.issue(&challenge, self.lifetime).map_err(unasked)?;
         let user = user.map(<[u8]>::to_vec);
         session.set(PENDING, &Pending { challenge: challenge.clone(), purpose, user });
-        challenge
+        Ok(challenge)
     }
 
     /// Starts registering a passkey for `user` (the handle your passkeys
     /// are created with, `user.id`), who must be the person signed in.
     /// Returns the challenge, base64url, to send to the browser. One
     /// [`Self::register`] in this session accepts it, within its lifetime.
-    #[must_use]
-    pub fn start_registration(&self, session: &Session, user: &[u8]) -> String {
+    ///
+    /// # Errors
+    ///
+    /// [`PasskeyError::Store`]: the challenge could not be recorded.
+    pub fn start_registration(
+        &self,
+        session: &Session,
+        user: &[u8],
+    ) -> Result<String, PasskeyError> {
         self.start(session, Purpose::Register, Some(user))
     }
 
@@ -312,8 +369,15 @@ impl Passkeys {
     /// after a password must), or of whoever the authenticator names.
     /// Returns the challenge, base64url, to send to the browser. One
     /// [`Self::verify`] in this session accepts it, within its lifetime.
-    #[must_use]
-    pub fn start_sign_in(&self, session: &Session, user: Option<&[u8]>) -> String {
+    ///
+    /// # Errors
+    ///
+    /// [`PasskeyError::Store`]: the challenge could not be recorded.
+    pub fn start_sign_in(
+        &self,
+        session: &Session,
+        user: Option<&[u8]>,
+    ) -> Result<String, PasskeyError> {
         self.start(session, Purpose::SignIn, user)
     }
 
@@ -326,12 +390,13 @@ impl Passkeys {
         purpose: Purpose,
         client_data: &[u8],
     ) -> Result<Option<Vec<u8>>, PasskeyError> {
-        let pending: Pending =
-            session.get(PENDING).ok_or(PasskeyError("no ceremony was started in this session"))?;
+        let pending: Pending = session
+            .get(PENDING)
+            .ok_or(PasskeyError::Refused("no ceremony was started in this session"))?;
         // Spent now, whatever happens next: a replayed or repeated ceremony
         // fails here, whatever cookie comes with it.
         session.remove(PENDING);
-        if !self.challenges.take(&pending.challenge) {
+        if !self.challenges.take(&pending.challenge).map_err(unasked)? {
             return fail(
                 "challenge not issued here, already used, or expired (several instances must \
                  share one ChallengeStore)",
@@ -340,8 +405,8 @@ impl Passkeys {
         if pending.purpose != purpose {
             return fail("the challenge was issued for another ceremony");
         }
-        let data: ClientData =
-            serde_json::from_slice(client_data).map_err(|_| PasskeyError("client data"))?;
+        let data: ClientData = serde_json::from_slice(client_data)
+            .map_err(|_| PasskeyError::Refused("client data"))?;
         let kind = match purpose {
             Purpose::Register => "webauthn.create",
             Purpose::SignIn => "webauthn.get",
@@ -395,7 +460,8 @@ impl Passkeys {
     ///
     /// # Errors
     ///
-    /// Anything that does not check out.
+    /// Anything that does not check out, and [`PasskeyError::Store`] when
+    /// that could not be found out.
     pub fn register(
         &self,
         session: &Session,
@@ -406,11 +472,12 @@ impl Passkeys {
         if self.finish(session, Purpose::Register, client_data)?.as_deref() != Some(user) {
             return fail("the registration was started for someone else");
         }
-        let (object, _) = cbor::read(attestation_object).ok_or(PasskeyError("attestation"))?;
+        let (object, _) =
+            cbor::read(attestation_object).ok_or(PasskeyError::Refused("attestation"))?;
         let auth_data = object
             .get_text("authData")
             .and_then(cbor::Value::bytes)
-            .ok_or(PasskeyError("authData"))?;
+            .ok_or(PasskeyError::Refused("authData"))?;
         let (flags, sign_count) = self.check_authenticator(auth_data)?;
         if flags & ATTESTED == 0 || auth_data.len() < 55 {
             return fail("no credential");
@@ -420,7 +487,7 @@ impl Passkeys {
             return fail("credential id");
         }
         let id_end = 55 + id_length;
-        let id = auth_data.get(55..id_end).ok_or(PasskeyError("credential id"))?.to_vec();
+        let id = auth_data.get(55..id_end).ok_or(PasskeyError::Refused("credential id"))?.to_vec();
         let public_key = cose_key(&auth_data[id_end..])?;
         Ok(Credential { id, public_key, sign_count })
     }
@@ -434,7 +501,8 @@ impl Passkeys {
     ///
     /// Anything that does not check out, including a credential that is
     /// not the person's the sign-in was started for, and a counter that did
-    /// not move forward.
+    /// not move forward; and [`PasskeyError::Store`] when that could not be
+    /// found out.
     pub fn verify(
         &self,
         session: &Session,
@@ -452,11 +520,12 @@ impl Passkeys {
         }
         let (_, sign_count) = self.check_authenticator(auth_data)?;
         let key = VerifyingKey::from_sec1_bytes(&credential.public_key)
-            .map_err(|_| PasskeyError("stored key"))?;
-        let signature = Signature::from_der(signature).map_err(|_| PasskeyError("signature"))?;
+            .map_err(|_| PasskeyError::Refused("stored key"))?;
+        let signature =
+            Signature::from_der(signature).map_err(|_| PasskeyError::Refused("signature"))?;
         let mut signed = auth_data.to_vec();
         signed.extend_from_slice(&Sha256::digest(client_data));
-        key.verify(&signed, &signature).map_err(|_| PasskeyError("signature"))?;
+        key.verify(&signed, &signature).map_err(|_| PasskeyError::Refused("signature"))?;
         if (sign_count != 0 || credential.sign_count != 0) && sign_count <= credential.sign_count {
             return fail("counter went backwards: a cloned authenticator");
         }
@@ -472,14 +541,14 @@ impl Passkeys {
     pub fn decode(text: &str) -> Result<Vec<u8>, PasskeyError> {
         base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(text.trim_end_matches('='))
-            .map_err(|_| PasskeyError("base64"))
+            .map_err(|_| PasskeyError::Refused("base64"))
     }
 }
 
 /// The COSE key at the start of `input`, as an uncompressed SEC1 point:
 /// kty 2 (EC2), alg -7 (ES256), crv 1 (P-256), x -2, y -3.
 pub(crate) fn cose_key(input: &[u8]) -> Result<Vec<u8>, PasskeyError> {
-    let (key, _) = cbor::read(input).ok_or(PasskeyError("public key"))?;
+    let (key, _) = cbor::read(input).ok_or(PasskeyError::Refused("public key"))?;
     let is = |label: i64, value: i64| key.get_int(label).and_then(cbor::Value::int) == Some(value);
     if !is(1, 2) || !is(3, -7) || !is(-1, 1) {
         return fail("only ES256 credentials");
@@ -490,10 +559,10 @@ pub(crate) fn cose_key(input: &[u8]) -> Result<Vec<u8>, PasskeyError> {
             .get_int(label)
             .and_then(cbor::Value::bytes)
             .filter(|bytes| bytes.len() == 32)
-            .ok_or(PasskeyError(name))?;
+            .ok_or(PasskeyError::Refused(name))?;
         public_key.extend_from_slice(coordinate);
     }
-    VerifyingKey::from_sec1_bytes(&public_key).map_err(|_| PasskeyError("public key"))?;
+    VerifyingKey::from_sec1_bytes(&public_key).map_err(|_| PasskeyError::Refused("public key"))?;
     Ok(public_key)
 }
 

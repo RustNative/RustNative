@@ -143,7 +143,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::Secret;
 use crate::request::RequestContext;
-use crate::response::Response;
+use crate::response::{Response, ServerError};
 
 pub use rustnative_core::services::{IDEMPOTENCY_KEY, OWNER, SIGNED_OUT};
 
@@ -223,6 +223,11 @@ pub enum Outcome {
 /// A store never refuses a write for want of room: a live call always
 /// runs. When it must make room it forgets the oldest keys of the heaviest
 /// `bucket` (and says so with [`Claim::Run`]'s `forgot`).
+///
+/// Both methods are called on the request's own task, and neither is async. A
+/// store that waits for a database or a network holds up the other requests of
+/// that thread: keep the wait short, with a time limit of its own, and on a
+/// runtime of several threads do it inside `tokio::task::block_in_place`.
 pub trait DeferredStore: Send + Sync {
     /// Claims `key` of `owner` for a write whose method, path, and body
     /// hash to `fingerprint`. `bucket` is who the key counts against when
@@ -238,11 +243,31 @@ pub trait DeferredStore: Send + Sync {
     /// answer [`Claim::Interrupted`], never [`Claim::Run`], for the write
     /// may have had its effect. [`MemoryStore`], the only store shipped, dies
     /// with its process, and its claims with it, so it lets none lapse.
-    fn claim(&self, owner: &str, bucket: &str, key: &str, fingerprint: [u8; 32]) -> Claim;
+    ///
+    /// # Errors
+    ///
+    /// It could not be asked, so nobody knows whether the write ran before.
+    /// It does not run now: the client gets `503` with `Retry-After`, which
+    /// is no answer to the write, so a queued one stays queued. The error is
+    /// logged, and its status and text are not sent. Never answer
+    /// [`Claim::Run`] for it, or a payment is made twice.
+    fn claim(
+        &self,
+        owner: &str,
+        bucket: &str,
+        key: &str,
+        fingerprint: [u8; 32],
+    ) -> Result<Claim, ServerError>;
 
     /// Settles a key this store answered [`Claim::Run`] for. One that lapsed
     /// meanwhile may take the outcome after all.
-    fn settle(&self, owner: &str, key: &str, outcome: Outcome);
+    ///
+    /// # Errors
+    ///
+    /// It could not be recorded, which is logged. The write has ended and its
+    /// client is answered all the same; the key stays claimed until the claim
+    /// lapses, and a repeat is told what [`Self::claim`] then says.
+    fn settle(&self, owner: &str, key: &str, outcome: Outcome) -> Result<(), ServerError>;
 }
 
 /// The bounds of a [`MemoryStore`].
@@ -530,16 +555,22 @@ impl Record {
 }
 
 impl DeferredStore for MemoryStore {
-    fn claim(&self, owner: &str, bucket: &str, key: &str, fingerprint: [u8; 32]) -> Claim {
-        self.claim_at(Instant::now(), owner, bucket, key, fingerprint)
+    fn claim(
+        &self,
+        owner: &str,
+        bucket: &str,
+        key: &str,
+        fingerprint: [u8; 32],
+    ) -> Result<Claim, ServerError> {
+        Ok(self.claim_at(Instant::now(), owner, bucket, key, fingerprint))
     }
 
-    fn settle(&self, owner: &str, key: &str, outcome: Outcome) {
+    fn settle(&self, owner: &str, key: &str, outcome: Outcome) -> Result<(), ServerError> {
         let mut record = self.record.lock().unwrap_or_else(PoisonError::into_inner);
         let id = (owner.to_owned(), key.to_owned());
         let seq = match record.entries.get(&id) {
             Some(Entry { slot: Slot::Running, seq, .. }) => *seq,
-            _ => return,
+            _ => return Ok(()),
         };
         let slot = match outcome {
             Outcome::Released => Slot::Released,
@@ -560,6 +591,7 @@ impl DeferredStore for MemoryStore {
             entry.slot = slot;
         }
         record.set_settled(seq);
+        Ok(())
     }
 }
 
@@ -661,6 +693,20 @@ pub fn fingerprint(method: &str, path: &str, query: &str, body: &[u8]) -> [u8; 3
     }
     hash.update(body);
     hash.finalize().into()
+}
+
+/// The answer when the store could not say whether the write ran before: not
+/// an answer to the write, so the client keeps it and tries again, whatever
+/// status the store's error has.
+pub(crate) fn unclaimed(error: &ServerError) -> Response {
+    rustnative_core::log::error(&format!(
+        "rustnative-server: deferred writes: the store could not be asked for a write's key, so \
+         the write did not run: {error}"
+    ));
+    let mut response =
+        json(StatusCode::SERVICE_UNAVAILABLE, "this write did not run: try again later");
+    response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+    response
 }
 
 /// The answer to a claim that does not run.
@@ -770,7 +816,12 @@ impl Settle {
 impl Drop for Settle {
     fn drop(&mut self) {
         let outcome = std::mem::replace(&mut self.outcome, Outcome::Interrupted);
-        self.store.settle(&self.owner, &self.key, outcome);
+        if let Err(error) = self.store.settle(&self.owner, &self.key, outcome) {
+            rustnative_core::log::error(&format!(
+                "rustnative-server: deferred writes: the store could not record how a write \
+                 ended, so its key stays claimed until that lapses: {error}"
+            ));
+        }
     }
 }
 
@@ -809,7 +860,7 @@ mod tests {
         let run = |at: Instant, key: &str| {
             let claim = store.claim_at(at, "o", "b", key, [0; 32]);
             if matches!(claim, Claim::Run { .. }) {
-                store.settle("o", key, Outcome::Interrupted);
+                store.settle("o", key, Outcome::Interrupted).unwrap();
             }
             claim
         };
@@ -831,13 +882,16 @@ mod tests {
 
     /// Claims `key` in `bucket` (its own owner) and settles it.
     fn write(store: &MemoryStore, bucket: &str, key: &str) {
-        let claim = store.claim(bucket, bucket, key, [0; 32]);
+        let claim = store.claim(bucket, bucket, key, [0; 32]).unwrap();
         assert!(matches!(claim, Claim::Run { .. }), "a live write always runs");
-        store.settle(bucket, key, Outcome::Interrupted);
+        store.settle(bucket, key, Outcome::Interrupted).unwrap();
     }
 
     fn kept(store: &MemoryStore, bucket: &str, key: &str) -> bool {
-        matches!(store.claim(bucket, bucket, key, [0; 32]), Claim::Interrupted | Claim::Running)
+        matches!(
+            store.claim(bucket, bucket, key, [0; 32]).unwrap(),
+            Claim::Interrupted | Claim::Running
+        )
     }
 
     #[test]
@@ -885,7 +939,7 @@ mod tests {
         let store = small(40);
         write(&store, "light", "old");
         for n in 0..20 {
-            let claim = store.claim("running", "running", &format!("r-{n}"), [0; 32]);
+            let claim = store.claim("running", "running", &format!("r-{n}"), [0; 32]).unwrap();
             assert!(matches!(claim, Claim::Run { .. }));
         }
         for n in 0..19 {
@@ -899,17 +953,17 @@ mod tests {
     #[test]
     fn running_keys_outlive_settled_ones_and_never_refuse_a_write() {
         let store = small(3);
-        let started = store.claim("a", "a", "running", [0; 32]);
+        let started = store.claim("a", "a", "running", [0; 32]).unwrap();
         assert!(matches!(started, Claim::Run { .. }));
         write(&store, "b", "settled-1");
         write(&store, "b", "settled-2");
         write(&store, "c", "new");
-        assert!(matches!(store.claim("a", "a", "running", [0; 32]), Claim::Running));
+        assert!(matches!(store.claim("a", "a", "running", [0; 32]).unwrap(), Claim::Running));
         assert!(!kept(&store, "b", "settled-1"), "the oldest settled key went");
         // Only running keys left: the store holds one more, forgets none.
         let full = small(2);
         for key in ["x", "y", "z"] {
-            let claim = full.claim("a", "a", key, [0; 32]);
+            let claim = full.claim("a", "a", key, [0; 32]).unwrap();
             assert!(matches!(claim, Claim::Run { forgot: false }), "{key} runs");
         }
         assert_eq!(full.stats().keys, 3);

@@ -391,7 +391,8 @@ async fn a_failing_database_is_an_error_not_a_sign_out_or_an_unknown_name() {
     assert_eq!(other.send("POST", "/auth/sign-in", Some(credentials)).await.0, 200);
 }
 
-// U47 re-review R11: who administers cannot be read, so no one does.
+// U47 re-review R11: who administers cannot be read, so no one does; and it is
+// told as an error, not as a right that they do not have.
 #[tokio::test]
 async fn no_one_administers_while_the_database_cannot_say_who_does() {
     let (service, db) = server("kit-admin-unread");
@@ -401,7 +402,7 @@ async fn no_one_administers_while_the_database_cannot_say_who_does() {
     let alter = |sql: &str| db.blocking_writer().unwrap().execute_batch(sql).unwrap();
     alter("ALTER TABLE accounts RENAME COLUMN admin TO unread");
     assert_eq!(ada.send("GET", "/auth/me", None).await.0, 200, "still signed in");
-    assert_eq!(ada.send("GET", "/admin", None).await.0, 403, "an error let them in");
+    assert_eq!(ada.send("GET", "/admin", None).await.0, 500, "let in, or told no");
     alter("ALTER TABLE accounts RENAME COLUMN unread TO admin");
     assert_eq!(ada.send("GET", "/admin", None).await.0, 200);
 }

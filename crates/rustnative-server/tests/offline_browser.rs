@@ -466,8 +466,8 @@ struct AliceAlone;
 
 impl Policy<String> for AliceAlone {
     const NAME: &'static str = "alice";
-    fn allows(principal: &String, _: &RequestContext) -> bool {
-        principal == "alice"
+    fn allows(principal: &String, _: &RequestContext) -> Result<bool, ServerError> {
+        Ok(principal == "alice")
     }
 }
 

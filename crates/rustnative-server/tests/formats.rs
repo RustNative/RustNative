@@ -280,9 +280,11 @@ fn a_job_queue_in_another_format_is_refused_and_unchanged() {
 struct Issued;
 
 impl ChallengeStore for Issued {
-    fn issue(&self, _: &str, _: std::time::Duration) {}
-    fn take(&self, _: &str) -> bool {
-        true
+    fn issue(&self, _: &str, _: std::time::Duration) -> Result<(), ServerError> {
+        Ok(())
+    }
+    fn take(&self, _: &str) -> Result<bool, ServerError> {
+        Ok(true)
     }
 }
 

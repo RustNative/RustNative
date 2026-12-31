@@ -7,6 +7,7 @@
 
 use rustnative_server::RequestContext;
 use rustnative_server::ServerApp;
+use rustnative_server::ServerError;
 use rustnative_server::admin::Admin;
 use rustnative_server::auth::Policy;
 use rustnative_server::db::rusqlite::OptionalExtension;
@@ -22,13 +23,16 @@ impl Policy<Account> for Admins {
     const NAME: &'static str = "admins";
     /// Reads the database on every request, not the session's copy, so a
     /// grant or a demotion counts from the next request. When it cannot be
-    /// read no one administers, and the log says why.
+    /// read no one gets in: the request answers that error, and the log says
+    /// why.
     ///
     /// ponytail: a blocking SQLite read on the async thread per admin
     /// request; fine for an admin surface, move it into `Db::run` if it
     /// ever serves heavy traffic.
-    fn allows(account: &Account, request: &RequestContext) -> bool {
-        let Some(db) = request.state::<Db>() else { return false };
+    fn allows(account: &Account, request: &RequestContext) -> Result<bool, ServerError> {
+        let db = request
+            .state::<Db>()
+            .ok_or_else(|| ServerError::internal("admin: the application has no database"))?;
         let admin = db.get().and_then(|connection| {
             connection
                 .query_row("SELECT admin FROM accounts WHERE id = ?1", [account.id], |row| {
@@ -37,13 +41,9 @@ impl Policy<Account> for Admins {
                 .optional()
                 .map_err(DbError::from)
         });
-        admin.map_or_else(
-            |error| {
-                eprintln!("admin: who administers cannot be read: {error}");
-                false
-            },
-            Option::unwrap_or_default,
-        )
+        admin.map(Option::unwrap_or_default).map_err(|error| {
+            ServerError::internal(format!("admin: who administers cannot be read: {error}"))
+        })
     }
 }
 

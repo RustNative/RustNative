@@ -984,13 +984,13 @@ pub trait LiveRoute: Sized {
     ///
     /// ```no_run
     /// # use rustnative_server::auth::Policy;
-    /// # use rustnative_server::{RequestContext, ServerApp, get};
+    /// # use rustnative_server::{RequestContext, ServerApp, ServerError, get};
     /// # use rustnative_sync::live::{LiveApp, LiveRoute, LiveServer};
     /// # async fn page() -> &'static str { "" }
     /// # struct Payroll;
     /// # impl Policy<String> for Payroll {
     /// #     const NAME: &'static str = "payroll";
-    /// #     fn allows(_: &String, _: &RequestContext) -> bool { true }
+    /// #     fn allows(_: &String, _: &RequestContext) -> Result<bool, ServerError> { Ok(true) }
     /// # }
     /// # fn app<A: LiveApp>(salaries: std::sync::Arc<LiveServer<A>>) {
     /// let app = ServerApp::new().route(
@@ -1999,13 +1999,17 @@ impl Seal {
 
 /// A line of the error log that clients can cause again and again: it is
 /// written once a minute at most, and says how many were left out.
-struct Seldom {
+pub(crate) struct Seldom {
     said: Option<Instant>,
     left_out: u64,
 }
 
 impl Seldom {
     const EVERY: Duration = Duration::from_secs(60);
+
+    pub(crate) const fn new() -> Self {
+        Self { said: None, left_out: 0 }
+    }
 
     fn due(&mut self, now: Instant) -> bool {
         let due = self.said.is_none_or(|said| now.saturating_duration_since(said) >= Self::EVERY);
@@ -2030,7 +2034,7 @@ impl Seldom {
     }
 
     /// Writes `what` and `why` in `line`, if it is to be said now.
-    fn say(line: &Mutex<Self>, what: &str, why: &str) {
+    pub(crate) fn say(line: &Mutex<Self>, what: &str, why: &str) {
         let again = line.lock().unwrap_or_else(PoisonError::into_inner).again(Instant::now());
         if let Some(count) = again {
             let more = match count {
@@ -2043,7 +2047,7 @@ impl Seldom {
 
     /// `line` has no more to say, since now `well`: writes how many were left
     /// out of it, if that is still to be said.
-    fn rest(line: &Mutex<Self>, well: &str, missed: &str) {
+    pub(crate) fn rest(line: &Mutex<Self>, well: &str, missed: &str) {
         let rest = line.lock().unwrap_or_else(PoisonError::into_inner).over(Instant::now());
         if let Some(count) = rest {
             rustnative_core::log::error(&format!("{well}; {count} more {missed} before that"));
@@ -2053,17 +2057,17 @@ impl Seldom {
 
 /// An event that was not taken, since its session's seal could not be used
 /// up. A client tries again 50 ms after its connection was closed.
-static NOT_TAKEN: Mutex<Seldom> = Mutex::new(Seldom { said: None, left_out: 0 });
+static NOT_TAKEN: Mutex<Seldom> = Mutex::new(Seldom::new());
 
 /// A client was sent away since nobody could say whether its seal opens. It
 /// tries again as soon.
-static NOT_ASKED: Mutex<Seldom> = Mutex::new(Seldom { said: None, left_out: 0 });
+static NOT_ASKED: Mutex<Seldom> = Mutex::new(Seldom::new());
 
 /// A client got a fresh session for the same reason.
-static NOT_RESUMED: Mutex<Seldom> = Mutex::new(Seldom { said: None, left_out: 0 });
+static NOT_RESUMED: Mutex<Seldom> = Mutex::new(Seldom::new());
 
 /// A state for which no seal could be made.
-static NOT_SEALED: Mutex<Seldom> = Mutex::new(Seldom { said: None, left_out: 0 });
+static NOT_SEALED: Mutex<Seldom> = Mutex::new(Seldom::new());
 
 /// The session a session's thread seals its state for, and its last seal.
 struct Sealing {

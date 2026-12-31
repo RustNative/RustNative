@@ -70,8 +70,8 @@ pub struct Admins;
 
 impl Policy<User> for Admins {
     const NAME: &'static str = "admins";
-    fn allows(user: &User, _: &RequestContext) -> bool {
-        user.admin
+    fn allows(user: &User, _: &RequestContext) -> Result<bool, ServerError> {
+        Ok(user.admin)
     }
 }
 

@@ -1222,7 +1222,13 @@ impl AppService {
                 );
             }
             let bucket = crate::deferred::bucket(context, &owner);
-            let claim = self.0.deferred.claim(&owner, &bucket, key, fingerprint);
+            let claim = match self.0.deferred.claim(&owner, &bucket, key, fingerprint) {
+                Ok(claim) => claim,
+                Err(error) => {
+                    exit.owner = true;
+                    return crate::deferred::unclaimed(&error);
+                }
+            };
             let forgot = matches!(claim, crate::deferred::Claim::Run { forgot: true });
             let replayed = matches!(
                 claim,

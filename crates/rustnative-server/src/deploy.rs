@@ -213,7 +213,12 @@ pub trait DeploymentAdapter: Send + Sync {
     /// There is none.
     async fn rollback(&self) -> Result<(), DeployError>;
     /// Where traffic goes.
-    fn status(&self) -> DeploymentStatus;
+    ///
+    /// # Errors
+    ///
+    /// The target could not be asked. An empty [`DeploymentStatus`] says
+    /// something else: that it has no revision.
+    fn status(&self) -> Result<DeploymentStatus, DeployError>;
 }
 
 /// The reverse proxy in front of the revisions. Its listener keeps the
@@ -633,8 +638,8 @@ impl DeploymentAdapter for LocalAdapter {
         })
     }
 
-    fn status(&self) -> DeploymentStatus {
-        self.splitter.status()
+    fn status(&self) -> Result<DeploymentStatus, DeployError> {
+        Ok(self.splitter.status())
     }
 }
 
@@ -720,7 +725,7 @@ impl LocalAdapter {
                 "/status",
                 crate::get(move || {
                     let adapter = status.clone();
-                    async move { crate::Json(adapter.status()) }
+                    async move { crate::Json(adapter.splitter.status()) }
                 })
                 .public(),
             )
@@ -732,7 +737,7 @@ impl LocalAdapter {
                         adapter
                             .deploy(revision)
                             .await
-                            .map(|()| crate::Json(adapter.status()))
+                            .map(|()| crate::Json(adapter.splitter.status()))
                             .map_err(|error| ServerError::bad_request(error.to_string()))
                     }
                 })
@@ -746,7 +751,7 @@ impl LocalAdapter {
                         adapter
                             .promote(&promotion.revision, promotion.percent)
                             .await
-                            .map(|()| crate::Json(adapter.status()))
+                            .map(|()| crate::Json(adapter.splitter.status()))
                             .map_err(|error| ServerError::bad_request(error.to_string()))
                     }
                 })
@@ -760,7 +765,7 @@ impl LocalAdapter {
                         adapter
                             .rollback()
                             .await
-                            .map(|()| crate::Json(adapter.status()))
+                            .map(|()| crate::Json(adapter.splitter.status()))
                             .map_err(|error| ServerError::bad_request(error.to_string()))
                     }
                 })

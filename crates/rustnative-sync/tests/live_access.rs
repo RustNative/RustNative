@@ -101,8 +101,8 @@ struct Payroll;
 
 impl Policy<User> for Payroll {
     const NAME: &'static str = "payroll";
-    fn allows(user: &User, _: &RequestContext) -> bool {
-        user.name != "bob"
+    fn allows(user: &User, _: &RequestContext) -> Result<bool, ServerError> {
+        Ok(user.name != "bob")
     }
 }
 

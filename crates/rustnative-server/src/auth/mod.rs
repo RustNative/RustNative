@@ -41,8 +41,17 @@ pub trait Policy<P>: 'static {
     /// Its name, in the route listing and the API schema.
     const NAME: &'static str;
 
-    /// Whether `principal` may make `request`.
-    fn allows(principal: &P, request: &RequestContext) -> bool;
+    /// Whether `principal` may make `request`. Asked on the request's own
+    /// thread, and not async: answer from what the principal says, from
+    /// memory, or with one look by a key.
+    ///
+    /// # Errors
+    ///
+    /// It could not be found out (the database is down): the request is
+    /// refused with this error, which is logged if it is a `5xx`, and its
+    /// handler does not run. Do not answer `false` for it: that tells a person
+    /// who has the right that they have none.
+    fn allows(principal: &P, request: &RequestContext) -> Result<bool, ServerError>;
 }
 
 /// Sets up authentication: finds the principal of each request — from the
@@ -124,7 +133,8 @@ impl MethodRouter<Unguarded> {
     }
 
     /// Only principals `Pol` allows may use this route: `401` when no one
-    /// is signed in, `403` when the policy refuses.
+    /// is signed in, `403` when the policy refuses, and the policy's own
+    /// error when it could not find out.
     #[must_use]
     pub fn authorized<P: Clone + Send + Sync + 'static, Pol: Policy<P>>(
         self,
@@ -132,7 +142,7 @@ impl MethodRouter<Unguarded> {
         let gate: crate::handler::Gate = Arc::new(|request: &mut RequestContext| {
             let principal =
                 request.value::<Principal<P>>().cloned().ok_or_else(ServerError::unauthorized)?;
-            if Pol::allows(&principal.0, request) { Ok(()) } else { Err(ServerError::forbidden()) }
+            if Pol::allows(&principal.0, request)? { Ok(()) } else { Err(ServerError::forbidden()) }
         });
         self.guarded(Some(gate), Pol::NAME)
     }
