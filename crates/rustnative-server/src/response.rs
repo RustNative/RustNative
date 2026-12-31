@@ -4,7 +4,7 @@
 use std::fmt;
 
 use bytes::Bytes;
-use http::{HeaderValue, StatusCode, header};
+use http::{HeaderMap, HeaderValue, StatusCode, header};
 use serde::Serialize;
 
 /// A response, with its whole body.
@@ -64,6 +64,27 @@ impl<T: IntoResponse, E: IntoResponse> IntoResponse for Result<T, E> {
             Err(error) => error.into_response(),
         }
     }
+}
+
+/// The headers that say how one body is sent. Of another body they are wrong.
+pub(crate) const OF_ONE_BODY: [&str; 6] = [
+    "accept-ranges",
+    "content-encoding",
+    "content-length",
+    "content-range",
+    "trailer",
+    "transfer-encoding",
+];
+
+/// Gives `made`, which is sent in place of what a handler returned, the
+/// `headers` the handler had set on that. Where both have one, `made`'s stays:
+/// it is of the body that is sent.
+pub(crate) fn keep_headers(mut headers: HeaderMap, made: &mut Response) {
+    for name in OF_ONE_BODY {
+        headers.remove(name);
+    }
+    headers.extend(std::mem::take(made.headers_mut()));
+    *made.headers_mut() = headers;
 }
 
 /// A JSON body (and, as an extractor, a JSON request body).

@@ -1312,7 +1312,28 @@ impl AppService {
 
         let unanswered = response.extensions().get::<crate::response::Unanswered>().is_some();
         if let Some(error) = response.extensions().get::<ServerError>().cloned() {
+            // For what the client takes. The headers are as the handler left them,
+            // and the status, if it says that something failed: an error is not
+            // sent as a success, nor what could not be made as anything else.
+            // What is shown goes by the error's own status.
+            let status = response.status();
+            let fails = status.is_client_error() || status.is_server_error();
+            let mut headers = std::mem::take(response.headers_mut());
+            // They may have been meant for what did not come about.
+            let lost = crate::cache::share_with_nobody(&mut headers);
+            if !lost.is_empty() && rustnative_core::dev::is_dev() {
+                rustnative_core::log::error(&format!(
+                    "rustnative-server: the answer of {pattern} is an error, which no cache may \
+                     give to others, so what its handler set in {} is not sent (docs/server.md, \
+                     \"Routes and handlers\")",
+                    lost.iter().map(http::HeaderName::as_str).collect::<Vec<_>>().join(", ")
+                ));
+            }
             response = error.render(wants_json);
+            if fails && !unanswered {
+                *response.status_mut() = status;
+            }
+            crate::response::keep_headers(headers, &mut response);
         }
         if let Some(settle) = &mut exit.settle {
             settle.handled(&response, unanswered);

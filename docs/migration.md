@@ -773,6 +773,18 @@ The message prints the line to write ([web/client-subset.md](web/client-subset.m
   `LocalAdapter`.
 - A `401` or `403`, and the answer to a sign-in or a sign-out, has
   `Cache-Control: no-store` unless its handler sets one.
+- **Does a handler of yours set a status, a cookie or a header on a page, or on an
+  error?** It was dropped, and nothing said so: `(StatusCode::FORBIDDEN, page)` was
+  sent as `200`, and a content policy of yours gave way to the framework's. It is
+  sent now. Look at each such handler: a policy that never took effect does now, and
+  a page without the nonce in it loses its styles and scripts ([server.md](server.md),
+  "What a handler sets on a page"). A page still says its own `Cache-Control`,
+  `Content-Type` and `Content-Length`, and an error with a `Cache-Control: public` is
+  sent with `no-store`.
+  - Did you set it in `ServerApp::after` because it was lost? That works as before.
+    Take it out of one of the two places: a cookie or a header that both `append` is
+    sent twice, and a page is held to both of two policies.
+  - Did you render such an answer without a page, to have its status? A page will do.
 - `rustnative deploy export` names no `RUSTNATIVE_RESOURCE_*`, which a release build
   never read. Your copy of the exported files can drop them.
 - `rustnative compliance` lists the crates of one platform's build. In

@@ -41,6 +41,7 @@ cookie, the session, a middleware's value, the client's address, the page's
 that signs people in names them in one. A page streamed with parts that come
 later is not kept either: its head has gone before anybody knows what they
 read. Give a page that is to work offline a strategy that renders it whole.
+A page whose handler set a cookie on it is not kept.
 Migration, 2026-12: only what the handler read counted, and `headers` and
 `owner` of `RequestInfo` are a `Personal<_>`, which is read as before and made
 with `into`.

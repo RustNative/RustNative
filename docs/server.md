@@ -37,7 +37,61 @@ ServerApp::new()
 - A parameter that does not parse is a `400` before the handler runs.
 - Every route says who may use it: `.public()`, `.signed_in::<P>()`, or
   `.authorized::<P, Policy>()`. A route without one does not compile.
-- Error pages are HTML or JSON, depending on the request's `Accept`.
+- Error pages are HTML or JSON, depending on the request's `Accept`. The status and
+  the headers that a handler set on an error's response stay, but for a status that
+  says success: `(StatusCode::CREATED, Err(error))` is sent with the error's own.
+  An error is not for a cache to give to others: where the handler let one, with
+  `Cache-Control: public` or a header like it, it is sent with `no-store`, and a
+  development run logs that. For a `404` that a cache may keep, answer with a
+  response of your own in place of an error.
+
+### What a handler sets on a page
+
+A handler can answer with a page and more than that: a status, cookies, headers
+of its own.
+
+```rust
+async fn shop(CspNonce(nonce): CspNonce) -> Response {
+    let mut response = (StatusCode::NOT_FOUND, not_found_page()).into_response();
+    let headers = response.headers_mut();
+    headers.append("set-cookie", cart);
+    headers.append("set-cookie", theme);
+    headers.insert("content-security-policy", policy(&nonce));
+    response
+}
+```
+
+All of it is sent, for a page rendered whole, streamed or partially prerendered,
+except what the page says itself: `Content-Type`, `Content-Length`,
+`Content-Encoding` and the like, `x-rn-offline`, and who may keep it: a page
+carries its reader's nonce and token, so its `Cache-Control` is always `no-store`,
+and an `Expires`, a `Surrogate-Control`, a `CDN-Cache-Control` or one of a cache's
+own (`…-CDN-Cache-Control`, `Edge-Control`, nginx's `X-Accel-Expires`) is not sent.
+A development run logs an error when a handler set one of these to something else.
+
+- **A policy of your own takes the place of the framework's**, whether a handler
+  or `after` middleware sets it: the two are not joined, and nothing is added to
+  yours. The page's own styles and scripts carry the request's nonce, so without
+  it the browser refuses them. Take `CspNonce` in the handler, or
+  `context.value::<CspNonce>()` in `after`, and allow `'self' 'nonce-…'` in
+  `script-src` and in `style-src`. Allow as well, unless your `default-src` does:
+  `'self'` and `data:` in `img-src`, and `'self'` in `connect-src` for a live part
+  or a server function. A WebAssembly subtree needs `'wasm-unsafe-eval'` in
+  `script-src`. If both set a policy, `insert` in `after` replaces the handler's, and
+  `append` has the browser hold the page to both.
+- **One policy for all pages.** The browser holds a document to the policy it was
+  loaded with. A link inside the application puts the next page into the document
+  that is there, so there the policy of the page the person came from still holds:
+  a stricter one on the next page does nothing, and what only the next page's allows
+  is refused, until that page is loaded whole. Set the same policy on every page.
+  Best in `after`, also for a page that is to work offline or to share its shell: a
+  handler that takes `CspNonce` has read something of its reader's, and then its
+  page does neither.
+- **An answer that sets a cookie is one person's.** The shell of a partially
+  prerendered page is then rendered for this answer alone, and the browser keeps
+  the page for no offline use.
+- **Only a page that succeeds shares its shell**: one answered `403` or `404` is
+  rendered for each request.
 
 ## Middleware
 

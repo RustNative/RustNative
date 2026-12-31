@@ -37,7 +37,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
-use http::{HeaderValue, Method, StatusCode, header};
+use http::{HeaderName, HeaderValue, Method, StatusCode, header};
 use rustnative_core::Services;
 use rustnative_core::panic::catch;
 use rustnative_web::image::bytes_held;
@@ -45,16 +45,25 @@ use rustnative_web::page::{self, PageContext, Shell, Strategy};
 use rustnative_web::{ClientModule, Page, RequestInfo};
 
 use crate::request::RequestContext;
-use crate::response::{IntoResponse, Response};
+use crate::response::{IntoResponse, OF_ONE_BODY, Response};
 
 /// A page waiting in its response for the application to render it with
-/// the request.
+/// the request. What the handler sets on the response meanwhile, its status and
+/// its headers, is the page's.
 #[derive(Clone)]
 pub(crate) struct PendingPage(Arc<Mutex<Option<Page>>>);
 
 impl IntoResponse for Page {
     fn into_response(self) -> Response {
         let mut response = Response::new(Bytes::new());
+        let status = self.response_status();
+        if let Ok(status) = StatusCode::from_u16(status) {
+            *response.status_mut() = status;
+        } else if rustnative_core::dev::is_dev() {
+            rustnative_core::log::error(&format!(
+                "rustnative-server: a page's status is {status}, which is none: it is sent as 200"
+            ));
+        }
         response.extensions_mut().insert(PendingPage(Arc::new(Mutex::new(Some(self)))));
         response
     }
@@ -487,26 +496,83 @@ pub(crate) fn request_info(
 /// all dropped and rendered again as requested.
 const SHELLS: usize = 256;
 
-/// Renders the page `response` carries, if it carries one. `shared` is the
-/// method and the response cache's key for the request when the handler read
-/// nothing personal: a partially prerendered page's shell is kept under it and
-/// served to everyone asking the same; otherwise the shell is rendered for
-/// this request alone (`L9-F38`). `keep` is whether the service worker may keep
-/// the page, if its render reads nothing personal either.
+/// Renders the page `response` carries, if it carries one, in its place: the
+/// status, the headers and the extensions the handler set on it stay, but for
+/// what a page says itself ([`own_headers`]). `shared` and `keep` are as in
+/// [`render`]; neither is for an answer that sets a cookie, which is one
+/// person's.
 pub(crate) async fn render_pending(
     web: &Arc<WebAssets>,
     prefix: &str,
-    response: Response,
+    mut response: Response,
     request: RequestInfo,
     shared: Option<(Method, String)>,
     keep: bool,
 ) -> Response {
-    let Some(pending) = response.extensions().get::<PendingPage>().cloned() else {
+    let Some(pending) = response.extensions_mut().remove::<PendingPage>() else {
         return response;
     };
     let Some(page) = pending.0.lock().unwrap_or_else(PoisonError::into_inner).take() else {
         return response;
     };
+    own_headers(web, &request.path, &mut response);
+    let (set, _) = response.into_parts();
+    let one_persons = set.headers.contains_key(header::SET_COOKIE);
+    // A refusal's shell is not the page's that is there later, nor the other
+    // way round.
+    let shared = shared.filter(|_| !one_persons && set.status.is_success());
+    let mut made = render(web, prefix, page, request, shared, keep && !one_persons).await;
+    if made.extensions().get::<crate::ServerError>().is_none() {
+        *made.status_mut() = set.status;
+    }
+    crate::response::keep_headers(set.headers, &mut made);
+    let mut extensions = set.extensions;
+    extensions.extend(std::mem::take(made.extensions_mut()));
+    *made.extensions_mut() = extensions;
+    made
+}
+
+/// Takes from `response`, which has a page, the headers that the page says
+/// itself: of its body, and who may keep it, as it carries its reader's nonce
+/// and token. A development run says which of them said something else.
+fn own_headers(web: &WebAssets, path: &str, response: &mut Response) {
+    let headers = response.headers_mut();
+    let mut lost = Vec::new();
+    let of_the_body = OF_ONE_BODY.into_iter().chain(["content-type", OFFLINE_KEEP]);
+    let own = of_the_body.map(HeaderName::from_static).chain(crate::cache::who_keeps(headers));
+    for name in own.collect::<Vec<_>>() {
+        let forbids = headers.get_all(&name).iter().any(crate::cache::forbids);
+        let Some(value) = headers.remove(&name) else { continue };
+        let same = forbids
+            || (name == header::CONTENT_TYPE && value == HTML)
+            || (value == "0" && (name == header::EXPIRES || name == "x-accel-expires"));
+        if !same {
+            lost.push(name.to_string());
+        }
+    }
+    if !lost.is_empty() && web.develops() {
+        rustnative_core::log::error(&format!(
+            "rustnative-server: the page at {path} says {} itself, so what its handler set there \
+             is not sent (docs/server.md, \"What a handler sets on a page\")",
+            lost.join(", ")
+        ));
+    }
+}
+
+/// Renders `page` for `request`, with the headers that are the page's to say.
+/// `shared` is the method and the response cache's key for the request when the
+/// handler read nothing personal: a partially prerendered page's shell is kept
+/// under it and served to everyone asking the same; otherwise the shell is
+/// rendered for this request alone (`L9-F38`). `keep` is whether the service
+/// worker may keep the page, if its render reads nothing personal either.
+async fn render(
+    web: &Arc<WebAssets>,
+    prefix: &str,
+    page: Page,
+    request: RequestInfo,
+    shared: Option<(Method, String)>,
+    keep: bool,
+) -> Response {
     let services = web.services.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let mut cx = PageContext::new(Some(request.clone())).services(services);
     cx.assets = format!("{prefix}/_rn/");
@@ -524,7 +590,6 @@ pub(crate) async fn render_pending(
         cx.build = build;
     }
     cx.fonts.clone_from(&web.fonts.lock().unwrap_or_else(PoisonError::into_inner));
-    let status = StatusCode::from_u16(page.response_status()).unwrap_or(StatusCode::OK);
     // Written for its reader's keyboard, unless its shell is kept for others:
     // that would need a copy for each platform. No other page is shown to
     // anybody but its reader (`html_headers`).
@@ -568,13 +633,10 @@ pub(crate) async fn render_pending(
             });
             web.remember(&rendered.modules);
             let mut response = Response::new(Bytes::from(html));
-            *response.status_mut() = status;
             html_headers(&mut response, keep && !request.is_personal());
             return response;
         }
-        let mut head = Response::new(Bytes::new());
-        *head.status_mut() = status;
-        let (mut response, chunks) = crate::body::streamed(head);
+        let (mut response, chunks) = crate::body::streamed(Response::new(Bytes::new()));
         // The head waits for the page's first part, which nothing holds up.
         let (began, begins) = tokio::sync::oneshot::channel();
         let mut began = Some(began);
@@ -603,7 +665,6 @@ pub(crate) async fn render_pending(
     };
     web.remember(&rendered.modules);
     let mut response = Response::new(Bytes::from(rendered.html));
-    *response.status_mut() = status;
     html_headers(&mut response, keep && !request.is_personal());
     if rendered.wasm {
         response.extensions_mut().insert(crate::security::WasmPage);
@@ -649,10 +710,11 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
     }
 }
 
+/// What a page is.
+const HTML: &str = "text/html; charset=utf-8";
+
 fn html_headers(response: &mut Response, keep: bool) {
-    response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(HTML));
     // A page carries the request's nonce and token: never shared.
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     if keep {

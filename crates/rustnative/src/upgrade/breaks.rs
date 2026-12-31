@@ -651,6 +651,17 @@ pub const PARTS: &[Part] = &[
                 &[Beside(".deploy(", "LocalAdapter")],
                 "a revision on another machine wants `allow_plain_http()`",
             ),
+            find(
+                &[
+                    Beside("StatusCode::", "Page"),
+                    Beside(".headers_mut()", "Page"),
+                    Beside("StatusCode::", "ServerError"),
+                    Beside(".headers_mut()", "ServerError"),
+                ],
+                "a status, a cookie or a header that a handler sets on a page or an error is \
+                 sent now: a content policy among them needs the page's nonce, and one that \
+                 `after` middleware adds too is sent twice",
+            ),
             ask("a migration that leaves rows without the row they refer to is refused"),
             ask("a `401`, a `403`, a sign-in and a sign-out are not cached"),
             ask("`deploy export` names no `RUSTNATIVE_RESOURCE_*`, and the files of `compliance` \

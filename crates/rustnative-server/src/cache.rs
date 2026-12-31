@@ -87,6 +87,8 @@ impl Fill {
         if !response.status().is_success()
             || response.headers().contains_key(http::header::SET_COOKIE)
             || !shareable(response)
+            // It is sent as the error it is, whatever status the handler set.
+            || response.extensions().get::<crate::ServerError>().is_some()
         {
             return;
         }
@@ -244,14 +246,51 @@ impl ResponseCache {
 /// Whether `response` may be served to someone other than the request it
 /// answered: not `no-store`, not `private`.
 fn shareable(response: &Response) -> bool {
-    response.headers().get_all(http::header::CACHE_CONTROL).iter().all(|value| {
-        value.to_str().map_or(true, |value| {
-            !value
-                .split(',')
-                .map(|part| part.trim().to_ascii_lowercase())
-                .any(|directive| directive == "no-store" || directive == "private")
-        })
+    !response.headers().get_all(http::header::CACHE_CONTROL).iter().any(forbids)
+}
+
+/// Whether a header with this value lets no shared cache keep the answer.
+pub(crate) fn forbids(value: &http::HeaderValue) -> bool {
+    value.to_str().is_ok_and(|value| {
+        value
+            .split(',')
+            .map(|part| part.trim().to_ascii_lowercase())
+            .any(|directive| directive == "no-store" || directive == "private")
     })
+}
+
+/// The headers in `headers` that say who may keep the answer, and how long.
+/// Caches in front of a server put those of their own above `Cache-Control`.
+pub(crate) fn who_keeps(headers: &http::HeaderMap) -> Vec<http::HeaderName> {
+    let says = |name: &&http::HeaderName| {
+        matches!(
+            name.as_str(),
+            "cache-control"
+                | "expires"
+                | "surrogate-control"
+                | "cdn-cache-control"
+                | "edge-control"
+                | "x-accel-expires"
+        ) || name.as_str().ends_with("-cdn-cache-control")
+    };
+    headers.keys().filter(says).cloned().collect()
+}
+
+/// Takes from `headers`, which are an error's, each that would have a cache
+/// give it to others, and returns their names. One that forbids that stays. Where
+/// one was taken and no `Cache-Control` is left, it is `no-store`: with nothing
+/// said a cache may keep a `404` for as long as it thinks right.
+pub(crate) fn share_with_nobody(headers: &mut http::HeaderMap) -> Vec<http::HeaderName> {
+    let mut shares = who_keeps(headers);
+    shares.retain(|name| !headers.get_all(name).iter().any(forbids));
+    for name in &shares {
+        headers.remove(name);
+    }
+    if !shares.is_empty() {
+        let nobody = http::HeaderValue::from_static("no-store");
+        headers.entry(http::header::CACHE_CONTROL).or_insert(nobody);
+    }
+    shares
 }
 
 #[cfg(test)]
