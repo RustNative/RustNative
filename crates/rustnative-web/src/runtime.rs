@@ -36,11 +36,7 @@ pub const SW_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/sw.js"));
 /// build of a page that is told no other ([`crate::PageContext`]`::build`).
 #[must_use]
 pub fn hash() -> &'static str {
-    static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    HASH.get_or_init(|| {
-        let parts = [RUNTIME_JS, RUNTIME_LIVE_JS, RUNTIME_WASM_JS, RUNTIME_INSPECT_JS];
-        crate::hash::class_name("", &parts.concat())
-    })
+    env!("RN_RUNTIME_HASH")
 }
 
 /// The runtime's URL below `base` (`/_rn/`): its name carries its hash, so

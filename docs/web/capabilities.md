@@ -149,10 +149,11 @@ microtask, however many events arrived in it; effects run after the patch.
   cache), and only the same owner uncovers it, as it was. Anything else loads
   it anew: another person or nobody, a redirect or a refusal, an answer
   without `x-rn-owner`, a route that knows no `HEAD`, no network, or no answer
-  within two seconds. So does leaving it once more before the answer. A slow line's answer takes less than that, and nobody looks at
-  an empty page for longer than loading it takes. Until the answer is there
-  the page's effects, its live sessions and what goes through its `fetch`
-  wait, and they are dropped if it is not its person's.
+  within two seconds. So does leaving it once more before the answer. A slow
+  line's answer takes less than that, and nobody looks at an empty page for
+  longer than loading it takes. Until the answer is there the page's effects,
+  its live sessions and what goes through its `fetch` wait, and they are
+  dropped if it is not its person's.
   - It costs one round trip, in which the page is blank. The server runs the
     route's loader for a `HEAD` as for a `GET`: a loader that counts or
     writes does so once more.

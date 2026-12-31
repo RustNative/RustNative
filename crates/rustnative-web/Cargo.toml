@@ -38,6 +38,10 @@ skrifa = "0.42"
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 async-trait.workspace = true
 
+# The name of the runtime's files, worked out once (`build.rs`).
+[build-dependencies]
+rustnative-style.workspace = true
+
 [dev-dependencies]
 async-trait.workspace = true
 # The HTTP suite every host runs (`tests/browser_runtime.rs`).

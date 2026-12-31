@@ -11,18 +11,30 @@
 //! closes it (the runtime writes no backtick inside a string or a regular
 //! expression). A `//@`, `//#`, `@license` or `@preserve` line stays.
 //! `tests/runtime_text.rs` checks the result.
+//!
+//! It also works out the hash that names the files (`runtime::hash`). Every
+//! page carries it, and on the edge each request is a process of its own: there
+//! it would be worked out for each page.
 
 use std::io::{Error, Result};
 use std::path::Path;
 
+/// The parts of the runtime, whose names carry one hash of them all.
+const NAMED_TOGETHER: [&str; 4] = ["rn.js", "rn-live.js", "rn-wasm.js", "rn-inspect.js"];
+
 fn main() -> Result<()> {
     let out = std::env::var_os("OUT_DIR").ok_or_else(|| Error::other("no OUT_DIR"))?;
-    for name in ["rn.js", "rn-live.js", "rn-wasm.js", "rn-inspect.js", "rebuild.js", "sw.js"] {
+    let mut named = String::new();
+    for name in NAMED_TOGETHER.into_iter().chain(["rebuild.js", "sw.js"]) {
         let source = format!("src/runtime/{name}");
         println!("cargo:rerun-if-changed={source}");
-        let text = std::fs::read_to_string(&source)?;
-        std::fs::write(Path::new(&out).join(name), strip(&text)?)?;
+        let text = strip(&std::fs::read_to_string(&source)?)?;
+        if NAMED_TOGETHER.contains(&name) {
+            named.push_str(&text);
+        }
+        std::fs::write(Path::new(&out).join(name), text)?;
     }
+    println!("cargo:rustc-env=RN_RUNTIME_HASH={}", rustnative_style::web::class_name("", &named));
     Ok(())
 }
 
