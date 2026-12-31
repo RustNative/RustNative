@@ -3777,6 +3777,11 @@ impl ClientState {
         }
     }
 
+    fn ended(&self) -> Option<WhyEnded> {
+        let failed = self.failed.clone().map(WhyEnded::Failed);
+        self.denied.map(WhyEnded::Denied).or(failed)
+    }
+
     /// The person may not see the session, or not any more: nothing of it
     /// stays, nor of what they did in it.
     fn deny(&mut self, status: u16) {
@@ -4417,6 +4422,7 @@ impl LiveClient {
         let seen = Seen {
             view: state.view(),
             snapshot: state.snapshot.clone(),
+            ended: state.ended(),
             settled: state.is_settled(),
             carets: Arc::clone(&state.carets),
         };
@@ -4492,6 +4498,9 @@ pub struct Seen {
     pub view: Option<Node>,
     /// [`LiveClient::snapshot`].
     pub snapshot: Option<Arc<Value>>,
+    /// Why nothing more comes from the server. None: it is connected, or will
+    /// be, so a view that is not there yet may still come.
+    pub ended: Option<WhyEnded>,
     /// Whether the server has done all that was done here: its state then has
     /// everything.
     pub settled: bool,
@@ -4504,6 +4513,16 @@ pub struct Seen {
     /// shown for a while. To tell the same one again does no harm, so when in
     /// doubt tell all.
     pub carets: Arc<BTreeMap<String, rustnative_core::Rect>>,
+}
+
+/// Why nothing more comes to a [`LiveClient`] ([`Seen::ended`]).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum WhyEnded {
+    /// [`LiveClient::denied`], with the server's status.
+    Denied(u16),
+    /// [`LiveClient::failed`].
+    Failed(LiveError),
 }
 
 /// Tells the host the carets in `now` that it was not told: `told` is what this
@@ -4606,7 +4625,7 @@ impl Component for RemoteView {
         self.client = client;
     }
     fn view(&self) -> Node {
-        connected(self.client.view())
+        connected(self.client.now().0)
     }
     fn update(&mut self, event: Event) {
         self.client.send(&event);
@@ -4617,14 +4636,27 @@ impl Component for RemoteView {
             changed.await;
             Changed
         });
-        tell_carets(&mut self.carets, seen.carets, &context.input());
-        connected(seen.view)
+        tell_carets(&mut self.carets, Arc::clone(&seen.carets), &context.input());
+        connected(seen)
     }
 }
 
-/// The server's tree, once there is one.
-fn connected(view: Option<Node>) -> Node {
-    view.unwrap_or_else(|| Node::label("connecting", "Connecting…"))
+/// The server's tree, or why there is none.
+fn connected(seen: Seen) -> Node {
+    seen.view.unwrap_or_else(|| match seen.ended {
+        None => Node::label("connecting", "Connecting…"),
+        Some(ended) => none_will_come(&ended),
+    })
+}
+
+/// Stands where the server's tree would be.
+fn none_will_come(ended: &WhyEnded) -> Node {
+    let text = match ended {
+        WhyEnded::Denied(401) => "You are not signed in",
+        WhyEnded::Denied(_) => "You may not see this",
+        WhyEnded::Failed(_) => "This cannot be reached",
+    };
+    Node::label("ended", text)
 }
 
 impl PartialEq for LiveClient {
@@ -4777,8 +4809,11 @@ impl Component for Subtree {
         if let Some(mount) = mount {
             // The switch: take over the server session's state. A session on
             // screen that hands over none keeps going, and so does one that
-            // has yet to do what was done here.
-            if (seen.snapshot.is_some() && seen.settled) || seen.view.is_none() {
+            // has yet to do what was done here. With nothing on screen it starts
+            // afresh, but not in place of what somebody may not see any more:
+            // the same form, empty, would pass for theirs.
+            let nothing_yet = seen.view.is_none() && seen.ended.is_none();
+            if (seen.snapshot.is_some() && seen.settled) || nothing_yet {
                 let state = seen.snapshot.as_deref().cloned();
                 self.local = Some(Carried(state.clone()));
                 return Node::column("subtree", [mount(context, state)]);
@@ -4795,11 +4830,14 @@ impl Component for Subtree {
             Changed
         });
         if still {
-            return Node::label("loading", "Loading…");
+            return seen.ended.map_or_else(
+                || Node::label("loading", "Loading…"),
+                |ended| none_will_come(&ended),
+            );
         }
-        tell_carets(&mut told, seen.carets, &context.input());
+        tell_carets(&mut told, Arc::clone(&seen.carets), &context.input());
         self.carets = told;
-        connected(seen.view)
+        connected(seen)
     }
 }
 
@@ -4819,9 +4857,9 @@ mod tests {
 
     use super::{
         Arc, Begun, Changed, ClientFrame, ClientInner, ClientModules, ClientState, Command,
-        HostFacts, Inbox, LiveApp, LiveClient, Mutex, Notify, PoisonError, RenderMode, Scheduler,
-        ServerFrame, Subtree, SubtreeProps, Value, WireEvent, WireNode, WireTraits, apply_host,
-        async_mpsc, mpsc, readable, run_session, watch,
+        HostFacts, Inbox, LiveApp, LiveClient, LiveError, Mutex, Notify, PoisonError, RenderMode,
+        Scheduler, ServerFrame, Subtree, SubtreeProps, Value, WireEvent, WireNode, WireTraits,
+        apply_host, async_mpsc, mpsc, readable, run_session, watch,
     };
 
     #[test]
@@ -6190,6 +6228,52 @@ mod tests {
                 assert!(shown.contains(&text), "{mode:?}, {text}: {shown}");
             }
         }
+    }
+
+    // It said "Connecting…" for good, and `Auto` put the client's own component,
+    // empty, where the person's form had been.
+    #[test]
+    fn who_is_let_in_no_more_is_told_so_and_gets_no_empty_form() {
+        let modes = [RenderMode::Static, RenderMode::ServerInteractive, RenderMode::Auto];
+        let modules = ClientModules::new();
+        modules.register::<Here>("form", |carried| carried);
+        let shown = |mode: Option<RenderMode>, live: &LiveClient| {
+            let mut tree = if let Some(mode) = mode {
+                ComponentTree::new(Subtree::new(SubtreeProps {
+                    name: "form".into(),
+                    mode,
+                    client: live.clone(),
+                    modules: modules.clone(),
+                }))
+            } else {
+                ComponentTree::new(super::RemoteView::new(live.clone()))
+            };
+            tree.render().unwrap();
+            format!("{:?}", tree.view())
+        };
+        let failed = || ClientState { failed: Some(LiveError::Address), ..ClientState::default() };
+        let denied = |status| {
+            let mut state = ClientState {
+                tree: Some(WireNode::from_node(&Node::label("there", "on the server"))),
+                ..ClientState::default()
+            };
+            state.deny(status);
+            state
+        };
+        for mode in std::iter::once(None).chain(modes.map(Some)) {
+            for (state, said) in [
+                (denied(401), "You are not signed in"),
+                (denied(403), "You may not see this"),
+                (failed(), "This cannot be reached"),
+            ] {
+                let shown = shown(mode, &client(state));
+                assert!(shown.contains(said), "{mode:?}, {said}: {shown}");
+                assert!(!shown.contains("here with"), "{mode:?}, {said}: {shown}");
+            }
+        }
+        // Before the server has answered, the client's own component may start.
+        let shown = shown(Some(RenderMode::Auto), &client(ClientState::default()));
+        assert!(shown.contains("here with None"), "{shown}");
     }
 
     #[test]

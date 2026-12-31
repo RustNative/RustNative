@@ -362,7 +362,10 @@ let client = LiveConnect::to("wss://live.example.com")
     client gets the status as the answer to its handshake. The browser takes the
     live part out of the page, leaves the rest as it is, and tells the page:
     `rn:live-denied` (`docs/web/wire-format.md`). It does not reload, and does
-    not ask again. `LiveClient::denied` is the same for a native client. Any
+    not ask again. `LiveClient::denied` is the same for a native client.
+    `RemoteView` and `Subtree` then say "You are not signed in" or "You may not
+    see this", and `RenderMode::Auto` starts no component of the client's in its
+    place; to show something else, ask `LiveClient::now` for `ended`. Any
     other refusal, a `404` from an instance that has not the route yet, is asked
     again, less and less often.
   - *From which page.* A browser says from which page it connects, and only one
