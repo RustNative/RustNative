@@ -117,8 +117,8 @@ a compile error: write it, as in `0.5_f32`.
 **Strings.** Lengths are UTF-8 byte counts; comparison is by code point;
 `trim` uses Rust's `White_Space`. The methods: `len`, `is_empty`, `trim`,
 `trim_start`, `trim_end`, `to_uppercase`, `to_lowercase`, their ASCII forms,
-`contains`, `starts_with`, `ends_with`, `eq_ignore_ascii_case`, `replace`,
-`repeat`, `split`, `split_whitespace`, `lines`, `chars`, `parse`,
+`contains`, `starts_with`, `ends_with`, `replace` and `split` (each of a
+`&str` or a `char`), `eq_ignore_ascii_case`, `repeat`, `split_whitespace`, `lines`, `chars`, `parse`,
 `push_str`, `push`, `pop`, `clear`, `to_string`, and the `char`
 classification methods (`is_alphabetic`, `is_ascii_digit`, `to_digit`, …).
 
@@ -134,12 +134,13 @@ browser and the server, as they do between two systems.
 **Collections.** `Vec`'s `push`, `pop`, `insert`, `remove`, `swap_remove`,
 `truncate`, `clear`, `get`, `get_mut`, `first`, `first_mut`, `last`,
 `last_mut`, `iter`, `iter_mut`, `sort` and its keyed and comparator forms
-(stable, as Rust's), `reverse`, `retain`, `dedup`, `extend`, `swap`; and
+(stable, as Rust's), `reverse`, `retain`, `dedup`, `extend`, `swap`,
+`drain(..)`; and
 iterators with `map`, `filter`, `filter_map`, `flat_map`, `flatten`,
 `enumerate`, `rev`, `skip`, `take`, `step_by`, `chain`, `zip`, `count`,
 `sum`, `product`, `min`, `max`, `min_by_key`, `max_by_key`, `any`, `all`,
 `find`, `position`, `nth`, `last`, `fold`, `for_each`, `cloned`, `copied`,
-`by_ref`, `len`, `collect` and `join`. Where one of these, a `for` loop or a
+`by_ref`, `len`, `join`, and `collect` into a `Vec` or a `String`. Where one of these, a `for` loop or a
 node's constructor takes any `IntoIterator`, an `Option` is a list of none or
 one. An out-of-bounds index panics with Rust's message.
 
@@ -149,7 +150,8 @@ the back, in the order Rust's adapters pull, and a consumer that stops early
 (`find`, `any`, `take`, a `break`) leaves the rest unread. `sort_by_key` and
 `sort_by` call the key function or comparator a different number of times,
 and on different pairs, than Rust's sort does; the order is the same, and
-one that assigns to anything (which would show the difference) is refused.
+one that writes anything but its own variables (which would show the
+difference) is refused.
 `sort_by_cached_key` calls its key once per element, in order, as Rust
 does.
 
@@ -165,10 +167,16 @@ the combinators a client needs.
 `hidden`, `disabled`, …), and `classes!` and `styles!`, whose rules are
 compiled at build time into the page's style sheet.
 
+A value from outside the module is written by `{}` as it is serialized, so
+one whose type has a `Display` of its own may read otherwise than in Rust:
+send the text along.
+
 **Panics.** `panic!`, `unreachable!`, `todo!`, `unimplemented!`, `assert!`
 and its forms, with the messages Rust writes (`internal error: entered
 unreachable code: ..`, `not yet implemented`). A panic in the browser stops
 the island with the same message the native component would have given.
+`debug_assert!` and its forms are always checked in the page, also where the
+server is a release build.
 
 ## References and copies
 
@@ -260,7 +268,17 @@ forward.
 | an `Option` of `()` or of an `Option` (`Option<()>`, `Option<Option<T>>`, `Vec<Option<T>>::get`, `.map(\|_\| None)`) | `Some(x)` is `x` in JavaScript, so `Some(None)` would read as `None`; use an enum |
 | a `&mut` stored, returned, nested, or captured by a `move` closure; assigning a new borrow to a `&mut` variable; writing through `*` anything but a `&mut` | a `&mut` is translated as the place it borrows (see [References and copies](#references-and-copies)) |
 | `unwrap` and `expect` of a `Result` whose error is not a string, number, `char`, `bool`, `()` or parse error (the answer of a server function or a capability is one) | the panic message writes the error with `{:?}`; match on the `Result` |
-| a `sort_by_key` key function or `sort_by` comparator that assigns or pushes | the browser's sort calls it a different number of times, on other elements, than Rust's; use `sort_by_cached_key`, or record outside the sort |
+| a `sort_by_key` key function or `sort_by` comparator that writes anything but its own variables | the browser's sort calls it a different number of times, on other elements, than Rust's; use `sort_by_cached_key`, or record outside the sort |
+| `contains`, `starts_with`, `ends_with`, `split` or `replace` of a closure, a function or an array | JavaScript searches for the text it would be written as; ask the characters (`text.chars().any(\|c\| c.is_ascii_digit())`), or do it once for each |
+| `drain` of a part (`drain(..2)`) | the browser takes everything out; write `drain(..)`, or take a part with `remove`, `truncate` or `retain` |
+| `collect` into anything but a `Vec` or a `String`, or into a type the translator does not see | a `HashSet` or `BTreeMap` would be a list, with what is there twice; `sort` the `Vec` and `dedup` it, and write the type, as in `collect::<Vec<_>>()` |
+| a range of anything but integers (`'a'..='e'`), or to a value from outside the module | the browser counts integers; go over a text's `chars()`, and give the outside value its type first |
+| a value of an unknown type where a list is taken (`extend`, `chain`, `zip`, `flat_map`, a `for` loop) | it may be an `Option`, or a map; give it its type first, `let tags: Vec<String> = post.tags.clone();` |
+| `sum` and `product` of `Option`s or `Result`s, or of numbers whose type the translator does not see | take the values out first; write the type, as in `sum::<u32>()` |
+| `Default::default()` whose type the translator does not see | write it: `let count: i32 = Default::default();` |
+| a width, a fill, a sign or a precision (`{:>8}`, `{:.2}`) for a value from outside the module, or for one that is no text, number, `bool` or parse error | each type's own `Display` decides whether it heeds them; give the value its type first, or `format!` it and pad that |
+| `with_state_style` of `ControlState::Normal`, or of a state in a variable | `Normal` is the node's own style: write `.with_style(..)` |
+| a block with a label, and a label again inside its own loop | JavaScript does not load a file with the second; use a function that returns, and another name |
 | a `Result` where a list is taken (`extend`, `chain`, `zip`, `flat_map`, a `for` loop) | take its `.ok()`, an `Option`, or match on it |
 | `.eq()` and `.ne()` of an iterator | collect both and compare the vectors with `==` |
 | `.clone()` of an iterator | an iterator is pulled once; collect it, or build it twice |
@@ -413,6 +431,28 @@ refused, or mean what Rust means where it did not before:
   read `chosen` after `drop`; `for cell in self.cells` over an array saw what
   the loop wrote to it; `[1, 2].map(f)` gave no array. A `match` directly
   inside another through a `&mut` was a module the browser did not load.
+- **Refused now, and wrong in the browser before, in silence (2026-12).**
+  - `text.contains(|c: char| ..)`, `starts_with(['a', 'b'])`, `split`,
+    `replace` and `ends_with` of a function or an array looked for its source
+    text, and found nothing.
+  - `list.drain(..2)` took everything out.
+  - `collect()` into a `HashSet`, a `BTreeMap` or any other collection gave a
+    list, unsorted and with what was there twice.
+  - `for c in 'a'..='e'` ran once or never, and a range to a number from
+    outside the module counted without its type.
+  - `a.max(b)` of two vectors gave the greatest element of `a`.
+  - `sum::<Option<i32>>()` gave a number.
+  - A `sort_by_key` function that wrote through a method (`log.retain(..)`,
+    `had.take()`, a closure that counts) was not refused as one that assigns
+    is.
+  - An `Option` or a text from outside the module in `extend`, `chain`, `zip`,
+    `flat_map` or `for` was gone over as a list.
+  - `Default::default()` without a type in sight was `()`.
+  - `{:>8}` and `{:.2}` of a value from outside the module padded it as a text
+    and left the precision out.
+  - `with_state_style(ControlState::Normal, ..)` set no style.
+  - A block with a label in a `match` arm, and a label again inside its own
+    loop, made a module the browser did not load.
 - **`parse` is stricter than Rust (layer-solidity U41).** `parse` of an
   `i64`, `u64`, `isize` or `usize` past ±(2⁵³ − 1) is an `Err` ("number too
   large to fit in target type", or "too small") in both languages: the

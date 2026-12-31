@@ -9,7 +9,7 @@ use syn::spanned::Spanned;
 
 use crate::compare::Written;
 use crate::emit::{ident, string, unraw};
-use crate::expr::{R, paren, reads_place, seq};
+use crate::expr::{R, bare, described, paren, reads_place, seq};
 use crate::ir::Seq;
 use crate::items::{Cx, Shape, V};
 use crate::ty::{FloatK, IntK, Ty, is_own, last_segment};
@@ -294,62 +294,140 @@ fn float_const(name: &str, f32: bool) -> Option<String> {
     )
 }
 
-/// Whether `expr` (a sort's key function or comparator) assigns to
-/// anything or calls a method that changes its receiver: its effects would
-/// show how many times, and on what, the sort calls it, which differs
-/// between Rust's sort and the browser's (L7-F12).
-fn writes_anything(expr: &syn::Expr) -> bool {
-    struct Writes(bool);
-    impl<'ast> syn::visit::Visit<'ast> for Writes {
-        fn visit_expr(&mut self, expr: &'ast syn::Expr) {
-            match expr {
-                syn::Expr::Assign(_) => self.0 = true,
-                syn::Expr::Binary(binary)
-                    if matches!(
-                        binary.op,
-                        syn::BinOp::AddAssign(_)
-                            | syn::BinOp::SubAssign(_)
-                            | syn::BinOp::MulAssign(_)
-                            | syn::BinOp::DivAssign(_)
-                            | syn::BinOp::RemAssign(_)
-                    ) =>
-                {
-                    self.0 = true;
+/// The methods of the subset that change what they are called on.
+const WRITING: &[&str] = &[
+    "all",
+    "any",
+    "append",
+    "as_deref_mut",
+    "as_mut",
+    "by_ref",
+    "clear",
+    "dedup",
+    "drain",
+    "extend",
+    "extend_from_slice",
+    "find",
+    "first_mut",
+    "get_mut",
+    "get_or_insert_with",
+    "insert",
+    "iter_mut",
+    "last_mut",
+    "next",
+    "nth",
+    "pop",
+    "position",
+    "push",
+    "push_str",
+    "remove",
+    "replace",
+    "retain",
+    "reverse",
+    "set",
+    "sort",
+    "sort_by",
+    "sort_by_cached_key",
+    "sort_by_key",
+    "sort_unstable",
+    "sort_unstable_by",
+    "sort_unstable_by_key",
+    "swap",
+    "swap_remove",
+    "take",
+    "truncate",
+];
+
+impl Cx<'_> {
+    /// Whether `function` (a sort's key function or comparator) may write
+    /// anything but its own variables: its effects would show how many
+    /// times, and on what, the sort calls it, which differs between Rust's
+    /// sort and the browser's (L7-F12).
+    pub(crate) fn writes(&self, function: &syn::Expr) -> bool {
+        struct Own(std::collections::HashSet<String>);
+        impl<'ast> syn::visit::Visit<'ast> for Own {
+            fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+                self.0.insert(unraw(&pat.ident));
+                syn::visit::visit_pat_ident(self, pat);
+            }
+        }
+        struct Writes<'a, 'b> {
+            cx: &'a Cx<'b>,
+            own: std::collections::HashSet<String>,
+            found: bool,
+        }
+        impl Writes<'_, '_> {
+            /// Whether `place` is, or is a part of, a variable from outside.
+            fn outer(&self, place: &syn::Expr) -> bool {
+                match place {
+                    syn::Expr::Paren(inner) => self.outer(&inner.expr),
+                    syn::Expr::Group(inner) => self.outer(&inner.expr),
+                    syn::Expr::Field(field) => self.outer(&field.base),
+                    syn::Expr::Index(index) => self.outer(&index.expr),
+                    syn::Expr::Unary(unary) => self.outer(&unary.expr),
+                    syn::Expr::Path(path) => {
+                        path.path.get_ident().is_none_or(|name| !self.own.contains(&unraw(name)))
+                    }
+                    _ => false,
                 }
-                syn::Expr::MethodCall(call)
-                    if matches!(
-                        unraw(&call.method).as_str(),
-                        "push"
-                            | "push_str"
-                            | "insert"
-                            | "pop"
-                            | "remove"
-                            | "clear"
-                            | "truncate"
-                            | "extend"
-                            | "set"
-                    ) =>
-                {
-                    self.0 = true;
-                }
-                syn::Expr::Macro(mac)
-                    if mac.mac.path.segments.last().is_some_and(|segment| {
+            }
+
+            fn calls(&self, method: &str, receiver: &syn::Expr) -> bool {
+                let written =
+                    |sig: &crate::items::FnSig| sig.receiver == Some(crate::items::Receiver::Mut);
+                let methods = &self.cx.module.methods;
+                let own = methods.iter().any(|((_, name), sig)| name == method && written(sig));
+                (own || WRITING.contains(&method)) && self.outer(receiver)
+            }
+        }
+        impl<'ast> syn::visit::Visit<'ast> for Writes<'_, '_> {
+            fn visit_expr(&mut self, expr: &'ast syn::Expr) {
+                self.found |= match expr {
+                    syn::Expr::Assign(assign) => self.outer(&assign.left),
+                    syn::Expr::Binary(binary) => {
+                        matches!(
+                            binary.op,
+                            syn::BinOp::AddAssign(_)
+                                | syn::BinOp::SubAssign(_)
+                                | syn::BinOp::MulAssign(_)
+                                | syn::BinOp::DivAssign(_)
+                                | syn::BinOp::RemAssign(_)
+                        ) && self.outer(&binary.left)
+                    }
+                    syn::Expr::Reference(reference) if reference.mutability.is_some() => {
+                        self.outer(&reference.expr)
+                    }
+                    syn::Expr::MethodCall(call) => self.calls(&unraw(&call.method), &call.receiver),
+                    // A closure of its own, or a `&mut` handed on.
+                    syn::Expr::Path(path) => path.path.get_ident().map(unraw).is_some_and(|name| {
+                        !self.own.contains(&name)
+                            && self.cx.lookup(&name).is_some_and(|binding| {
+                                self.cx.writers.contains(&binding.js)
+                                    || matches!(binding.ty, Ty::Effects(_))
+                            })
+                    }),
+                    syn::Expr::Macro(mac) => mac.mac.path.segments.last().is_some_and(|segment| {
                         matches!(
                             unraw(&segment.ident).as_str(),
                             "print" | "println" | "eprint" | "eprintln"
                         )
-                    }) =>
-                {
-                    self.0 = true;
-                }
-                _ => {}
+                    }),
+                    _ => false,
+                };
+                syn::visit::visit_expr(self, expr);
             }
-            syn::visit::visit_expr(self, expr);
+
+            fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+                self.found |= pat.by_ref.is_some() && pat.mutability.is_some();
+                syn::visit::visit_pat_ident(self, pat);
+            }
         }
+        let mut own = Own(std::collections::HashSet::new());
+        syn::visit::Visit::visit_expr(&mut own, function);
+        let mut writes = Writes { cx: self, own: own.0, found: false };
+        syn::visit::Visit::visit_expr(&mut writes, function);
+        writes.found
     }
-    let mut writes = Writes(false);
-    syn::visit::Visit::visit_expr(&mut writes, expr);
-    writes.0
 }
 
 /// A JavaScript function writing an error of type `ty` as `{:?}` does,
@@ -823,7 +901,16 @@ impl Cx<'_> {
         }
         if name == "default" && (own && self.module.is_local(&owner) || owner == "Default") {
             let ty = if owner == "Default" {
-                expect.cloned().unwrap_or(Ty::Unit)
+                match expect {
+                    Some(ty) if !ty.is_unseen() || !matches!(ty, Ty::Opaque(_)) => ty.clone(),
+                    _ => {
+                        return self.fail(
+                            span,
+                            "a `Default::default()` whose type the translator does not see",
+                            "write it, as in `let count: i32 = Default::default();`",
+                        );
+                    }
+                }
             } else {
                 Ty::Adt(owner)
             };
@@ -1902,7 +1989,7 @@ impl Cx<'_> {
                 "to_ascii_uppercase" => done!(format!("rn.asciiUpper({r})"), Ty::Str),
                 "to_ascii_lowercase" => done!(format!("rn.asciiLower({r})"), Ty::Str),
                 "contains" | "starts_with" | "ends_with" => {
-                    let (args, _) = args!(Ty::Str);
+                    let args = self.pattern_first(&mut all, method, call, span)?;
                     let js = match method {
                         "contains" => "includes",
                         "starts_with" => "startsWith",
@@ -1915,7 +2002,7 @@ impl Cx<'_> {
                     done!(format!("(rn.asciiLower({r}) === rn.asciiLower({}))", args[0]), Ty::Bool);
                 }
                 "replace" => {
-                    let (args, _) = args!(Ty::Str, Ty::Str);
+                    let args = self.pattern_first(&mut all, method, call, span)?;
                     done!(format!("rn.replaceAll({r}, {}, {})", args[0], args[1]), Ty::Str);
                 }
                 "repeat" => {
@@ -1923,7 +2010,7 @@ impl Cx<'_> {
                     done!(format!("{r}.repeat({})", args[0]), Ty::Str);
                 }
                 "split" => {
-                    let (args, _) = args!(Ty::Str);
+                    let args = self.pattern_first(&mut all, method, call, span)?;
                     done!(format!("rn.it(rn.split({r}, {}))", args[0]), Ty::iter_over(Ty::Str));
                 }
                 "split_whitespace" => done!(format!("rn.it(rn.splitWhitespace({r}))"), Ty::iter_over(Ty::Str)),
@@ -2252,7 +2339,7 @@ impl Cx<'_> {
                 let item = mapped.ty.element().unwrap_or(Ty::Opaque("_".into()));
                 Ok(mapped.map(|js| format!("{js}.collect()")).typed(Ty::Array(Box::new(item))))
             }
-            Ty::Vec(element) | Ty::Array(element) => self.vec_method(all, &r, *element, method, turbofish, call, expect, written, span),
+            Ty::Vec(element) | Ty::Array(element) => self.vec_method(all, &r, *element, method, call, written, span),
             Ty::Iter(element, pulls) => self.iter_method(all, &r, *element, pulls, method, turbofish, call, expect, span),
             Ty::Tuple(_) => unknown(self, &ty),
             Ty::Node => self.node_method(all, &r, method, call, span),
@@ -2261,6 +2348,48 @@ impl Cx<'_> {
             }
             Ty::Opaque(_) => self.fail(span, &format!("`.{method}()` on data from outside the module"), "the subset cannot see its type; bind it with a type annotation or declare the type in the client module"),
             other => unknown(self, &other),
+        }
+    }
+
+    /// The arguments of a method of text that is told first what to look
+    /// for: a text or a character. The browser takes anything else there,
+    /// a function or an array, for the text it would be written as.
+    fn pattern_first(
+        &mut self,
+        all: &mut Seq,
+        method: &str,
+        call: &mut syn::ExprMethodCall,
+        span: Span,
+    ) -> R<Vec<String>> {
+        let instead = match method {
+            "contains" => "ask each character, as in `text.chars().any(|c| c.is_ascii_digit())`",
+            "starts_with" => {
+                "ask the first character, as in `text.chars().next().is_some_and(|c| c.is_ascii_digit())`"
+            }
+            "ends_with" => {
+                "ask the last character, as in `text.chars().last().is_some_and(|c| c.is_ascii_digit())`"
+            }
+            "split" => "make the separators one first, as in `text.replace(';', \",\").split(',')`",
+            _ => "write it once for each",
+        };
+        let refused = |cx: &mut Self, what: &str| {
+            cx.fail(
+                span,
+                &format!("`.{method}()` with {what}"),
+                &format!("the subset looks for a `&str` or a `char`; {instead}"),
+            )
+        };
+        if matches!(call.args.first(), Some(syn::Expr::Closure(_))) {
+            return refused(self, "a closure");
+        }
+        let (args, types) = arguments_once(self, all, &mut call.args, &[Ty::Str, Ty::Str])?;
+        match types.first() {
+            Some(Ty::Str | Ty::Char) => Ok(args),
+            Some(other) => {
+                let what = described(other);
+                refused(self, &what)
+            }
+            None => Err(()),
         }
     }
 
@@ -2363,9 +2492,7 @@ impl Cx<'_> {
         r: &str,
         element: Ty,
         method: &str,
-        turbofish: &[syn::Type],
         call: &mut syn::ExprMethodCall,
-        expect: Option<&Ty>,
         written: &Written,
         span: Span,
     ) -> R<V> {
@@ -2462,7 +2589,7 @@ impl Cx<'_> {
             }
             "sort_by_key" | "sort_unstable_by_key" | "sort_by_cached_key" => {
                 let Some(argument) = call.args.first_mut() else { return Err(()) };
-                if method != "sort_by_cached_key" && writes_anything(argument) {
+                if method != "sort_by_cached_key" && self.writes(argument) {
                     return self.fail(
                         span,
                         &format!("a `.{method}()` key function that assigns"),
@@ -2493,7 +2620,7 @@ impl Cx<'_> {
             }
             "sort_by" | "sort_unstable_by" => {
                 let Some(argument) = call.args.first_mut() else { return Err(()) };
-                if writes_anything(argument) {
+                if self.writes(argument) {
                     return self.fail(
                         span,
                         &format!("a `.{method}()` comparator that assigns"),
@@ -2546,6 +2673,15 @@ impl Cx<'_> {
             "to_vec" | "into_vec" => all.finish(format!("rn.clone({r})"), vec),
             "iter" | "iter_mut" | "into_iter" | "drain" => {
                 if method == "drain" {
+                    let whole = |arg: &syn::Expr| matches!(arg, syn::Expr::Range(range) if range.start.is_none() && range.end.is_none());
+                    if !call.args.iter().all(whole) {
+                        return self.fail(
+                            span,
+                            "`.drain()` of a part",
+                            "the browser takes everything out: write `drain(..)`, or take a part \
+                             with `remove`, `truncate` or `retain`",
+                        );
+                    }
                     let taken = self.temp();
                     all.statement(format!("const {taken} = {r}.splice(0);"));
                     return Ok(all.finish(format!("rn.it({taken})"), Ty::iter_over(element)));
@@ -2559,16 +2695,10 @@ impl Cx<'_> {
                 all.finish(format!("rn.it({r})"), Ty::iter_over(element))
             }
             _ => {
-                return self.iter_method(
-                    all,
-                    &format!("[...{r}]"),
-                    element,
-                    false,
-                    method,
-                    turbofish,
-                    call,
-                    expect,
+                return self.fail(
                     span,
+                    &format!("`.{method}()` on {vec}"),
+                    "the subset does not know this method",
                 );
             }
         })
@@ -2632,6 +2762,9 @@ impl Cx<'_> {
                 {
                     return self.result_as_list(span);
                 }
+                if matches!(&produced, Ty::Opaque(_)) {
+                    return self.unknown_as_list(span);
+                }
                 let option = matches!(produced, Ty::Opt(_));
                 let inner = produced.element().unwrap_or(Ty::Opaque("_".into()));
                 all.finish(format!("{it}.flatMap({f}, {option})"), iter(inner))
@@ -2675,17 +2808,36 @@ impl Cx<'_> {
             }
             "count" => all.finish(format!("{it}.count()"), USIZE),
             "sum" | "product" => {
-                let ty = match (&element, expect) {
-                    (Ty::Opaque(_), Some(expect)) => expect.clone(),
-                    _ => element,
+                // `sum::<f32>()` names its type, which decides a literal's
+                // and one the translator does not see.
+                let named = turbofish.first().map(|ty| self.module.read(ty));
+                if let Some(named) = &named {
+                    self.meet(named, &element);
+                }
+                let ty = match (element, named.as_ref().or(expect)) {
+                    (Ty::Opaque(_), Some(known)) => known.clone(),
+                    (element, _) => element,
                 };
                 let kind = match &ty {
+                    Ty::Opt(_) | Ty::Res(..) => {
+                        return self.fail(
+                            span,
+                            &format!("`.{method}()` of {}", described(&ty)),
+                            "take out the values first, as in `for value in values.iter().flatten()`",
+                        );
+                    }
                     Ty::Int(kind) => {
                         checked_receiver(call);
                         self.kind_js(*kind)
                     }
                     Ty::Float(kind) => self.float_js(*kind),
-                    _ => "\"f64\"".to_owned(),
+                    _ => {
+                        return self.fail(
+                            span,
+                            &format!("`.{method}()` of {}", described(&ty)),
+                            "the browser must know the number's type: write it, as in `sum::<u32>()`",
+                        );
+                    }
                 };
                 all.finish(format!("rn.{method}({it}, {kind})"), ty)
             }
@@ -2761,14 +2913,28 @@ impl Cx<'_> {
                         let inner = if matches!(*inner, Ty::Opaque(_)) { element } else { *inner };
                         all.finish(format!("{it}.collect()"), Ty::Vec(Box::new(inner)))
                     }
-                    Some(Ty::Opt(_)) | Some(Ty::Res(..)) => {
+                    Some(Ty::Opt(_) | Ty::Res(..)) => {
                         return self.fail(
                             span,
                             "collecting into an `Option` or `Result`",
                             "collect into a `Vec` and check it",
                         );
                     }
-                    _ => all.finish(format!("{it}.collect()"), Ty::Vec(Box::new(element))),
+                    Some(other) if !matches!(&other, Ty::Opaque(name) if name == "_") => {
+                        return self.fail(
+                            span,
+                            &format!("collecting into {}", described(&other)),
+                            "the browser has a `Vec` and a `String` for it; for each value once, \
+                             `sort()` the `Vec` and `dedup()` it",
+                        );
+                    }
+                    _ => {
+                        return self.fail(
+                            span,
+                            "a `collect()` whose type the translator does not see",
+                            "write it, as in `collect::<Vec<_>>()`",
+                        );
+                    }
                 }
             }
             "len" => all.finish(format!("{it}.size()"), USIZE),
@@ -2816,6 +2982,21 @@ impl Cx<'_> {
                 );
             }
         };
+        // The page has no rule for `Normal`, which is the node's own style.
+        if method == "with_state_style"
+            && call.args.first().is_none_or(|state| {
+                let syn::Expr::Path(path) = bare(state) else { return true };
+                path.path.segments.len() < 2
+                    || path.path.segments.last().is_none_or(|segment| segment.ident == "Normal")
+            })
+        {
+            return self.fail(
+                span,
+                "a state style of `ControlState::Normal`, or of a state from a variable",
+                "`Normal` is the node's own style: write `.with_style(..)`; name another state \
+                 where its style is set",
+            );
+        }
         let (args, _) = arguments_once(self, &mut all, &mut call.args, &expected)?;
         let mut list = vec![r.to_owned()];
         list.extend(args);
@@ -3372,6 +3553,30 @@ impl Cx<'_> {
     fn format_one(&mut self, value: &V, spec: &Spec, span: Span) -> R<String> {
         let js = &value.js;
         let numeric = value.ty.is_numeric();
+        let plain = spec.width.is_none()
+            && spec.precision.is_none()
+            && spec.fill.is_none()
+            && !spec.sign
+            && !spec.zero
+            && !spec.alternate;
+        // How wide and how exactly, only for what Rust's `Display` (or
+        // `Debug`) of it asks that itself.
+        let padded = match (spec.kind.as_str(), &value.ty) {
+            ("", Ty::Str | Ty::Char | Ty::Bool | Ty::Int(_) | Ty::Float(_) | Ty::ParseError) => {
+                true
+            }
+            ("?", Ty::Int(_) | Ty::Bool) => spec.precision.is_none(),
+            ("x" | "X" | "b" | "o", _) => true,
+            _ => false,
+        };
+        if !plain && !padded {
+            return self.fail(
+                span,
+                &format!("a width, a fill, a sign or a precision for {}", described(&value.ty)),
+                "the browser pads and cuts text and numbers; give the value its type first, or \
+                 `format!` it and pad that text",
+            );
+        }
         let text = match (spec.kind.as_str(), &value.ty) {
             ("", Ty::Float(kind)) => match spec.precision {
                 Some(precision) => format!("rn.fixed({js}, {precision})"),

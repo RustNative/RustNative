@@ -257,6 +257,9 @@ impl Cx<'_> {
             let js = self.flush(value);
             let variable = self.bind(&name, ty);
             self.w.line(&format!("let {variable} = {js};"), Some(span));
+            if matches!(bare(&init.expr), syn::Expr::Closure(_)) && self.writes(&init.expr) {
+                self.writers.insert(variable);
+            }
             return Ok(());
         }
         let (scrutinee, _, through_mut) = self.scrutinee(value, span);
@@ -790,18 +793,13 @@ impl Cx<'_> {
                 };
                 let start = self.expr(start, Some(&Ty::Int(kind)))?;
                 let end = self.expr(end, Some(&Ty::Int(kind)))?;
-                self.unify(&start.ty, &end.ty);
-                let kind = match start.ty {
-                    Ty::Int(kind) => kind,
-                    _ => kind,
-                };
+                let kind = self.counted(&start.ty, &end.ty, span)?;
                 let mut seq = Seq::new();
                 let start = seq.add(self, start);
                 let end = seq.add(self, end);
                 // An inclusive range may end at the type's maximum, where
                 // `end + 1` would overflow.
                 let inclusive = matches!(range.limits, syn::RangeLimits::Closed(_));
-                let _ = kind;
                 let js = format!("rn.range({}, {}, {inclusive})", seq.get(start), seq.get(end));
                 Ok(seq.finish(js, Ty::iter_over(Ty::Int(kind))))
             }
@@ -1510,6 +1508,7 @@ impl Cx<'_> {
                 guard_open = true;
             }
             let arm_ty = match &mut *arm.body {
+                syn::Expr::Block(block) if self.unlabelled(block).is_err() => Ty::Unit,
                 syn::Expr::Block(block) => self.block_into(
                     &mut block.block,
                     target,
@@ -1552,15 +1551,34 @@ impl Cx<'_> {
         Ok(result)
     }
 
+    /// The label a loop is written with. One that a loop inside it has too is
+    /// refused: Rust takes the inner one, and JavaScript does not load a file
+    /// with such a loop.
+    fn loop_label(&mut self, label: Option<&syn::Label>, body: &syn::Block) -> R<String> {
+        struct Again<'a>(&'a syn::Label, bool);
+        impl<'ast> syn::visit::Visit<'ast> for Again<'_> {
+            fn visit_label(&mut self, label: &'ast syn::Label) {
+                self.1 |= label.name.ident == self.0.name.ident;
+            }
+        }
+        let Some(label) = label else { return Ok(String::new()) };
+        let mut again = Again(label, false);
+        syn::visit::Visit::visit_block(&mut again, body);
+        if again.1 {
+            return self.fail(
+                label.span(),
+                &format!("the label `{}` on a loop inside a loop of that label", label.name),
+                "give one of them another name",
+            );
+        }
+        Ok(format!("{}: ", label_js(&label.name)))
+    }
+
     pub(crate) fn loop_expr(&mut self, expr: &mut syn::Expr, target: Option<&str>) -> R<Ty> {
         let span = expr.span();
         match expr {
             syn::Expr::Loop(looped) => {
-                let label = looped
-                    .label
-                    .as_ref()
-                    .map(|label| format!("{}: ", label_js(&label.name)))
-                    .unwrap_or_default();
+                let label = self.loop_label(looped.label.as_ref(), &looped.body)?;
                 self.w.open(&format!("{label}while (true) {{"), Some(span));
                 let saved = self.break_target.replace(target.map(ToOwned::to_owned));
                 let name = looped.label.as_ref().map(|label| label_js(&label.name));
@@ -1573,11 +1591,7 @@ impl Cx<'_> {
                 Ok(std::mem::replace(&mut self.break_ty, outer).unwrap_or(Ty::Unit))
             }
             syn::Expr::While(looped) => {
-                let label = looped
-                    .label
-                    .as_ref()
-                    .map(|label| format!("{}: ", label_js(&label.name)))
-                    .unwrap_or_default();
+                let label = self.loop_label(looped.label.as_ref(), &looped.body)?;
                 if contains_let(&looped.cond) {
                     self.w.open(&format!("{label}while (true) {{"), Some(span));
                     self.push_scope();
@@ -1601,11 +1615,7 @@ impl Cx<'_> {
                 Ok(Ty::Unit)
             }
             syn::Expr::ForLoop(looped) => {
-                let label = looped
-                    .label
-                    .as_ref()
-                    .map(|label| format!("{}: ", label_js(&label.name)))
-                    .unwrap_or_default();
+                let label = self.loop_label(looped.label.as_ref(), &looped.body)?;
                 // A range loops by counting.
                 if let syn::Expr::Range(range) = &mut *looped.expr
                     && let (Some(start), Some(end), syn::Pat::Ident(pat)) =
@@ -1614,7 +1624,7 @@ impl Cx<'_> {
                     let kind = self.fresh_int();
                     let start = self.expr(start, Some(&Ty::Int(kind)))?;
                     let end = self.expr(end, Some(&Ty::Int(kind)))?;
-                    let ty = self.unify(&start.ty, &end.ty);
+                    let ty = Ty::Int(self.counted(&start.ty, &end.ty, range.span())?);
                     let mut seq = Seq::new();
                     seq.add(self, start);
                     seq.add(self, end);
@@ -1652,6 +1662,24 @@ impl Cx<'_> {
         }
     }
 
+    /// The integer type that a range from `start` to `end` counts in: the
+    /// browser counts nothing else.
+    fn counted(&mut self, start: &Ty, end: &Ty, span: Span) -> R<IntK> {
+        match self.unify(start, end) {
+            Ty::Int(kind) if matches!((start, end), (Ty::Int(_), Ty::Int(_))) => Ok(kind),
+            other => {
+                let other = if matches!(start, Ty::Int(_)) { end.clone() } else { other };
+                self.fail(
+                    span,
+                    &format!("a range of `{other}`"),
+                    "the browser counts integers; for characters go over a text, as in \
+                     `\"abc\".chars()`, and give a number from outside its type first, as in \
+                     `let last: u32 = page.last;`",
+                )
+            }
+        }
+    }
+
     /// `value` where Rust takes an `impl IntoIterator` (of `element`, if
     /// that is known): an `Option` is none or one of what it holds, and in
     /// JavaScript no list (L7-F12). A `Result` is refused.
@@ -1666,8 +1694,18 @@ impl Cx<'_> {
             }
             Ty::Res(..) => self.result_as_list(span),
             Ty::Opaque(name) if name == "Result" => self.result_as_list(span),
+            // It may be an `Option`, or a map.
+            Ty::Opaque(_) => self.unknown_as_list(span),
             _ => Ok(value),
         }
+    }
+
+    pub(crate) fn unknown_as_list<T>(&mut self, span: Span) -> R<T> {
+        self.fail(
+            span,
+            "a value of an unknown type taken as a list",
+            "give it its type first, as in `let tags: Vec<String> = post.tags.clone();`",
+        )
     }
 
     pub(crate) fn result_as_list<T>(&mut self, span: Span) -> R<T> {
@@ -1954,7 +1992,7 @@ fn tail_macro(block: &mut syn::Block) {
 /// (`o`, unwrapped). Any other expression makes a new value.
 /// A type as the subject of a refusal: "an `Option<()>`", "a `u8`", "an
 /// `f64`", or the description itself ("an iterator over ..").
-fn described(ty: &Ty) -> String {
+pub fn described(ty: &Ty) -> String {
     let text = ty.to_string();
     if text.starts_with("a ") || text.starts_with("an ") {
         return text;

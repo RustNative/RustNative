@@ -343,6 +343,8 @@ pub struct Cx<'a> {
     /// The `move` closures being translated, innermost last: the scope
     /// depth each starts at, and the outer bindings it reads (L7-F21).
     pub moves: std::cell::RefCell<Vec<(usize, Vec<Binding>)>>,
+    /// The variables that hold a closure that writes something.
+    pub writers: HashSet<String>,
 }
 
 impl<'a> Cx<'a> {
@@ -361,6 +363,7 @@ impl<'a> Cx<'a> {
             temps: 0,
             errors: Vec::new(),
             ret: Ty::Unit,
+            writers: HashSet::new(),
             w: Writer::new(),
             css,
             tokens,

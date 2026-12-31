@@ -1041,3 +1041,278 @@ fn a_break_that_leaves_more_than_a_loop_is_refused() {
         "a `break` that gives an outer loop its value",
     );
 }
+
+/// Refuses each of `bodies` with a message that holds `what` and `instead`.
+fn each_refused(bodies: Vec<proc_macro2::TokenStream>, what: &str, instead: &str) {
+    for body in bodies {
+        refused(body.clone(), what);
+        let errors = refusals(body.clone());
+        assert!(errors[0].contains(instead), "`{body}` does not say {instead}: {}", errors[0]);
+        assert_eq!(errors.len(), 1, "`{body}`: {errors:#?}");
+    }
+}
+
+fn accepted(bodies: Vec<proc_macro2::TokenStream>) {
+    for body in bodies {
+        assert_eq!(refusals(body.clone()), Vec::<String>::new(), "`{body}`");
+    }
+}
+
+/// It took everything, whatever the range said.
+#[test]
+fn draining_a_part_of_a_vector_is_refused() {
+    each_refused(
+        vec![
+            quote! { let _gone: Vec<i32> = self.items.drain(..2).collect(); },
+            quote! { self.items.drain(1..); },
+            quote! { self.items.drain(0..self.items.len()); },
+        ],
+        "`.drain()` of a part",
+        "`drain(..)`",
+    );
+    accepted(vec![quote! { let _all: Vec<i32> = self.items.drain(..).collect(); }]);
+}
+
+/// A function or an array was searched for as a text.
+#[test]
+fn a_text_is_searched_for_a_text_or_a_character_only() {
+    each_refused(
+        vec![
+            quote! { let _x = self.text.contains(|c: char| c.is_ascii_digit()); },
+            quote! { let _x = self.text.contains(['a', 'b']); },
+            quote! { let _x = self.text.contains(&['a', 'b']); },
+            quote! { let digit = |c: char| c.is_ascii_digit(); let _x = self.text.contains(digit); },
+            quote! { let marks = vec!['a']; let _x = self.text.contains(&marks); },
+        ],
+        "`.contains()`",
+        ".chars().any(",
+    );
+    each_refused(
+        vec![
+            quote! { let _x = self.text.starts_with(|c: char| c.is_ascii_digit()); },
+            quote! { let _x = self.text.starts_with(['a', 'b']); },
+        ],
+        "`.starts_with()`",
+        ".chars().next().is_some_and(",
+    );
+    each_refused(
+        vec![quote! { let _x = self.text.ends_with(char_of); }],
+        "`char_of`",
+        "not a variable",
+    );
+    each_refused(
+        vec![quote! { let _x = self.text.ends_with(['a', 'b']); }],
+        "`.ends_with()`",
+        ".chars().last().is_some_and(",
+    );
+    each_refused(
+        vec![
+            quote! { let _x: Vec<&str> = self.text.split([',', ';']).collect(); },
+            quote! { let _x: Vec<&str> = self.text.split(|c| c == ',').collect(); },
+        ],
+        "`.split()`",
+        ".replace(';', \",\")",
+    );
+    each_refused(
+        vec![quote! { self.text = self.text.replace([',', ';'], ""); }],
+        "`.replace()`",
+        "once for each",
+    );
+    accepted(vec![quote! {
+        let word = "a".to_owned();
+        let _x = self.text.contains('a') && self.text.starts_with("a") && self.text.ends_with(&word);
+        let _y: Vec<&str> = self.text.split(',').collect();
+        self.text = self.text.replace(' ', "");
+    }]);
+}
+
+/// Every other collection was a vector: with what was there twice, and in
+/// the order it came.
+#[test]
+fn collecting_into_anything_but_a_vector_or_a_string_is_refused() {
+    let items = quote!(self.items.iter().copied());
+    each_refused(
+        vec![
+            quote! { let _x = #items.collect::<HashSet<i32>>().len(); },
+            quote! { let _x: std::collections::HashSet<_> = #items.collect(); },
+            quote! { let _x: BTreeSet<i32> = #items.collect(); },
+            quote! { let _x: BTreeMap<usize, i32> = self.items.iter().copied().enumerate().collect(); },
+            quote! { let _x = #items.collect::<BinaryHeap<_>>(); },
+            quote! { let _x = #items.collect::<LinkedList<_>>(); },
+            quote! { let _x = #items.collect::<crate::Bag>(); },
+        ],
+        "collecting into a",
+        "`Vec`",
+    );
+    each_refused(
+        vec![quote! { let _x = #items.collect(); }],
+        "a `collect()`",
+        "collect::<Vec<_>>()",
+    );
+    accepted(vec![quote! {
+        let _x: VecDeque<i32> = #items.collect();
+        let _y = #items.collect::<Vec<_>>();
+        let _z: String = self.text.chars().rev().collect();
+        self.items = #items.collect();
+    }]);
+}
+
+/// A label in a match arm was left out, and the module did not load.
+#[test]
+fn a_block_with_a_label_is_refused_as_a_match_arm_too() {
+    each_refused(
+        vec![
+            quote! { match self.count { 0 => 'a: { if self.big > 1 { break 'a; } self.count = 2; } _ => {} } },
+            quote! { let _x = match self.count { 0 => 'a: { if self.big > 1 { break 'a 3; } 2 } _ => 1 }; },
+        ],
+        "a block with a label",
+        "a function that returns",
+    );
+}
+
+/// A range of characters was counted as one of numbers: once, or as NaN.
+#[test]
+fn a_range_counts_integers_only() {
+    each_refused(
+        vec![
+            quote! { for _c in 'a'..='e' { self.count += 1; } },
+            quote! { let last = 'e'; for _c in 'a'..last { self.count += 1; } },
+            quote! { for (_i, _c) in ('a'..='e').enumerate() { self.count += 1; } },
+            quote! { let _x: Vec<char> = ('a'..='e').collect(); },
+        ],
+        "a range of `char`",
+        "`\"abc\".chars()`",
+    );
+    accepted(vec![quote! {
+        for _b in b'a'..=b'e' { self.count += 1; }
+        for i in 0..self.items.len() { self.count += self.items[i]; }
+        let _x: Vec<usize> = (1..self.items.len() + 1).rev().collect();
+    }]);
+}
+
+/// What the translator would pass over is refused: an argument it does not
+/// read, a type it takes for another.
+#[test]
+fn nothing_is_passed_over_in_silence() {
+    // `Ord::max` of two vectors was the greatest element of the first.
+    refused(quote! { let _x = self.items.clone().max(vec![1]); }, "`.max()` on Vec<i32>");
+    refused(quote! { let _x = vec![vec![1], vec![2]].join(&0); }, "`.join()` on Vec<Vec<i32>>");
+    let errors = |body: proc_macro2::TokenStream| {
+        module_refusals(quote! {
+            use crate::Outside;
+            pub fn asked(o: &Outside, mut texts: Vec<String>) { #body }
+        })
+    };
+    // Its overflow, and its type, were an `f64`'s.
+    let sum = errors(quote! { let _x = [1, 2].iter().map(|_| o.price).sum(); });
+    assert!(sum[0].contains("`.sum()` of"), "{sum:?}");
+    let typed = errors(quote! { let _x = [1, 2].iter().map(|_| o.price).sum::<u32>(); });
+    assert_eq!(typed, Vec::<String>::new());
+    // An `Option` of a text was a list of its characters.
+    for body in [
+        quote! { let _x: Vec<String> = texts.iter().flat_map(|_| o.title).collect(); },
+        quote! { texts.extend(o.title); },
+        quote! { for _x in texts.iter().chain(o.title) {} },
+        quote! { for _x in texts.iter().zip(o.title) {} },
+    ] {
+        let errors = errors(body.clone());
+        assert_eq!(errors.len(), 1, "{body}: {errors:?}");
+        assert!(errors[0].contains("a list"), "{body}: {errors:?}");
+    }
+}
+
+/// What a sort's function wrote was seen only where it was an assignment.
+#[test]
+fn a_sort_function_that_writes_in_any_way_is_refused() {
+    each_refused(
+        vec![
+            quote! { let mut log = vec![0]; self.items.sort_by_key(|x| { log.push(*x); *x }); },
+            quote! { let mut log = vec![0]; self.items.sort_by_key(|x| { log.retain(|_| false); *x }); },
+            quote! { let mut had = Some(1); self.items.sort_by_key(|x| had.take().unwrap_or(*x)); },
+            quote! { let mut had = 1; self.items.sort_by_key(|x| std::mem::take(&mut had) + *x); },
+            quote! { let mut k = 0; let mut next = || { k += 1; k }; self.items.sort_by_key(|x| next() + *x); },
+            quote! { self.items.sort_by_key(|x| { self.count += 1; *x }); },
+        ],
+        "key function that assigns",
+        "before or after sorting",
+    );
+    accepted(vec![
+        quote! { self.items.sort_by_key(|x| { let mut own = vec![*x]; own.push(1); own.len() }); },
+        quote! { let last = self.items.len(); self.items.sort_by_key(|x| (*x == 3, last)); },
+        quote! { let far = |x: i32| x * 2; self.items.sort_by_key(|x| far(*x)); },
+    ]);
+}
+
+/// Each of these ran, and gave another value than Rust's.
+#[test]
+fn a_value_whose_type_is_not_seen_or_not_known_is_refused() {
+    each_refused(
+        vec![
+            quote! { let _x = vec![Some(1), None].into_iter().sum::<Option<i32>>(); },
+            quote! { let _x: Option<i32> = vec![Some(1), None].into_iter().product(); },
+        ],
+        "of an `Option<i32>`",
+        ".flatten()",
+    );
+    each_refused(
+        vec![quote! { let _x = Default::default(); }],
+        "a `Default::default()`",
+        "`let count: i32 = Default::default();`",
+    );
+    accepted(vec![quote! {
+        let x: i32 = Default::default();
+        self.items.push(Default::default());
+        self.count = Default::default();
+        self.count += x;
+    }]);
+    // How wide it is, and how exact, only Rust's own `Display` of it tells.
+    for body in [
+        quote! { let _x = format!("{:>8}", o.name); },
+        quote! { let _x = format!("{:.2}", o.price); },
+    ] {
+        let errors = module_refusals(quote! {
+            use crate::Outside;
+            pub fn asked(o: &Outside) { #body }
+        });
+        assert_eq!(errors.len(), 1, "{body}: {errors:?}");
+        assert!(errors[0].contains("a width, a fill, a sign or a precision"), "{errors:?}");
+    }
+}
+
+/// The browser does not load a file with such a loop.
+#[test]
+fn a_label_again_inside_its_own_loop_is_refused() {
+    each_refused(
+        vec![
+            quote! { 'a: for _i in 0..3 { 'a: for _j in 0..3 { break 'a; } } },
+            quote! { 'a: loop { while self.count > 1 { 'a: while self.count > 2 { break 'a; } } break 'a; } },
+        ],
+        "the label `'a`",
+        "another name",
+    );
+    accepted(vec![quote! {
+        'a: for _i in 0..3 { 'b: for _j in 0..3 { continue 'a; } }
+        'a: for _i in 0..3 { continue 'a; }
+    }]);
+}
+
+/// The page never read the style of `Normal`.
+#[test]
+fn a_state_style_of_the_normal_state_is_refused() {
+    let view = |state: proc_macro2::TokenStream| {
+        module_refusals(quote! {
+            use rustnative_core::{Color, ControlState, Node, VisualStyle};
+            pub fn styled(on: bool) -> Node {
+                let state = if on { ControlState::Hovered } else { ControlState::Normal };
+                let style = VisualStyle::new().background(Color::rgb(1, 2, 3));
+                Node::label("a", "a").with_state_style(#state, style)
+            }
+        })
+    };
+    for state in [quote!(ControlState::Normal), quote!((ControlState::Normal)), quote!(state)] {
+        let errors = view(state.clone());
+        assert_eq!(errors.len(), 1, "{state}: {errors:?}");
+        assert!(errors[0].contains("`.with_style(..)`"), "{state}: {errors:?}");
+    }
+    assert_eq!(view(quote!(ControlState::Hovered)), Vec::<String>::new());
+}

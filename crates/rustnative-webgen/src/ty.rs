@@ -339,6 +339,17 @@ impl Ty {
         )
     }
 
+    /// Whether this is, or holds, a type that is not known yet.
+    pub fn is_unseen(&self) -> bool {
+        match self {
+            Self::Opaque(name) => name == "_",
+            Self::Vec(inner) | Self::Array(inner) | Self::Opt(inner) => inner.is_unseen(),
+            Self::Tuple(items) => items.iter().any(Self::is_unseen),
+            Self::Res(ok, err) => ok.is_unseen() || err.is_unseen(),
+            _ => false,
+        }
+    }
+
     /// The element type of an iterable.
     pub fn element(&self) -> Option<Ty> {
         match self {
