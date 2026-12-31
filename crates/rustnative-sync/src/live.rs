@@ -4696,6 +4696,7 @@ impl LiveClient {
 
 /// How a subtree is rendered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RenderMode {
     /// Rendered once on the server; no interaction.
     Static,

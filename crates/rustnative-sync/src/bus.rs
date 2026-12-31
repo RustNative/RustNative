@@ -176,6 +176,7 @@ impl Principal {
 
 /// Why [`Broker::attach`] refused a client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Refused {
     /// The client id is empty.
     EmptyClientId,

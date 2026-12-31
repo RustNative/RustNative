@@ -176,6 +176,7 @@ impl<T: Clone + PartialEq> Twin<T> {
 
 /// How a device-local change is settled with the desired state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DevicePolicy {
     /// The cloud's desire wins; a local change is undone at the next
     /// desired state.

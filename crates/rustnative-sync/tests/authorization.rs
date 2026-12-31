@@ -124,7 +124,7 @@ fn a_forged_base_does_not_win_under_server_authority() {
 
     let epoch = match server.pull("ada", &pull(0, 0)).unwrap() {
         PullReply::Changes { epoch, .. } => epoch,
-        PullReply::NeedsUpgrade { .. } => unreachable!(),
+        other => panic!("not the changes: {other:?}"),
     };
     let push = |changes| Push { changes, versions: BTreeMap::new(), epoch };
     let accepted =
@@ -249,7 +249,7 @@ fn no_principal_hears_of_a_write_it_may_not_read() {
             PullReply::Changes { changes, cursor, more, .. } => {
                 assert_eq!((changes.len(), cursor, more), (0, 0, false), "{access:?}");
             }
-            PullReply::NeedsUpgrade { .. } => unreachable!(),
+            other => panic!("not the changes: {other:?}"),
         }
         if matches!(access, Access::Owner) {
             assert!(!stranger.has_changed().unwrap(), "nothing wakes mallory");
@@ -277,7 +277,7 @@ fn a_push_whose_merge_panics_is_kept_in_no_part() {
         let accepted = pushed.map(|reply| reply.unwrap().accepted).ok();
         let stored = match server.pull("ada", &pull(0, server.epoch())).unwrap() {
             PullReply::Changes { changes, .. } => changes,
-            PullReply::NeedsUpgrade { .. } => unreachable!(),
+            other => panic!("not the changes: {other:?}"),
         };
         (accepted, stored)
     };
@@ -332,7 +332,7 @@ async fn a_restarted_server_does_not_leave_clients_blind() {
         PullReply::Changes { changes, .. } => {
             assert_eq!(changes.len(), 1, "the new server holds bob's write only");
         }
-        PullReply::NeedsUpgrade { .. } => unreachable!(),
+        other => panic!("not the changes: {other:?}"),
     }
 }
 
@@ -352,7 +352,7 @@ async fn a_pull_is_paged_and_a_replica_still_receives_everything() {
             assert!(changes.len() <= 1_000, "one page: {}", changes.len());
             assert!(more);
         }
-        PullReply::NeedsUpgrade { .. } => unreachable!(),
+        other => panic!("not the changes: {other:?}"),
     }
     let mut reader = replica(2);
     assert_eq!(reader.sync(&link).await.unwrap().received, 2_500);

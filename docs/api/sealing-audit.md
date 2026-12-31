@@ -250,43 +250,29 @@ supertrait, then remove its row (`--update`).
 | `rustnative_style::model::StyleValue` | enum | exhaustive | matched in full by our own crates: the test that no value breaks out of its style sheet lists each, and the compiler tells it of a new one |
 | `rustnative_style::model::ValueKind` | enum | exhaustive | matched in full by our own crates: the resolver judges by it which declarations hold, and one left out would silently never hold |
 | `rustnative_style::web::SizeValue` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |
-| `rustnative_sync::Access` | enum | pending |  |
 | `rustnative_sync::Channel` | trait | pending |  |
-| `rustnative_sync::ConflictPolicy` | enum | pending |  |
 | `rustnative_sync::Crdt` | trait | pending |  |
-| `rustnative_sync::Operation` | enum | pending |  |
+| `rustnative_sync::Operation` | enum | exhaustive | closed: reading or writing; a rule with a fallback arm would allow an operation it never judged |
 | `rustnative_sync::Presence` | trait | pending |  |
-| `rustnative_sync::PullReply` | enum | pending |  |
 | `rustnative_sync::Record` | trait | pending |  |
-| `rustnative_sync::SyncError` | enum | pending |  |
 | `rustnative_sync::SyncTransport` | trait | pending |  |
-| `rustnative_sync::Wrote` | enum | pending |  |
-| `rustnative_sync::bus::QoS` | enum | pending |  |
-| `rustnative_sync::bus::Refused` | enum | pending |  |
+| `rustnative_sync::bus::QoS` | enum | exhaustive | closed by MQTT: 0, 1 and 2 |
 | `rustnative_sync::channel::Channel` | trait | pending |  |
 | `rustnative_sync::channel::Presence` | trait | pending |  |
 | `rustnative_sync::crdt::Crdt` | trait | pending |  |
 | `rustnative_sync::device::Actuate` | trait | pending |  |
 | `rustnative_sync::device::DeviceModel` | trait | pending |  |
-| `rustnative_sync::device::DevicePolicy` | enum | pending |  |
-| `rustnative_sync::device::Reported` | enum | pending |  |
-| `rustnative_sync::live::ClientFrame` | enum | pending |  |
+| `rustnative_sync::device::Reported` | enum | exhaustive | closed: one or the other, there is no third |
+| `rustnative_sync::live::ClientFrame` | enum | exhaustive | a wire format, read and written in full; the wire tests list each case, and the compiler tells them of a new one |
 | `rustnative_sync::live::LiveApp` | trait | pending |  |
-| `rustnative_sync::live::LiveImages` | enum | pending |  |
-| `rustnative_sync::live::RenderMode` | enum | pending |  |
-| `rustnative_sync::live::ServerFrame` | enum | pending |  |
-| `rustnative_sync::live::WireComposition` | enum | pending |  |
-| `rustnative_sync::live::WireEvent` | enum | pending |  |
+| `rustnative_sync::live::LiveImages` | enum | exhaustive | has no case and never will: it stands for a type of the `server` feature |
+| `rustnative_sync::live::ServerFrame` | enum | exhaustive | a wire format, read and written in full; the wire tests list each case, and the compiler tells them of a new one |
+| `rustnative_sync::live::WireComposition` | enum | exhaustive | a wire format, read and written in full; the wire tests list each case, and the compiler tells them of a new one |
+| `rustnative_sync::live::WireEvent` | enum | exhaustive | a wire format, read and written in full; the wire tests list each case, and the compiler tells them of a new one |
 | `rustnative_sync::mqtt::Authority` | trait | pending |  |
-| `rustnative_sync::mqtt::Packet` | enum | pending |  |
-| `rustnative_sync::replica::Access` | enum | pending |  |
-| `rustnative_sync::replica::ConflictPolicy` | enum | pending |  |
-| `rustnative_sync::replica::Operation` | enum | pending |  |
-| `rustnative_sync::replica::PullReply` | enum | pending |  |
+| `rustnative_sync::replica::Operation` | enum | exhaustive | closed: reading or writing; a rule with a fallback arm would allow an operation it never judged |
 | `rustnative_sync::replica::Record` | trait | pending |  |
-| `rustnative_sync::replica::SyncError` | enum | pending |  |
 | `rustnative_sync::replica::SyncTransport` | trait | pending |  |
-| `rustnative_sync::replica::Wrote` | enum | pending |  |
 | `rustnative_tui::ColorDepth` | enum | pending |  |
 | `rustnative_tui::color::ColorDepth` | enum | pending |  |
 | `rustnative_tui::color::TermColor` | enum | pending |  |

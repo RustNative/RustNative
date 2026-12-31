@@ -119,6 +119,7 @@ pub type MergeFn = Arc<dyn Fn(&Value, &Value) -> Value + Send + Sync>;
 
 /// How a collection settles two writes to the same record.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum ConflictPolicy {
     /// The server's copy wins: a write based on an outdated copy is refused
     /// and the writer gets the server's.
@@ -161,6 +162,7 @@ pub type AccessRule = Arc<dyn Fn(&str, &str, Operation) -> bool + Send + Sync>;
 /// Who may read and write each record of a collection. A record's owner is
 /// the principal that created it; it never changes.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum Access {
     /// Only a record's owner reads and writes it.
     Owner,
@@ -330,6 +332,7 @@ fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
 
 /// The server's answer to a pull.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum PullReply {
     /// The changes since, and the new cursor.
     Changes {
@@ -378,6 +381,7 @@ pub struct Waited {
 
 /// Why a sync did not complete.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SyncError {
     /// The transport failed (offline), with its error; nothing was lost.
     Unreachable(AppError),
@@ -1201,6 +1205,7 @@ pub struct Conflict<T> {
 
 /// What a [`Conflict`] is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Wrote<T> {
     /// The record as it was written.
     Record(T),

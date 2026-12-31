@@ -106,7 +106,7 @@ fn wait(collection: &str, epoch: u64) -> Vec<u8> {
 fn changes(answer: &[u8]) -> usize {
     match body::<PullReply>(answer) {
         PullReply::Changes { changes, .. } => changes.len(),
-        PullReply::NeedsUpgrade { .. } => unreachable!(),
+        other => panic!("not the changes: {other:?}"),
     }
 }
 

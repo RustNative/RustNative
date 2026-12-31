@@ -293,6 +293,7 @@ impl std::fmt::Debug for Login {
 
 /// A control packet.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Packet {
     /// CONNECT.
     Connect {
