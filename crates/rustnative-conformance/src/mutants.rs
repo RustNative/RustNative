@@ -29,6 +29,7 @@ use crate::suites;
 
 /// One action of the [`Driver`], for [`Mutation::Skip`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Action {
     /// [`Driver::click`].
     Click,
@@ -90,6 +91,7 @@ pub const ACTIONS: &[Action] = &[
 
 /// The fault a [`MutantHost`] injects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Mutation {
     /// None: the control every suite must pass.
     None,

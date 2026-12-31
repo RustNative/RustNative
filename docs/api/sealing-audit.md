@@ -21,18 +21,14 @@ supertrait, then remove its row (`--update`).
 | `rustnative_android::MapperTarget` | enum | pending |  |
 | `rustnative_android::Ownership` | enum | pending |  |
 | `rustnative_components::behaviour::DateSegment` | enum | exhaustive | closed: a date has a year, a month and a day |
-| `rustnative_conformance::gaps::Kind` | enum | pending |  |
+| `rustnative_conformance::gaps::Kind` | enum | exhaustive | closed: the platform cannot, or the harness does not yet |
 | `rustnative_conformance::host::ConformanceHost` | trait | pending |  |
 | `rustnative_conformance::host::Driver` | trait | pending |  |
-| `rustnative_conformance::host::Means` | enum | pending |  |
-| `rustnative_conformance::host::Offer` | enum | pending |  |
-| `rustnative_conformance::host_keys::Feed` | enum | pending |  |
-| `rustnative_conformance::mutants::Action` | enum | pending |  |
-| `rustnative_conformance::mutants::Mutation` | enum | pending |  |
-| `rustnative_conformance::services::Outcome` | enum | pending |  |
+| `rustnative_conformance::host::Means` | enum | exhaustive | matched in full by our own crates: each backend's driver says what it does with each, and a fallback would hide that a new one is not done |
+| `rustnative_conformance::host::Offer` | enum | exhaustive | matched in full by our own crates: each backend's driver says what it does with each, and a fallback would hide that a new one is not done |
+| `rustnative_conformance::host_keys::Feed` | enum | exhaustive | closed: one or the other, there is no third |
 | `rustnative_conformance::services::ServiceHost` | trait | pending |  |
-| `rustnative_conformance::suites::read_only::Kind` | enum | pending |  |
-| `rustnative_conformance::suites::read_only::Value` | enum | pending |  |
+| `rustnative_conformance::suites::read_only::Kind` | enum | exhaustive | matched in full by our own crates: each backend's driver says what it does with each, and a fallback would hide that a new one is not done |
 | `rustnative_core::AccessibleValue` | enum | exhaustive | matched in full by our own crates: each backend tells assistive technology by it, and one left out would silently not be told |
 | `rustnative_core::Axis` | enum | exhaustive | closed: one or the other, there is no third |
 | `rustnative_core::CheckedState` | enum | exhaustive | matched in full by our own crates: each backend tells assistive technology by it, and one left out would silently not be told |

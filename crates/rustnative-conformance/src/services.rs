@@ -87,6 +87,7 @@ pub trait ServiceHost {
 
 /// What a suite found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Outcome {
     /// Every promise held.
     Passed,

@@ -59,6 +59,7 @@ pub enum Kind {
 
 /// What a control of a [`Kind`] holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Value {
     /// A text.
     Text(String),
