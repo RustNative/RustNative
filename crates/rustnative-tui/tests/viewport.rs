@@ -13,11 +13,11 @@ mod common;
 use std::time::Duration;
 
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, Axis, Color, ColumnStyle, Component, ComponentContext,
-    Constraints, Control, EdgeInsets, Event, InputInterest, InputRequests, ItemExtent, KeyCode,
-    KeyModifiers, LayoutDirection, LayoutStyle, Lifecycle, Node, NodeId, Overflow, Rect, RowStyle,
-    Size, SizeMode, TreeError, VirtualListStyle, VirtualRange, VisualStyle, WindowId,
-    WindowRequests,
+    AccessibilityInfo, AccessibilityRole, Axis, Color, ColumnStyle, Command, CommandId, Component,
+    ComponentContext, Constraints, Control, EdgeInsets, Event, InputInterest, InputRequests,
+    ItemExtent, KeyCode, KeyModifiers, LayoutDirection, LayoutStyle, Lifecycle, Node, NodeId,
+    Overflow, Rect, RowStyle, Shortcut, Size, SizeMode, TreeError, VirtualListStyle, VirtualRange,
+    VisualStyle, WindowId, WindowRequests,
 };
 use rustnative_tui::paint::popup_frame;
 use rustnative_tui::session::SessionError;
@@ -975,6 +975,100 @@ fn the_end_is_asked_for_and_told_once() {
         assert_eq!(told, [Lifecycle::Terminating], "{signals:?}");
         assert_eq!(terminal.terminal().stops(), 0, "{signals:?}");
     }
+}
+
+/// A field, a button under it, and a command on Ctrl+S; logs what it hears, and keeps its window
+/// open where it `keeps`.
+struct Asked {
+    log: common::Log,
+    keeps: bool,
+    windows: Option<WindowRequests>,
+}
+
+impl Component for Asked {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { log: common::Log::default(), keeps: false, windows: None }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        common::dense("root", [Node::text_input("field", ""), Node::button("button", "Press")])
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.windows = Some(context.windows());
+        let save = Command::new(CommandId::new("asked.save"), "Save");
+        context.command(save.shortcut(Shortcut::ctrl(KeyCode::Character('s'))));
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        if let (Event::WindowCloseRequested { window }, true) = (&event, self.keeps) {
+            self.windows.as_ref().expect("rendered before any event").keep_open(*window);
+        }
+        self.log.borrow_mut().push(event);
+    }
+}
+
+fn asked(keeps: bool) -> (common::Log, TuiHarness) {
+    let log = common::Log::default();
+    let shared = common::Log::clone(&log);
+    let mut terminal = TuiHarness::launch(common::window("asked"), 20, 3, move || Asked {
+        log: shared,
+        keeps,
+        ..Asked::new(())
+    });
+    terminal.click_key("field");
+    (log, terminal)
+}
+
+// L4.1, found with the reference session: the key that ended the run was
+// released, and what came in the same read was typed, after `Terminating`.
+#[test]
+fn no_input_is_heard_after_the_end() {
+    let letter: &[u8] = b"x";
+    let command = b"\x13";
+    let pasted = b"\x1b[200~x\x1b[201~";
+    let pressed = b"\x1b[<0;2;2M\x1b[<0;2;2m";
+    let mut heard = Vec::new();
+    for after in [b"", letter, command, pasted, pressed] {
+        for ends in [Some(Signal::Terminate), None] {
+            let (log, mut terminal) = asked(false);
+            let input = match ends {
+                Some(signal) => {
+                    terminal.terminal().signal(signal);
+                    after.to_vec()
+                }
+                None => [b"\x03", after].concat(),
+            };
+            terminal.send(&input);
+            assert!(terminal.session().is_finished());
+            let log = log.borrow();
+            let end = Event::Lifecycle(Lifecycle::Terminating);
+            let told = log.iter().position(|event| *event == end).expect("it was told");
+            let late = log[told + 1..].iter().map(|event| format!("{ends:?}: {event:?}"));
+            heard.extend(late);
+        }
+    }
+    assert!(heard.is_empty(), "heard after the end:\n{}", heard.join("\n"));
+}
+
+// Ctrl+C asks, and a component that keeps its window open goes on hearing.
+#[test]
+fn a_run_that_is_kept_up_goes_on_hearing_its_input() {
+    let (log, mut terminal) = asked(true);
+    log.borrow_mut().clear();
+    terminal.send(b"\x03x\x13");
+    assert!(!terminal.session().is_finished());
+    let heard: Vec<String> = log
+        .borrow()
+        .iter()
+        .map(|event| format!("{event:?}").chars().take_while(char::is_ascii_alphabetic).collect())
+        .collect();
+    let first = ["KeyDown", "WindowCloseRequested", "KeyUp"];
+    assert_eq!(heard, [&first[..], &["KeyDown", "TextChanged", "KeyUp", "Command"]].concat());
 }
 
 fn sizes(log: &common::Log) -> Vec<Size> {

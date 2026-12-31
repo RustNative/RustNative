@@ -1405,6 +1405,10 @@ impl<T: Terminal> Session<T> {
     // ------------------------------------------------------------------
 
     fn input(&mut self, event: InputEvent) {
+        // What came in the same read as the end, a shortcut too.
+        if self.quit {
+            return;
+        }
         match event {
             InputEvent::Reply(reply) => self.reply(&reply),
             InputEvent::Key(key) => self.key(&key),
@@ -1555,6 +1559,10 @@ impl<T: Terminal> Session<T> {
                 }
                 _ => {}
             }
+        }
+        // The key was the end: `Terminating` is the last thing told.
+        if self.quit {
+            return;
         }
         let focused = self.models.get(&window).and_then(TuiModel::focused);
         self.dispatch(window, Event::KeyUp { target: focused, key: key.code, modifiers });
