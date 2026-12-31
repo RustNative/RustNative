@@ -29,6 +29,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::harness::NativeHarness;
 use super::input_integration::client_point;
+use super::mouse_driver::{self, Press};
 use super::rendering::native_controls::{self, send};
 use super::uia_integration::{client, element, with_client};
 use super::uia_kinds_integration::item;
@@ -89,12 +90,10 @@ pub(super) fn by_keys(harness: &mut NativeHarness, key: &str) -> Result<(), Unsu
 
 /// A press and a release at (`x`, `y`) of `hwnd`, unless Windows would give
 /// it none.
-fn click(harness: &mut NativeHarness, hwnd: HWND, x: i32, y: i32) {
+fn click(harness: &mut NativeHarness, hwnd: HWND, x: i32, y: i32) -> Option<Press> {
     // SAFETY: a live window of this thread.
-    if unsafe { IsWindowEnabled(hwnd) } != 0 {
-        harness.post(hwnd, WM_LBUTTONDOWN, 1, client_point(x, y));
-        harness.post(hwnd, WM_LBUTTONUP, 0, client_point(x, y));
-    }
+    let enabled = unsafe { IsWindowEnabled(hwnd) } != 0;
+    enabled.then(|| mouse_driver::click(harness, hwnd, x, y))
 }
 
 fn client_size(hwnd: HWND) -> (i32, i32) {
@@ -104,18 +103,30 @@ fn client_size(hwnd: HWND) -> (i32, i32) {
     (rect.right, rect.bottom)
 }
 
-/// The mouse, at the part of the control that changes it.
+/// The mouse, at the part of the control that changes it. Where that changed
+/// nothing that a person may change, the test's output has what the press met.
 pub(super) fn by_mouse(harness: &mut NativeHarness, key: &str) -> Result<(), Unsupported> {
+    let before = shown(harness, key);
+    let press = mouse_on(harness, key)?;
+    if shown(harness, key) == before && !node(harness, key).accessibility.is_read_only() {
+        let met = press.map_or("no press".to_owned(), |press| press.to_string());
+        eprintln!("`{key}` still shows {before} after the mouse: {met}");
+    }
+    Ok(())
+}
+
+/// The last press it took, unless Windows would give it none.
+fn mouse_on(harness: &mut NativeHarness, key: &str) -> Result<Option<Press>, Unsupported> {
     let hwnd = told_hwnd(harness, key);
     let (width, height) = client_size(hwnd);
-    match node(harness, key).control {
+    Ok(match node(harness, key).control {
         Some(Control::Checkbox { .. } | Control::Radio { .. } | Control::Toggle { .. }) => {
-            click(harness, hwnd, 8, height / 2);
+            click(harness, hwnd, 8, height / 2)
         }
         Some(Control::Slider { value, min, .. }) => drag_thumb(harness, hwnd, value > min),
         // Its arrows, one over the other.
         Some(Control::Spinner { value, min, .. }) => {
-            click(harness, hwnd, width / 2, if value > min { height * 3 / 4 } else { height / 4 });
+            click(harness, hwnd, width / 2, if value > min { height * 3 / 4 } else { height / 4 })
         }
         Some(Control::ListBox { selected, .. }) => click_item(harness, hwnd, another(selected)),
         Some(Control::Select { selected, .. }) => {
@@ -129,36 +140,36 @@ pub(super) fn by_mouse(harness: &mut NativeHarness, key: &str) -> Result<(), Uns
             // SAFETY: a live window of this thread.
             let open = unsafe { IsWindowVisible(info.hwndList) } != 0;
             assert!(open || node(harness, key).accessibility.is_read_only(), "`{key}` is open");
-            click_item(harness, info.hwndList, another(selected));
+            click_item(harness, info.hwndList, another(selected))
         }
-        Some(Control::DatePicker { .. }) => pick_a_day(harness, hwnd, (width - 8, height / 2)),
+        Some(Control::DatePicker { .. }) => {
+            pick_a_day(harness, hwnd, (width - 8, height / 2));
+            None
+        }
         _ => return Err(Unsupported),
-    }
-    Ok(())
+    })
 }
 
 /// The thumb of `slider`, drawn to its first end or its last. (Beside the thumb
 /// Windows answers to no posted click.)
-fn drag_thumb(harness: &mut NativeHarness, slider: HWND, back: bool) {
+fn drag_thumb(harness: &mut NativeHarness, slider: HWND, back: bool) -> Option<Press> {
     let mut thumb = RECT::default();
     harness.send(slider, TBM_GETTHUMBRECT, 0, &raw mut thumb as isize);
     let y = i32::midpoint(thumb.top, thumb.bottom);
     let from = client_point(i32::midpoint(thumb.left, thumb.right), y);
     let to = client_point(if back { 12 } else { client_size(slider).0 - 12 }, y);
     // SAFETY: a live window of this thread.
-    if unsafe { IsWindowEnabled(slider) } != 0 {
-        harness.post(slider, WM_LBUTTONDOWN, 1, from);
-        harness.post(slider, WM_MOUSEMOVE, 1, to);
-        harness.post(slider, WM_LBUTTONUP, 0, to);
-    }
+    let enabled = unsafe { IsWindowEnabled(slider) } != 0;
+    let messages = [(WM_LBUTTONDOWN, 1, from), (WM_MOUSEMOVE, 1, to), (WM_LBUTTONUP, 0, to)];
+    enabled.then(|| mouse_driver::press(harness, slider, &messages))
 }
 
-fn click_item(harness: &mut NativeHarness, list: HWND, index: i32) {
+fn click_item(harness: &mut NativeHarness, list: HWND, index: i32) -> Option<Press> {
     let mut rect = RECT::default();
     let index = usize::try_from(index).expect("an item");
     let found = harness.send(list, LB_GETITEMRECT, index, &raw mut rect as isize);
     assert_ne!(found, -1, "item {index} has a place");
-    click(harness, list, 12, i32::midpoint(rect.top, rect.bottom));
+    click(harness, list, 12, i32::midpoint(rect.top, rect.bottom))
 }
 
 thread_local! {

@@ -67,6 +67,8 @@ pub(crate) mod modal;
 #[cfg(test)]
 mod modal_integration;
 #[cfg(test)]
+mod mouse_driver;
+#[cfg(test)]
 mod navigation_integration;
 #[cfg(test)]
 mod open_list_integration;

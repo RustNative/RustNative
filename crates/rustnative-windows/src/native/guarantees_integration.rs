@@ -29,9 +29,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowRect, IsWindowVisible, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND,
-    PostMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_CHAR,
-    WM_COPY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NULL, WM_PASTE, WM_POWERBROADCAST,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_CHAR, WM_COPY,
+    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL,
+    WM_PASTE, WM_POWERBROADCAST,
 };
 
 use super::context::root_window;
@@ -39,6 +39,7 @@ use super::dpi;
 use super::harness::{NativeHarness, station_name};
 use super::input::read_only::is_open;
 use super::input_integration::client_point;
+use super::mouse_driver;
 use super::registry::NativeObject;
 use super::uia_integration::{element, with_client};
 use super::util::{focus_window, focused_window};
@@ -249,24 +250,16 @@ impl WindowsDriver<'_> {
 
 impl Driver for WindowsDriver<'_> {
     // The messages a mouse sends, to the control itself: it takes the
-    // keyboard, as under a person's, and then says that it was clicked. (To
-    // our own window only; the mouse stays where it is.) Both are in the
-    // queue before either is handled: a move of the real mouse comes after
-    // them, and cannot take the press away in between.
+    // keyboard, as under a person's, and then says that it was clicked.
     fn click(&mut self, key: &str) {
         let control = self.harness.expect_control(WindowId::PRIMARY, key);
         let mut client = RECT::default();
         // SAFETY: a live window of this thread, and a writable rectangle.
         unsafe { GetClientRect(control, &raw mut client) };
-        let middle = client_point(client.right / 2, client.bottom / 2);
         // Asked before the click, which may take the control away.
         // SAFETY: a live window of this thread.
         let usable = unsafe { IsWindowEnabled(control) != 0 && IsWindowVisible(control) != 0 };
-        // SAFETY: a live window of this thread; neither message carries a
-        // pointer.
-        let posted = unsafe { PostMessageW(control, WM_LBUTTONDOWN, 0x0001, middle) };
-        assert!(posted != 0, "the press is in the queue");
-        self.harness.post(control, WM_LBUTTONUP, 0, middle);
+        mouse_driver::click(self.harness, control, client.right / 2, client.bottom / 2);
         if !usable {
             // A control that Windows keeps from the mouse may say nothing of
             // it; one that says it was clicked all the same is refused too.
@@ -443,9 +436,9 @@ impl Driver for WindowsDriver<'_> {
         let device = |value: i32| dpi::to_device(value, dpi::dpi_of(target));
         let (x, y) = (device(10), device(10));
         let (to_x, to_y) = (x + device(dx), y + device(dy));
-        self.harness.post(target, WM_LBUTTONDOWN, 0x0001, client_point(x, y));
-        self.harness.post(target, WM_MOUSEMOVE, 0x0001, client_point(to_x, to_y));
-        self.harness.post(target, WM_LBUTTONUP, 0, client_point(to_x, to_y));
+        let (from, to) = (client_point(x, y), client_point(to_x, to_y));
+        let messages = [(WM_LBUTTONDOWN, 1, from), (WM_MOUSEMOVE, 1, to), (WM_LBUTTONUP, 0, to)];
+        mouse_driver::press(self.harness, target, &messages);
         Ok(())
     }
 

@@ -277,6 +277,22 @@ impl NativeHarness {
     /// the probe for "no wakes while idle" (`PLAN.md` Milestone 54).
     pub(crate) fn pump_counting(&mut self) -> Vec<u32> {
         let mut seen = Vec::new();
+        self.each_message(|message, handled| {
+            if !handled {
+                seen.push(message.message);
+            }
+        });
+        seen
+    }
+
+    /// Pumps like [`Self::pump`], and shows `see` each message just before it
+    /// is handled (`false`) and just after (`true`).
+    pub(crate) fn pump_seeing(&mut self, see: impl FnMut(&MSG, bool)) {
+        self.each_message(see);
+        self.pump();
+    }
+
+    fn each_message(&mut self, mut see: impl FnMut(&MSG, bool)) {
         let mut message = MSG::default();
         for _ in 0..MAX_MESSAGES_PER_PUMP {
             // SAFETY: as in `try_pump`.
@@ -286,13 +302,14 @@ impl NativeHarness {
             if !available {
                 break;
             }
-            seen.push(message.message);
-            if handle_message(&message).expect("pumping must not fail") == LoopStep::Quit {
+            see(&message, false);
+            let step = handle_message(&message).expect("pumping must not fail");
+            see(&message, true);
+            if step == LoopStep::Quit {
                 self.quit = true;
                 break;
             }
         }
-        seen
     }
 
     /// [`Self::pump`], surfacing a backend error instead of panicking on
