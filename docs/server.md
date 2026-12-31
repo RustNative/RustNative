@@ -494,7 +494,9 @@ removes or changes in other tables, and what a trigger writes.
   type, and an output type.
   - The server serves it with `server_fn` or `server_fn_with`.
   - A client calls it with `rustnative_core::server_fn::call` over any
-    `HttpService`: `WinHttp` on Windows, or `InProcess` in tests.
+    `HttpService`: `WinHttp` on Windows, or `InProcess` in tests. The headers
+    that say who calls go to another machine by `https` only
+    ([data.md](data.md#what-is-not-sent-in-plain-text)).
 - **Server-only components** (`C05`). A `ServerComponentDef` has a name
   and its props, which must be serializable.
   - Its rendering exists only in the server (`server_component`).

@@ -76,6 +76,7 @@ use std::fmt;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use rustnative_core::services::in_the_clear;
 use rustnative_core::{HttpRequest, HttpService, Method, Redirects};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -237,22 +238,11 @@ const TOKEN_ANSWER: usize = 256 * 1024;
 const CLOCK_AHEAD: f64 = 300.0;
 
 /// Whether what is sent to `url` cannot be read or answered by a network in
-/// between: `https`, or `http` that never leaves this machine.
+/// between: `https`, or `http` that never leaves this machine ([`in_the_clear`]).
 fn private(url: &str) -> bool {
-    let (rest, local_only) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
-        (Some(rest), _) => (rest, false),
-        (None, Some(rest)) => (rest, true),
-        _ => return false,
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if authority.is_empty() || authority.contains('@') {
-        return false;
-    }
-    let host = match authority.strip_prefix('[') {
-        Some(v6) => v6.split(']').next(),
-        None => authority.split(':').next(),
-    };
-    !local_only || matches!(host, Some("localhost" | "127.0.0.1" | "::1"))
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
+    let authority = rest.and_then(|rest| rest.split(['/', '?', '#']).next()).unwrap_or_default();
+    !authority.is_empty() && !authority.contains('@') && !in_the_clear(url)
 }
 
 impl OAuthClient {
@@ -574,6 +564,7 @@ mod tests {
             "http://127.0.0.1:9/t",
             "http://[::1]:9/t",
             "http://localhost",
+            "http://127.0.0.2:9/t",
         ] {
             assert!(private(good), "{good}");
         }

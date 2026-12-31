@@ -12,6 +12,7 @@ use notes_shared::{
     CreateNote, Credentials, ListNotes, NewNote, Note, NoteSummary, SignIn, notes_view,
 };
 use rustnative_core::server_fn::{ServerComponentDef, call};
+use rustnative_core::services::{CallerHeaders, in_the_clear};
 use rustnative_core::wire::WireNode;
 use rustnative_core::{
     Component, ComponentContext, Event, HttpRequest, HttpService, Method, Node, NodeId,
@@ -74,7 +75,7 @@ async fn summary(
     let body = serde_json::to_vec(&name).map_err(|error| error.to_string())?;
     let request = HttpRequest::new(Method::Post, NoteSummary::url(&base))
         .header("content-type", "application/json")
-        .and_then(|request| request.header("authorization", bearer))
+        .and_then(|request| CallerHeaders::from(&[("authorization", bearer.as_str())]).on(request))
         .map_err(|error| error.to_string())?
         .body(body);
     let response = http.execute(request).await.map_err(|error| error.to_string())?;
@@ -153,6 +154,11 @@ impl Component for NotesClient {
                 };
                 let (http, base) = (Arc::clone(&http), base.clone());
                 context.spawn(async move {
+                    // A password in a call's input is the application's to
+                    // guard: the framework guards what is in the headers.
+                    if in_the_clear(&base) {
+                        return Reply::SignedIn(Err(format!("{base} must be https")));
+                    }
                     let token = call::<SignIn>(&*http, &base, &credentials, &[]).await;
                     Reply::SignedIn(
                         token

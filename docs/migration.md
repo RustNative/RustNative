@@ -511,6 +511,18 @@ The message prints the line to write ([web/client-subset.md](web/client-subset.m
 - `MqttClient::connect` with a login gives `MqttError::PlainText` for a broker on
   another machine. Use `MqttClient::over` with a TLS stream, or set
   `MqttClientOptions::allow_plain_http`, which is a new field.
+- `server_fn::call`, `fetch_component`, `HttpSync::new`, and `follow` and `cancel`
+  of `rustnative-durable` give an error when they have headers for another machine
+  by plain `http`, and send nothing. Use `https`, or say that it is meant:
+
+  ```rust
+  let who = CallerHeaders::from(&[("Authorization", token)]).allow_plain_http();
+  call::<ListNotes>(&*http, "http://10.0.0.7:8080", &(), who).await?;
+  ```
+
+  What you pass today still compiles, but for an empty `vec![]` with no type: that
+  is `Vec::<(String, String)>::new()` or `&[]`. `ClientConfig` has a new field for
+  the same, `allow_plain_http`: end a literal with `..ClientConfig::default()`.
 - `MqttLimits` has `max_connecting_per_address` and `min_send_rate`, and
   `BrokerLimits` `max_anonymous_sessions`. `Packet` has `Unsubscribe` and `UnsubAck`.
 - **A client that takes less than `MqttLimits::min_send_rate`**, 4096 bytes a second

@@ -11,7 +11,7 @@
 //! the server does with a `415`, having stored nothing.
 
 use rustnative_core::format::{OtherFormat, check};
-use rustnative_core::secret::Secret;
+use rustnative_core::services::CallerHeaders;
 use rustnative_core::{HttpRequest, HttpService, Method};
 
 use crate::replica::{Pull, PullReply, Push, PushReply, SyncError, SyncTransport, Wait, Waited};
@@ -40,21 +40,21 @@ struct Enveloped<T> {
 pub struct HttpSync {
     http: std::sync::Arc<dyn HttpService>,
     base: String,
-    /// One of them may be the access token.
-    headers: Vec<(String, Secret<String>)>,
+    headers: CallerHeaders,
 }
 
 impl HttpSync {
     /// Syncs with the server at `base` through `http`, sending `headers`
-    /// (`Authorization: Bearer …`) with each request.
+    /// (`Authorization: Bearer …`) with each request: encrypted or to this
+    /// machine only ([`CallerHeaders`]), or each is
+    /// [`SyncError::Unreachable`] and nothing is sent.
     #[must_use]
     pub fn new(
         http: std::sync::Arc<dyn HttpService>,
         base: &str,
-        headers: Vec<(String, String)>,
+        headers: impl Into<CallerHeaders>,
     ) -> Self {
-        let headers = headers.into_iter().map(|(name, value)| (name, Secret::new(value))).collect();
-        Self { http, base: base.trim_end_matches('/').to_owned(), headers }
+        Self { http, base: base.trim_end_matches('/').to_owned(), headers: headers.into() }
     }
 
     async fn post<T: serde::Serialize, R: serde::de::DeserializeOwned>(
@@ -64,15 +64,11 @@ impl HttpSync {
     ) -> Result<R, SyncError> {
         let body = serde_json::to_vec(&Enveloped { format: FORMAT, body })
             .map_err(|error| SyncError::Decode(error.to_string()))?;
-        let mut request = HttpRequest::new(Method::Post, format!("{}{path}", self.base))
+        let request = HttpRequest::new(Method::Post, format!("{}{path}", self.base))
             .header("content-type", "application/json")
+            .and_then(|request| self.headers.on(request))
             .map_err(|error| SyncError::Unreachable(error.into()))?
             .body(body);
-        for (name, value) in &self.headers {
-            request = request
-                .header(name.clone(), value.expose().clone())
-                .map_err(|error| SyncError::Unreachable(error.into()))?;
-        }
         let response = self
             .http
             .execute(request)

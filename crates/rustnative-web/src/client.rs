@@ -55,6 +55,7 @@ use std::time::Duration;
 
 use crate::capability::CapabilityError;
 use rustnative_core::server_fn::{ServerFn, ServerFnError};
+use rustnative_core::services::CallerHeaders;
 use rustnative_core::wire::{WireKeys, WirePlace};
 use rustnative_core::{
     Component, ComponentContext, ComponentId, ComponentTree, Event, HttpRequest, HttpResponse,
@@ -227,8 +228,13 @@ impl<M> std::fmt::Debug for Effect<M> {
 pub struct ClientConfig {
     /// The server's base URL (`https://example.com`).
     pub server: String,
-    /// Headers every call carries (an `Authorization`).
+    /// Headers every call carries (an `Authorization`): encrypted or to this
+    /// machine only ([`CallerHeaders`]), or the call is an error and nothing is
+    /// sent.
     pub headers: Vec<(String, String)>,
+    /// Sends the headers over plain `http` to another machine too, where anyone
+    /// on the way can read them. For a network that you trust.
+    pub allow_plain_http: bool,
 }
 
 impl std::fmt::Debug for ClientConfig {
@@ -236,6 +242,7 @@ impl std::fmt::Debug for ClientConfig {
         f.debug_struct("ClientConfig")
             .field("server", &self.server)
             .field("headers", &crate::request::names(&self.headers))
+            .field("allow_plain_http", &self.allow_plain_http)
             .finish()
     }
 }
@@ -392,12 +399,13 @@ impl<M: Send + 'static> Effects<M> {
             Some(Box::pin(async move {
                 let result = match (http, body) {
                     (Some(http), Ok(body)) => {
-                        let request = config.headers.iter().try_fold(
-                            HttpRequest::new(Method::Post, F::url(&config.server))
-                                .body(body.to_string().into_bytes()),
-                            |request, (name, value)| request.header(name.clone(), value.clone()),
-                        );
-                        let request = request
+                        let mut caller = CallerHeaders::from(config.headers);
+                        if config.allow_plain_http {
+                            caller = caller.allow_plain_http();
+                        }
+                        let request = caller
+                            .on(HttpRequest::new(Method::Post, F::url(&config.server))
+                                .body(body.to_string().into_bytes()))
                             .and_then(|request| request.header("content-type", "application/json"))
                             .and_then(|request| request.header("accept", "application/json"));
                         match request {
@@ -2098,6 +2106,7 @@ mod tests {
         let config = ClientConfig {
             server: "https://example.com".into(),
             headers: vec![("Authorization".into(), "Bearer zq-marker".into())],
+            allow_plain_http: false,
         };
         let printed = format!("{config:?} {config:#?}");
         assert!(!printed.contains("zq-marker"), "{printed}");

@@ -40,6 +40,10 @@ sha2 = "0.11"
 # By path alone, so the published manifest leaves them out.
 rustnative-components = { path = "../rustnative-components" }
 rustnative-sync = { path = "../rustnative-sync" }
+# Every client that can carry a login (`tests/logins.rs`).
+rustnative-data = { path = "../rustnative-data" }
+rustnative-durable = { path = "../rustnative-durable" }
+tokio = { workspace = true, features = ["macros", "net"] }
 # `web-bench`'s client modules, included by `#[path]`.
 rustnative-web = { path = "../rustnative-web" }
 serde = { version = "1", features = ["derive"] }

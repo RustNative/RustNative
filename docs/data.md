@@ -553,13 +553,28 @@ has one name everywhere, for a network that you trust: `allow_plain_http`. It
 holds for
 
 - the token of `BearerAuth`;
+- the headers given to `server_fn::call`, `fetch_component`, `HttpSync`, and
+  `follow` and `cancel` of `rustnative-durable`: a `CallerHeaders`, which a slice
+  or a `Vec` of headers is made into;
+- the headers of a native client component's calls (`ClientConfig`);
 - a `LiveClient`, signed in or not, as its session has a secret
   ([sync.md](sync.md#server-interactive-mode));
 - the login of an `MqttClient`.
 
-The rule is one function, `rustnative_core::services::in_the_clear`. Ask it in a
-client of your own. Requests that carry nothing of the kind go out as they are
-written.
+```rust
+let who = CallerHeaders::from(&[("Authorization", bearer.as_str())]).allow_plain_http();
+let notes = call::<ListNotes>(&*http, "http://10.0.0.7:8080", &(), who).await?;
+```
+
+The rule is one function, `rustnative_core::services::in_the_clear`. In a client
+of your own, put the headers on with `CallerHeaders::on`, or ask the function
+itself. The framework sees what is in the headers: a password in the input of a
+call is yours to keep off plain `http`. Requests that carry nothing of the kind
+go out as they are written.
+
+A name under `localhost` counts as this machine. `LiveClient` and `MqttClient` see
+to that themselves. For an HTTP request the system looks the name up, and some ask
+the network: write `localhost`.
 
 ## Long-running work
 

@@ -22,6 +22,7 @@ use std::time::Duration;
 use crate::clock::{WallClock, ms};
 use crate::supervise::unwound;
 use rustnative_core::panic::catch_async;
+use rustnative_core::services::CallerHeaders;
 use rustnative_core::{AppError, HttpRequest, HttpService, Method, ServiceError};
 use rustnative_server::auth::Principal;
 use rustnative_server::handler::{Guarded, MethodRouter};
@@ -293,7 +294,8 @@ impl Operations {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RemoteError {
-    /// Nothing was sent: a header cannot be sent.
+    /// Nothing was sent: a header cannot be, or not in plain text to another
+    /// machine ([`CallerHeaders`]).
     Header(ServiceError),
     /// The server is unreachable.
     Unreachable(ServiceError),
@@ -331,26 +333,15 @@ impl std::error::Error for RemoteError {
     }
 }
 
-fn with_headers(
-    mut request: HttpRequest,
-    headers: &[(&str, &str)],
-) -> Result<HttpRequest, RemoteError> {
-    for (name, value) in headers {
-        request = request.header(*name, *value).map_err(RemoteError::Header)?;
-    }
-    Ok(request)
-}
-
 async fn state_of(
     http: &dyn HttpService,
     base: &str,
     id: &str,
-    headers: &[(&str, &str)],
+    headers: &CallerHeaders,
 ) -> Result<RemoteState, RemoteError> {
-    let request = with_headers(
-        HttpRequest::get(format!("{}/_ops/{id}", base.trim_end_matches('/'))),
-        headers,
-    )?;
+    let request = headers
+        .on(HttpRequest::get(format!("{}/_ops/{id}", base.trim_end_matches('/'))))
+        .map_err(RemoteError::Header)?;
     let response = http.execute(request).await.map_err(RemoteError::Unreachable)?;
     if response.status() != 200 {
         return Err(RemoteError::Status { status: response.status(), id: id.to_owned() });
@@ -360,23 +351,25 @@ async fn state_of(
 }
 
 /// Follows operation `id` on the server at `base` until it is over. Calls
-/// `on_state` with each new state, and returns the last one.
+/// `on_state` with each new state, and returns the last one. `headers` say who
+/// asks, encrypted or to this machine only ([`CallerHeaders`]).
 ///
 /// # Errors
 ///
-/// The server is unreachable, or it does not know the operation (for this
+/// The headers would go in plain text, the server is unreachable, or it does not know the operation (for this
 /// principal).
 pub async fn follow(
     http: &dyn HttpService,
     base: &str,
     id: &str,
-    headers: &[(&str, &str)],
+    headers: impl Into<CallerHeaders>,
     poll: Duration,
     mut on_state: impl FnMut(&RemoteState),
 ) -> Result<RemoteState, RemoteError> {
+    let headers = headers.into();
     let mut last: Option<RemoteState> = None;
     loop {
-        let state = state_of(http, base, id, headers).await?;
+        let state = state_of(http, base, id, &headers).await?;
         if last.as_ref() != Some(&state) {
             on_state(&state);
             last = Some(state.clone());
@@ -388,22 +381,21 @@ pub async fn follow(
     }
 }
 
-/// Asks the server to cancel operation `id`.
+/// Asks the server to cancel operation `id`. `headers` are as for [`follow`].
 ///
 /// # Errors
 ///
-/// The server is unreachable, or it does not know the operation (for this
+/// The headers would go in plain text, the server is unreachable, or it does not know the operation (for this
 /// principal).
 pub async fn cancel(
     http: &dyn HttpService,
     base: &str,
     id: &str,
-    headers: &[(&str, &str)],
+    headers: impl Into<CallerHeaders>,
 ) -> Result<(), RemoteError> {
-    let request = with_headers(
-        HttpRequest::new(Method::Post, format!("{}/_ops/{id}/cancel", base.trim_end_matches('/'))),
-        headers,
-    )?;
+    let url = format!("{}/_ops/{id}/cancel", base.trim_end_matches('/'));
+    let request =
+        headers.into().on(HttpRequest::new(Method::Post, url)).map_err(RemoteError::Header)?;
     let response = http.execute(request).await.map_err(RemoteError::Unreachable)?;
     if response.status() == 200 {
         Ok(())

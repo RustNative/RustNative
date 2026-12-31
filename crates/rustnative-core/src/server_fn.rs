@@ -38,7 +38,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::api_schema::ApiSchema;
-use crate::services::{HttpRequest, HttpService, Method};
+use crate::services::{CallerHeaders, HttpRequest, HttpService, Method};
 
 /// How long a client keeps a deferred write — a server call the service
 /// worker queued, or a native offline mutation — before dropping it
@@ -98,29 +98,28 @@ impl std::fmt::Display for ServerFnError {
 impl std::error::Error for ServerFnError {}
 
 /// Calls `F` on the server at `base` with `input`. `headers` carry what
-/// the caller authenticates with (`Authorization: Bearer …`).
+/// the caller authenticates with (`Authorization: Bearer …`), and go encrypted
+/// or to this machine only ([`CallerHeaders`]).
 ///
 /// # Errors
 ///
-/// The call did not complete, the server refused, or its answer was not
+/// The headers would go in plain text, the call did not complete, the server refused, or its answer was not
 /// `F::Output`.
 pub async fn call<F: ServerFn>(
     http: &dyn HttpService,
     base: &str,
     input: &F::Input,
-    headers: &[(&str, &str)],
+    headers: impl Into<CallerHeaders>,
 ) -> Result<F::Output, ServerFnError> {
     let body =
         serde_json::to_vec(input).map_err(|error| ServerFnError::Decode(error.to_string()))?;
     let transport = |error: crate::ServiceError| ServerFnError::Transport(error.to_string());
-    let mut request = HttpRequest::new(Method::Post, F::url(base))
+    let request = HttpRequest::new(Method::Post, F::url(base))
         .header("content-type", "application/json")
         .and_then(|request| request.header("accept", "application/json"))
+        .and_then(|request| headers.into().on(request))
         .map_err(transport)?
         .body(body);
-    for (name, value) in headers {
-        request = request.header(*name, *value).map_err(transport)?;
-    }
     let response =
         http.execute(request).await.map_err(|error| ServerFnError::Transport(error.to_string()))?;
     if !(200..300).contains(&response.status()) {
@@ -153,29 +152,28 @@ pub trait ServerComponentDef: 'static {
 }
 
 /// Renders `C` on the server at `base` with `props`, and returns its tree
-/// for the ordinary reconciler (see [`crate::wire`]).
+/// for the ordinary reconciler (see [`crate::wire`]). `headers` are as for
+/// [`call`].
 ///
 /// # Errors
 ///
-/// The call did not complete, the server refused, or the answer was not a
+/// The headers would go in plain text, the call did not complete, the server refused, or the answer was not a
 /// tree.
 pub async fn fetch_component<C: ServerComponentDef>(
     http: &dyn HttpService,
     base: &str,
     props: &C::Props,
-    headers: &[(&str, &str)],
+    headers: impl Into<CallerHeaders>,
 ) -> Result<crate::Node, ServerFnError> {
     let body =
         serde_json::to_vec(props).map_err(|error| ServerFnError::Decode(error.to_string()))?;
     let transport = |error: crate::ServiceError| ServerFnError::Transport(error.to_string());
-    let mut request = HttpRequest::new(Method::Post, C::url(base))
+    let request = HttpRequest::new(Method::Post, C::url(base))
         .header("content-type", "application/json")
         .and_then(|request| request.header("accept", "application/json"))
+        .and_then(|request| headers.into().on(request))
         .map_err(transport)?
         .body(body);
-    for (name, value) in headers {
-        request = request.header(*name, *value).map_err(transport)?;
-    }
     let response =
         http.execute(request).await.map_err(|error| ServerFnError::Transport(error.to_string()))?;
     if !(200..300).contains(&response.status()) {

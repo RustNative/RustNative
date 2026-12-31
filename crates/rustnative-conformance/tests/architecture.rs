@@ -750,6 +750,87 @@ fn no_crate_makes_a_hard_link() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
+// ---- Every way out is known, and what it carries --------------------------
+
+#[path = "logins/places.rs"]
+mod places;
+
+/// The calls that make a request or open a connection.
+const WAYS_OUT: [(&str, &[&str]); 3] = [
+    ("HttpRequest", &["new", "get"]),
+    ("TcpStream", &["connect", "connect_timeout"]),
+    ("TcpSocket", &["new_v4", "new_v6", "from_std_stream"]),
+];
+/// Those that a function makes by itself.
+const HANDSHAKES: [&str; 5] = [
+    "client_async",
+    "client_async_with_config",
+    "connect_async",
+    "connect_async_with_config",
+    "connect_async_with_tls_connector",
+];
+
+fn ways_out(stream: &TokenStream) -> Vec<usize> {
+    let mut lines = Vec::new();
+    each_token(stream.clone(), &mut |tokens, at| {
+        let TokenTree::Ident(ident) = &tokens[at] else { return };
+        let called = |(owner, calls): &(&str, &[&str])| {
+            ident == owner
+                && path_follows(tokens, at)
+                && calls.iter().any(|call| ident_is(tokens.get(at + 3), call))
+        };
+        if WAYS_OUT.iter().any(called) || HANDSHAKES.iter().any(|name| ident == name) {
+            lines.push(ident.span().start().line);
+        }
+    });
+    lines
+}
+
+fn way_out_violations(root: &Path, places: &[(&str, usize, places::Carries)]) -> Vec<String> {
+    let mut bad = Vec::new();
+    let mut listed: HashSet<&str> = HashSet::new();
+    for krate in std::fs::read_dir(root.join("crates")).unwrap() {
+        let src = krate.unwrap().path().join("src");
+        if !src.is_dir() {
+            continue;
+        }
+        for source in sources(&src) {
+            // A feature's, not a `cfg(test)`'s: what runs on Android's device.
+            if source.path.components().any(|part| part.as_os_str() == "device_tests") {
+                continue;
+            }
+            let lines = ways_out(&source.tokens);
+            let file = source.path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+            let known = places.iter().find(|(path, ..)| *path == file);
+            listed.extend(known.map(|(path, ..)| *path));
+            let expected = known.map_or(0, |(_, count, _)| *count);
+            if lines.len() != expected {
+                let carries = match known {
+                    Some((.., places::Carries::Login(names))) => format!("the login of {names:?}"),
+                    Some((.., places::Carries::Not(why))) => (*why).to_owned(),
+                    None => "nothing that is known".to_owned(),
+                };
+                bad.push(format!(
+                    "{file} makes requests or connections at {lines:?}, and {expected} are known \
+                     there, which carry {carries}: what says who somebody is asks \
+                     `CallerHeaders` or `in_the_clear` first; then say so in logins/places.rs"
+                ));
+            }
+        }
+    }
+    let gone = places.iter().filter(|(path, ..)| !listed.contains(path));
+    bad.extend(gone.map(|(path, ..)| format!("{path} is no more, and leaves logins/places.rs")));
+    bad
+}
+
+// A login went out in plain text from six clients, each with a request of its
+// own. What such a place carries is said in the list, and `logins.rs` tries it.
+#[test]
+fn every_request_and_connection_is_known_with_what_it_carries() {
+    let bad = way_out_violations(&repository(), places::PLACES);
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
 // ---- The core's module map is its layering --------------------------------
 
 /// The module map in `lib.rs`'s docs, top to bottom: each row's modules
@@ -1464,6 +1545,18 @@ fn every_check_rejects_the_canary() {
         "ownership modules",
         &ownership_violations(&root, &[("rustnative-windows", &["windows_sys"], &["native"])]),
         &["stray.rs:2", "stray.rs:5"],
+    );
+    let known = [
+        ("crates/rustnative-linux/src/caller.rs", 1, places::Carries::Not("one is known")),
+        ("crates/rustnative-linux/src/gone.rs", 1, places::Carries::Login(&["gone"])),
+    ];
+    expect(
+        "the ways out",
+        &way_out_violations(&root, &known),
+        &[
+            "caller.rs makes requests or connections at [1, 2, 3, 4], and 1 are known",
+            "gone.rs is no more",
+        ],
     );
     expect("examples", &example_violations(&root).1, &["main.rs:3", "main.rs:7", "main.rs:8"]);
     expect(
