@@ -424,8 +424,8 @@ fn native_a_press_has_no_hover_under_another_programs_window() {
 
 /// Catches: a stand-in for `WindowFromPoint` that answers otherwise than
 /// Windows does, disabled windows and labels included. Where another
-/// program's window covers this one, there is nothing to compare, and a run
-/// that is green says so.
+/// program's window covers this one all the same, there is nothing to compare,
+/// and a run that is green says so.
 #[test]
 fn native_what_a_test_is_told_is_seen_is_what_windows_says() {
     use std::io::Write;
@@ -438,6 +438,8 @@ fn native_what_a_test_is_told_is_seen_is_what_windows_says() {
     // SAFETY: `application` outlives `harness`.
     let harness = unsafe { NativeHarness::attach(&mut application) };
     let top = harness.hwnd(WindowId::PRIMARY);
+    // Over the terminal that CI's runner has in front.
+    make_topmost(top);
     let mut covered = None;
     for key in ["pad", "plain", "scroller", "editor"] {
         let control = harness.expect_control(WindowId::PRIMARY, key);
@@ -559,12 +561,12 @@ impl Drop for RealCursor {
 
 fn make_topmost(hwnd: HWND) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+        HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
     };
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
     // SAFETY: `hwnd` is this test's live top-level window; the flags keep
-    // its size and position.
-    let placed =
-        unsafe { SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE) } != 0;
+    // its size and position, and what is active.
+    let placed = unsafe { SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags) } != 0;
     assert!(placed, "the test window must be able to go topmost");
 }
 
