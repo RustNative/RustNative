@@ -161,6 +161,7 @@ mod platform {
             protocol::LC_FOCUS if argument != 0 => {
                 if let Some(runtime) = registry.windows.get_mut(&window) {
                     runtime.input.taken.clear();
+                    runtime.input.tab_told = false;
                 }
             }
             protocol::LC_SAVE => {

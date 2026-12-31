@@ -98,6 +98,8 @@ pub(crate) struct InputState {
     pub(crate) focused: Option<NodeId>,
     /// The keys a shortcut took that are still down, by Android's codes.
     pub(crate) taken: Vec<i32>,
+    /// Whether the press of Tab that is down was told as a key (`keys::steps`).
+    pub(crate) tab_told: bool,
     /// Whether a mouse, trackpad, or pen is the pointer (`keys::POINTER`).
     pub(crate) fine_pointer: bool,
     /// The pointer tracking state (`pointer`).
@@ -187,6 +189,7 @@ mod platform {
         // repeats run nothing, and no view hears them or the release. A field
         // moves the focus on by the release of Enter alone.
         let mut taken = false;
+        let mut tab_told = false;
         if let Some(runtime) = registry.windows.get_mut(&window) {
             let keys = &mut runtime.input.taken;
             taken = keys.contains(&frame.key_code);
@@ -194,8 +197,12 @@ mod platform {
                 return Ok(true);
             }
             keys.retain(|code| *code != frame.key_code);
+            tab_told = runtime.input.tab_told;
+            if key == rustnative_core::KeyCode::Tab && frame.action == 0 && frame.repeat == 0 {
+                runtime.input.tab_told = false;
+            }
         }
-        for step in super::keys::steps(frame) {
+        for step in super::keys::steps(frame, tab_told) {
             match step {
                 KeyStep::CaretMoves => caret_moves(registry, window)?,
                 KeyStep::Shortcut => {
@@ -212,6 +219,11 @@ mod platform {
                     }
                 }
                 KeyStep::Heard => {
+                    if key == rustnative_core::KeyCode::Tab
+                        && let Some(runtime) = registry.windows.get_mut(&window)
+                    {
+                        runtime.input.tab_told = frame.action == 0;
+                    }
                     let event = if frame.action == 0 {
                         Event::KeyDown { target, key, modifiers }
                     } else {

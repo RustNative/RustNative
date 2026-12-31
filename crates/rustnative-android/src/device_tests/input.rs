@@ -135,6 +135,10 @@ pub(super) fn a_key_reaches_the_application(instrumentation: &Instrumentation) {
             with_kept(|harness| harness.text("seen").is_some_and(|seen| seen.contains("down")))
         })
     });
+    // Tab goes to the next control and is told to neither.
+    let before = seen();
+    instrumentation.tab(0);
+    assert_eq!(seen(), before);
 }
 
 /// The commands of [`Asking`]: to confirm, and to cancel.
