@@ -33,15 +33,27 @@ final class RnTabs extends LinearLayout {
         setOrientation(HORIZONTAL);
     }
 
+    /**
+     * Shows {@code labels}. The tabs that are there stay, with the focus and
+     * a screen reader's place in them.
+     */
     void set(String[] labels, int selected) {
-        boolean same = getChildCount() == labels.length;
-        for (int i = 0; same && i < labels.length; i++) {
-            same = labels[i].equals(((TextView) getChildAt(i)).getText().toString());
+        View focused = getFocusedChild();
+        if (focused != null && labels.length > 0 && indexOfChild(focused) >= labels.length) {
+            // Before its tab goes: Android would give it to another control.
+            getChildAt(Math.max(0, Math.min(selected, labels.length - 1))).requestFocus();
         }
-        if (!same) {
-            removeAllViews();
-            for (int i = 0; i < labels.length; i++) {
-                addView(tab(labels[i], i), new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
+        while (getChildCount() > labels.length) {
+            removeViewAt(getChildCount() - 1);
+        }
+        for (int i = 0; i < labels.length; i++) {
+            TextView tab = (TextView) getChildAt(i);
+            if (tab == null) {
+                tab = tab(labels[i], i);
+                tab.setEnabled(isEnabled());
+                addView(tab, new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f));
+            } else if (!labels[i].equals(tab.getText().toString())) {
+                tab.setText(labels[i]);
             }
         }
         this.selected = selected;

@@ -393,9 +393,13 @@ pub(super) fn tab_follows_the_tree_and_not_the_screen(instrumentation: &Instrume
 }
 
 /// A tab bar between two buttons, and what its component hears of the focus
-/// and of a chosen tab.
+/// and of a chosen tab. Keys change it: `r` its last label, `n` adds a tab
+/// at the end and `x` takes that away, `f` takes the first, and `d` disables it
+/// or enables it again.
 struct Strip {
+    tabs: Vec<String>,
     chosen: usize,
+    disabled: bool,
     seen: Vec<String>,
 }
 
@@ -403,19 +407,20 @@ impl Component for Strip {
     type Props = ();
     type Message = ();
     fn new((): ()) -> Self {
-        Self { chosen: 1, seen: Vec::new() }
+        let tabs = ["One", "Two", "Three"].map(str::to_owned).to_vec();
+        Self { tabs, chosen: 1, disabled: false, seen: Vec::new() }
     }
     fn props(&self) -> &() {
         &()
     }
     fn set_props(&mut self, (): ()) {}
     fn view(&self) -> Node {
-        let tabs = ["One", "Two", "Three"];
         Node::column(
             "root",
             [
                 Node::button("before", "Before"),
-                Node::tab_bar("tabs", tabs, self.chosen, LayoutStyle::new()),
+                Node::tab_bar("tabs", self.tabs.clone(), self.chosen, LayoutStyle::new())
+                    .disabled(self.disabled),
                 Node::button("after", "After"),
                 Node::label("seen", self.seen.join(", ")),
             ],
@@ -430,18 +435,21 @@ impl Component for Strip {
                 self.chosen = index;
                 self.seen.push(format!("tab {index}"));
             }
+            Event::KeyDown { key: rustnative_core::KeyCode::Character(key), .. } => match key {
+                'r' => self.tabs.iter_mut().last().expect("a tab").push('!'),
+                'x' => drop(self.tabs.pop()),
+                'n' => self.tabs.push("New".to_owned()),
+                'f' => drop(self.tabs.remove(0)),
+                'd' => self.disabled = !self.disabled,
+                _ => {}
+            },
             _ => {}
         }
     }
 }
 
-// Every tab was a stop of Tab, and the component never heard that its tab bar
-// had the focus.
-pub(super) fn a_tab_bar_is_one_stop_and_the_arrows_go_along_it(instrumentation: &Instrumentation) {
-    const LEFT: i32 = 21;
-    const RIGHT: i32 = 22;
-    const SHIFT: i32 = 0x1;
-    let _keys = (instrumentation.touch_mode(false), instrumentation.past_keyboard());
+/// Shows a [`Strip`], the focus on the button before it.
+fn launch_strip(instrumentation: &Instrumentation) {
     on_main(|| {
         let window = Window::new("Strip", Size::new(360, 400));
         keep(Harness::launch(Application::new(Strip::new(()), window)));
@@ -452,6 +460,33 @@ pub(super) fn a_tab_bar_is_one_stop_and_the_arrows_go_along_it(instrumentation: 
         });
     });
     instrumentation.wait_idle();
+}
+
+/// The tabs of a [`Strip`] of which `View.what()` holds, by index.
+fn tabs_that_are(what: &'static str) -> Vec<i32> {
+    on_main(move || {
+        with_kept(|harness| {
+            let bar = harness.expect("tabs");
+            let count = call(&bar, "getChildCount", "()I", &[]).expect("a count").int();
+            let holds = |index: &i32| {
+                call(&bar, "getChildAt", "(I)Landroid/view/View;", &[Arg::Int(*index)])
+                    .ok()
+                    .and_then(Ret::obj)
+                    .is_some_and(|tab| call(&tab, what, "()Z", &[]).is_ok_and(Ret::bool))
+            };
+            (0..count).filter(holds).collect()
+        })
+    })
+}
+
+// Every tab was a stop of Tab, and the component never heard that its tab bar
+// had the focus.
+pub(super) fn a_tab_bar_is_one_stop_and_the_arrows_go_along_it(instrumentation: &Instrumentation) {
+    const LEFT: i32 = 21;
+    const RIGHT: i32 = 22;
+    const SHIFT: i32 = 0x1;
+    let _keys = (instrumentation.touch_mode(false), instrumentation.past_keyboard());
+    launch_strip(instrumentation);
     let press = |code: i32| {
         call(&instrumentation.0, "sendKeyDownUpSync", "(I)V", &[Arg::Int(code)]).expect("a key");
         instrumentation.wait_idle();
@@ -472,18 +507,7 @@ pub(super) fn a_tab_bar_is_one_stop_and_the_arrows_go_along_it(instrumentation: 
     // The tab with the focus, and what was heard since the last look.
     let told = std::cell::Cell::new(seen().len());
     let now = || {
-        let tab = on_main(|| {
-            with_kept(|harness| {
-                let bar = harness.expect("tabs");
-                (0..3).find(|index| {
-                    let args = [Arg::Int(*index)];
-                    call(&bar, "getChildAt", "(I)Landroid/view/View;", &args)
-                        .ok()
-                        .and_then(Ret::obj)
-                        .is_some_and(|tab| call(&tab, "isFocused", "()Z", &[]).is_ok_and(Ret::bool))
-                })
-            })
-        });
+        let tab = tabs_that_are("isFocused").first().copied();
         let seen = seen();
         let heard = seen
             .get(told.replace(seen.len())..)
@@ -521,6 +545,88 @@ pub(super) fn a_tab_bar_is_one_stop_and_the_arrows_go_along_it(instrumentation: 
         });
     });
     assert_eq!(now(), heard(Some(0), "-before, +tabs"), "the selected tab has it");
+}
+
+/// Presses the letter `key`, which a [`Strip`] changes by.
+fn letter(instrumentation: &Instrumentation, key: u8) {
+    // `KEYCODE_A` is 29, and the alphabet follows it.
+    let code = [Arg::Int(29 + i32::from(key - b'a'))];
+    call(&instrumentation.0, "sendKeyDownUpSync", "(I)V", &code).expect("a key");
+    instrumentation.wait_idle();
+}
+
+// A new label made every tab anew, and the focus went to another control of
+// the window. It stays at its place in the bar: a tab has no key to follow.
+pub(super) fn a_tab_bar_keeps_its_focus_as_its_labels_change(instrumentation: &Instrumentation) {
+    let _keys = (instrumentation.touch_mode(false), instrumentation.past_keyboard());
+    launch_strip(instrumentation);
+    instrumentation.tab(0);
+    call(&instrumentation.0, "sendKeyDownUpSync", "(I)V", &[Arg::Int(22)]).expect("a key");
+    instrumentation.wait_idle();
+    assert_eq!(tabs_that_are("isFocused"), [2]);
+    let heard = seen();
+    for (key, at, what) in [
+        (b'r', 2, "another label"),
+        (b'n', 2, "one more after it"),
+        (b'f', 2, "one less before it"),
+        (b'x', 1, "its place went: the selected one"),
+    ] {
+        letter(instrumentation, key);
+        assert_eq!((tabs_that_are("isFocused"), seen()), (vec![at], heard.clone()), "{what}");
+    }
+}
+
+// The tabs that a new label made could be used while the bar was disabled.
+pub(super) fn a_disabled_tab_bar_takes_nothing_with_new_labels_too(
+    instrumentation: &Instrumentation,
+) {
+    /// `AccessibilityNodeInfo.ACTION_CLICK`, a screen reader's.
+    const CLICK: i32 = 16;
+    let _keys = (instrumentation.touch_mode(false), instrumentation.past_keyboard());
+    launch_strip(instrumentation);
+    let tab = |index: i32| {
+        on_main(move || {
+            let bar = with_kept(|harness| harness.expect("tabs"));
+            let tab = call(&bar, "getChildAt", "(I)Landroid/view/View;", &[Arg::Int(index)]);
+            tab.ok().and_then(Ret::obj).expect("a tab")
+        })
+    };
+    let chosen = || seen().split(", ").filter(|line| line.starts_with("tab ")).count();
+    // A screen reader's click, the focus and Enter, and a tap, on each tab:
+    // whether it took the focus, and how often a tab was chosen.
+    let used = |count: i32| {
+        let before = chosen();
+        let mut focused = 0;
+        for index in 0..count {
+            let view = tab(index);
+            focused += on_main(move || {
+                let click = [Arg::Int(CLICK), Arg::Null];
+                let act = "performAccessibilityAction";
+                call(&view, act, "(ILandroid/os/Bundle;)Z", &click).expect("a click");
+                i32::from(call(&view, "requestFocus", "()Z", &[]).is_ok_and(Ret::bool))
+            });
+            instrumentation.wait_idle();
+            call(&instrumentation.0, "sendKeyDownUpSync", "(I)V", &[Arg::Int(ENTER)])
+                .expect("a key");
+            instrumentation.wait_idle();
+        }
+        for index in 0..count {
+            instrumentation.tap(&tab(index));
+        }
+        (focused, chosen() - before)
+    };
+    letter(instrumentation, b'd');
+    instrumentation.tab(0);
+    assert!(seen().ends_with("-before, +after"), "Tab passes it: {}", seen());
+    assert_eq!(used(3), (0, 0), "disabled");
+    letter(instrumentation, b'r');
+    assert_eq!(used(3), (0, 0), "with another label");
+    letter(instrumentation, b'n');
+    assert_eq!(used(4), (0, 0), "with one more tab");
+    assert_eq!(tabs_that_are("isEnabled"), [0; 0], "what a screen reader is told");
+    letter(instrumentation, b'd');
+    assert_eq!(tabs_that_are("isEnabled"), [0, 1, 2, 3]);
+    assert_eq!(used(4), (4, 12), "enabled again: each way chooses each");
 }
 
 pub(super) fn system_back_is_the_back_command_while_it_is_enabled(

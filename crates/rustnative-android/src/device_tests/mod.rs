@@ -464,6 +464,14 @@ const TESTS: &[(&str, Test)] = &[
         "input::a_tab_bar_is_one_stop_and_the_arrows_go_along_it",
         input::a_tab_bar_is_one_stop_and_the_arrows_go_along_it,
     ),
+    (
+        "input::a_tab_bar_keeps_its_focus_as_its_labels_change",
+        input::a_tab_bar_keeps_its_focus_as_its_labels_change,
+    ),
+    (
+        "input::a_disabled_tab_bar_takes_nothing_with_new_labels_too",
+        input::a_disabled_tab_bar_takes_nothing_with_new_labels_too,
+    ),
     ("graphics::a_media_file_is_ready_to_play_in_a_video_view", graphics::a_media_file_is_ready_to_play_in_a_video_view),
     ("graphics::a_camera_goes_with_its_preview", graphics::a_camera_goes_with_its_preview),
     ("graphics::nothing_moves_as_a_window_opens", graphics::nothing_moves_as_a_window_opens),
