@@ -44,10 +44,11 @@ should read it before writing code for this framework. It lists:
 ## The public-API snapshots
 
 `docs/api/crates/<crate>.txt` holds each published crate's public API as
-text, and `sealing-audit.md` the decision made about each public enum and
-trait that is not sealed. CI's `public-api` job checks both on every push to
-master and every pull request; `docs/policy/stability.md` ("How it is
-checked") says what each guards.
+text, `docs/api/features/<crate>.txt` what the features that are not on by
+default change in it, and `sealing-audit.md` the decision made about each
+public enum and trait that is not sealed. CI's `public-api` job checks all
+three on every push to master and every pull request;
+`docs/policy/stability.md` ("How it is checked") says what each guards.
 A change of the API needs new snapshots: `tools/ratchets/public-api.sh`
 makes them, with nightly rustdoc and `cargo-public-api`, or take the job's
 artifact, `public-api-snapshots`.

@@ -13,7 +13,7 @@ keywords = ["web", "server", "http", "framework", "native"]
 categories = ["web-programming::http-server"]
 
 # For tests alone (`tools/ratchets/api_features.py`).
-[package.metadata.rustnative]
+[package.metadata.public-api]
 not-api = ["fuzzing"]
 
 [lints]

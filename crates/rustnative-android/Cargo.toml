@@ -19,7 +19,7 @@ include = ["src/**/*", "java/**/*", "java-test/**/*", "java-host/**/*", "Cargo.t
 default-target = "aarch64-linux-android"
 
 # For tests alone.
-[package.metadata.rustnative]
+[package.metadata.public-api]
 not-api = ["device-tests"]
 
 [lints]
