@@ -400,3 +400,28 @@ fn native_a_window_left_and_come_back_to_has_the_keyboard_where_it_was() {
         assert_eq!(keyboard(harness, WindowId::PRIMARY), Some("second"), "minimized and restored");
     });
 }
+
+/// Catches: the place forgotten by a window that is left again before it
+/// could give the keyboard back, so that a person finds it on the window
+/// itself.
+#[test]
+fn native_a_window_left_again_at_once_still_knows_where_the_keyboard_was() {
+    with_form(|harness, shared| {
+        let main = harness.hwnd(WindowId::PRIMARY);
+        let other = TestWindow::new_top_level();
+        activate(other.hwnd);
+        harness.pump();
+        // Nothing is given back while a callback runs.
+        harness.with_runtime_mut(WindowId::PRIMARY, |_| {
+            activate(main);
+            assert_eq!(focused_window(), main, "Windows gives it to the window");
+            activate(other.hwnd);
+        });
+        harness.pump();
+        assert_eq!(gained(shared), [""; 0], "it is in the other window");
+        activate(main);
+        harness.pump();
+        assert_eq!(keyboard(harness, WindowId::PRIMARY), Some("second"), "come back to");
+        assert_eq!(gained(shared), ["second"], "told once");
+    });
+}
