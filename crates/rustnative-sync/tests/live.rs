@@ -3050,3 +3050,110 @@ async fn a_session_hears_what_the_persons_browser_is_like() {
         assert!(frame_where(&mut page, shows(shown)).await.is_some(), "{shown}");
     }
 }
+
+/// A page that shows a dialog, whose OK has Enter; it closes at Escape, which
+/// it hears as a key.
+struct Asks {
+    open: bool,
+    confirmed: u32,
+}
+
+impl Component for Asks {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { open: true, confirmed: 0 }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        use rustnative_core::{AccessibilityInfo, AccessibilityRole};
+        let info = AccessibilityInfo::new(AccessibilityRole::Dialog).name("Sure?");
+        let dialog = Node::column("sheet", [Node::button("ok", "OK").with_command(CONFIRM)]);
+        let dialog = self.open.then(|| dialog.with_accessibility(info));
+        let page =
+            [Node::button("below", "Below"), Node::label("confirmed", self.confirmed.to_string())];
+        Node::column("page", page.into_iter().chain(dialog))
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::Command { .. } => self.confirmed += 1,
+            Event::KeyDown { key: rustnative_core::KeyCode::Escape, .. } => self.open = false,
+            _ => {}
+        }
+    }
+    fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, ()>) -> Node {
+        use rustnative_core::{Command, Shortcut};
+        context.command(Command::new(CONFIRM, "OK").shortcut(Shortcut::ENTER));
+        self.view()
+    }
+}
+
+const CONFIRM: rustnative_core::CommandId = rustnative_core::CommandId::new("test.confirm");
+
+struct AsksApp;
+
+impl LiveApp for AsksApp {
+    type Root = Asks;
+    fn root(&self, _: Option<Value>) -> Asks {
+        Asks::new(())
+    }
+}
+
+// Second pass, C2: a native client kept both keys of a dialog that a session
+// shows, for its own tree saw the dialog and had nothing to do with them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sessions_dialog_has_its_keys_on_a_native_client_too() {
+    use rustnative_core::{KeyCode, KeyModifiers};
+    let server = LiveServer::new(AsksApp, Duration::from_secs(30));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(server.serve(listener));
+    for at in [None, Some("below"), Some("ok")] {
+        let client = LiveClient::connect(&url).unwrap();
+        let mut tree = ComponentTree::new(rustnative_sync::live::RemoteView::new(client));
+        let shows = |tree: &ComponentTree, wanted: &str| {
+            let mut found = false;
+            tree.view().visit(&mut |node, _, _| {
+                found |= matches!(node, Node::Label(label) if label.text() == wanted);
+            });
+            found
+        };
+        within("the dialog", async {
+            while arrived(&tree, "ok").is_none() {
+                tree.pump_tasks();
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        let target = at.and_then(|key| arrived(&tree, key));
+        // As every host: first the shortcut, then the key if nobody took it.
+        let press = |tree: &mut ComponentTree, key| {
+            let modifiers = KeyModifiers::default();
+            if !tree.handle_shortcut(key, modifiers, target) {
+                tree.dispatch(Event::KeyDown { target, key, modifiers });
+            }
+        };
+        // At the button itself Enter is the host's click.
+        if at != Some("ok") {
+            press(&mut tree, KeyCode::Enter);
+            within("Enter", async {
+                while !shows(&tree, "1") {
+                    tree.pump_tasks();
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await;
+        }
+        press(&mut tree, KeyCode::Escape);
+        within("Escape", async {
+            while arrived(&tree, "ok").is_some() {
+                tree.pump_tasks();
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+    }
+}

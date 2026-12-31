@@ -990,8 +990,8 @@ impl Component for Layered {
         Node::column("layer", own.into_iter().chain(self.0.1.iter().cloned()))
             .with_accessibility(info)
     }
-    fn update(&mut self, _: Event) {
-        self.1 += 1;
+    fn update(&mut self, event: Event) {
+        self.1 += u32::from(matches!(event, Event::Command { .. }));
     }
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         match self.0.0 {
@@ -1855,7 +1855,31 @@ enum At {
     Page,
     Dialog,
     Both,
+    /// In a component that is the dialog.
+    Handed,
     Nowhere,
+}
+
+/// A dialog that shows what it is given.
+struct Holder(Vec<Node>);
+
+impl Component for Holder {
+    type Props = Vec<Node>;
+    type Message = ();
+    fn new(given: Vec<Node>) -> Self {
+        Self(given)
+    }
+    fn props(&self) -> &Vec<Node> {
+        &self.0
+    }
+    fn set_props(&mut self, given: Vec<Node>) {
+        self.0 = given;
+    }
+    fn view(&self) -> Node {
+        let info = AccessibilityInfo::new(AccessibilityRole::Dialog).name("Sure?");
+        Node::column("sheet", self.0.clone()).with_accessibility(info)
+    }
+    fn update(&mut self, _: Event) {}
 }
 
 /// A page that shows a dialog of its own making, with the commands of both.
@@ -1874,17 +1898,7 @@ impl Component for Kiosk {
         self.0 = at;
     }
     fn view(&self) -> Node {
-        let button = |key: &str, shown: bool| {
-            let button = Node::button(key, "Save").with_command(SAVE);
-            shown.then_some(button)
-        };
-        let below = button("below", matches!(self.0, At::Page | At::Both));
-        let above = button("above", matches!(self.0, At::Dialog | At::Both));
-        let info = AccessibilityInfo::new(AccessibilityRole::Dialog).name("Sure?");
-        let dialog = [Node::text_input("in", "")].into_iter().chain(above);
-        let dialog = Node::column("sheet", dialog).with_accessibility(info);
-        let page = [Node::text_input("name", ""), Node::label("heard", self.1.to_string())];
-        Node::column("page", page.into_iter().chain(below).chain([dialog]))
+        Node::column("page", [])
     }
     fn update(&mut self, event: Event) {
         self.1 += u32::from(matches!(event, Event::Command { .. }));
@@ -1893,16 +1907,33 @@ impl Component for Kiosk {
         context.command(Command::new(SAVE, "Save").shortcut(Shortcut::ENTER));
         let find = Shortcut::ctrl(KeyCode::Character('f'));
         context.command(Command::new(CLOSE, "Find").shortcut(find));
-        self.view()
+        let button = |key: &str, shown: bool| {
+            let button = Node::button(key, "Save").with_command(SAVE);
+            shown.then_some(button)
+        };
+        let below = button("below", matches!(self.0, At::Page | At::Both));
+        let above = button("above", matches!(self.0, At::Dialog | At::Both | At::Handed));
+        let inside = [Node::text_input("in", "")].into_iter().chain(above).collect::<Vec<_>>();
+        let dialog = if self.0 == At::Handed {
+            context.child_with_props::<Holder, _>("frame", inside, Holder::new)
+        } else {
+            Holder::new(inside).view()
+        };
+        let page = [Node::text_input("name", ""), Node::label("heard", self.1.to_string())];
+        Node::column("page", page.into_iter().chain(below).chain([dialog]))
     }
 }
 
 // Second pass, C3: Enter ran the page's command under a dialog that asks.
 #[test]
 fn a_page_with_a_dialog_of_its_own_has_enter_where_its_button_is() {
-    for (at, answers) in
-        [(At::Page, false), (At::Dialog, true), (At::Both, true), (At::Nowhere, true)]
-    {
+    for (at, answers) in [
+        (At::Page, false),
+        (At::Dialog, true),
+        (At::Both, true),
+        (At::Handed, true),
+        (At::Nowhere, true),
+    ] {
         let known = ComponentTree::new(Kiosk::new(at)).shortcuts();
         assert_eq!(known.contains(&Shortcut::ENTER), answers, "{at:?}");
         for focused in [None, Some("name"), Some("in")] {
@@ -1921,6 +1952,68 @@ fn a_page_with_a_dialog_of_its_own_has_enter_where_its_button_is() {
             // Any other shortcut goes to the page as before.
             let find = press(KeyCode::Character('f'), true);
             assert_eq!(find, (true, (heard + 1).to_string()), "{at:?}, {focused:?}");
+        }
+    }
+}
+
+/// Dialogs that hear Enter and Escape as keys, each over those before it, and
+/// what each heard.
+struct Hears(usize, Vec<(KeyCode, Option<NodeId>)>);
+
+impl Component for Hears {
+    type Props = usize;
+    type Message = ();
+    fn new(over: usize) -> Self {
+        Self(over, Vec::new())
+    }
+    fn props(&self) -> &usize {
+        &self.0
+    }
+    fn set_props(&mut self, over: usize) {
+        self.0 = over;
+    }
+    fn view(&self) -> Node {
+        Node::column("hears", [])
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::KeyDown { target, key, .. } = event {
+            self.1.push((key, target));
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let info = AccessibilityInfo::new(AccessibilityRole::Dialog).name("Sure?");
+        let inside = [Node::button("yes", "Yes"), Node::label("heard", format!("{:?}", self.1))];
+        let dialog = Node::column("sheet", inside).with_accessibility(info);
+        let over = (self.0 > 0)
+            .then(|| context.child_with_props::<Hears, _>("over", self.0 - 1, Hears::new));
+        let page = [Node::button("below", "Below"), dialog];
+        Node::column("hears", page.into_iter().chain(over))
+    }
+}
+
+// Found in review: a page that closes its dialog at Escape as a key heard it
+// only with the focus inside, where nobody puts it as the dialog opens.
+#[test]
+fn who_shows_the_dialog_on_top_hears_its_keys_from_outside_it() {
+    for over in [0, 1] {
+        for key in [KeyCode::Escape, KeyCode::Enter] {
+            for at in [None, Some("below"), Some("yes")] {
+                let mut application = Application::new(Hears::new(over), window());
+                // The page's button, or the one in the dialog on top.
+                let panes = at.map(|key| in_each_pane(&application, key));
+                let focused = panes.map(|panes| panes[if at == Some("yes") { over } else { 0 }]);
+                let none = KeyModifiers::default();
+                let main = WindowId::PRIMARY;
+                let held = application.repeat_shortcut(main, key, none, focused);
+                let taken = application.handle_shortcut(main, key, none, focused);
+                // What has the focus in the dialog gets it from the host.
+                assert_eq!((held, taken), (at != Some("yes"), at != Some("yes")), "{at:?}");
+                let heard = copies(&application);
+                let once = if taken { format!("[({key:?}, None)]") } else { "[]".to_owned() };
+                let mut wanted = vec!["[]".to_owned(); over];
+                wanted.push(once);
+                assert_eq!(heard, wanted, "{over} over it, {key:?} at {at:?}");
+            }
         }
     }
 }

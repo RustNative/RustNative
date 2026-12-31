@@ -449,3 +449,56 @@ fn no_component_behind_a_dialog_gets_the_focus() {
     app.dispatch_to_window(window, Event::KeyDown { target: None, key, modifiers });
     assert_eq!(app.take_input_requests(window), []);
 }
+
+/// A page that shows a dialog as a node of its own, and goes where a letter
+/// says: under it, into it, or under it once it is closed.
+struct Asking {
+    open: bool,
+    input: Option<InputRequests>,
+}
+
+impl Component for Asking {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { open: true, input: None }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let info = AccessibilityInfo::new(AccessibilityRole::Dialog).name("Sure?");
+        let inside = [Node::button("yes", "Yes"), Node::button("no", "No")];
+        let dialog = Node::column("sheet", inside).with_accessibility(info);
+        let page = [Node::button("below", "Below")];
+        Node::column("page", page.into_iter().chain(self.open.then_some(dialog)))
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.input = Some(context.input());
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        let Event::KeyDown { key: KeyCode::Character(letter), .. } = event else { return };
+        self.open &= letter != 'c';
+        let input = self.input.as_ref().expect("render ran before any event");
+        input.focus(if letter == 'n' { "no" } else { "below" });
+    }
+}
+
+// Found in review: the page took the keyboard out of its own dialog, which has
+// Enter and Escape.
+#[test]
+fn the_focus_stays_in_the_dialog_on_top_of_a_window() {
+    let id = NodeId::from_key;
+    for (letter, to) in
+        [('b', None), ('n', Some(("no", Some("yes")))), ('c', Some(("below", None)))]
+    {
+        let mut tree = ComponentTree::new(Asking::new(()));
+        tree.dispatch(Event::FocusGained { target: id("yes") });
+        let (key, modifiers) = (KeyCode::Character(letter), KeyModifiers::default());
+        tree.dispatch(Event::KeyDown { target: Some(id("yes")), key, modifiers });
+        let to = to.map(|(to, from)| InputRequest::Focus { node: id(to), from: from.map(id) });
+        assert_eq!(tree.take_input_requests(), Vec::from_iter(to), "{letter}");
+    }
+}

@@ -51,10 +51,12 @@
 //! by the focus, then by the order in the tree, also where the component is a
 //! dialog. But Enter and Escape, each alone, are the keys that answer a dialog:
 //! while one is shown, only what is in the dialog on top answers them, given or
-//! declared, or the component that shows it as a node of its own, with a command
-//! that has a control in it or none at all. If nothing there takes the key, it is
-//! that of the control with the focus in the dialog, and under it the key does
-//! nothing.
+//! declared: a component there, one that has a control of its command there, or,
+//! with a command that has no control, the one that shows the dialog as a node of
+//! its own. If nothing there takes the key, it is that of the control with the
+//! focus in the dialog. With the focus elsewhere the component that shows the
+//! dialog hears it, as an `Event::KeyDown` without a target, and nothing under
+//! the dialog does.
 //!
 //! A key that is given answers once for each press: while it is held on, it
 //! goes nowhere, so that the Enter that opened a dialog does not confirm it

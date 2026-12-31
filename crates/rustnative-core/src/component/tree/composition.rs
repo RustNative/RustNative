@@ -101,12 +101,13 @@ impl ComponentTree {
     }
 
     /// The request that gives `node` the keyboard ([`InputRequest::Focus`]),
-    /// if it may have it now and has it not.
+    /// if it may have it now and has it not. What is under a dialog may not.
     pub(super) fn focus_request(&self, node: NodeId) -> Option<InputRequest> {
         let elsewhere = self.composing.as_ref().is_some_and(|word| word.at != Some(node));
         let from = self.focused();
         let takes = self.node(node).is_some_and(|node| node.accessibility().is_focusable())
-            && !self.is_inert(node);
+            && !self.is_inert(node)
+            && self.dialog_on_top().is_none_or(|dialog| self.is_within(node, dialog));
         (takes && !elsewhere && from != Some(node)).then_some(InputRequest::Focus { node, from })
     }
 

@@ -1680,13 +1680,13 @@ impl ComponentTree {
         if !command.is_enabled() {
             return false;
         }
-        self.deliver_to_declarer(owner, event);
+        self.deliver_to(owner, event);
         true
     }
 
-    /// Delivers `event` to `owner`, which declares the command it is about,
-    /// and renders what that changed.
-    fn deliver_to_declarer(&mut self, owner: ComponentId, event: &Event) {
+    /// Delivers `event` to `owner`, which declares the command it is about or
+    /// shows the dialog whose key it is, and renders what that changed.
+    fn deliver_to(&mut self, owner: ComponentId, event: &Event) {
         self.update_component(owner, event);
         if !self.message_sink.borrow().is_empty() {
             self.drain_messages();
@@ -1703,6 +1703,12 @@ impl ComponentTree {
     fn dialog_on_top(&self) -> Option<&[usize]> {
         let dialogs = self.dialogs.values().flatten().map(Vec::as_slice);
         dialogs.filter(|path| self.is_clear(path, Node::is_hidden)).max()
+    }
+
+    /// Whether `node` is, or is in, the dialog at `dialog`.
+    fn is_within(&self, node: NodeId, dialog: &[usize]) -> bool {
+        let dialog = self.root_view.as_ref().and_then(|view| node_at(view, dialog));
+        dialog.is_some_and(|dialog| path_to(dialog, node).is_some())
     }
 
     /// Whether `component` is, or is in, the dialog at `dialog`.
@@ -1734,8 +1740,8 @@ impl ComponentTree {
     }
 
     /// Whether what `component` gives or declares for command `id` is a part
-    /// of `layer`: the component is in it, or it shows the dialog itself and
-    /// has no control of the command that is elsewhere alone.
+    /// of `layer`: the component is in it, or has a control of the command
+    /// there, or it shows the dialog itself and has no control of the command.
     fn is_of(
         &self,
         component: ComponentId,
@@ -1745,10 +1751,20 @@ impl ComponentTree {
         let Some(layer) = layer else { return true };
         let own = || {
             let shows = self.dialogs.get(&component);
-            let controls = self.binders.get(&component).into_iter().flatten();
-            let mut controls = controls.filter(|(of, _)| *of == id).peekable();
+            // Its own, and those of what it gave another component to show.
+            let whose = |owner: ComponentId| {
+                let declarer = self.commands.resolve(id, &self.chain_from(Some(owner)));
+                owner == component || declarer.is_some_and(|(declarer, _)| declarer == component)
+            };
+            let controls = self.binders.iter().filter_map(|(owner, bound)| {
+                let mut bound = bound.iter().filter(|(of, _)| *of == id).peekable();
+                (bound.peek().is_some() && whose(*owner)).then_some(bound)
+            });
+            let mut controls = controls.flatten().peekable();
+            if controls.peek().is_some() {
+                return controls.any(|(_, path)| path.starts_with(layer));
+            }
             shows.is_some_and(|dialogs| dialogs.iter().any(|dialog| dialog == layer))
-                && (controls.peek().is_none() || controls.any(|(_, path)| path.starts_with(layer)))
         };
         self.is_in(component, Some(layer)) || own()
     }
@@ -1907,19 +1923,26 @@ impl ComponentTree {
         }
         let Some((_, answer)) = found else {
             // The dialog on top leaves it to what has the focus in it. What is
-            // under it does not get it.
-            let around = self.root_view.as_ref().zip(layer);
-            let around = around.and_then(|(view, layer)| node_at(view, layer));
-            let kept = around.is_some_and(|dialog| {
-                focused.is_none_or(|focused| path_to(dialog, focused).is_none())
+            // under it does not get it: the component that shows the dialog
+            // hears of it, once for each press, as of a key at no node.
+            let under =
+                layer.filter(|layer| focused.is_none_or(|focused| !self.is_within(focused, layer)));
+            let kept = under.is_some();
+            let shows = under.and_then(|layer| {
+                let mut dialogs = self.dialogs.iter();
+                dialogs.find(|(_, paths)| paths.iter().any(|path| path == layer))
             });
+            let shows = shows.map(|(owner, _)| *owner).filter(|_| !repeated);
             if crate::dev::is_dev() {
                 self.say_undeclared(&binders, key, modifiers);
+            }
+            if let Some(owner) = shows {
+                self.deliver_to(owner, &Event::KeyDown { target: None, key, modifiers });
             }
             return kept;
         };
         if let Some((declarer, id)) = answer {
-            self.deliver_to_declarer(declarer, &Event::Command { id });
+            self.deliver_to(declarer, &Event::Command { id });
         }
         true
     }

@@ -303,7 +303,9 @@ The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
   nothing: a page's own command with one of the two keys does not answer under a
   dialog, nor does a button there that has the focus. Under a `destructive` dialog
   Enter ran the page's command before. If a page's key is to work in a dialog that
-  it shows, put the command's button in the dialog.
+  it shows, put the command's button in the dialog. A component that shows a
+  dialog and answers one of the two keys in `Event::KeyDown` hears it with no
+  `target` where the focus is outside the dialog, and once for each press.
 - **`CommandPaletteProps` has `dismiss`**, the command that Escape invokes: without
   one Escape does nothing while the palette is shown. Enter invokes the first
   command that is found.

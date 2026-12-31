@@ -343,9 +343,12 @@ impl InputRequests {
     /// - there is no such node in what this component renders (one of its
     ///   parent or of a child component is none), or it is disabled, hidden or
     ///   takes no focus ([`AccessibilityInfo::focusable`]);
-    /// - the person has gone elsewhere since this event, or a dialog is open
-    ///   over the window, or the window is not the one the person works in;
-    /// - an input method is composing in another node, whose word it would end.
+    /// - the person has gone elsewhere since this event, or the window is not
+    ///   the one they work in, or the node is under a dialog, one of this window
+    ///   or one over it;
+    /// - an input method is composing in another node that draws its own text,
+    ///   whose word it would end. The word in a text field of the host's is
+    ///   ended by the move, as by the person's own: components do not hear of it.
     ///
     /// Asked several times before it is carried out, the last one counts.
     ///
