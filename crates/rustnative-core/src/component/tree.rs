@@ -305,6 +305,10 @@ pub struct ComponentTree {
     env_seen: HashMap<ComponentId, HashMap<&'static str, u64>>,
     /// Upward preferences each component published in its last render.
     published: HashMap<ComponentId, HashMap<&'static str, Stored>>,
+    /// What a component published in its previous render, while it renders
+    /// again: as with `provided_previous`, an unchanged value keeps its version,
+    /// and one it does not state again is gone.
+    published_previous: HashMap<ComponentId, HashMap<&'static str, Stored>>,
     /// The preference publishers each component read, and their versions.
     preferences_seen: HashMap<ComponentId, HashMap<&'static str, Publishers>>,
     /// Who rendered in the most recent pass, and why.
@@ -466,6 +470,7 @@ impl ComponentTree {
             provided_previous: HashMap::new(),
             env_seen: HashMap::new(),
             published: HashMap::new(),
+            published_previous: HashMap::new(),
             preferences_seen: HashMap::new(),
             render_log: Vec::new(),
             commands: crate::command::CommandRegistry::default(),
@@ -2005,16 +2010,16 @@ impl ComponentTree {
         key: &PreferenceKey<T>,
         value: T,
     ) {
-        let unchanged = self
-            .published
+        let previous = self
+            .published_previous
             .get(&id)
             .and_then(|values| values.get(key.name()))
-            .is_some_and(|stored| stored.same_as(&value));
-        if unchanged {
-            return;
-        }
-        self.env_version += 1;
-        let version = self.env_version;
+            .filter(|stored| stored.same_as(&value))
+            .map(|stored| stored.version);
+        let version = previous.unwrap_or_else(|| {
+            self.env_version += 1;
+            self.env_version
+        });
         self.published.entry(id).or_default().insert(key.name(), Stored::new(version, value));
     }
 
@@ -2924,6 +2929,9 @@ impl ComponentTree {
         if let Some(previous) = self.provided.remove(&id) {
             self.provided_previous.insert(id, previous);
         }
+        if let Some(previous) = self.published.remove(&id) {
+            self.published_previous.insert(id, previous);
+        }
         (entry, task_scope)
     }
 
@@ -2958,6 +2966,7 @@ impl ComponentTree {
         // resolve against: the resolved outputs below it may be stale, and
         // only those (its own is resolved again, since it rendered; its
         // ancestors take it as a spliced child).
+        self.published_previous.remove(&id);
         let previous = self.provided_previous.remove(&id);
         let now = self.provided.get(&id);
         if STYLE_KEYS.iter().any(|name| {
@@ -3050,6 +3059,10 @@ impl ComponentTree {
         self.pending_effects.remove(&id);
         if let Some(previous) = self.provided_previous.remove(&id) {
             self.provided.insert(id, previous);
+        }
+        self.published.remove(&id);
+        if let Some(previous) = self.published_previous.remove(&id) {
+            self.published.insert(id, previous);
         }
         let fresh = self
             .pending_children
@@ -3362,6 +3375,7 @@ impl ComponentTree {
         self.provided_previous.remove(&id);
         self.env_seen.remove(&id);
         self.published.remove(&id);
+        self.published_previous.remove(&id);
         self.preferences_seen.remove(&id);
         self.commands.clear_owner(id);
         // Its nodes are its own, and no later component has its id.

@@ -244,6 +244,99 @@ fn a_descendants_preference_reaches_its_ancestor() {
     assert!(texts(&tree).contains(&"Right".to_owned()), "{:?}", texts(&tree));
 }
 
+/// A form that says it has changes until they are saved, and can fail while it
+/// saves them; the root shows what it is told.
+struct Desk;
+struct Form {
+    changed: bool,
+    fails: bool,
+}
+
+const UNSAVED: PreferenceKey<Title> = PreferenceKey::new("test.unsaved");
+
+impl Component for Desk {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("desk", [])
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let title = context.preference(&UNSAVED).map_or_else(|| "saved".to_owned(), |t| t.0);
+        Node::column("desk", [Node::label("title", title), context.child::<Form>("form")])
+    }
+}
+
+impl Component for Form {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { changed: true, fails: false }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("form", [])
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::Click { target } = event {
+            let named = |key| target.local_key().as_deref() == Some(key);
+            self.changed ^= named("save");
+            self.fails = named("fail");
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if self.changed {
+            context.prefer(&UNSAVED, Title("unsaved".into()));
+        }
+        assert!(!std::mem::take(&mut self.fails), "the form failed");
+        let keys = ["save", "touch", "fail"];
+        Node::column("form", keys.map(|key| Node::button(key, key)))
+    }
+}
+
+// Second pass 1: the window's title said "unsaved" until the form went.
+#[test]
+fn a_preference_that_is_no_longer_stated_is_gone() {
+    let mut tree = ComponentTree::new(Desk);
+    let says = |tree: &ComponentTree| texts(tree).remove(0);
+    let click = |tree: &mut ComponentTree, label: &str| {
+        let target = leaf_id(tree, label);
+        tree.dispatch(Event::Click { target });
+    };
+    assert_eq!(says(&tree), "unsaved");
+    click(&mut tree, "touch");
+    assert_eq!(rendered(&tree), BTreeSet::from(["form".to_owned()]), "said again, it is no news");
+
+    // A render that fails says nothing new: what is on screen is the one before.
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        click(&mut tree, "fail");
+    }));
+    assert!(failed.is_err());
+    click(&mut tree, "touch");
+    assert_eq!(says(&tree), "unsaved");
+    assert_eq!(
+        rendered(&tree),
+        BTreeSet::from(["form".to_owned()]),
+        "{:?}",
+        tree.last_render_log()
+    );
+
+    click(&mut tree, "save");
+    assert_eq!(says(&tree), "saved");
+    click(&mut tree, "save");
+    assert_eq!(says(&tree), "unsaved");
+}
+
 #[test]
 fn a_forced_render_renders_everything() {
     let mut tree = ComponentTree::new(Root::new(()));
