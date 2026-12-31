@@ -135,7 +135,8 @@ responses, replayed against the same program, reach the same state.
 
 - **Recording.** A recording holds:
   - the input: clicks, focus, text, keys, and resizes. Pointer streams and
-    gestures are noted as unreplayable;
+    gestures are noted as unreplayable, and a key that a shortcut or the dialog
+    on top took is not held: a replay does not run that command;
   - when each input arrived, by the clock service;
   - the HTTP exchanges seen by a `RecordingHttp`, which wraps the real service
     and hands its tape to `Application::record_http`;
