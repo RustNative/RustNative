@@ -1791,6 +1791,45 @@ fn a_page_gone_back_to_after_another_signed_in_begins_anew() {
 /// Whether the page is one that a person sees.
 const SHOWN: &str = "!document.documentElement.hasAttribute('data-rn-away')";
 
+/// What a page is told when it is left and may be kept whole, and when it is
+/// shown again.
+const LEFT: &str =
+    "(dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })), true)";
+const CAME: &str =
+    "(dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })), true)";
+/// The question who is there is answered once the test calls `answer`.
+const UNANSWERED: &str = "(url, init, real) => new Promise((go) => { globalThis.answer = go; })\
+                    .then(() => real(url, { ...init, signal: undefined }))";
+
+/// Alice's page with a counter at 1 and the focus on its button. Its question
+/// who is there is answered as `how` says.
+fn begin_alices(page: &rustnative_web_testing::Page, origin: &str, how: &str) {
+    page.goto(&format!("{origin}/sign-in/alice")).unwrap();
+    page.goto(&format!("{origin}/")).unwrap();
+    page.wait_until("document.documentElement?.hasAttribute('data-rn-ready') === true", WAIT)
+        .unwrap();
+    page.eval(&format!(
+        "(async () => {{ globalThis.rn = await {}; globalThis.old = true; \
+           globalThis.asked = []; const real = fetch; \
+           globalThis.fetch = (url, init) => {{ \
+             if (init?.method !== 'HEAD') return real(url, init); \
+             asked.push([new URL(url).pathname, init.cache, init.redirect]); \
+             return ({how})(url, init, real); }}; \
+           document.getElementById('i0-add').click(); \
+           document.getElementById('i0-add').focus(); return true; }})()",
+        rt()
+    ))
+    .unwrap();
+    page.wait_until("document.getElementById('i0-count').textContent === '1'", WAIT).unwrap();
+}
+
+/// The page is loaded anew, and seen.
+fn comes_anew(page: &rustnative_web_testing::Page, why: &str) {
+    let ready = "document.documentElement?.hasAttribute('data-rn-ready') === true";
+    let waited = page.wait_until(&format!("!globalThis.old && {ready} && {SHOWN}"), WAIT);
+    assert!(waited.is_ok(), "{why}: {waited:?} {:?}", page.console());
+}
+
 // Group 5 in Safari: a browser keeps a page whole and shows it again with no
 // script run, to whoever has signed in since. Each browser does so by rules of
 // its own, so the page is told here what it is told then.
@@ -1807,54 +1846,27 @@ fn a_page_shown_again_from_memory_is_covered_until_it_is_its_persons() {
     let sent = || seen.attempts.load(Ordering::SeqCst);
     let page = browser.page().unwrap();
     let count = "document.getElementById('i0-count').textContent";
-    let ready = "document.documentElement?.hasAttribute('data-rn-ready') === true";
-    let came = "(dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })), true)";
-    let left = "(dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })), true)";
-    // Alice's page with a counter at 1 and the focus on its button. Its
-    // question who is there is answered as `how` says.
-    let begin = |how: &str| {
-        page.goto(&format!("{origin}/sign-in/alice")).unwrap();
-        page.goto(&format!("{origin}/")).unwrap();
-        page.wait_until(ready, WAIT).unwrap();
-        page.eval(&format!(
-            "(async () => {{ globalThis.rn = await {}; globalThis.old = true; \
-               globalThis.asked = []; const real = fetch; \
-               globalThis.fetch = (url, init) => {{ \
-                 if (init?.method !== 'HEAD') return real(url, init); \
-                 asked.push([new URL(url).pathname, init.cache, init.redirect]); \
-                 return ({how})(url, init, real); }}; \
-               document.getElementById('i0-add').click(); \
-               document.getElementById('i0-add').focus(); return true; }})()",
-            rt()
-        ))
-        .unwrap();
-        page.wait_until(&format!("{count} === '1'"), WAIT).unwrap();
-    };
-    let held = "(url, init, real) => new Promise((go) => { globalThis.answer = go; })\
-                .then(() => real(url, { ...init, signal: undefined }))";
+    let begin = |how: &str| begin_alices(&page, &origin, how);
     let answered = "(url, init, real) => real(url, init)";
     // What a person could see, reach or hear read out, and what has the focus.
     let reached = "[...document.querySelectorAll('html,html *')].filter((at) => \
                    getComputedStyle(at).visibility !== 'hidden').length + \
                    Number(getComputedStyle(document.documentElement).opacity)";
-    let anew = |why: &str| {
-        let waited = page.wait_until(&format!("!globalThis.old && {ready} && {SHOWN}"), WAIT);
-        assert!(waited.is_ok(), "{why}: {:?} {:?}", waited, page.console());
-    };
+    let anew = |why: &str| comes_anew(&page, why);
 
     // The same person: covered from when it was left, with nothing sent and
     // nothing heard, and then as it was. What the page had sent before is
     // answered all the same, and is not sent again.
-    begin(held);
+    begin(UNANSWERED);
     let first = sent();
     page.eval(
         "(globalThis.mine = fetch, \
           rn.callServer('record', 6).then(() => { globalThis.earlier = true; }), true)",
     )
     .unwrap();
-    page.eval(left).unwrap();
+    page.eval(LEFT).unwrap();
     assert_eq!(page.eval(reached).unwrap(), 0, "it is kept covered");
-    page.eval(came).unwrap();
+    page.eval(CAME).unwrap();
     page.wait_until("globalThis.earlier === true", WAIT).unwrap();
     let before = sent();
     assert_eq!(before, first + 1);
@@ -1886,27 +1898,32 @@ fn a_page_shown_again_from_memory_is_covered_until_it_is_its_persons() {
     page.wait_until(&format!("{count} === '2'"), WAIT).unwrap();
 
     // It is seen before it is told that it is shown: that is enough to ask. An
-    // answer from before it was left once more says nothing of who is there.
+    // answer from before it was left once more says nothing of who is there: it
+    // does not uncover the page for the moment until it is loaded anew.
     begin("() => new Promise((go) => { globalThis.answer = go; })");
-    page.eval(left).unwrap();
+    page.eval(LEFT).unwrap();
     let seen_again = "(document.dispatchEvent(new Event('visibilitychange')), asked.length)";
     assert_eq!(page.eval(seen_again).unwrap(), 1);
-    page.eval(came).unwrap();
-    page.eval(left).unwrap();
-    page.eval(came).unwrap();
-    page.eval(
-        "(answer(new Response('', { headers: { 'x-rn-owner': rn.config.owner } })), asked.length)",
-    )
-    .unwrap();
+    page.eval(CAME).unwrap();
+    page.eval(LEFT).unwrap();
+    let uncovered = page
+        .eval(&format!(
+            "(async () => {{ dispatchEvent(new PageTransitionEvent('pageshow', {{ persisted: true }})); \
+               answer(new Response('', {{ headers: {{ 'x-rn-owner': rn.config.owner }} }})); \
+               for (let turn = 0; turn < 50; turn++) await null; \
+               return {SHOWN}; }})()"
+        ))
+        .unwrap();
+    assert_eq!(uncovered, false);
     anew("left again");
     assert_eq!(page.eval(count).unwrap(), "0");
 
     // Somebody else, or nobody, by a page that says nothing to the browser.
     for who in ["/sign-in/bob", "/sign-out"] {
-        begin(held);
+        begin(UNANSWERED);
         page.eval(&format!("fetch('{who}').then((answer) => answer.text())")).unwrap();
-        page.eval(left).unwrap();
-        page.eval(came).unwrap();
+        page.eval(LEFT).unwrap();
+        page.eval(CAME).unwrap();
         let before = sent();
         page.eval("(rn.callServer('record', 7), answer(), true)").unwrap();
         anew(who);
@@ -1921,8 +1938,8 @@ fn a_page_shown_again_from_memory_is_covered_until_it_is_its_persons() {
           addEventListener('pagehide', () => { sessionStorage.asked = asked.length; }))",
     )
     .unwrap();
-    page.eval(left).unwrap();
-    page.eval(came).unwrap();
+    page.eval(LEFT).unwrap();
+    page.eval(CAME).unwrap();
     anew("another tab");
     assert_eq!(page.eval("sessionStorage.asked").unwrap(), "0");
 
@@ -1935,34 +1952,124 @@ fn a_page_shown_again_from_memory_is_covered_until_it_is_its_persons() {
         ("a redirect", "(url, init, real) => real('/moved', init)"),
         ("an answer that names nobody", "async () => new Response('')"),
         ("no HEAD", "async () => new Response('', { status: 405 })"),
+        (
+            "a refusal",
+            "async () => new Response('', { status: 403, headers: { 'x-rn-owner': rn.config.owner } })",
+        ),
     ] {
         begin(how);
-        page.eval(left).unwrap();
-        page.eval(came).unwrap();
+        page.eval(LEFT).unwrap();
+        page.eval(CAME).unwrap();
         anew(why);
     }
     begin(answered);
     page.eval("(Storage.prototype.getItem = () => { throw new Error('refused'); }, true)").unwrap();
-    page.eval(left).unwrap();
-    page.eval(came).unwrap();
+    page.eval(LEFT).unwrap();
+    page.eval(CAME).unwrap();
     anew("storage refused");
 
-    // One that is told it is left and is not, is not left covered.
+    // One that is told it is left and is not, is not left covered. It does not
+    // hear that the focus went, as it does not hear that it is back.
     begin(answered);
-    page.eval(left).unwrap();
+    page.eval(
+        "(globalThis.heard = [], ['focusout', 'focusin'].forEach((type) => \
+           addEventListener(type, () => heard.push(type), true)), true)",
+    )
+    .unwrap();
+    page.eval(LEFT).unwrap();
     page.wait_until(&format!("asked.length === 1 && {SHOWN}"), WAIT).unwrap();
     assert_eq!(page.eval(&now).unwrap(), serde_json::json!([true, "1", "i0-add", 1]));
+    assert_eq!(page.eval("heard").unwrap(), serde_json::json!([]));
+
+    // Nor does it ask while nobody sees it: the answer would be old by then.
+    begin(answered);
+    page.eval(
+        "(Object.defineProperty(document, 'hidden', { value: true, configurable: true }), true)",
+    )
+    .unwrap();
+    page.eval(LEFT).unwrap();
+    page.eval("new Promise((done) => setTimeout(done, 1200))").unwrap();
+    assert_eq!(
+        page.eval(&format!("[{SHOWN}, asked.length]")).unwrap(),
+        serde_json::json!([false, 0])
+    );
+    page.eval("(delete document.hidden, true)").unwrap();
+    assert_eq!(page.eval(seen_again).unwrap(), 1);
+    page.wait_until(SHOWN, WAIT).unwrap();
+
+    // Left again while it was loaded anew, which the browser gave up for that:
+    // it is not covered for good.
+    begin("() => Promise.reject(new TypeError('no network'))");
+    page.eval(LEFT).unwrap();
+    page.eval(
+        "(dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })), \
+          new Promise((done) => setTimeout(() => { stop(); done(true); })))",
+    )
+    .unwrap();
+    assert_eq!(page.eval(&format!("[old, {SHOWN}]")).unwrap(), serde_json::json!([true, false]));
+    page.eval(LEFT).unwrap();
+    page.eval(CAME).unwrap();
+    anew("left while it was loaded anew");
 
     // A page that names no owner is nobody's.
     begin(answered);
     page.eval("(rn.config.owner = null, true)").unwrap();
-    page.eval(left).unwrap();
+    page.eval(LEFT).unwrap();
     assert_eq!(page.eval(SHOWN).unwrap(), true);
-    page.eval(came).unwrap();
+    page.eval(CAME).unwrap();
     assert_eq!(
         page.eval(&format!("[{SHOWN}, asked.length]")).unwrap(),
         serde_json::json!([true, 0])
     );
+}
+
+// The page of a person who comes back to it: what they did is not lost by the
+// cover, and nothing is done in the page before it is known to be theirs.
+#[test]
+fn what_is_done_in_a_covered_page_is_neither_lost_nor_done_as_another() {
+    let _alone = one_at_a_time();
+    let name = "what_is_done_in_a_covered_page_is_neither_lost_nor_done_as_another";
+    if ran_as_a_development_run_in_safari(name) {
+        return;
+    }
+    let Some(browser) = browser_or_skip(name) else { return };
+    let (origin, _service) = serve_signed(Arc::new(Seen::default()), Duration::ZERO);
+    let page = browser.page().unwrap();
+
+    // What was typed is said to have changed, though the cover took the focus.
+    // No key or press sends a form or follows a link meanwhile. A `fetch` that
+    // the application puts there in that time stays.
+    begin_alices(&page, &origin, UNANSWERED);
+    page.eval(
+        "(document.body.insertAdjacentHTML('beforeend', \
+            '<form action=\"/moved\"><input id=\"typed\" name=\"text\"></form><a id=\"link\" href=\"/moved\" download>x</a>'), \
+          globalThis.changed = 0, document.getElementById('typed').addEventListener('change', () => changed++), \
+          document.getElementById('typed').focus(), true)",
+    )
+    .unwrap();
+    page.type_text("Ada").unwrap();
+    page.eval(LEFT).unwrap();
+    page.eval(CAME).unwrap();
+    page.eval(
+        "(globalThis.took = [], ['click', 'submit'].forEach((type) => \
+            Event.prototype.preventDefault = new Proxy(Event.prototype.preventDefault, \
+              { apply(real, at, args) { if (at.type === type) took.push(type); return Reflect.apply(real, at, args); } })), \
+          document.getElementById('typed').form.requestSubmit(), document.getElementById('link').click(), \
+          globalThis.theirs = ((under) => (...request) => under(...request))(fetch), \
+          globalThis.fetch = theirs, true)",
+    )
+    .unwrap();
+    assert_eq!(page.eval("took").unwrap(), serde_json::json!(["submit", "click"]));
+    // The field loses its focus as the page is drawn covered.
+    page.eval("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        .unwrap();
+    page.eval("(answer(), true)").unwrap();
+    page.wait_until(SHOWN, WAIT).unwrap();
+    page.eval("(document.getElementById('i0-add').focus(), true)").unwrap();
+    page.wait_until("changed > 0", WAIT).unwrap();
+    let now = "[old, changed, document.getElementById('typed').value, fetch === theirs]";
+    assert_eq!(page.eval(now).unwrap(), serde_json::json!([true, 1, "Ada", true]));
+    page.eval("rn.callServer('record', 8)").unwrap();
 }
 
 // Without a network nobody can say whose a page is that is shown again. In its

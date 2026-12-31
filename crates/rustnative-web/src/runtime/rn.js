@@ -32,6 +32,8 @@ const all = (selector) => document.querySelectorAll(selector);
 /// Has `run` hear every `type` event of the document.
 /** @param {string} type @param {(event: any) => void} run @param {any} [how] */
 const hear = (type, run, how) => document.addEventListener(type, run, how);
+const root = () => document.documentElement;
+const reload = () => location.reload();
 /// What has the focus, in whichever shadow.
 function focusedNow() {
   let at = document.activeElement;
@@ -2406,7 +2408,7 @@ export const islands = [];
 export let page = 0;
 
 /// Says `name` of the page, for its stylesheet and scripts.
-export const mark = (/** @type {string} */ name) => document.documentElement.setAttribute(name, "");
+export const mark = (/** @type {string} */ name) => root().setAttribute(name, "");
 
 /// Tells the page's own scripts of `name`.
 /** @param {string} name @param {unknown} [detail] */
@@ -3644,7 +3646,7 @@ export async function callServer(path, input) {
         const reloaded = decoded(sessionStorage.getItem("rn:reloads") || "[]");
         if (!reloaded.includes(config.version)) {
           sessionStorage.setItem("rn:reloads", json([...reloaded, config.version]));
-          location.reload();
+          reload();
         }
       // May fail: storage refused: the call's error says it.
       } catch {}
@@ -4221,46 +4223,53 @@ function saveEntry() {
 // covered, and stays so until the server has named its own person again;
 // anything else, no answer among it, loads it anew. That is a new document,
 // which asks nothing: it cannot go on for ever.
+/// Whether it is covered.
 /** @type {any} */
-let stays;
+let away;
 /** @type {any} */
 let focused;
+/// Whether it was left again while it waited. It may be somebody else who is
+/// back, whatever the answer from before says.
+/** @type {any} */
+let twice;
 
 /// Nobody sees the page, no key and no screen reader finds anything in it. It
 /// keeps its size, and with it where it is scrolled.
 function cover() {
+  away = true;
   focused ??= focusedNow();
   adoptCss("[data-rn-away],[data-rn-away] *{visibility:hidden!important;transition:none!important}[data-rn-away]{opacity:0!important}");
   mark("data-rn-away");
 }
 
 /// Asks whose the page is now. Until that is told nothing of the page is sent:
-/// it would go as whoever is there.
-const ask = () => { config.told ??= whose(); };
+/// it would go as whoever is there. A load that the page was left in did not
+/// come: it is begun again.
+const ask = () => { if (twice) reload(); config.told ??= whose(); };
+const seen = () => { if (away && !document.hidden) ask(); };
 
 /// Is over once the page is its person's again, and never if it is not.
 async function whose() {
-  const { fetch } = globalThis, { owner } = config, left = stays;
-  clearTimeout(stays);
+  const { fetch } = globalThis, { owner } = config;
   cover();
-  globalThis.fetch = async (...request) => { await config.told; return fetch(...request); };
+  const held = globalThis.fetch = async (...request) => { await config.told; return fetch(...request); };
   try {
     // Another tab's page may have named somebody else. Two seconds: a slow
     // line's answer takes less, and nobody is to look at an empty page for
     // longer than loading it takes.
-    const { headers } = /** @type {any} */ ((localStorage.getItem("rn:here")?.split(" ")[1] ?? owner) === owner && await fetch(location.href, { method: "HEAD", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(2000) }));
-    // Left again meanwhile, it may be somebody else who is back.
-    if (stays === left && headers.get("x-rn-owner") === owner) {
-      document.documentElement.removeAttribute("data-rn-away");
+    const { headers, ok } = /** @type {any} */ ((localStorage.getItem("rn:here")?.split(" ")[1] ?? owner) === owner && await fetch(location.href, { method: "HEAD", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(2000) }));
+    if (ok && !twice && headers.get("x-rn-owner") === owner) {
+      root().removeAttribute("data-rn-away");
       focused?.focus({ preventScroll: true });
-      globalThis.fetch = fetch;
-      focused = stays = config.told = null;
+      // Not over one that the application has put there meanwhile.
+      if (globalThis.fetch === held) globalThis.fetch = fetch;
+      focused = away = config.told = null;
       return;
     }
   // May fail: somebody else, storage refused, no network, no answer in time, a
   // redirect.
   } catch {}
-  location.reload();
+  reload();
   await new Promise(() => {});
 }
 
@@ -4384,10 +4393,10 @@ export async function go(url, push = true) {
   const declared = decoded(next.getElementById("rn-data")?.textContent || "{}");
   /** @type {any[]} */
   const islands = declared.islands ?? [];
-  if (next.documentElement.dataset.rnBuild !== document.documentElement.dataset.rnBuild
+  if (next.documentElement.dataset.rnBuild !== root().dataset.rnBuild
     || islands.some(({ m }) => m && (modules.get(moduleName(m)) ?? m) !== m)) {
     if (push) location.assign(target.href);
-    if (address() === target.pathname + target.search) location.reload();
+    if (address() === target.pathname + target.search) reload();
     return;
   }
   // The page on screen stays until the next one's live subtrees can begin: a
@@ -4426,7 +4435,7 @@ export async function go(url, push = true) {
   }
   for (const name of ["lang", "dir"]) {
     const value = next.documentElement.getAttribute(name);
-    if (value === null) document.documentElement.removeAttribute(name); else document.documentElement.setAttribute(name, value);
+    if (value === null) root().removeAttribute(name); else root().setAttribute(name, value);
   }
   const at = response.redirected ? response.url + target.hash : target.href;
   if (push) history.pushState({ rn: newEntry() }, "", at);
@@ -4533,18 +4542,23 @@ function navigation() {
   globalThis.matchMedia?.("(prefers-color-scheme: dark)").addEventListener("change", settle);
   // First of all listeners: what is covered hears of no key and no press, nor
   // that it lost the focus, which it has again after; and asks nobody whether
-  // it may be left.
-  for (const type of "keydown keyup click pointerdown blur focus focusout focusin change beforeunload".split(" ")) addEventListener(type, (event) => { if (config.told) event.stopImmediatePropagation(); }, true);
+  // it may be left. A key that comes before the focus has gone sends no form
+  // and follows no link.
+  for (const type of "keydown keyup click submit pointerdown blur focus focusout focusin beforeunload".split(" ")) addEventListener(type, (event) => {
+    if (!away) return;
+    event.stopImmediatePropagation();
+    if (type === "click" || type === "submit") event.preventDefault();
+  }, true);
   addEventListener("pagehide", ({ persisted }) => {
     saveEntry();
     // A page that names no owner is nobody's. One that is still there after a
     // second was not left.
-    if (persisted && config.owner) { cover(); stays = setTimeout(ask, 1000); }
+    if (persisted && config.owner) { twice = config.told; cover(); setTimeout(seen, 1000); }
   });
   addEventListener("pageshow", ({ persisted }) => { if (persisted && config.owner) ask(); });
   hear("visibilitychange", () => {
     // It comes before `pageshow`, and what an island does as it hears of it.
-    if (stays && !document.hidden) ask();
+    seen();
     const value = document.hidden ? "Suspending" : "Resuming";
     for (const island of islands) {
       // A page that is hidden may not run again.
@@ -4664,7 +4678,7 @@ if (has("PerformanceObserver") && has("document")) {
 /// new CSS value.
 /** @param {any[]} tokens */
 export function applyTokens(tokens) {
-  const style = document.documentElement.style;
+  const style = root().style;
   for (const [name, value] of Object.entries(tokens)) style.setProperty(`--${name}`, String(value));
 }
 
@@ -4696,7 +4710,7 @@ function saveForReload() {
 
 function reloadKeepingState() {
   saveForReload();
-  location.reload();
+  reload();
 }
 
 // ----------------------------------------------------- offline (I) ----
@@ -4723,7 +4737,7 @@ function serviceWorker() {
       if (next) next.addEventListener("statechange", () => { if (next.state === "installed" && worker.controller) announce(); });
     });
   }, (error) => console.error("rn: the service worker did not register", error));
-  worker.addEventListener("controllerchange", () => { if (updating) location.reload(); });
+  worker.addEventListener("controllerchange", () => { if (updating) reload(); });
   // A call queued for an earlier build never runs: the worker tells the
   // open pages once (`rn:stale-calls`, its address and body in `detail`),
   // or, with none open, this page when it starts and asks for the queue
