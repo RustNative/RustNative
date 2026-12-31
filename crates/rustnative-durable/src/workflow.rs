@@ -961,7 +961,7 @@ impl LocalEngine {
             clock: WallClock::SYSTEM,
             lease: Duration::from_secs(60),
             crash_limit: 5,
-            retain: Duration::from_secs(30 * 86_400),
+            retain: Duration::from_hours(720),
             unknown: Arc::default(),
         })
     }

@@ -1068,12 +1068,11 @@ impl MqttServer {
                             continue;
                         }
                     };
-                    if let (Some(id), Packet::Publish { message, .. }) = (id, packet) {
-                        if let Err(message) = bus.sending(id, message) {
+                    if let (Some(id), Packet::Publish { message, .. }) = (id, packet)
+                        && let Err(message) = bus.sending(id, message) {
                             unsent = Some(message);
                             break;
                         }
-                    }
                     open = write_until(&kicked, &mut writer, &bytes).await;
                 }
                 packet = packets.recv() => {

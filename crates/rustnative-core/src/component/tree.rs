@@ -1271,10 +1271,10 @@ impl ComponentTree {
         for (owner, bound) in &self.binders {
             for (command, path) in bound {
                 crate::perf::visit(1);
-                if self.is_command_disabled((*owner, *command)) {
-                    if let Some(at) = node_at_mut(root, path) {
-                        at.disable_for_command();
-                    }
+                if self.is_command_disabled((*owner, *command))
+                    && let Some(at) = node_at_mut(root, path)
+                {
+                    at.disable_for_command();
                 }
             }
         }
@@ -2192,10 +2192,10 @@ impl ComponentTree {
             }
         }
         // A node bound to a command invokes it when activated.
-        if let Event::Click { target } = &event {
-            if let Some(command) = self.node(*target).and_then(Node::command) {
-                return self.invoke_command(command, Some(*target));
-            }
+        if let Event::Click { target } = &event
+            && let Some(command) = self.node(*target).and_then(Node::command)
+        {
+            return self.invoke_command(command, Some(*target));
         }
         let (owner, event) = match routed {
             Some(Some((owner, _, local))) => (owner, event.with_local_target(Some(local))),

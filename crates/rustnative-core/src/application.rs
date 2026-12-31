@@ -409,12 +409,12 @@ impl Application {
         }
         // A minimized window's components keep their state and stop their
         // deferrable work (`PLAN.md` Milestone 54).
-        if let Event::WindowStateChanged { state, .. } = &event {
-            if let Some(entry) = self.windows.get_mut(&id) {
-                entry
-                    .components
-                    .set_backgrounded(*state == crate::window::WindowPresentation::Minimized);
-            }
+        if let Event::WindowStateChanged { state, .. } = &event
+            && let Some(entry) = self.windows.get_mut(&id)
+        {
+            entry
+                .components
+                .set_backgrounded(*state == crate::window::WindowPresentation::Minimized);
         }
 
         let Some(entry) = self.windows.get_mut(&id) else {
@@ -479,10 +479,10 @@ impl Application {
         let mut ids = self.windows.keys().copied().collect::<Vec<_>>();
         ids.sort();
         for id in ids {
-            if let Some(entry) = self.windows.get(&id) {
-                if let Err(error) = entry.components.flush_state() {
-                    first_error.get_or_insert(error);
-                }
+            if let Some(entry) = self.windows.get(&id)
+                && let Err(error) = entry.components.flush_state()
+            {
+                first_error.get_or_insert(error);
             }
         }
         self.orphaned_state.retain(|_, cache| {

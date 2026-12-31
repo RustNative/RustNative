@@ -271,7 +271,7 @@ impl Harness {
             Op::Open(window) => self.open(*window),
             Op::Close(window) => drop(self.trees[*window].take()),
             Op::Online(online) => client().set_online(*online),
-            Op::Away => self.executor.advance(Duration::from_secs(10 * 60)),
+            Op::Away => self.executor.advance(Duration::from_mins(10)),
             Op::Step => {}
             Op::Wait => self.executor.advance(Duration::from_secs(1)),
         }

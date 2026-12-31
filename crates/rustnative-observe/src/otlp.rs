@@ -35,7 +35,7 @@ const LONGEST_WAIT: Duration = Duration::from_secs(300);
 /// For how long and how often a batch fails before it is given up, so that
 /// one the collector always fails on does not hold up the others for good.
 /// Flushes make the tries come sooner, so the time has to pass as well.
-const PATIENCE: Duration = Duration::from_secs(1800);
+const PATIENCE: Duration = Duration::from_mins(30);
 const TRIES: u32 = 16;
 /// How many batches of each signal are held while the collector is slow or
 /// away.

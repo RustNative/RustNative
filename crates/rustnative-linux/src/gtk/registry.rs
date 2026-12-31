@@ -831,12 +831,12 @@ impl WindowRegistry {
         if let Some(window) = window {
             // One that could not be read is the person's: this window's is a
             // default (L3-F17).
-            if id == WindowId::PRIMARY && !runtime.placement_unread {
-                if let Some(store) = self
+            if id == WindowId::PRIMARY
+                && !runtime.placement_unread
+                && let Some(store) = self
                     .with_application(|application| application.services().state_store().cloned())
-                {
-                    super::lifecycle::save_placement(&window, store.as_ref());
-                }
+            {
+                super::lifecycle::save_placement(&window, store.as_ref());
             }
             window.destroy();
         }
@@ -964,12 +964,12 @@ impl WindowRegistry {
                 || (),
                 move |_| post(Work::Destroyed(id))
             ));
-            if let Some(parent) = modal_parent.and_then(|parent| self.windows.get_mut(&parent)) {
-                if let Some(over) = &parent.window {
-                    window.set_transient_for(Some(over));
-                    window.set_modal(true);
-                    parent.set_answering(false);
-                }
+            if let Some(parent) = modal_parent.and_then(|parent| self.windows.get_mut(&parent))
+                && let Some(over) = &parent.window
+            {
+                window.set_transient_for(Some(over));
+                window.set_modal(true);
+                parent.set_answering(false);
             }
             Some(window)
         };

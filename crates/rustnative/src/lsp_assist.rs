@@ -109,11 +109,11 @@ pub fn class_string_at(text: &str, offset: usize, rsx_file: bool) -> Option<Clas
     let elements = markup_edit::scan(text, rsx_file);
     if let Some(element) = markup_edit::element_at(&elements, offset) {
         for attr in &element.attrs {
-            if let Some((start, end)) = literal(attr.value) {
-                if (start..=end).contains(&offset) && (attr.name == "class" || attr.name == "style")
-                {
-                    return Some(ClassString { start, end, declarations: attr.name == "style" });
-                }
+            if let Some((start, end)) = literal(attr.value)
+                && (start..=end).contains(&offset)
+                && (attr.name == "class" || attr.name == "style")
+            {
+                return Some(ClassString { start, end, declarations: attr.name == "style" });
             }
         }
     }
@@ -246,10 +246,11 @@ fn framework_source(path: &Path) -> Option<PathBuf> {
     let written = folder.join("Cargo.toml").metadata().and_then(|file| file.modified()).ok()?;
     let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     let known = known.get_or_insert_default();
-    if let Some((asked, source)) = known.get(folder) {
-        if *asked == written && source.is_dir() {
-            return Some(source.clone());
-        }
+    if let Some((asked, source)) = known.get(folder)
+        && *asked == written
+        && source.is_dir()
+    {
+        return Some(source.clone());
     }
     let metadata = crate::toolchain::cargo::metadata(folder, &[]).ok()?;
     let manifest = metadata["packages"]
@@ -276,10 +277,10 @@ pub fn builder_method_location(method: &str, path: &Path) -> Option<Value> {
     for file in files {
         let Ok(text) = std::fs::read_to_string(&file) else { continue };
         let has_impl = text.contains(&format!("impl {type_name} {{"));
-        if let Some(at) = pattern.iter().filter_map(|pattern| text.find(pattern)).min() {
-            if best.as_ref().is_none_or(|(impl_found, _, _)| has_impl && !impl_found) {
-                best = Some((has_impl, file, at));
-            }
+        if let Some(at) = pattern.iter().filter_map(|pattern| text.find(pattern)).min()
+            && best.as_ref().is_none_or(|(impl_found, _, _)| has_impl && !impl_found)
+        {
+            best = Some((has_impl, file, at));
         }
     }
     let (_, file, at) = best?;

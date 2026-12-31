@@ -107,12 +107,12 @@ pub(crate) fn activity_created(
         crate::device_tests::activity_ready(activity, root, intent.filter(|_| !told));
         return;
     }
-    if let Some(backend) = crate::backend::current() {
-        if backend.is_finished() {
-            // The application ended and the person opened it again in the
-            // same process: a fresh start.
-            backend.stop();
-        }
+    if let Some(backend) = crate::backend::current()
+        && backend.is_finished()
+    {
+        // The application ended and the person opened it again in the
+        // same process: a fresh start.
+        backend.stop();
     }
     let running = crate::backend::current().is_some();
     match arriving(window_raw, running, crate::backend::window_opened_as(window_raw)) {

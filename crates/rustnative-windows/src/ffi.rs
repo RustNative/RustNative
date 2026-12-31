@@ -68,7 +68,7 @@ pub(crate) unsafe fn global_bytes<R>(memory: HGLOBAL, read: impl FnOnce(&[u8]) -
 /// whichever comes first: whoever made the block may not have terminated it
 /// (`L6-F17`, `L6-F24`).
 pub(crate) fn text_in(block: &[u8]) -> String {
-    let units = block.chunks_exact(2).map(|unit| u16::from_ne_bytes([unit[0], unit[1]]));
+    let units = block.as_chunks::<2>().0.iter().map(|unit| u16::from_ne_bytes([unit[0], unit[1]]));
     let text: Vec<u16> = units.take_while(|unit| *unit != 0).collect();
     String::from_utf16_lossy(&text)
 }

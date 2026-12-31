@@ -99,7 +99,7 @@ fn key_in(
         return Err(refused("is not a key"));
     }
     let digit = |byte: u8| char::from(byte).to_digit(16).and_then(|digit| u8::try_from(digit).ok());
-    for (byte, pair) in key.expose_mut().iter_mut().zip(digits.chunks_exact(2)) {
+    for (byte, pair) in key.expose_mut().iter_mut().zip(digits.as_chunks::<2>().0) {
         let (Some(high), Some(low)) = (digit(pair[0]), digit(pair[1])) else {
             return Err(refused("is not a key"));
         };

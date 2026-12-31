@@ -52,15 +52,15 @@ impl Component for Surface {
         Node::column("root", [])
     }
     fn update(&mut self, event: Event) {
-        if matches!(event, Event::DragEnter { .. } | Event::DragOver { .. }) {
-            if let Some(input) = &self.input {
-                input.set_drop_effect(DropEffect::Copy);
-            }
+        if matches!(event, Event::DragEnter { .. } | Event::DragOver { .. })
+            && let Some(input) = &self.input
+        {
+            input.set_drop_effect(DropEffect::Copy);
         }
-        if matches!(event, Event::KeyDown { key: KeyCode::Function(2), .. }) {
-            if let Some(input) = &self.input {
-                input.set_caret_area("custom", Rect::new(7, 9, 1, 16));
-            }
+        if matches!(event, Event::KeyDown { key: KeyCode::Function(2), .. })
+            && let Some(input) = &self.input
+        {
+            input.set_caret_area("custom", Rect::new(7, 9, 1, 16));
         }
         self.log.borrow_mut().push(event);
     }

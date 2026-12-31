@@ -47,7 +47,7 @@ impl Workflow for Approval {
         context: &mut WorkflowContext,
         fail_shipping: bool,
     ) -> Result<String, WorkflowError> {
-        context.sleep(Duration::from_secs(86_400)).await?;
+        context.sleep(Duration::from_hours(24)).await?;
         let approved: bool = context.signal("approve").await?;
         if !approved {
             return Ok("declined".into());
@@ -419,7 +419,7 @@ async fn a_worker_that_always_fails_is_given_up_when_its_restarts_are_used_up() 
                     // limit below.
                     std::future::pending::<()>().await;
                 }
-                assert!(run % 2 == 0, "a bug in run {run}");
+                assert!(run.is_multiple_of(2), "a bug in run {run}");
                 Err(format!("run {run} failed").into())
             }
         });

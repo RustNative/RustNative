@@ -41,7 +41,9 @@ pub(crate) fn from_description(parts: &[String]) -> Incoming {
             let items = parts
                 .get(3..)
                 .unwrap_or_default()
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pair| rustnative_core::SharedItem {
                     uri: pair[0].clone(),
                     mime_type: pair[1].clone(),

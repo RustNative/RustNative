@@ -270,8 +270,7 @@ async fn sign_in_page(
 /// The database's tables cannot be read.
 pub fn app(db: &Db, jobs: &Jobs, key: [u8; 32]) -> Result<ServerApp, DbError> {
     let signer = TokenSigner::new(Secret::new(key));
-    let (before, after) =
-        Sessions::new(&Secret::new(key), Duration::from_secs(12 * 3600)).middleware();
+    let (before, after) = Sessions::new(&Secret::new(key), Duration::from_hours(12)).middleware();
     let schema = Schema::of(&*db.get()?)?;
     let (sign_db, list_db, create_db, summary_db) =
         (db.clone(), db.clone(), db.clone(), db.clone());
@@ -292,7 +291,7 @@ pub fn app(db: &Db, jobs: &Jobs, key: [u8; 32]) -> Result<ServerApp, DbError> {
                 async move {
                     let user = find_user(&db, &credentials.name, &credentials.password)?.ok_or_else(ServerError::unauthorized)?;
                     let subject = serde_json::to_string(&user).map_err(|error| ServerError::internal(error.to_string()))?;
-                    Ok(signer.issue(subject, Duration::from_secs(12 * 3600)))
+                    Ok(signer.issue(subject, Duration::from_hours(12)))
                 }
             })
             // Signing in is how a native client gets its token; it carries

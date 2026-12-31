@@ -180,14 +180,14 @@ impl Focus {
             // container, be it only for another one.
             if let (Some(text), Some((selection, content))) =
                 (self.widget.downcast_ref::<gtk::Text>(), &self.selection)
+                && selected(text) != *selection
+                && text.text() == *content
             {
-                if selected(text) != *selection && text.text() == *content {
-                    // GDK takes the X server's word that the selection was
-                    // cleared for news when it was claimed again within the
-                    // same millisecond, and lets go of it once more.
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                    text.select_region(selection.0, selection.1);
-                }
+                // GDK takes the X server's word that the selection was
+                // cleared for news when it was claimed again within the
+                // same millisecond, and lets go of it once more.
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                text.select_region(selection.0, selection.1);
             }
             self.widget
         } else if let Some(text) =
@@ -531,12 +531,12 @@ impl Renderer {
 
     fn reparent(&mut self, id: NodeId, parent: Option<NodeId>, window_root: &RnLayout) {
         let content = self.content_of(parent, window_root);
-        if let Some(object) = self.registry.get(id) {
-            if object.widget.parent().as_ref() != Some(content.upcast_ref()) {
-                unparent(&object.widget);
-                content.append(&object.widget);
-                self.placed.remove(&id);
-            }
+        if let Some(object) = self.registry.get(id)
+            && object.widget.parent().as_ref() != Some(content.upcast_ref())
+        {
+            unparent(&object.widget);
+            content.append(&object.widget);
+            self.placed.remove(&id);
         }
     }
 

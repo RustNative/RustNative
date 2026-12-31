@@ -966,10 +966,10 @@ impl QueryClient {
     }
 
     pub(crate) fn set_erased(&self, key: &QueryKey, data: Option<Erased>) {
-        if !self.is_polling(key) {
-            if let Some(entry) = self.inner.meta.borrow_mut().get_mut(key) {
-                entry.changes.writes += 1;
-            }
+        if !self.is_polling(key)
+            && let Some(entry) = self.inner.meta.borrow_mut().get_mut(key)
+        {
+            entry.changes.writes += 1;
         }
         self.update_slot(key, move |slot| slot.data = data);
     }
@@ -1248,10 +1248,10 @@ impl QueryClient {
             sleeper.sleep(retain).await;
             client.evict_unobserved(&collected);
         });
-        if let Some(entry) = self.inner.meta.borrow_mut().get_mut(key) {
-            if let Some(previous) = entry.retention.replace(Timer { attachment, task }) {
-                previous.task.cancel();
-            }
+        if let Some(entry) = self.inner.meta.borrow_mut().get_mut(key)
+            && let Some(previous) = entry.retention.replace(Timer { attachment, task })
+        {
+            previous.task.cancel();
         }
     }
 
@@ -1379,10 +1379,10 @@ impl QueryClient {
             };
             client.settle_fetch(fetched, more, asked, outcome);
         });
-        if let Some(entry) = self.inner.meta.borrow_mut().get_mut(key) {
-            if let Some(fetch) = entry.fetching.as_mut().filter(|fetch| fetch.id == id) {
-                fetch.task = Some(task);
-            }
+        if let Some(entry) = self.inner.meta.borrow_mut().get_mut(key)
+            && let Some(fetch) = entry.fetching.as_mut().filter(|fetch| fetch.id == id)
+        {
+            fetch.task = Some(task);
         }
     }
 

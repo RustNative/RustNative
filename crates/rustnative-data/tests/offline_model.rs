@@ -271,7 +271,7 @@ impl StateStore for Disk {
         let nth = self.loads.fetch_add(1, Ordering::SeqCst);
         match *self.fault.lock() {
             Fault::Locked => Err(ServiceError::new("locked")),
-            Fault::Unsteady if nth % 3 != 0 => Err(ServiceError::new("unsteady")),
+            Fault::Unsteady if !nth.is_multiple_of(3) => Err(ServiceError::new("unsteady")),
             _ => self.files.load(key),
         }
     }

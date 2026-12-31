@@ -96,7 +96,7 @@ fn round(state: &mut State, uri: &str, number: usize) {
     }
     edit(state, uri, 1, "\" <");
     edit(state, uri, 3, "");
-    if number % 50 == 0 {
+    if number.is_multiple_of(50) {
         tell(state, "textDocument/didClose", json!({ "textDocument": { "uri": uri } }));
         open(state, uri);
     }

@@ -1460,12 +1460,10 @@ fn child_launches_beside_an_instance_that_hangs() {
                 || gtk::glib::ControlFlow::Break,
                 move || {
                     for window in gtk::Window::list_toplevels() {
-                        if let Some(window) = window.downcast_ref::<gtk::Window>() {
-                            if window.is_mapped() {
+                        if let Some(window) = window.downcast_ref::<gtk::Window>() && window.is_mapped() {
                                 texts(window.upcast_ref(), &mut reading.borrow_mut());
                                 window.close();
                             }
-                        }
                     }
                     gtk::glib::ControlFlow::Continue
                 }

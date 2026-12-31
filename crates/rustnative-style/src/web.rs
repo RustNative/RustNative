@@ -300,10 +300,10 @@ pub fn conjunctions(conditions: impl IntoIterator<Item = Condition>) -> Vec<Cond
     let mut index = 0;
     while index < out.len() {
         for other in 0..index {
-            if let Some(both) = out[index].and(out[other]) {
-                if !out.contains(&both) {
-                    out.push(both);
-                }
+            if let Some(both) = out[index].and(out[other])
+                && !out.contains(&both)
+            {
+                out.push(both);
             }
         }
         index += 1;

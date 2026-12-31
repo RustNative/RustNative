@@ -463,7 +463,7 @@ fn sync() {
                 for _ in 0..4 {
                     let roll = next(&mut random);
                     let id = format!("item-{}", roll % 200);
-                    if roll % 4 == 0 {
+                    if roll.is_multiple_of(4) {
                         replica.delete(&id);
                     } else {
                         replica.put(&Item { id, value: roll }).or_fail("write a record");

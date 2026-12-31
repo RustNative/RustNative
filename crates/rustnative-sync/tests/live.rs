@@ -2074,10 +2074,10 @@ impl Component for Panel {
         )
     }
     fn update(&mut self, event: Event) {
-        if let Event::Click { target } = event {
-            if target.local_key().as_deref() == Some("inc") {
-                self.count += 1;
-            }
+        if let Event::Click { target } = event
+            && target.local_key().as_deref() == Some("inc")
+        {
+            self.count += 1;
         }
     }
 }

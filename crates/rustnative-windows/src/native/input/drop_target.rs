@@ -203,7 +203,7 @@ fn holds_a_whole_list(block: &[u8]) -> bool {
     if wide == 0 {
         list.iter().any(|byte| ends(*byte == 0))
     } else {
-        list.chunks_exact(2).any(|unit| ends(unit == [0, 0]))
+        list.as_chunks::<2>().0.iter().any(|unit| ends(*unit == [0, 0]))
     }
 }
 
@@ -244,10 +244,10 @@ fn over(runtime: &mut Runtime, screen: POINT) -> DropEffect {
     let previous = runtime.input.drag.target;
     if previous != next {
         runtime.input.drag.target = next;
-        if let Some(previous) = previous {
-            if !runtime.dispatch_or_quit(Event::DragLeave { target: previous }) {
-                return DropEffect::None;
-            }
+        if let Some(previous) = previous
+            && !runtime.dispatch_or_quit(Event::DragLeave { target: previous })
+        {
+            return DropEffect::None;
         }
         return match next {
             Some(target) => {
@@ -464,8 +464,12 @@ mod tests {
 
         // The same in bytes, two to a unit.
         let bytes = b"C:\\a.txt\0C:\\b c.txt\0\0\0";
-        let pairs: Vec<u16> =
-            bytes.chunks_exact(2).map(|pair| u16::from_ne_bytes([pair[0], pair[1]])).collect();
+        let pairs: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_ne_bytes([pair[0], pair[1]]))
+            .collect();
         assert_eq!(files(&block(20, false, &pairs)), two, "a list of bytes");
 
         // 8 KB, the header's 20 bytes included, as large as asked for.

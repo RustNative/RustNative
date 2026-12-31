@@ -431,10 +431,9 @@ fn callbacks(file: &str, text: &str) -> Vec<Callback> {
         }
         if words.first() == Some(&"impl")
             && words.windows(2).any(|pair| pair[0].ends_with("Impl") && pair[1] == "for")
+            && let Some(open) = code[start..].find('{').map(|n| start + n)
         {
-            if let Some(open) = code[start..].find('{').map(|n| start + n) {
-                impl_end = matching(code.as_bytes(), open).unwrap_or(open);
-            }
+            impl_end = matching(code.as_bytes(), open).unwrap_or(open);
         }
         offset += line.len();
     }
@@ -997,10 +996,10 @@ fn framework_rn_symbols() -> Vec<(String, String)> {
                     .position(|word| *word == "fn")
                     .is_some_and(|at| words[..at].contains(&"extern"));
                 let imported = blocks.iter().any(|&(open, close)| open < offset && offset < close);
-                if let Some(name) = declared(trimmed).filter(|name| name.starts_with("rn_")) {
-                    if external || imported || no_mangle {
-                        found.push((format!("{file}:{}", index + 1), name));
-                    }
+                if let Some(name) = declared(trimmed).filter(|name| name.starts_with("rn_"))
+                    && (external || imported || no_mangle)
+                {
+                    found.push((format!("{file}:{}", index + 1), name));
                 }
                 no_mangle = false;
             }

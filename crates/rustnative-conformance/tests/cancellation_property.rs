@@ -410,11 +410,11 @@ fn pending_at_unmount(records: &[Record], counts: &mut [u32; KINDS.len()]) {
         if let Record::Mounted(id, kind) = record {
             let unmounted = records.iter().position(|record| *record == Record::Unmounted(*id));
             let delivered = records.iter().position(|record| *record == Record::Delivered(*id));
-            if unmounted.is_some() && delivered.is_none_or(|delivered| Some(delivered) > unmounted)
+            if unmounted.is_some()
+                && delivered.is_none_or(|delivered| Some(delivered) > unmounted)
+                && let Some(index) = KINDS.iter().position(|known| known == kind)
             {
-                if let Some(index) = KINDS.iter().position(|known| known == kind) {
-                    counts[index] += 1;
-                }
+                counts[index] += 1;
             }
         }
     }

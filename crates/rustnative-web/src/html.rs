@@ -241,10 +241,10 @@ pub fn render_into(out: &mut String, element: &Element) {
         return;
     }
     // The parser drops a line break that comes first in these.
-    if let ("textarea" | "pre", Some(Child::Text(text))) = (tag, element.children.first()) {
-        if text.starts_with(['\n', '\r']) {
-            out.push('\n');
-        }
+    if let ("textarea" | "pre", Some(Child::Text(text))) = (tag, element.children.first())
+        && text.starts_with(['\n', '\r'])
+    {
+        out.push('\n');
     }
     for child in &element.children {
         match child {

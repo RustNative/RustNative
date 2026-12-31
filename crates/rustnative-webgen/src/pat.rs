@@ -81,10 +81,10 @@ impl Cx<'_> {
         ty: &Ty,
     ) -> R<(Option<String>, Bindings)> {
         let span = pat.span();
-        if let Ty::Mut(inner) = ty {
-            if let Some(through) = self.through_cell(pat, value, inner) {
-                return through;
-            }
+        if let Ty::Mut(inner) = ty
+            && let Some(through) = self.through_cell(pat, value, inner)
+        {
+            return through;
         }
         match pat {
             syn::Pat::Wild(_) | syn::Pat::Rest(_) => Ok((None, Vec::new())),
@@ -97,10 +97,10 @@ impl Cx<'_> {
             }
             syn::Pat::Ident(binding) => {
                 let name = unraw(&binding.ident);
-                if binding.subpat.is_none() {
-                    if let Some(test) = self.named(&name, value, ty, span)? {
-                        return Ok((test, Vec::new()));
-                    }
+                if binding.subpat.is_none()
+                    && let Some(test) = self.named(&name, value, ty, span)?
+                {
+                    return Ok((test, Vec::new()));
                 }
                 // `ref mut x` is a cell over the matched place (L7-F12).
                 let mut bindings = if binding.by_ref.is_some() && binding.mutability.is_some() {
@@ -263,12 +263,12 @@ impl Cx<'_> {
     /// instead of binding it: a unit variant brought in by `use`, a unit
     /// struct, a constant. `None`: it is a binding.
     fn named(&mut self, name: &str, value: &str, ty: &Ty, span: Span) -> R<Option<Option<String>>> {
-        if let Ty::Adt(adt) = ty {
-            if let Some(def) = self.module.enums.get(adt) {
-                let mut units = def.variants.iter().filter(|(_, it)| matches!(it, Shape::Unit));
-                if units.any(|(variant, _)| variant == name) {
-                    return Ok(Some(Some(format!("{value} === {}", string(name)))));
-                }
+        if let Ty::Adt(adt) = ty
+            && let Some(def) = self.module.enums.get(adt)
+        {
+            let mut units = def.variants.iter().filter(|(_, it)| matches!(it, Shape::Unit));
+            if units.any(|(variant, _)| variant == name) {
+                return Ok(Some(Some(format!("{value} === {}", string(name)))));
             }
         }
         if name == "None" {

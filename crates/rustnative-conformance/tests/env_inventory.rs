@@ -306,10 +306,9 @@ fn use_declarations(code: &str) -> Vec<(String, bool)> {
         if let Some(scope) = start
             .strip_suffix(')')
             .and_then(|rest| rest.rfind('(').and_then(|open| rest.get(..open)))
+            && scope.trim_end().ends_with("pub")
         {
-            if scope.trim_end().ends_with("pub") {
-                start = scope.trim_end();
-            }
+            start = scope.trim_end();
         }
         if let Some(rest) = start.strip_suffix("pub").filter(|rest| !rest.ends_with(word)) {
             public = true;

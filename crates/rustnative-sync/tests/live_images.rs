@@ -120,10 +120,10 @@ impl Browser {
     async fn frame(&mut self) -> String {
         loop {
             let next = tokio::time::timeout(Duration::from_secs(20), self.socket.next());
-            if let Message::Text(text) = next.await.unwrap().unwrap().unwrap() {
-                if text.contains("\"frame\":\"dom\"") {
-                    return text;
-                }
+            if let Message::Text(text) = next.await.unwrap().unwrap().unwrap()
+                && text.contains("\"frame\":\"dom\"")
+            {
+                return text;
             }
         }
     }

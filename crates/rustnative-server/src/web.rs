@@ -577,10 +577,10 @@ pub(crate) async fn render_pending(
         let mut began = Some(began);
         let render = move || {
             let rendered = page::render_streamed(page, &cx, shell.as_deref(), &mut |chunk| {
-                if let Some(began) = began.take() {
-                    if began.send(keep && !request.is_personal()).is_err() {
-                        return false;
-                    }
+                if let Some(began) = began.take()
+                    && began.send(keep && !request.is_personal()).is_err()
+                {
+                    return false;
                 }
                 // A client that left stops the render (`L9-F8`).
                 chunks.send_blocking(chunk)

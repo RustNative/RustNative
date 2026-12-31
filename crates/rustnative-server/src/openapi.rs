@@ -259,10 +259,10 @@ fn compare_one(old: &Value, new: &Value, way: Way, at: &str, breaks: &mut Vec<St
         Way::Response => (new, old),
     };
     let place = if at.is_empty() { format!("the {name}") } else { format!("{name} field `{at}`") };
-    if let Some(taken) = listed(to) {
-        if listed(from).is_none_or(|sent| sent.iter().any(|value| !taken.contains(value))) {
-            breaks.push(format!("{place} changed its values"));
-        }
+    if let Some(taken) = listed(to)
+        && listed(from).is_none_or(|sent| sent.iter().any(|value| !taken.contains(value)))
+    {
+        breaks.push(format!("{place} changed its values"));
     }
     let keywords = |schema: &Value| {
         let keys = schema.as_object().into_iter().flat_map(Map::keys);

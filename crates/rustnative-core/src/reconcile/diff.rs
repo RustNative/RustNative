@@ -136,10 +136,10 @@ impl TreeDiff {
 
         let moves = moves(previous, &new);
         for op in &moves {
-            if let TreeOp::Move { id, .. } = op {
-                if let Some(old) = previous.get(*id) {
-                    replaced.entry(*id).or_insert_with(|| old.clone());
-                }
+            if let TreeOp::Move { id, .. } = op
+                && let Some(old) = previous.get(*id)
+            {
+                replaced.entry(*id).or_insert_with(|| old.clone());
             }
         }
         layout_dirty |= !moves.is_empty();

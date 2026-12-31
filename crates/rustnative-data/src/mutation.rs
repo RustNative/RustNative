@@ -454,7 +454,7 @@ pub const QUEUE_LIFETIME: Duration = rustnative_core::server_fn::DEFERRED_LIFETI
 const NOT_YET_FIRST: Duration = Duration::from_secs(5);
 
 /// The longest delay before a mutation answered "not yet" is sent again.
-const NOT_YET_MOST: Duration = Duration::from_secs(60 * 60);
+const NOT_YET_MOST: Duration = Duration::from_hours(1);
 
 /// The longest delay before a store that failed is asked again: it is on this
 /// computer, and mended long before a server that is down.
@@ -473,7 +473,7 @@ const RENEW: Duration = Duration::from_secs(10);
 
 /// How often a client with nothing to wait for looks at the stored queue: what
 /// another left there, unable to send it, may be this one's to send.
-const IDLE: Duration = Duration::from_secs(10 * 60);
+const IDLE: Duration = Duration::from_mins(10);
 
 /// The mutations' progress, as components observe it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -985,12 +985,11 @@ impl Change {
             Self::Replace(key, with) => {
                 let now = process.now();
                 for entry in queue {
-                    if let Entry::Known(known) = entry {
-                        if known.mutation.key == *key
-                            && !known.is_claimed_elsewhere(&process.id, now)
-                        {
-                            known.mutation = with.clone();
-                        }
+                    if let Entry::Known(known) = entry
+                        && known.mutation.key == *key
+                        && !known.is_claimed_elsewhere(&process.id, now)
+                    {
+                        known.mutation = with.clone();
                     }
                 }
             }
@@ -998,10 +997,11 @@ impl Change {
             Self::GiveUp(_, keys) => drop_from(queue, keys),
             Self::Name(keys, owner) => {
                 for entry in queue {
-                    if let Entry::Known(Known { mutation, .. }) = entry {
-                        if mutation.owner == Owner::Unknown && keys.contains(&mutation.key) {
-                            mutation.owner = owner.clone();
-                        }
+                    if let Entry::Known(Known { mutation, .. }) = entry
+                        && mutation.owner == Owner::Unknown
+                        && keys.contains(&mutation.key)
+                    {
+                        mutation.owner = owner.clone();
                     }
                 }
             }
@@ -2173,10 +2173,11 @@ impl QueryClient {
         let task = background.spawn_local(async move {
             std::future::poll_fn(|context| client.poll_delivery(id, context)).await;
         });
-        if let Some(busy) = &mut self.inner.mutations.borrow_mut().busy {
-            if busy.id == id && busy.attachment == attachment {
-                busy.task = Some(task);
-            }
+        if let Some(busy) = &mut self.inner.mutations.borrow_mut().busy
+            && busy.id == id
+            && busy.attachment == attachment
+        {
+            busy.task = Some(task);
         }
     }
 

@@ -203,10 +203,10 @@ mod imp {
                 crate::gtk::registry::window_of(&*self.obj()),
                 || (),
                 || {
-                    if self.last_size.replace((width, height)) != (width, height) {
-                        if let Some(callback) = self.on_resize.borrow().as_ref() {
-                            callback(width, height);
-                        }
+                    if self.last_size.replace((width, height)) != (width, height)
+                        && let Some(callback) = self.on_resize.borrow().as_ref()
+                    {
+                        callback(width, height);
                     }
                     if let Some(callback) = self.on_allocate.borrow().as_ref() {
                         callback(width, height);

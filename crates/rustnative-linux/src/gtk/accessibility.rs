@@ -466,12 +466,11 @@ fn apply(
             widget.reset_relation(gtk::AccessibleRelation::SetSize);
         }
     }
-    if changed(&|previous| previous.automation_id != next.automation_id) {
-        if let Some(widget) = widget.downcast_ref::<gtk::Widget>() {
-            if next.automation_id.is_some() || previous.is_some() {
-                set_automation_id(widget, next.automation_id.as_deref());
-            }
-        }
+    if changed(&|previous| previous.automation_id != next.automation_id)
+        && let Some(widget) = widget.downcast_ref::<gtk::Widget>()
+        && (next.automation_id.is_some() || previous.is_some())
+    {
+        set_automation_id(widget, next.automation_id.as_deref());
     }
 }
 

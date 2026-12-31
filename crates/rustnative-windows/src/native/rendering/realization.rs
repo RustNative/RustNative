@@ -233,10 +233,10 @@ impl Renderer {
         // which Windows destroys with all that is inside: it is taken out
         // first, and put where it belongs at its own operation, the last.
         for operation in diff.operations() {
-            if let TreeOp::Move { id, parent, .. } = operation {
-                if diff.previous(*id).is_some_and(|old| old.parent != *parent) {
-                    self.reparent(*id, None, window);
-                }
+            if let TreeOp::Move { id, parent, .. } = operation
+                && diff.previous(*id).is_some_and(|old| old.parent != *parent)
+            {
+                self.reparent(*id, None, window);
             }
         }
         let removed = diff
@@ -659,10 +659,10 @@ impl Renderer {
     pub(crate) fn scrollable_ancestor(&self, hwnd: HWND) -> Option<NodeId> {
         let mut current = hwnd;
         while !current.is_null() {
-            if let Some(id) = self.registry.id_for_hwnd(current) {
-                if self.overflow_of(id) == Some(Overflow::Scroll) {
-                    return Some(id);
-                }
+            if let Some(id) = self.registry.id_for_hwnd(current)
+                && self.overflow_of(id) == Some(Overflow::Scroll)
+            {
+                return Some(id);
             }
             // SAFETY: `current` was just checked non-null and is a live
             // HWND (either the caller's starting handle or a value

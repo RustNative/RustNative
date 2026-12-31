@@ -1434,20 +1434,22 @@ impl<'a> Realizer<'a> {
         // A group with no name tells assistive technology nothing: a plain
         // container stays a plain element.
         let unnamed_group = role == AccessibilityRole::Group && info.name_hint().is_none();
-        if role != native && !unnamed_group {
-            if let Some(name) = aria_role(role) {
-                element.set("role", name);
-            }
+        if role != native
+            && !unnamed_group
+            && let Some(name) = aria_role(role)
+        {
+            element.set("role", name);
         }
         // An `<h2>` is of level 2 as it is.
         let native_heading = role == native && matches!(role, AccessibilityRole::Heading { .. });
         if let Some(level) = info.stated_level().filter(|_| !native_heading) {
             element.set("aria-level", level.to_string());
         }
-        if let Some(name) = info.name_hint() {
-            if visible_text != Some(name) && element.tag != "img" {
-                element.set("aria-label", name);
-            }
+        if let Some(name) = info.name_hint()
+            && visible_text != Some(name)
+            && element.tag != "img"
+        {
+            element.set("aria-label", name);
         }
         if let Some(description) = info.description_hint() {
             element.set("aria-description", description);
@@ -1487,17 +1489,17 @@ impl<'a> Realizer<'a> {
         }
         let native_check =
             element.tag == "input" && matches!(element.get("type"), Some("checkbox" | "radio"));
-        if let Some(checked) = info.checked_state() {
-            if !native_check {
-                element.set(
-                    "aria-checked",
-                    match checked {
-                        CheckedState::Checked => "true",
-                        CheckedState::Unchecked => "false",
-                        CheckedState::Mixed => "mixed",
-                    },
-                );
-            }
+        if let Some(checked) = info.checked_state()
+            && !native_check
+        {
+            element.set(
+                "aria-checked",
+                match checked {
+                    CheckedState::Checked => "true",
+                    CheckedState::Unchecked => "false",
+                    CheckedState::Mixed => "mixed",
+                },
+            );
         }
         if let Some(expanded) = info.expanded_state() {
             element.set("aria-expanded", expanded.to_string());

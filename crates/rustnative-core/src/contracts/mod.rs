@@ -461,7 +461,7 @@ impl HttpRequest {
     /// `Duration::MAX` leads to, is one it cannot say.
     #[must_use]
     pub fn deadline_from(&self, now: Instant) -> Instant {
-        const YEAR: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+        const YEAR: Duration = Duration::from_hours(8760);
         now.checked_add(self.timeout.min(YEAR)).unwrap_or(now)
     }
 
@@ -813,7 +813,7 @@ mod tests {
             |limit| HttpRequest::get("https://example.test").timeout(limit).deadline_from(now);
         assert_eq!(ends(Duration::from_millis(1500)), now + Duration::from_millis(1500));
         assert_eq!(ends(Duration::ZERO), now);
-        assert!(ends(Duration::MAX) > now + Duration::from_secs(100 * 24 * 60 * 60));
+        assert!(ends(Duration::MAX) > now + Duration::from_hours(2400));
     }
 
     #[test]

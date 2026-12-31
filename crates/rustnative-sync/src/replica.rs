@@ -464,15 +464,15 @@ fn clamp_registers(value: &mut Value, limit: u64) {
             }
         }
         Value::Object(fields) => {
-            if fields.contains_key("value") {
-                if let Some(Value::Object(stamp)) = fields.get_mut("stamp") {
-                    let is = |part: &str| stamp.get(part).is_some_and(Value::is_u64);
-                    let is_stamp = is("counter") && is("replica");
-                    let wall = stamp.get("wall").and_then(Value::as_u64);
-                    if is_stamp && wall.is_some_and(|wall| wall > limit) {
-                        stamp.insert("wall".to_owned(), limit.into());
-                        stamp.insert("counter".to_owned(), 0.into());
-                    }
+            if fields.contains_key("value")
+                && let Some(Value::Object(stamp)) = fields.get_mut("stamp")
+            {
+                let is = |part: &str| stamp.get(part).is_some_and(Value::is_u64);
+                let is_stamp = is("counter") && is("replica");
+                let wall = stamp.get("wall").and_then(Value::as_u64);
+                if is_stamp && wall.is_some_and(|wall| wall > limit) {
+                    stamp.insert("wall".to_owned(), limit.into());
+                    stamp.insert("counter".to_owned(), 0.into());
                 }
             }
             for field in fields.values_mut() {
@@ -1493,10 +1493,10 @@ impl<T: Record> SyncedCollection<T> {
         if !Arc::ptr_eq(&round.turn, &self.turn) {
             return Ok(None);
         }
-        if let Some(answer) = answer {
-            if self.answered(round, answer)? {
-                return Ok(None);
-            }
+        if let Some(answer) = answer
+            && self.answered(round, answer)?
+        {
+            return Ok(None);
         }
         Ok(Some(self.ask(round)))
     }

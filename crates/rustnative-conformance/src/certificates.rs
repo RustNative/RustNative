@@ -125,7 +125,7 @@ fn key_info(byte: u8) -> Vec<u8> {
 
 fn bytes(hexadecimal: &str) -> Vec<u8> {
     let digit = |byte: u8| char::from(byte).to_digit(16).and_then(|digit| u8::try_from(digit).ok());
-    let pairs = hexadecimal.as_bytes().chunks_exact(2);
+    let pairs = hexadecimal.as_bytes().as_chunks::<2>().0.iter();
     pairs.filter_map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?)).collect()
 }
 

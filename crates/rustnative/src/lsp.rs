@@ -256,14 +256,13 @@ fn percent_decode(text: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
-        if bytes[index] == b'%' {
-            if let Some(byte) =
+        if bytes[index] == b'%'
+            && let Some(byte) =
                 text.get(index + 1..index + 3).and_then(|hex| u8::from_str_radix(hex, 16).ok())
-            {
-                out.push(byte);
-                index += 3;
-                continue;
-            }
+        {
+            out.push(byte);
+            index += 3;
+            continue;
         }
         out.push(bytes[index]);
         index += 1;
@@ -329,10 +328,10 @@ fn lowered_path(target: &Path, crate_root: &Path, source: &Path) -> PathBuf {
         let build = profile.path().join("build");
         for package in std::fs::read_dir(&build).into_iter().flatten().flatten() {
             let candidate = package.path().join("out").join("rsx").join(&relative);
-            if let Ok(modified) = candidate.metadata().and_then(|meta| meta.modified()) {
-                if newest.as_ref().is_none_or(|(time, _)| modified > *time) {
-                    newest = Some((modified, candidate));
-                }
+            if let Ok(modified) = candidate.metadata().and_then(|meta| meta.modified())
+                && newest.as_ref().is_none_or(|(time, _)| modified > *time)
+            {
+                newest = Some((modified, candidate));
             }
         }
     }
@@ -428,7 +427,7 @@ fn tokens_to_source(document: &Document, data: &[Value]) -> Vec<Value> {
     let (mut line, mut start) = (0_usize, 0_usize);
     let (mut last_line, mut last_start) = (0, 0);
     let mut moved = Vec::with_capacity(data.len());
-    for token in data.chunks_exact(5) {
+    for token in data.as_chunks::<5>().0 {
         let lines = number(&token[0]);
         if lines > 0 {
             start = 0;
@@ -1143,10 +1142,10 @@ pub(crate) fn serve(server: &str) -> Result<()> {
     };
     from_editor.map_err(failed("relay the editor's messages"))?;
     // An editor that has left reads no more; that is not a failure.
-    if let Err(cause) = from_server {
-        if cause.kind() != std::io::ErrorKind::BrokenPipe {
-            return Err(failed("relay the language server's messages")(cause));
-        }
+    if let Err(cause) = from_server
+        && cause.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        return Err(failed("relay the language server's messages")(cause));
     }
     waited.map_err(failed("wait for the language server"))
 }

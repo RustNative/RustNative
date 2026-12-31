@@ -147,7 +147,7 @@ fn parts(name: &str) -> Option<(Version, &str)> {
 /// which nothing holds: only one that has not changed for a day, as that
 /// release may be filling it now. `1.0.0-rc.staging` is a version, and stays.
 fn is_abandoned_staging(path: &Path, name: &str) -> bool {
-    const LONG: Duration = Duration::from_secs(24 * 60 * 60);
+    const LONG: Duration = Duration::from_hours(24);
     name.strip_suffix(".staging").is_some_and(|version| version.parse::<Version>().is_ok())
         && name.parse::<Version>().is_err()
         && path

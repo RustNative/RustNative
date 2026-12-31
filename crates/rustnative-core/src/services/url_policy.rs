@@ -114,13 +114,13 @@ impl UrlPolicy {
                 "the URL contains {bad:?}, which a URL carries only percent-encoded"
             )));
         }
-        if scheme == "mailto" {
-            if let Some(field) = unsafe_mail_field(rest) {
-                return Err(ServiceError::new(format!(
-                    "`mailto:` with a `{field}` field is not opened (allowed: {})",
-                    MAIL_FIELDS.join(", ")
-                )));
-            }
+        if scheme == "mailto"
+            && let Some(field) = unsafe_mail_field(rest)
+        {
+            return Err(ServiceError::new(format!(
+                "`mailto:` with a `{field}` field is not opened (allowed: {})",
+                MAIL_FIELDS.join(", ")
+            )));
         }
         Ok(url)
     }

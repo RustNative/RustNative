@@ -387,7 +387,11 @@ mod tests {
         }
         let children =
             (0..width).map(|index| balanced(depth - 1, width, &format!("{path}.{index}")));
-        if depth % 2 == 0 { Node::row(path, children) } else { Node::column(path, children) }
+        if depth.is_multiple_of(2) {
+            Node::row(path, children)
+        } else {
+            Node::column(path, children)
+        }
     }
 
     /// `node` with the leaf at `path` given new text, sharing every

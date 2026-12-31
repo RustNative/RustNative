@@ -391,35 +391,35 @@ impl<'ast> Visit<'ast> for Insets {
     fn visit_expr_field(&mut self, node: &'ast syn::ExprField) {
         // `.left` on an unknown type may not be EdgeInsets: reported, not
         // rewritten, unless the receiver is plainly an `EdgeInsets` value.
-        if let syn::Member::Named(name) = &node.member {
-            if let Some((old, new)) = renamed(&name.to_string()) {
-                let whose = match &*node.base {
-                    // `EdgeInsets::all(2).left`
-                    syn::Expr::Call(call) => match &*call.func {
-                        syn::Expr::Path(path) => {
-                            let mut path = segments(&path.path);
-                            path.pop();
-                            match self.names.whose(&path) {
-                                Whose::Framework => Whose::Framework,
-                                _ => Whose::Unknown,
-                            }
+        if let syn::Member::Named(name) = &node.member
+            && let Some((old, new)) = renamed(&name.to_string())
+        {
+            let whose = match &*node.base {
+                // `EdgeInsets::all(2).left`
+                syn::Expr::Call(call) => match &*call.func {
+                    syn::Expr::Path(path) => {
+                        let mut path = segments(&path.path);
+                        path.pop();
+                        match self.names.whose(&path) {
+                            Whose::Framework => Whose::Framework,
+                            _ => Whose::Unknown,
                         }
-                        _ => Whose::Unknown,
-                    },
-                    syn::Expr::Struct(value) => self.names.whose(&segments(&value.path)),
-                    _ => Whose::Unknown,
-                };
-                let start = name.span().start();
-                match whose {
-                    Whose::Framework => {
-                        self.renames.insert((start.line, start.column, old, new));
                     }
-                    Whose::Unknown => self.report(
-                        name.span(),
-                        format!("`.{old}`: if this is EdgeInsets, it is now `.{new}`"),
-                    ),
-                    Whose::Other => {}
+                    _ => Whose::Unknown,
+                },
+                syn::Expr::Struct(value) => self.names.whose(&segments(&value.path)),
+                _ => Whose::Unknown,
+            };
+            let start = name.span().start();
+            match whose {
+                Whose::Framework => {
+                    self.renames.insert((start.line, start.column, old, new));
                 }
+                Whose::Unknown => self.report(
+                    name.span(),
+                    format!("`.{old}`: if this is EdgeInsets, it is now `.{new}`"),
+                ),
+                Whose::Other => {}
             }
         }
         syn::visit::visit_expr_field(self, node);

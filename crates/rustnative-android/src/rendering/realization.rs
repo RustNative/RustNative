@@ -233,11 +233,11 @@ impl Renderer {
         // and its surface. It is taken out first, and put where it belongs at
         // its own operation, the last.
         for operation in diff.operations() {
-            if let TreeOp::Move { id, parent, .. } = operation {
-                if diff.previous(*id).is_some_and(|old| old.parent != *parent) {
-                    self.reparent(*id, None, window_root)?;
-                    self.moved = true;
-                }
+            if let TreeOp::Move { id, parent, .. } = operation
+                && diff.previous(*id).is_some_and(|old| old.parent != *parent)
+            {
+                self.reparent(*id, None, window_root)?;
+                self.moved = true;
             }
         }
         for operation in diff.operations() {
@@ -490,28 +490,28 @@ impl Renderer {
             told.read_only(read_only, |only| controls::set_read_only(&view, only))?;
         }
         self.apply_opacity(node.id)?;
-        if let Some(object) = self.registry.get_mut(node.id) {
-            if object.cursor != node.cursor {
-                object.cursor = node.cursor;
-                call_static(
-                    Class::Views,
-                    "setCursor",
-                    "(Landroid/view/View;I)V",
-                    &[Arg::Obj(&view), Arg::Int(node.cursor.map_or(0, crate::input::pointer_icon))],
-                )?;
-            }
+        if let Some(object) = self.registry.get_mut(node.id)
+            && object.cursor != node.cursor
+        {
+            object.cursor = node.cursor;
+            call_static(
+                Class::Views,
+                "setCursor",
+                "(Landroid/view/View;I)V",
+                &[Arg::Obj(&view), Arg::Int(node.cursor.map_or(0, crate::input::pointer_icon))],
+            )?;
         }
         let wants_drop = node.input.wants_drop();
-        if let Some(object) = self.registry.get_mut(node.id) {
-            if object.drop != wants_drop {
-                object.drop = wants_drop;
-                call_static(
-                    Class::Views,
-                    "setDropTarget",
-                    "(Landroid/view/View;Z)V",
-                    &[Arg::Obj(&view), Arg::Bool(wants_drop)],
-                )?;
-            }
+        if let Some(object) = self.registry.get_mut(node.id)
+            && object.drop != wants_drop
+        {
+            object.drop = wants_drop;
+            call_static(
+                Class::Views,
+                "setDropTarget",
+                "(Landroid/view/View;Z)V",
+                &[Arg::Obj(&view), Arg::Bool(wants_drop)],
+            )?;
         }
         if java_kind == crate::protocol::CANVAS
             || (matches!(node.kind, NodeKind::Column | NodeKind::Row)

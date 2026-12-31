@@ -248,7 +248,7 @@ fn screen_rect(hwnd: HWND) -> RECT {
 
 fn screen_center(hwnd: HWND) -> POINT {
     let rect = screen_rect(hwnd);
-    POINT { x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2 }
+    POINT { x: i32::midpoint(rect.left, rect.right), y: i32::midpoint(rect.top, rect.bottom) }
 }
 
 fn wheel_wparam(delta: i16) -> WPARAM {
@@ -839,7 +839,7 @@ fn native_drop_target_negotiates_and_delivers_files() {
 
     let RECT { left, top, right, bottom } = screen_rect(zone);
     let scale = harness.with_runtime(WindowId::PRIMARY, |runtime| runtime.renderer.scale_dpi());
-    let middle = |from: i32, to: i32| super::dpi::to_logical((from + to) / 2 - from, scale);
+    let middle = |from: i32, to: i32| super::dpi::to_logical(i32::midpoint(from, to) - from, scale);
     let entered = format!("dragenter:zone:2@{},{}", middle(left, right), middle(top, bottom));
     assert_eq!(
         fixture.take(),

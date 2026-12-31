@@ -463,10 +463,10 @@ impl Record {
     /// Forgets the key claimed `seq`-th.
     fn forget(&mut self, seq: u64) {
         let Some((_, id, bucket)) = self.order.remove(&seq) else { return };
-        if let Some(entry) = self.entries.remove(&id) {
-            if let Slot::Done(answer) = &entry.slot {
-                self.answer_bytes -= body_len(answer);
-            }
+        if let Some(entry) = self.entries.remove(&id)
+            && let Slot::Done(answer) = &entry.slot
+        {
+            self.answer_bytes -= body_len(answer);
         }
         self.answers.remove(&seq);
         self.settled.remove(&seq);

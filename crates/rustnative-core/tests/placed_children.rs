@@ -58,8 +58,8 @@ impl Component for Form {
             Changes::Below => form(format!("Pay {tick}")),
             Changes::Root => Node::button("pay", format!("Pay {tick}")),
             Changes::Disabled => form("Pay".to_owned()).disabled(tick % 2 == 1),
-            Changes::Hidden => form("Pay".to_owned()).hidden(tick % 2 == 0),
-            Changes::Kind if tick % 2 == 0 => form("Pay".to_owned()),
+            Changes::Hidden => form("Pay".to_owned()).hidden(tick.is_multiple_of(2)),
+            Changes::Kind if tick.is_multiple_of(2) => form("Pay".to_owned()),
             Changes::Kind => Node::button("pay", "Pay"),
         }
     }
@@ -510,10 +510,10 @@ fn a_name_a_screen_gives_its_form_is_its_own_title() {
             tree.set_environment(&TICK, tick);
             let mut title = None;
             tree.view().visit(&mut |node, _, _| {
-                if let Node::Column(column) = node {
-                    if node.id().local_key().as_deref() == Some("screen") {
-                        title = column.children().first().map(Node::id);
-                    }
+                if let Node::Column(column) = node
+                    && node.id().local_key().as_deref() == Some("screen")
+                {
+                    title = column.children().first().map(Node::id);
                 }
             });
             assert!(title.is_some(), "the screen has a title");

@@ -97,7 +97,7 @@ pub(crate) fn capture_client(hwnd: HWND) -> Option<Capture> {
     if !printed || rows == 0 {
         return None;
     }
-    for pixel in bgra.chunks_exact_mut(4) {
+    for pixel in bgra.as_chunks_mut::<4>().0 {
         pixel[3] = 255;
     }
     Some(Capture { width: w, height: h, bgra })
@@ -107,7 +107,7 @@ impl Capture {
     /// Whether every pixel is the same colour — what an unpainted window
     /// captures as.
     pub(crate) fn is_uniform(&self) -> bool {
-        let mut pixels = self.bgra.chunks_exact(4);
+        let mut pixels = self.bgra.as_chunks::<4>().0.iter();
         let first = pixels.next();
         pixels.all(|pixel| Some(pixel) == first)
     }
@@ -161,8 +161,10 @@ impl Capture {
         }
         let differing = self
             .bgra
-            .chunks_exact(4)
-            .zip(other.bgra.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(other.bgra.as_chunks::<4>().0)
             .filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > tolerance))
             .count();
         #[allow(clippy::cast_precision_loss, reason = "a ratio of pixel counts, for a threshold")]

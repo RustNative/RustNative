@@ -2167,7 +2167,7 @@ fn a_window_with_nothing_to_do_finds_what_another_cannot_send() {
     first.mutate(Mutation::new("rename", "eggs")).unwrap();
     app.settle();
     assert_eq!(payloads(&asked), [""; 0]);
-    app.advance(Duration::from_secs(10 * 60));
+    app.advance(Duration::from_mins(10));
     assert_eq!(payloads(&asked), ["eggs"]);
 }
 
@@ -2304,7 +2304,7 @@ fn another_person_signing_in_sees_and_keeps_nothing_of_the_one_before() {
     open.send(()).ok();
     client.mutate(Mutation::new("add", "bob's cake")).unwrap();
     app.settle();
-    app.advance(Duration::from_secs(60 * 60));
+    app.advance(Duration::from_hours(1));
     assert_eq!(app.states(), ["ok: bob's tea"], "fetched again, for Bob");
     let sent = sent.lock().clone();
     assert_eq!(sent.len(), 2, "Alice's is not sent again: {sent:?}");
@@ -3004,7 +3004,7 @@ fn an_offline_mutation_that_expires_is_rolled_back_when_it_does() {
     client.set_online(false);
     client.mutate(eggs()).unwrap();
     rewrite(&store, "expires", 1.into());
-    app.advance(Duration::from_secs(24 * 60 * 60));
+    app.advance(Duration::from_hours(24));
     assert_eq!((status(&client).dropped, app.states()), (1, vec!["ok: milk".to_owned()]));
     assert!(!stored(&store).contains("eggs"));
 }
@@ -3123,7 +3123,7 @@ fn a_client_that_found_the_server_unreachable_tries_again_by_itself() {
 
     // Told so, it waits to be told otherwise.
     client.set_online(false);
-    app.advance(Duration::from_secs(60 * 60));
+    app.advance(Duration::from_hours(1));
     assert_eq!(sent.load(Ordering::SeqCst), 1);
     client.set_online(true);
     app.settle();

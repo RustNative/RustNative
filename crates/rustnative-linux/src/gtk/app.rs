@@ -199,10 +199,9 @@ pub(crate) fn watch_startup(window: &gtk::Window) {
                             move || {
                                 if perf::mark(StartupPhase::Interactive)
                                     && perf::ends_when_interactive()
+                                    && let Some(backend) = super::backend::current()
                                 {
-                                    if let Some(backend) = super::backend::current() {
-                                        backend.quit();
-                                    }
+                                    backend.quit();
                                 }
                                 gtk::glib::ControlFlow::Break
                             }

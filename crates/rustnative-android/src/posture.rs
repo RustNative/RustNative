@@ -26,7 +26,7 @@ pub(crate) fn from_features(features: &[i32], density: f32) -> Posture {
         let value = (pixels as f32 / density.max(0.1)).round() as i32;
         value
     };
-    for feature in features.chunks_exact(6) {
+    for feature in features.as_chunks::<6>().0 {
         let (kind, state) = (feature[0], feature[1]);
         let hinge = Rect::new(
             dp(feature[2]),

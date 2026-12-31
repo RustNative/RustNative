@@ -64,10 +64,10 @@ impl Component for Draft {
         }
         if let Event::Lifecycle(lifecycle) = event {
             self.seen.borrow_mut().push(lifecycle);
-            if lifecycle == Lifecycle::Suspending {
-                if let Some(look) = AT_SUSPENDING.take() {
-                    look();
-                }
+            if lifecycle == Lifecycle::Suspending
+                && let Some(look) = AT_SUSPENDING.take()
+            {
+                look();
             }
             if let (Lifecycle::Suspending | Lifecycle::Terminating, Some(value)) =
                 (lifecycle, &self.value)

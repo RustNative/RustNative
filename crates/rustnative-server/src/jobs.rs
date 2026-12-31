@@ -628,7 +628,7 @@ impl Jobs {
             schedules: Vec::new(),
             clock: None,
             lease: Duration::from_secs(60),
-            retain: Duration::from_secs(7 * 86_400),
+            retain: Duration::from_hours(168),
         })
     }
 

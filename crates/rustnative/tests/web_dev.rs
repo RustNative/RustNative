@@ -15,7 +15,7 @@ use std::time::Duration;
 
 /// How long the browser may run from each edit on: a rebuild, for which a page
 /// waits up to ten minutes, and what is looked at after it.
-const REBUILD: Duration = Duration::from_secs(660);
+const REBUILD: Duration = Duration::from_mins(11);
 
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().to_path_buf()

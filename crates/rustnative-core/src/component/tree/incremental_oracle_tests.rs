@@ -462,10 +462,10 @@ fn apply(
             }
             return vec![declarer];
         }
-        if let Some(spec) = specs.get_mut(&path) {
-            if spec.declares.is_none() {
-                spec.declares = Some((command, value % 2 == 0));
-            }
+        if let Some(spec) = specs.get_mut(&path)
+            && spec.declares.is_none()
+        {
+            spec.declares = Some((command, value % 2 == 0));
         }
         return vec![path];
     }
@@ -570,10 +570,10 @@ fn walks_equal_a_full_render(
     paths.sort();
     for (command, (at, enabled)) in declarers.into_iter().enumerate() {
         let path = &paths[at % paths.len()];
-        if let Some(spec) = specs.get_mut(path) {
-            if spec.declares.is_none() {
-                spec.declares = Some((command, enabled));
-            }
+        if let Some(spec) = specs.get_mut(path)
+            && spec.declares.is_none()
+        {
+            spec.declares = Some((command, enabled));
         }
     }
     for &(_, at, sets) in sets.iter().filter(|(edit, ..)| edit.is_none()) {

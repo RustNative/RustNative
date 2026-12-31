@@ -617,7 +617,9 @@ fn shown(error: &rustnative_core::ServiceError) -> [u8; 32] {
     let digest = error.rsplit(' ').next().unwrap_or_default();
     let digest: Vec<u8> = digest
         .as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .filter_map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
         .collect();
     digest.try_into().unwrap_or_else(|_| panic!("no digest in: {error}"))
@@ -1159,7 +1161,9 @@ impl rustnative_conformance::services::ServiceHost for Device {
             if shown.len() >= posted * 2 || std::time::Instant::now() > until {
                 return Some(
                     shown
-                        .chunks_exact(2)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|shown| (shown[0].clone(), shown[1].clone()))
                         .collect(),
                 );
@@ -1398,7 +1402,7 @@ fn printed(name: &str, pages: Vec<Vec<String>>) -> Vec<[i32; 3]> {
     AndroidPrinting.print(&job).expect("printed");
     let inked = java(Class::Probe, "inked", "(Ljava/lang/String;)[I", &[Arg::Str(&path)]).ints();
     std::fs::remove_file(path).expect("removed");
-    inked.chunks_exact(3).map(|sheet| [sheet[0], sheet[1], sheet[2]]).collect()
+    inked.as_chunks::<3>().0.iter().map(|sheet| [sheet[0], sheet[1], sheet[2]]).collect()
 }
 
 pub(super) fn a_print_job_leaves_nothing_out(_: &Instrumentation) {

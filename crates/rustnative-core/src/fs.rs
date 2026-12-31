@@ -97,7 +97,7 @@ mod access;
 pub(crate) const TEMPORARY_EXTENSION: &str = "tmp";
 
 /// How old a temporary file must be before [`sweep_abandoned`] removes it.
-pub(crate) const ABANDONED: Duration = Duration::from_secs(60 * 60);
+pub(crate) const ABANDONED: Duration = Duration::from_hours(1);
 
 /// The recordings running now, each of one folder, and what it has so far.
 static RECORDINGS: Lock<Vec<(PathBuf, Vec<String>)>> = Lock::new(Vec::new());

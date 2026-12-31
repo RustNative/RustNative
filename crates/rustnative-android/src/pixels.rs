@@ -8,7 +8,7 @@ pub(crate) fn premultiplied_rgba(image: &rustnative_core::ImageData) -> Vec<u8> 
         return pixels.to_vec();
     }
     let mut out = Vec::with_capacity(pixels.len());
-    for pixel in pixels.chunks_exact(4) {
+    for pixel in pixels.as_chunks::<4>().0 {
         let alpha = u16::from(pixel[3]);
         for channel in &pixel[..3] {
             out.push(u8::try_from((u16::from(*channel) * alpha + 127) / 255).unwrap_or(u8::MAX));

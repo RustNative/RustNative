@@ -210,10 +210,10 @@ impl Vocabulary {
             if !vocabulary.tokens.contains_key(&name) {
                 continue;
             }
-            if let Some(kind) = token_kind(&name) {
-                if let Err(message) = vocabulary.check_reference(&name, kind) {
-                    errors.push(StyleError::new(message, range));
-                }
+            if let Some(kind) = token_kind(&name)
+                && let Err(message) = vocabulary.check_reference(&name, kind)
+            {
+                errors.push(StyleError::new(message, range));
             }
         }
         // Every token is known now, so every breakpoint is, wherever in the
@@ -293,12 +293,12 @@ impl Vocabulary {
             return;
         }
         let value = type_token(&token.name, &token.value);
-        if value.is_none() {
-            if let Some(kind) = token_kind(&token.name) {
-                let reason = parse(kind, &token.value).err().unwrap_or_default();
-                errors.push(StyleError::new(format!("`--{}`: {reason}", token.name), token.range));
-                return;
-            }
+        if value.is_none()
+            && let Some(kind) = token_kind(&token.name)
+        {
+            let reason = parse(kind, &token.value).err().unwrap_or_default();
+            errors.push(StyleError::new(format!("`--{}`: {reason}", token.name), token.range));
+            return;
         }
         if value.as_ref().is_some_and(|value| value.token().is_some()) {
             self.references.push((token.name.clone(), token.range));
@@ -894,10 +894,10 @@ impl Vocabulary {
             if self.tokens.contains_key(&format!("text-{value}")) {
                 return one(P::FontSize, StyleValue::Token(format!("text-{value}").into()));
             }
-            if let Some(arbitrary) = bracketed(value) {
-                if let Ok(StyleValue::Length(length)) = typed(P::FontSize, &arbitrary) {
-                    return one(P::FontSize, StyleValue::Length(length));
-                }
+            if let Some(arbitrary) = bracketed(value)
+                && let Ok(StyleValue::Length(length)) = typed(P::FontSize, &arbitrary)
+            {
+                return one(P::FontSize, StyleValue::Length(length));
             }
             return self.color_utility(utility, P::Foreground, value);
         }

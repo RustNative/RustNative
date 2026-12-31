@@ -380,13 +380,13 @@ impl Disk {
 }
 
 fn remove_entry(file: &Path) {
-    if let Err(error) = std::fs::remove_file(file) {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            rustnative_core::log::error(&format!(
-                "rustnative-data: a cached image could not be removed: {}: {error}",
-                file.display()
-            ));
-        }
+    if let Err(error) = std::fs::remove_file(file)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        rustnative_core::log::error(&format!(
+            "rustnative-data: a cached image could not be removed: {}: {error}",
+            file.display()
+        ));
     }
 }
 
@@ -707,8 +707,8 @@ impl ImageLoader {
                     }
                     Ok(image)
                 };
-                if let Some(entry) = &entry {
-                    if let Some(bytes) = entry.read() {
+                if let Some(entry) = &entry
+                    && let Some(bytes) = entry.read() {
                         if let Ok(image) = decode(&bytes) {
                             return Ok(image);
                         }
@@ -717,7 +717,6 @@ impl ImageLoader {
                         #[expect(clippy::let_underscore_must_use, reason = "a damaged entry that stays is refused again on the next read, which fetches the image instead, as here")]
                         let _ = std::fs::remove_file(&entry.file);
                     }
-                }
                 let response = http.execute(HttpRequest::get(url.clone())).await?;
                 if response.status() != 200 {
                     // Not the whole URL, which may be signed: the error is shown.

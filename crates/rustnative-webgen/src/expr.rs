@@ -243,20 +243,21 @@ impl Cx<'_> {
             }
             return Ok(());
         }
-        if let syn::Pat::Ident(pat_ident) = &pat {
-            if pat_ident.subpat.is_none() && !ref_mut {
-                let name = unraw(&pat_ident.ident);
-                if let Some(place) = value.mutref.clone() {
-                    // `let r = other_ref;`, `let x =` an unwrapped `v.get_mut(0)`
-                    self.flush(value);
-                    self.alias_mut(&name, place, ty);
-                    return Ok(());
-                }
-                let js = self.flush(value);
-                let variable = self.bind(&name, ty);
-                self.w.line(&format!("let {variable} = {js};"), Some(span));
+        if let syn::Pat::Ident(pat_ident) = &pat
+            && pat_ident.subpat.is_none()
+            && !ref_mut
+        {
+            let name = unraw(&pat_ident.ident);
+            if let Some(place) = value.mutref.clone() {
+                // `let r = other_ref;`, `let x =` an unwrapped `v.get_mut(0)`
+                self.flush(value);
+                self.alias_mut(&name, place, ty);
                 return Ok(());
             }
+            let js = self.flush(value);
+            let variable = self.bind(&name, ty);
+            self.w.line(&format!("let {variable} = {js};"), Some(span));
+            return Ok(());
         }
         let (scrutinee, _, through_mut) = self.scrutinee(value, span);
         let through_mut = through_mut && (genuine || !ref_mut);
@@ -554,10 +555,11 @@ impl Cx<'_> {
     /// cell itself when the place is one's `$v`.
     pub fn cell(borrow: &V) -> String {
         let place = borrow.mutref.clone().unwrap_or_else(|| borrow.js.clone());
-        if let Some(cell) = place.strip_suffix(".$v") {
-            if crate::ir::simple_read(cell) && !cell.contains('.') {
-                return cell.to_owned();
-            }
+        if let Some(cell) = place.strip_suffix(".$v")
+            && crate::ir::simple_read(cell)
+            && !cell.contains('.')
+        {
+            return cell.to_owned();
         }
         crate::pat::cell_over(&place)
     }
@@ -652,13 +654,11 @@ impl Cx<'_> {
             syn::Expr::Binary(_) => self.binary(expr, expect),
             syn::Expr::Assign(assign) => {
                 // Rust evaluates the assigned value, then the place.
-                if let syn::Expr::Path(path) = bare(&assign.left) {
-                    if let Some(ident) = path.path.get_ident() {
-                        if self.lookup(&unraw(ident)).is_some_and(|binding| binding.mut_ref) {
+                if let syn::Expr::Path(path) = bare(&assign.left)
+                    && let Some(ident) = path.path.get_ident()
+                        && self.lookup(&unraw(ident)).is_some_and(|binding| binding.mut_ref) {
                             return self.fail(span, "reassigning a `&mut` variable", "assign through it with `*`, or bind a new one");
                         }
-                    }
-                }
                 let place = self.place(&mut assign.left)?;
                 let ty = place.ty.clone();
                 let value = self.expr(&mut assign.right, Some(&ty))?;
@@ -1474,12 +1474,12 @@ impl Cx<'_> {
                 self.bind_pattern(&name, &value, ty, through_mut, None);
             }
             let mut guard_open = false;
-            if let Some((_, guard)) = &mut arm.guard {
-                if let Ok(guard) = self.expr(guard, Some(&Ty::Bool)) {
-                    let js = self.flush(guard);
-                    self.w.open(&format!("if ({js}) {{"), None);
-                    guard_open = true;
-                }
+            if let Some((_, guard)) = &mut arm.guard
+                && let Ok(guard) = self.expr(guard, Some(&Ty::Bool))
+            {
+                let js = self.flush(guard);
+                self.w.open(&format!("if ({js}) {{"), None);
+                guard_open = true;
             }
             let arm_ty = match &mut *arm.body {
                 syn::Expr::Block(block) => self.block_into(
@@ -1579,41 +1579,39 @@ impl Cx<'_> {
                     .map(|label| format!("{}: ", label_js(&label.name)))
                     .unwrap_or_default();
                 // A range loops by counting.
-                if let syn::Expr::Range(range) = &mut *looped.expr {
-                    if let (Some(start), Some(end), syn::Pat::Ident(pat)) =
+                if let syn::Expr::Range(range) = &mut *looped.expr
+                    && let (Some(start), Some(end), syn::Pat::Ident(pat)) =
                         (&mut range.start, &mut range.end, &*looped.pat)
-                    {
-                        let kind = self.fresh_int();
-                        let start = self.expr(start, Some(&Ty::Int(kind)))?;
-                        let end = self.expr(end, Some(&Ty::Int(kind)))?;
-                        let ty = self.unify(&start.ty, &end.ty);
-                        let mut seq = Seq::new();
-                        seq.add(self, start);
-                        seq.add(self, end);
-                        let [start, end]: [String; 2] =
-                            seq.write(self).try_into().map_err(|_| ())?;
-                        let bound = self.temp();
-                        let comparison = if matches!(range.limits, syn::RangeLimits::Closed(_)) {
-                            "<="
-                        } else {
-                            "<"
-                        };
-                        self.push_scope();
-                        // What the body does to a `mut` variable of its own
-                        // is nothing to the count (web review, the small
-                        // ones).
-                        let counter = pat.mutability.is_some().then(|| self.temp());
-                        let variable = self.bind(&unraw(&pat.ident), ty);
-                        let count = counter.as_ref().unwrap_or(&variable);
-                        self.w.open(&format!("{label}for (let {count} = {start}, {bound} = {end}; {count} {comparison} {bound}; {count}++) {{"), Some(span));
-                        if counter.is_some() {
-                            self.w.line(&format!("let {variable} = {count};"), None);
-                        }
-                        self.block_into(&mut looped.body, None, None);
-                        self.w.close("}");
-                        self.pop_scope();
-                        return Ok(Ty::Unit);
+                {
+                    let kind = self.fresh_int();
+                    let start = self.expr(start, Some(&Ty::Int(kind)))?;
+                    let end = self.expr(end, Some(&Ty::Int(kind)))?;
+                    let ty = self.unify(&start.ty, &end.ty);
+                    let mut seq = Seq::new();
+                    seq.add(self, start);
+                    seq.add(self, end);
+                    let [start, end]: [String; 2] = seq.write(self).try_into().map_err(|_| ())?;
+                    let bound = self.temp();
+                    let comparison = if matches!(range.limits, syn::RangeLimits::Closed(_)) {
+                        "<="
+                    } else {
+                        "<"
+                    };
+                    self.push_scope();
+                    // What the body does to a `mut` variable of its own
+                    // is nothing to the count (web review, the small
+                    // ones).
+                    let counter = pat.mutability.is_some().then(|| self.temp());
+                    let variable = self.bind(&unraw(&pat.ident), ty);
+                    let count = counter.as_ref().unwrap_or(&variable);
+                    self.w.open(&format!("{label}for (let {count} = {start}, {bound} = {end}; {count} {comparison} {bound}; {count}++) {{"), Some(span));
+                    if counter.is_some() {
+                        self.w.line(&format!("let {variable} = {count};"), None);
                     }
+                    self.block_into(&mut looped.body, None, None);
+                    self.w.close("}");
+                    self.pop_scope();
+                    return Ok(Ty::Unit);
                 }
                 let iterable = self.expr_ref(&mut looped.expr, None)?;
                 let iterable = self.own_const(&looped.expr, iterable);
@@ -1911,13 +1909,13 @@ impl Cx<'_> {
 /// A block's last statement written as a macro with no semicolon (`rsx! {}`,
 /// `format!(..)`) is its value: syn reads it as a macro statement.
 fn tail_macro(block: &mut syn::Block) {
-    if let Some(syn::Stmt::Macro(mac)) = block.stmts.last() {
-        if mac.semi_token.is_none() {
-            let expr =
-                syn::Expr::Macro(syn::ExprMacro { attrs: mac.attrs.clone(), mac: mac.mac.clone() });
-            if let Some(last) = block.stmts.last_mut() {
-                *last = syn::Stmt::Expr(expr, None);
-            }
+    if let Some(syn::Stmt::Macro(mac)) = block.stmts.last()
+        && mac.semi_token.is_none()
+    {
+        let expr =
+            syn::Expr::Macro(syn::ExprMacro { attrs: mac.attrs.clone(), mac: mac.mac.clone() });
+        if let Some(last) = block.stmts.last_mut() {
+            *last = syn::Stmt::Expr(expr, None);
         }
     }
 }

@@ -180,14 +180,14 @@ fn check_app(
                 node.rect.width, node.rect.height
             ));
         }
-        if let Some(parent) = node.parent.and_then(by_id) {
-            if outside_content(app, node, parent, right_to_left) {
-                problems.push(format!(
-                    "{context}: `{name}` at {:?} lies outside `{}`'s content box",
-                    node.rect,
-                    key(parent)
-                ));
-            }
+        if let Some(parent) = node.parent.and_then(by_id)
+            && outside_content(app, node, parent, right_to_left)
+        {
+            problems.push(format!(
+                "{context}: `{name}` at {:?} lies outside `{}`'s content box",
+                node.rect,
+                key(parent)
+            ));
         }
         let children: Vec<&RealizedNode> =
             node.children.iter().filter_map(|id| by_id(*id)).collect();

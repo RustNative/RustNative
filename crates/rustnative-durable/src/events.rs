@@ -177,7 +177,7 @@ impl EventRunner {
             attempts: attempts.max(1),
             base_delay: Duration::from_secs(1),
             lease: Duration::from_secs(60),
-            retain: Duration::from_secs(7 * 86_400),
+            retain: Duration::from_hours(168),
             clock: WallClock::SYSTEM,
         })
     }

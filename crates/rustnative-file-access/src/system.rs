@@ -334,7 +334,7 @@ mod tests {
         let list = [entry(ALLOW, 0, 0x001f_01ff, &sid(5, &[18]))];
         let label = entry(0x11, 0, 1, &sid(16, &[label]));
         let bytes = bytes(Some(&list), Some(label));
-        let words = bytes.chunks_exact(4).map(|word| u32::from_ne_bytes(word.try_into().unwrap()));
+        let words = bytes.as_chunks::<4>().0.iter().map(|word| u32::from_ne_bytes(*word));
         Access { descriptor: Some(Descriptor(words.collect())), attributes: 0 }
     }
 

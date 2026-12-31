@@ -357,12 +357,11 @@ impl<T: RasterTarget> State<'_, T> {
                     for pair in polygon.points.windows(2) {
                         line(pair[0], pair[1], clip, &mut strokes);
                     }
-                    if polygon.closed {
-                        if let (Some(last), Some(first)) =
+                    if polygon.closed
+                        && let (Some(last), Some(first)) =
                             (polygon.points.last(), polygon.points.first())
-                        {
-                            line(*last, *first, clip, &mut strokes);
-                        }
+                    {
+                        line(*last, *first, clip, &mut strokes);
                     }
                 }
                 self.emit_strokes(strokes, paint.color);

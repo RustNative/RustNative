@@ -313,12 +313,12 @@ impl<'ast> Visit<'ast> for Places<'_> {
         if let Expr::Path(path) = &*node.func {
             let names: Vec<String> =
                 path.path.segments.iter().rev().take(2).map(|s| s.ident.to_string()).collect();
-            if let [constructor, node_type] = names.as_slice() {
-                if node_type == "Node" && CONSTRUCTORS.contains(&constructor.as_str()) {
-                    if let Some(text) = node.args.iter().nth(1) {
-                        shown(text, self.constants, &mut self.found);
-                    }
-                }
+            if let [constructor, node_type] = names.as_slice()
+                && node_type == "Node"
+                && CONSTRUCTORS.contains(&constructor.as_str())
+                && let Some(text) = node.args.iter().nth(1)
+            {
+                shown(text, self.constants, &mut self.found);
             }
         }
         syn::visit::visit_expr_call(self, node);
@@ -327,10 +327,10 @@ impl<'ast> Visit<'ast> for Places<'_> {
     fn visit_expr_struct(&mut self, node: &'ast syn::ExprStruct) {
         if node.path.segments.iter().rev().nth(1).is_some_and(|s| s.ident == "Control") {
             for field in &node.fields {
-                if let syn::Member::Named(name) = &field.member {
-                    if is_shown(&name.to_string(), true) {
-                        shown(&field.expr, self.constants, &mut self.found);
-                    }
+                if let syn::Member::Named(name) = &field.member
+                    && is_shown(&name.to_string(), true)
+                {
+                    shown(&field.expr, self.constants, &mut self.found);
                 }
             }
         }
@@ -341,19 +341,18 @@ impl<'ast> Visit<'ast> for Places<'_> {
         let spoken = ["name", "description", "text_value"];
         if spoken.iter().any(|method| node.method == method)
             && describes_accessibility(&node.receiver)
+            && let Some(text) = node.args.first()
         {
-            if let Some(text) = node.args.first() {
-                shown(text, self.constants, &mut self.found);
-            }
+            shown(text, self.constants, &mut self.found);
         }
         syn::visit::visit_expr_method_call(self, node);
     }
 
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
-        if is_rsx(node) {
-            if let Ok(markup) = parse_markup(node.tokens.clone()) {
-                self.element(&markup.root);
-            }
+        if is_rsx(node)
+            && let Ok(markup) = parse_markup(node.tokens.clone())
+        {
+            self.element(&markup.root);
         }
         for statement in macro_body(node).into_iter().flatten() {
             // Parsed here, so it does not live as long as the file: read by

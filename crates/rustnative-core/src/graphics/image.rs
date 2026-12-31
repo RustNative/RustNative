@@ -147,7 +147,7 @@ impl ImageData {
     #[must_use]
     pub fn premultiplied_bgra(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.pixels.len());
-        for pixel in self.pixels.chunks_exact(4) {
+        for pixel in self.pixels.as_chunks::<4>().0 {
             let (r, g, b, a) = (pixel[0], pixel[1], pixel[2], pixel[3]);
             let scale = |channel: u8| {
                 if self.premultiplied {

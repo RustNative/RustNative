@@ -250,10 +250,10 @@ fn vocabulary(path: Option<&Path>) -> Loaded {
         Err(cause) => return Arc::new(Err(format!("reading {}: {cause}", path.display()))),
     };
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((cached, vocabulary)) = cache.get(path) {
-        if *cached == source {
-            return Arc::clone(vocabulary);
-        }
+    if let Some((cached, vocabulary)) = cache.get(path)
+        && *cached == source
+    {
+        return Arc::clone(vocabulary);
     }
     let loaded = Vocabulary::with_style_file(&source).map_err(|errors| {
         let problems: Vec<String> = errors

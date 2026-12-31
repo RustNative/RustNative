@@ -106,7 +106,7 @@ fn balanced(depth: u32, path: &str) -> Node {
         return Node::label(path, "cell");
     }
     let children = (0..10).map(|index| balanced(depth - 1, &format!("{path}.{index}")));
-    if depth % 2 == 0 { Node::row(path, children) } else { Node::column(path, children) }
+    if depth.is_multiple_of(2) { Node::row(path, children) } else { Node::column(path, children) }
 }
 
 /// `node` with the leaf down the path of third children given new text of

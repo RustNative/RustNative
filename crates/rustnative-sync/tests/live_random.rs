@@ -224,12 +224,11 @@ impl Client {
     fn does(&mut self, did: Did, line: Option<&mut Line>) {
         if let (Did::Value(slider, _), Some(&(sequence, Did::Value(last, _)))) =
             (did, self.unanswered.last())
+            && slider == last
         {
-            if slider == last {
-                self.unanswered.pop();
-                let before = self.done.iter_mut().find(|done| done.sequence == sequence);
-                before.unwrap().replaced = true;
-            }
+            self.unanswered.pop();
+            let before = self.done.iter_mut().find(|done| done.sequence == sequence);
+            before.unwrap().replaced = true;
         }
         self.sequence += 1;
         let sequence = self.sequence;

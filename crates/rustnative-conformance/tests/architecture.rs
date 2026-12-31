@@ -621,10 +621,10 @@ const PLAIN_LOCKS: [&str; 7] =
 fn plain_locks(stream: &TokenStream) -> Vec<usize> {
     let mut lines = Vec::new();
     each_token(stream.clone(), &mut |tokens, at| {
-        if let TokenTree::Ident(ident) = &tokens[at] {
-            if PLAIN_LOCKS.iter().any(|name| ident == name) {
-                lines.push(ident.span().start().line);
-            }
+        if let TokenTree::Ident(ident) = &tokens[at]
+            && PLAIN_LOCKS.iter().any(|name| ident == name)
+        {
+            lines.push(ident.span().start().line);
         }
     });
     lines.dedup();

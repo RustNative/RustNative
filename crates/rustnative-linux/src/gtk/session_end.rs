@@ -391,10 +391,10 @@ impl SessionMonitor {
             gio::DBusSignalFlags::NONE,
             callback!("session portal owner", None, || (), move |signal| {
                 let owner = signal.parameters.child_value(2).get::<String>();
-                if owner.is_some_and(|owner| !owner.is_empty()) {
-                    if let Some(monitor) = watched.upgrade() {
-                        monitor.ask();
-                    }
+                if owner.is_some_and(|owner| !owner.is_empty())
+                    && let Some(monitor) = watched.upgrade()
+                {
+                    monitor.ask();
                 }
             }),
         );

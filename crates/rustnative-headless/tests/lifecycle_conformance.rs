@@ -84,12 +84,11 @@ impl Component for Notes {
                     .ok()
                     .and_then(|router| router.resolve_link(&url).map(|(_, params)| params))
                     .and_then(|params| params.param::<u32>("id"))
+                    && let Some(stack) = &self.stack
                 {
-                    if let Some(stack) = &self.stack {
-                        stack.update(|stack| {
-                            stack.push(Screen::Item(id));
-                        });
-                    }
+                    stack.update(|stack| {
+                        stack.push(Screen::Item(id));
+                    });
                 }
             }
             Event::Lifecycle(Lifecycle::LowMemory) => self.cache = Vec::new(),

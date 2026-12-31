@@ -1164,7 +1164,7 @@ impl Visit {
 }
 
 /// The longest wait between two questions, as good as none.
-const LONGEST_CHECK: Duration = Duration::from_secs(24 * 60 * 60);
+const LONGEST_CHECK: Duration = Duration::from_hours(24);
 
 /// How old the answer may be on which an event of a person's is handled.
 const EVENT_CHECK: Duration = Duration::from_secs(1);

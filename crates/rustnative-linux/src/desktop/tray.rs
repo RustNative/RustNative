@@ -398,10 +398,10 @@ impl Tray {
         let shown = Rc::new(());
         let (bus, item, still) = (connection.clone(), name.clone(), Rc::downgrade(&shown));
         glib::MainContext::ref_thread_default().spawn_local(async move {
-            if let Err(reason) = register(&bus, &item, &still).await {
-                if still.strong_count() > 0 {
-                    refused(reason);
-                }
+            if let Err(reason) = register(&bus, &item, &still).await
+                && still.strong_count() > 0
+            {
+                refused(reason);
             }
         });
         Ok(Self { connection, state, name, _shown: shown, _owned: owned, _objects: objects })

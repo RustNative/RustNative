@@ -636,15 +636,15 @@ fn away_until(executor: &ManualExecutor, back: Duration) -> Arc<Collector> {
 #[test]
 fn giving_up_a_batch_loses_no_record_that_came_later() {
     let executor = ManualExecutor::new();
-    let away = away_until(&executor, Duration::from_secs(3300));
+    let away = away_until(&executor, Duration::from_mins(55));
     let (otlp, tracer) = otlp(away, &Telemetry::granted(), &executor, 100);
     spans(&tracer, 1);
     // The sender sees it now, and not only when the time has passed.
     executor.run_until_stalled();
-    executor.advance(Duration::from_secs(1500));
+    executor.advance(Duration::from_mins(25));
     assert_eq!(otlp.lost(), 0);
     spans(&tracer, 30);
-    executor.advance(Duration::from_secs(1800));
+    executor.advance(Duration::from_mins(30));
     assert_eq!(otlp.lost(), 1, "only the first failed for so long");
     assert_eq!(*flush(&otlp, &executor).lock().unwrap(), Some(accepted(30)));
 }

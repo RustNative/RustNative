@@ -140,7 +140,8 @@ fn exchange(
         _ => 0,
     };
     let flat = field("headers", "[Ljava/lang/String;")?.strings();
-    let headers = flat.chunks_exact(2).map(|pair| (pair[0].clone(), pair[1].clone())).collect();
+    let headers =
+        flat.as_chunks::<2>().0.iter().map(|pair| (pair[0].clone(), pair[1].clone())).collect();
     let body = match field("body", "[B")? {
         Ret::Bytes(Some(body)) => body,
         _ => Vec::new(),

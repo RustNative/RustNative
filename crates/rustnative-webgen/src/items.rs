@@ -515,10 +515,10 @@ impl<'a> Cx<'a> {
     pub fn unify_float(&mut self, a: FloatK, b: FloatK) -> FloatK {
         let (a, b) = (self.float(a), self.float(b));
         let (literal, other) = if matches!(a, FloatK::Var(_)) { (a, b) } else { (b, a) };
-        if let (FloatK::Var(index), true) = (literal, a != b) {
-            if let Some(slot) = self.floats.get_mut(index as usize) {
-                *slot = Some(other);
-            }
+        if let (FloatK::Var(index), true) = (literal, a != b)
+            && let Some(slot) = self.floats.get_mut(index as usize)
+        {
+            *slot = Some(other);
         }
         other
     }
@@ -1015,10 +1015,10 @@ fn collect(module: &syn::ItemMod, errors: &mut Vec<syn::Error>) -> Module {
                 let type_name = crate::ty::last_segment(&self_ty.path);
                 let trait_name =
                     item.trait_.as_ref().map(|(_, path, _)| crate::ty::last_segment(path));
-                if trait_name.as_deref() == Some("Default") {
-                    if let Some(def) = out.structs.get_mut(&type_name) {
-                        def.default = true;
-                    }
+                if trait_name.as_deref() == Some("Default")
+                    && let Some(def) = out.structs.get_mut(&type_name)
+                {
+                    def.default = true;
                 }
                 if trait_name.is_some() && trait_name.as_deref() != Some("Default") {
                     continue;

@@ -1199,10 +1199,10 @@ mod tests {
     impl StateStore for Overtaken {
         fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
             let loaded = self.inner.load(key)?;
-            if loaded.is_some() {
-                if let Some((key, value)) = self.saves.lock().unwrap().take() {
-                    self.inner.save(key, value)?;
-                }
+            if loaded.is_some()
+                && let Some((key, value)) = self.saves.lock().unwrap().take()
+            {
+                self.inner.save(key, value)?;
             }
             Ok(loaded)
         }

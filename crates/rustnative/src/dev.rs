@@ -419,10 +419,10 @@ impl Host {
                 // it is current once it answers.
                 let started = Instant::now();
                 loop {
-                    if let Ok(endpoint) = crate::inspect::android_endpoint() {
-                        if ask(&endpoint, &Request::Hello).is_ok() {
-                            return Ok(endpoint);
-                        }
+                    if let Ok(endpoint) = crate::inspect::android_endpoint()
+                        && ask(&endpoint, &Request::Hello).is_ok()
+                    {
+                        return Ok(endpoint);
                     }
                     if started.elapsed() > Duration::from_secs(30) {
                         return Err(Error::Usage(
@@ -478,22 +478,20 @@ impl Host {
             std::thread::sleep(Duration::from_millis(300));
             if let (Ok(toolchain), Ok(here)) =
                 (crate::package::android::toolchain(), std::env::current_dir())
+                && let Ok(project) = Project::find(&here)
             {
-                if let Ok(project) = Project::find(&here) {
-                    let Ok(package) =
-                        crate::package::android::application_id(&project.config, false)
-                    else {
-                        return;
-                    };
-                    #[expect(
-                        clippy::let_underscore_must_use,
-                        reason = "the application may not be running on the device"
-                    )]
-                    let _ = crate::package::android::adb(
-                        &toolchain,
-                        &["shell", "am", "force-stop", &package],
-                    );
-                }
+                let Ok(package) = crate::package::android::application_id(&project.config, false)
+                else {
+                    return;
+                };
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the application may not be running on the device"
+                )]
+                let _ = crate::package::android::adb(
+                    &toolchain,
+                    &["shell", "am", "force-stop", &package],
+                );
             }
         }
         if let Self::Local { child: Some(child), .. } = self {

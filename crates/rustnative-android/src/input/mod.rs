@@ -430,10 +430,10 @@ mod platform {
     fn hide_keyboard(registry: &mut WindowRegistry, window: WindowId) -> Result<(), Error> {
         use crate::jni_host::{Arg, Class, call_static};
         let Some(runtime) = registry.windows.get_mut(&window) else { return Ok(()) };
-        if std::mem::take(&mut runtime.input.keyboard_shown) {
-            if let Some(root) = &runtime.root {
-                call_static(Class::Input, "hide", "(Landroid/view/View;)V", &[Arg::Obj(root)])?;
-            }
+        if std::mem::take(&mut runtime.input.keyboard_shown)
+            && let Some(root) = &runtime.root
+        {
+            call_static(Class::Input, "hide", "(Landroid/view/View;)V", &[Arg::Obj(root)])?;
         }
         Ok(())
     }

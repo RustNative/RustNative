@@ -838,7 +838,11 @@ mod layout_laws {
             }
             let children =
                 [level(format!("{path}a"), depth - 1), level(format!("{path}b"), depth - 1)];
-            if depth % 2 == 0 { Node::row(path, children) } else { Node::column(path, children) }
+            if depth.is_multiple_of(2) {
+                Node::row(path, children)
+            } else {
+                Node::column(path, children)
+            }
         }
         TreeSnapshot::from_node(&level("n".to_owned(), depth)).expect("unique")
     }

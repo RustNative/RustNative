@@ -465,7 +465,9 @@ fn read_key(path: &Path) -> Result<[u8; 32]> {
         .filter(|digits| digits.len() == 64)
         .map(|digits| {
             digits
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .filter_map(|pair| u8::try_from(pair[0] * 16 + pair[1]).ok())
                 .collect::<Vec<u8>>()
         })

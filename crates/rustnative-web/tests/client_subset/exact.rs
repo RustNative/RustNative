@@ -657,11 +657,11 @@ pub mod parts {
 
     impl Parts {
         pub fn update(&mut self, event: Event, fx: &mut Effects<Msg>) {
-            if let Event::Click { target } = event {
-                if target == NodeId::from_key("add") {
-                    self.title.text.push('.');
-                    fx.after(1, Msg::Named("row".to_owned()));
-                }
+            if let Event::Click { target } = event
+                && target == NodeId::from_key("add")
+            {
+                self.title.text.push('.');
+                fx.after(1, Msg::Named("row".to_owned()));
             }
         }
 

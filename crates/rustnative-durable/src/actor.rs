@@ -961,10 +961,10 @@ impl<A: Actor> ActorTask<A> {
     }
 
     async fn handle(&self, actor: &mut Option<A>, input: Input<A>) {
-        if let Input::Alarm(firing) = &input {
-            if !self.is_due(firing).await {
-                return;
-            }
+        if let Input::Alarm(firing) = &input
+            && !self.is_due(firing).await
+        {
+            return;
         }
         if actor.is_none() {
             // Called inside: it may panic before it returns its future. One

@@ -402,13 +402,13 @@ struct Sent {
 impl Sent {
     /// Notes that `element` was sent, rendered with `realized`.
     fn note(&mut self, element: &Element, realized: &Realized) {
-        if let Some(index) = element.get("data-rn-i").and_then(|index| index.parse().ok()) {
-            if let Some((spec, module, wasm)) = realized.islands.get(&index) {
-                self.islands.insert(index, spec.clone());
-                self.wasm |= wasm;
-                if let Some(module) = module.filter(|module| !self.modules.contains(module)) {
-                    self.modules.push(module);
-                }
+        if let Some(index) = element.get("data-rn-i").and_then(|index| index.parse().ok())
+            && let Some((spec, module, wasm)) = realized.islands.get(&index)
+        {
+            self.islands.insert(index, spec.clone());
+            self.wasm |= wasm;
+            if let Some(module) = module.filter(|module| !self.modules.contains(module)) {
+                self.modules.push(module);
             }
         }
         for child in &element.children {

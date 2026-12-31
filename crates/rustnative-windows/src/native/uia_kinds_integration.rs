@@ -212,10 +212,10 @@ fn exercise(
                     .map_err(|error| error.to_string())
                     .and_then(|range| {
                         let current = range.CurrentValue().map_err(|error| error.to_string())?;
-                        if let Some(expected) = row.range {
-                            if (current - expected).abs() > 0.5 {
-                                return Err(format!("reads {current}, the node says {expected}"));
-                            }
+                        if let Some(expected) = row.range
+                            && (current - expected).abs() > 0.5
+                        {
+                            return Err(format!("reads {current}, the node says {expected}"));
                         }
                         if !row.moves {
                             return Ok(());
@@ -293,10 +293,10 @@ unsafe fn value(element: &IUIAutomationElement, row: &Row) -> Result<bool, Strin
             .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
             .map_err(|error| error.to_string())?;
         let current = pattern.CurrentValue().map_err(|error| error.to_string())?.to_string();
-        if let Some(expected) = &row.text {
-            if &current != expected {
-                return Err(format!("reads {current:?}, the node says {expected:?}"));
-            }
+        if let Some(expected) = &row.text
+            && &current != expected
+        {
+            return Err(format!("reads {current:?}, the node says {expected:?}"));
         }
         let read_only = pattern.CurrentIsReadOnly().map_err(|error| error.to_string())?.as_bool();
         if read_only != row.read_only {

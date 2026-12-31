@@ -402,12 +402,11 @@ proptest! {
         let mut due = Vec::new();
         let mut focused: Option<String> = None;
         for event in sent.into_iter().filter(is_due) {
-            if let WireEvent::Composition { target, .. } = &event {
-                if focused.as_ref() != Some(target) {
+            if let WireEvent::Composition { target, .. } = &event
+                && focused.as_ref() != Some(target) {
                     due.extend(focused.replace(target.clone()).map(Heard::Left));
                     due.push(Heard::Focused(target.clone()));
                 }
-            }
             due.push(Heard::Sent(event));
         }
         prop_assert_eq!(client.heard(), due);

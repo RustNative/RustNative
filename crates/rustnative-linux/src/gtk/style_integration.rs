@@ -300,7 +300,7 @@ impl Component for Reading {
         };
         let date = CalendarDate::new(2026, 10, day).expect("a date");
         // Another control with each step: its widget is made anew.
-        let changing = if self.step % 2 == 0 {
+        let changing = if self.step.is_multiple_of(2) {
             Control::Spinner { value: 1, min: 0, max: 9 }
         } else {
             Control::Toggle { label: "On".into(), on: false }

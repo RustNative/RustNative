@@ -188,10 +188,11 @@ impl Timeline {
         transition: Transition,
         now: Duration,
     ) -> Option<AnimationId> {
-        if let Some(track) = self.tracks.get(&(node, property)) {
-            if track.to == to && matches!(track.owner, AnimationOwner::Transition(_)) {
-                return Some(track.id);
-            }
+        if let Some(track) = self.tracks.get(&(node, property))
+            && track.to == to
+            && matches!(track.owner, AnimationOwner::Transition(_))
+        {
+            return Some(track.id);
         }
         let from = self.retarget_from(node, property, from, now);
         if from == to {

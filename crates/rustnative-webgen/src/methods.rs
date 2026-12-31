@@ -467,18 +467,18 @@ fn arguments_with(
                 value
             }
         };
-        if let (Some(expect), false) = (expect, matches!(value.ty, Ty::Fn(..))) {
-            if !cx.fits(expect, &value.ty) {
-                let found = match value.ty {
-                    Ty::Int(kind) => Ty::Int(cx.resolve(kind)),
-                    ref other => other.clone(),
-                };
-                cx.error(syn::Error::new(
-                    arg.span(),
-                    format!("this argument is a `{found}` where a `{expect}` is expected"),
-                ));
-                return Err(());
-            }
+        if let (Some(expect), false) = (expect, matches!(value.ty, Ty::Fn(..)))
+            && !cx.fits(expect, &value.ty)
+        {
+            let found = match value.ty {
+                Ty::Int(kind) => Ty::Int(cx.resolve(kind)),
+                ref other => other.clone(),
+            };
+            cx.error(syn::Error::new(
+                arg.span(),
+                format!("this argument is a `{found}` where a `{expect}` is expected"),
+            ));
+            return Err(());
         }
         types.push(value.ty.clone());
         if once && !matches!(value.ty, Ty::Fn(..)) {
@@ -685,11 +685,11 @@ impl Cx<'_> {
                 "it is an `f32` or an `f64`; write which, as in `std::f64::consts::PI`",
             );
         }
-        if owner == "f64" || owner == "f32" || owner == "consts" {
-            if let Some(value) = float_const(&name, named("f32")) {
-                let kind = if named("f32") { FloatK::F32 } else { FloatK::F64 };
-                return Ok(V::new(value, Ty::Float(kind)));
-            }
+        if (owner == "f64" || owner == "f32" || owner == "consts")
+            && let Some(value) = float_const(&name, named("f32"))
+        {
+            let kind = if named("f32") { FloatK::F32 } else { FloatK::F64 };
+            return Ok(V::new(value, Ty::Float(kind)));
         }
         if owner == "Option" && name == "Some" {
             return Ok(V::new(
@@ -773,17 +773,17 @@ impl Cx<'_> {
                 let (pre, args, _) = arguments(self, &mut call.args, &sig.params)?;
                 return Ok(pre.finish(format!("{}({})", ident(&name), args.join(", ")), sig.ret));
             }
-            if let Some(def) = self.module.structs.get(&name).cloned() {
-                if def.tuple {
-                    let types: Vec<Ty> = def.fields.iter().map(|(_, ty)| ty.clone()).collect();
-                    let (pre, args, _) = arguments(self, &mut call.args, &types)?;
-                    let js = if args.len() == 1 {
-                        args[0].clone()
-                    } else {
-                        format!("[{}]", args.join(", "))
-                    };
-                    return Ok(pre.finish(js, Ty::Adt(name)));
-                }
+            if let Some(def) = self.module.structs.get(&name).cloned()
+                && def.tuple
+            {
+                let types: Vec<Ty> = def.fields.iter().map(|(_, ty)| ty.clone()).collect();
+                let (pre, args, _) = arguments(self, &mut call.args, &types)?;
+                let js = if args.len() == 1 {
+                    args[0].clone()
+                } else {
+                    format!("[{}]", args.join(", "))
+                };
+                return Ok(pre.finish(js, Ty::Adt(name)));
             }
             return self.fail(
                 span,
@@ -794,18 +794,17 @@ impl Cx<'_> {
         let owner = segments[segments.len() - 2].clone();
         let owner = if owner == "Self" { self.self_ty.clone().unwrap_or_default() } else { owner };
         // A module enum's tuple variant.
-        if let Some(def) = self.module.enums.get(&owner).filter(|_| own).cloned() {
-            if let Some((_, Shape::Tuple(fields))) =
+        if let Some(def) = self.module.enums.get(&owner).filter(|_| own).cloned()
+            && let Some((_, Shape::Tuple(fields))) =
                 def.variants.iter().find(|(variant, _)| *variant == name)
-            {
-                let (pre, args, _) = arguments(self, &mut call.args, fields)?;
-                let js = if args.len() == 1 {
-                    format!("{{ {}: {} }}", string(&name), args[0])
-                } else {
-                    format!("{{ {}: [{}] }}", string(&name), args.join(", "))
-                };
-                return Ok(pre.finish(js, Ty::Adt(owner)));
-            }
+        {
+            let (pre, args, _) = arguments(self, &mut call.args, fields)?;
+            let js = if args.len() == 1 {
+                format!("{{ {}: {} }}", string(&name), args[0])
+            } else {
+                format!("{{ {}: [{}] }}", string(&name), args.join(", "))
+            };
+            return Ok(pre.finish(js, Ty::Adt(owner)));
         }
         // A module type's associated function or method.
         let method = self.module.methods.get(&(owner.clone(), name.clone()));
@@ -1445,32 +1444,30 @@ impl Cx<'_> {
         if matches!(
             method.as_str(),
             "push_str" | "push" | "clear" | "insert_str" | "truncate" | "pop"
-        ) {
-            if let Ok(place) = self.place_quiet(&mut call.receiver) {
-                if place.ty == Ty::Str {
-                    let mut all = Seq::new();
-                    let place = all.place(self, place);
-                    let (args, _) = arguments_into(self, &mut all, &mut call.args, &[Ty::Str])?;
-                    let js = match method.as_str() {
-                        "push_str" | "push" => format!("{place} = {place} + {}", args[0]),
-                        "clear" => format!("{place} = \"\""),
-                        "pop" => {
-                            let last = self.temp();
-                            all.statement(format!("const {last} = [...{place}].pop() ?? null;"));
-                            all.statement(format!("if ({last} !== null) {place} = {place}.slice(0, {place}.length - {last}.length);"));
-                            return Ok(all.finish(last, Ty::Opt(Box::new(Ty::Char))));
-                        }
-                        _ => {
-                            return self.fail(
-                                span,
-                                &format!("`String::{method}`"),
-                                "strings are indexed by bytes in Rust",
-                            );
-                        }
-                    };
-                    return Ok(all.finish_statement(|_| format!("{js};")));
+        ) && let Ok(place) = self.place_quiet(&mut call.receiver)
+            && place.ty == Ty::Str
+        {
+            let mut all = Seq::new();
+            let place = all.place(self, place);
+            let (args, _) = arguments_into(self, &mut all, &mut call.args, &[Ty::Str])?;
+            let js = match method.as_str() {
+                "push_str" | "push" => format!("{place} = {place} + {}", args[0]),
+                "clear" => format!("{place} = \"\""),
+                "pop" => {
+                    let last = self.temp();
+                    all.statement(format!("const {last} = [...{place}].pop() ?? null;"));
+                    all.statement(format!("if ({last} !== null) {place} = {place}.slice(0, {place}.length - {last}.length);"));
+                    return Ok(all.finish(last, Ty::Opt(Box::new(Ty::Char))));
                 }
-            }
+                _ => {
+                    return self.fail(
+                        span,
+                        &format!("`String::{method}`"),
+                        "strings are indexed by bytes in Rust",
+                    );
+                }
+            };
+            return Ok(all.finish_statement(|_| format!("{js};")));
         }
         if let Some(borrow) = self.borrow_inside(call, &method) {
             return borrow;
@@ -1750,11 +1747,10 @@ impl Cx<'_> {
                     return Ok(all.finish_statement(|a| {
                         let mut args = a[1..].to_vec();
                         // Values crossing to the runtime are copies, as in Rust.
-                        if other == "db_put" || other == "worker" {
-                            if let Some(value) = args.get_mut(if other == "db_put" { 2 } else { 1 })
-                            {
-                                *value = format!("rn.clone({value})");
-                            }
+                        if (other == "db_put" || other == "worker")
+                            && let Some(value) = args.get_mut(if other == "db_put" { 2 } else { 1 })
+                        {
+                            *value = format!("rn.clone({value})");
                         }
                         format!("{}.{extra}({});", a[0], args.join(", "))
                     }));

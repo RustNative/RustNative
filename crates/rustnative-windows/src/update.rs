@@ -101,13 +101,12 @@ impl Updater {
     /// As [`Installation::check`].
     pub fn check(&self, manifest: &[u8]) -> Result<Decision, UpdateError> {
         let decision = self.installation.check(manifest)?;
-        if let Decision::Update(offered) = &decision {
-            if offered.payload == PayloadKind::Application
-                && rolled_back(self.installation.root())?
-                    .contains(&package_line(&offered.version, &offered.sha256))
-            {
-                return Ok(Decision::RolledBack);
-            }
+        if let Decision::Update(offered) = &decision
+            && offered.payload == PayloadKind::Application
+            && rolled_back(self.installation.root())?
+                .contains(&package_line(&offered.version, &offered.sha256))
+        {
+            return Ok(Decision::RolledBack);
         }
         Ok(decision)
     }
@@ -273,10 +272,10 @@ pub(crate) fn installed(executable: &Path) -> Option<(PathBuf, PathBuf)> {
 /// The pointers cannot be written.
 pub fn activate(root: &Path, version: &Version) -> Result<(), UpdateError> {
     std::fs::create_dir_all(root).map_err(io)?;
-    if let Some(current) = read_version(root, "current")? {
-        if current != *version {
-            write_atomically(&root.join("previous"), current.as_str().as_bytes())?;
-        }
+    if let Some(current) = read_version(root, "current")?
+        && current != *version
+    {
+        write_atomically(&root.join("previous"), current.as_str().as_bytes())?;
     }
     forget_failures(root);
     write_atomically(&root.join("current"), version.as_str().as_bytes())

@@ -90,10 +90,10 @@ fn waiting(cache: &Path) -> Result<PathBuf, ServiceError> {
 }
 
 fn remove(path: &Path) {
-    if let Err(error) = std::fs::remove_file(path) {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            rustnative_core::log::error(&format!("{}: {error}", path.display()));
-        }
+    if let Err(error) = std::fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        rustnative_core::log::error(&format!("{}: {error}", path.display()));
     }
 }
 

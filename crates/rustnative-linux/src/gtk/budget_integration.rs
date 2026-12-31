@@ -70,7 +70,7 @@ impl Component for Block {
                 }
             })
             .collect::<Vec<_>>();
-        if levels % 2 == 0 {
+        if levels.is_multiple_of(2) {
             Node::row(path.as_str(), children)
         } else {
             Node::column(path.as_str(), children)

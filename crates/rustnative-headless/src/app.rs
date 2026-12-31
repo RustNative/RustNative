@@ -532,15 +532,16 @@ impl HeadlessApp {
             node: format!("point {},{}", point.x, point.y),
             reason: "nothing is there".to_owned(),
         })?;
-        if let Some(expected) = expected {
-            if hit != expected && !self.is_ancestor(expected, hit) {
-                let covering = self.realized().get(hit).map_or_else(String::new, describe);
-                let target = self.realized().get(expected).map_or_else(String::new, describe);
-                return Err(QueryError::NotInteractable {
-                    node: target,
-                    reason: format!("it is covered by {covering}"),
-                });
-            }
+        if let Some(expected) = expected
+            && hit != expected
+            && !self.is_ancestor(expected, hit)
+        {
+            let covering = self.realized().get(hit).map_or_else(String::new, describe);
+            let target = self.realized().get(expected).map_or_else(String::new, describe);
+            return Err(QueryError::NotInteractable {
+                node: target,
+                reason: format!("it is covered by {covering}"),
+            });
         }
         let target = expected.unwrap_or(hit);
         let node =
@@ -983,10 +984,10 @@ impl HeadlessApp {
                 self.move_focus(Some(next), false);
                 // Not behind a dialog that the application opened as it got the
                 // focus. One that is read-only or out of use the core refuses.
-                if let (Some(node), Some(chosen)) = (node, chosen) {
-                    if self.still_there(window, &node).is_ok() {
-                        self.dispatch(chosen);
-                    }
+                if let (Some(node), Some(chosen)) = (node, chosen)
+                    && self.still_there(window, &node).is_ok()
+                {
+                    self.dispatch(chosen);
                 }
             } else if tree.focused() == focused {
                 match act(self) {
@@ -1577,10 +1578,10 @@ impl HeadlessApp {
     fn schedule_flush(&mut self) {
         let now = self.executor.now();
         // Not `save_when_due`, whose thread no virtual time waits for.
-        if self.app.next_save(now).is_some_and(|due| due <= now) {
-            if let Err(error) = self.app.flush_state() {
-                panic!("persisting state after the debounce failed: {error}");
-            }
+        if self.app.next_save(now).is_some_and(|due| due <= now)
+            && let Err(error) = self.app.flush_state()
+        {
+            panic!("persisting state after the debounce failed: {error}");
         }
     }
 

@@ -458,10 +458,10 @@ impl TreeNav {
             // Each child list is taken once: items sharing an id share one
             // list, walked under the first of them only, so a cycle or a
             // repeated id cannot multiply the walk.
-            if self.expanded.contains(&item.id) {
-                if let Some(below) = children.remove(&Some(item.id.as_str())) {
-                    stack.extend(below.into_iter().rev().map(|child| (child, depth + 1)));
-                }
+            if self.expanded.contains(&item.id)
+                && let Some(below) = children.remove(&Some(item.id.as_str()))
+            {
+                stack.extend(below.into_iter().rev().map(|child| (child, depth + 1)));
             }
         }
         out

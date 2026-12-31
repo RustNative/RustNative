@@ -550,11 +550,11 @@ pub mod counter {
 
     impl Counter {
         pub fn update(&mut self, event: Event, fx: &mut Effects<()>) {
-            if let Event::Click { target } = event {
-                if target == NodeId::from_key("add") {
-                    self.count += 1;
-                    fx.navigate("/counted");
-                }
+            if let Event::Click { target } = event
+                && target == NodeId::from_key("add")
+            {
+                self.count += 1;
+                fx.navigate("/counted");
             }
         }
 

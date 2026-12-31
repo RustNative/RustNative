@@ -1593,10 +1593,10 @@ impl Node {
         let mut seen = HashMap::new();
         let mut duplicate = None;
         self.visit(&mut |node, parent, index| {
-            if duplicate.is_none() {
-                if let Some(first) = seen.insert(node.id(), (parent, index)) {
-                    duplicate = Some((node.id(), first, (parent, index)));
-                }
+            if duplicate.is_none()
+                && let Some(first) = seen.insert(node.id(), (parent, index))
+            {
+                duplicate = Some((node.id(), first, (parent, index)));
             }
         });
         let Some((id, first, second)) = duplicate else {

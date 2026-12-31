@@ -79,10 +79,10 @@ impl<P: Serialize + DeserializeOwned + Clone + Send + Sync + 'static> Authentica
                 .header("authorization")
                 .and_then(|value| value.strip_prefix("Bearer "))
                 .map(str::to_owned);
-            if let Some(signer) = &self.tokens {
-                if request.value::<crate::deferred::OwnerKey>().is_none() {
-                    request.insert(crate::deferred::OwnerKey(signer.owner_key()));
-                }
+            if let Some(signer) = &self.tokens
+                && request.value::<crate::deferred::OwnerKey>().is_none()
+            {
+                request.insert(crate::deferred::OwnerKey(signer.owner_key()));
             }
             let principal = match (from_token, &self.tokens) {
                 (Some(token), Some(signer)) => {

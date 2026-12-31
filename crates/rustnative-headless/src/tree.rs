@@ -562,12 +562,12 @@ impl HeadlessTree {
     /// Keeps the index of which nodes each node's text names: `id` was
     /// labelled by `old` and is now labelled by `new`.
     fn label(&mut self, id: NodeId, old: Option<NodeId>, new: Option<NodeId>) {
-        if let Some(old) = old {
-            if let Some(sources) = self.labelled.get_mut(&old) {
-                sources.remove(&id);
-                if sources.is_empty() {
-                    self.labelled.remove(&old);
-                }
+        if let Some(old) = old
+            && let Some(sources) = self.labelled.get_mut(&old)
+        {
+            sources.remove(&id);
+            if sources.is_empty() {
+                self.labelled.remove(&old);
             }
         }
         if let Some(new) = new {
@@ -993,10 +993,10 @@ impl HeadlessTree {
             if role != default_role(node.kind) {
                 let _ = write!(out, " role={role:?}");
             }
-            if let Some(name) = &node.name {
-                if node.text.as_ref() != Some(name) {
-                    let _ = write!(out, " name={name:?}");
-                }
+            if let Some(name) = &node.name
+                && node.text.as_ref() != Some(name)
+            {
+                let _ = write!(out, " name={name:?}");
             }
             if let Some(tabs) = &node.tabs {
                 let _ = write!(out, " tabs={:?} selected={}", tabs.labels(), tabs.selected());

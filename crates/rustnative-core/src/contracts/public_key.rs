@@ -104,7 +104,7 @@ mod tests {
     const KEY: std::ops::Range<usize> = 116..207;
 
     fn made() -> Vec<u8> {
-        let digits = MADE.as_bytes().chunks_exact(2);
+        let digits = MADE.as_bytes().as_chunks::<2>().0.iter();
         digits
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect()

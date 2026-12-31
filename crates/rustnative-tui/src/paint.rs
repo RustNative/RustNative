@@ -336,14 +336,12 @@ pub fn paint_window(
         draw_scrollbar(&mut to, node, context.mapping);
     }
     // An open select's list is drawn over everything else.
-    if let Some(focused) = model.focused() {
-        if let Some(node) = model.get(focused).cloned() {
-            if model.widget(focused).open {
-                if let Some(spot) = paint_popup(model, grid, &node, context) {
-                    cursor = Some(spot);
-                }
-            }
-        }
+    if let Some(focused) = model.focused()
+        && let Some(node) = model.get(focused).cloned()
+        && model.widget(focused).open
+        && let Some(spot) = paint_popup(model, grid, &node, context)
+    {
+        cursor = Some(spot);
     }
     cursor
 }
@@ -587,10 +585,10 @@ fn paint_node(
             if let Some(border) = border {
                 to.frame(rect, CellStyle::DEFAULT.fg(Some(border)));
             }
-            if node.kind == NodeKind::Canvas {
-                if let Some(list) = &node.draw_list {
-                    let _ = rasterize(list, rect, context.mapping, to);
-                }
+            if node.kind == NodeKind::Canvas
+                && let Some(list) = &node.draw_list
+            {
+                let _ = rasterize(list, rect, context.mapping, to);
             }
             None
         }

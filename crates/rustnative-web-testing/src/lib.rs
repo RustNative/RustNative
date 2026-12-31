@@ -414,13 +414,12 @@ impl Connection {
                     }
                     if message["method"] == "Page.frameNavigated"
                         && message["params"]["frame"]["parentId"].is_null()
-                    {
-                        if let (Some(session), Some(url)) = (
+                        && let (Some(session), Some(url)) = (
                             message["sessionId"].as_str(),
                             message["params"]["frame"]["url"].as_str(),
-                        ) {
-                            self.pages.insert(session.to_owned(), url.to_owned());
-                        }
+                        )
+                    {
+                        self.pages.insert(session.to_owned(), url.to_owned());
                     }
                     if message["method"] == "Inspector.targetCrashed" {
                         // What a service worker's session is told of its stop.
@@ -610,7 +609,10 @@ fn hard_limit(setting: Option<std::ffi::OsString>) -> Result<Duration> {
             .and_then(|text| text.trim().parse::<u64>().ok())
             .map(Duration::from_secs)
             .ok_or_else(|| {
-                invalid(format!("RUSTNATIVE_BROWSER_TIMEOUT is not a number of seconds: {value:?}"))
+                invalid(format!(
+                    "RUSTNATIVE_BROWSER_TIMEOUT is not a number of seconds: \"{}\"",
+                    value.display()
+                ))
             }),
     }
 }
@@ -815,10 +817,10 @@ impl Browser {
             }
             if let Ok(text) = std::fs::read_to_string(port_file) {
                 let mut lines = text.lines();
-                if let (Some(port), Some(path)) = (lines.next(), lines.next()) {
-                    if let Ok(port) = port.trim().parse::<u16>() {
-                        break (port, path.trim().to_owned());
-                    }
+                if let (Some(port), Some(path)) = (lines.next(), lines.next())
+                    && let Ok(port) = port.trim().parse::<u16>()
+                {
+                    break (port, path.trim().to_owned());
                 }
             }
             if Instant::now() > deadline {
@@ -1614,10 +1616,10 @@ fn bounded_line(reader: &mut impl BufRead) -> std::result::Result<Option<String>
 fn body_length(headers: &[String]) -> std::result::Result<usize, u16> {
     let mut length = 0;
     for line in headers {
-        if let Some((name, value)) = line.split_once(':') {
-            if name.eq_ignore_ascii_case("content-length") {
-                length = value.trim().parse::<usize>().map_err(|_| 400_u16)?;
-            }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse::<usize>().map_err(|_| 400_u16)?;
         }
     }
     if length > MAX_BODY {

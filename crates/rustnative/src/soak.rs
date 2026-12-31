@@ -221,10 +221,10 @@ fn measure(
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(std::io::Result::ok) {
                 let words: Vec<&str> = line.split_whitespace().collect();
-                if let ["heap", heap, "ops", ops] = words[..] {
-                    if let (Ok(heap), Ok(ops)) = (heap.parse(), ops.parse()) {
-                        *latest.lock().unwrap_or_else(PoisonError::into_inner) = (heap, ops);
-                    }
+                if let ["heap", heap, "ops", ops] = words[..]
+                    && let (Ok(heap), Ok(ops)) = (heap.parse(), ops.parse())
+                {
+                    *latest.lock().unwrap_or_else(PoisonError::into_inner) = (heap, ops);
                 }
             }
         });

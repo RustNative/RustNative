@@ -121,11 +121,11 @@ impl Walker {
 
     fn imported(&mut self, alias: Option<String>, full: &[String]) {
         if self.collecting {
-            if let Some(alias) = alias {
-                if alias != "_" {
-                    let full = self.resolve(full);
-                    self.aliases.insert(alias, full);
-                }
+            if let Some(alias) = alias
+                && alias != "_"
+            {
+                let full = self.resolve(full);
+                self.aliases.insert(alias, full);
             }
         } else {
             self.check(full, "use");

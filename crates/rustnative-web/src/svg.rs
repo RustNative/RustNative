@@ -200,10 +200,10 @@ pub(crate) fn draw_list_with(
                 stack.push(Element::new("g").attr("opacity", number(opacity.get())));
             }
             DrawCommand::Pop => {
-                if stack.len() > 1 {
-                    if let Some(closed) = stack.pop() {
-                        push(&mut stack, closed);
-                    }
+                if stack.len() > 1
+                    && let Some(closed) = stack.pop()
+                {
+                    push(&mut stack, closed);
                 }
             }
             DrawCommand::HitRegion(id, area) => {

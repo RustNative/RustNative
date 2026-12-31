@@ -523,10 +523,10 @@ impl Decoder {
 
     /// Decodes `bytes`, returning every event they complete.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<InputEvent> {
-        if let Some(begun) = self.begun.take() {
-            if is_rest_of(&begun, bytes) {
-                self.buffer = begun;
-            }
+        if let Some(begun) = self.begun.take()
+            && is_rest_of(&begun, bytes)
+        {
+            self.buffer = begun;
         }
         self.buffer.extend_from_slice(bytes);
         self.drain(false)

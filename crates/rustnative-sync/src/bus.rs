@@ -242,7 +242,7 @@ impl Default for BrokerLimits {
             max_sessions: 10_000,
             max_sessions_per_principal: 100,
             max_anonymous_sessions: 5_000,
-            session_expiry: Duration::from_secs(7 * 24 * 60 * 60),
+            session_expiry: Duration::from_hours(168),
             max_queued: 1_000,
             max_delivery_wait: Duration::from_secs(5),
             max_retained: 10_000,
@@ -587,10 +587,8 @@ impl Broker {
         // §3.1.2.4): neither kind of attachment goes on with one.
         let goes_on = !connect.clean_session
             && state.sessions.get(&connect.client_id).is_some_and(|session| !session.clean);
-        if !goes_on {
-            if let Some(ended) = state.sessions.remove(&connect.client_id) {
-                ended.kick.notify_one();
-            }
+        if !goes_on && let Some(ended) = state.sessions.remove(&connect.client_id) {
+            ended.kick.notify_one();
         }
         let session_present = state.sessions.contains_key(&connect.client_id);
         let session = state
@@ -742,10 +740,10 @@ impl Incoming {
 
     /// The next message, but `None` where only the buffer is left to ask.
     fn in_turn(&mut self) -> Option<BusMessage> {
-        if std::mem::take(&mut self.buffer_next) {
-            if let Ok(message) = self.messages.try_recv() {
-                return Some(message);
-            }
+        if std::mem::take(&mut self.buffer_next)
+            && let Ok(message) = self.messages.try_recv()
+        {
+            return Some(message);
         }
         let message = self.retained();
         self.buffer_next = message.is_some();

@@ -529,10 +529,11 @@ impl Scanner<'_> {
         }
         let end = end.byte_range().end;
         let rest = self.source.get(end..).unwrap_or_default();
-        if let Some((blank, after)) = rest.split_once('\n') {
-            if blank.trim().is_empty() && !after.is_empty() {
-                self.cuts.push(end + blank.len() + 1);
-            }
+        if let Some((blank, after)) = rest.split_once('\n')
+            && blank.trim().is_empty()
+            && !after.is_empty()
+        {
+            self.cuts.push(end + blank.len() + 1);
         }
     }
 

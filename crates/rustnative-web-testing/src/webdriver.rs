@@ -203,10 +203,10 @@ impl Driver {
                 let answer = match ask(expression.as_str().unwrap_or_default()) {
                     Err(Error::Protocol(error)) if error.contains("javascript error") => {
                         let mut answer = ask("(0, eval)(arguments[0])")?;
-                        if let Some(Value::String(error)) = answer.get_mut("error") {
-                            if error.starts_with("EvalError") {
-                                error.insert_str(0, STATEMENTS);
-                            }
+                        if let Some(Value::String(error)) = answer.get_mut("error")
+                            && error.starts_with("EvalError")
+                        {
+                            error.insert_str(0, STATEMENTS);
                         }
                         answer
                     }

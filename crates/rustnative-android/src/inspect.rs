@@ -172,10 +172,10 @@ pub(crate) fn poll(registry: &mut WindowRegistry, window: WindowId) -> bool {
         let rects = inspect.window_rects(window);
         registry.with_application(|application| application.overlay_draw_list(window, &rects))
     });
-    if let Some(runtime) = registry.windows.get_mut(&window) {
-        if let Err(error) = sync_overlay(runtime, list.as_ref()) {
-            rustnative_core::log::error(&format!("the inspection overlay: {error}"));
-        }
+    if let Some(runtime) = registry.windows.get_mut(&window)
+        && let Err(error) = sync_overlay(runtime, list.as_ref())
+    {
+        rustnative_core::log::error(&format!("the inspection overlay: {error}"));
     }
     answered
 }

@@ -239,10 +239,10 @@ pub(crate) fn handle(runtime: &mut Runtime, hwnd: HWND, message: u32, lparam: LP
                 reason = "`lParam` packs the `GCS_*` flags in its low 32 bits"
             )]
             let flags = lparam as u32;
-            if flags & GCS_RESULTSTR != 0 {
-                if let Some(units) = read_string(hwnd, GCS_RESULTSTR) {
-                    say(Composition::Committed { text: String::from_utf16_lossy(&units) });
-                }
+            if flags & GCS_RESULTSTR != 0
+                && let Some(units) = read_string(hwnd, GCS_RESULTSTR)
+            {
+                say(Composition::Committed { text: String::from_utf16_lossy(&units) });
             }
             if flags & GCS_COMPSTR != 0 {
                 let units = read_string(hwnd, GCS_COMPSTR).unwrap_or_default();

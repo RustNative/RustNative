@@ -205,10 +205,10 @@ fn terms_of(pattern: &[Element], bundle: &Bundle, has: &Bundle, terms: &mut BTre
     for element in pattern {
         match element {
             Element::Term(name) if !has.terms.contains_key(name) => {
-                if let Some(value) = bundle.terms.get(name) {
-                    if terms.insert(name.clone()) {
-                        terms_of(value, bundle, has, terms);
-                    }
+                if let Some(value) = bundle.terms.get(name)
+                    && terms.insert(name.clone())
+                {
+                    terms_of(value, bundle, has, terms);
                 }
             }
             Element::Select { variants, .. } => {

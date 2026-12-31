@@ -792,12 +792,12 @@ fn powershell_line(command: &str) -> Option<String> {
         .and_then(|()| running.input.flush())
         .ok()
         .and_then(|()| running.answers.recv_timeout(SHELL_ANSWER).ok());
-    if answer.is_none() {
-        if let Some(mut dead) = shell.take() {
-            // Killing a shell that already exited fails; either way it is gone.
-            if dead.child.kill().is_ok() {
-                drop(dead.child.wait());
-            }
+    if answer.is_none()
+        && let Some(mut dead) = shell.take()
+    {
+        // Killing a shell that already exited fails; either way it is gone.
+        if dead.child.kill().is_ok() {
+            drop(dead.child.wait());
         }
     }
     answer

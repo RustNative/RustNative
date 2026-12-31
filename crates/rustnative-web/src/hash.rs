@@ -72,7 +72,7 @@ pub(crate) fn sha256(parts: &[&[u8]]) -> String {
 
 fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
     let mut words = [0_u32; 64];
-    for (word, bytes) in words.iter_mut().zip(block.chunks_exact(4)) {
+    for (word, bytes) in words.iter_mut().zip(block.as_chunks::<4>().0) {
         *word = bytes.iter().fold(0, |word, byte| (word << 8) | u32::from(*byte));
     }
     for at in 16..64 {

@@ -653,11 +653,10 @@ impl WireNode {
         let mut wire = Self::without_children(node);
         if let WireKind::Column { children, .. } | WireKind::Row { children, .. } =
             &mut wire.content
+            && levels > 1
         {
-            if levels > 1 {
-                let below = |child| Self::within(child, levels - 1);
-                children.extend(node.child_nodes().iter().map(below));
-            }
+            let below = |child| Self::within(child, levels - 1);
+            children.extend(node.child_nodes().iter().map(below));
         }
         wire
     }

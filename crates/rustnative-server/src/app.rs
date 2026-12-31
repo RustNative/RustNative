@@ -1099,16 +1099,16 @@ impl AppService {
                 app.web.version.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
             let theirs =
                 context.headers.get("x-rn-fn-version").and_then(|value| value.to_str().ok());
-            if let (Some(ours), Some(theirs)) = (ours, theirs) {
-                if ours != theirs {
-                    return (
-                        StatusCode::CONFLICT,
-                        crate::response::Json(
-                            serde_json::json!({ "error": "version", "version": ours }),
-                        ),
-                    )
-                        .into_response();
-                }
+            if let (Some(ours), Some(theirs)) = (ours, theirs)
+                && ours != theirs
+            {
+                return (
+                    StatusCode::CONFLICT,
+                    crate::response::Json(
+                        serde_json::json!({ "error": "version", "version": ours }),
+                    ),
+                )
+                    .into_response();
             }
         }
 
@@ -1180,65 +1180,67 @@ impl AppService {
                 "owner: this write was queued by someone else",
             ));
         }
-        if let Some(gate) = &router.gate {
-            if let Err(error) = caught(|| gate(context)) {
-                exit.owner = true;
-                return fail(error);
-            }
+        if let Some(gate) = &router.gate
+            && let Err(error) = caught(|| gate(context))
+        {
+            exit.owner = true;
+            return fail(error);
         }
-        if app.security.csrf && !router.csrf_exempt {
-            if let Err(error) = check_csrf(context) {
-                return fail(error);
-            }
+        if app.security.csrf
+            && !router.csrf_exempt
+            && let Err(error) = check_csrf(context)
+        {
+            return fail(error);
         }
         // A write repeating an idempotency key runs once (`L7-F6`, `L8-F8`).
-        if context.method != Method::GET && context.method != Method::HEAD {
-            if let Some(key) = context.headers.get(crate::deferred::IDEMPOTENCY_KEY) {
-                let Some(key) = key.to_str().ok().filter(|key| !key.is_empty() && key.len() <= 128)
-                else {
-                    return fail(ServerError::bad_request("The idempotency key is not valid"));
-                };
-                let fingerprint = crate::deferred::fingerprint(
-                    context.method.as_str(),
-                    &context.path,
-                    &context.query,
-                    &context.body,
-                );
-                // A deferred write whose owner neither sessions, bearer
-                // tokens, nor `owner_key` keyed: the per-process key, which
-                // several instances do not share (`crate::deferred`).
-                if context.value::<crate::deferred::OwnerKey>().is_none()
-                    && !self.0.owner_key_warned.swap(true, Ordering::Relaxed)
-                {
-                    rustnative_core::log::error(
-                        "rustnative-server: deferred writes: no ServerApp::owner_key is configured, \
+        if context.method != Method::GET
+            && context.method != Method::HEAD
+            && let Some(key) = context.headers.get(crate::deferred::IDEMPOTENCY_KEY)
+        {
+            let Some(key) = key.to_str().ok().filter(|key| !key.is_empty() && key.len() <= 128)
+            else {
+                return fail(ServerError::bad_request("The idempotency key is not valid"));
+            };
+            let fingerprint = crate::deferred::fingerprint(
+                context.method.as_str(),
+                &context.path,
+                &context.query,
+                &context.body,
+            );
+            // A deferred write whose owner neither sessions, bearer
+            // tokens, nor `owner_key` keyed: the per-process key, which
+            // several instances do not share (`crate::deferred`).
+            if context.value::<crate::deferred::OwnerKey>().is_none()
+                && !self.0.owner_key_warned.swap(true, Ordering::Relaxed)
+            {
+                rustnative_core::log::error(
+                    "rustnative-server: deferred writes: no ServerApp::owner_key is configured, \
                          and neither sessions nor bearer tokens key this write's owner, so owners \
                          are keyed by a random key made for this process; a service run as \
                          several instances must configure the same owner_key on each \
                          (rustnative_server::deferred)",
-                    );
-                }
-                let bucket = crate::deferred::bucket(context, &owner);
-                let claim = self.0.deferred.claim(&owner, &bucket, key, fingerprint);
-                let forgot = matches!(claim, crate::deferred::Claim::Run { forgot: true });
-                let replayed = matches!(
-                    claim,
-                    crate::deferred::Claim::Answered(_) | crate::deferred::Claim::Interrupted
                 );
-                if let Some(response) = crate::deferred::answer(claim) {
-                    if replayed {
-                        exit.outcome = Outcome::Replayed;
-                    }
-                    exit.owner = true;
-                    return response;
-                }
-                exit.forgot = forgot;
-                exit.settle = Some(crate::deferred::Settle::new(
-                    Arc::clone(&self.0.deferred),
-                    owner.clone(),
-                    key.to_owned(),
-                ));
             }
+            let bucket = crate::deferred::bucket(context, &owner);
+            let claim = self.0.deferred.claim(&owner, &bucket, key, fingerprint);
+            let forgot = matches!(claim, crate::deferred::Claim::Run { forgot: true });
+            let replayed = matches!(
+                claim,
+                crate::deferred::Claim::Answered(_) | crate::deferred::Claim::Interrupted
+            );
+            if let Some(response) = crate::deferred::answer(claim) {
+                if replayed {
+                    exit.outcome = Outcome::Replayed;
+                }
+                exit.owner = true;
+                return response;
+            }
+            exit.forgot = forgot;
+            exit.settle = Some(crate::deferred::Settle::new(
+                Arc::clone(&self.0.deferred),
+                owner.clone(),
+                key.to_owned(),
+            ));
         }
 
         // Cached public GETs: the handler's output is reused as it was.
@@ -1363,11 +1365,11 @@ impl AppService {
                 }
             }
         }
-        if path == "/openapi.json" {
-            if let Some((title, version)) = &inner.app.openapi {
-                let document = inner.app.openapi_document(title, version);
-                return Some(crate::response::Json(document).into_response());
-            }
+        if path == "/openapi.json"
+            && let Some((title, version)) = &inner.app.openapi
+        {
+            let document = inner.app.openapi_document(title, version);
+            return Some(crate::response::Json(document).into_response());
         }
         match path {
             "/healthz" if cfg!(feature = "health") => Some("ok".into_response()),
@@ -1469,8 +1471,8 @@ impl AppService {
                             // An upgrade counts against the client's rate
                             // limit like any request (`L9-F8`).
                             let key = crate::security::bucket_name(client);
-                            if let Some(limit) = security.rate_limit {
-                                if service.0.limiter.take(&key, limit).is_err() {
+                            if let Some(limit) = security.rate_limit
+                                && service.0.limiter.take(&key, limit).is_err() {
                                     let refused = request.map(|_| {
                                         Err(ServerError::new(
                                             StatusCode::TOO_MANY_REQUESTS,
@@ -1482,7 +1484,6 @@ impl AppService {
                                         service.handle_within(refused, Some(peer), None).await;
                                     return Ok::<_, Infallible>(into_body(response));
                                 }
-                            }
                             let app = &service.0.app;
                             let limiter = Arc::clone(&service.0.limiter);
                             let images = app

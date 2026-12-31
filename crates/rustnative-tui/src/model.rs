@@ -422,17 +422,16 @@ impl TuiModel {
                     // stays until a render supplies a different value.
                     if let Some(rendered) =
                         rendered_value(node.kind, node.text.as_ref(), node.control.as_ref())
+                        && self.rendered_values.0.get(&node.id) != Some(&rendered)
                     {
-                        if self.rendered_values.0.get(&node.id) != Some(&rendered) {
-                            let widget = self.widgets.entry(node.id).or_default();
-                            if self.rendered_values.0.contains_key(&node.id) {
-                                widget.edit.clamp(&rendered);
-                            } else {
-                                widget.edit = Edit::at_end(&rendered);
-                            }
-                            self.native_values.0.insert(node.id, rendered.clone());
-                            self.rendered_values.0.insert(node.id, rendered);
+                        let widget = self.widgets.entry(node.id).or_default();
+                        if self.rendered_values.0.contains_key(&node.id) {
+                            widget.edit.clamp(&rendered);
+                        } else {
+                            widget.edit = Edit::at_end(&rendered);
                         }
+                        self.native_values.0.insert(node.id, rendered.clone());
+                        self.rendered_values.0.insert(node.id, rendered);
                     }
                 }
                 TreeOp::Move { id, parent, .. } => {
@@ -807,12 +806,11 @@ impl TuiModel {
     }
 
     pub(crate) fn set_focused(&mut self, id: Option<NodeId>) {
-        if self.focused != id {
-            if let Some(previous) = self.focused {
-                if let Some(widget) = self.widgets.get_mut(&previous) {
-                    widget.open = false;
-                }
-            }
+        if self.focused != id
+            && let Some(previous) = self.focused
+            && let Some(widget) = self.widgets.get_mut(&previous)
+        {
+            widget.open = false;
         }
         self.focused = id;
         self.focus_place.follow(&self.snapshot, id);
