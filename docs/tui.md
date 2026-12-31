@@ -244,8 +244,12 @@ Ctrl+letter, and key releases are not reported (`KeyUp` follows each
 `KeyDown`). With it, the terminal also names the key a letter is on
 (alternate keys), so Ctrl+С on a Cyrillic layout is Ctrl+C; without it, a
 Ctrl+letter of a non-Latin layout is whatever the terminal makes of it.
-With or without it, an Enter that is held down arrives as one press after
-another, so the Enter that opened a dialog confirms it if it is held on.
+With or without it, an Enter or a Space that is held down arrives as one press
+after another, and nothing says that it is held: at a button each is a press
+([components.md](components.md)), and the Enter that opened a dialog confirms
+it. Only a terminal that reports event types says so, which the session does not
+ask for: Enter would then be a key code of its own, also in the shell that a
+killed application leaves behind. Disable what sends or deletes while it runs.
 
 | Terminal | Keys with modifiers | Kitty protocol | Mouse | Bracketed paste | Focus |
 |---|---|---|---|---|---|

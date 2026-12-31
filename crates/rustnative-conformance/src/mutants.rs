@@ -41,6 +41,8 @@ pub enum Action {
     Advance,
     /// [`Driver::press`].
     Press,
+    /// [`Driver::hold`].
+    Hold,
     /// [`Driver::resize`].
     Resize,
     /// [`Driver::lifecycle`].
@@ -75,6 +77,7 @@ pub const ACTIONS: &[Action] = &[
     Action::Scroll,
     Action::Advance,
     Action::Press,
+    Action::Hold,
     Action::Resize,
     Action::Lifecycle,
     Action::RequestClose,
@@ -135,6 +138,8 @@ pub enum Mutation {
     EnterClicksTwice,
     /// Enter at a check box checks it, as GTK's own does.
     EnterChecks,
+    /// A key that is held down is pressed again and again.
+    HeldPressesAgain,
     /// The arrow keys go nowhere among the buttons of a bar.
     ArrowsStay,
     /// The window is resized 100 px narrower than asked.
@@ -332,6 +337,12 @@ pub const ALL: &[Case] = &[
         suites::enter_confirms_what_destroys_at_its_button_alone,
         || MutantHost::new(Mutation::EnterClicksTwice),
         "what Enter did at",
+    ),
+    (
+        "a_held_enter_or_space_acts_once",
+        suites::a_held_enter_or_space_acts_once,
+        || MutantHost::new(Mutation::HeldPressesAgain),
+        "Enter held down at `go`",
     ),
     (
         "a_resize_reaches_the_window_width",
@@ -771,6 +782,19 @@ impl Driver for MutantDriver {
             }
             _ => self.inner.press(key, modifiers),
         }
+    }
+
+    fn hold(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Result<(), Unsupported> {
+        if self.skips(Action::Hold) {
+            return Ok(());
+        }
+        if self.mutation == Mutation::HeldPressesAgain {
+            for _ in 0..4 {
+                self.inner.press(key, modifiers)?;
+            }
+            return Ok(());
+        }
+        self.inner.hold(key, modifiers)
     }
 
     fn focused(&self) -> Result<Option<String>, Unsupported> {

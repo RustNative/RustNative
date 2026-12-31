@@ -207,6 +207,7 @@ pub fn rustnative_conformance::host::Driver::copied(&mut self, &str) -> core::re
 pub fn rustnative_conformance::host::Driver::drag(&mut self, &str, i32, i32) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
 pub fn rustnative_conformance::host::Driver::focused(&self) -> core::result::Result<core::option::Option<alloc::string::String>, rustnative_conformance::host::Unsupported>
 pub fn rustnative_conformance::host::Driver::frame(&self, &str) -> core::result::Result<rustnative_types::geometry::Rect, rustnative_conformance::host::Unsupported>
+pub fn rustnative_conformance::host::Driver::hold(&mut self, rustnative_core::input::keyboard::KeyCode, rustnative_core::input::keyboard::KeyModifiers) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
 pub fn rustnative_conformance::host::Driver::hover(&mut self, &str) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
 pub fn rustnative_conformance::host::Driver::input_method(&mut self, &str, rustnative_core::input::ime::Composition) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
 pub fn rustnative_conformance::host::Driver::lifecycle(&mut self, rustnative_core::lifecycle::Lifecycle) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
@@ -322,6 +323,7 @@ pub rustnative_conformance::mutants::Action::Change
 pub rustnative_conformance::mutants::Action::Click
 pub rustnative_conformance::mutants::Action::Compose
 pub rustnative_conformance::mutants::Action::Drag
+pub rustnative_conformance::mutants::Action::Hold
 pub rustnative_conformance::mutants::Action::Hover
 pub rustnative_conformance::mutants::Action::InputMethod
 pub rustnative_conformance::mutants::Action::Lifecycle
@@ -366,6 +368,7 @@ pub rustnative_conformance::mutants::Mutation::EditableOnceGiven
 pub rustnative_conformance::mutants::Mutation::EnterChecks
 pub rustnative_conformance::mutants::Mutation::EnterClicksTwice
 pub rustnative_conformance::mutants::Mutation::EscapeToNode
+pub rustnative_conformance::mutants::Mutation::HeldPressesAgain
 pub rustnative_conformance::mutants::Mutation::HoverParent
 pub rustnative_conformance::mutants::Mutation::InertFallsThrough
 pub rustnative_conformance::mutants::Mutation::InputBehindTasks
@@ -797,6 +800,7 @@ pub fn rustnative_conformance::suites::a_disabled_or_hidden_node_takes_no_access
 pub fn rustnative_conformance::suites::a_disabled_or_hidden_node_takes_no_input(&mut impl rustnative_conformance::host::ConformanceHost)
 pub fn rustnative_conformance::suites::a_drag_reports_its_movement(&mut impl rustnative_conformance::host::ConformanceHost)
 pub fn rustnative_conformance::suites::a_focus_move_commits_what_was_composed(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::a_held_enter_or_space_acts_once(&mut impl rustnative_conformance::host::ConformanceHost)
 pub fn rustnative_conformance::suites::a_lifecycle_change_reaches_the_root(&mut impl rustnative_conformance::host::ConformanceHost)
 pub fn rustnative_conformance::suites::a_paste_inserts_into_the_field(&mut impl rustnative_conformance::host::ConformanceHost)
 pub fn rustnative_conformance::suites::a_read_only_control_takes_no_change(&mut impl rustnative_conformance::host::ConformanceHost)

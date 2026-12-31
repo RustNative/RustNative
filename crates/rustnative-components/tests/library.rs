@@ -580,6 +580,9 @@ fn enter_under_a_dialog_that_destroys_reaches_no_command_of_the_page() {
             let mut app = shelf([false, keyed], "", at);
             app.press(KeyCode::Enter, none);
             assert_eq!(invoked(), Vec::from_iter(enter), "at {at:?}, a key of its own: {keyed}");
+            // Nor once more for each time that it repeats.
+            app.hold(KeyCode::Enter, none);
+            assert_eq!(invoked(), [], "held at {at:?}, a key of its own: {keyed}");
             app.press(KeyCode::Escape, none);
             assert_eq!(invoked().last(), Some(&CANCEL), "at {at:?}, a key of its own: {keyed}");
         }

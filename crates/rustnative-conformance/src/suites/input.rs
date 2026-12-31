@@ -65,6 +65,8 @@ pub(crate) enum Scene {
     Action,
     /// A button, in a window kept open until it is pressed.
     Unsaved,
+    /// A button and a check box, and a command that Ctrl+Enter runs.
+    Held,
     /// A button and a field; and the same disabled, hidden, in a disabled
     /// column and in a hidden one ([`INERT`]).
     Inert,
@@ -502,6 +504,12 @@ impl Component for Recorder {
                 Node::column("root", [Node::button("go", "Go")])
             }
             Scene::Action => Node::column("root", [Node::button("go", "Go")]),
+            Scene::Held => {
+                let send = Shortcut::ctrl(KeyCode::Enter);
+                context.command(Command::new(SAVE, "Send").shortcut(send));
+                let all = Node::checkbox("all", "All of them", self.saved);
+                Node::column("root", [Node::button("go", "Go"), all])
+            }
             Scene::Inert => inert_scene(),
         }
     }
@@ -536,6 +544,11 @@ impl Component for Recorder {
                 }
                 _ => {}
             }
+            return;
+        }
+        if let (Scene::Held, Event::Toggled { on, .. }) = (*scene, &event) {
+            self.saved = *on;
+            probe.record(format!("checked:{on}"));
             return;
         }
         match event {
@@ -604,7 +617,7 @@ impl Component for Recorder {
             }
             Event::Click { target } if is(target, "go") => {
                 probe.record("click:go");
-                self.saved = true;
+                self.saved = *scene == Scene::Unsaved;
             }
             _ => {}
         }
@@ -1056,6 +1069,40 @@ pub fn enter_confirms_what_destroys_at_its_button_alone(host: &mut impl Conforma
             driver.press(KeyCode::Escape, KeyModifiers::default())?;
             heard.push(cancel);
             assert_eq!(probe.events(), heard, "{name}: what Escape did at {at:?}");
+        }
+        Ok(())
+    });
+}
+
+/// Enter or Space that is held down acts once, at a button, a check box and as
+/// a command's shortcut: a host repeats the press, and what it asks for may be
+/// to send or to delete.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot hold a
+/// key down there and the gap is not declared.
+pub fn a_held_enter_or_space_acts_once(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    run_scene(host, "a_held_enter_or_space_acts_once", Scene::Held, |driver, probe| {
+        let none = KeyModifiers::default();
+        let ctrl = KeyModifiers { ctrl: true, ..none };
+        // Enter at a check box is not every host's.
+        let held = [
+            ("go", KeyCode::Enter, none, "click:go"),
+            ("go", KeyCode::Space, none, "click:go"),
+            ("all", KeyCode::Space, none, "checked:true"),
+            ("all", KeyCode::Enter, ctrl, "command"),
+        ];
+        let mut heard = Vec::new();
+        for (at, key, modifiers, did) in held {
+            if driver.focused()?.as_deref() != Some(at) {
+                driver.press(KeyCode::Tab, none)?;
+            }
+            assert_eq!(driver.focused()?.as_deref(), Some(at), "{name}: Tab goes there");
+            driver.hold(key, modifiers)?;
+            heard.push(did);
+            assert_eq!(probe.events(), heard, "{name}: {key:?} held down at `{at}`");
         }
         Ok(())
     });

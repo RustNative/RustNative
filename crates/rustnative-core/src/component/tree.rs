@@ -1840,7 +1840,9 @@ impl ComponentTree {
 
     /// [`Self::handle_shortcut`] for a press that the host repeats, as the
     /// key is held down. A key that a component gives a command it does not
-    /// declare, as a dialog does, is one answer: held on, it goes nowhere.
+    /// declare, as a dialog does, is one answer: held on, it goes nowhere. So
+    /// are Enter and Space, with or without modifiers, whoever has them: what
+    /// they do may be to send or to delete.
     pub fn repeat_shortcut(
         &mut self,
         key: crate::event::KeyCode,
@@ -1946,6 +1948,9 @@ impl ComponentTree {
             }
             return kept;
         };
+        if repeated && matches!(key, crate::event::KeyCode::Enter | crate::event::KeyCode::Space) {
+            return true;
+        }
         if let Some((declarer, id)) = answer {
             self.deliver_to(declarer, &Event::Command { id });
         }

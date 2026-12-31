@@ -1508,6 +1508,16 @@ fn a_key_that_is_held_down_answers_no_dialog() {
             assert_eq!(heard, (true, String::new()), "{key:?} with the focus in {focused:?}");
         }
     }
+    // Nor does an Enter that sends, whoever declares it, send twice.
+    let mut application = Application::new(Undoes::new(()), window());
+    let ctrl = KeyModifiers { ctrl: true, ..KeyModifiers::default() };
+    for (key, count) in [(KeyCode::Enter, "1"), (KeyCode::Space, "2")] {
+        assert!(application.handle_shortcut(WindowId::PRIMARY, key, ctrl, None));
+        for _ in 0..3 {
+            assert!(application.repeat_shortcut(WindowId::PRIMARY, key, ctrl, None), "taken");
+        }
+        assert_eq!(copies(&application), [count], "{key:?}");
+    }
     // A command's own shortcut repeats, as an undo does.
     let mut application = Application::new(Undoes::new(()), window());
     let ctrl = KeyModifiers { ctrl: true, ..KeyModifiers::default() };
@@ -1518,7 +1528,7 @@ fn a_key_that_is_held_down_answers_no_dialog() {
     assert_eq!(copies(&application), ["2"]);
 }
 
-/// Counts the undos.
+/// Counts the undos, and what Ctrl+Enter and Ctrl+Space send.
 struct Undoes(u32);
 
 impl Component for Undoes {
@@ -1540,6 +1550,9 @@ impl Component for Undoes {
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         let undo = Shortcut::ctrl(KeyCode::Character('z'));
         context.command(Command::new(SAVE, "Undo").shortcut(undo));
+        for (id, key) in [(YES, KeyCode::Enter), (NO, KeyCode::Space)] {
+            context.command(Command::new(id, "Send").shortcut(Shortcut::ctrl(key)));
+        }
         self.view()
     }
 }

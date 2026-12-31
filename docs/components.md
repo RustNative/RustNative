@@ -34,9 +34,17 @@ receives it, and nobody above does. A component that only shows a button for
 another's command, as `Dialog` does for its two, may give that command a key
 with `ComponentContext::bind_shortcut`. The key does what the button does.
 
-On Windows, GTK and in the terminal a command's own shortcut that is held down
-runs its command again and again; on Android it runs once for each press.
-Disable a command that sends or deletes while it runs.
+**Enter or Space that is held down acts once, on every host**: at a button, a
+link, a check box, a switch or a choice, and in a shortcut, such as Ctrl+Enter
+to send. A host repeats the press of a key that is held down, and what the key
+asks for may be to send or to delete. (In a text both go on typing.) A
+component that answers `Event::KeyDown` itself hears every repeat, and is not
+told that it is one. Most terminals do not tell it either:
+[tui.md](tui.md#input).
+
+Any other shortcut of a command, held down, runs it again and again on Windows,
+GTK and in the terminal, as an undo wants it; on Android it runs once for each
+press. Disable a command that sends or deletes while it runs.
 
 The dialog on top answers Enter and Escape alone, wherever the focus is; the last
 one in the tree is on top, and a `CommandPalette` is one too. No command of what

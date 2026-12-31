@@ -60,7 +60,8 @@
 //!
 //! A key that is given answers once for each press: while it is held on, it
 //! goes nowhere, so that the Enter that opened a dialog does not confirm it
-//! ([`crate::ComponentTree::repeat_shortcut`]). And Enter alone
+//! ([`crate::ComponentTree::repeat_shortcut`]). So does a shortcut of Enter or
+//! Space that a component declares, such as Ctrl+Enter to send. And Enter alone
 //! ([`Shortcut::ENTER`]) stays with the focused control beside it that answers
 //! Enter itself: a button, a link, a choice, text of several lines, what draws
 //! itself. A field of one line, a check box, a radio button and a slider leave

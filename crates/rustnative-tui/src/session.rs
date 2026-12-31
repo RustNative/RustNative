@@ -1678,6 +1678,15 @@ impl<T: Terminal> Session<T> {
         }
     }
 
+    /// Has the focused control do what `key` asks of it: once for each
+    /// press, as on every host, for a repeated one may send or delete again.
+    /// A terminal that does not say that a key repeats presses it again.
+    fn activate(&mut self, window: WindowId, key: &Key, event: Event) {
+        if key.kind != KeyKind::Repeat {
+            self.dispatch(window, event);
+        }
+    }
+
     /// The focused widget's own keys; returns whether it used the key.
     #[allow(clippy::too_many_lines, reason = "one arm per widget")]
     fn widget_key(&mut self, window: WindowId, target: NodeId, key: &Key) -> bool {
@@ -1738,7 +1747,7 @@ impl<T: Terminal> Session<T> {
         }
         match (&node.kind, &node.control) {
             (NodeKind::Button, _) if activate => {
-                self.dispatch(window, Event::Click { target });
+                self.activate(window, key, Event::Click { target });
                 true
             }
             (NodeKind::TabBar, _) => {
@@ -1760,15 +1769,15 @@ impl<T: Terminal> Session<T> {
                 }
             }
             (_, Some(Control::Checkbox { checked, .. })) if activate => {
-                self.dispatch(window, Event::Toggled { target, on: !checked });
+                self.activate(window, key, Event::Toggled { target, on: !checked });
                 true
             }
             (_, Some(Control::Toggle { on, .. })) if activate => {
-                self.dispatch(window, Event::Toggled { target, on: !on });
+                self.activate(window, key, Event::Toggled { target, on: !on });
                 true
             }
             (_, Some(Control::Radio { .. })) if activate => {
-                self.dispatch(window, Event::Toggled { target, on: true });
+                self.activate(window, key, Event::Toggled { target, on: true });
                 true
             }
             (NodeKind::Button, _) | (_, Some(Control::Radio { .. })) => {
@@ -1798,7 +1807,7 @@ impl<T: Terminal> Session<T> {
                 true
             }
             (_, Some(Control::Link { .. })) if key.code == KeyCode::Enter => {
-                self.dispatch(window, Event::Click { target });
+                self.activate(window, key, Event::Click { target });
                 true
             }
             (
@@ -1827,7 +1836,9 @@ impl<T: Terminal> Session<T> {
             (_, Some(Control::Select { options, selected })) => {
                 let count = options.len();
                 if activate || (key.code == KeyCode::ArrowDown && key.modifiers.alt) {
-                    self.open_select(window, target, *selected);
+                    if key.kind != KeyKind::Repeat {
+                        self.open_select(window, target, *selected);
+                    }
                     return true;
                 }
                 let next = match key.code {
@@ -1972,6 +1983,8 @@ impl<T: Terminal> Session<T> {
             KeyCode::End => widget.cursor = count.checked_sub(1),
             KeyCode::PageUp => widget.cursor = Some(cursor.saturating_sub(8)),
             KeyCode::PageDown => widget.cursor = Some((cursor + 8).min(count.saturating_sub(1))),
+            // The one that opened the list, held on, chooses nothing.
+            KeyCode::Enter | KeyCode::Space if key.kind == KeyKind::Repeat => {}
             KeyCode::Enter | KeyCode::Space => {
                 widget.open = false;
                 if cursor < count && Some(cursor) != *selected {

@@ -105,6 +105,15 @@ pub trait Driver {
     fn press(&mut self, _key: KeyCode, _modifiers: KeyModifiers) -> Result<(), Unsupported> {
         Err(Unsupported)
     }
+    /// Presses `key` with `modifiers`, keeps it down until the host has
+    /// repeated the press three times, and releases it.
+    ///
+    /// # Errors
+    ///
+    /// The driver cannot hold a key down on its host.
+    fn hold(&mut self, _key: KeyCode, _modifiers: KeyModifiers) -> Result<(), Unsupported> {
+        Err(Unsupported)
+    }
     /// The key of the node that has keyboard focus, read from the host.
     ///
     /// # Errors
@@ -436,6 +445,14 @@ impl Driver for HeadlessDriver {
 
     fn press(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Result<(), Unsupported> {
         self.0.press(key, modifiers);
+        Ok(())
+    }
+
+    fn hold(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Result<(), Unsupported> {
+        self.0.press(key, modifiers);
+        for _ in 0..3 {
+            self.0.hold(key, modifiers);
+        }
         Ok(())
     }
 

@@ -188,6 +188,54 @@ fn check_box_radio_and_switch_toggle_by_key_and_click() {
     assert!(terminal.text().contains("[on]  Switch"), "{}", terminal.text());
 }
 
+// Finding 7 of the hosts' second pass: a repeated press may send or delete
+// again. A key that types goes on typing.
+#[test]
+fn an_enter_or_space_that_is_held_down_acts_once() {
+    let (log, mut terminal) = launch();
+    let hold = |terminal: &mut TuiHarness, code: u32| {
+        // As a terminal tells it that reports repeats: once down, then held.
+        terminal.send(format!("\x1b[{code};1:1u").as_bytes());
+        for _ in 0..3 {
+            terminal.send(format!("\x1b[{code};1:2u").as_bytes());
+        }
+    };
+    let (enter, space) = (13, 32);
+    for (key, codes) in [
+        ("button", &[enter, space][..]),
+        ("check", &[enter, space]),
+        ("toggle", &[enter, space]),
+        ("radio-a", &[enter, space]),
+        ("link", &[enter]),
+    ] {
+        focus(&mut terminal, key);
+        for code in codes {
+            let before = common::changes(&log).len();
+            hold(&mut terminal, *code);
+            let did = common::changes(&log)[before..].to_vec();
+            assert_eq!(did.len(), 1, "`{key}`, {code}: {did:?}");
+        }
+    }
+    focus(&mut terminal, "select");
+    let before = common::changes(&log).len();
+    hold(&mut terminal, enter);
+    assert!(terminal.text().contains("┌"), "the list it opened stays open:\n{}", terminal.text());
+    press(&mut terminal, KeyCode::ArrowDown);
+    hold(&mut terminal, enter);
+    assert!(!terminal.text().contains("┌"), "and the one that chose from it opens it no more");
+    let did = common::changes(&log)[before..].to_vec();
+    assert_eq!(did.len(), 1, "{did:?}");
+    focus(&mut terminal, "notes");
+    let lines = |terminal: &TuiHarness| {
+        let value = terminal.model().value(id("notes"));
+        (value.matches('\n').count(), value.matches(' ').count())
+    };
+    let (breaks, spaces) = lines(&terminal);
+    hold(&mut terminal, enter);
+    hold(&mut terminal, space);
+    assert_eq!(lines(&terminal), (breaks + 4, spaces + 4), "a text takes each");
+}
+
 #[test]
 fn a_slider_moves_by_key_click_and_drag() {
     let (_, mut terminal) = launch();

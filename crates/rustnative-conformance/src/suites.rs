@@ -19,9 +19,10 @@ pub use input::{
     a_close_request_reaches_the_root, a_component_moves_the_focus_along_its_rows,
     a_composition_commits_into_the_field, a_disabled_or_hidden_node_takes_no_accessibility_action,
     a_disabled_or_hidden_node_takes_no_input, a_drag_reports_its_movement,
-    a_focus_move_commits_what_was_composed, a_lifecycle_change_reaches_the_root,
-    a_paste_inserts_into_the_field, a_refused_close_keeps_the_window,
-    a_resize_reaches_the_window_width, a_shortcut_reaches_its_command_before_the_focused_field,
+    a_focus_move_commits_what_was_composed, a_held_enter_or_space_acts_once,
+    a_lifecycle_change_reaches_the_root, a_paste_inserts_into_the_field,
+    a_refused_close_keeps_the_window, a_resize_reaches_the_window_width,
+    a_shortcut_reaches_its_command_before_the_focused_field,
     an_accessibility_invoke_reaches_the_node, an_arrow_key_follows_what_its_component_did,
     arrows_choose_among_radio_buttons, arrows_go_along_tabs_and_tools,
     arrows_stay_among_the_rows_in_view, composed_text_arrives_once, enter_confirms_the_dialog,
@@ -898,6 +899,7 @@ pub fn all(host: &mut impl ConformanceHost) {
     escape_closes_the_dialog_on_top(host);
     enter_confirms_the_dialog(host);
     enter_confirms_what_destroys_at_its_button_alone(host);
+    a_held_enter_or_space_acts_once(host);
     a_resize_reaches_the_window_width(host);
     a_lifecycle_change_reaches_the_root(host);
     a_close_request_reaches_the_root(host);
@@ -940,6 +942,7 @@ pub const NAMES: &[&str] = &[
     "escape_closes_the_dialog_on_top",
     "enter_confirms_the_dialog",
     "enter_confirms_what_destroys_at_its_button_alone",
+    "a_held_enter_or_space_acts_once",
     "a_resize_reaches_the_window_width",
     "a_lifecycle_change_reaches_the_root",
     "a_close_request_reaches_the_root",
