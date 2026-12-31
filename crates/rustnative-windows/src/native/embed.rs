@@ -145,7 +145,9 @@ impl<'a> ExternalLoop<'a> {
         run: impl FnOnce(&mut Self) -> R,
     ) -> Result<R, Error> {
         let mut guest = Self::start(application, parent)?;
-        Ok(run(&mut guest))
+        let answer = run(&mut guest);
+        guest.finish()?;
+        Ok(answer)
     }
 
     fn start(application: &'a mut Application, parent: HWND) -> Result<Self, Error> {
@@ -169,15 +171,43 @@ impl<'a> ExternalLoop<'a> {
     ///
     /// # Errors
     ///
-    /// The store refused the application's last state; or this was called
-    /// from inside one of the application's own callbacks, and nothing is
-    /// closed.
+    /// The store refused the application's last state; or a component panicked
+    /// as it heard of the end, which [`Self::error`] says too unless something
+    /// had failed before; or this was called from inside one of the
+    /// application's own callbacks, and nothing is closed.
     pub fn close(&mut self) -> Result<(), ServiceError> {
         if self.run.is_some() && super::context::busy() {
             return Err(ServiceError::new("closed from inside a callback of the application"));
         }
         self.failed = self.error();
-        self.run.take().map_or(Ok(()), Run::end)
+        let Some(run) = self.run.take() else { return Ok(()) };
+        let panicked = matches!(self.failed, Some(Error::ComponentPanicked { .. }));
+        run.end(panicked).unwrap_or_else(|again| {
+            let said = format!("a component panicked as it heard of the end: {again}");
+            self.failed.get_or_insert(super::message_loop::failure(again));
+            Err(ServiceError::new(said))
+        })
+    }
+
+    /// Closes it as the host's closure returns, unless the host has.
+    ///
+    /// # Errors
+    ///
+    /// A component panicked as it heard of the end, and nothing had failed
+    /// before, which the host could ask for.
+    fn finish(&mut self) -> Result<(), Error> {
+        if self.run.is_none() {
+            return Ok(());
+        }
+        let known = self.error().is_some();
+        let saved = self.close();
+        match self.failed.take() {
+            Some(error) if !known => Err(error),
+            _ => {
+                best_effort(saved.is_ok(), "flush_state(exit)", "unsaved state is lost");
+                Ok(())
+            }
+        }
     }
 
     /// Offers `message`, just retrieved by the host's loop. Returns `true`
@@ -274,7 +304,10 @@ impl<'a> EmbeddedRoot<'a> {
             return Err(Error::windows_api("IsWindow(embed parent)"));
         }
         let mut root = Self { host: ExternalLoop::start(application, parent)? };
-        Ok(run(&mut root))
+        let answer = run(&mut root);
+        root.hide();
+        root.host.finish()?;
+        Ok(answer)
     }
 
     /// The framework's root window: a child of the host's window.
@@ -503,6 +536,7 @@ mod tests {
             self.view()
         }
         fn update(&mut self, event: Event) {
+            assert!(!matches!(event, Event::DeepLink { .. }), "a link it cannot follow");
             if let Event::Lifecycle(lifecycle) = event {
                 self.heard.borrow_mut().push(lifecycle);
                 CONTAINED.set(rustnative_core::panic::entry_contains());
@@ -553,6 +587,78 @@ mod tests {
             let saved = store.load("main#text").unwrap().map(String::from_utf8);
             let draft = "\"written at the end\"".to_owned();
             assert_eq!(saved, Some(Ok(draft)), "{how}: what it wrote in answer is kept");
+        }
+    }
+
+    /// Has the [`Draft`] in `window` panic, as in answer to anything it hears.
+    fn fail(window: HWND) {
+        super::super::single_instance::deliver_later("draft://nowhere".to_owned());
+        let link = super::super::single_instance::WM_FRAMEWORK_DEEP_LINK;
+        // SAFETY: a live window of this thread, and a message of the
+        // framework's own without pointers.
+        unsafe { SendMessageW(window, link, 0, 0) };
+    }
+
+    /// Catches: `run`, or a host's program, unwound by a component that
+    /// panics as it is told of the end; the first failure lost to that second
+    /// one; and one that panics only then taken for an end in order.
+    // Found by reading, in a second pass over the hosts.
+    #[test]
+    fn a_panic_in_answer_to_the_end_never_unwinds_the_run_and_its_first_failure_stays() {
+        let _lock = super::super::harness::exclusive();
+        let host = super::super::test_support::TestWindow::top_level_class();
+        for how in ["run", "a host's loop", "a host's window", "a host that closes it"] {
+            for (fails, again) in [(true, false), (true, true), (false, true)] {
+                let case = format!("{how}, fails: {fails}, panics at the end: {again}");
+                let store = MemoryStateStore::new();
+                let heard = Rc::default();
+                let mut application = Application::with_services(
+                    Draft::new(Rc::clone(&heard)),
+                    Window::new("draft", Size::new(200, 100)),
+                    Services::default().with_state_store(Arc::new(store.clone())),
+                );
+                let platform = crate::WindowsPlatform::new();
+                FAILS.set(again);
+                let ended = catch_unwind(AssertUnwindSafe(|| match how {
+                    "run" => {
+                        let ready = super::super::prepare(&application, None, None)?.unwrap();
+                        let link = fails.then(|| "draft://nowhere".to_owned());
+                        if !fails {
+                            post_quit(0);
+                        }
+                        super::super::run_application(&mut application, ready, link)
+                    }
+                    "a host's window" => platform
+                        .embed(host.hwnd, &mut application, |root| {
+                            if fails {
+                                fail(root.hwnd());
+                            }
+                            root.error()
+                        })?
+                        .map_or(Ok(()), Err),
+                    _ => platform
+                        .with_external(&mut application, |guest| {
+                            if fails {
+                                fail(guest.primary().unwrap());
+                            }
+                            if how == "a host that closes it" {
+                                let closed = guest.close();
+                                assert_eq!(closed.is_err(), again, "{case}: {closed:?}");
+                            }
+                            guest.error()
+                        })?
+                        .map_or(Ok(()), Err),
+                }));
+                FAILS.set(false);
+                let first = if fails { "a link it cannot follow" } else { "the component's own" };
+                let ended = ended.unwrap_or_else(|_| panic!("{case}: unwound"));
+                assert!(
+                    matches!(&ended, Err(Error::ComponentPanicked { message, .. }) if message == first),
+                    "{case}: {ended:?}"
+                );
+                assert_eq!(*heard.borrow(), [Lifecycle::Terminating], "{case}: told once");
+                assert!(store.load("main#text").unwrap().is_some(), "{case}: its draft is kept");
+            }
         }
     }
 

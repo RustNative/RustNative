@@ -412,6 +412,9 @@ pub const PARTS: &[Part] = &[
                  `Lifecycle::Resuming`",
             ),
             find(&[Code("Lifecycle::Terminating")], "in a terminal no input comes after it"),
+            ask(
+                "on Windows and GTK a panic in answer to `Lifecycle::Terminating` is returned by `run`",
+            ),
         ],
     },
     Part {

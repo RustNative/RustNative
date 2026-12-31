@@ -161,6 +161,12 @@ pub(crate) fn run_application(
     });
     // Destroys any window still open, drops what was postponed for it, and
     // tells the application.
-    drop(run);
+    let panicked = matches!(failure, Some(Error::ComponentPanicked { .. }));
+    match run.end(panicked) {
+        Ok(saved) => best_effort(saved.is_ok(), "flush_state(exit)", "unsaved state is lost"),
+        Err(again) => {
+            failure.get_or_insert(super::message_loop::failure(again));
+        }
+    }
     failure.map_or(Ok(()), Err)
 }

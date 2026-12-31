@@ -418,13 +418,19 @@ impl Backend {
         self.error.borrow_mut().take()
     }
 
+    /// Whether the run has failed so far, and by an error that `is` this.
+    pub(crate) fn failed(&self, is: impl FnOnce(&Error) -> bool) -> bool {
+        self.error.borrow().as_ref().is_some_and(is)
+    }
+
     /// Ends the run as the last window closing would (a scripted startup,
     /// `perf::ends_when_interactive`).
     pub(crate) fn quit(&self) {
         self.finish(None);
     }
 
-    fn finish(&self, error: Option<Error>) {
+    /// Ends the run, by `error` unless something had failed before.
+    pub(crate) fn finish(&self, error: Option<Error>) {
         if let Some(error) = error {
             self.error.borrow_mut().get_or_insert(error);
         }

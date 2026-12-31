@@ -22,6 +22,9 @@ use crate::desktop::fake_bus::{FakeService, Object};
 
 type Seen = Rc<RefCell<Vec<Lifecycle>>>;
 
+/// A link at which a [`Draft`] panics.
+const NOWHERE: &str = "draft://nowhere";
+
 thread_local! {
     /// What to look at from inside the first draft that hears `Suspending`.
     static AT_SUSPENDING: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
@@ -58,6 +61,8 @@ impl Component for Draft {
         node
     }
     fn update(&mut self, event: Event) {
+        let nowhere = matches!(&event, Event::DeepLink { url } if url == NOWHERE);
+        assert!(!nowhere, "a link it cannot follow");
         // Something the person does, which is not written at once.
         if let (Event::DeepLink { .. }, Some(value)) = (&event, &self.value) {
             value.update(|value| *value += 1);
@@ -832,6 +837,93 @@ fn an_application_run_by_a_host_hears_of_its_end_and_its_draft_is_saved() {
             }
             assert_eq!(*seen.borrow(), [Lifecycle::Terminating], "{how}: told once");
             assert_eq!(saved(&store).as_deref(), Some("1"), "{how}: its answer is kept");
+        }
+    });
+}
+
+// Found by reading, in a second pass over the hosts: such a panic unwound
+// `run`, and the failure that had ended it was lost.
+#[test]
+fn a_panic_in_answer_to_the_end_never_unwinds_the_run_and_its_first_failure_stays() {
+    on_gtk(|| {
+        let platform = crate::LinuxPlatform::new();
+        let fail = || {
+            let url = NOWHERE.to_owned();
+            super::backend::post(super::backend::Work::Event(
+                WindowId::PRIMARY,
+                Event::DeepLink { url },
+            ));
+        };
+        let hosts = ["a host's loop", "a host's widget", "a host that closes it", "one that asks"];
+        for how in ["run"].into_iter().chain(hosts) {
+            for (fails, again) in [(true, false), (true, true), (false, true)] {
+                let case = format!("{how}, fails: {fails}, panics at the end: {again}");
+                let seen = Seen::default();
+                let store = MemoryStateStore::new();
+                let mut application = draft(&seen, &store);
+                FAILS.set(again);
+                let run = || match how {
+                    "run" => {
+                        let options = crate::toolkit::RunOptions {
+                            launch_url: fails.then(|| NOWHERE.to_owned()),
+                            app_id: None,
+                        };
+                        if !fails {
+                            glib::timeout_add_local_once(
+                                Duration::from_millis(100),
+                                crate::gtk::callbacks::callback!(
+                                    "test quit",
+                                    None,
+                                    || (),
+                                    move || super::backend::current().expect("it runs").quit()
+                                ),
+                            );
+                        }
+                        let ready = super::app::prepare(&application, &options)?.expect("alone");
+                        let session = crate::desktop::Session::detect();
+                        super::app::run_application(&mut application, ready, &options, &session)
+                    }
+                    "a host's widget" => platform
+                        .embed(&mut application, |root| {
+                            if fails {
+                                fail();
+                            }
+                            root.take_error()
+                        })?
+                        .map_or(Ok(()), Err),
+                    _ => platform
+                        .with_external(&mut application, |guest| {
+                            if fails {
+                                fail();
+                            }
+                            // Taken before the end, it is the host's already.
+                            let asked = (how == "one that asks").then(|| guest.take_error());
+                            if how != "a host's loop" {
+                                let closed = guest.close();
+                                assert_eq!(closed.is_err(), again, "{case}: {closed:?}");
+                            }
+                            match asked.flatten() {
+                                Some(first) => {
+                                    let more = guest.take_error();
+                                    assert!(more.is_none(), "{case}: {more:?}");
+                                    Some(first)
+                                }
+                                None => guest.take_error(),
+                            }
+                        })?
+                        .map_or(Ok(()), Err),
+                };
+                let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+                FAILS.set(false);
+                let first = if fails { "a link it cannot follow" } else { "the component's own" };
+                let ended = ended.unwrap_or_else(|_| panic!("{case}: unwound"));
+                assert!(
+                    matches!(&ended, Err(crate::Error::ComponentPanicked { message }) if message == first),
+                    "{case}: {ended:?}"
+                );
+                assert_eq!(*seen.borrow(), [Lifecycle::Terminating], "{case}: told once");
+                assert_eq!(saved(&store).as_deref(), Some("1"), "{case}: its answer is kept");
+            }
         }
     });
 }

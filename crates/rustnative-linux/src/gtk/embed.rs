@@ -30,6 +30,10 @@ use rustnative_core::{Application, ServiceError, WindowId};
 use super::backend::{Backend, Running};
 use crate::Error;
 
+/// What fails, and what that means, where only the log can say so.
+const SAVING: &str = "saving the embedded application's final state";
+const LOST: &str = "its last changes are lost";
+
 /// The application running under the host's main loop. Lent to the closure
 /// given to [`crate::LinuxPlatform::with_external`] for as long as it runs.
 pub struct ExternalLoop<'a> {
@@ -38,6 +42,9 @@ pub struct ExternalLoop<'a> {
     /// flush (`super::lifecycle`).
     inhibitor: super::lifecycle::Inhibitor,
     closed: bool,
+    /// Whether the host took the panic that ended the application
+    /// ([`Self::take_error`]).
+    panicked: bool,
     _application: PhantomData<&'a mut Application>,
 }
 
@@ -55,7 +62,9 @@ impl<'a> ExternalLoop<'a> {
         run: impl FnOnce(&mut Self) -> R,
     ) -> Result<R, Error> {
         let mut guest = Self::start(application, false)?;
-        Ok(run(&mut guest))
+        let answer = run(&mut guest);
+        guest.finish()?;
+        Ok(answer)
     }
 
     fn start(application: &'a mut Application, embedded: bool) -> Result<Self, Error> {
@@ -74,7 +83,8 @@ impl<'a> ExternalLoop<'a> {
         });
         // Dropping the guest on failure detaches it.
         let inhibitor = backend.enter(|registry| registry.lifecycle_watchers().inhibitor());
-        let guest = Self { backend, inhibitor, closed: false, _application: PhantomData };
+        let guest =
+            Self { backend, inhibitor, closed: false, panicked: false, _application: PhantomData };
         started?;
         guest.backend.drain();
         Ok(guest)
@@ -90,7 +100,9 @@ impl<'a> ExternalLoop<'a> {
 
     /// The failure that ended the application, if one did.
     pub fn take_error(&mut self) -> Option<Error> {
-        self.backend.take_error()
+        let error = self.backend.take_error();
+        self.panicked |= matches!(error, Some(Error::ComponentPanicked { .. }));
+        error
     }
 
     /// Closes the application now: its windows go, it hears
@@ -101,7 +113,9 @@ impl<'a> ExternalLoop<'a> {
     ///
     /// # Errors
     ///
-    /// The store refused the application's last state.
+    /// The store refused the application's last state; or a component panicked
+    /// as it heard of the end, which [`Self::take_error`] says too unless
+    /// something had failed before.
     pub fn close(&mut self) -> Result<(), ServiceError> {
         if std::mem::replace(&mut self.closed, true) {
             return Ok(());
@@ -109,24 +123,52 @@ impl<'a> ExternalLoop<'a> {
         self.backend.detach();
         // State is on disk before the borrow of the application ends, and
         // before the system may go on.
-        let flushed = self.backend.enter(|registry| {
-            registry.with_application(|application| {
-                application.lifecycle(rustnative_core::Lifecycle::Terminating)
+        let panicked = self.panicked
+            || self.backend.failed(|error| matches!(error, Error::ComponentPanicked { .. }));
+        let contains = panicked || std::thread::panicking();
+        let told = rustnative_core::panic::guarded("the end of the run", contains, || {
+            self.backend.enter(|registry| {
+                registry.with_application(|application| {
+                    application.lifecycle(rustnative_core::Lifecycle::Terminating)
+                })
             })
         });
         // Its host may carry on for as long as it likes (re-review R2).
         drop(self.inhibitor.hand_over());
-        flushed
+        told.unwrap_or_else(|again| {
+            let said = format!("a component panicked as it heard of the end: {again}");
+            if !panicked {
+                self.backend.finish(Some(Error::ComponentPanicked { message: again.message }));
+            }
+            Err(ServiceError::new(said))
+        })
+    }
+
+    /// Closes it as the host's closure returns, unless the host has.
+    ///
+    /// # Errors
+    ///
+    /// A component panicked as it heard of the end, and nothing had failed
+    /// before, which the host could ask for.
+    fn finish(&mut self) -> Result<(), Error> {
+        if self.closed {
+            return Ok(());
+        }
+        let known = self.panicked || self.backend.failed(|_| true);
+        let saved = self.close();
+        match self.backend.take_error() {
+            Some(error) if !known => Err(error),
+            _ => {
+                super::best_effort(saved, SAVING, LOST);
+                Ok(())
+            }
+        }
     }
 }
 
 impl Drop for ExternalLoop<'_> {
     fn drop(&mut self) {
-        super::best_effort(
-            self.close(),
-            "saving the embedded application's final state",
-            "its last changes are lost",
-        );
+        super::best_effort(self.close(), SAVING, LOST);
     }
 }
 
@@ -147,7 +189,10 @@ impl<'a> EmbeddedRoot<'a> {
         run: impl FnOnce(&mut Self) -> R,
     ) -> Result<R, Error> {
         let mut root = Self::start(application)?;
-        Ok(run(&mut root))
+        let answer = run(&mut root);
+        root.unparent();
+        root.guest.finish()?;
+        Ok(answer)
     }
 
     fn start(application: &'a mut Application) -> Result<Self, Error> {
@@ -190,7 +235,7 @@ impl<'a> EmbeddedRoot<'a> {
     ///
     /// # Errors
     ///
-    /// The store refused the application's last state.
+    /// As there.
     pub fn close(&mut self) -> Result<(), ServiceError> {
         self.unparent();
         self.guest.close()

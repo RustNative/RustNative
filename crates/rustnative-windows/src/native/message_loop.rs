@@ -637,9 +637,13 @@ pub(crate) fn start(contains: bool, registry: &super::runtime::OwnedRegistry) ->
     rustnative_core::panic::guarded("start", contains, || {
         registry.with(super::runtime::WindowRegistry::sync).ok_or(Error::Reentered)?
     })
-    .unwrap_or_else(|panicked| {
-        Err(Error::ComponentPanicked { message: panicked.message, context: NativeContext::none() })
-    })
+    .unwrap_or_else(|panicked| Err(failure(panicked)))
+}
+
+/// The failure of a run that `panicked` ended with no window of its own to
+/// name: before the first one, or after the last.
+pub(crate) fn failure(panicked: rustnative_core::panic::Panicked) -> Error {
+    Error::ComponentPanicked { message: panicked.message, context: NativeContext::none() }
 }
 
 /// Whether `application`'s panic policy contains a panic in its primary

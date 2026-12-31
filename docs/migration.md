@@ -465,6 +465,10 @@ The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
   not again after a stop and `fg`. Listen to `Lifecycle::Resuming` for that. After
   `Lifecycle::Terminating` a component hears no more input, unless it keeps its
   window open (`WindowRequests::keep_open`).
+- **A component that panics as it hears `Lifecycle::Terminating`**, on Windows and
+  GTK, no longer unwinds `run`, `with_external` or `embed`: they return
+  `Error::ComponentPanicked`, or what had failed before. After a `close` of your
+  own, `close` says so, and `error` (Windows) or `take_error` (GTK).
 
 ### How a page looks
 

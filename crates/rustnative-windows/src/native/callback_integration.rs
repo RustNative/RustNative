@@ -15,14 +15,18 @@ use super::harness::NativeHarness;
 
 const APP_ID: &str = "dev.rustnative.callbacks";
 
-/// Panics on a click, to drive a window procedure's guard.
-struct Exploder;
+/// Panics on a click, to drive a window procedure's guard, and on whatever it
+/// is told once it is given a link.
+#[derive(Default)]
+struct Exploder {
+    failing: bool,
+}
 
 impl Component for Exploder {
     type Props = ();
     type Message = ();
     fn new((): ()) -> Self {
-        Self
+        Self::default()
     }
     fn props(&self) -> &() {
         &()
@@ -32,9 +36,9 @@ impl Component for Exploder {
         Node::button("boom", "Boom")
     }
     fn update(&mut self, event: Event) {
-        if let Event::Click { .. } = event {
-            panic!("a callback panicked on purpose");
-        }
+        self.failing |= matches!(event, Event::DeepLink { .. });
+        let fails = self.failing || matches!(event, Event::Click { .. });
+        assert!(!fails, "a callback panicked on purpose");
     }
 }
 
@@ -45,7 +49,8 @@ fn is_child() -> bool {
 /// Clicks the panicking button twice under `policy`, with crash capture on.
 fn click_twice_under(policy: PanicPolicy) {
     crate::crash::install(APP_ID, "1.0.0");
-    let mut application = Application::new(Exploder, Window::new("callbacks", Size::new(320, 200)));
+    let mut application =
+        Application::new(Exploder::default(), Window::new("callbacks", Size::new(320, 200)));
     application.set_panic_policy(policy);
     // SAFETY: `application` outlives `harness`.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
@@ -67,6 +72,19 @@ fn child_panics_in_a_callback_it_does_not_contain() {
     if is_child() {
         click_twice_under(PanicPolicy::Terminate);
     }
+}
+
+#[test]
+fn child_panics_and_panics_again_as_its_run_ends() {
+    if !is_child() {
+        return;
+    }
+    crate::crash::install(APP_ID, "1.0.0");
+    let mut application =
+        Application::new(Exploder::default(), Window::new("callbacks", Size::new(320, 200)));
+    let ready = super::prepare(&application, None, None).unwrap().unwrap();
+    let ended = super::run_application(&mut application, ready, Some("boom://now".to_owned()));
+    assert!(matches!(ended, Err(crate::Error::ComponentPanicked { .. })), "{ended:?}");
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -131,4 +149,16 @@ fn a_callback_panic_that_ends_the_run_leaves_one_crash_report() {
     assert_eq!(reports.len(), 1, "{reports:#?}");
     assert!(!reports[0].contained, "{:#?}", reports[0]);
     assert!(reports[0].dump.is_some(), "a crash has its dump: {:#?}", reports[0]);
+}
+
+// Found by reading, in a second pass over the hosts.
+#[test]
+fn a_panic_that_ends_the_run_and_one_at_its_end_leave_one_crash_report() {
+    let reports = reports_of("child_panics_and_panics_again_as_its_run_ends");
+    let (contained, crashes): (Vec<_>, Vec<_>) =
+        reports.iter().partition(|report| report.contained);
+    assert_eq!(crashes.len(), 1, "{reports:#?}");
+    assert!(crashes[0].message.contains("window_proc"), "the first: {reports:#?}");
+    assert_eq!(contained.len(), 1, "{reports:#?}");
+    assert!(contained[0].message.contains("the end of the run"), "{reports:#?}");
 }

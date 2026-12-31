@@ -155,12 +155,21 @@ pub(crate) fn run_application(
     }
     drop(backend);
     // Every window is gone: the application is terminating. State is
-    // flushed whether the loop ended cleanly or not.
-    super::best_effort(
-        application.lifecycle(rustnative_core::Lifecycle::Terminating),
-        "flushing state at exit",
-        "the last changes are lost",
-    );
+    // flushed whether the loop ended cleanly or not, and also where a
+    // component panics in answer, which is the failure of the run only if
+    // it had none.
+    let panicked = matches!(failure, Some(Error::ComponentPanicked { .. }));
+    let told = rustnative_core::panic::guarded("the end of the run", panicked, || {
+        application.lifecycle(rustnative_core::Lifecycle::Terminating)
+    });
+    match told {
+        Ok(saved) => {
+            super::best_effort(saved, "flushing state at exit", "the last changes are lost");
+        }
+        Err(again) => {
+            failure.get_or_insert(Error::ComponentPanicked { message: again.message });
+        }
+    }
     drop(inhibitor);
     drop(signals);
     failure.map_or(Ok(()), Err)

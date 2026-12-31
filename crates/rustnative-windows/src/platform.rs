@@ -73,7 +73,7 @@ impl WindowsPlatform {
     ///
     /// `parent` is not a window, the root cannot be created, or this was
     /// called from inside one of this backend's own callbacks
-    /// ([`Error::Reentered`]).
+    /// ([`Error::Reentered`]). After `run`: as [`Self::with_external`].
     #[cfg(windows)]
     pub fn embed<'a, R>(
         &self,
@@ -143,7 +143,10 @@ impl WindowsPlatform {
     /// # Errors
     ///
     /// A window cannot be created, or this was called from inside one of
-    /// this backend's own callbacks ([`Error::Reentered`]).
+    /// this backend's own callbacks ([`Error::Reentered`]). After `run`: a
+    /// component panicked as it heard of the end
+    /// ([`Error::ComponentPanicked`]), where nothing had failed before and
+    /// `run` had not closed the application itself.
     #[cfg(windows)]
     pub fn with_external<'a, R>(
         &self,

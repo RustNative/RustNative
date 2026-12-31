@@ -954,17 +954,20 @@ impl<'a> Run<'a> {
         Ok(Self { registry, ending: Ending { application, told: false, _borrowed: PhantomData } })
     }
 
-    /// Ends it now, for one who has to know whether its state was written.
-    ///
-    /// # Errors
-    ///
-    /// The store refused the application's last state.
-    pub(crate) fn end(self) -> Result<(), rustnative_core::ServiceError> {
+    /// Ends it now, for one who can tell what became of that. `failed` says
+    /// whether a panic of the application's ended it: one more, as it is told,
+    /// is then contained and no crash of its own.
+    pub(crate) fn end(self, failed: bool) -> Told {
         let Self { registry, mut ending } = self;
         drop(registry);
-        ending.tell()
+        ending.tell(failed)
     }
 }
+
+/// What became of telling the application that it ends: whether the store took
+/// its last state, unless a component panicked in answer.
+pub(crate) type Told =
+    Result<Result<(), rustnative_core::ServiceError>, rustnative_core::panic::Panicked>;
 
 /// Tells the application that it ends, once its windows are gone.
 struct Ending<'a> {
@@ -974,30 +977,34 @@ struct Ending<'a> {
 }
 
 impl Ending<'_> {
-    /// Tells it once, however often this is called.
-    fn tell(&mut self) -> Result<(), rustnative_core::ServiceError> {
+    /// Tells it once, however often this is called. `contains` is
+    /// [`rustnative_core::panic::guarded`]'s.
+    fn tell(&mut self, contains: bool) -> Told {
         // Torn down inside a callback, which has the application
         // (`OwnedRegistry`'s own drop), it is not told.
         if std::mem::replace(&mut self.told, true) || super::context::busy() {
-            return Ok(());
+            return Ok(Ok(()));
         }
         // State is flushed, and components told, whether the loop ended
         // cleanly or not, so a failure elsewhere does not also lose what the
-        // person was doing.
+        // person was doing. A component that panics in answer ends nothing
+        // more: the state is written all the same (`Application::lifecycle`),
+        // and whoever ran the application gets its first failure.
         // SAFETY: the application is borrowed for `'a`, which has not ended;
         // the registry, and every runtime with a copy of this reference, was
         // dropped before this (`Run`'s field order and `Run::end`), and no
         // callback has it.
-        unsafe {
+        rustnative_core::panic::guarded("the end of the run", contains, || unsafe {
             self.application
                 .with(|application| application.lifecycle(rustnative_core::Lifecycle::Terminating))
-        }
+        })
     }
 }
 
 impl Drop for Ending<'_> {
     fn drop(&mut self) {
-        best_effort(self.tell().is_ok(), "flush_state(exit)", "unsaved state is lost");
+        let told = self.tell(std::thread::panicking());
+        best_effort(matches!(told, Ok(Ok(()))), "flush_state(exit)", "unsaved state is lost");
     }
 }
 

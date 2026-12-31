@@ -77,7 +77,10 @@ impl LinuxPlatform {
     /// # Errors
     ///
     /// There is no display, the first windows could not be realized, or
-    /// another application is already running on this thread.
+    /// another application is already running on this thread. After `run`: a
+    /// component panicked as it heard of the end
+    /// ([`Error::ComponentPanicked`]), where nothing had failed before and
+    /// `run` had not closed the application itself.
     pub fn with_external<'a, R>(
         &self,
         application: &'a mut Application,

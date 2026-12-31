@@ -1386,6 +1386,46 @@ fn child_ends_on_a_gtk_callback_panic() {
     panic_in_callbacks_under(rustnative_core::PanicPolicy::Terminate);
 }
 
+/// Panics at every event it is told.
+struct Failing;
+
+impl Component for Failing {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("failing", "Failing")
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::DeepLink { .. } | Event::Lifecycle(_) = event {
+            panic!("it panics at {event:?}");
+        }
+    }
+}
+
+#[test]
+fn child_panics_and_panics_again_as_its_run_ends() {
+    let Some(directory) = std::env::var_os(CRASH_DIRECTORY) else { return };
+    rustnative_core::crash::install_in(directory.into(), "1.0.0")
+        .expect("the parent names a private directory");
+    on_gtk(|| {
+        let mut application =
+            Application::new(Failing::new(()), Window::new("Panic", Size::new(200, 100)));
+        let options =
+            crate::toolkit::RunOptions { launch_url: Some("panic://now".to_owned()), app_id: None };
+        let ready = super::app::prepare(&application, &options).expect("a display").expect("alone");
+        let session = crate::desktop::Session::detect();
+        let ended = super::app::run_application(&mut application, ready, &options, &session);
+        assert!(matches!(ended, Err(crate::Error::ComponentPanicked { .. })), "{ended:?}");
+    });
+}
+
 /// Set in the child below, which has no display.
 const NO_DISPLAY: &str = "RUSTNATIVE_TEST_NO_DISPLAY";
 
@@ -1557,6 +1597,18 @@ fn a_gtk_callback_panic_that_ends_the_run_leaves_one_crash_report() {
     let reports = reports_of("child_ends_on_a_gtk_callback_panic");
     assert_eq!(reports.len(), 1, "{reports:#?}");
     assert!(!reports[0].contained, "{:#?}", reports[0]);
+}
+
+// Found by reading, in a second pass over the hosts.
+#[test]
+fn a_panic_that_ends_the_run_and_one_at_its_end_leave_one_crash_report() {
+    let reports = reports_of("child_panics_and_panics_again_as_its_run_ends");
+    let (contained, crashes): (Vec<_>, Vec<_>) =
+        reports.iter().partition(|report| report.contained);
+    assert_eq!(crashes.len(), 1, "{reports:#?}");
+    assert!(crashes[0].message.contains("DeepLink"), "the first: {reports:#?}");
+    assert_eq!(contained.len(), 1, "{reports:#?}");
+    assert!(contained[0].message.contains("the end of the run"), "{reports:#?}");
 }
 
 // N1 (U07 re-review): `CloseWindow` closes the window whose widget
