@@ -125,8 +125,6 @@ fn the_gaps_are_exactly_these() {
         GAPS.iter().map(|gap| (gap.backend, gap.suite, gap.kind)).collect();
     let pinned = [
         ("android", "a_composition_commits_into_the_field", Kind::Platform),
-        ("android", "a_held_enter_or_space_acts_once", Kind::Unwritten),
-        ("android", "a_key_that_is_held_down_says_so", Kind::Unwritten),
         ("android", "an_arrow_key_follows_what_its_component_did", Kind::Platform),
         ("android", "arrows_choose_among_radio_buttons", Kind::Platform),
         ("android", "arrows_go_along_tabs_and_tools", Kind::Platform),

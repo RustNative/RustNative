@@ -39,8 +39,6 @@ methods").
 | Backend | Suite | Kind | Why, and what closes it |
 | --- | --- | --- | --- |
 | android | `a_composition_commits_into_the_field` | platform | an Android keyboard composes every word it types, and the field reports each step as its text (`TextWatcher`): holding the change back until the commit would keep live text from the component |
-| android | `a_held_enter_or_space_acts_once` | unwritten | the driver has no `hold`: press the key with `RnActivity`'s own events, whose `getRepeatCount` counts the repeats, as `strike` in `device_tests/input.rs` does |
-| android | `a_key_that_is_held_down_says_so` | unwritten | the driver has no `hold` (`a_held_enter_or_space_acts_once`) |
 | android | `an_arrow_key_follows_what_its_component_did` | platform | Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`) |
 | android | `arrows_choose_among_radio_buttons` | platform | Android moves the focus itself, by place and without choosing, among radio buttons as among any views (its own `RadioGroup` does too), and chooses with Enter or a tap |
 | android | `arrows_go_along_tabs_and_tools` | platform | Android moves the focus itself, by place and without choosing, among the buttons of a bar as among any views, each a stop of Tab (`arrows_choose_among_radio_buttons`) |

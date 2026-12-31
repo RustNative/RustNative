@@ -1351,13 +1351,11 @@ impl Driver for AndroidDriver<'_> {
         if arrow && !self.has_read_only_radio() && !self.goes_along_rows(key, modifiers) {
             return Err(Unsupported);
         }
-        let meta = if modifiers.shift { META_SHIFT_ON } else { 0 }
-            | if modifiers.ctrl { META_CTRL_ON } else { 0 }
-            | if modifiers.alt { META_ALT_ON } else { 0 };
+        let meta = meta_state(modifiers);
         let activity = super::harness::test_activity();
         let mut consumed = false;
         for action in [0, 1] {
-            consumed |= self.key_event(&activity, action, code, meta);
+            consumed |= self.key_event(&activity, action, code, 0, meta);
         }
         let direction = match key {
             KeyCode::Tab if modifiers.shift => Some(FOCUS_BACKWARD),
@@ -1388,6 +1386,18 @@ impl Driver for AndroidDriver<'_> {
             assert!(moved || focused.is_some(), "{key:?} focused something");
             self.harness.pump();
         }
+        Ok(())
+    }
+
+    // Android sends the press of a held key again and again, with a count.
+    fn hold(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Result<(), Unsupported> {
+        let code = key_code(key).ok_or(Unsupported)?;
+        let meta = meta_state(modifiers);
+        let activity = super::harness::test_activity();
+        for repeat in 0..=3 {
+            self.key_event(&activity, 0, code, repeat, meta);
+        }
+        self.key_event(&activity, 1, code, 0, meta);
         Ok(())
     }
 
@@ -1584,7 +1594,7 @@ impl Driver for AndroidDriver<'_> {
                 // focus.
                 let code = key_code(KeyCode::Character(character)).ok_or(Unsupported)?;
                 for action in [0, 1] {
-                    self.key_event(&view, action, code, 0);
+                    self.key_event(&view, action, code, 0, 0);
                 }
             }
         }
@@ -1635,6 +1645,7 @@ const KEYCODE_TAB: i32 = 61;
 const KEYCODE_SPACE: i32 = 62;
 const KEYCODE_ENTER: i32 = 66;
 const KEYCODE_ESCAPE: i32 = 111;
+const KEYCODE_F2: i32 = 132;
 // `MotionEvent` actions and its first button.
 const ACTION_DOWN: i32 = 0;
 const ACTION_UP: i32 = 1;
@@ -1652,6 +1663,13 @@ const FOCUS_FORWARD: i32 = 2;
 const FOCUS_RIGHT: i32 = 66;
 const FOCUS_DOWN: i32 = 130;
 
+/// `modifiers` as a `KeyEvent` has them.
+fn meta_state(modifiers: KeyModifiers) -> i32 {
+    (if modifiers.shift { META_SHIFT_ON } else { 0 })
+        | if modifiers.ctrl { META_CTRL_ON } else { 0 }
+        | if modifiers.alt { META_ALT_ON } else { 0 }
+}
+
 /// The code of `key`, one of those the suites press.
 fn key_code(key: KeyCode) -> Option<i32> {
     match key {
@@ -1659,6 +1677,7 @@ fn key_code(key: KeyCode) -> Option<i32> {
         KeyCode::Enter => Some(KEYCODE_ENTER),
         KeyCode::Space => Some(KEYCODE_SPACE),
         KeyCode::Escape => Some(KEYCODE_ESCAPE),
+        KeyCode::Function(2) => Some(KEYCODE_F2),
         KeyCode::ArrowUp => Some(KEYCODE_DPAD_UP),
         KeyCode::ArrowDown => Some(KEYCODE_DPAD_DOWN),
         KeyCode::ArrowRight => Some(KEYCODE_DPAD_RIGHT),
@@ -1671,9 +1690,9 @@ fn key_code(key: KeyCode) -> Option<i32> {
 }
 
 impl AndroidDriver<'_> {
-    /// Hands `target`, an activity or a view, a key going down (0) or up
-    /// (1); whether it took it.
-    fn key_event(&self, target: &JavaRef, action: i32, code: i32, meta: i32) -> bool {
+    /// Hands `target`, an activity or a view, a key going down (0), for the
+    /// `repeat`th time after the first, or up (1); whether it took it.
+    fn key_event(&self, target: &JavaRef, action: i32, code: i32, repeat: i32, meta: i32) -> bool {
         let event = new_object(
             "android/view/KeyEvent",
             "(JJIIII)V",
@@ -1682,7 +1701,7 @@ impl AndroidDriver<'_> {
                 Arg::Long(0),
                 Arg::Int(action),
                 Arg::Int(code),
-                Arg::Int(0),
+                Arg::Int(repeat),
                 Arg::Int(meta),
             ],
         );

@@ -50,18 +50,6 @@ pub const GAPS: &[Gap] = &[
     },
     Gap {
         backend: "android",
-        suite: "a_held_enter_or_space_acts_once",
-        kind: Kind::Unwritten,
-        reason: "the driver has no `hold`: press the key with `RnActivity`'s own events, whose `getRepeatCount` counts the repeats, as `strike` in `device_tests/input.rs` does",
-    },
-    Gap {
-        backend: "android",
-        suite: "a_key_that_is_held_down_says_so",
-        kind: Kind::Unwritten,
-        reason: "the driver has no `hold` (`a_held_enter_or_space_acts_once`)",
-    },
-    Gap {
-        backend: "android",
         suite: "an_arrow_key_follows_what_its_component_did",
         kind: Kind::Platform,
         reason: "Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`)",
