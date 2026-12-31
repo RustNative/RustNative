@@ -1031,7 +1031,13 @@ fn an_array_is_mapped_and_gone_over_alike() {
 /// An index that does something does it once, in Rust as rewritten and in the
 /// browser, and is not read again after what comes later.
 #[rustnative_web::client]
-#[allow(clippy::single_char_add_str, clippy::useless_vec, reason = "what the module is about")]
+// Rust 1.91 says that the write to `pair` inside its index is never read.
+#[allow(
+    clippy::single_char_add_str,
+    clippy::useless_vec,
+    unused_assignments,
+    reason = "what the module is about"
+)]
 pub mod places {
     use rustnative_core::{Event, Node};
     use rustnative_web::Effects;
