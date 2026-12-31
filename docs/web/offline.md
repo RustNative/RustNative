@@ -98,7 +98,10 @@ name nobody). When the person changes every kept page goes, and the worker
 fetches these again, each once, for whoever is there now: a page that person
 visited before works offline again only after another visit. Signing out is a
 change too: the same addresses are fetched as the browser asks for them signed
-out, and kept if the server marks them then. Nothing waits for these fetches.
+out, and kept if the server marks them then. The worker hears of a change from
+each page, also one that a link brings without a full load or that is the answer
+to a form, and from each server call, whose answer names who is there after it.
+A sign-in by a `fetch` of the application's own is heard of with the next page. Nothing waits for these fetches.
 One that fails is not repeated: the page is kept when it is next visited, or
 after the next change. A kept page that names another person than the one who is
 known is not shown. Without the framework's sessions or bearer tokens a person is

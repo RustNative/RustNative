@@ -1658,6 +1658,113 @@ tell(out);
     );
 }
 
+/// L7-F7: nobody can say whose a page is that was asked for before somebody
+/// came, and nothing kept is shown then. The first person is a change too.
+#[test]
+fn in_doubt_who_is_there_nothing_stays_kept() {
+    let Some(told) = next_owner(
+        r#"
+const out = [];
+const start = pages["/"];
+for (const answers of [() => { throw new TypeError("no network"); }, () => ["the start page", {}, 200]]) {
+  const goes = [hold("/in"), hold("/in/2")];
+  who = "bob";
+  const first = visit("/in");
+  await settle();
+  who = "ada";
+  const second = visit("/in/2");
+  await settle();
+  pages["/"] = answers;
+  goes[0]();
+  await first;
+  out.push(Object.keys(texts()));
+  goes[1]();
+  out.push([await second, Object.keys(texts())]);
+  pages["/"] = start;
+  await visit("/in");
+}
+// Asked for signed out, before the first page of Ada's.
+fresh();
+await event("install");
+const go = hold("/in");
+who = "";
+const early = visit("/in");
+await settle();
+who = "ada";
+await visit("/in/2");
+go();
+out.push([await early, meta.get("owner"), Object.keys(texts())]);
+tell(out);
+"#,
+    ) else {
+        return;
+    };
+    let gone = json!(["in for ada", []]);
+    let first = json!(["in for ", "ada", ["/", "/about", "/in/2"]]);
+    assert_eq!(told, json!([["/in"], gone, ["/in"], gone, first]));
+}
+
+/// L7-F7: a link that the runtime follows brings its page by a `fetch`, which
+/// the worker let pass unseen: it knew the person before, and without a network
+/// showed whoever came by such a link that person's pages.
+#[test]
+fn a_page_the_runtime_fetches_says_who_is_there() {
+    let Some(told) = next_owner(
+        r#"
+const link = (path) => ask(new Request(at(path), { headers: { accept: "text/html" } })).then((it) => it.text(), () => "failed");
+const out = {};
+const told = (name, answer) => { out[name] = [answer, meta.get("owner"), texts()]; };
+who = "bob";
+told("Bob came", await link("/in/2"));
+who = "";
+told("he signed out", await link("/in/2"));
+// A form whose answer is itself a page.
+who = "bob";
+const form = Object.defineProperty(new Request(at("/in/2"), { method: "POST", body: "name=bob" }), "mode", { value: "navigate" });
+told("Bob came by a form", await (await ask(form)).text());
+who = "";
+await link("/in/2");
+offline = true;
+told("no network", await link("/"));
+offline = false;
+// Bob signs in by a call; a page fetched ahead and one that is loaded are
+// asked for before its answer is there, and come after it: they name nobody.
+who = "bob";
+pages["/_fn/in"] = () => ["{}", { "x-rn-owner": who }, 200];
+const goes = [hold("/_fn/in"), hold("/in/2"), hold("/in")];
+const call = ask(new Request(at("/_fn/in"), { method: "POST", body: "1" }));
+await settle();
+who = "";
+const early = link("/in/2"), loaded = visit("/in");
+await settle();
+who = "bob";
+goes[0]();
+await call;
+goes[1]();
+goes[2]();
+told("answers from before", [await early, await loaded]);
+// Nothing else a page asks for is the worker's.
+const [other] = await answered(new Request(at("/in"), { headers: { accept: "application/json" } }));
+out["another request"] = other === undefined;
+tell(out);
+"#,
+    ) else {
+        return;
+    };
+    let of = |who: &str| json!({ "/": format!("start for {who}"), "/about": format!("about for {who}") });
+    assert_eq!(
+        told,
+        json!({
+            "Bob came": ["in for bob", "bob", of("bob")],
+            "he signed out": ["in for ", "", of("")],
+            "Bob came by a form": ["in for bob", "bob", of("bob")],
+            "no network": ["failed", "", of("")],
+            "answers from before": [["in for ", "in for "], "bob", of("bob")],
+            "another request": true,
+        })
+    );
+}
+
 /// L7-F7: what is still on its way for one person is not kept for the next,
 /// whether the worker knows of the change by then or only the server does.
 #[test]

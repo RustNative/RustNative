@@ -27,7 +27,7 @@ use rustnative_server::auth::session::{Session, Sessions};
 use rustnative_server::auth::{Authentication, PRINCIPAL_KEY, Policy};
 use rustnative_server::config::Secret;
 use rustnative_server::functions::{server_fn, server_fn_with};
-use rustnative_server::{AppService, Path, RequestContext, ServerApp, ServerError, get};
+use rustnative_server::{AppService, Path, RequestContext, ServerApp, ServerError, get, post};
 use rustnative_web::live::{Live, LiveProps};
 use rustnative_web::pwa::Pwa;
 use rustnative_web::{Client, Head, Page};
@@ -444,6 +444,22 @@ fn the_next_person_meets_no_page_that_was_kept_for_the_first() {
     assert_eq!(offline(["/", "/tinted", "/visited"]), [true, true, false], "Bob's");
 }
 
+/// Signs in and answers with a page, as a form does that does not redirect.
+async fn enter(Path(name): Path<String>, session: Session) -> Page {
+    session.set(PRINCIPAL_KEY, &name);
+    kept().await
+}
+
+/// Follows a link to `path`, which the runtime does without loading the page
+/// whole.
+fn follow(page: &rustnative_web_testing::Page, path: &str) {
+    page.eval(&format!(
+        "(document.body.insertAdjacentHTML('beforeend', '<a id=\"to\" href=\"{path}\">to</a>'), \
+          document.getElementById('to').click(), true)"
+    ))
+    .unwrap();
+}
+
 struct AliceAlone;
 
 impl Policy<String> for AliceAlone {
@@ -572,6 +588,9 @@ fn a_page_somebody_was_refused_is_not_shown_offline_after_it() {
     }
 }
 
+/// How many requests have come for a page that a gate holds back.
+static HELD: AtomicUsize = AtomicUsize::new(0);
+
 /// An application with a page for Alice alone, which its route keeps on the
 /// device, and one that `gate` holds back, and the worker's install with it.
 fn serve_guarded(gate: Arc<tokio::sync::Semaphore>) -> String {
@@ -582,6 +601,7 @@ fn serve_guarded(gate: Arc<tokio::sync::Semaphore>) -> String {
     let held = move || {
         let gate = Arc::clone(&gate);
         async move {
+            HELD.fetch_add(1, Ordering::SeqCst);
             drop(gate.acquire().await);
             home().await
         }
@@ -592,6 +612,8 @@ fn serve_guarded(gate: Arc<tokio::sync::Semaphore>) -> String {
         .before(Authentication::<String>::sessions().middleware())
         .route("/", get(home).public())
         .route("/sign-in/:name", get(sign_in).public())
+        .route("/sign-out", get(sign_out).public())
+        .route("/enter/:name", post(enter).csrf_exempt().public())
         .route("/kept", get(kept).public())
         .route("/figures", get(tinted).authorized::<String, AliceAlone>().kept_on_device())
         .route("/held", get(held).public())
@@ -649,6 +671,98 @@ fn who_signs_in_while_the_worker_installs_is_shown_no_page_of_the_one_before() {
             let text = text.as_str().unwrap();
             assert!(text.contains("You are offline"), "{path}, {loads_a_page}: {text}");
         }
+        page.set_offline_everywhere(false).unwrap();
+    }
+}
+
+// L7-F7, found by 2ef2e50d: Alice's page is on its way in one tab when Bob signs
+// in in the other. It came after his, and was taken for the news.
+#[test]
+fn a_page_asked_for_before_somebody_came_in_another_tab_takes_nothing_from_them() {
+    let _alone = one_at_a_time();
+    let Some(browser) = browser_with_or_skip(
+        "a_page_asked_for_before_somebody_came_in_another_tab_takes_nothing_from_them",
+        &["Target.getTargets", "Network.emulateNetworkConditions"],
+    ) else {
+        return;
+    };
+    let gate = Arc::new(tokio::sync::Semaphore::new(1));
+    let origin = serve_guarded(Arc::clone(&gate));
+    let (hers, his) = (browser.page().unwrap(), browser.page().unwrap());
+    let whose = |path: &str| {
+        format!("caches.match('{path}').then((it) => it?.headers.get('x-rn-owner') ?? '')")
+    };
+    controlled_as(&hers, &origin, "alice");
+    hers.wait_until("caches.match('/held').then(Boolean)", WAIT).unwrap();
+    let alice = hers.eval(&whose("/held")).unwrap();
+
+    let closed = Arc::clone(&gate).try_acquire_owned().unwrap();
+    let before = HELD.load(Ordering::SeqCst);
+    hers.eval("(setTimeout(() => location.assign('/held')), true)").unwrap();
+    wait_for("her page to be asked for", || HELD.load(Ordering::SeqCst) > before);
+    his.goto(&format!("{origin}/sign-in/bob")).unwrap();
+    his.goto(&format!("{origin}/kept")).unwrap();
+    his.wait_until(&format!("{}.then((it) => it && it !== {alice})", whose("/kept")), WAIT)
+        .unwrap();
+    let bob = his.eval(&whose("/kept")).unwrap();
+    drop(closed);
+    let there =
+        "location.pathname === '/held' && document.documentElement.hasAttribute('data-rn-ready')";
+    hers.wait_until(there, WAIT).unwrap();
+    his.wait_until("caches.match('/held').then(Boolean)", WAIT).unwrap();
+
+    his.set_offline_everywhere(true).unwrap();
+    for path in ["/kept", "/held"] {
+        his.goto(&format!("{origin}{path}")).unwrap();
+        let named =
+            "JSON.parse(document.getElementById('rn-data')?.textContent ?? '{}').config?.owner";
+        assert_eq!(his.eval(named).unwrap(), bob, "{path}");
+    }
+    his.set_offline_everywhere(false).unwrap();
+}
+
+// L7-F7: a sign-in or a sign-out at an address of the application's own, which
+// the worker does not hear of, and then a link that the runtime follows; and a
+// form whose answer is a page.
+#[test]
+fn a_page_that_a_link_or_a_form_brought_tells_the_worker_who_is_there() {
+    let _alone = one_at_a_time();
+    let Some(browser) = browser_with_or_skip(
+        "a_page_that_a_link_or_a_form_brought_tells_the_worker_who_is_there",
+        &["Target.getTargets", "Network.emulateNetworkConditions"],
+    ) else {
+        return;
+    };
+    let page = browser.page().unwrap();
+    let origin = serve_guarded(Arc::new(tokio::sync::Semaphore::new(1)));
+    let whose = "caches.match('/kept').then((kept) => kept?.headers.get('x-rn-owner') ?? '')";
+    for change in ["/sign-in/bob", "/sign-out", "/enter/bob"] {
+        controlled_as(&page, &origin, "alice");
+        page.wait_until("caches.match('/figures').then(Boolean)", WAIT).unwrap();
+        let alice = page.eval(whose).unwrap();
+        if change == "/enter/bob" {
+            let form = format!("<form id=\"enter\" method=\"post\" action=\"{change}\"></form>");
+            page.eval(&format!(
+                "(document.body.insertAdjacentHTML('beforeend', '{form}'), \
+                  document.getElementById('enter').submit(), true)"
+            ))
+            .unwrap();
+            page.wait_until("document.title === 'Kept'", WAIT).unwrap();
+            let ready = "document.documentElement.hasAttribute('data-rn-ready')";
+            page.wait_until(ready, WAIT).unwrap();
+        } else {
+            page.eval(&format!("(window.same = true, fetch('{change}').then((it) => it.text()))"))
+                .unwrap();
+            follow(&page, "/kept");
+            page.wait_until("document.title === 'Kept'", WAIT).unwrap();
+            assert_eq!(page.eval("window.same").unwrap(), true, "it was not loaded whole");
+        }
+        page.wait_until(&format!("{whose}.then((it) => it && it !== {alice})"), WAIT).unwrap();
+
+        page.set_offline_everywhere(true).unwrap();
+        follow(&page, "/figures");
+        page.wait_until("document.body.textContent.includes('You are offline')", WAIT)
+            .unwrap_or_else(|error| panic!("{change}: {error}"));
         page.set_offline_everywhere(false).unwrap();
     }
 }

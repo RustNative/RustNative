@@ -129,6 +129,44 @@ impl Serialize for ReadOnly {
     }
 }
 
+// L7-F7: the service worker goes by it: whoever signs in or out by a server
+// call is known, or gone, before they load a page.
+#[tokio::test]
+async fn the_answer_of_a_call_names_who_is_there_after_it() {
+    async fn come(session: Session) -> &'static str {
+        session.set(PRINCIPAL_KEY, &"ada");
+        "in"
+    }
+    async fn leave(session: Session) -> &'static str {
+        session.clear();
+        "out"
+    }
+    async fn stay() -> &'static str {
+        "here"
+    }
+    let (before, after) =
+        Sessions::new(&Secret::new([7; 32]), Duration::from_secs(3600)).middleware();
+    let service = ServerApp::new()
+        .before(before)
+        .after(after)
+        .route("/come", post(come).csrf_exempt().public())
+        .route("/leave", post(leave).csrf_exempt().public())
+        .route("/stay", post(stay).csrf_exempt().public())
+        .into_service();
+    let ask = async |path: &str, cookie: &str| {
+        let request = Request::post(path).header("cookie", cookie).body(Bytes::new()).unwrap();
+        let answer = service.handle(request, None).await;
+        let cookie = answer.headers().get("set-cookie").and_then(|it| it.to_str().ok());
+        let cookie = cookie.and_then(|it| it.split(';').next()).unwrap_or_default().to_owned();
+        (answer.headers()["x-rn-owner"].clone(), cookie)
+    };
+    let (came, cookie) = ask("/come", "").await;
+    assert_eq!(came, ask("/stay", &cookie).await.0, "signed in");
+    let (left, _) = ask("/leave", &cookie).await;
+    assert_eq!(left, ask("/stay", "").await.0, "signed out");
+    assert_ne!(came, left);
+}
+
 // L8-F7 (sibling): both had the owner of everyone signed out, so a write one
 // of them queued was run as the other.
 #[tokio::test]

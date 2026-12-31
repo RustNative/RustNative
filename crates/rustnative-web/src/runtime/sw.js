@@ -132,12 +132,25 @@ async function put(name, request, copy) {
   try { await (await caches.open(name)).put(request, copy); } catch (_) { /* asked of the server again */ }
 }
 
+/// How often who is there has changed since this worker began.
+let changes = 0;
+
 worker.addEventListener("fetch", (event) => {
-  const request = event.request;
+  const request = event.request, since = changes;
   const url = new URL(request.url);
   if (url.origin !== worker.location.origin || !url.pathname.startsWith(`${BASE}/`)) return;
   if (request.method === "POST" && url.pathname.startsWith(`${BASE}/_fn/`)) {
     event.respondWith(call(request, event));
+    return;
+  }
+  // Also a page that a form's answer is, or that the runtime fetches (`go` in
+  // `rn.js`), says who is there. It is not kept.
+  if (request.mode === "navigate" ? request.method !== "GET" : request.method === "GET" && request.headers.get("accept") === "text/html") {
+    event.respondWith(fetch(request).then(async (response) => {
+      await owned(response, since);
+      event.waitUntil(refilled);
+      return response;
+    }));
     return;
   }
   if (request.method !== "GET") return;
@@ -165,7 +178,7 @@ worker.addEventListener("fetch", (event) => {
           || (await caches.match(BASE + OFFLINE, { cacheName: ASSETS }))
           || Response.error();
       }
-      const known = await owned(response);
+      const known = await owned(response, since);
       event.waitUntil(refilled);
       if (known && keepable(response)) event.waitUntil(put(PAGES, request, response.clone()));
       return response;
@@ -233,14 +246,22 @@ async function putBack(call) {
 /// after an install is no change (`firstOwner`).
 /// Whether it could: a storage that fails takes no answer from the page, but
 /// nothing may be kept then, for nobody can say whose it is, and the pages
-/// kept before are dropped.
-/** @param {Response} response */
-async function owned(response) {
+/// kept before are dropped. If somebody else came after the request began,
+/// `since` so many changes, nobody can tell whether this answer is older or
+/// newer than that one's: a page fetched ahead names whoever was there then.
+/// The start page is asked who is there now, and its answer goes; without one
+/// it is as with a storage that fails.
+/** @param {Response} response @param {number} since @returns {Promise<boolean>} */
+async function owned(response, since) {
   const owner = response.headers.get("x-rn-owner");
   if (owner === null) return true;
   try {
-    await own(owner);
-    return true;
+    if (await own(owner, since)) return true;
+    const now = changes;
+    const start = await fetch(BASE + KEEP[0], { credentials: "same-origin", signal: AbortSignal.timeout(5000) });
+    const there = start.headers.get("x-rn-owner");
+    if (there === null) throw new Error("the start page names nobody");
+    return await owned(start, now) && there === owner;
   } catch (_) {
     await dropPages().catch(() => false);
     return false;
@@ -311,20 +332,23 @@ function refill(owner) {
 /// One that a storage holds up holds up those behind it for five seconds and
 /// not for good.
 let owning = Promise.resolve();
-/** @param {string} owner */
-function own(owner) {
-  const changed = owning.then(() => change(owner));
+/** @param {string} owner @param {number} since */
+function own(owner, since) {
+  const changed = owning.then(() => change(owner, since));
   let late = 0;
   owning = Promise.race([changed, new Promise((over) => { late = setTimeout(over, 5000); })])
     .catch(() => { /* `owned` hears of it */ }).then(() => clearTimeout(late));
   return changed;
 }
 
-/** @param {string} owner */
-async function change(owner) {
-  if (await store("meta", "readonly", (meta) => meta.get("owner")) === owner) return;
+/// Whether `owner` is who is there; not if somebody else came `since`.
+/** @param {string} owner @param {number} since */
+async function change(owner, since) {
+  if (await store("meta", "readonly", (meta) => meta.get("owner")) === owner) return true;
+  if (since < changes) return false;
+  changes += 1;
   // The pages kept at install stay for the first person (`L7-F24`).
-  if (await firstOwner(owner)) return;
+  if (await firstOwner(owner)) return true;
   await dropPages();
   await store("calls", "readwrite", (calls) => {
     const cursor = calls.openCursor();
@@ -338,6 +362,7 @@ async function change(owner) {
   });
   await store("meta", "readwrite", (meta) => meta.put(owner, "owner"));
   refill(owner);
+  return true;
 }
 
 /** @param {number} status @param {string} error @param {boolean} queued */
@@ -359,11 +384,11 @@ function answer(status, error, queued) {
 /// storage does: the call may have run.
 /** @param {Request} request @param {ExtendableEvent} event */
 async function call(request, event) {
-  const copy = request.clone();
+  const copy = request.clone(), since = changes;
   let response = null;
   try { response = await fetch(request); } catch (_) { /* no network */ }
   if (response !== null) {
-    const known = await owned(response);
+    const known = await owned(response, since);
     event.waitUntil(refilled);
     if (!known || response.status !== 409 || !response.headers.has("retry-after")) return response;
   }
@@ -519,6 +544,7 @@ function replay() {
         }
         if (saved.next && saved.next > now) { wait = saved.next - now; break; }
         let response, old;
+        const since = changes;
         try {
           response = await fetch(saved.url, { method: "POST", headers: saved.headers, body: saved.body, credentials: "same-origin", signal: AbortSignal.timeout(PATIENCE) });
           old = await stale(response);
@@ -531,7 +557,7 @@ function replay() {
           break;
         }
         unreachable = 0;
-        await owned(response);
+        await owned(response, since);
         if (notYet(response)) {
           const tries = (saved.tries || 0) + 1;
           const delay = Math.min(2 ** (tries - 1) * 5000, 60 * 60 * 1000);
