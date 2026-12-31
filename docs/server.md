@@ -109,8 +109,11 @@ an error. An asset may be kept by a shared cache, so set no person's cookie
 on one.
 
 Middleware that panics makes the answer a `500`, and the headers that the
-middleware before it had set are lost, a session cookie included. The answer
-to a `HEAD` request has no body, a refusal's included.
+middleware before it had set are lost, a session cookie included. It is the same
+when the session middleware cannot ask or write its store of ended sessions, or its
+`Revocation`: the answer is that error, without what the handler had set, and the
+browser keeps the session cookie it has. The answer to a `HEAD` request has no body,
+a refusal's included.
 
 A client that goes away does not end its request: the handler runs on, and
 `after` sees the outcome. The metrics count the request, and `serve` waits
