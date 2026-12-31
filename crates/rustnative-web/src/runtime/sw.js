@@ -110,8 +110,9 @@ function lasting(response) {
 /// The page kept for `request`, if it names whoever is known, or nobody: that
 /// one is the same for everybody. Until a page came through the worker that is
 /// who was there at the install. One that names another person is not only
-/// theirs to see: the runtime takes its word for who is there, and forgets what
-/// the browser holds for anybody else.
+/// theirs to see. Somebody may have come unheard of all the same: the mark at
+/// its end has the runtime forget nothing that the browser holds for anybody
+/// else (`owe` in `rn.js`).
 /** @param {Request} request */
 async function keptPage(request) {
   const page = await caches.match(request, { cacheName: PAGES });
@@ -122,7 +123,10 @@ async function keptPage(request) {
     const known = meta.get("owner"), note = meta.get("nobody");
     return { get result() { return known.result === undefined ? named(note.result) ?? [] : [known.result]; } };
   }).catch(() => []);
-  return here.includes(owner) ? page : undefined;
+  if (!page || !here.includes(owner)) return undefined;
+  const marked = new Response(new Blob([await page.blob(), '<template id="rn-kept"></template>']), page);
+  marked.headers.delete("content-length");
+  return marked;
 }
 
 /// Keeps `copy`, taken before the page reads the response: a body that is

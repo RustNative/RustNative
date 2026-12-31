@@ -49,7 +49,8 @@
 //!   when it is mounted below one);
 //! - persistent islands keep their state per owner, as each tab does what its
 //!   pages were left with, and those of other owners are removed when a page
-//!   loads.
+//!   from the server loads, not with one that the worker had kept: somebody
+//!   may have come since, unheard of.
 //!
 //! Migration (2026-12): a queued call whose outcome is unknown was dropped
 //! as delivered; listen for `rn:unknown-calls`. [`Pwa::manifest`] and [`Pwa::head`] take the

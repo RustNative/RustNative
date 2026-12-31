@@ -1454,6 +1454,10 @@ await (await caches.open("rn-pages-b")).put("/all", new Response("everybody's"))
 const show = async () => [await visit("/ada"), await visit("/all")];
 offline = true;
 const out = { ada: await show() };
+// Its length is no longer what the server said.
+await (await caches.open("rn-pages-b")).put("/long", new Response("Ada's", { headers: { ...adas, "content-length": "5" } }));
+const long = await ask(navigation("/long"));
+out.long = [await long.text(), long.headers.get("content-length")];
 // Until a page came through the worker: whoever was there at the install.
 offline = false;
 fresh();
@@ -1485,11 +1489,14 @@ tell(out);
         return;
     };
     let hidden = json!(["offline", "everybody's"]);
+    // The mark tells the runtime that the page may be of somebody who has left.
+    let kept = |text: &str| format!("{text}<template id=\"rn-kept\"></template>");
     assert_eq!(
         told,
         json!({
-            "ada": ["Ada was here", "everybody's"],
-            "installed": ["start", "offline"],
+            "ada": [kept("Ada was here"), "everybody's"],
+            "long": [kept("Ada's"), null],
+            "installed": [kept("start"), "offline"],
             "another build's note": "offline",
             "bob": hidden,
             "nobody": hidden,

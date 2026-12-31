@@ -593,7 +593,11 @@ static HELD: AtomicUsize = AtomicUsize::new(0);
 
 /// An application with a page for Alice alone, which its route keeps on the
 /// device, and one that `gate` holds back, and the worker's install with it.
-fn serve_guarded(gate: Arc<tokio::sync::Semaphore>) -> String {
+/// It listens at `port` (0: any), and until the sender is dropped.
+fn serve_guarded(
+    gate: Arc<tokio::sync::Semaphore>,
+    port: u16,
+) -> (String, tokio::sync::oneshot::Sender<()>) {
     let runtime =
         tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let (before, after) =
@@ -619,10 +623,12 @@ fn serve_guarded(gate: Arc<tokio::sync::Semaphore>) -> String {
         .route("/held", get(held).public())
         .pwa(Pwa::new("Guarded").precache("/figures").precache("/kept").precache("/held"))
         .into_service();
-    let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let listener = runtime.block_on(tokio::net::TcpListener::bind(("127.0.0.1", port))).unwrap();
     let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || runtime.block_on(service.serve(listener, std::future::pending())));
-    format!("http://localhost:{port}")
+    let (up, down) = tokio::sync::oneshot::channel::<()>();
+    let until = async move { drop(down.await) };
+    std::thread::spawn(move || runtime.block_on(service.serve(listener, until)));
+    (format!("http://localhost:{port}"), up)
 }
 
 // L7-F7, found by its review: Bob signs in while the worker installs, with
@@ -644,7 +650,7 @@ fn who_signs_in_while_the_worker_installs_is_shown_no_page_of_the_one_before() {
     };
     for loads_a_page in [false, true] {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
-        let origin = serve_guarded(Arc::clone(&gate));
+        let (origin, _up) = serve_guarded(Arc::clone(&gate), 0);
         page.goto(&format!("{origin}/sign-in/alice")).unwrap();
         page.goto(&format!("{origin}/kept")).unwrap();
         ready();
@@ -687,7 +693,7 @@ fn a_page_asked_for_before_somebody_came_in_another_tab_takes_nothing_from_them(
         return;
     };
     let gate = Arc::new(tokio::sync::Semaphore::new(1));
-    let origin = serve_guarded(Arc::clone(&gate));
+    let (origin, _up) = serve_guarded(Arc::clone(&gate), 0);
     let (hers, his) = (browser.page().unwrap(), browser.page().unwrap());
     let whose = |path: &str| {
         format!("caches.match('{path}').then((it) => it?.headers.get('x-rn-owner') ?? '')")
@@ -734,7 +740,7 @@ fn a_page_that_a_link_or_a_form_brought_tells_the_worker_who_is_there() {
         return;
     };
     let page = browser.page().unwrap();
-    let origin = serve_guarded(Arc::new(tokio::sync::Semaphore::new(1)));
+    let (origin, _up) = serve_guarded(Arc::new(tokio::sync::Semaphore::new(1)), 0);
     let whose = "caches.match('/kept').then((kept) => kept?.headers.get('x-rn-owner') ?? '')";
     for change in ["/sign-in/bob", "/sign-out", "/enter/bob"] {
         controlled_as(&page, &origin, "alice");
@@ -765,6 +771,51 @@ fn a_page_that_a_link_or_a_form_brought_tells_the_worker_who_is_there() {
             .unwrap_or_else(|error| panic!("{change}: {error}"));
         page.set_offline_everywhere(false).unwrap();
     }
+}
+
+// L7-F7, L7-F9: a kept page may be of somebody who has left, and the worker late
+// to notice. Its word took what the person who is there had typed. The system
+// says that there is a network: it is the server that is down.
+#[test]
+fn a_kept_page_takes_nothing_that_somebody_else_has_typed() {
+    let _alone = one_at_a_time();
+    let Some(browser) = browser_or_skip("a_kept_page_takes_nothing_that_somebody_else_has_typed")
+    else {
+        return;
+    };
+    let page = browser.page().unwrap();
+    let gate = Arc::new(tokio::sync::Semaphore::new(1));
+    let (origin, up) = serve_guarded(Arc::clone(&gate), 0);
+    let port = origin.rsplit(':').next().unwrap().parse().unwrap();
+    controlled_as(&page, &origin, "alice");
+    // Bob signs in, and types, before the worker has heard of him.
+    page.eval("fetch('/sign-in/bob').then((it) => it.text())").unwrap();
+    page.eval("(localStorage.setItem('rn:persist:bob:draft', 'typed'), true)").unwrap();
+    drop(up);
+    wait_for("the server to be gone", || {
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
+    });
+    let ready = || {
+        page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+    };
+    let draft = "localStorage.getItem('rn:persist:bob:draft')";
+    page.goto(&format!("{origin}/kept")).unwrap();
+    ready();
+    assert_eq!(page.eval("navigator.onLine").unwrap(), true);
+    assert_eq!(page.eval("Boolean(document.getElementById('rn-kept'))").unwrap(), true, "kept");
+    assert_eq!(page.eval(draft).unwrap(), "typed");
+
+    // Not for good: a page that the server sends says who is there, and the
+    // name above is not what it calls Bob. One that a link brings, first.
+    let (_, _up) = serve_guarded(gate, port);
+    follow(&page, "/");
+    page.wait_until("document.title === 'Offline'", WAIT).unwrap();
+    assert_eq!(page.eval(draft).unwrap(), serde_json::Value::Null, "by a link");
+    page.eval("(localStorage.setItem('rn:persist:bob:draft', 'typed'), true)").unwrap();
+    page.goto(&format!("{origin}/kept")).unwrap();
+    ready();
+    assert_eq!(page.eval("Boolean(document.getElementById('rn-kept'))").unwrap(), false, "sent");
+    assert_eq!(page.eval(draft).unwrap(), serde_json::Value::Null);
 }
 
 // L7-F7, found by its review: a page kept as the worker installed, signed out,

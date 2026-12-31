@@ -1829,11 +1829,12 @@ let owed = { states: {}, lists: {} };
 /// among it, and then what entry `id` was left with, which it returns: of the
 /// same person alone. A reload by the runtime itself is the one there was at
 /// the page, whatever a server that was started anew calls them; what it was
-/// left with is for the next page to load, or for none.
-/** @param {unknown} id @param {any} declared */
-function owe(id, declared) {
+/// left with is for the next page to load, or for none. A page that the worker
+/// had `kept` may be of somebody who has left: other people's state stays.
+/** @param {unknown} id @param {any} declared @param {unknown} [kept] */
+function owe(id, declared, kept) {
   Object.assign(config, declared.config);
-  forgetOtherOwners();
+  if (!kept) forgetOtherOwners();
   let entry = null;
   try {
     const text = sessionStorage.getItem("rn:restore") || "[]";
@@ -4714,7 +4715,7 @@ export function applyUpdate() {
 }
 
 if (has("document") && byId("rn-data")) {
-  owe(history.state?.rn, decoded(byId("rn-data").textContent));
+  owe(history.state?.rn, decoded(byId("rn-data").textContent), byId("rn-kept"));
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", () => { start(); });
   else start();
 }
