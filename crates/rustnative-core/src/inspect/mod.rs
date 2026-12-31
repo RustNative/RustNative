@@ -87,6 +87,14 @@ pub use trace::{PassInfo, RenderInfo, TraceEntry, TraceKind};
 /// `docs/env-vars.md`). It listens on loopback only.
 pub const INSPECT_VARIABLE: &str = crate::env::INSPECT.name();
 
+/// Whether a backend starts the inspector when it is asked to from outside
+/// the application: by [`INSPECT_VARIABLE`], or by an Android intent. So in a
+/// debug build, and in a release build of an application that enables the
+/// core's `inspect-in-release` feature. In any other, only the application
+/// itself starts it, with [`crate::Application::enable_inspection`], and one
+/// that does not call that does not hold the code that answers.
+pub const STARTS_WHEN_ASKED: bool = crate::env::INSPECT.honoured(!cfg!(debug_assertions));
+
 /// The protocol's version. A client sends it with every request; a server
 /// refuses a version it does not speak rather than answering it wrongly.
 pub const PROTOCOL_VERSION: u32 = 1;

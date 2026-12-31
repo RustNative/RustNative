@@ -799,12 +799,12 @@ jobs:
       # instead of failing or silently passing; the runner's
       # interactive session can run them, so it does — all but the tests in
       # `tools/ratchets/quarantine.toml` (each with an owner and an expiry;
-      # real-cursor hover is there) and the two Android packaging tests,
+      # real-cursor hover is there) and the three Android packaging tests,
       # which need the SDK and run in the `android` job.
       - name: cargo test (interactive-desktop tests)
         if: "!cancelled()"
         shell: bash
-        run: python -I tools/gate/ran.py -- cargo test --workspace --no-fail-fast -- --ignored $(python -I tools/ratchets/quarantine.py --skip) --skip an_unsigned_release_is_an_apk --skip a_release_with_a_keystore_is_signed
+        run: python -I tools/gate/ran.py -- cargo test --workspace --no-fail-fast -- --ignored $(python -I tools/ratchets/quarantine.py --skip) --skip an_unsigned_release_is_an_apk --skip a_release_with_a_keystore_is_signed --skip a_release_library_holds_the_inspector
       - name: cargo clippy (native backend included)
         if: "!cancelled()"
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings

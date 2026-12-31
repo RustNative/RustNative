@@ -23,9 +23,9 @@ resident_memory_mb = { max = 24, tolerance = 0.1 }        # 17.4–18.3
 # Until 2026-12-31 the limit was 4350, with 3982 measured. The limit is now
 # today's size, and the tolerance leaves no room for another copy of a
 # dependency. No single change made it so: the core alone went from 35 000 to
-# 65 000 lines. Nor is all of it needed. The first thing to take out is the
-# inspector, which a release build carries and does not start: 503 of
-# these KB (`OWED.md`). Then the limit goes down again.
+# 65 000 lines. The inspector is out of a release build that
+# cannot start it, and was 503 of these KB: once the size is measured
+# again, the limit goes down (`OWED.md`).
 artifact_size_kb = { max = 5050, tolerance = 0.05 }       # 5046
 
 # Frame times of a running size transition.

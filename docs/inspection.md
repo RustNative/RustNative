@@ -48,7 +48,16 @@ line is a `Reply`.
   listens on loopback, on a port the system picks.
   `RUSTNATIVE_INSPECT=127.0.0.1:<port>` picks the port. A release build ignores
   the variable unless the application enables core's `inspect-in-release`
-  feature. An application can also call `Application::enable_inspection`.
+  feature. An application can also call `Application::enable_inspection`, in
+  any build, and hands the endpoint it gets to whoever inspects it
+  (`rustnative inspect --addr <addr>`, the token in
+  `RUSTNATIVE_INSPECT_TOKEN`). On Android the socket needs the permission
+  `android.permission.INTERNET`, which `rustnative` gives to debug builds
+  alone: a release build declares it (`[android] permissions`), or the call
+  answers with an error.
+- **Not in an application that cannot start it.** A release build that neither
+  enables the feature nor calls `enable_inspection` does not contain the code
+  that answers the protocol.
 - **On loopback only.** The protocol is not encrypted, so an address that
   another machine could reach is refused, in every build, with an error that
   says so. To inspect another machine, forward the port:

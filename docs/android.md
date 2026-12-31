@@ -346,9 +346,11 @@ rustnative dev android             # rebuild, reinstall, and restart on save, ke
 ```
 
 Only a debuggable build listens: any application on the device can start the
-launcher activity, so a release build ignores the request. `--inspect` starts the inspection server inside the application, on the
-device's loopback (port 7920); `inspect --android` forwards that port with
-`adb forward` and reads the endpoint and its token with `run-as`, so it
+launcher activity, so a release build ignores the request. A debuggable build
+whose profile turns `debug-assertions` off ignores it too, and says so in the
+log, unless it enables core's `inspect-in-release` feature. `--inspect` starts
+the inspection server inside the application, on the device's loopback (port
+7920); `inspect --android` forwards that port with `adb forward` and reads the endpoint and its token with `run-as`, so it
 works with debug builds (which `rustnative` gives `INTERNET`, for the
 socket). The inspector sees each node's `View` — its class, identity hash
 code, and rectangle — the lifetime census, the capability answers, the

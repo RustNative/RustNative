@@ -4,11 +4,13 @@
 //! Inspection starts when the launch intent of a debuggable application
 //! carries `dev.rustnative.inspect` (`rustnative run android --inspect` adds
 //! it). Any application can start the launcher activity with that extra, so
-//! one built for release ignores it (`RnIntents.inspect`, L6-F39). Then
-//! the server listens on the device's loopback on [`PORT`], the endpoint
-//! (with its token) is written to `getFilesDir()/rustnative/inspect.json`,
-//! and `rustnative inspect --android` forwards the port with `adb forward`
-//! and reads the endpoint with `run-as` (a debuggable build).
+//! one built for release ignores it (`RnIntents.inspect`, L6-F39), and one
+//! built without debug assertions holds no inspector to start
+//! ([`STARTS_WHEN_ASKED`]). Then the server listens on the device's loopback
+//! on [`PORT`], the endpoint (with its token) is written to
+//! `getFilesDir()/rustnative/inspect.json`, and `rustnative inspect --android`
+//! forwards the port with `adb forward` and reads the endpoint with `run-as`
+//! (a debuggable build).
 //!
 //! The realized objects are the renderer's registry — each with its Java
 //! class and identity hash code, and its rectangle as Android placed it —
@@ -18,7 +20,9 @@
 
 use std::collections::HashMap;
 
-use rustnative_core::inspect::{InspectBackend, Lifetimes, RealizedObject, node_name};
+use rustnative_core::inspect::{
+    InspectBackend, Lifetimes, RealizedObject, STARTS_WHEN_ASKED, node_name,
+};
 use rustnative_core::{NodeId, Platform as _, PlatformCapabilities, Rect, WindowId};
 
 use crate::jni_host::{Arg, Class, JavaRef, Ret, call_static};
@@ -222,6 +226,16 @@ pub(crate) fn enable_from_intent(
         call_static(Class::Intents, "inspect", "(Landroid/content/Intent;)Z", &[Arg::Obj(intent)])
             .is_ok_and(Ret::bool);
     if !asked {
+        return;
+    }
+    // Constant, so that a build that ignores the request leaves the
+    // inspector out.
+    if !STARTS_WHEN_ASKED {
+        rustnative_core::log::error(
+            "inspection was asked for, but this build has debug assertions off: turn \
+             `debug-assertions` on in its profile, or enable `rustnative-core`'s \
+             `inspect-in-release` feature",
+        );
         return;
     }
     let bind = std::net::SocketAddr::from(([127, 0, 0, 1], PORT));

@@ -36,7 +36,7 @@ impl Var {
     }
 
     /// Whether a build with (`release`) or without debug assertions reads it.
-    const fn honoured(self, release: bool) -> bool {
+    pub(crate) const fn honoured(self, release: bool) -> bool {
         self.in_release || !release
     }
 

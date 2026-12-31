@@ -110,6 +110,11 @@ pub struct Application {
     /// Tracing, history, recording, the overlay, and the inspection
     /// server (`crate::inspect`).
     inspection: crate::inspect::Inspection,
+    /// Answers what waits on the inspection server, once one was started.
+    /// Only [`Self::enable_inspection`] sets it: polling names nothing of the
+    /// inspector, so a program that never enables it does not link what
+    /// answers.
+    answer_inspection: Option<answer::AnswerInspection>,
     /// The host's colors, once a backend has read them.
     host_palette: Option<crate::style::HostPalette>,
     /// Persisted-state buffers of closed windows whose last flush failed:
@@ -288,6 +293,7 @@ impl Application {
             ui_thread: crate::UiThread::claim(),
             environment: crate::environment::Environment::new(),
             inspection: crate::inspect::Inspection::default(),
+            answer_inspection: None,
             host_palette: None,
             orphaned_state: std::collections::BTreeMap::new(),
             kept_open: HashSet::new(),

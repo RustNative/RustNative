@@ -30,10 +30,9 @@ resident_memory_mb = { max = 160, tolerance = 0.2 }        # 125–126
 # maps it from the APK; a download that compresses it is smaller.
 # Until 2026-12 the limit was 4000 and 10 %, with 3035 measured for arm64
 # (9 October) and 3727 for x86-64 (CI's emulator, 23 October). The limit is
-# now today's size for x86-64, the larger of the two, and 5 %. It is computed
-# from the stripped library and the APK's other entries: CI's first figure
-# replaces it. No single change made it so: the core alone went from 35 000
-# to 65 000 lines. Nor is all of it needed. The first thing to take out is the
-# inspector, which a release build carries and does not start: 860 of these
-# KB, 740 on arm64 (`OWED.md`). Then the limit goes down again.
-artifact_size_kb = { max = 5850, tolerance = 0.05 }       # 5104 arm64, 5814 x86-64
+# today's size for x86-64, the larger of the two, rounded up, and 5 %. Both
+# were measured on 31 December 2026 without the Kotlin library, 814 KB, that a
+# Gradle plugin from 9.0 on adds. No single change made the growth: the core
+# alone went from 35 000 to 65 000 lines. The inspector is out of a release
+# build that cannot start it: with it, arm64 was 5142.
+artifact_size_kb = { max = 4900, tolerance = 0.05 }       # 4308 arm64, 4888 x86-64

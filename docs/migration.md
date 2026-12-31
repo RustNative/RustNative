@@ -670,6 +670,13 @@ framework's own tables from before with other columns is refused
   as it does on Android 9 and newer: `Cleartext HTTP traffic to example.com not
   permitted`. It was sent in the clear there. Serve over HTTPS
   ([android.md](android.md#services)).
+- **A debuggable Android build whose profile turns `debug-assertions` off answers
+  `rustnative inspect --android` no more**, and says so in its log: a build
+  without them leaves the inspector out. Turn them on, or enable the feature
+  `inspect-in-release` of `rustnative-core`. `rustnative run android --inspect`
+  works as before, with `opt-level` raised too. An application that calls
+  `Application::enable_inspection` itself keeps its inspector, and hands on the
+  endpoint itself ([inspection.md](inspection.md)).
 
 ## Where the rest stands
 

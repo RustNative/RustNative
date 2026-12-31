@@ -139,6 +139,40 @@ fn an_unsigned_release_is_an_apk_and_a_bundle_carrying_the_library() {
     assert!(bundle.iter().any(|entry| entry == "base/manifest/AndroidManifest.xml"));
 }
 
+/// `hello-label`'s library, built for release with `features`. It calls no
+/// `enable_inspection` of its own; the backend does, for an intent.
+fn released_library(features: &[&str]) -> Vec<u8> {
+    let target = workspace().join("target");
+    let status = rustnative_web_testing::cargo_for_another_target()
+        .args(["rustc", "--release", "--lib", "--crate-type", "cdylib", "-p", "hello-label"])
+        .args(["--target", "aarch64-linux-android"])
+        .args(features)
+        .env("CARGO_TARGET_DIR", &target)
+        .current_dir(workspace())
+        .status()
+        .unwrap();
+    assert!(status.success(), "hello-label's library builds with {features:?}");
+    std::fs::read(target.join("aarch64-linux-android/release/libhello_label.so")).unwrap()
+}
+
+#[test]
+#[ignore = "needs the Android NDK, and builds an application twice"]
+fn a_release_library_holds_the_inspector_only_when_an_intent_can_start_it() {
+    // What `Application::inspect` answers to `Request::Jobs`, and nothing
+    // else says (`tests/inspector_left_out.rs` has it for the other hosts).
+    let answer = b"this process has no job queue; ask its server";
+    let answers = |library: &[u8]| library.windows(answer.len()).any(|bytes| bytes == answer);
+    // The feature first: it shows that the text is found where it is.
+    assert!(
+        answers(&released_library(&["--features", "rustnative-core/inspect-in-release"])),
+        "with `inspect-in-release` the inspector is there to be started"
+    );
+    assert!(
+        !answers(&released_library(&[])),
+        "no intent can start the inspector, and it is linked"
+    );
+}
+
 #[test]
 #[ignore = "needs the Android SDK, NDK, and JDK, and builds an application"]
 fn a_release_with_a_keystore_is_signed_with_its_key() {

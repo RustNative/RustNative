@@ -46,6 +46,18 @@ fn inspect_bind(value: &str) -> Result<Option<SocketAddr>, String> {
     }
 }
 
+/// How an application with an inspection server answers it.
+pub(super) type AnswerInspection = fn(&mut Application, &dyn InspectBackend) -> bool;
+
+/// Answers what waits on `application`'s inspection server; whether anything
+/// did. Named by [`Application::enable_inspection`] alone.
+fn answer_waiting(application: &mut Application, backend: &dyn InspectBackend) -> bool {
+    let Some(server) = application.inspection.server.take() else { return false };
+    let answered = server.poll(|request| application.inspect(request, backend));
+    application.inspection.server = Some(server);
+    answered > 0
+}
+
 impl Application {
     /// Starts an inspection server on `bind` (loopback when `None`, on a
     /// port the system picks), woken through the primary window's
@@ -67,6 +79,7 @@ impl Application {
         let server = InspectServer::start(bind, wake)?;
         let endpoint = server.endpoint().clone();
         self.inspection.server = Some(server);
+        self.answer_inspection = Some(answer_waiting);
         self.inspection.enabled = true;
         Ok(endpoint)
     }
@@ -80,6 +93,12 @@ impl Application {
     /// A release build ignores the variable unless the application enables
     /// the core's `inspect-in-release` feature (`L3-F20`).
     pub fn enable_inspection_from_env(&mut self) -> Option<Endpoint> {
+        // Constant, so that a build that ignores the variable leaves the
+        // inspector out however it is optimized: `INSPECT.get()` alone is
+        // seen through only where it is inlined.
+        if !crate::inspect::STARTS_WHEN_ASKED {
+            return None;
+        }
         let value = crate::env::INSPECT.get().filter(|value| !inspect_off(value))?;
         let bind = match inspect_bind(&value) {
             Ok(bind) => bind,
@@ -115,10 +134,7 @@ impl Application {
     /// whether any was answered — after which the backend realizes the
     /// tree, since an edit or an overlay may have changed it.
     pub fn poll_inspection(&mut self, backend: &dyn InspectBackend) -> bool {
-        let Some(server) = self.inspection.server.take() else { return false };
-        let answered = server.poll(|request| self.inspect(request, backend));
-        self.inspection.server = Some(server);
-        answered > 0
+        self.answer_inspection.is_some_and(|answer| answer(self, backend))
     }
 
     /// Replaces the theme's tokens with those `css` (an `app.css`) declares,

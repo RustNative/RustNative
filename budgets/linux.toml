@@ -26,9 +26,9 @@ resident_memory_mb = { max = 220, tolerance = 0.1 }       # 204–207
 # Until 2026-12-31 the limit was 4750, with 4351 measured. The limit is now
 # today's size. No single change made it so (after each group of changes:
 # 4939, 4969, 5181, 5312, 5598): the core alone went from 35 000 to 65 000
-# lines. Nor is all of it needed. The first thing to take out is the
-# inspector, which a release build carries and does not start: 417 of
-# these KB (`OWED.md`). Then the limit goes down again.
+# lines. The inspector is out of a release build that
+# cannot start it, and was 417 of these KB: once the size is measured
+# again, the limit goes down (`OWED.md`).
 artifact_size_kb = { max = 5650, tolerance = 0.05 }       # 5602
 
 # Frame times of a running size transition (GTK's frame clock).
