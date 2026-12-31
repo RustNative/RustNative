@@ -12,6 +12,10 @@ use super::{BUSY_TIMEOUT, DbError};
 /// long by itself; in a database in memory it refuses at once
 /// ([`Db::memory`](super::Db::memory)).
 ///
+/// It keeps what it was called with meanwhile, the one writer too, so other
+/// writes wait behind it. That is a matter of a database in memory: in a file
+/// SQLite's own wait has taken the 5 seconds by then, and it does not go on.
+///
 /// It sleeps in between: call it where a thread may wait, in the work of
 /// [`Db::run`](super::Db::run) or [`Db::write`](super::Db::write), and not in
 /// async code. `attempt` is one statement or one whole transaction
