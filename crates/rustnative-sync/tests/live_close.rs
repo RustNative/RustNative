@@ -545,6 +545,7 @@ fn an_application_that_stops_right_after_a_drain_is_heard_to_the_end() {
         assert_eq!(last, ["drain and a seal", "close", "the end"], "{heard:?}");
     });
     assert!(!early, "it stopped before its client had heard");
+    gone.recv_timeout(Duration::from_secs(20)).expect("it waits for nobody any more");
     process.join().unwrap();
 }
 
