@@ -5,8 +5,10 @@
 //! `RUSTNATIVE_WRITE_COSTS=1 cargo test -p rustnative-core --test core_costs
 //! --release` rewrites `docs/performance/core-costs.md` from a fresh
 //! measurement. Otherwise the test measures again and fails when the
-//! committed heap figures no longer hold: allocation is deterministic,
-//! times are not, so only the heap is checked.
+//! committed heap figures no longer hold, or when anything else on the page
+//! is not as written here: allocation is deterministic, times are not, so of
+//! what is measured only the heap is checked. Whoever writes it anew says in
+//! [`page`] on which machine and which tree.
 
 #![allow(
     clippy::unwrap_used,
@@ -236,37 +238,15 @@ fn millis(duration: Duration) -> String {
     format!("{:.2} ms", duration.as_secs_f64() * 1000.0)
 }
 
-#[test]
-#[cfg_attr(miri, ignore = "it starts a process")]
-fn the_documented_costs_hold() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/performance/core-costs.md");
-    let (tree, snapshot, allocations) = heap_per_node(10_000);
-    if std::env::var_os("RUSTNATIVE_WRITE_COSTS").is_none() {
-        let text =
-            std::fs::read_to_string(&path).expect("docs/performance/core-costs.md is committed");
-        let committed = |label: &str| -> f64 {
-            let line =
-                text.lines().find(|line| line.starts_with(&format!("| {label} |"))).expect(label);
-            line.split('|').nth(2).unwrap().trim().split(' ').next().unwrap().parse().unwrap()
-        };
-        // Allocation is deterministic for a given build; a change past a
-        // tenth either way is a change the document must record.
-        for (label, measured) in [("Tree, per node", tree), ("Snapshot, per node", snapshot)] {
-            let documented = committed(label);
-            assert!(
-                (measured - documented).abs() <= documented / 10.0,
-                "{label}: measured {measured:.0} B, documented {documented:.0} B"
-            );
-        }
-        return;
-    }
-    let (small, large) = (timings(1_000), timings(10_000));
-    let (updated_small, updated_large) = (incremental(3), incremental(4));
-    // `chain(depth)` nests `depth + 1` levels: the second is the deepest
-    // tree the core accepts.
-    let (stack_100, stack_limit) = (stack_needed(99), stack_needed(Node::MAX_DEPTH - 1));
-    let document = format!(
+/// The page, with these figures in its tables: tree, snapshot and allocations
+/// per node; the stack for 100 levels and for the most; and the times, each for
+/// the small tree and then for the large one.
+fn page(
+    (tree, snapshot, allocations): (f64, f64, f64),
+    stack: [usize; 2],
+    times: [Duration; 8],
+) -> String {
+    format!(
         "# Core cost characteristics\n\n\
          `PLAN.md` Milestone 52. Measured by `crates/rustnative-core/tests/core_costs.rs`\n\
          (`RUSTNATIVE_WRITE_COSTS=1 cargo test -p rustnative-core --test core_costs --release`),\n\
@@ -286,8 +266,8 @@ fn the_documented_costs_hold() {
          that tree anyway, but a host that built a tree only to snapshot it no longer\n\
          frees it. The snapshot row does not count it.\n\n\
          ## Stack\n\n\
-         The smallest thread stack, to 4 KiB, on which a snapshot, a diff, a layout, and\n\
-         the tree's drop complete for a chain of nested columns:\n\n\
+         The smallest thread stack, tried in steps of 4 KiB, on which a snapshot, a diff,\n\
+         a layout, and the tree's drop complete for a chain of nested columns:\n\n\
          | Depth | Stack |\n|---|---|\n\
          | 100 | {} KiB |\n\
          | {} (`Node::MAX_DEPTH`) | {} KiB |\n\n\
@@ -300,32 +280,42 @@ fn the_documented_costs_hold() {
          leaves most of the default 1 MiB main-thread stack on Windows for those, and\n\
          `tests/depth.rs` runs every core pass at the limit on a 1 MiB thread in a debug\n\
          build. A real screen is tens of levels deep.\n\n\
-         Walking, copying, and dropping a tree do not recurse, so what remains per level\n\
-         is the passes that do: at 100 levels that stays under the measurement's floor\n\
-         (about the smallest thread stack), and at 128 the layout pass, whose frame\n\
-         grew with the incremental cache's bookkeeping, shows above it — still an\n\
-         eighth of the default 1 MiB main-thread stack. What sets the limit is a debug build,\n\
-         measured by bisection at 256 levels: a render needed 1,039 KiB and a layout\n\
-         655 KiB, so at 128 levels a render takes about half of 1 MiB and a layout about\n\
-         a third.\n\n\
+         Windows gives a thread its stack in steps of 64 KiB, so 131 KiB there says more\n\
+         than 128 and at most 192. On an Apple silicon Mac, in steps of 16 KiB, 64 KiB\n\
+         hold 87 levels and 80 hold 112: about 0.6 KiB a level. Walking, copying, and\n\
+         dropping a tree do not recurse, so this is what the other passes take.\n\n\
+         What sets the limit is a debug build, measured by bisection at 256 levels: a\n\
+         render needed 1,039 KiB and a layout 655 KiB, so at 128 levels a render takes\n\
+         about half of 1 MiB and a layout about a third.\n\n\
          Components nest too, and a render recurses through each, the application's own\n\
-         `render` included. A debug build takes about 7 KiB for a component and 13 KiB for\n\
-         a boundary with a component in it. So as well as `Node::MAX_DEPTH` components in\n\
+         `render` included. A debug build on an Apple silicon Mac takes about 8 KiB for a\n\
+         component that does next to nothing (`Nested` in `tests/depth.rs`) and 15 KiB for\n\
+         a boundary with one in it. So as well as `Node::MAX_DEPTH` components in\n\
          one another there is a limit in bytes: a component's child is refused, with the\n\
          same `RenderError::TooDeep`, once its ancestors have taken 768 KiB of the stack.\n\
          That is three quarters of 1 MiB, the smallest stack a tree is rendered on (the\n\
          main thread of a Windows program and of an iPhone's, and a WebAssembly module's);\n\
          the rest is for the backend's frames above the render, for what the last component\n\
-         does, and for a panic's unwinding. In a debug build it lets 102 small components\n\
-         nest, or 56 boundaries with one in each. Adding, updating, styling, and removing\n\
+         does, and for a panic's unwinding. In that build it lets 100 of those components\n\
+         nest, or 53 boundaries with one in each; of a component whose `render` takes less\n\
+         of the stack it was 125. Adding, updating, styling, and removing\n\
          such a chain takes no more. In WebAssembly only what the module keeps in its own\n\
          memory counts towards the bytes, not the calls the engine keeps; there the number\n\
          of components is the limit that holds.\n\n\
+         A tree that arrives over the wire is limited to `WireNode::MAX_DEPTH`, 60\n\
+         levels, because serde_json refuses the 128th nested value and a level takes\n\
+         two. What the passes over such a tree take in a debug build, measured on an\n\
+         Apple silicon Mac to 16 KiB:\n\n\
+         | Pass | 60 levels | A level |\n|---|---|---|\n\
+         | Read (serde_json) | 919 KiB | 15.2 KiB |\n\
+         | `WireNode::from_node` | 183 KiB | 3.2 KiB |\n\
+         | `WireNode::into_node` | 231 KiB | 3.2 KiB |\n\
+         | Write | 167 KiB | 2.8 KiB |\n\n\
+         Reading comes near a stack of 1 MiB in a debug build, with little left for the\n\
+         caller. The 2 MiB that Rust gives a thread it starts are enough.\n\n\
          ## Worst-case time\n\n\
-         Measured while other builds loaded the machine, so these times are upper\n\
-         bounds: load accounts for most of the 1.6 times the earlier quiet figures that\n\
-         the diff and layout rows show, and the full layout pass also gained per-node\n\
-         bookkeeping for the incremental cache. A quiet re-measure is owed (OWED.md).\n\n\
+         Measured on 31 December 2026 on a Windows PC with nothing else running, at\n\
+         10fa01d31. The heap's figures and the stack for each depth are from the same run.\n\n\
          | Path | 1,000 nodes | 10,000 nodes |\n|---|---|---|\n\
          | Snapshot | {} | {} |\n\
          | Diff (one leaf changed) | {} | {} |\n\
@@ -334,25 +324,81 @@ fn the_documented_costs_hold() {
          Incrementally (`TreeSnapshot::update` and `LayoutEngine::relayout`, L3-F30),\n\
          one leaf of a balanced tree ten children wide changing to text of the same\n\
          length costs the path to it and the siblings along that path, so the time\n\
-         barely grows with the tree:\n\n\
+         grows far less than the tree:\n\n\
          | Path | 1,111 nodes | 11,111 nodes |\n|---|---|---|\n\
          | Update and relayout (one leaf changed) | {} | {} |\n\n\
          A change that moves its neighbours lays out what it moves (siblings sharing a\n\
          row's space, say), and a flat list of n children re-plans all n on any change\n\
          among them; a long list belongs in a virtual list. The step-count ratio is the\n\
          budget `update_ratio_1e4_1e3` in `budgets/core.toml`.\n",
-        stack_100 / 1024,
+        stack[0] / 1024,
         Node::MAX_DEPTH,
-        stack_limit / 1024,
-        millis(small[0]),
-        millis(large[0]),
-        millis(small[1]),
-        millis(large[1]),
-        millis(small[2]),
-        millis(large[2]),
-        millis(updated_small),
-        millis(updated_large),
-    );
+        stack[1] / 1024,
+        millis(times[0]),
+        millis(times[1]),
+        millis(times[2]),
+        millis(times[3]),
+        millis(times[4]),
+        millis(times[5]),
+        millis(times[6]),
+        millis(times[7]),
+    )
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "it starts a process")]
+fn the_documented_costs_hold() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/performance/core-costs.md");
+    let (tree, snapshot, allocations) = heap_per_node(10_000);
+    if std::env::var_os("RUSTNATIVE_WRITE_COSTS").is_none() {
+        let text =
+            std::fs::read_to_string(&path).expect("docs/performance/core-costs.md is committed");
+        let committed = |label: &str| -> f64 {
+            let line =
+                text.lines().find(|line| line.starts_with(&format!("| {label} |"))).expect(label);
+            line.split('|').nth(2).unwrap().trim().split(' ').next().unwrap().parse().unwrap()
+        };
+        // Allocation is deterministic for a given build; a change past a
+        // tenth either way is a change the document must record.
+        for (label, measured) in [
+            ("Tree, per node", tree),
+            ("Snapshot, per node", snapshot),
+            ("Allocations, per node", allocations),
+        ] {
+            let documented = committed(label);
+            assert!(
+                (measured - documented).abs() <= documented / 10.0,
+                "{label}: measured {measured:.1}, documented {documented:.1}"
+            );
+        }
+        // A line that two sets of figures leave alone is words, a table's too;
+        // of one with figures only the label is compared.
+        let written = page((0.0, 0.0, 0.0), [0; 2], [Duration::ZERO; 8]);
+        let other = page((1.0, 1.0, 1.0), [1024; 2], [Duration::from_secs(1); 8]);
+        let label = |row: &str| row.split('|').nth(1).map(str::to_owned);
+        for (at, ((line, words), other)) in
+            text.lines().zip(written.lines()).zip(other.lines()).enumerate()
+        {
+            assert!(
+                if words == other { line == words } else { label(line) == label(words) },
+                "docs/performance/core-costs.md:{}: the page says\n  {line}\nand `page` in \
+                 tests/core_costs.rs says\n  {words}\nChange both, or the next measurement \
+                 undoes it",
+                at + 1
+            );
+        }
+        assert_eq!(text.lines().count(), written.lines().count(), "the page's lines, and `page`'s");
+        return;
+    }
+    let (small, large) = (timings(1_000), timings(10_000));
+    let (updated_small, updated_large) = (incremental(3), incremental(4));
+    // `chain(depth)` nests `depth + 1` levels: the second is the deepest
+    // tree the core accepts.
+    let (stack_100, stack_limit) = (stack_needed(99), stack_needed(Node::MAX_DEPTH - 1));
+    let times =
+        [small[0], large[0], small[1], large[1], small[2], large[2], updated_small, updated_large];
+    let document = page((tree, snapshot, allocations), [stack_100, stack_limit], times);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, document).unwrap();
 }
