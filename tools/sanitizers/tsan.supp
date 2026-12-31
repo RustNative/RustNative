@@ -1,0 +1,17 @@
+# ThreadSanitizer suppressions for the `tsan` job of `nightly.yml`. A line
+# hides each report that has its function anywhere in a stack, so each names
+# one that runs nothing of ours: not tokio's `poll` or `wake`, under which
+# all of the server stands. `race_top:` is no help, for the top is `memcpy`.
+
+# Where tokio makes a socket's state, which it hands to epoll as an address;
+# the kernel hands that to the driver's thread, and this is the order between
+# the two. The sanitizer sees epoll through the descriptor it was made with,
+# and mio registers through a copy of it, made with `fcntl`, which the
+# sanitizer does not follow.
+race:registration_set::RegistrationSet*::allocate
+# Where SQLite writes the head of its shared index, which is read without a
+# lock and compared; its source says that this tool can be wrong about it.
+race:walIndexWriteHdr
+# Who starts a thread of tokio's pool for blocking work: a test that serves
+# until its process ends never joins them. It hides no race.
+thread:blocking::pool::Spawner*::spawn_thread
