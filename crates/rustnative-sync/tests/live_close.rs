@@ -76,7 +76,12 @@ impl LiveApp for App {
 }
 
 fn server() -> Arc<LiveServer<App>> {
-    let server = LiveServer::new(App, Duration::from_secs(30));
+    waiting(Duration::from_secs(30))
+}
+
+/// One whose sessions wait for `grace` for a client that is gone.
+fn waiting(grace: Duration) -> Arc<LiveServer<App>> {
+    let server = LiveServer::new(App, grace);
     let key = rustnative_server::config::Secret::new([7; 32]);
     let sealer = rustnative_server::auth::session::Sealer::new(&key);
     server.seal_snapshots(sealer, Duration::from_secs(120));
@@ -122,8 +127,8 @@ impl AsyncRead for End {
             }
             return Poll::Pending;
         }
-        drop(held);
-        this.io().poll_read(cx, buf)
+        // Under the lock: once a test holds, nothing more is read.
+        Pin::new(this.io.as_mut().expect("it is there until this is dropped")).poll_read(cx, buf)
     }
 }
 
@@ -468,6 +473,23 @@ async fn no_client_holds_a_drained_server_and_many_no_longer_than_one() {
         sending.await.unwrap();
     }
     assert_eq!(server.sessions(), 0);
+}
+
+// Its client may be back before the connection has ended.
+#[tokio::test]
+async fn a_session_is_let_go_before_its_client_is_waited_for() {
+    let server = waiting(Duration::from_millis(20));
+    let (mut pipe, end) = piped(&server).await;
+    // No client counts that far, so the session closes the connection.
+    pipe.send(click(u64::MAX)).await.unwrap();
+    assert_eq!(heard(&mut pipe, "close").await.last().unwrap(), "close");
+    soon("the end of the session", async {
+        while server.sessions() > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert!(!end.is_finished(), "it went with the connection only");
 }
 
 /// An application with `server` at `/`, which waits for `grace` at most when
