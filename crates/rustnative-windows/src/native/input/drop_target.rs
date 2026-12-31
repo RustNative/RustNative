@@ -34,6 +34,7 @@ use windows_sys::Win32::Foundation::{HGLOBAL, HWND, POINT};
 
 use super::super::dpi::node_point;
 use super::super::runtime::Runtime;
+use super::super::uia::reachable;
 use super::super::win32::{best_effort, ignored_by_contract};
 use super::pointer::{deepest_child_at, interested_ancestor};
 
@@ -211,7 +212,12 @@ fn screen_point(pt: POINTL) -> POINT {
     POINT { x: pt.x, y: pt.y }
 }
 
+/// The node a drag at `screen` is over; none in a window behind its dialog,
+/// which takes no more from a drag than from a key.
 fn target_at(runtime: &Runtime, screen: POINT) -> Option<NodeId> {
+    if !reachable(runtime.window).enabled {
+        return None;
+    }
     let under = deepest_child_at(runtime.window, screen);
     interested_ancestor(runtime, under, rustnative_core::InputInterest::wants_drop)
 }

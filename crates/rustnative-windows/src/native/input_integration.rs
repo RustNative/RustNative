@@ -857,6 +857,84 @@ fn native_drop_target_negotiates_and_delivers_files() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Catches: files dropped into a window while a dialog is open over it that a
+/// person has to answer first, or a component told of a drag it can do
+/// nothing with; and a drag that is lost to the window once the dialog is
+/// gone. (Whether OLE asks a disabled window at all was not measured.)
+// Found by 4aa50470, by reading.
+#[test]
+fn a_drag_finds_nothing_in_a_window_behind_its_dialog() {
+    use windows::Win32::Foundation::POINTL;
+    use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE};
+    use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+
+    let fixture = Fixture::new();
+    let mut application = fixture.application(false);
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let window = harness.hwnd(WindowId::PRIMARY);
+    let center = screen_center(harness.expect_control(WindowId::PRIMARY, "zone"));
+    let target = harness
+        .with_runtime(WindowId::PRIMARY, |runtime| runtime.input.drag.registration.clone())
+        .expect("every window registers a drop target");
+    // What a dialog over the window does to it, and its end.
+    let behind = |dialog: bool| super::util::enable_window(window, !dialog);
+    let mut enter = || {
+        let file = DragData::new().with_files(vec![PathBuf::from("a.txt")]);
+        harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+            drop_target::enter(runtime, file, center)
+        })
+    };
+    let ole = |method| {
+        let (keys, point) = (MODIFIERKEYS_FLAGS(0), POINTL { x: center.x, y: center.y });
+        let mut effect = DROPEFFECT_COPY;
+        let slot: *mut DROPEFFECT = &raw mut effect;
+        // SAFETY: `slot` is valid for each call; a drop without a data object
+        // offers nothing this backend reads.
+        let done = unsafe {
+            match method {
+                "DragOver" => target.DragOver(keys, point, slot),
+                "DragLeave" => target.DragLeave(),
+                _ => target.Drop(None, keys, point, slot),
+            }
+        };
+        done.unwrap();
+        effect
+    };
+    // What the component was told of a drag, without where it is.
+    let told = || -> Vec<String> {
+        let entries = fixture.take().into_iter();
+        let drags = entries.filter(|entry| entry.starts_with("dr"));
+        drags.map(|entry| entry.split('@').next().unwrap_or_default().to_owned()).collect()
+    };
+    told();
+
+    behind(true);
+    assert_eq!(enter(), DropEffect::None, "it comes while the dialog is open");
+    assert_eq!(ole("DragOver"), DROPEFFECT_NONE);
+    assert_eq!(ole("Drop"), DROPEFFECT_NONE);
+    assert_eq!(told(), [""; 0]);
+
+    enter();
+    behind(false);
+    assert_eq!(ole("DragOver"), DROPEFFECT_COPY, "the dialog is gone, and the drag still there");
+    assert_eq!(told(), ["dragenter:zone:1"]);
+    behind(true);
+    assert_eq!(ole("DragOver"), DROPEFFECT_NONE, "the dialog opens during it");
+    assert_eq!(told(), ["dragleave:zone"]);
+    behind(false);
+    assert_eq!(ole("DragOver"), DROPEFFECT_COPY);
+    behind(true);
+    assert_eq!(ole("Drop"), DROPEFFECT_NONE, "it opens before the drop");
+    assert_eq!(told(), ["dragenter:zone:1", "dragleave:zone"]);
+
+    behind(false);
+    assert_eq!(enter(), DropEffect::Copy);
+    behind(true);
+    ole("DragLeave");
+    assert_eq!(told(), ["dragenter:zone:1", "dragleave:zone"], "it hears that it left");
+}
+
 /// Accepts every drag over it, and panics at the event named in `at`.
 struct FragileZone {
     at: Rc<Cell<&'static str>>,
