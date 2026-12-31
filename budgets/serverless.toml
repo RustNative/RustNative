@@ -19,8 +19,8 @@ lambda_warm_ms = { max = 25, tolerance = 1.0 }            # 4.1
 # The function's peak working set after a cold and five warm invocations.
 lambda_memory_mb = { max = 16, tolerance = 0.25 }         # 6.1
 # The edge module (release, wasm32-wasip1). Raised by hand from 2500 as the
-# function was; 602 kB of it are the names of its functions. The hosts take
-# 50 MB and more.
+# function was; about 600 kB of it are the names of its functions, measured
+# before the reader of the default theme went out of it.
 edge_artifact_kb = { max = 3550, tolerance = 0.05 }       # 3508.1
 # Compiling the module and the first request, in the emulator's
 # interpreter: an upper bound on a host that compiles ahead of time.

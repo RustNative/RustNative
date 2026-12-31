@@ -1193,8 +1193,10 @@ mod tests {
             measured.insert("edge_fuel_sign_in_mfuel".to_owned(), fuel);
             measured
         };
-        assert!(judge(&budgets, &measured(11.7), false, false).passes());
-        assert!(!judge(&budgets, &measured(20.0), false, false).passes());
+        assert!(judge(&budgets, &measured(2.2), false, false).passes());
+        // With the smaller of the two causes back: the browser runtime's name
+        // worked out for every page.
+        assert!(!judge(&budgets, &measured(2.2 + 8.4), false, false).passes());
     }
 
     fn budgets() -> BudgetFile {
