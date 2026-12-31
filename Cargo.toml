@@ -32,8 +32,12 @@ categories = ["gui"]
 # path to follow. With both, a workspace build still uses the path and a
 # published build gets a real requirement.
 # `=` for the crates that write Rust code: a newer one may write a call that the
-# application's older `rustnative-core`, `-server` or `-web` does not have, and
-# the application would stop compiling without a change of its own.
+# application's older `rustnative-core` or `-web` does not have, and the
+# application would stop compiling without a change of its own.
+# `rustnative-style` holds the rest together: core, web, webgen and build all
+# ask for it, so none of them can be raised alone, also not `rustnative-build`,
+# which an application asks for itself with `"0.1"`. Nothing holds
+# `rustnative-server` to them (OWED.md).
 # `tools/release/publish.py` holds each such crate to it, at every version.
 rustnative-build = { path = "crates/rustnative-build", version = "=0.1.0" }
 rustnative-core = { path = "crates/rustnative-core", version = "0.1.0" }

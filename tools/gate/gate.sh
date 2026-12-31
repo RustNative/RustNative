@@ -167,6 +167,7 @@ no_step_repeated() {
 # not build, its checkout leaves no token behind, and it puts no expression into
 # a script, where what another job found would be run. No workflow gives such a
 # right to all its jobs, nor leaves their rights to the repository's setting.
+# Not seen: an expression in the `script:` of `actions/github-script`.
 writes_build_nothing() {
     local file found=0
     for file in "$@"; do

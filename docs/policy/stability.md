@@ -26,7 +26,9 @@ Two things are not covered:
 ## Versions
 
 The crates follow semantic versioning and are released together under one
-version number (a seam count of one, section 11).
+version number (a seam count of one, section 11). Update them together, with a
+plain `cargo update`: some ask for each other at exactly one version, so
+`cargo update -p` with one of them may keep the old version or be refused.
 
 - **Before 1.0**, a minor release (`0.x` to `0.x+1`) may break the API. A
   patch release never does.
