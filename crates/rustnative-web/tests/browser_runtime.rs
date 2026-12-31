@@ -1148,12 +1148,14 @@ fn a_page_fetched_ahead_on_one_page_is_not_shown_from_another() {
     assert_eq!(page.eval("document.querySelector('h1').textContent").unwrap(), "new");
 }
 
-/// Holds back a page's timers of a second and more: `elapse(millis)` runs
-/// those that are due that long after they were set.
+/// Holds back a page's timers of half a minute, as long as a page fetched
+/// ahead is kept: `elapse(millis)` runs those that are due that long after they
+/// were set. No others, since a driver may keep its own in the page: Safari's
+/// keeps the time limit of each script there.
 const HELD_TIMERS: &str = "(() => {
   const real = window.setTimeout.bind(window);
   let held = [];
-  window.setTimeout = (run, delay = 0, ...given) => (delay < 1000 ? real(run, delay, ...given) : -held.push([run, delay]));
+  window.setTimeout = (run, delay = 0, ...given) => (delay !== 30000 ? real(run, delay, ...given) : -held.push([run, delay]));
   window.elapse = (millis) => {
     const due = held.filter(([, delay]) => delay <= millis);
     held = held.filter(([, delay]) => delay > millis);
