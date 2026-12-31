@@ -162,6 +162,40 @@ no_step_repeated() {
     ! grep -HnE '^[^#]*\bcargo (deny|doc|(clippy|check|test) -p rustnative-android)\b|^[^#]*\bcargo \+' "$@"
 }
 
+# A job that may write (a permission of its token, or an attestation) runs no
+# code of a dependency: a build script can read what its job may do. So it does
+# not build, its checkout leaves no token behind, and it puts no expression into
+# a script, where what another job found would be run. No workflow gives such a
+# right to all its jobs.
+writes_build_nothing() {
+    local file found=0
+    for file in "$@"; do
+        awk '
+            function say(what) { print FILENAME ": " (job == "" ? "every job" : "job " job) " may write, and " what }
+            function flush(  i) {
+                if (writes) {
+                    for (i = 1; i <= n; i++) say(found[i])
+                    if (kept > 0) say("its checkout keeps the token (persist-credentials: false)")
+                }
+                writes = kept = n = script = 0
+            }
+            /^[ \t]*(#|$)/ { next }
+            /^jobs:/ { if (writes) say("no job asked for it"); writes = 0; jobs = 1; next }
+            jobs && /^  [A-Za-z0-9_-]+:[ \t]*$/ { flush(); job = $1; sub(/:$/, "", job); next }
+            { match($0, /^[ \t]*(- )?/); depth = RLENGTH }
+            script && depth <= script { script = 0 }
+            /^[ \t]*(- )?run:/ { script = depth }
+            script && /\$\{\{/ { found[++n] = "runs an expression: " $0 }
+            !/^[ \t]*(- )?name:/ && /(^|[ {,])[a-z-]+:[ \t]*["\047]?write["\047]?([ \t,}]|$)|write-all/ && !script { writes = 1 }
+            /uses:.*actions\/checkout@/ { kept++ }
+            /persist-credentials:[ \t]*false/ { kept-- }
+            /(^|[^A-Za-z_-])(cargo|rustc|npm|make|pip|pipx) |build-cli|rust-toolchain@|rust-cache@|install-action@/ { found[++n] = "builds: " $0 }
+            END { flush() }
+        ' "$file" | grep . && found=1
+    done
+    [ "$found" = 0 ]
+}
+
 # refuses <count> <check>: `check` finds exactly the `count` lines planted
 # in `canaries/<check>.yml`, so it can still fail (E12).
 refuses() {
@@ -325,6 +359,7 @@ step publishable publishable
 step pinned-actions workflows 6 pinned_actions
 step toolchains workflows 4 toolchains_agree
 step repeated workflows 5 no_step_repeated
+step write-rights workflows 7 writes_build_nothing
 step proofs proofs
 step never-panics never_panics
 step ci-scripts ci_scripts

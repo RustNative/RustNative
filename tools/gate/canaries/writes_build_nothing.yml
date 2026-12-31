@@ -1,0 +1,43 @@
+# Planted for `writes_build_nothing` in tools/gate/gate.sh: a right for every
+# job, a job that builds with one and keeps its token, one that runs what it was
+# handed, and one whose rights are written another way. What only reads may
+# build, and what builds nothing may write.
+permissions:
+  issues: write
+jobs:
+  builds:
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: cargo test
+  runs-what-it-was-handed:
+    permissions:
+      issues: write # to file it
+    steps:
+      - env:
+          TITLE: ${{ needs.builds.outputs.title }}
+        run: |
+          echo "$TITLE"
+          echo "${{ needs.builds.outputs.title }}"
+      - run: gh issue create --title ${{ needs.builds.outputs.title }}
+  another-way:
+    permissions: { attestations: write }
+    steps:
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: tools/release/build-cli.sh
+  only-reads:
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: cargo build ${{ matrix.package }}
+  builds-nothing:
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: gh release upload "$TAG" dist/*

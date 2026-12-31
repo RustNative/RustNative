@@ -513,8 +513,8 @@ jobs:
   flake:
     # Plan task 1.6: the whole suite twenty times, alternating one thread
     # and sixty-four, with no retries (`.config/nextest.toml` profile
-    # `ci`). Any test that passed fewer than twenty times is filed on the
-    # open `flaky` issue for its OS (opened if there is none). Weekly, not
+    # `ci`). Any test that passed fewer than twenty times is filed by
+    # `file-issues` on the open `flaky` issue for its OS. Weekly, not
     # nightly as the task says: forty runs a night broke the budget
     # (`docs/quality/ci-budget.md`). Quarantined tests are left out.
     name: flakes, twenty runs (${{ matrix.os }})
@@ -527,9 +527,6 @@ jobs:
       # one that passed, twenty times.
       RUSTNATIVE_BROWSER_REQUIRED: "1"
       RUSTNATIVE_NODE_REQUIRED: "1"
-    permissions:
-      contents: read
-      issues: write
     strategy:
       fail-fast: false
       matrix:
@@ -543,6 +540,8 @@ jobs:
             packages: --workspace
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.99.1
@@ -566,39 +565,32 @@ jobs:
         with:
           name: flake-junit-${{ matrix.os }}
           path: flake-junit
-      - name: file the flakes
+      - name: no flakes
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          ${{ matrix.python }} -I tools/gate/flakes.py 20 flake-junit/*.xml > flaky.md
-          [ -s flaky.md ] || { echo "no flakes"; exit 0; }
-          cat flaky.md
-          title="Flaky tests (${{ matrix.os }})"
-          gh label create flaky --color B60205 --description "fails some of twenty runs" --force
-          number="$(gh issue list --label flaky --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
-          { echo "Run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} on $(git rev-parse --short HEAD):"; echo; cat flaky.md; } > body.md
-          if [ -n "$number" ]; then
-            gh issue comment "$number" --body-file body.md
-          else
-            gh issue create --label flaky --title "$title" --body-file body.md
-          fi
+          ${{ matrix.python }} -I tools/gate/flakes.py 20 flake-junit/*.xml > flaky.txt
+          [ -s flaky.txt ] || { echo "no flakes"; exit 0; }
+          cat flaky.txt
+          mkdir issue
+          cp flaky.txt issue/body.txt
           exit 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: issue-flaky-${{ matrix.os }}
+          path: issue
+          if-no-files-found: ignore
 
   latest-stable:
     # L11.3/L11.10: `rust-toolchain.toml` pins the toolchain; this weekly
     # lane runs clippy with the newest stable so a new release's lints are
-    # seen before the pin moves. A failure is filed on the open
-    # `newest-stable` issue for its OS (opened if there is none), the way
-    # the flake job files flakes.
+    # seen before the pin moves. A failure is filed by `file-issues` on the
+    # open `newest-stable` issue for its OS.
     name: clippy on the newest stable (${{ matrix.os }})
     if: github.event.schedule == '0 3 * * 0' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
     continue-on-error: true
     timeout-minutes: 30
-    permissions:
-      contents: read
-      issues: write
     strategy:
       fail-fast: false
       matrix:
@@ -608,6 +600,8 @@ jobs:
       RUSTUP_TOOLCHAIN: stable
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
@@ -620,18 +614,64 @@ jobs:
         run: |
           set -o pipefail
           cargo clippy --workspace --all-targets --all-features -- -D warnings 2>&1 | tee clippy.log
-      - name: file the failure
+      - name: what it found
         if: failure()
+        shell: bash
+        run: |
+          mkdir issue
+          rustc --version > issue/body.txt
+          { grep -E '^(error|warning)' clippy.log || true; } | sort | uniq -c | sed -n 1,50p >> issue/body.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: issue-newest-stable-${{ matrix.os }}
+          path: issue
+          if-no-files-found: ignore
+
+  file-issues:
+    # The one job here that may write, and it runs nothing of this repository
+    # nor of its dependencies: a build script can read what its job may do.
+    # What the two jobs above found comes as files, and is text to it: indented,
+    # so that no line of it is markup or calls anybody. The titles are its own.
+    # They run on although they failed, so it asks for their files, not their
+    # results. Each issue is opened if there is none.
+    name: file the flakes and the newest clippy's findings
+    needs: [flake, latest-stable]
+    if: ${{ !cancelled() && (github.event.schedule == '0 3 * * 0' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: issue-*
+          path: found
+      - name: file each
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          title="Newest stable clippy fails (${{ matrix.os }})"
-          gh label create newest-stable --color FBCA04 --description "the newest stable Rust finds something the pin does not" --force
-          number="$(gh issue list --label newest-stable --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
-          { echo "Run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} on $(git rev-parse --short HEAD), $(rustc --version):"; echo; echo '```'; grep -E '^(error|warning)' clippy.log | sort | uniq -c | head -50; echo '```'; } > body.md
-          if [ -n "$number" ]; then
-            gh issue comment "$number" --body-file body.md
-          else
-            gh issue create --label newest-stable --title "$title" --body-file body.md
-          fi
+          file() { # <label> <colour> <what the label means> <title> <os>
+            local found="found/issue-$1-$5/body.txt" title="$4 ($5)" number
+            [ -s "$found" ] || { echo "nothing: $title"; return 0; }
+            tr -d '\r' < "$found" | sed 's/^/    /' > text
+            {
+              echo "Run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID on $GITHUB_SHA:"
+              echo
+              head -c 60000 text # an issue holds 65536
+            } > body.md
+            cat body.md
+            gh label create "$1" --color "$2" --description "$3" --force
+            number="$(gh issue list --label "$1" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+            if [ -n "$number" ]; then
+              gh issue comment "$number" --body-file body.md
+            else
+              gh issue create --label "$1" --title "$title" --body-file body.md
+            fi
+          }
+          for os in ubuntu-latest windows-latest; do
+            file flaky B60205 "fails some of twenty runs" "Flaky tests" "$os"
+            file newest-stable FBCA04 "the newest stable Rust finds something the pin does not" "Newest stable clippy fails" "$os"
+          done
