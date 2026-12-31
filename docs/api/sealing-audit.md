@@ -31,50 +31,48 @@ supertrait, then remove its row (`--update`).
 | `rustnative_core::Axis` | enum | exhaustive | closed: one or the other, there is no third |
 | `rustnative_core::CheckedState` | enum | exhaustive | matched in full by our own crates: each backend tells assistive technology by it, and one left out would silently not be told |
 | `rustnative_core::ClipboardAction` | enum | exhaustive | matched in full by our own crates: the page and the wire hand it on, and one left out would silently be lost |
-| `rustnative_core::ClipboardService` | trait | pending |  |
-| `rustnative_core::Clock` | trait | pending |  |
+| `rustnative_core::ClipboardService` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
+| `rustnative_core::Clock` | trait | open | the seam to a clock or runtime: an application may bring its own, and tests do |
 | `rustnative_core::ColorScheme` | enum | exhaustive | closed: one or the other, there is no third |
-| `rustnative_core::Component` | trait | pending |  |
+| `rustnative_core::Component` | trait | open | an application's own code implements it |
 | `rustnative_core::Composition` | enum | exhaustive | matched in full by our own crates: the page and the wire hand it on, and one left out would silently be lost |
 | `rustnative_core::ControlState` | enum | exhaustive | matched in full by our own crates: each backend picks a style by it, and `ComponentStyle` has a field for each |
 | `rustnative_core::Cursor` | enum | exhaustive | matched in full by our own crates: each backend maps it to its host's own, and one left out would silently be another |
 | `rustnative_core::DrawCommand` | enum | exhaustive | matched in full by our own crates: every backend, the page and the wire draw each; one left out would silently not be there |
 | `rustnative_core::DropEffect` | enum | exhaustive | matched in full by our own crates: each backend maps it to its host's own, and one left out would silently be another |
-| `rustnative_core::EnvValue` | trait | pending |  |
-| `rustnative_core::Executor` | trait | pending |  |
-| `rustnative_core::ExecutorHandle` | trait | pending |  |
+| `rustnative_core::EnvValue` | trait | open | a blanket impl covers every type it can be for, so nobody can write another |
+| `rustnative_core::Executor` | trait | open | the seam to a clock or runtime: an application may bring its own, and tests do |
+| `rustnative_core::ExecutorHandle` | trait | open | the seam to a clock or runtime: an application may bring its own, and tests do |
 | `rustnative_core::FileDialogKind` | enum | exhaustive | matched in full by our own crates: each backend maps it to its host's own, and one left out would silently be another |
-| `rustnative_core::FileDialogService` | trait | pending |  |
-| `rustnative_core::FrameClock` | trait | pending |  |
+| `rustnative_core::FileDialogService` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
+| `rustnative_core::FrameClock` | trait | open | the seam to a backend: a backend outside this repository implements it |
 | `rustnative_core::GamepadInput` | enum | exhaustive | matched in full by our own crates: the page and the wire hand it on, and one left out would silently be lost |
-| `rustnative_core::GamepadSource` | trait | pending |  |
+| `rustnative_core::GamepadSource` | trait | open | the seam to a backend: a backend outside this repository implements it |
 | `rustnative_core::GesturePhase` | enum | exhaustive | closed: a gesture begins, changes, and ends or is taken away |
 | `rustnative_core::GesturePolicy` | enum | exhaustive | matched in full by our own crates: each backend maps it to its host's own, and one left out would silently be another |
 | `rustnative_core::HostContent` | enum | exhaustive | matched in full by our own crates: every backend, the page and the wire draw each; one left out would silently not be there |
 | `rustnative_core::HostPins` | enum | exhaustive | matched in full by our own crates: each client decides by it whether it trusts a host |
-| `rustnative_core::HttpService` | trait | pending |  |
-| `rustnative_core::IntoChildren` | trait | pending |  |
-| `rustnative_core::IntrinsicMeasurer` | trait | pending |  |
+| `rustnative_core::HttpService` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
+| `rustnative_core::IntrinsicMeasurer` | trait | open | the seam to a backend: a backend outside this repository implements it |
 | `rustnative_core::ItemExtent` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |
 | `rustnative_core::LiveRegion` | enum | exhaustive | matched in full by our own crates: each backend tells assistive technology by it, and one left out would silently not be told |
-| `rustnative_core::LocalExecutor` | trait | pending |  |
 | `rustnative_core::MotionPreference` | enum | exhaustive | closed: one or the other, there is no third |
 | `rustnative_core::Node` | enum | exhaustive | matched in full by our own crates: every backend, the page and the wire draw each; one left out would silently not be there |
 | `rustnative_core::NodeKind` | enum | exhaustive | matched in full by our own crates: every backend, the page and the wire draw each; one left out would silently not be there |
 | `rustnative_core::PathSegment` | enum | exhaustive | matched in full by our own crates: every backend, the page and the wire draw each; one left out would silently not be there |
-| `rustnative_core::PermissionService` | trait | pending |  |
-| `rustnative_core::Platform` | trait | pending |  |
+| `rustnative_core::PermissionService` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
+| `rustnative_core::Platform` | trait | open | the seam to a backend: a backend outside this repository implements it |
 | `rustnative_core::PointerButton` | enum | exhaustive | matched in full by our own crates: each backend maps it to its host's own, and one left out would silently be another |
 | `rustnative_core::PointerKind` | enum | exhaustive | matched in full by our own crates: each backend maps it to its host's own, and one left out would silently be another |
 | `rustnative_core::PointerPhase` | enum | exhaustive | closed: a contact goes down, moves, and goes up or is taken away |
-| `rustnative_core::Preference` | trait | pending |  |
-| `rustnative_core::PureComponent` | trait | pending |  |
+| `rustnative_core::Preference` | trait | open | an application's own code implements it |
+| `rustnative_core::PureComponent` | trait | open | an application's own code implements it |
 | `rustnative_core::Repeat` | enum | exhaustive | closed: once, a number of times, or without end |
 | `rustnative_core::Resumed` | enum | exhaustive | closed: one or the other, there is no third |
 | `rustnative_core::StateChange` | enum | exhaustive | matched in full by our own crates: a store must do each, and there is no right thing for one it does not know |
-| `rustnative_core::StateStore` | trait | pending |  |
-| `rustnative_core::StorageService` | trait | pending |  |
-| `rustnative_core::SystemService` | trait | pending |  |
+| `rustnative_core::StateStore` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
+| `rustnative_core::StorageService` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
+| `rustnative_core::SystemService` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
 | `rustnative_core::Track` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |
 | `rustnative_core::TreeError` | enum | exhaustive | matched in full by our own crates: three backends turn each case into an error of their own |
 | `rustnative_core::TreeOp` | enum | exhaustive | matched in full by our own crates: each backend applies it, and one left out leaves the screen stale |
@@ -83,31 +81,31 @@ supertrait, then remove its row (`--update`).
 | `rustnative_core::accessibility::AccessibleValue` | enum | exhaustive | matched in full by our own crates: each backend tells assistive technology by it, and one left out would silently not be told |
 | `rustnative_core::accessibility::CheckedState` | enum | exhaustive | matched in full by our own crates: each backend tells assistive technology by it, and one left out would silently not be told |
 | `rustnative_core::accessibility::LiveRegion` | enum | exhaustive | matched in full by our own crates: each backend tells assistive technology by it, and one left out would silently not be told |
-| `rustnative_core::affinity::NotSend` | trait | pending |  |
-| `rustnative_core::animation::FrameClock` | trait | pending |  |
+| `rustnative_core::affinity::NotSend` | trait | open | a blanket impl covers every type it can be for, so nobody can write another |
+| `rustnative_core::animation::FrameClock` | trait | open | the seam to a backend: a backend outside this repository implements it |
 | `rustnative_core::animation::MotionPreference` | enum | exhaustive | closed: one or the other, there is no third |
 | `rustnative_core::animation::Repeat` | enum | exhaustive | closed: once, a number of times, or without end |
-| `rustnative_core::api_schema::ApiSchema` | trait | pending |  |
-| `rustnative_core::clock::Clock` | trait | pending |  |
-| `rustnative_core::component::Component` | trait | pending |  |
-| `rustnative_core::component::PureComponent` | trait | pending |  |
-| `rustnative_core::component::pure::PureComponent` | trait | pending |  |
+| `rustnative_core::api_schema::ApiSchema` | trait | open | an application's own code implements it |
+| `rustnative_core::clock::Clock` | trait | open | the seam to a clock or runtime: an application may bring its own, and tests do |
+| `rustnative_core::component::Component` | trait | open | an application's own code implements it |
+| `rustnative_core::component::PureComponent` | trait | open | an application's own code implements it |
+| `rustnative_core::component::pure::PureComponent` | trait | open | an application's own code implements it |
 | `rustnative_core::environment::ColorScheme` | enum | exhaustive | closed: one or the other, there is no third |
-| `rustnative_core::environment::EnvValue` | trait | pending |  |
-| `rustnative_core::environment::Preference` | trait | pending |  |
+| `rustnative_core::environment::EnvValue` | trait | open | a blanket impl covers every type it can be for, so nobody can write another |
+| `rustnative_core::environment::Preference` | trait | open | an application's own code implements it |
 | `rustnative_core::graphics::DrawCommand` | enum | exhaustive | matched in full by our own crates: every backend, the page and the wire draw each; one left out would silently not be there |
 | `rustnative_core::graphics::PathSegment` | enum | exhaustive | matched in full by our own crates: every backend, the page and the wire draw each; one left out would silently not be there |
 | `rustnative_core::i18n::DateStyle` | enum | exhaustive | matched in full by our own crates: each backend maps it to its host's own, and one left out would silently be another |
-| `rustnative_core::i18n::LocaleService` | trait | pending |  |
-| `rustnative_core::industrial::PrintService` | trait | pending |  |
-| `rustnative_core::industrial::SerialPort` | trait | pending |  |
-| `rustnative_core::industrial::SerialService` | trait | pending |  |
+| `rustnative_core::i18n::LocaleService` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
+| `rustnative_core::industrial::PrintService` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
+| `rustnative_core::industrial::SerialPort` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
+| `rustnative_core::industrial::SerialService` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
 | `rustnative_core::input::ClipboardAction` | enum | exhaustive | matched in full by our own crates: the page and the wire hand it on, and one left out would silently be lost |
 | `rustnative_core::input::Composition` | enum | exhaustive | matched in full by our own crates: the page and the wire hand it on, and one left out would silently be lost |
 | `rustnative_core::input::Cursor` | enum | exhaustive | matched in full by our own crates: each backend maps it to its host's own, and one left out would silently be another |
 | `rustnative_core::input::DropEffect` | enum | exhaustive | matched in full by our own crates: each backend maps it to its host's own, and one left out would silently be another |
 | `rustnative_core::input::GamepadInput` | enum | exhaustive | matched in full by our own crates: the page and the wire hand it on, and one left out would silently be lost |
-| `rustnative_core::input::GamepadSource` | trait | pending |  |
+| `rustnative_core::input::GamepadSource` | trait | open | the seam to a backend: a backend outside this repository implements it |
 | `rustnative_core::input::GesturePhase` | enum | exhaustive | closed: a gesture begins, changes, and ends or is taken away |
 | `rustnative_core::input::GesturePolicy` | enum | exhaustive | matched in full by our own crates: each backend maps it to its host's own, and one left out would silently be another |
 | `rustnative_core::input::PointerButton` | enum | exhaustive | matched in full by our own crates: each backend maps it to its host's own, and one left out would silently be another |
@@ -115,39 +113,37 @@ supertrait, then remove its row (`--update`).
 | `rustnative_core::input::PointerPhase` | enum | exhaustive | closed: a contact goes down, moves, and goes up or is taken away |
 | `rustnative_core::input::WheelDelta` | enum | exhaustive | matched in full by our own crates: each backend maps it to its host's own, and one left out would silently be another |
 | `rustnative_core::input::Winner` | enum | exhaustive | closed: the framework, the host, or both |
-| `rustnative_core::inspect::InspectBackend` | trait | pending |  |
+| `rustnative_core::inspect::InspectBackend` | trait | open | the seam to a backend: a backend outside this repository implements it |
 | `rustnative_core::inspect::Reply` | enum | exhaustive | closed: one or the other, there is no third |
-| `rustnative_core::layout::IntrinsicMeasurer` | trait | pending |  |
+| `rustnative_core::layout::IntrinsicMeasurer` | trait | open | the seam to a backend: a backend outside this repository implements it |
 | `rustnative_core::layout::Track` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |
-| `rustnative_core::node::IntoChildren` | trait | pending |  |
 | `rustnative_core::node::Node` | enum | exhaustive | matched in full by our own crates: every backend, the page and the wire draw each; one left out would silently not be there |
 | `rustnative_core::node::NodeKind` | enum | exhaustive | matched in full by our own crates: every backend, the page and the wire draw each; one left out would silently not be there |
 | `rustnative_core::node::TreeError` | enum | exhaustive | matched in full by our own crates: three backends turn each case into an error of their own |
-| `rustnative_core::package::CapabilityPackage` | trait | pending |  |
-| `rustnative_core::permission::PermissionService` | trait | pending |  |
+| `rustnative_core::package::CapabilityPackage` | trait | open | an application's own code implements it |
+| `rustnative_core::permission::PermissionService` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
 | `rustnative_core::persistence::StateChange` | enum | exhaustive | matched in full by our own crates: a store must do each, and there is no right thing for one it does not know |
-| `rustnative_core::persistence::StateStore` | trait | pending |  |
-| `rustnative_core::platform::Platform` | trait | pending |  |
-| `rustnative_core::product::CommerceService` | trait | pending |  |
-| `rustnative_core::product::PushService` | trait | pending |  |
-| `rustnative_core::product::SecureStorage` | trait | pending |  |
+| `rustnative_core::persistence::StateStore` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
+| `rustnative_core::platform::Platform` | trait | open | the seam to a backend: a backend outside this repository implements it |
+| `rustnative_core::product::CommerceService` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
+| `rustnative_core::product::PushService` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
+| `rustnative_core::product::SecureStorage` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
 | `rustnative_core::reconcile::TreeOp` | enum | exhaustive | matched in full by our own crates: each backend applies it, and one left out leaves the screen stale |
-| `rustnative_core::scheduler::Executor` | trait | pending |  |
-| `rustnative_core::scheduler::ExecutorHandle` | trait | pending |  |
-| `rustnative_core::scheduler::LocalExecutor` | trait | pending |  |
+| `rustnative_core::scheduler::Executor` | trait | open | the seam to a clock or runtime: an application may bring its own, and tests do |
+| `rustnative_core::scheduler::ExecutorHandle` | trait | open | the seam to a clock or runtime: an application may bring its own, and tests do |
 | `rustnative_core::scheduler::Resumed` | enum | exhaustive | closed: one or the other, there is no third |
-| `rustnative_core::server_fn::ServerComponentDef` | trait | pending |  |
-| `rustnative_core::server_fn::ServerFn` | trait | pending |  |
-| `rustnative_core::services::ClipboardService` | trait | pending |  |
-| `rustnative_core::services::DocumentService` | trait | pending |  |
+| `rustnative_core::server_fn::ServerComponentDef` | trait | open | an application's own code implements it |
+| `rustnative_core::server_fn::ServerFn` | trait | open | an application's own code implements it |
+| `rustnative_core::services::ClipboardService` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
+| `rustnative_core::services::DocumentService` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
 | `rustnative_core::services::FileDialogKind` | enum | exhaustive | matched in full by our own crates: each backend maps it to its host's own, and one left out would silently be another |
-| `rustnative_core::services::FileDialogService` | trait | pending |  |
+| `rustnative_core::services::FileDialogService` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
 | `rustnative_core::services::HostPins` | enum | exhaustive | matched in full by our own crates: each client decides by it whether it trusts a host |
-| `rustnative_core::services::HttpService` | trait | pending |  |
-| `rustnative_core::services::ShareService` | trait | pending |  |
-| `rustnative_core::services::StorageService` | trait | pending |  |
-| `rustnative_core::services::SystemService` | trait | pending |  |
-| `rustnative_core::services::WorkScheduler` | trait | pending |  |
+| `rustnative_core::services::HttpService` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
+| `rustnative_core::services::ShareService` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
+| `rustnative_core::services::StorageService` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
+| `rustnative_core::services::SystemService` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
+| `rustnative_core::services::WorkScheduler` | trait | open | a service: each backend has its own, and an application gives another, in its tests above all |
 | `rustnative_core::style::ControlState` | enum | exhaustive | matched in full by our own crates: each backend picks a style by it, and `ComponentStyle` has a field for each |
 | `rustnative_core::virtualization::Axis` | enum | exhaustive | closed: one or the other, there is no third |
 | `rustnative_core::virtualization::ItemExtent` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |

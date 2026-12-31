@@ -1870,9 +1870,19 @@ impl Node {
 /// without a second node kind: it only ever extends the parent's
 /// `Vec<Node>`. The builder syntax does not need it — a builder call takes
 /// `IntoIterator<Item = Node>` directly.
-pub trait IntoChildren {
+///
+/// Sealed: what yields nodes has it already, and markup accepts nothing
+/// else.
+pub trait IntoChildren: sealed::Sealed {
     /// Appends `self` to `children`.
     fn extend_into(self, children: &mut Vec<Node>);
+}
+
+mod sealed {
+    /// What [`super::IntoChildren`] is implemented for.
+    pub trait Sealed {}
+    impl Sealed for super::Node {}
+    impl<I: IntoIterator<Item = super::Node>> Sealed for I {}
 }
 
 impl IntoChildren for Node {

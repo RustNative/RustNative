@@ -36,7 +36,10 @@ use super::queue::RunQueue;
 pub type LocalBoxedTask = Pin<Box<dyn Future<Output = ()>>>;
 
 /// An executor for futures that must stay on the thread that created them.
-pub trait LocalExecutor {
+///
+/// Sealed for now: a component tree makes its own [`LocalPool`] and takes no
+/// other. It is opened when a tree can be given one.
+pub trait LocalExecutor: sealed::Sealed {
     /// Takes ownership of `task`, to be polled on this executor's thread.
     fn spawn_local(&self, task: LocalBoxedTask) -> Box<dyn ExecutorHandle>;
 
@@ -114,6 +117,12 @@ impl LocalPool {
     pub fn new(wake_host: Arc<dyn Fn() + Send + Sync>) -> Self {
         Self { queue: Rc::new(RunQueue::new(Some(wake_host))) }
     }
+}
+
+mod sealed {
+    /// What [`super::LocalExecutor`] is implemented for.
+    pub trait Sealed {}
+    impl Sealed for super::LocalPool {}
 }
 
 impl LocalExecutor for LocalPool {
