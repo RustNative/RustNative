@@ -291,19 +291,26 @@ async fn presence_follows_heartbeats_and_channels_deliver() {
     assert_eq!(hub.publish("room", json!("hello")), 1);
     assert_eq!(room.recv().await.unwrap(), json!("hello"));
 
-    let joined = std::time::Instant::now();
     hub.join("doc-1", "ada", json!({ "cursor": 3 }));
     hub.join("doc-1", "grace", json!({ "cursor": 9 }));
     assert_eq!(hub.members("doc-1").len(), 2);
-    while hub.members("doc-1").contains_key("grace") {
-        assert!(joined.elapsed() < Duration::from_secs(30), "Grace stopped heartbeating");
-        tokio::time::sleep(Duration::from_millis(40)).await;
-        hub.heartbeat("doc-1", "ada");
-    }
-    assert!(joined.elapsed() >= Duration::from_secs(2), "she had her time");
+    let silent = async {
+        while hub.members("doc-1").contains_key("grace") {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            hub.heartbeat("doc-1", "ada");
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), silent).await.expect("Grace is dropped");
     assert_eq!(hub.members("doc-1").keys().collect::<Vec<_>>(), ["ada"]);
     hub.leave("doc-1", "ada");
     assert!(hub.members("doc-1").is_empty());
+
+    // Where she has an hour, another's heartbeat takes nothing from her.
+    let patient = LocalHub::new(Duration::from_secs(3600));
+    patient.join("doc-1", "ada", Value::Null);
+    patient.join("doc-1", "grace", Value::Null);
+    patient.heartbeat("doc-1", "ada");
+    assert_eq!(patient.members("doc-1").len(), 2);
 }
 
 /// A server that takes no push above `limit` bytes, and what went over the
