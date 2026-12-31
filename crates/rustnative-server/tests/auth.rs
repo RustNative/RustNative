@@ -290,8 +290,9 @@ async fn a_rotated_key_keeps_sessions_and_reseals_them() {
 async fn a_revoked_session_opens_as_none() {
     let revoked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let check = revoked.clone();
-    let sessions = Sessions::new(&Secret::new([3; 32]), Duration::from_secs(3600))
-        .with_revocation(std::sync::Arc::new(move |info| check.lock().unwrap().contains(&info.id)));
+    let sessions = Sessions::new(&Secret::new([3; 32]), Duration::from_secs(3600)).with_revocation(
+        std::sync::Arc::new(move |info| Ok(check.lock().unwrap().contains(&info.id))),
+    );
     let service = session_service(sessions);
     let signed_in =
         service.handle(Request::post("/sign-in").body(Bytes::new()).unwrap(), None).await;
@@ -309,7 +310,7 @@ async fn a_revoked_session_opens_as_none() {
                 let revoked = revoked.clone();
                 move |info| {
                     revoked.lock().unwrap().push(info.id.clone());
-                    false
+                    Ok(false)
                 }
             }));
         let _ = get_with(&session_service(probe), "/me", Some(("cookie", cookie.clone()))).await;

@@ -145,7 +145,7 @@ async fn site(every: Duration) -> Site {
     let flag = Arc::clone(&revoked);
     let sessions = Sessions::new(&Secret::new([7; 32]), Duration::from_secs(3600))
         .with_ended(Arc::clone(&store) as Arc<dyn EndedSessions>)
-        .with_revocation(Arc::new(move |_| flag.load(Ordering::SeqCst)));
+        .with_revocation(Arc::new(move |_| Ok(flag.load(Ordering::SeqCst))));
     let (before, after) = sessions.middleware();
     let salaries = SalariesApp::default();
     let (begun, pressed) = (Arc::clone(&salaries.begun), Arc::clone(&salaries.pressed));

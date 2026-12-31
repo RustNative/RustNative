@@ -127,7 +127,9 @@ impl std::fmt::Display for PasskeyError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(reason) => write!(formatter, "passkey refused: {reason}"),
-            Self::Store(error) => write!(formatter, "the passkey challenges' store: {error}"),
+            // Without its words, for they are not the browser's to read: the
+            // log has them, and `source`.
+            Self::Store(_) => formatter.write_str("the passkey challenges could not be asked"),
         }
     }
 }
@@ -148,7 +150,8 @@ impl std::error::Error for PasskeyError {
 /// Both are asked on the thread of the handler that calls [`Passkeys`], and
 /// neither is async. A store that waits for a database or a network holds that
 /// thread up: call `Passkeys` inside `tokio::task::spawn_blocking` then, with
-/// a clone of the [`Session`].
+/// a clone of the [`Session`]. Give what waits a time limit of its own: anybody
+/// may start a ceremony.
 pub trait ChallengeStore: Send + Sync {
     /// Records `challenge` as issued, valid for `lifetime`.
     ///

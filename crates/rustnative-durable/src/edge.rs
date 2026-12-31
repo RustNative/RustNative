@@ -11,15 +11,17 @@
 //! - **A message sent again** runs again, unless it has an idempotency key
 //!   ([`EdgeRequest::key`]): then it runs once, and a repeat gets the first
 //!   answer. See [below](#a-message-with-a-key).
-//!   - `503` means that the actor could not be read, or that a write was
-//!     refused. A message with a key did not run for this request; one without
-//!     may have stored a part. It may be sent again.
+//!   - `503` means that the actor could not be read, that a write was
+//!     refused, or that nobody could say who may ask. A message with a key did
+//!     not run for this request; one without may have stored a part. It may be
+//!     sent again.
 //!   - `500` means that it ran and its reply cannot be written. The answer is
 //!     marked as one to a write that ran ([`EdgeAnswer::headers`]), so
 //!     `Endpoint::write` and the service worker do not send it again.
 //! - **Who may ask**: every message passes the application's [`Authorize`]
 //!   check first, with the actor id and the request's `Authorization`
-//!   header; a refused request is `403` and reaches no actor.
+//!   header; a refused request is `403` and reaches no actor. One that could
+//!   not be checked is `503`, and reaches none either.
 //! - **Instances**: each request starts an instance from storage, handles
 //!   its one message, and ends — the instance lives as long as the request,
 //!   which is what an edge host guarantees. Storage that cannot be read is
@@ -91,6 +93,7 @@ mod replay;
 
 use std::sync::Arc;
 
+use rustnative_core::AppError;
 use rustnative_server::deferred::{FIRST_STATUS, FORGOT, REPLAYED};
 use rustnative_server::serverless::kv;
 use rustnative_server::serverless::path::{self, ActorPath};
@@ -104,7 +107,11 @@ pub use replay::{KEYS, REPLY_BYTES};
 
 /// Who may send a message to an actor: given the actor id and the
 /// request's `Authorization` header, whether the request may go through.
-pub type Authorize = dyn Fn(&str, Option<&str>) -> bool;
+///
+/// An error when that could not be found out: the message reaches no actor and
+/// is answered `503`, so that it is sent again, and the reason is logged. Do
+/// not answer `false` for it: a `403` is a queued write's last answer.
+pub type Authorize = dyn Fn(&str, Option<&str>) -> Result<bool, AppError>;
 
 /// One request for an actor. `Debug` prints that there is an `authorization`
 /// and a `key`, and not which, and of the body only its length.
@@ -208,8 +215,16 @@ where
     }
     let answered = match action.as_deref() {
         None => {
-            if !authorize(id, request.authorization) {
-                return EdgeAnswer::error(403, "not allowed to message this actor");
+            match authorize(id, request.authorization) {
+                Ok(true) => {}
+                Ok(false) => return EdgeAnswer::error(403, "not allowed to message this actor"),
+                Err(error) => {
+                    rustnative_core::log::error(&format!(
+                        "rustnative-durable: who may message actor {id:?} could not be found \
+                         out, so a message did not reach it: {error}"
+                    ));
+                    return EdgeAnswer::error(503, "try again later");
+                }
             }
             let Ok(message) = serde_json::from_slice::<A::Message>(request.body) else {
                 return EdgeAnswer::error(400, "not a message this actor takes");
@@ -626,8 +641,9 @@ mod tests {
         (status, body)
     }
 
-    fn ada_only(_: &str, authorization: Option<&str>) -> bool {
-        authorization == Some("Bearer ada")
+    #[allow(clippy::unnecessary_wraps, reason = "an `Authorize`")]
+    fn ada_only(_: &str, authorization: Option<&str>) -> Result<bool, AppError> {
+        Ok(authorization == Some("Bearer ada"))
     }
 
     #[test]
@@ -717,6 +733,20 @@ mod tests {
         assert_eq!(asked::<Counter>(&backend, "/actors/", &ada, &ada_only), (200, "1".into()));
     }
 
+    // Found in review: with a yes and a no only, a database that was down made
+    // a `403` of it, which a queued write takes as its last answer.
+    #[test]
+    fn a_requester_who_could_not_be_checked_reaches_no_actor_and_may_come_again() {
+        let backend: Arc<dyn AlarmClock> = Arc::new(Memory::default());
+        let down = |_: &str, _: Option<&str>| Err("the tokens' database is down".into());
+        let ada = post("/actors/a", b"5");
+        let (status, body) = asked::<Counter>(&backend, "/actors/", &ada, &down);
+        assert_eq!(status, 503);
+        assert!(!body.contains("database"), "the reason is the log's: {body}");
+        let next = post("/actors/a", b"1");
+        assert_eq!(asked::<Counter>(&backend, "/actors/", &next, &ada_only), (200, "1".into()));
+    }
+
     // U49 W1: who may ask, the storage and the alarm are of one actor,
     // however its id is spelled and whichever path the host gives.
     #[test]
@@ -727,7 +757,7 @@ mod tests {
         let noted = Arc::clone(&for_whom);
         let note = move |id: &str, _: Option<&str>| {
             noted.lock().unwrap().push(id.to_owned());
-            true
+            Ok(true)
         };
         let ask = |variable: &str, value: &str, body: &[u8]| {
             let path = path::sent(|name| (name == variable).then(|| value.into()));

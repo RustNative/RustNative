@@ -43,14 +43,17 @@ pub trait Policy<P>: 'static {
 
     /// Whether `principal` may make `request`. Asked on the request's own
     /// thread, and not async: answer from what the principal says, from
-    /// memory, or with one look by a key.
+    /// memory, or with one look by a key, and give what waits a time limit of
+    /// its own.
     ///
     /// # Errors
     ///
     /// It could not be found out (the database is down): the request is
     /// refused with this error, which is logged if it is a `5xx`, and its
     /// handler does not run. Do not answer `false` for it: that tells a person
-    /// who has the right that they have none.
+    /// who has the right that they have none. Give a `5xx` for the same reason,
+    /// not the status another service gave you: a `4xx` is a refusal, which is
+    /// not logged and which a queued write takes as its last answer.
     fn allows(principal: &P, request: &RequestContext) -> Result<bool, ServerError>;
 }
 

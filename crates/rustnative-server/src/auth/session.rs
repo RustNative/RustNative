@@ -53,7 +53,7 @@ use std::time::Duration;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::Engine;
-use http::{HeaderValue, header};
+use http::{HeaderValue, StatusCode, header};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -455,8 +455,16 @@ impl std::fmt::Debug for SessionInfo {
     }
 }
 
-/// Whether a session has been revoked.
-pub type Revocation = Arc<dyn Fn(&SessionInfo) -> bool + Send + Sync>;
+/// Whether a session has been revoked: asked for each request that comes with
+/// one, and for each answer that changes one.
+///
+/// An error when that could not be found out, as when a database is down.
+/// Nobody is let in and nobody signed out by it: the request is answered
+/// `503`, whatever status the error has, its session and its cookie stay as
+/// they are, and the reason is logged. It is asked on the request's own task
+/// and is not async: answer from memory, or give what waits for a database a
+/// time limit of its own.
+pub type Revocation = Arc<dyn Fn(&SessionInfo) -> Result<bool, ServerError> + Send + Sync>;
 
 impl FromRequest for Session {
     fn from_request(request: &RequestContext) -> Result<Self, ServerError> {
@@ -615,15 +623,24 @@ impl Sessions {
     /// Decrypts a cookie value: the data, and whether it was sealed with a
     /// previous key (so it should be resealed). `None` for anything forged,
     /// tampered, expired, ended, or revoked; an error when it cannot be
-    /// known whether it has ended.
+    /// known whether it has ended or is revoked.
     fn open(&self, sealed: &str) -> Result<Option<(Data, bool)>, ServerError> {
         let Some((data, rotated)) = self.read(sealed) else { return Ok(None) };
-        if self.has_ended(&data)?
-            || self.revoked.as_ref().is_some_and(|revoked| revoked(&data.info()))
-        {
+        if self.has_ended(&data)? || self.is_revoked(&data)? {
             return Ok(None);
         }
         Ok(Some((data, rotated)))
+    }
+
+    /// Whether the application says that the session `data` is of is revoked.
+    fn is_revoked(&self, data: &Data) -> Result<bool, ServerError> {
+        let Some(revoked) = &self.revoked else { return Ok(false) };
+        revoked(&data.info()).map_err(|error| {
+            ServerError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("whether a session is revoked could not be found out: {error}"),
+            )
+        })
     }
 
     /// [`Self::open`], from the cookie alone.
@@ -697,20 +714,24 @@ impl Sessions {
         if self.has_ended(&state.data)? {
             return Ok(None);
         }
+        let ended = state.ended().map(|(opened, name)| (opened.expires, name));
+        let known = !state.data.id.is_empty();
+        let next = if state.data.values.is_empty() {
+            None
+        } else {
+            self.stamped(state.data, state.changed)
+        };
+        let revoked = next.as_ref().map_or(Ok(false), |data| self.is_revoked(data))?;
         // Last of what can fail: once the end is recorded, the browser must
         // get the cookie that takes the old one's place.
-        if let Some((opened, name)) = state.ended() {
+        if let Some((expires, name)) = ended {
             // Another answer may have sent a cookie of it that lasts from now.
             let latest = now().map_or(u64::MAX, |now| now.saturating_add(self.lifetime.as_secs()));
-            self.ended.end(&name, latest.max(opened.expires)).await?;
+            self.ended.end(&name, latest.max(expires)).await?;
         }
         let removal = Ok(Cookie::removal(COOKIE).ok());
-        if state.data.values.is_empty() {
-            return removal;
-        }
-        let known = !state.data.id.is_empty();
-        let Some(data) = self.stamped(state.data, state.changed) else { return removal };
-        if self.revoked.as_ref().is_some_and(|revoked| revoked(&data.info())) {
+        let Some(data) = next else { return removal };
+        if revoked {
             return if known { Ok(None) } else { removal };
         }
         // A session that cannot be sealed ends, rather than leave the
@@ -729,7 +750,8 @@ impl Sessions {
     /// of time is dropped, an ended session with it; what `before`
     /// middleware did is kept.
     ///
-    /// When the store of ended sessions fails, the answer is its error and
+    /// When the store of ended sessions or the [`Revocation`] fails, the
+    /// answer is that error and
     /// the browser keeps the cookie it has: the person is as signed in as
     /// they were, and can try again. That is every request that comes with a
     /// session, to a public page, to sign in or out: only visitors without

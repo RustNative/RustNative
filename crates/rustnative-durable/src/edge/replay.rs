@@ -410,7 +410,7 @@ mod tests {
         let body = serde_json::to_vec(word).unwrap();
         let request =
             EdgeRequest { method: "POST", path, authorization: Some("ada"), key, body: &body };
-        answer::<Words>(&backend, "/actors/", &request, &|_, who| who == Some("ada"))
+        answer::<Words>(&backend, "/actors/", &request, &|_, who| Ok(who == Some("ada")))
     }
 
     fn message(store: &Arc<Store>, word: &str, key: Option<&str>) -> EdgeAnswer {
@@ -525,7 +525,7 @@ mod tests {
             key: Some("k-1"),
             body: b"null",
         };
-        let sent = answer::<Leaves>(&backend, "/actors/", &request, &|_, _| true);
+        let sent = answer::<Leaves>(&backend, "/actors/", &request, &|_, _| Ok(true));
         assert_eq!((sent.status, store.count("in time")), (200, 1));
         assert_eq!(store.read("actor/a/late"), None);
     }
@@ -560,7 +560,7 @@ mod tests {
             key: Some("k-1"),
             body: br#""tea""#,
         };
-        let refused = answer::<Words>(&backend, "/actors/", &eve, &|_, who| who == Some("ada"));
+        let refused = answer::<Words>(&backend, "/actors/", &eve, &|_, who| Ok(who == Some("ada")));
         assert_eq!((refused.status, refused.headers), (403, vec![]));
     }
 

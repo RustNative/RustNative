@@ -14,7 +14,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::{HeaderMap, Request, StatusCode};
 use rustnative_server::auth::passkey::{ChallengeStore, MemoryChallenges, PasskeyError, Passkeys};
-use rustnative_server::auth::session::{Session, Sessions};
+use rustnative_server::auth::session::{Session, SessionInfo, Sessions};
 use rustnative_server::auth::{Authentication, PRINCIPAL_KEY, Policy};
 use rustnative_server::config::Secret;
 use rustnative_server::deferred::{Claim, DeferredStore, MemoryStore, Outcome};
@@ -77,6 +77,8 @@ fn a_passkey_ceremony_whose_store_is_down_is_an_error_and_no_refusal() {
     let finished = register(&session);
     assert!(matches!(finished, Err(PasskeyError::Store(_))), "{finished:?}");
     assert_eq!(said("passkey", "the challenges cannot be read"), 1);
+    let told = finished.unwrap_err().to_string();
+    assert!(!told.contains("cannot be read"), "it may be sent to the browser: {told}");
 
     // The store is back: that ceremony is over all the same, and the next one
     // is refused for what the browser sent.
@@ -142,6 +144,62 @@ async fn a_right_that_could_not_be_checked_is_an_error_and_lets_nobody_in() {
         assert!(!body.contains("who administers"), "the reason is the log's: {body}");
     }
     assert_eq!(said("500", "who administers cannot be read"), 1);
+}
+
+async fn who(session: Session) -> String {
+    session.get(PRINCIPAL_KEY).unwrap_or_else(|| "nobody".to_owned())
+}
+
+async fn renew(session: Session) -> &'static str {
+    session.renew();
+    "renewed"
+}
+
+#[tokio::test]
+async fn a_session_whose_revocation_could_not_be_checked_is_neither_let_in_nor_ended() {
+    rustnative_core::log::set_error_log(write);
+    // Which of the questions to come fails: the first, the second, or (0) none.
+    let fails = Arc::new(AtomicU32::new(0));
+    let asked = Arc::clone(&fails);
+    let revoked = move |_: &SessionInfo| {
+        let which = asked.load(Ordering::Relaxed);
+        asked.store(which.saturating_sub(1), Ordering::Relaxed);
+        // As another service answered: not what the browser is to be told.
+        let down = || ServerError::new(StatusCode::NOT_FOUND, "the revocations cannot be read");
+        if which == 1 { Err(down()) } else { Ok(false) }
+    };
+    let (before, after) = Sessions::new(&Secret::new([7; 32]), Duration::from_secs(3600))
+        .with_revocation(Arc::new(revoked))
+        .middleware();
+    let service = ServerApp::new()
+        .before(before)
+        .after(after)
+        .route("/sign-in", post(sign_in).csrf_exempt().public())
+        .route("/renew", post(renew).csrf_exempt().public())
+        .route("/me", get(who).public())
+        .into_service();
+    let signed = service.handle(Request::post("/sign-in").body(Bytes::new()).unwrap(), None).await;
+    let cookie = signed.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap();
+    let name = cookie.split_inclusive('=').next().unwrap();
+    // As the request comes; and as it is answered, when the old session would
+    // be ended for the new one.
+    for (path, question) in [("/me", 1), ("/renew", 2)] {
+        fails.store(question, Ordering::Relaxed);
+        let request = if path == "/me" { Request::get(path) } else { Request::post(path) };
+        let request = request.header("cookie", cookie).body(Bytes::new()).unwrap();
+        let down = service.handle(request, None).await;
+        assert_eq!(down.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        let mut cookies = down.headers().get_all("set-cookie").iter();
+        let sent = cookies.find(|sent| sent.as_bytes().starts_with(name.as_bytes()));
+        assert_eq!(sent, None, "{path}: the browser keeps the session it has");
+        let body = String::from_utf8_lossy(down.body());
+        assert!(!body.contains("revo"), "{path}: the reason is the log's: {body}");
+        let logged = said("503", "the revocations cannot be read");
+        assert_eq!(logged, usize::try_from(question).unwrap(), "{path}");
+        let request = Request::get("/me").header("cookie", cookie).body(Bytes::new()).unwrap();
+        let back = service.handle(request, None).await;
+        assert_eq!(&back.body()[..], b"ada", "{path}: signed out by a check that failed");
+    }
 }
 
 /// The keys of writes, in a store of which one half can be down.

@@ -8,7 +8,7 @@
 fn main() -> std::process::ExitCode {
     // A demonstration document that anyone may edit. An application
     // checks the actor id against the bearer token here.
-    rustnative_durable::edge::serve::<edge_actors::Document>("/actors/", &|_, _| true)
+    rustnative_durable::edge::serve::<edge_actors::Document>("/actors/", &|_, _| Ok(true))
 }
 
 #[cfg(not(target_os = "wasi"))]
