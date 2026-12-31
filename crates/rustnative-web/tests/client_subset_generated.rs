@@ -46,6 +46,9 @@ use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 use quote::ToTokens;
 use serde_json::{Value, json};
 
+#[path = "client_subset/rows.rs"]
+mod rows;
+
 // ------------------------------------------------------------ programs ----
 
 /// The integer types the programs compute with, and the variable of each.
@@ -1498,15 +1501,20 @@ fn an_option_is_a_list_of_none_or_one_wherever_rust_takes_it_for_one() {
     assert!(wrong.is_empty(), "{} of {}:\n{}", wrong.len(), LISTS.len(), wrong.join("\n"));
 }
 
-/// Runs `bodies` in both languages; what was refused, and what they
-/// disagree on.
-fn disagreements(node: &Path, directory: &Path, bodies: &[String]) -> Vec<String> {
+/// Runs `bodies`, each in the client module `module` writes for it, in both
+/// languages; what was refused, and what they disagree on.
+fn disagreements(
+    node: &Path,
+    directory: &Path,
+    bodies: &[String],
+    module: impl Fn(&str) -> String,
+) -> Vec<String> {
     let mut failures = Vec::new();
     for (batch_index, batch) in bodies.chunks(BATCH).enumerate() {
         let mut translated = Vec::new();
         let mut sources = Vec::new();
         for body in batch {
-            match translate(body) {
+            match translate_module(&module(body)) {
                 Ok(program) => {
                     translated.push(program);
                     sources.push(body);
@@ -1551,13 +1559,77 @@ fn a_held_copy_and_a_failed_assertion_are_the_same_in_rust_and_in_javascript() {
         .map(|statement| body(lets, &[(*statement).to_owned()]))
         .collect();
     let directory = scratch("each");
-    let failures = disagreements(&node, &directory, &bodies);
+    let failures = disagreements(&node, &directory, &bodies, module);
     #[expect(
         clippy::let_underscore_must_use,
         reason = "best-effort cleanup of a scratch directory"
     )]
     let _ = std::fs::remove_dir_all(&directory);
     assert!(failures.is_empty(), "{}", failures.join("\n\n=====\n\n"));
+}
+
+/// The client module of a row: `T`, whose method runs it, with the row's own
+/// items and methods. `say!(` adds a value to what is compared.
+fn rows_module([items, methods, body]: &[&str; 3]) -> String {
+    let [methods, body] =
+        [methods, body].map(|text| text.replace("say!(", "said += &format!(\"{};\", "));
+    format!(
+        "mod program {{
+            use rustnative_core::{{EdgeInsets, Event, Node}};
+            use rustnative_web::Effects;
+            {items}
+            #[derive(Debug, Clone, Default, PartialEq)]
+            pub struct P {{ pub b: i32, pub c: i32 }}
+            #[derive(Debug, Clone, Default, PartialEq)]
+            pub struct T {{ pub n: i32, pub v: Vec<i32>, pub p: P }}
+            impl T {{
+                {methods}
+                pub fn row(&mut self) -> String {{ let mut said = String::new(); {body} said }}
+            }}
+            #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+            pub struct State {{ pub out: String }}
+            pub fn run() -> String {{ let mut t = T::default(); t.row() }}
+            impl State {{
+                pub fn update(&mut self, _event: Event, _fx: &mut Effects<()>) {{ self.out = run(); }}
+                pub fn view(&self) -> Node {{ Node::label(\"out\", self.out.clone()) }}
+            }}
+        }}",
+    )
+}
+
+// L7-F12: `list.contains(&x)` was always true in the browser when the
+// variable was called `x`, and fifty other rows meant something else there
+// than in Rust, each in silence.
+#[test]
+fn each_row_means_the_same_in_rust_and_in_javascript() {
+    let Some(node) = rustnative_web_testing::find_node() else {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE; CI sets RUSTNATIVE_NODE_REQUIRED)");
+        return;
+    };
+    let plain = rows::ROWS.iter().map(|body| ["", "", *body]);
+    let modules: Vec<String> =
+        plain.chain(rows::ROWS_WITH.iter().copied()).map(|row| rows_module(&row)).collect();
+    let directory = scratch("rows");
+    let failures = disagreements(&node, &directory, &modules, str::to_owned);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup of a scratch directory"
+    )]
+    let _ = std::fs::remove_dir_all(&directory);
+    assert!(failures.is_empty(), "{} rows:\n{}", failures.len(), failures.join("\n\n=====\n\n"));
+}
+
+#[test]
+fn each_row_the_browser_would_run_otherwise_is_refused_with_a_way_on() {
+    let wrong: Vec<String> = rows::REFUSED
+        .iter()
+        .filter_map(|(said, row)| match translate_module(&rows_module(row)) {
+            Ok(_) => Some(format!("not refused: {}", row.join(" "))),
+            Err(refusal) if refusal.contains(said) => None,
+            Err(refusal) => Some(format!("does not say {said:?}: {}\n{refusal}", row.join(" "))),
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{} rows:\n{}", wrong.len(), wrong.join("\n\n=====\n\n"));
 }
 
 #[test]
@@ -1580,7 +1652,7 @@ fn generated_programs_mean_the_same_in_rust_and_in_javascript() {
         .chain((0..cases()).map(|_| strategy.new_tree(&mut runner).unwrap().current()))
         .collect();
     let directory = scratch("generated");
-    let failures = disagreements(&node, &directory, &bodies);
+    let failures = disagreements(&node, &directory, &bodies, module);
     #[expect(
         clippy::let_underscore_must_use,
         reason = "best-effort cleanup of a scratch directory"

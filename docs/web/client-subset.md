@@ -349,6 +349,12 @@ named like module functions), runs each natively and in Node, and requires
 the same output or the same panic message: 256 programs in every test run,
 10 000 nightly with a new seed each night (`RUSTNATIVE_SUBSET_CASES`;
 `RUSTNATIVE_SUBSET_SEED`, which every run prints, reproduces a run).
+`crates/rustnative-web/tests/client_subset/rows.rs` is a table of what those
+programs do not write, a line or two each: conversions, orders of
+evaluation, variables whose type is known later, names the translator might
+use itself. Its rows run in both languages too, and the rows the browser
+would run otherwise are held to their refusal. A program that means
+something else in the browser belongs there first.
 `crates/rustnative-webgen/tests/refusals.rs` holds each refusal to its
 construct and its message, with one test per expression, statement, and
 pattern form the translator does not handle.
