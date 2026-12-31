@@ -570,6 +570,102 @@ pub(super) fn an_older_android_is_told_the_same_of_a_field(_: &Instrumentation) 
     });
 }
 
+/// What is required or busy, of each kind that has a text. A button and a
+/// label are named by it; a field, and a button that is a choice, are not.
+struct States;
+
+impl Component for States {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let of = |state: &str| {
+            let busy = state == "busy";
+            let info = move |role| AccessibilityInfo::new(role).required(!busy).busy(busy);
+            let field = move || info(AccessibilityRole::TextInput);
+            let key = |kind: &str| format!("{kind}-{state}");
+            [
+                Node::text_input(key("read"), "hunter2")
+                    .with_accessibility(field().read_only(true))
+                    .masked(true),
+                Node::text_input(key("disabled"), "hunter2")
+                    .with_accessibility(field())
+                    .masked(true)
+                    .disabled(true),
+                Node::text_input(key("plain"), "a plain one").with_accessibility(field()),
+                Node::text_input(key("empty"), "")
+                    .with_accessibility(field().description("A hint")),
+                Node::button(key("button"), "Save")
+                    .with_accessibility(info(AccessibilityRole::Button)),
+                Node::button(key("choice"), "Paper")
+                    .with_accessibility(info(AccessibilityRole::ComboBox)),
+                Node::label(key("label"), "Terms")
+                    .with_accessibility(info(AccessibilityRole::Label)),
+            ]
+        };
+        Node::column("root", of("required").into_iter().chain(of("busy")))
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+/// What a service is told of each `kind` of [`States`] on Android 10, the
+/// required one and the busy one. The buttons draw their text in capitals.
+fn told_of_states<const KINDS: usize>(kinds: [&'static str; KINDS]) -> Vec<Vec<String>> {
+    on_main(move || {
+        let harness = Harness::launch(Application::new(
+            States::new(()),
+            Window::new("States", Size::new(360, 640)),
+        ));
+        let states = ["required", "busy"];
+        for key in states.iter().flat_map(|state| ["button", "choice"].map(|of| (of, state))) {
+            let button = harness.expect(&format!("{}-{}", key.0, key.1));
+            drop(java(Class::Probe, "capitals", "(Landroid/view/View;)V", &[Arg::Obj(&button)]));
+        }
+        let told = states
+            .iter()
+            .flat_map(|state| kinds.map(|kind| told(&harness, &format!("{kind}-{state}"), 29)))
+            .collect();
+        drop(java(Class::Probe, "forgetNodes", "()V", &[]));
+        told
+    })
+}
+
+// Before API 30 a state is told in the hint or beside the text.
+pub(super) fn an_older_android_is_told_no_masked_text_with_a_state(_: &Instrumentation) {
+    let told = told_of_states(["read", "disabled"]);
+    let dots = "\u{2022}".repeat(7);
+    assert!(told.iter().all(|told| told[0] == dots && told[1] == "true"), "{told:#?}");
+    assert!(told.iter().flatten().all(|told| !told.contains("hunter2")), "{told:#?}");
+}
+
+pub(super) fn an_older_android_is_told_a_state_beside_the_text(_: &Instrumentation) {
+    let told = told_of_states(["plain", "empty", "button", "choice", "label"]);
+    let told: Vec<[&str; 3]> =
+        told.iter().map(|told| [0, 3, 6].map(|at| told[at].as_str())).collect();
+    assert_eq!(
+        told,
+        [
+            ["a plain one", "Required", "null"],
+            ["null", "A hint, Required", "null"],
+            ["SAVE", "null", "Save, Required"],
+            ["PAPER", "null", "Paper, Required"],
+            ["Terms", "null", "Terms, Required"],
+            ["a plain one", "Busy", "null"],
+            ["null", "A hint, Busy", "null"],
+            ["SAVE", "null", "Save, Busy"],
+            ["PAPER", "null", "Paper, Busy"],
+            ["Terms", "null", "Terms, Busy"],
+        ],
+        "(text, hint, description)"
+    );
+}
+
 // The nodes are kept here as Android keeps those it uses again.
 pub(super) fn an_older_androids_nodes_hold_no_field(instrumentation: &Instrumentation) {
     launch_fields();

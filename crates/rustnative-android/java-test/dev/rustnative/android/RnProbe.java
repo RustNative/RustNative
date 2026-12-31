@@ -157,13 +157,14 @@ final class RnProbe {
         new ArrayList<>();
 
     /**
-     * What a service is told of the field in {@code view}: its text, whether
-     * that is a password, the selection, the hint, whether that is what is
-     * shown, how many links are in the text, and all of it as Android writes it.
+     * What a service is told of {@code view}, or of the field in it: its
+     * text, whether that is a password, the selection, the hint, whether that
+     * is what is shown, how many links are in the text, the description, and
+     * all of it as Android writes it.
      */
     static String[] told(View view) {
         android.view.accessibility.AccessibilityNodeInfo info =
-            field(view).createAccessibilityNodeInfo();
+            (view instanceof TextView ? view : field(view)).createAccessibilityNodeInfo();
         NODES.add(info);
         CharSequence text = info.getText();
         int links = text instanceof android.text.Spanned ? ((android.text.Spanned) text)
@@ -171,7 +172,13 @@ final class RnProbe {
         return new String[] {String.valueOf(text), Boolean.toString(info.isPassword()),
             info.getTextSelectionStart() + " to " + info.getTextSelectionEnd(),
             String.valueOf(info.getHintText()), Boolean.toString(info.isShowingHintText()),
-            Integer.toString(links), info.toString()};
+            Integer.toString(links), String.valueOf(info.getContentDescription()),
+            info.toString()};
+    }
+
+    /** Has {@code view} draw its text in capitals, as the theme of some devices has a button do. */
+    static void capitals(View view) {
+        ((TextView) view).setAllCaps(true);
     }
 
     /** Lets go of the nodes {@link #told} made. */

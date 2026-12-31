@@ -136,7 +136,12 @@ final class RnAccess {
                 if (sdk >= 30) {
                     info.setStateDescription(state);
                 } else {
+                    // Of a field, what the node tells and not what the view
+                    // holds: a masked one's own text is in no description,
+                    // whatever is asked below. What a button's node tells may
+                    // be in capitals, as it is drawn.
                     CharSequence said = name != null ? name
+                        : host instanceof EditText ? info.getText()
                         : host instanceof TextView ? ((TextView) host).getText() : null;
                     if (info.isEditable() || said == null || said.length() == 0) {
                         // A description would be read in place of what is
