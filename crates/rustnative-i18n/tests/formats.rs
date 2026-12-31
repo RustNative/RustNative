@@ -217,7 +217,8 @@ fn rows_answer_for_a_locale_as_the_table_does() {
     }
 }
 
-// CLDR has no locale yet whose money or percentages differ in the last group.
+// No locale of CLDR 48 has money whose last group differs from its numbers',
+// nor money or percentages that ask for another count of digits ahead of it.
 #[test]
 fn money_and_percentages_are_grouped_by_counts_of_their_own() {
     let mut parts: Vec<String> =
@@ -233,6 +234,15 @@ fn money_and_percentages_are_grouped_by_counts_of_their_own() {
         assert_eq!(formats.number(value, 0), number);
         assert_eq!(formats.percent(value), percent);
         assert_eq!(formats.currency(value, "USD"), money);
+    }
+    // Two whose percentages differ in it.
+    for (tag, number, percent) in [
+        ("blo", "12\u{a0}345", "%\u{a0}1\u{a0}23\u{a0}45"),
+        ("tok", "1\u{a0}23\u{a0}45", "12\u{a0}345%"),
+    ] {
+        let formats = Formats::of(tag).unwrap();
+        assert_eq!(formats.number(12_345.0, 0), number, "{tag}");
+        assert_eq!(formats.percent(12_345.0), percent, "{tag}");
     }
 }
 

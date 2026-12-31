@@ -404,7 +404,7 @@ mod tests {
                 assert!((now - before).abs() < 1e-6, "{color:?}: {now} for {before}");
             }
         }
-        // Middle grey, by the standard: 0.2140 of the light.
+        // Just above middle grey, 128 of 255: exactly one half is 0.2140 of the light.
         assert!((to_linear(Color::rgb(127, 128, 0))[1] - 0.215_86).abs() < 1e-5);
     }
 
