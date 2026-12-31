@@ -291,13 +291,22 @@ pub mod tests {
         handle: impl Fn(PacedStream) -> T + Sync,
         client: impl FnOnce(TcpStream),
     ) -> T {
+        served_in((Duration::from_millis(500), rate), handle, client)
+    }
+
+    /// [`served`], with the window and the rate.
+    fn served_in<T: Send>(
+        pace: (Duration, u64),
+        handle: impl Fn(PacedStream) -> T + Sync,
+        client: impl FnOnce(TcpStream),
+    ) -> T {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let (told, outcome) = std::sync::mpsc::channel();
         let handle = &handle;
         std::thread::scope(|scope| {
             scope.spawn(move || {
-                serve_at((Duration::from_millis(500), rate), &listener, Some(1), |stream| {
+                serve_at(pace, &listener, Some(1), |stream| {
                     told.send(handle(stream)).unwrap();
                 });
             });
@@ -324,13 +333,16 @@ pub mod tests {
         assert_eq!(sent.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
     }
 
-    // The limit is on the answer, not on each write of it.
+    // The limit is on each window of waiting, not on the whole answer, which
+    // takes this client several. Linux wakes the writer only once a large part of
+    // what waits has been read, every 300 to 370 ms for this client and now and
+    // then after more than 500: the window must be long beside that.
     #[test]
     fn a_client_that_reads_steadily_gets_all_of_an_answer_however_slowly() {
-        let all: Vec<u8> = (0_u8..251).cycle().take(8 << 20).collect();
+        let all: Vec<u8> = (0_u8..251).cycle().take(16 << 20).collect();
         let mut got = vec![0; all.len()];
-        let sent = served(
-            MIN_SEND_RATE,
+        let sent = served_in(
+            (Duration::from_secs(2), MIN_SEND_RATE),
             |mut stream| stream.write_all(&all),
             |mut client| {
                 for part in got.chunks_mut(64 << 10) {
