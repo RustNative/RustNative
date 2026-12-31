@@ -28,7 +28,7 @@ from Linux, and on `--target aarch64-linux-android`; `cargo test --workspace`
 the change in that container's pty and are not attributed to it. Owed: the
 Windows job on real Windows.
 
-Merged on 2026-12-27 with the layer-solidity work, whose code was written for
+Merged on 2026-12-31 with the layer-solidity work, whose code was written for
 1.85: the pinned toolchain (`rust-toolchain.toml`) still lints it, and the
 higher floor's lints are fixed in it by a commit of their own. The 2026-10-12
 whole-framework review and the fixes it led to are the second entry below; the
