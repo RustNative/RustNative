@@ -917,10 +917,10 @@ fn a_page_that_is_left_and_come_back_to_tells_its_components() {
     assert_eq!(page.eval(life).unwrap(), "0 0");
     // Both of what a browser says, as no driver hides a page everywhere.
     page.eval(
-        "globalThis.show = (hidden) => { \
+        "(() => { globalThis.show = (hidden) => { \
            const say = (name, value) => Object.defineProperty(document, name, { configurable: true, get: () => value }); \
            say('hidden', hidden); say('visibilityState', hidden ? 'hidden' : 'visible'); \
-           document.dispatchEvent(new Event('visibilitychange')); }; 0",
+           document.dispatchEvent(new Event('visibilitychange')); }; })()",
     )
     .unwrap();
     for (hidden, told) in [(true, "1 0"), (false, "1 1")] {

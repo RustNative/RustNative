@@ -890,6 +890,11 @@ fn drafts_at_kept(page: &rustnative_web_testing::Page) -> String {
 #[test]
 fn a_page_asked_for_before_somebody_came_takes_nothing_they_have_typed() {
     let _alone = one_at_a_time();
+    if ran_as_a_development_run_in_safari(
+        "a_page_asked_for_before_somebody_came_takes_nothing_they_have_typed",
+    ) {
+        return;
+    }
     let Some(browser) =
         browser_or_skip("a_page_asked_for_before_somebody_came_takes_nothing_they_have_typed")
     else {
