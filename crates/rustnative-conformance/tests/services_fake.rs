@@ -355,7 +355,8 @@ fn the_state_store_suite_waits_for_a_writer_that_holds_the_store_for_long() {
                 StateChange::Keep
             };
             // Until it has its turn between the others.
-            while fifth.update("the fifth writer's", &mut hold).is_err() {}
+            let waited = |error: ServiceError| error.to_string().contains("locked for 2 s");
+            while fifth.update("the fifth writer's", &mut hold).is_err_and(waited) {}
         });
         begun.recv().unwrap();
         Ok(())

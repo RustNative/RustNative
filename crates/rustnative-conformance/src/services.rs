@@ -208,6 +208,10 @@ pub fn secure_storage<H: ServiceHost>(host: &H) -> Outcome {
 /// and a change that writes to the store itself gets an error, not a
 /// deadlock.
 ///
+/// One of those updates that is refused in the words of the core's own stores,
+/// "another writer kept the state store locked for 2 s; nothing was written",
+/// is made again, for half a minute. Any other error is a broken promise.
+///
 /// # Panics
 ///
 /// A promise is broken.
