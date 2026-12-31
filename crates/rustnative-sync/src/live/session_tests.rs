@@ -399,6 +399,38 @@ fn nothing_is_shown_to_somebody_on_an_answer_that_is_old_by_then() {
     assert!(frames.blocking_recv().is_none(), "somebody saw it who may not");
 }
 
+// A field that is left saves, say, as a click does.
+#[test]
+fn a_move_of_the_focus_is_not_handled_on_an_old_answer() {
+    let mut talk = Talk::new();
+    let (outbound, mut frames) = async_mpsc::channel(BATCHES);
+    let asked = std::cell::Cell::new(false);
+    let visit = Visit {
+        who: "ada".to_owned(),
+        page: page(),
+        check: Box::new(move || {
+            // The one yes there is takes so long that it is old when it comes.
+            (!asked.replace(true)).then(|| {
+                std::thread::sleep(EVENT_CHECK);
+                "ada".to_owned()
+            })
+        }),
+        at: Instant::now().checked_sub(2 * EVENT_CHECK).unwrap(),
+        every: LONGEST_CHECK,
+    };
+    talk.tell(Command::Attach(1, outbound, None, Some(visit)));
+    talk.settle();
+    assert!(frames.try_recv().is_ok(), "they were let in");
+    let facts = serde_json::json!({
+        "viewport": [800, 600], "safe_area": [0, 0, 0, 0], "sizes": [], "focused": "query",
+    });
+    talk.tell(Command::Host(serde_json::from_value(facts).unwrap(), None));
+    talk.settle();
+    while frames.try_recv().is_ok() {}
+    let over = matches!(frames.try_recv(), Err(async_mpsc::error::TryRecvError::Disconnected));
+    assert!(over, "it was handled for somebody who may not be here any more");
+}
+
 /// Its button begins something that never ends.
 struct Endless(bool);
 

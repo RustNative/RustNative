@@ -1194,7 +1194,8 @@ impl Visit {
     /// How old the answer may be on which `command` is done.
     fn age_for(&self, command: &Command) -> Duration {
         match command {
-            Command::Event(..) => self.every.min(EVENT_CHECK),
+            // Where the focus went is something they did too.
+            Command::Event(..) | Command::Host(..) => self.every.min(EVENT_CHECK),
             Command::Check => Duration::ZERO,
             _ => self.every,
         }
@@ -1204,7 +1205,7 @@ impl Visit {
 /// The longest wait between two questions, as good as none.
 const LONGEST_CHECK: Duration = Duration::from_hours(24);
 
-/// How old the answer may be on which an event of a person's is handled.
+/// How old the answer may be on which something a person did is handled.
 const EVENT_CHECK: Duration = Duration::from_secs(1);
 
 /// How often it is asked whether who is there may still be, unless told
