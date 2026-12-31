@@ -11,6 +11,7 @@ use crate::input::Scalar;
 /// The most levels nodes ([`crate::Node::MAX_DEPTH`]) and virtual elements
 /// may nest.
 pub(crate) const MAX_LEVELS: usize = 128;
+const _: () = assert!(MAX_LEVELS <= u8::MAX as usize, "`AccessibilityInfo::levels` counts them");
 
 /// A portable accessibility role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -398,8 +399,9 @@ pub struct AccessibilityInfo {
     actions: BTreeSet<AccessibleActionKind>,
     relationships: Relationships,
     elements: Vec<VirtualElement>,
-    /// How many levels deep `elements` nest: 0 with none.
-    levels: usize,
+    /// How many levels deep `elements` nest: 0 with none. A byte, as every
+    /// node carries it.
+    levels: u8,
 }
 
 impl AccessibilityInfo {
@@ -613,9 +615,8 @@ impl AccessibilityInfo {
     /// copying, and announcing an element take a level of stack for each.
     #[must_use]
     pub fn element(mut self, element: VirtualElement) -> Self {
-        let levels = element.info.levels + 1;
-        if levels <= MAX_LEVELS {
-            self.levels = self.levels.max(levels);
+        if usize::from(element.info.levels) < MAX_LEVELS {
+            self.levels = self.levels.max(element.info.levels + 1);
             self.elements.push(element);
         }
         self

@@ -150,14 +150,7 @@ impl LayoutResult {
         base: super::LayoutDirection,
         id: NodeId,
     ) -> super::LayoutDirection {
-        let mut current = snapshot.get(id);
-        while let Some(node) = current {
-            if let Some(own) = node.layout.direction {
-                return own;
-            }
-            current = node.parent.and_then(|parent| snapshot.get(parent));
-        }
-        base
+        snapshot.direction_of(base, id)
     }
 
     /// The size of the native view that holds `id`'s children, for a host

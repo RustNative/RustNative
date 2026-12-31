@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::extents::{Axis, VirtualListStyle};
-use crate::geometry::{ColumnStyle, ContentSize, LayoutStyle, Overflow, RowStyle};
+use crate::geometry::{ColumnStyle, ContentSize, LayoutDirection, LayoutStyle, Overflow, RowStyle};
 use crate::graphics::DrawList;
 use crate::identity::NodeId;
 use crate::input::{InputInterest, Scalar};
@@ -547,6 +547,20 @@ impl TreeSnapshot {
     pub fn get(&self, id: NodeId) -> Option<&TreeNode> {
         crate::perf::visit(1);
         self.nodes.get(&id)
+    }
+
+    /// `id`'s effective layout direction in a window that has `base`: its own,
+    /// or the nearest ancestor's that has one. Public as
+    /// [`LayoutResult::direction_of`](crate::LayoutResult::direction_of).
+    pub(crate) fn direction_of(&self, base: LayoutDirection, id: NodeId) -> LayoutDirection {
+        let mut current = self.get(id);
+        while let Some(node) = current {
+            if let Some(own) = node.layout.direction {
+                return own;
+            }
+            current = node.parent.and_then(|parent| self.get(parent));
+        }
+        base
     }
 
     /// Whether `id` is hidden, by its own flag or by any ancestor's.

@@ -111,6 +111,7 @@
 //! | [`identity`] | [`NodeId`]/[`ComponentId`]/[`WindowId`] allocation and the collision-free key interner |
 //! | [`perf`] | The startup phases and costs the budgets measure |
 //! | [`capability`] | What a host advertises it supports |
+//! | `idioms` | How a host lays out and dismisses things; public in [`environment`] |
 //! | [`lifecycle`] | Suspend, resume, and terminate, and how a window is presented, as the platform reports them |
 //! | `geometry` | Points, sizes, scroll offsets, and the constraints a node declares; public in [`layout`] |
 //! | [`input`] | Keys and pointer/wheel/gesture/IME/clipboard/drag/gamepad payloads, [`GestureRecognizer`], [`GamepadPoller`] |
@@ -920,6 +921,7 @@ pub mod handle;
 mod host_content;
 pub mod i18n;
 pub mod identity;
+mod idioms;
 pub mod industrial;
 pub mod input;
 pub mod inspect;
@@ -981,8 +983,8 @@ pub use contracts::{
 };
 pub use control::{CalendarDate, Control};
 pub use environment::{
-    Breakpoint, ColorScheme, Contrast, EnvKey, EnvValue, Environment, Idioms, Locale,
-    PointerPrecision, Posture, Preference, PreferenceKey, SizeClass, SizeClasses, WindowMode, keys,
+    Breakpoint, ColorScheme, Contrast, EnvKey, EnvValue, Environment, Locale, PointerPrecision,
+    Posture, Preference, PreferenceKey, SizeClass, SizeClasses, WindowMode, keys,
 };
 pub use error::AppError;
 pub use event::{BackEdge, BackPhase, Event, SharedContent, SharedItem};
@@ -1000,6 +1002,7 @@ pub use graphics::{
 pub use handle::{Live, NativeHandle, StaleHandle, Unchecked};
 pub use host_content::{HostContent, host_content};
 pub use identity::{ComponentId, NodeId, WindowId};
+pub use idioms::Idioms;
 pub use input::{
     ClipboardAction, Composition, Cursor, DragData, DropEffect, GamepadAxis, GamepadButton,
     GamepadInput, GamepadPoller, GamepadSource, GamepadState, Gesture, GestureConfig,

@@ -9,10 +9,10 @@
 use super::snapshot::{TreeNode, TreeSnapshot};
 use crate::control::Control;
 use crate::event::Event;
+use crate::geometry::LayoutDirection;
 use crate::identity::NodeId;
 use crate::input::{KeyCode, KeyModifiers};
 use crate::kind::NodeKind;
-use crate::layout::{LayoutDirection, LayoutResult};
 use crate::node::Children;
 use crate::semantics::AccessibilityRole;
 
@@ -242,9 +242,8 @@ impl TreeSnapshot {
         if nowhere || modifiers != KeyModifiers::default() {
             return None;
         }
-        let mirrored = among != Among::Radios
-            && across
-            && LayoutResult::direction_of(self, direction, container).is_rtl();
+        let mirrored =
+            among != Among::Radios && across && self.direction_of(direction, container).is_rtl();
         let backwards = backwards != mirrored;
         let mut last = self.get(focused).filter(|node| !node.disabled)?;
         let items = self.get(container)?.virtualization.map(|list| list.item_count.max(1));
