@@ -434,7 +434,9 @@ mod tests {
                 .status();
             assert!(dismissed.is_ok_and(|status| status.success()));
             pump_until("the answer", soon, || outcome.borrow().is_some());
-            assert_eq!(outcome.take(), Some(Ok(Response::Denied)));
+            // The GTK portal answers "cancelled" for its Cancel button alone;
+            // Escape closes the window, which is "ended in some other way".
+            assert_eq!(outcome.take(), Some(Ok(Response::Ended)));
 
             // L6-F52
             pump_until("the dialog to go", soon, || windows(&title).is_empty());
