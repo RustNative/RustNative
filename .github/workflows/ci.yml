@@ -173,12 +173,12 @@ jobs:
             image: fedora:latest
             packaging: rpm gzip
             setup: |
-              dnf -y install gcc pkgconf-pkg-config git curl gtk4-devel libsoup3-devel xorg-x11-server-Xvfb setxkbmap xdotool dbus-daemon dbus-tools at-spi2-core gnome-keyring mesa-dri-drivers mesa-libEGL libglvnd-gles dejavu-sans-fonts google-noto-sans-fonts glibc-langpack-en glibc-langpack-de glibc-langpack-fr glibc-langpack-tr rpm python3
+              dnf -y install gcc pkgconf-pkg-config git curl gtk4-devel libsoup3-devel xorg-x11-server-Xvfb setxkbmap xdotool dbus-daemon dbus-tools at-spi2-core gnome-keyring mesa-dri-drivers mesa-libEGL libglvnd-gles dejavu-sans-fonts google-noto-sans-fonts glibc-langpack-en glibc-langpack-de glibc-langpack-fr glibc-langpack-tr rpm python3 util-linux shadow-utils
           - distro: arch
             image: archlinux:latest
             packaging: pacman gzip
             setup: |
-              pacman -Syu --noconfirm --needed base-devel git curl gtk4 libsoup3 xorg-server-xvfb xorg-setxkbmap xdotool dbus at-spi2-core gnome-keyring mesa ttf-dejavu noto-fonts python
+              pacman -Syu --noconfirm --needed base-devel git curl gtk4 libsoup3 xorg-server-xvfb xorg-setxkbmap xdotool dbus at-spi2-core gnome-keyring mesa ttf-dejavu noto-fonts python util-linux shadow
               sed -i 's/^#\(en_US\|en_NZ\|de_DE\|fr_FR\|tr_TR\)\.UTF-8/\1.UTF-8/' /etc/locale.gen
               locale-gen
     container: ${{ matrix.image }}
@@ -196,13 +196,26 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.distro }}
+      # The tests run as an ordinary user, as applications do: a container
+      # gives root a part of root's rights, with which GNOME Keyring ends.
+      # What was restored or installed as root becomes that user's, and the
+      # folders that only root may make are made.
+      - name: an ordinary user for the tests
+        run: |
+          useradd --home-dir "$HOME" --no-create-home tester
+          install -d -m 1777 /tmp/.X11-unix
+          install -d -m 0700 -o tester -g tester "/run/user/$(id -u tester)"
+          chown -R tester:tester . "$HOME"
       - name: cargo test -p rustnative-linux -p adoption-gtk (Xvfb)
+        shell: setpriv --reuid=tester --regid=tester --init-groups sh -e {0}
         run: tools/linux-session.sh xvfb cargo test -p rustnative-linux -p adoption-gtk --no-fail-fast
       - name: an application starts whatever its arguments are (L5-F23)
         if: "!cancelled()"
+        shell: setpriv --reuid=tester --regid=tester --init-groups sh -e {0}
         run: tools/linux-session.sh xvfb cargo test -p rustnative-host --test arguments
       - name: the Linux packages, read back by the distribution's own tools
         if: "!cancelled()"
+        shell: setpriv --reuid=tester --regid=tester --init-groups sh -e {0}
         run: 'python3 -I tools/gate/ran.py package::linux toolchain::linux_distro doctor -- cargo test -p rustnative-cli --lib -- package::linux toolchain::linux_distro doctor'
 
   package-lint:
