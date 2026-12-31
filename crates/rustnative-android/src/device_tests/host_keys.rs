@@ -8,7 +8,7 @@ use std::time::Duration;
 use rustnative_conformance::host_keys::{Feed, HostKeys};
 use rustnative_core::environment::EnvValue;
 use rustnative_core::{
-    Application, ColorScheme, Contrast, EdgeInsets, EnvKey, LayoutDirection, Locale,
+    Application, ColorScheme, Contrast, EdgeInsets, EnvKey, Idioms, LayoutDirection, Locale,
     MotionPreference, PointerPrecision, Posture, Rect, Scalar, Size, SizeClasses, Window,
     WindowMode, keys,
 };
@@ -18,7 +18,7 @@ use crate::jni_host::{Arg, Class, Ret};
 use crate::units::to_dp;
 
 /// Android feeds every key but one.
-const FEEDS: [(&str, Feed); 14] = [
+const FEEDS: [(&str, Feed); 15] = [
     (keys::LOCALE.name(), Feed::Host),
     (keys::LAYOUT_DIRECTION.name(), Feed::Host),
     (keys::TEXT_SCALE.name(), Feed::Host),
@@ -35,6 +35,7 @@ const FEEDS: [(&str, Feed); 14] = [
     (keys::WINDOW_WIDTH.name(), Feed::Host),
     (keys::POINTER.name(), Feed::Host),
     (keys::CAPABILITIES.name(), Feed::Host),
+    (keys::IDIOMS.name(), Feed::Host),
     (keys::KEY_NAMES.name(), Feed::Nothing("the machine the code runs on, which is its default")),
 ];
 
@@ -261,6 +262,7 @@ pub(super) fn every_key_android_feeds_arrives_in_the_window(instrumentation: &In
     // What it is told at the start.
     keys.expect(&keys::POINTER, &PointerPrecision::Coarse, "the start");
     keys.expect(&keys::CAPABILITIES, &capabilities(), "the start");
+    keys.expect(&keys::IDIOMS, &Idioms::android(), "the start");
     let start = told(density, direction);
     keys.expect(&keys::SAFE_AREA, &start.area, "the start");
     keys.expect(&keys::WINDOW_WIDTH, &start.size.0, "the start");
