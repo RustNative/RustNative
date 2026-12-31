@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use rustnative_server::db::Db;
 use rustnative_sync::replica::{
-    Access, Operation, PAGE, Pull, PullReply, Push, PushReply, SyncTransport,
+    Access, Filter, Operation, PAGE, Pull, PullReply, Push, PushReply, SyncTransport,
 };
 use rustnative_sync::{
     Conflict, ConflictPolicy, HlcClock, InMemory, Record, SyncError, SyncServer, SyncedCollection,
@@ -557,6 +557,88 @@ async fn a_number_from_before_an_older_copy_was_put_back_is_no_base() {
     assert_eq!((report.sent, report.refused), (0, 1));
     assert_eq!(laptop.get("n1").unwrap().text, "phone's");
     assert_eq!(laptop.conflicts().len(), 1);
+}
+
+// The same for a replica that has read nothing from this server: that it is
+// told to read all is no sign of an older copy.
+#[tokio::test]
+async fn nor_is_it_for_a_replica_that_begins_with_the_server() {
+    let other = InMemory::new(start_in_memory(ConflictPolicy::ServerAuthority), "ada");
+    let mut moved = replica(4);
+    moved.put(&note("m", "of another server")).unwrap();
+    moved.sync(&other).await.unwrap();
+    for (name, mut laptop) in [("sync-older-first", replica(1)), ("sync-older-moved", moved)] {
+        let db = Db::memory(name, 2).unwrap();
+        let served = start(&db, ConflictPolicy::ServerAuthority, Access::Owner);
+        let link = InMemory::new(served, "ada");
+        let mut tablet = replica(3);
+        for id in ["a", "z1", "z2"] {
+            tablet.put(&note(id, "tablet's")).unwrap();
+        }
+        tablet.sync(&link).await.unwrap();
+        laptop.put(&note("n1", "laptop's")).unwrap();
+        laptop.sync(&PutBack(link.clone(), db)).await.unwrap();
+        assert_eq!((laptop.cursor(), laptop.list().len()), (1, 1), "{name}: only `a` is left");
+
+        let mut phone = replica(2);
+        for id in ["p1", "p2", "n1"] {
+            phone.put(&note(id, "phone's")).unwrap();
+            phone.sync(&link).await.unwrap();
+        }
+        assert_eq!(phone.cursor(), 4, "{name}: the number that the laptop's had");
+        laptop.put(&note("n1", "laptop's again")).unwrap();
+        let report = laptop.sync(&link).await.unwrap();
+        assert_eq!((report.sent, report.refused), (0, 1), "{name}");
+        assert_eq!(laptop.get("n1").unwrap().text, "phone's", "{name}");
+        assert_eq!(laptop.conflicts().len(), 1, "{name}");
+    }
+}
+
+/// An older copy of the records, without `z…`, is put back after a push, and
+/// a phone writes three between the first page and the next.
+struct WrittenPast(InMemory, Db);
+
+#[async_trait::async_trait]
+impl SyncTransport for WrittenPast {
+    async fn push(&self, push: Push) -> Result<PushReply, SyncError> {
+        let reply = self.0.push(push).await;
+        let writer = self.1.blocking_writer().unwrap();
+        writer.execute("DELETE FROM _sync_records WHERE id LIKE 'z%'", []).unwrap();
+        reply
+    }
+
+    async fn pull(&self, pull: Pull) -> Result<PullReply, SyncError> {
+        let reply = self.0.pull(pull).await?;
+        if matches!(reply, PullReply::Changes { reset: true, .. }) {
+            let mut phone = replica(3);
+            for id in ["p1", "p2", "z3"] {
+                phone.put(&note(id, "phone's")).unwrap();
+            }
+            phone.sync(&self.0).await?;
+        }
+        Ok(reply)
+    }
+}
+
+// The number is not past the cursor any more once the reading is over, and
+// nothing is said of the record that has it now: the filter does not want it.
+#[tokio::test]
+async fn nor_is_it_once_others_have_written_past_it() {
+    let db = Db::memory("sync-older-past", 2).unwrap();
+    let link = InMemory::new(start(&db, ConflictPolicy::ServerAuthority, Access::Owner), "ada");
+    fill(&link, PAGE + 100, "x").await;
+    let mut laptop = replica(1).filtered(Filter { field: "text".into(), value: "x".into() });
+    laptop.put(&note("z1", "x")).unwrap();
+    laptop.put(&note("z2", "x")).unwrap();
+    laptop.sync(&link).await.unwrap();
+    laptop.put(&note("z3", "x")).unwrap();
+    laptop.sync(&WrittenPast(link.clone(), db)).await.unwrap();
+    let read = u64::try_from(PAGE).unwrap() + 103;
+    assert_eq!((laptop.cursor(), laptop.list().len()), (read, PAGE + 100), "it read again");
+
+    laptop.put(&note("z3", "x")).unwrap();
+    let report = laptop.sync(&link).await.unwrap();
+    assert_eq!((report.sent, report.refused, laptop.conflicts().len()), (0, 1, 1));
 }
 
 // L9-F28: an older copy put back has the old epoch, and a number of it may

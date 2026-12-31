@@ -1112,11 +1112,14 @@ impl Local {
     /// Settles what no page of a reading had. A server is silent about what
     /// the filter does not want, and a deletion is passed over: of a record
     /// that this same server answered a push with, the number stays, for the
-    /// next write is based on it. Drops what else a first reading did not
-    /// have: accepted by a server that is gone (a record that was read has a
-    /// number).
+    /// next write is based on it. Not one past the cursor, which is the newest
+    /// that there is to read: an older copy of the records was put back, and
+    /// the number will be another write's. Drops what else a first reading did
+    /// not have: accepted by a server that is gone (a record that was read has
+    /// a number).
     fn settle_unread(&mut self, round: &Round) {
-        for copy in round.copies(self.epoch) {
+        let newest = self.cursor;
+        for copy in round.copies(self.epoch).filter(|copy| copy.sequence <= newest) {
             if let Some(waits) = self.pending.get_mut(&copy.id) {
                 if waits.base == 0 {
                     waits.base = copy.sequence;
