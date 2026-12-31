@@ -417,6 +417,7 @@ impl ComponentTree {
         state_root: String,
         state: Rc<RefCell<crate::persistence::StateCache>>,
     ) -> Self {
+        scheduler.count_writes_by(crate::state::epoch);
         let mut root = Kept::new("a component", root);
         let services = Kept::new("the services", services);
         root.mounted();

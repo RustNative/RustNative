@@ -1012,6 +1012,11 @@ impl Scheduler {
         self.inner.track()
     }
 
+    /// `count` says how many writes there were to the stores of this thread.
+    pub(crate) fn count_writes_by(&self, count: fn() -> u64) {
+        self.inner.count_writes_by(count);
+    }
+
     pub(crate) fn has_written(&self) -> bool {
         self.inner.has_written()
     }

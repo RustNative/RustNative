@@ -20,7 +20,7 @@
 use std::future::Future;
 use std::pin::pin;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::task::Poll;
 
 use super::{AtomicBool, AtomicU64, SchedulerInner};
@@ -32,6 +32,9 @@ pub(super) struct Tracking {
     /// Who wrote to a store since the tree rendered last, while something is
     /// followed: [`NOBODY`], [`FOLLOWED`] or [`OTHERS`].
     wrote: AtomicU64,
+    /// How many writes there were to stores, which are the tree's matter and
+    /// not known here ([`Scheduler::count_writes_by`](super::Scheduler)).
+    writes: OnceLock<fn() -> u64>,
 }
 
 const NOBODY: u64 = 0;
@@ -40,7 +43,12 @@ const OTHERS: u64 = 2;
 
 impl Tracking {
     pub(super) fn new() -> Self {
-        Self { on: AtomicBool::new(false), left: AtomicU64::new(0), wrote: AtomicU64::new(NOBODY) }
+        Self {
+            on: AtomicBool::new(false),
+            left: AtomicU64::new(0),
+            wrote: AtomicU64::new(NOBODY),
+            writes: OnceLock::new(),
+        }
     }
 }
 
@@ -104,6 +112,14 @@ impl SchedulerInner {
         self.tracking.left.load(Ordering::SeqCst) > 0
     }
 
+    pub(super) fn count_writes_by(&self, count: fn() -> u64) {
+        self.tracking.writes.get_or_init(|| count);
+    }
+
+    fn writes(&self) -> u64 {
+        self.tracking.writes.get().map_or(0, |count| count())
+    }
+
     /// Whether somebody wrote to a store since this was taken last, while
     /// something is followed: the tree is to render before another runs.
     pub(super) fn has_written(&self) -> bool {
@@ -139,9 +155,9 @@ impl SchedulerInner {
                 return Poll::Pending;
             }
             let _following = tracked.map(|_| self.follow());
-            let before = crate::state::epoch();
+            let before = self.writes();
             let polled = work.as_mut().poll(context);
-            if crate::state::epoch() != before {
+            if self.writes() != before {
                 self.tracking.wrote.store(own, Ordering::SeqCst);
             }
             polled
