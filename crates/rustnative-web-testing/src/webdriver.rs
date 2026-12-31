@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::{Error, Result};
+use crate::{Error, NAVIGATED, Result};
 
 /// The `DevTools` commands [`Driver::call`] answers; it refuses any other.
 const SERVED: &[&str] = &[
@@ -37,6 +37,31 @@ const SERVED: &[&str] = &[
 /// What is said of a list of statements that a page's policy refused.
 const STATEMENTS: &str = "the script is no single expression, so it needs the page's `eval`, \
      which the page's policy refuses: write it as `(() => { … })()`\n";
+
+/// What Firefox answers where the page's policy refuses its `eval`.
+const REFUSED: &str = "rustnative: the page's policy refuses `eval`";
+
+/// What is said of an `import()` that would not be the page's.
+const OWN_MODULES: &str = "in Firefox `import()` needs the page's `eval`, which the page's \
+     policy refuses: a driver's script is given modules of its own, not the page's";
+
+/// A script given to Firefox, which does `run` and answers with its value.
+///
+/// Firefox runs a driver's script in a sandbox, new for each, whose global
+/// inherits from the page's window: what a script sets on `globalThis` or
+/// declares stays there, and `import()` gives it modules of its own. A
+/// function is no value there: Firefox leaves it out, and what waits for one
+/// would wait on. It is `{}`, as `DevTools` has it.
+///
+/// After an `await`, as in [`Driver::call`]'s for Safari.
+fn for_firefox(run: &str) -> String {
+    format!(
+        "const done = arguments[1]; \
+         (async () => {{ await null; {run} }})().then( \
+         (value) => done({{ value: value === undefined ? null : typeof value === 'function' ? {{}} : value }}), \
+         (error) => done({{ error: `${{error}}\\n${{(error && error.stack) || ''}}` }}))"
+    )
+}
 
 /// Whether a WebDriver server gives a test `need`: a `DevTools` command, or
 /// a switch (`--…`) of Chromium's, of which it gives none.
@@ -66,11 +91,20 @@ pub(crate) fn command(executable: &Path) -> Result<(Command, u16)> {
     Ok((command, port))
 }
 
+/// What a script answered, as `Runtime.evaluate` has it.
+fn evaluated(answer: &Value) -> Value {
+    match answer.get("error") {
+        Some(error) => json!({ "exceptionDetails": { "text": error } }),
+        None => json!({ "result": { "value": answer["value"] } }),
+    }
+}
+
 /// One WebDriver session.
 pub(crate) struct Driver {
     port: u16,
     session: String,
     version: String,
+    firefox: bool,
     /// The windows opened, and the one the session is in, the last asked.
     windows: Vec<String>,
 }
@@ -99,7 +133,8 @@ impl Driver {
             text("/capabilities/browserName").unwrap_or(browser),
             text("/capabilities/browserVersion").unwrap_or("unknown"),
         );
-        Ok(Self { port, session: session.to_owned(), version, windows: Vec::new() })
+        let (session, firefox) = (session.to_owned(), browser == "firefox");
+        Ok(Self { port, session, version, firefox, windows: Vec::new() })
     }
 
     fn post(&self, path: &str, body: &Value, timeout: Duration) -> Result<Value> {
@@ -113,6 +148,44 @@ impl Driver {
 
     fn keys(&self, actions: &[Value], timeout: Duration) -> Result<Value> {
         self.act(&json!({ "type": "key", "id": "keyboard", "actions": actions }), timeout)
+    }
+
+    /// The value of `expression` in Firefox, by the page's own `eval`: there it
+    /// is a script of the page's, a list of statements too, as in `DevTools`.
+    ///
+    /// Where the page's policy refuses that (and tells the page's listeners and
+    /// the server so), it is an expression of the driver's own script, which no
+    /// policy forbids. Its names, `globalThis` among them, are the window's.
+    fn evaluate_in_firefox(&self, expression: &str, timeout: Duration) -> Result<Value> {
+        let ask = |run: &str| {
+            let body = json!({ "script": for_firefox(run), "args": [expression] });
+            self.post("execute/async", &body, timeout).map_err(|error| match error {
+                // Not asked again: what it began may be what left the page.
+                Error::Protocol(error) if error.contains("Document was unloaded") => {
+                    Error::Protocol(format!("{NAVIGATED}: {error}"))
+                }
+                error => error,
+            })
+        };
+        // Asked with nothing first: a refusal is then no error of the script's.
+        let refused = json!(REFUSED);
+        let answer = ask(&format!(
+            "try {{ window.eval(''); }} catch {{ return {refused}; }} \
+             return window.eval(arguments[0]);"
+        ))?;
+        if answer["value"] != REFUSED {
+            return Ok(answer);
+        }
+        if expression.contains("import(") {
+            return Ok(json!({ "error": OWN_MODULES }));
+        }
+        match ask(&format!("with (window) {{ return ({expression}\n); }}")) {
+            // It does not parse, so nothing of it has run.
+            Err(Error::Protocol(error)) if error.contains("SyntaxError") => {
+                Ok(json!({ "error": format!("{STATEMENTS}{error}") }))
+            }
+            answer => answer,
+        }
     }
 
     /// The session drives the window `page` from here on.
@@ -190,6 +263,10 @@ impl Driver {
                 // there what the page puts off to the end of the script
                 // (`queueMicrotask`) runs when the first listener returns.
                 let expression = &params["expression"];
+                if self.firefox {
+                    let expression = expression.as_str().unwrap_or_default();
+                    return self.evaluate_in_firefox(expression, timeout).map(|it| evaluated(&it));
+                }
                 let ask = |value: &str| {
                     let script = format!(
                         "const done = arguments[1]; \
@@ -212,10 +289,7 @@ impl Driver {
                     }
                     answer => answer?,
                 };
-                Ok(match answer.get("error") {
-                    Some(error) => json!({ "exceptionDetails": { "text": error } }),
-                    None => json!({ "result": { "value": answer["value"] } }),
-                })
+                Ok(evaluated(&answer))
             }
             "Input.dispatchMouseEvent" => {
                 // A whole number of pixels, as the protocol wants it.
@@ -402,6 +476,21 @@ mod tests {
                     (200, json!("first"))
                 } else if path.ends_with("/window/new") {
                     (200, json!({ "handle": "second", "type": "tab" }))
+                } else if body["args"][0] == "leave()" {
+                    (
+                        500,
+                        json!({ "error": "javascript error", "message": "Error: Document was unloaded" }),
+                    )
+                } else if body["args"][0].as_str().is_some_and(|script| script.contains("closed"))
+                    && body["script"].as_str().unwrap().contains("window.eval")
+                {
+                    // Firefox, on such a page.
+                    (200, json!({ "value": super::REFUSED }))
+                } else if body["args"][0] == "closed = 1; closed" {
+                    (
+                        500,
+                        json!({ "error": "javascript error", "message": "SyntaxError: missing )" }),
+                    )
                 } else if path.ends_with("/execute/async") && body["args"][0] == "a = 1; a" {
                     // No expression, on a page whose policy forbids `eval`.
                     if body["script"].as_str().unwrap().contains("eval") {
@@ -439,9 +528,6 @@ mod tests {
         assert_eq!(version["product"], "firefox/9");
         let seven = driver.call(None, "Runtime.evaluate", &json!({ "expression": "3 + 4" }), wait);
         assert_eq!(seven.unwrap(), json!({ "result": { "value": 7 } }));
-        let script = asked.lock().unwrap().last().unwrap().1["script"].clone();
-        let runs = "(async () => { await null; return (3 + 4\n); })()";
-        assert!(script.as_str().unwrap().contains(runs), "as a page's own script runs: {script}");
         asked.lock().unwrap().clear();
 
         let down = json!({ "type": "keyDown", "key": "Tab", "modifiers": 8 });
@@ -480,6 +566,77 @@ mod tests {
         assert!(bad.to_string().contains("no such address"), "{bad}");
         let refused = driver.call(None, "Network.emulateNetworkConditions", &json!({}), wait);
         assert!(refused.unwrap_err().to_string().contains("DevTools protocol"));
+    }
+
+    // Two tests in Safari (30 December 2026): what a page put off came inside
+    // `dispatchEvent`. All of the script, so that no other browser's needs
+    // change what Safari is given.
+    #[test]
+    fn a_script_runs_in_safari_as_a_pages_own() {
+        let asked = Arc::default();
+        let port = server(Arc::clone(&asked));
+        let wait = Duration::from_secs(5);
+        let mut driver = Driver::connect(port, "safari", &AtomicBool::new(false)).unwrap();
+        let script = json!({ "expression": "3 + 4" });
+        let seven = driver.call(None, "Runtime.evaluate", &script, wait).unwrap();
+        assert_eq!(seven, json!({ "result": { "value": 7 } }));
+        let script = "const done = arguments[1]; \
+             (async () => { await null; return (3 + 4\n); })().then( \
+             (value) => done({ value: value === undefined ? null : value }), \
+             (error) => done({ error: `${error}\\n${(error && error.stack) || ''}` }))";
+        let (_, body) = asked.lock().unwrap().last().unwrap().clone();
+        assert_eq!(body, json!({ "script": script, "args": ["3 + 4"] }));
+    }
+
+    // The first run in Firefox (31 December 2026), 28 tests: what a script set
+    // was not the page's, `import()` gave it another runtime than the page's,
+    // and a function that a test waited for was no answer.
+    #[test]
+    fn a_script_runs_in_firefox_as_the_pages_own() {
+        let asked: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let port = server(Arc::clone(&asked));
+        let wait = Duration::from_secs(5);
+        let mut driver = Driver::connect(port, "firefox", &AtomicBool::new(false)).unwrap();
+        let mut scripts = |expression: &str| {
+            asked.lock().unwrap().clear();
+            let script = json!({ "expression": expression });
+            let answer = driver.call(None, "Runtime.evaluate", &script, wait);
+            let asked = asked.lock().unwrap();
+            assert!(asked.iter().all(|(_, body)| body["args"] == json!([expression])));
+            let script = |body: &Value| body["script"].as_str().unwrap().to_owned();
+            (answer, asked.iter().map(|(_, body)| script(body)).collect::<Vec<_>>())
+        };
+        let by_the_page = "return window.eval(arguments[0]);";
+        // An expression, one with a module, and a list of statements alike.
+        for expression in ["3 + 4", "import('/rn.js').then((rn) => rn.go('/'))", "b = 1; b"] {
+            let (answer, scripts) = scripts(expression);
+            assert_eq!(answer.unwrap(), json!({ "result": { "value": 7 } }), "{expression}");
+            let [script] = scripts.as_slice() else { panic!("{expression}: {scripts:?}") };
+            assert!(script.contains("(async () => { await null; try {"), "{script}");
+            assert!(script.contains(by_the_page), "{script}");
+            assert!(script.contains("typeof value === 'function' ? {} : value"), "{script}");
+        }
+
+        // A page whose policy forbids it: the window's names, all the same.
+        let (answer, asked) = scripts("closed");
+        assert_eq!(answer.unwrap(), json!({ "result": { "value": 7 } }));
+        assert_eq!(asked.len(), 2);
+        assert!(asked[1].contains("await null; with (window) { return (closed\n); }"), "{asked:?}");
+        let said = |answer: crate::Result<Value>| {
+            answer.unwrap()["exceptionDetails"]["text"].as_str().unwrap().to_owned()
+        };
+        let (answer, _) = scripts("closed = 1; closed");
+        let answer = said(answer);
+        assert!(answer.starts_with("the script is no single expression"), "{answer}");
+        // No module of its own passes for the page's.
+        let (answer, asked) = scripts("import('/closed.js')");
+        assert!(said(answer).starts_with("in Firefox `import()` needs"));
+        assert_eq!(asked.len(), 1);
+
+        // What left the page is not done again in the next one.
+        let (answer, asked) = scripts("leave()");
+        assert!(answer.unwrap_err().to_string().contains(crate::NAVIGATED));
+        assert_eq!(asked.len(), 1);
     }
 
     // Two tests in Safari (30 December 2026): the page's policy was named,
