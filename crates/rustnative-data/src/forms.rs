@@ -60,11 +60,21 @@ pub enum Kind {
 /// Empty input to a field that is not [`Rule::Required`] is valid. Text then
 /// reads as `""` and yes-or-no as `false` (a box left alone); a number has no
 /// value ([`NoValue::Blank`]).
-pub trait FieldValue: Sized {
+///
+/// Sealed: it is for the types a [`Field`] can be made of.
+pub trait FieldValue: sealed::Sealed + Sized {
     /// The kind of input.
     const KIND: Kind;
     /// Casts raw input; `None` when it is not a value of this type.
     fn cast(raw: &str) -> Option<Self>;
+}
+
+mod sealed {
+    /// What [`super::FieldValue`] is implemented for.
+    pub trait Sealed {}
+    impl Sealed for String {}
+    impl Sealed for i64 {}
+    impl Sealed for bool {}
 }
 
 impl FieldValue for String {
