@@ -903,6 +903,35 @@ fn a_press_in_a_long_editor_leaves_the_page_where_it_is() {
     }
 }
 
+// By itself, for the test below writes the browser's clipboard, which is the
+// person's where they run it: so it is left out there, and the runtime asked
+// for `hidden` for a day while this told `visibilityState` alone.
+#[test]
+fn a_page_that_is_left_and_come_back_to_tells_its_components() {
+    let Some(browser) =
+        browser_or_skip("a_page_that_is_left_and_come_back_to_tells_its_components")
+    else {
+        return;
+    };
+    let page = browser.page().unwrap();
+    page.goto(&format!("{}/a", serve())).unwrap();
+    ready(&page);
+    let life = "document.getElementById('i0-life').textContent";
+    assert_eq!(page.eval(life).unwrap(), "0 0");
+    // Both of what a browser says, as no driver hides a page everywhere.
+    page.eval(
+        "globalThis.show = (hidden) => { \
+           const say = (name, value) => Object.defineProperty(document, name, { configurable: true, get: () => value }); \
+           say('hidden', hidden); say('visibilityState', hidden ? 'hidden' : 'visible'); \
+           document.dispatchEvent(new Event('visibilitychange')); }; 0",
+    )
+    .unwrap();
+    for (hidden, told) in [(true, "1 0"), (false, "1 1")] {
+        page.eval(&format!("show({hidden})")).unwrap();
+        page.wait_until(&format!("{life} === '{told}'"), WAIT).unwrap();
+    }
+}
+
 #[test]
 fn input_navigation_and_services_in_a_browser() {
     let Some(browser) = browser_with_or_skip(
@@ -1042,16 +1071,6 @@ fn input_navigation_and_services_in_a_browser() {
     )
     .unwrap();
     assert_eq!(nav.eval("window.stayed === true").unwrap(), true);
-
-    // The page's visibility, as lifecycle events.
-    nav.eval(
-        "(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); \
-         document.dispatchEvent(new Event('visibilitychange')); \
-         Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' }); \
-         document.dispatchEvent(new Event('visibilitychange')); })()",
-    )
-    .unwrap();
-    nav.wait_until("document.getElementById('i0-life').textContent === '1 1'", WAIT).unwrap();
 
     // A deep link renders its route on the server, typed query included.
     let deep = browser.page().unwrap();

@@ -31,7 +31,7 @@ const WITNESSES: &[(Capability, &str, &str)] = &[
     (Capability::Storage, RUNTIME, SERVICES),
     (Capability::DeepLinks, INPUT, "input_navigation_and_services_in_a_browser"),
     (Capability::History, INPUT, "input_navigation_and_services_in_a_browser"),
-    (Capability::Lifecycle, INPUT, "input_navigation_and_services_in_a_browser"),
+    (Capability::Lifecycle, INPUT, "a_page_that_is_left_and_come_back_to_tells_its_components"),
     (Capability::Ime, INPUT, "an_editor_that_draws_its_own_text_is_composed_in_by_a_browser"),
     (Capability::Cursors, CHECKLIST, "the_web_column_of_the_checklist_in_a_browser"),
     (Capability::ServiceWorker, OFFLINE, "an_offline_application_in_a_browser"),
