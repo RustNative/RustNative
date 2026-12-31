@@ -200,20 +200,95 @@ pre_push() {
     return 0
 }
 
-# Where one test program does not compile, Cargo still lists the others.
+# Where one test program does not compile, Cargo still lists the others; and
+# a program that ended in the middle, a stop that only the log of another
+# process than the last tells, and a log that is not there or cannot be read
+# are no success, and none of them hides the rest.
 appverif() {
-    local at="$folder/appverif" shell verifier tried=
-    fake "$at" cargo <<'FAKE'
-echo '{"reason":"compiler-artifact","profile":{"test":true},"executable":"none"}'
-exit 101
+    local at="$folder/appverif" case shell own verifier program said tried=
+    mkdir -p "$at/package"; : > "$at/package/Cargo.toml"
+    # One file stands for Cargo, a test program and the verifier. Python says
+    # its process id as the script sees it: under Windows that of the `.cmd`.
+    cat > "$at/stand-in.py" <<'FAKE'
+import json, os, pathlib, sys, time
+at, (me, *args) = pathlib.Path(__file__).parent, sys.argv[1:]
+case, logs = os.environ["CASE"], at / "logs"
+def log(pid, entry=""):
+    with logs.open("a") as f: print(f'<l:logfile xmlns:l="Application Verifier"><l:logSession TimeStarted="now" PID="{pid}">{entry}</l:logSession></l:logfile>', file=f)
+if me == "cargo":
+    program = at / ("program.cmd" if os.name == "nt" else "program")
+    for executable in ([at / "gone"] if case == "gone" else []) + [program]:
+        print(json.dumps({"reason": "compiler-artifact", "profile": {"test": True}, "executable": str(executable), "manifest_path": str(at / "package" / "Cargo.toml")}))
+    sys.exit(101 if case == "compile" else 0)
+if me == "verifier":
+    if args[:2] == ["-delete", "logs"]: logs.write_text("")
+    if args[:2] == ["-export", "log"]:
+        given = dict(a.split("=", 1) for a in args if "=" in a)
+        written = logs.read_text().splitlines()
+        back = 1 - int(given.get("Log", 0))
+        if case == "clamp" and back < 9: back = min(back, len(written))
+        if case == "clamp" and back == 9: sys.exit("asked for the same log again and again")
+        if case == "gap": back = 0 if back == 1 else back - 1
+        if 0 < back <= len(written): pathlib.Path(given["To"]).write_text(written[-back])
+    sys.exit(0)
+own = os.getppid() if os.name == "nt" else os.getpid()
+if case != "no-log": log(own, '<l:logEntry LayerName="Heaps" StopCode="0x13" Severity="Error"/>' if case == "stop" else "")
+log(own + 1)
+if case == "unread": logs.write_text("<cut\n\n")
+if pathlib.Path.cwd() != at / "package" or os.environ.get("CARGO_MANIFEST_DIR") != str(at / "package"):
+    print("not started as Cargo starts it"); sys.exit(101)
+without = [args[i + 1] for i, a in enumerate(args) if a == "--skip"]
+ends = {"middle": ["b"], "often": "abcdefg", "leaves": ["b"], "unread": ["b"]}.get(case, "")
+for test in "abcdefgh":
+    if test in without: continue
+    print(f"test {test} ... ", end="", flush=True)
+    if case == "hangs" and test == "b":
+        while not (at / "seen").exists(): time.sleep(0.1)
+    if test in ends: sys.exit(0 if case == "leaves" else 9)
+    print("ok")
+print("test result: ok.")
 FAKE
-    printf '@echo {"reason":"compiler-artifact","profile":{"test":true},"executable":"none"}\r\n@exit /b 101\r\n' > "$at/cargo.cmd"
-    case "$(uname -s)" in MINGW* | MSYS*) verifier="$at/cargo.cmd" ;; *) verifier="$at/cargo" ;; esac
+    own="$("$python" -c 'import sys; print(getattr(sys, "_base_executable", sys.executable))')"
+    for program in cargo program verifier; do
+        fake "$at" "$program" <<< "exec '$own' -I '$at/stand-in.py' $program \"\$@\""
+        printf '@"%s" -I "%%~dp0stand-in.py" %s %%*\r\n' "$own" "$program" > "$at/$program.cmd"
+    done
+    case "$(uname -s)" in MINGW* | MSYS*) verifier="$(cygpath -w "$at/verifier.cmd")" ;; *) verifier="$at/verifier" ;; esac
+    # verified <case>: what the script says, and whether it is green.
+    verified() {
+        CASE="$1" PATH="$at:$PATH" "$shell" -NoProfile -ExecutionPolicy Bypass -File tools/sanitizers/appverif.ps1 \
+            -AppVerif "$verifier" -Logs "$at/xml" 2>&1 | tee "$at/said" | tr -d '\r\n'
+        return "${PIPESTATUS[0]}"
+    }
     for shell in pwsh powershell; do
         command -v "$shell" > /dev/null || continue
-        said="$(PATH="$at:$PATH" "$shell" -NoProfile -ExecutionPolicy Bypass -File tools/sanitizers/appverif.ps1 \
-            -AppVerif "$verifier" 2>&1)" && fail "appverif.ps1 is green although a test does not compile: $said"
-        [[ "$said" == *"ended with 101"* ]] || fail "appverif.ps1 failed for another reason: $said"
+        said="$(verified good)" || fail "appverif.ps1 is red over a good run: $said"
+        # Not known of the real one: what it does where there is no such log.
+        said="$(verified clamp)" && [[ "$said" != *"again and again"* ]] || fail "appverif.ps1 reads one log for ever: $said"
+        # red <case> <what it has to say>...
+        red() {
+            local case="$1" part; shift
+            said="$(verified "$case")" && fail "appverif.ps1 is green over '$case': $said"
+            for part; do [[ "$said" == *"$part"* ]] || fail "appverif.ps1 does not say '$part' over '$case': $said"; done
+        }
+        red compile "ended with 101"
+        red middle "ended with 0x00000009 in the middle of b" "test h ... ok"
+        red leaves "ended with 0x00000000 in the middle of b"
+        red often "in the middle of a" "in the middle of d"
+        [[ "$said" != *"in the middle of e"* ]] || fail "appverif.ps1 begins again without end: $said"
+        rm -rf "$at/xml"
+        red stop "verifier: Heaps 0x13 (program"
+        [ "$(ls "$at/xml" | wc -l)" -eq 2 ] || fail "appverif.ps1 does not keep the log of each process: $(ls "$at/xml")"
+        red no-log "no log of the program itself"
+        red gap "no log to read of 1 of the processes"
+        red unread "ended with 0x00000009 in the middle of b" "; a log cannot be read" "no log of the program itself" "test h ... ok"
+        red gone "gone : " "test h ... ok"
+        # The name of a test that hangs is there while it hangs.
+        : > "$at/said"; rm -f "$at/seen"
+        verified hangs > /dev/null &
+        for _ in $(seq 300); do ! grep -q 'test b \.\.\. ' "$at/said" || break; sleep 0.2; done
+        said="$(cat "$at/said")"; : > "$at/seen"; wait "$!" || fail "appverif.ps1 is red over a slow test"
+        [[ "$said" == *"test b ... "* ]] || fail "appverif.ps1 does not name a test that hangs: $said"
         tried=1
     done
     [ -n "$tried" ] || echo "appverif.ps1 not tried: no PowerShell here"
