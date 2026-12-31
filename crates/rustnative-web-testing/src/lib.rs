@@ -1119,6 +1119,8 @@ impl Page {
     }
 
     /// Evaluates `expression`, which the page may be left by.
+    /// Safari's driver does not say whether it had run by then: one it never ran
+    /// passes here too, so wait afterwards for what only the other page has.
     fn leave(&self, expression: &str) -> Result<()> {
         match self.eval(expression) {
             Err(Error::Protocol(error)) if error.contains(NAVIGATED) => Ok(()),

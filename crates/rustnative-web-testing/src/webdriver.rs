@@ -241,6 +241,16 @@ impl Driver {
         }
     }
 
+    /// Whether the window that the session is in is still there.
+    fn is_open(&self, timeout: Duration) -> bool {
+        let path = format!("/session/{}/window/handles", self.session);
+        let open = request(self.port, "GET", &path, &Value::Null, timeout);
+        let open = open.as_ref().ok().and_then(Value::as_array);
+        self.windows.last().is_some_and(|window| {
+            open.is_some_and(|open| open.iter().any(|handle| handle == window.as_str()))
+        })
+    }
+
     /// The session drives the window `page` from here on.
     fn enter(&mut self, page: &str, timeout: Duration) -> Result<()> {
         if self.windows.last().is_none_or(|last| last != page) {
@@ -328,7 +338,15 @@ impl Driver {
                          (error) => done({{ error: `${{error}}\\n${{(error && error.stack) || ''}}` }}))"
                     );
                     let body = json!({ "script": script, "args": [expression] });
-                    self.post("execute/async", &body, timeout)
+                    self.post("execute/async", &body, timeout).map_err(|error| match error {
+                        // Said also of a page that is just loading another one.
+                        Error::Protocol(error)
+                            if error.contains("no such window") && self.is_open(timeout) =>
+                        {
+                            Error::Protocol(format!("{NAVIGATED}: {error}"))
+                        }
+                        error => error,
+                    })
                 };
                 let answer = match ask(expression.as_str().unwrap_or_default()) {
                     Err(Error::Protocol(error)) if error.contains("javascript error") => {
@@ -554,6 +572,10 @@ mod tests {
                     } else {
                         (500, json!({ "error": "javascript error", "message": "SyntaxError" }))
                     }
+                } else if path.ends_with("/execute/async") && body["args"][0] == "reload()" {
+                    (404, json!({ "error": "no such window", "message": "" }))
+                } else if path.ends_with("/window/handles") {
+                    (200, json!(["first"]))
                 } else if path.ends_with("/execute/async") {
                     (200, json!({ "value": 7 }))
                 } else if path.ends_with("/url") && body["url"] == "bad" {
@@ -692,6 +714,24 @@ mod tests {
              (error) => done({ error: `${error}\\n${(error && error.stack) || ''}` }))";
         let (_, body) = asked.lock().unwrap().last().unwrap().clone();
         assert_eq!(body, json!({ "script": script, "args": ["3 + 4"] }));
+    }
+
+    // One wait in CI's Safari (31 December 2026) ended with "no such window"
+    // while its page loaded itself again.
+    #[test]
+    fn a_page_that_loads_another_in_safari_is_no_window_that_is_gone() {
+        let port = server(Arc::default());
+        let wait = Duration::from_secs(5);
+        let mut driver =
+            Driver::connect(port, Path::new(""), "safari", &AtomicBool::new(false)).unwrap();
+        let mut told = |window: &str| {
+            let script = json!({ "expression": "reload()" });
+            driver.call(Some(window), "Runtime.evaluate", &script, wait).unwrap_err().to_string()
+        };
+        assert!(told("first").contains(crate::NAVIGATED));
+        // One that was closed is told as what it is.
+        let gone = told("second");
+        assert!(gone.contains("no such window") && !gone.contains(crate::NAVIGATED), "{gone}");
     }
 
     // The first run in Firefox (31 December 2026), 28 tests: what a script set
