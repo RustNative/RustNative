@@ -75,8 +75,8 @@ triples = [
     "x86_64-apple-darwin",
     "aarch64-apple-ios-sim",
     "x86_64-unknown-linux-musl",
-    # Only the Wine cross-test (`tools/windows-cross-test.sh`) builds it, as
-    # a fast signal for the MSVC backend; it is not shipped.
+    # Only the cross-test (`tools/windows-cross-test.sh`) builds it, and runs
+    # the core's tests under Wine, as a fast signal; it is not shipped.
     "x86_64-pc-windows-gnu",
 ]
 

@@ -109,22 +109,22 @@ for name in $BUILT; do
     echo '{"reason":"compiler-artifact","target":{"name":"'"$name"'","kind":["lib"]},"profile":{"test":true},"executable":"/new/'"$name"'.exe"}'
 done
 FAKE
-    cross() { SYSROOT="$at/sysroot" DISPLAY="${3-:0}" ENDS="${4:-}" PATH="$at:$PATH" BUILT="$1" NO_TEST="${2:-}" tools/windows-cross-test.sh 2>&1; }
-    said="$(cross "rustnative_core rustnative_windows")" && [[ "$said" == *"running /new/rustnative_windows.exe"* ]] ||
+    cross() { SYSROOT="$at/sysroot" ENDS="${3:-}" PATH="$at:$PATH" BUILT="$1" NO_TEST="${2:-}" tools/windows-cross-test.sh 2>&1; }
+    said="$(cross "rustnative_core rustnative_windows")" && [ "$(grep -c '^running /new/rustnative_core.exe ' <<< "$said")" = 1 ] ||
         fail "windows-cross-test: does not run what was built: $said"
     cross rustnative_core > /dev/null && fail "windows-cross-test: is green without the backend's tests"
     cross "rustnative_core rustnative_windows" none > /dev/null && fail "windows-cross-test: is green where no test ran"
-    cross "rustnative_core rustnative_windows" "" "" > /dev/null && fail "windows-cross-test: runs without a display"
-    [ "$(grep -c '^limit 15m$' <<< "$said")" = 2 ] || fail "windows-cross-test: a test may hang for ever: $said"
-    stuck="$(cross "rustnative_core rustnative_windows" "" :0 124)" && fail "windows-cross-test: is green where a test hung"
-    [ "$(grep -c 'test stuck \.\.\.' <<< "$stuck")" = 2 ] || fail "windows-cross-test: does not say which test hung: $stuck"
+    [[ "$said" != *"running /new/rustnative_windows.exe"* ]] || fail "windows-cross-test: runs the backend's tests: $said"
+    [[ "$said" == *"limit 15m"* ]] || fail "windows-cross-test: a test may hang for ever: $said"
+    stuck="$(cross "rustnative_core rustnative_windows" "" 124)" && fail "windows-cross-test: is green where a test hung"
+    [[ "$stuck" == *"test stuck ..."* ]] || fail "windows-cross-test: does not say which test hung: $stuck"
     # What is left out under Wine is there, and left out by its whole name.
-    [ "$(grep -c '^running /new/.* --exact --skip ' <<< "$said")" = 2 ] || fail "windows-cross-test: leaves out parts of names: $said"
+    [[ "$said" == *" --exact --skip "* ]] || fail "windows-cross-test: leaves out parts of names: $said"
     names="$(grep -o -- '--skip [^ ]*' <<< "$said" | sort -u | cut -d' ' -f2)"
     [ -n "$names" ] || fail "windows-cross-test: leaves nothing out"
     for name in $names; do
         file="${name%::tests::*}" file="src/${file//:://}.rs"
-        git grep -qw "fn ${name##*::}" -- "crates/rustnative-core/$file" "crates/rustnative-windows/$file" ||
+        git grep -qw "fn ${name##*::}" -- "crates/rustnative-core/$file" ||
             fail "windows-cross-test: leaves out $name, which is no test"
     done
     return 0

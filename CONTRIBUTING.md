@@ -123,6 +123,10 @@ Each backend is verified on its own host:
   changes add or update an executable integration test where practical.
   Visual goldens are kept per machine class (`native::capture`); a missing
   one fails with its capture written beside it, for review.
+  CI's job `windows-cross-wine` stands for no part of this: it says that the
+  whole workspace compiles, links and passes clippy for windows-gnu, and that
+  `rustnative-core`'s own tests pass under Wine but for three of what Wine
+  does otherwise. It runs no test of this crate; `test-windows` does.
 - `rustnative-linux`: `tools/gate/gate.sh` on Linux (WSL works) runs its
   tests on an Xvfb of their own with a private session bus
   (`tools/linux-session.sh xvfb cargo test -p rustnative-linux -p

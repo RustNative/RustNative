@@ -713,16 +713,18 @@ jobs:
         run: cargo audit
 
   windows-cross-wine:
-    # The MSVC backend cross-compiled for windows-gnu and run under Wine on
-    # Ubuntu, a fast signal beside `test-windows` (`tools/windows-cross-test.sh`
-    # says what "behaves plausibly under Wine" does and does not verify).
+    # Says that the workspace compiles, links and passes clippy for
+    # windows-gnu, the Windows backend and its tests among it, and that the
+    # core's own tests pass under Wine. Says nothing of how the backend
+    # behaves: it runs none of its tests, which `test-windows` does
+    # (`tools/windows-cross-test.sh` has the reason).
     # It was commented out as "not working properly" on Actions; it is back,
     # quarantined (`tools/ratchets/quarantine.toml`), so its failures are
     # visible and owned instead of invisible (L11-F5).
     #
     # RUSTFLAGS is cleared: the workflow's `-D warnings` would otherwise
     # apply to `-Z build-std`'s compilation of `core`/`alloc`/`std`.
-    name: Windows cross-compile + Wine (ubuntu, fast signal)
+    name: Windows cross-compile + the core's tests under Wine (ubuntu, fast signal)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     continue-on-error: true
@@ -740,19 +742,23 @@ jobs:
         run: |
           sudo dpkg --add-architecture i386
           sudo apt-get update
-          sudo apt-get install -y gcc-mingw-w64-x86-64 wine wine64 xvfb imagemagick
-      - name: cross-compile + run tests under Wine
-        run: xvfb-run -a ./tools/windows-cross-test.sh
-      # `missing_const_for_thread_local` is allowed here only: with a `std`
-      # built from source it is raised at a `thread_local!` whose values are
-      # all `const { }` already.
-      - name: cross-compile clippy under Wine's toolchain
+          sudo apt-get install -y gcc-mingw-w64-x86-64 wine wine64
+      - name: cross-compile + run the core's tests under Wine
+        run: ./tools/windows-cross-test.sh
+      # Two lints are allowed here only. They go by the bodies of `std`'s
+      # functions, and those of one built from source read otherwise:
+      # `missing_const_for_thread_local` is raised at values that are
+      # `const { }` already, and `unwrap_or_default` at a null pointer, which
+      # the clippy of every other job lets stand. `--keep-going`: one run
+      # shows what every crate has.
+      - name: cross-compile clippy for windows-gnu
         if: "!cancelled()"
         run: |
           RUSTC_BOOTSTRAP=1 cargo clippy \
             -Z build-std=core,alloc,std,panic_abort,test \
-            --target x86_64-pc-windows-gnu --workspace --all-targets \
-            -- -D warnings -A clippy::missing_const_for_thread_local
+            --target x86_64-pc-windows-gnu --workspace --all-targets --keep-going \
+            -- -D warnings -A clippy::missing_const_for_thread_local \
+            -A clippy::unwrap_or_default
 
   test-windows:
     name: build + test (windows, native backend)
