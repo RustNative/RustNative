@@ -333,7 +333,8 @@ rather than index loops in the API.
 `#[non_exhaustive]`, but for those that our own crates match in full and
 where a forgotten case would be silent: `Node` and `NodeKind` are such, as a
 backend would then not draw a new kind and nobody would be told. Traits
-implemented only by the framework are sealed.
+that only their own crate implements, and nobody else has a use for
+implementing, are sealed.
 Structs that may gain fields keep private fields and a constructor or
 builder. Handles are opaque. These choices are written in a sealing policy
 (`docs/policy/stability.md`, "What may grow") and applied before 1.0.

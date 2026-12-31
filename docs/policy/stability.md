@@ -61,8 +61,13 @@ version number (a seam count of one, section 11).
   and nobody would be told. Such an enum grows with a breaking release. A
   test that runs over every case does not need this: its `_` arm panics.
 - **A trait that others implement is open,** and a new method of it has a
-  default. A trait that only the framework implements is sealed: it has a
-  supertrait `Sealed` in a private module.
+  default. It gets no new associated type and no new supertrait, as neither
+  can have a default. `ClientLogic` is the exception: `#[client]` writes its
+  implementations, so it grows together with the macro.
+- **A trait that only its own crate implements, and that nobody else has a use
+  for implementing, is sealed:** it has a supertrait `Sealed` in a private
+  module. A trait that our backends implement is open, as each of them is a
+  crate of its own, and somebody else's backend is one too.
 - **In doubt, take what can be loosened later.** Taking `#[non_exhaustive]`
   or a seal away breaks nobody; adding one does.
 - **A `_` arm on one of these enums does something sensible, or tells of
