@@ -169,12 +169,15 @@ fn keep(window: HWND) -> bool {
     // window that is left again at once, or is behind another dialog, never
     // came to: what had it before is still the one.
     if here && hwnd != window {
-        with_runtime_when_free("keep_focus", window, move |runtime| {
-            let node = runtime.renderer.registry.id_for_hwnd(hwnd);
-            runtime.input.kept = Some(Kept { hwnd, node });
-        });
+        with_runtime_when_free("keep_focus", window, move |runtime| remember(runtime, hwnd));
     }
     here
+}
+
+/// Has the keyboard given back to `hwnd`, which is in `runtime`'s window.
+fn remember(runtime: &mut Runtime, hwnd: HWND) {
+    let node = runtime.renderer.registry.id_for_hwnd(hwnd);
+    runtime.input.kept = Some(Kept { hwnd, node });
 }
 
 /// Gives the keyboard back to what had it before `runtime`'s window lost it,
@@ -280,6 +283,13 @@ pub(crate) fn sync_focus(runtime: &mut Runtime) {
     let window = runtime.window;
     let behind = !reachable(window).enabled && root_window(focused_window()) == window;
     if behind {
+        let at = focused_window();
+        // `SetFocus` is refused below a disabled window (measured), so in a
+        // control it is where the person left it: a dialog of another thread
+        // disables the window before that is told (`window_enabled`).
+        if at != window {
+            remember(runtime, at);
+        }
         // SAFETY: a live window; answers itself without a dialog, which
         // takes no keyboard while it is disabled.
         focus_window(unsafe { GetWindow(ancestor(window, GA_ROOT), GW_ENABLEDPOPUP) });

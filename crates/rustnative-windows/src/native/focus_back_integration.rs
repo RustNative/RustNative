@@ -12,13 +12,15 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, SetActiveWindow, VK_F1, VK_F2, VK_F3, VK_F4, VK_F5, VK_TAB,
 };
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GW_ENABLEDPOPUP, GetWindow, MB_OK, MessageBoxW, PostMessageW, SW_MINIMIZE, SW_RESTORE,
-    ShowWindow, WM_CHAR, WM_CLOSE, WM_KEYDOWN,
+    ShowWindow, WM_CHAR, WM_CLOSE, WM_ENABLE, WM_KEYDOWN,
 };
 
-use super::context::root_window;
+use super::context::{root_window, with_runtime};
 use super::harness::NativeHarness;
+use super::input::sync_focus;
 use super::test_support::TestWindow;
 use super::util::{active_window, focus_window, focused_window};
 
@@ -424,4 +426,82 @@ fn native_a_window_left_again_at_once_still_knows_where_the_keyboard_was() {
         assert_eq!(keyboard(harness, WindowId::PRIMARY), Some("second"), "come back to");
         assert_eq!(gained(shared), ["second"], "told once");
     });
+}
+
+/// Ends a message in a window that is disabled and was not told so yet, as the
+/// loop does while a dialog of another thread opens.
+unsafe extern "system" fn ends_a_message_first(
+    hwnd: HWND,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+    _id: usize,
+    _data: usize,
+) -> isize {
+    if message == WM_ENABLE && wparam == 0 {
+        with_runtime(hwnd, sync_focus).expect("it is free");
+    }
+    // SAFETY: the message unchanged, to the next procedure of the chain.
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
+/// Catches: the field forgotten where a message ends between a dialog of
+/// another thread disabling the window and the window being told: the keyboard
+/// was taken for an accessibility client's doing. The place overwritten by such
+/// a client, and the keyboard given to a field that can no longer have it.
+// Found by 4aa50470, and in the trace of two tests that were red now and then.
+#[test]
+fn native_a_message_that_ends_as_a_dialog_opens_leaves_the_keyboard_its_place() {
+    let kinds = LOST.map(|(command, _)| Some(command));
+    for lost in [None].into_iter().chain(kinds) {
+        for before in ["second", "third", ""] {
+            let case = format!("{lost:?}, before: {before:?}");
+            with_form(|harness, shared| {
+                let main = harness.hwnd(WindowId::PRIMARY);
+                let other = TestWindow::new_top_level();
+                // SAFETY: a live window of this thread, and a procedure that
+                // outlives it.
+                let ends = unsafe { SetWindowSubclass(main, Some(ends_a_message_first), 1, 0) };
+                assert_ne!(ends, 0);
+                // Nothing is remembered of the other window's opening.
+                activate(main);
+                harness.pump();
+                assert_eq!(keyboard(harness, WindowId::PRIMARY), Some("second"), "{case}");
+                harness.with_runtime(WindowId::PRIMARY, |runtime| {
+                    assert!(runtime.input.kept.is_none(), "{case}");
+                });
+                if before.is_empty() {
+                    focus_window(main);
+                    harness.pump();
+                } else {
+                    // The component is not told of the third yet.
+                    focus_window(harness.expect_control(WindowId::PRIMARY, before));
+                }
+                shared.heard.borrow_mut().clear();
+                enable(main, false);
+                assert_ne!(root_window(focused_window()), main, "{case}: behind the dialog");
+                activate(other.hwnd);
+                harness.pump();
+                if let Some(id) = lost {
+                    harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+                        runtime.dispatch(Event::Command { id }).expect("it renders");
+                    });
+                }
+                // As an accessibility client can.
+                activate(main);
+                assert_eq!(focused_window(), main, "{case}: on the window itself");
+                harness.post(main, WM_KEYDOWN, usize::from(b'A'), 0);
+                assert_ne!(focused_window(), main, "{case}: taken from it again");
+                activate(other.hwnd);
+                harness.pump();
+                enable(main, true);
+                activate(main);
+                harness.pump();
+                let gone = before == "second" && lost.is_some();
+                let right = Some(before).filter(|field| !field.is_empty() && !gone);
+                assert_eq!(keyboard(harness, WindowId::PRIMARY), right, "{case}");
+                assert_eq!(gained(shared), Vec::from_iter(right), "{case}: told once");
+            });
+        }
+    }
 }
