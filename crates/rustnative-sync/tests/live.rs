@@ -15,7 +15,7 @@ use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, Component, ComponentTree, Event, Node, NodeId,
 };
 use rustnative_sync::live::{
-    ClientModules, LiveApp, LiveClient, LiveServer, RenderMode, Subtree, SubtreeProps,
+    ClientModules, LiveApp, LiveClient, LiveConnect, LiveServer, RenderMode, Subtree, SubtreeProps,
 };
 use serde_json::{Value, json};
 
@@ -115,7 +115,7 @@ async fn a_sessions_state_stays_on_the_server_unless_the_application_hands_it_ov
     assert!(tree["sealed"].is_string(), "what it carries for a resume is sealed");
 
     // A client that has the component does not start it over from nothing.
-    let client = LiveClient::connect(&url);
+    let client = LiveClient::connect(&url).unwrap();
     until("the first tree", || label(&client, "count").is_some()).await;
     client.send(&click());
     until("a click", || label(&client, "count").as_deref() == Some("Count 1")).await;
@@ -190,7 +190,8 @@ fn click() -> Event {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_screen_survives_a_reconnect_and_a_deploy() {
     let (old, old_url) = server().await;
-    let client = LiveClient::connect(&old_url);
+    let (new, new_url) = server().await;
+    let client = LiveConnect::to(&old_url).instances([&*new_url]).connect().unwrap();
     until("the first tree", || label(&client, "count").as_deref() == Some("Count 0")).await;
     client.send(&click());
     client.send(&click());
@@ -206,7 +207,6 @@ async fn a_screen_survives_a_reconnect_and_a_deploy() {
     assert_eq!(old.sessions(), 1);
 
     // A deploy: the old instance drains to the new one.
-    let (new, new_url) = server().await;
     old.drain(&new_url, Duration::from_millis(20));
     until("the move", || new.sessions() == 1 && client.is_connected()).await;
     assert_eq!(client.session().unwrap(), session, "the same session, moved");
@@ -227,7 +227,7 @@ async fn a_screen_survives_a_reconnect_and_a_deploy() {
 async fn a_screen_can_be_opened_again_and_again() {
     let (server, url) = server().await;
     for _ in 0..=rustnative_sync::live::DEFAULT_MAX_SESSIONS_PER_CLIENT {
-        let client = LiveClient::connect(&url);
+        let client = LiveClient::connect(&url).unwrap();
         until("a tree", || client.view().is_some()).await;
         // One clone is enough to keep it.
         let same = client.clone();
@@ -240,7 +240,7 @@ async fn a_screen_can_be_opened_again_and_again() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn typing_is_echoed_before_the_server_answers() {
     let (_server, url) = server().await;
-    let client = LiveClient::connect(&url);
+    let client = LiveClient::connect(&url).unwrap();
     until("the first tree", || label(&client, "name").is_some()).await;
     client.send(&Event::TextChanged { target: NodeId::from_key("name"), value: "Ada".into() });
     assert_eq!(label(&client, "name").as_deref(), Some("Ada"), "at once, locally");
@@ -256,7 +256,7 @@ async fn a_frame_the_client_cannot_read_still_answers_its_events() {
     use rustnative_core::wire::WireNode;
     use tokio_tungstenite::tungstenite::Message;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let client = LiveClient::connect(&format!("ws://{}", listener.local_addr().unwrap()));
+    let client = LiveClient::connect(&format!("ws://{}", listener.local_addr().unwrap())).unwrap();
     let (stream, _) = within("the client to connect", listener.accept()).await.unwrap();
     let shaken = tokio_tungstenite::accept_async(stream);
     let mut server = within("the client's handshake", shaken).await.unwrap();
@@ -331,7 +331,7 @@ fn text_of(tree: &ComponentTree, key: &str) -> Option<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auto_mode_moves_to_the_client_with_its_state() {
     let (_server, url) = server().await;
-    let client = LiveClient::connect(&url);
+    let client = LiveClient::connect(&url).unwrap();
     until("the first tree", || label(&client, "count").is_some()).await;
     let modules = ClientModules::new();
     let mut tree = ComponentTree::new(Screen::new(SubtreeProps {
@@ -390,9 +390,9 @@ fn a_scrolled_virtual_list_reaches_the_server_as_its_range() {
 async fn sessions_stop_at_the_ceiling_and_a_reconnect_still_gets_in() {
     let (server, url) = server().await;
     server.set_max_sessions(1);
-    let first = LiveClient::connect(&url);
+    let first = LiveClient::connect(&url).unwrap();
     until("the first session", || label(&first, "count").as_deref() == Some("Count 0")).await;
-    let second = LiveClient::connect(&url);
+    let second = LiveClient::connect(&url).unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(second.session(), None, "a second session would pass the ceiling");
     assert_eq!(server.sessions(), 1);
@@ -459,7 +459,7 @@ fn a_virtual_elements_action_reaches_the_server() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shortcut_reaches_its_command_on_the_server() {
     let (_server, url) = server().await;
-    let client = LiveClient::connect(&url);
+    let client = LiveClient::connect(&url).unwrap();
     until("the first tree", || label(&client, "count").as_deref() == Some("Count 0")).await;
     let ctrl = rustnative_core::KeyModifiers { ctrl: true, ..Default::default() };
     client.send(&Event::KeyDown {
@@ -510,7 +510,7 @@ async fn an_oversized_message_closes_the_connection_and_the_server_keeps_serving
         "the oversized message closes"
     );
 
-    let client = LiveClient::connect(&url);
+    let client = LiveClient::connect(&url).unwrap();
     until("a session after the refusal", || label(&client, "count").as_deref() == Some("Count 0"))
         .await;
 }
@@ -533,7 +533,7 @@ async fn the_standalone_listener_refuses_a_page_of_another_origin() {
     let origin = url.replacen("ws://", "http://", 1);
     own.headers_mut().insert("origin", origin.parse().unwrap());
     assert!(tokio_tungstenite::connect_async(own).await.is_ok(), "its own origin is let in");
-    let client = LiveClient::connect(&url);
+    let client = LiveClient::connect(&url).unwrap();
     until("a session after the refusal", || label(&client, "count").as_deref() == Some("Count 0"))
         .await;
 }
@@ -549,7 +549,7 @@ async fn connections_past_the_ceiling_are_closed_and_freed_slots_serve_again() {
     assert!(second.is_err(), "past the ceiling, closed");
 
     drop(held);
-    let client = LiveClient::connect(&url);
+    let client = LiveClient::connect(&url).unwrap();
     until("a session once the slot is free", || {
         label(&client, "count").as_deref() == Some("Count 0")
     })
@@ -654,7 +654,7 @@ fn frame_text(frame: &Value, key: &str) -> Option<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_client_with_anothers_session_id_gets_a_fresh_session() {
     let (_server, url) = server().await;
-    let victim = LiveClient::connect(&url);
+    let victim = LiveClient::connect(&url).unwrap();
     until("the victim's tree", || label(&victim, "name").is_some()).await;
     victim.send(&Event::TextChanged {
         target: NodeId::from_key("name"),
@@ -743,7 +743,7 @@ async fn a_click_at_a_disabled_or_hidden_node_never_reaches_update() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     tokio::spawn(server.serve(listener));
-    let client = LiveClient::connect(&url);
+    let client = LiveClient::connect(&url).unwrap();
     until("the first tree", || label(&client, "clicks").is_some()).await;
     for key in ["delete", "approve", "inside", "never-rendered", "ok"] {
         client.send(&Event::Click { target: NodeId::from_key(key) });
@@ -1019,7 +1019,7 @@ async fn one_client_cannot_hold_more_than_its_share_of_sessions() {
 async fn long_offline_typing_arrives_within_the_frame_rate() {
     let address = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     let url = format!("ws://{address}");
-    let client = LiveClient::connect(&url);
+    let client = LiveClient::connect(&url).unwrap();
     let mut text = String::new();
     for _ in 0..1000 {
         text.push('a');
@@ -2165,7 +2165,7 @@ async fn a_live_client_clicks_a_nested_components_button() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     tokio::spawn(std::sync::Arc::clone(&server).serve(listener));
-    let client = LiveClient::connect(&url);
+    let client = LiveClient::connect(&url).unwrap();
     until("the first tree", || label(&client, "count").as_deref() == Some("Count 0")).await;
     client.send(&Event::Click { target: button_of(&client.view().unwrap()) });
     until("the click on the nested button", || {
@@ -2265,7 +2265,7 @@ async fn editor_server() -> (std::sync::Arc<LiveServer<EditorApp>>, String) {
 async fn a_session_hears_the_focus_the_sizes_and_the_text_of_a_native_client() {
     use rustnative_core::Composition;
     let (server, url) = editor_server().await;
-    let client = LiveClient::connect(&url);
+    let client = LiveClient::connect(&url).unwrap();
     until("the nodes to measure", || client.watched() == ["editor"]).await;
     let sizes = || label(&client, "sizes").unwrap_or_default();
     until("a screen with no sizes", || sizes() == "Medium None").await;
@@ -2462,11 +2462,11 @@ async fn a_native_host_is_told_the_caret_a_session_names() {
     let part = format!("ws://{}", listener.local_addr().unwrap());
     tokio::spawn(nested.serve(listener));
     for (url, whose) in [(&alone, "the root's"), (&part, "a component's")] {
-        let client = LiveClient::connect(url);
+        let client = LiveClient::connect(url).unwrap();
         let tree = ComponentTree::new(RemoteView::new(client.clone()));
         types_beside_its_caret(&client, tree, &format!("{whose} editor, in a window")).await;
 
-        let client = LiveClient::connect(url);
+        let client = LiveClient::connect(url).unwrap();
         let tree = ComponentTree::new(Screen::new(SubtreeProps {
             name: "editor".into(),
             mode: RenderMode::ServerInteractive,
@@ -2491,7 +2491,7 @@ async fn a_native_host_is_told_the_caret_a_session_names() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_part_shown_from_its_session_again_tells_its_caret_again() {
     let (_server, url) = editor_server().await;
-    let client = LiveClient::connect(&url);
+    let client = LiveClient::connect(&url).unwrap();
     until("the first tree", || label(&client, "heard").is_some()).await;
     let modules = ClientModules::new();
     modules.register::<Counter>("editor", |snapshot| snapshot);
@@ -2575,7 +2575,7 @@ async fn a_session_shows_messages_and_numbers_as_its_page_does() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     tokio::spawn(std::sync::Arc::clone(&server).serve(listener));
-    let client = LiveClient::connect(&url);
+    let client = LiveClient::connect(&url).unwrap();
     until("the first tree", || label(&client, "mail").is_some()).await;
     assert_eq!(label(&client, "mail").as_deref(), Some("\u{2068}1.234\u{2069} Nachrichten"));
 }
@@ -2618,7 +2618,7 @@ async fn a_session_never_names_the_keys_of_its_server() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     tokio::spawn(std::sync::Arc::clone(&server).serve(listener));
-    let client = LiveClient::connect(&url);
+    let client = LiveClient::connect(&url).unwrap();
     until("the first tree", || label(&client, "keys").is_some()).await;
     assert_eq!(label(&client, "keys").as_deref(), Some("Meta+K"));
 }

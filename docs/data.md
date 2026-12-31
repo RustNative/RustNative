@@ -448,7 +448,7 @@ A `LocalTable<T>` is kept in memory, and in the state store if asked.
   - The token goes only to the origin of the client's base URL. A request to
     any other (a "next page" link in an answer, say) carries none.
   - Over plain `http` to another machine a request fails instead, unless
-    `allow_plain_http()` was called.
+    `allow_plain_http()` was called ([below](#what-is-not-sent-in-plain-text)).
   - Requests answered 401 together share one refresh. `refresh` must not send
     through the same client: a 401 to that request is an error.
   - A base URL without an origin (no scheme, or a `user@`) makes every
@@ -543,6 +543,23 @@ letters, digits, `-`, `_` and `.`, or an IP address. Another spelling
 (`api%2Eexample.com`, full-width letters) could reach a pinned host without
 its pins. Write an internationalized name in its ASCII form (`xn--…`).
 `CertificatePins::pin` refuses a host that is not plain.
+
+### What is not sent in plain text
+
+What says who somebody is goes encrypted, or stays on this machine
+(`localhost`, a name under it, `127.0.0.0/8`, `::1`). To any other machine over
+`http://`, `ws://` or plain TCP it is an error, and nothing is sent. The way out
+has one name everywhere, for a network that you trust: `allow_plain_http`. It
+holds for
+
+- the token of `BearerAuth`;
+- a `LiveClient`, signed in or not, as its session has a secret
+  ([sync.md](sync.md#server-interactive-mode));
+- the login of an `MqttClient`.
+
+The rule is one function, `rustnative_core::services::in_the_clear`. Ask it in a
+client of your own. Requests that carry nothing of the kind go out as they are
+written.
 
 ## Long-running work
 

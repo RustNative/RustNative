@@ -212,10 +212,53 @@ the replicated types and for synced collections.
 LiveServer::new(CounterApp, Duration::from_secs(30)).serve(listener).await;
 
 // Windows client
-let client = LiveClient::connect("ws://127.0.0.1:8095");
+let client = LiveClient::connect("ws://127.0.0.1:8095")?;
 Application::new(RemoteView::new(client), window)
 ```
 
+To a server on another machine a client goes encrypted. The crate has no TLS of
+its own, so the application gives a function that opens the stream, here with
+`tokio-rustls`. The client calls it for each connection:
+
+```rust
+let client = LiveConnect::to("wss://live.example.com")
+    .over(move |host, port| {
+        let tls = tls.clone(); // a `tokio_rustls::TlsConnector`
+        async move {
+            let stream = TcpStream::connect((host.as_str(), port)).await?;
+            let name = ServerName::try_from(host).map_err(|error| {
+                io::Error::new(io::ErrorKind::InvalidInput, error)
+            })?;
+            tls.connect(name, stream).await
+        }
+    })
+    .signed_in(move || vec![("authorization".into(), format!("Bearer {}", token()))])
+    // The other addresses that a deploy drains to, below.
+    .instances(["wss://live-2.example.com"])
+    .connect()?;
+```
+
+- **Encryption.** `ws://` goes to this machine only (`localhost`, `127.0.0.0/8`,
+  `::1`): to any other `connect` gives an error, and nothing is sent, unless
+  `LiveConnect::allow_plain_http()` was called. Anyone on the network can then
+  read the session's secret, who the person is, and what they see. It is the
+  rule for all that says who somebody is
+  ([data.md](data.md#what-is-not-sent-in-plain-text)). A server that was reached
+  by `wss://` cannot send its clients on to `ws://`, whatever was called.
+- **What ends a client, and what it tries again.** An address that can never work
+  is an error: of `connect` at once, and later of `LiveClient::failed()`, at which
+  the wait of `LiveClient::now` ends. What was shown stays, and what is done then
+  is counted by `LiveClient::refused()`. An application should show it.
+  - It ends for good: an address that is none, `ws://` as above, `wss://` without
+    `over`, an unnamed address that does not let the client in ("Deployment
+    draining"), and an error of `over`'s function of the kind `InvalidInput` or
+    `Unsupported`. A `401` or `403` of the application's own server ends it too:
+    `LiveClient::denied()`.
+  - It is tried again, less and less often: no network, a name that does not
+    resolve, a server that is away or silent, any other answer, and any other
+    error of `over`'s function, a certificate that does not fit among them: the
+    network of a hotel gives one until somebody has signed in there. The last is
+    logged, once for each reason.
 - **Session.** Each connection is a session. Its `ComponentTree` runs on
   its own thread on the server, which sleeps until the client, a task or a
   timer has something for it and then renders what that changed. The tree
@@ -451,7 +494,14 @@ Application::new(RemoteView::new(client), window)
   instance (which must share the key) without losing state. A live part of a
   page (`LiveProps::here`) takes only the server from `new_url`, and stays at its
   page's address there. An empty `new_url` is the address each client has: the
-  one to use behind a load balancer that knows which instances are left. With
+  one to use behind a load balancer that knows which instances are left.
+  **A native client must know the new address beforehand**:
+  `LiveConnect::instances(["wss://live-2.example.com"])`. Only there, and at its
+  first address, it presents its session and its secret and says who the person
+  is; the scheme, the host and the port must be the same. To any other address it
+  goes as somebody new, and logs which: the session starts afresh there, or, if
+  that server lets nobody in who is not signed in, the client ends with
+  `LiveError::Unnamed` and leaves the screen as it was. With
   `seal_snapshots_once` and thousands of sessions some last seals may stay
   unrecorded (logged), so an older one opens once, and the application's own
   `Db::blocking_writer` calls may meet their limit meanwhile. Nothing waits for these
@@ -577,6 +627,13 @@ Application::new(RemoteView::new(client), window)
     keep it for as long as something shows it, as `RemoteView` does. A client of
     another make that closes with 1000 and means to come back should close with
     another code, or none.
+  - **Migration (layer-solidity, live-ways).** `LiveClient::connect` and
+    `connect_as` give a `Result`: put a `?` after them. A client of a server on
+    another machine needs `wss://` and `LiveConnect::over`, or
+    `LiveConnect::allow_plain_http()`: `ws://` went out unencrypted, with the
+    session's secret and the person's cookie, and `wss://` never connected and
+    never said so. If you drain to another address, name it in
+    `LiveConnect::instances`, or each client starts afresh there.
   - **Migration (layer-solidity, live-guard).** `LiveClient::changed` is gone,
     and `LiveClient::now` in its place gives what there is and the wait for
     what comes after it in one step. `changed` counted from the first poll of
@@ -687,7 +744,10 @@ slept for example: it has to join again.
     serves plain TCP and refuses a listener beyond loopback unless
     `insecure_plaintext_beyond_loopback` is set; for TLS, the application
     wraps each accepted connection and hands it to `serve_stream_from`
-    (`MqttClient::over` on the device side).
+    (`MqttClient::over` on the device side). `MqttClient::connect` is plain TCP
+    too, and gives `MqttError::PlainText` for a login beyond this machine, before
+    anything is sent, unless `MqttClientOptions::allow_plain_http` is set.
+    (Migration, 2027-01: the login went out unencrypted.)
   - **Large messages.** `MqttClient` takes packets of up to 256 KiB, or
     `MqttClientOptions::max_packet_size` (`connect_with`, `over_with`). A
     larger one ends the connection: `incoming` ends and

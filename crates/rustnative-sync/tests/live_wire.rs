@@ -685,7 +685,7 @@ async fn until(what: &str, check: impl Fn() -> bool) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_native_client_counts_what_no_component_was_given() {
     let (_server, url) = served().await;
-    let client = LiveClient::connect(&url);
+    let client = LiveClient::connect(&url).unwrap();
     until("the first tree", || client.view().is_some()).await;
     let click = |key: &str| Event::Click { target: NodeId::from_key(key) };
     client.send(&click("remove"));
@@ -713,7 +713,7 @@ async fn a_native_client_counts_what_a_drain_tells_of() {
         // Until the client has gone.
         while socket.next().await.is_some_and(|frame| frame.is_ok()) {}
     });
-    let client = LiveClient::connect(&url);
+    let client = LiveClient::connect(&url).unwrap();
     client.send(&Event::Click { target: NodeId::from_key("pay") });
     until("the drain", || client.undelivered() > 0).await;
     assert_eq!((client.undelivered(), client.refused()), (1, 0));
@@ -741,7 +741,7 @@ async fn a_native_client_keeps_a_caret_for_as_long_as_its_node_is_shown() {
             socket.send(Message::Text(frame.to_string())).await.unwrap();
         }
     });
-    let client = LiveClient::connect(&url);
+    let client = LiveClient::connect(&url).unwrap();
     let welcome = |session: &str| json!({ "frame": "welcome", "protocol": 1, "session": session, "secret": "b" });
     let caret =
         |key: &str, left: i32| json!({ "frame": "caret", "target": key, "area": [left, 3, 2, 20] });
@@ -822,7 +822,7 @@ async fn outdated_first(protocol: u32) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_outdated_native_client_says_so_and_loses_nothing() {
     let url = outdated_first(LIVE_PROTOCOL + 1).await;
-    let client = LiveClient::connect(&url);
+    let client = LiveClient::connect(&url).unwrap();
     client.send(&Event::Click { target: NodeId::from_key("still") });
     until("that it is told", || client.is_outdated()).await;
     assert!(!client.is_connected());

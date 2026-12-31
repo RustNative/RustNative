@@ -66,7 +66,7 @@ impl HttpRequest {
 }
 
 /// The origin of absolute `url`: its scheme, host, and port, in lower case
-/// and with the port `http` and `https` leave out. `None` when it has none, or
+/// and with the port that `http`, `https`, `ws` and `wss` leave out. `None` when it has none, or
 /// when its host could be read two ways (one with `user@`, a backslash, or a
 /// space before the path): programs differ on which host such a URL names.
 ///
@@ -86,8 +86,8 @@ pub fn origin(url: &str) -> Option<(String, String, String)> {
         _ => (authority.as_str(), ""),
     };
     let port = match (port, scheme.as_str()) {
-        ("", "https") => "443",
-        ("", "http") => "80",
+        ("", "https" | "wss") => "443",
+        ("", "http" | "ws") => "80",
         (port, _) => port,
     };
     Some((scheme.clone(), host.to_owned(), port.to_owned()))
@@ -99,6 +99,33 @@ pub fn origin(url: &str) -> Option<(String, String, String)> {
 #[must_use]
 pub fn same_origin(one: &str, other: &str) -> bool {
     origin(one).is_some_and(|one| origin(other) == Some(one))
+}
+
+/// Whether what is sent to `url` can be read on the way: it has a scheme that
+/// is not known to encrypt (`https`, `wss` and `mqtts` do), and leads to another
+/// machine than this one, or nobody can tell where to ([`origin`]). A path alone
+/// has no way of its own, and is no such URL.
+///
+/// The one rule for whatever says who somebody is: a client that would send
+/// that refuses, unless its application said `allow_plain_http`.
+#[must_use]
+pub fn in_the_clear(url: &str) -> bool {
+    // What some programs pass over before a scheme.
+    let url = url.trim_start_matches(|c: char| c <= ' ');
+    let encrypts = |scheme: &str| {
+        ["https", "wss", "mqtts"].iter().any(|known| known.eq_ignore_ascii_case(scheme))
+    };
+    split_scheme(url).is_some_and(|(scheme, _)| !encrypts(scheme))
+        && origin(url).is_none_or(|(_, host, _)| !is_this_machine(&host))
+}
+
+/// Whether `host`, as [`origin`] gives it, is this machine, which nothing on
+/// the network can read the traffic of.
+fn is_this_machine(host: &str) -> bool {
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host == "[::1]"
+        || host.parse::<std::net::Ipv4Addr>().is_ok_and(|address| address.is_loopback())
 }
 
 fn scheme_of(url: &str) -> &str {
@@ -250,6 +277,9 @@ mod tests {
         assert_eq!(origin("https://api.example.com:443"), of("https", "api.example.com", "443"));
         assert_eq!(origin("http://[::1]/"), of("http", "[::1]", "80"));
         assert_eq!(origin("http://[::1]:8080/"), of("http", "[::1]", "8080"));
+        assert_eq!(origin("wss://a.example/live"), of("wss", "a.example", "443"));
+        assert!(same_origin("ws://a.example", "ws://a.example:80/live"));
+        assert!(!same_origin("ws://a.example:443", "wss://a.example"));
         for none in
             ["/a", "api.example.com", "https://", "https:///a", "https://a@b/", "https://a\\b/"]
                 .into_iter()
@@ -257,6 +287,41 @@ mod tests {
         {
             assert_eq!(origin(none), None, "{none}");
             assert!(!same_origin(none, none), "{none}");
+        }
+    }
+
+    #[test]
+    fn only_what_is_encrypted_or_stays_here_is_not_in_the_clear() {
+        for safe in [
+            "https://api.example",
+            "WSS://api.example/live",
+            "http://LOCALHOST:1/",
+            "ws://app.localhost",
+            "mqtt://127.9.0.1:1883",
+            "ws://[::1]:9/live",
+            "/a/path",
+            "",
+        ] {
+            assert!(!in_the_clear(safe), "{safe}");
+        }
+        for plain in [
+            "http://api.example",
+            " HTTP://api.example",
+            "http://localhost.evil.example",
+            "http://127.0.0.1.evil.example",
+            "http://localhost@evil.example",
+            "http:\\\\evil.example",
+            "ws://notlocalhost",
+            "ws://127.1",
+            "ws://0.0.0.0",
+            "ws://192.168.0.2",
+            "mqtt://[::2]:1883",
+            "mqtt://broker.example",
+            // Java's reads it as what follows.
+            "url:http://api.example",
+            "gopher://api.example",
+        ] {
+            assert!(in_the_clear(plain), "{plain}");
         }
     }
 

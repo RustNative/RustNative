@@ -58,7 +58,9 @@
 //! [`MqttServer::insecure_plaintext_beyond_loopback`] says so. To serve
 //! over TLS, accept and wrap each connection in the application's TLS
 //! acceptor and hand the stream to [`MqttServer::serve_stream_from`]; the client
-//! side is [`MqttClient::over`]. Give the handshake a time limit and a bound
+//! side is [`MqttClient::over`]. [`MqttClient::connect`] is plain TCP, and takes
+//! no login beyond this machine unless
+//! [`MqttClientOptions::allow_plain_http`] says so. Give the handshake a time limit and a bound
 //! on how many run at once: this crate's begin with the stream it is handed.
 //! `tests/mqtt_tls.rs` has both sides, with rustls.
 //!
@@ -104,6 +106,7 @@ use std::time::Duration;
 use rustnative_core::listen::{MIN_SEND_RATE, WRITE_WINDOW, WriteDeadline};
 use rustnative_core::panic::catch_async;
 use rustnative_core::secret::Secret;
+use rustnative_core::services::{in_the_clear, origin};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc};
@@ -222,6 +225,12 @@ pub enum MqttError {
     },
     /// The broker refused a subscription (`SUBACK` 0x80).
     SubscriptionRefused,
+    /// A login for a broker on another machine, over plain TCP: nothing was
+    /// sent ([`MqttClientOptions::allow_plain_http`]).
+    PlainText {
+        /// The broker's host.
+        host: String,
+    },
 }
 
 impl std::fmt::Display for MqttError {
@@ -240,6 +249,11 @@ impl std::fmt::Display for MqttError {
             }
             Self::Refused { code } => write!(f, "the broker refused the connection (code {code})"),
             Self::SubscriptionRefused => f.write_str("the broker refused the subscription"),
+            Self::PlainText { host } => write!(
+                f,
+                "the login is not sent to {host} over plain TCP; use a TLS stream with \
+                 MqttClient::over, or MqttClientOptions::allow_plain_http"
+            ),
         }
     }
 }
@@ -1509,11 +1523,16 @@ pub struct MqttClientOptions {
     /// anyone publishes to its topics, with the topic and four bytes more. A
     /// larger one ends the connection ([`MqttClient::closed`]).
     pub max_packet_size: usize,
+    /// Whether [`MqttClient::connect_with`] sends the login over plain TCP to
+    /// other machines than this one too, where anyone on the network can read
+    /// it (default no). A stream of the application's own
+    /// ([`MqttClient::over_with`]) is not asked.
+    pub allow_plain_http: bool,
 }
 
 impl Default for MqttClientOptions {
     fn default() -> Self {
-        Self { login: None, max_packet_size: DEFAULT_MAX_PACKET_SIZE }
+        Self { login: None, max_packet_size: DEFAULT_MAX_PACKET_SIZE, allow_plain_http: false }
     }
 }
 
@@ -1537,11 +1556,14 @@ pub struct MqttClient {
 }
 
 impl MqttClient {
-    /// Connects to the broker at `address` over plain TCP.
+    /// Connects to the broker at `address` over plain TCP. A `login` goes to
+    /// this machine only: to another, connect with a TLS stream
+    /// ([`Self::over`]), or say [`MqttClientOptions::allow_plain_http`].
     ///
     /// # Errors
     ///
-    /// The connection or handshake failed, or the broker refused.
+    /// [`MqttError::PlainText`], before anything is sent; the connection or
+    /// handshake failed, or the broker refused.
     pub async fn connect(
         address: &str,
         connect: Connect,
@@ -1555,13 +1577,26 @@ impl MqttClient {
     ///
     /// # Errors
     ///
-    /// The connection or handshake failed, or the broker refused.
+    /// Those of [`MqttClient::connect`].
     pub async fn connect_with(
         address: &str,
         connect: Connect,
         options: MqttClientOptions,
     ) -> Result<Self, MqttError> {
-        let stream = TcpStream::connect(address).await?;
+        let url = format!("mqtt://{address}");
+        let (host, port) = address.rsplit_once(':').unwrap_or((address, ""));
+        // The host that is judged is the one that is connected to: a URL's ends
+        // at a `#`, and the system would look up all of it.
+        let read = origin(&url).filter(|(_, read, _)| read.eq_ignore_ascii_case(host));
+        let plain = read.is_none() || in_the_clear(&url);
+        if options.login.is_some() && !options.allow_plain_http && plain {
+            return Err(MqttError::PlainText { host: host.to_owned() });
+        }
+        let to = match read.as_ref().map(|(_, read, _)| crate::dialled(read)) {
+            Some("localhost") => format!("localhost:{port}"),
+            _ => address.to_owned(),
+        };
+        let stream = TcpStream::connect(to).await?;
         Self::over_with(stream, connect, options).await
     }
 
@@ -1596,7 +1631,7 @@ impl MqttClient {
     where
         S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     {
-        let MqttClientOptions { login, max_packet_size } = options;
+        let MqttClientOptions { login, max_packet_size, allow_plain_http: _ } = options;
         let (mut reader, mut writer) = tokio::io::split(stream);
         let packet = Packet::Connect {
             client_id: connect.client_id,

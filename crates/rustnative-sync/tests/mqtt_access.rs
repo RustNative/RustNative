@@ -15,7 +15,8 @@ use rustnative_sync::bus::{
     Broker, BrokerLimits, BusMessage, Connect, LocalBus, Principal, QoS, Refused, topic_matches,
 };
 use rustnative_sync::mqtt::{
-    Acl, Anonymous, Authority, Login, MqttClient, MqttError, MqttLimits, MqttServer,
+    Acl, Anonymous, Authority, Login, MqttClient, MqttClientOptions, MqttError, MqttLimits,
+    MqttServer,
 };
 use tokio::sync::mpsc::error::TryRecvError;
 
@@ -72,6 +73,44 @@ fn refused(result: Result<MqttClient, MqttError>) -> u8 {
         Err(other) => panic!("refused for another reason: {other}"),
         Ok(_) => panic!("accepted"),
     }
+}
+
+// `127.1` stands for another machine: the rule does not know that form of this
+// one, and the system does, so the listener hears whatever goes out.
+#[tokio::test]
+async fn a_login_stays_on_this_machine_in_plain_tcp_unless_asked() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let there = format!("127.1:{}", listener.local_addr().unwrap().port());
+    let refused = MqttClient::connect(&there, connect("sensor-7"), login("sensor-7", b"s3cret"));
+    // One that goes out waits for an answer that never comes.
+    let refused = tokio::time::timeout(std::time::Duration::from_secs(5), refused).await;
+    let error = refused.expect("it is refused at once").err().expect("it is refused");
+    assert!(matches!(&error, MqttError::PlainText { host } if host == "127.1"), "{error}");
+    let listener = listener.into_std().unwrap();
+    let heard = listener.accept().map_err(|error| error.kind());
+    assert_eq!(heard.err(), Some(std::io::ErrorKind::WouldBlock), "something went out");
+    // A URL's host would end at each of these, as this machine's name.
+    for host in
+        ["localhost#.broker.invalid", "localhost/.broker.invalid", "localhost?.broker.invalid"]
+    {
+        let there = format!("{host}:1883");
+        let refused = MqttClient::connect(&there, connect("a"), login("sensor-7", b"s3cret")).await;
+        let error = refused.err().expect("it is refused");
+        assert!(matches!(&error, MqttError::PlainText { host: said } if said == host), "{error}");
+    }
+
+    // It is the login that stays: with the word it goes, and without a login
+    // nothing is asked.
+    let address = broker(acl()).await.replace("127.0.0.1", "127.1");
+    let options = MqttClientOptions {
+        login: login("sensor-7", b"s3cret"),
+        allow_plain_http: true,
+        ..MqttClientOptions::default()
+    };
+    let client = MqttClient::connect_with(&address, connect("sensor-7"), options).await.unwrap();
+    client.disconnect().await;
+    let nobody = MqttClient::connect(&address, connect("a"), None).await;
+    assert!(matches!(nobody, Err(MqttError::Refused { .. })), "the broker was asked");
 }
 
 // L9-F7

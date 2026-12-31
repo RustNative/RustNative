@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use live_counter::CounterApp;
 use rustnative_core::{Component, Services, Size, Theme, Window};
 use rustnative_headless::{HeadlessApp, Query};
-use rustnative_sync::live::{LiveClient, LiveServer, RemoteView};
+use rustnative_sync::live::{LiveConnect, LiveServer, RemoteView};
 
 fn text(app: &HeadlessApp, key: &str) -> String {
     app.find(&Query::key(key)).map(|node| node.text.clone().unwrap_or_default()).unwrap_or_default()
@@ -48,7 +48,8 @@ fn the_count_survives_a_reconnect_and_a_deploy() {
         (server, url)
     };
     let (old, old_url) = start();
-    let client = LiveClient::connect(&old_url);
+    let (new, new_url) = start();
+    let client = LiveConnect::to(&old_url).instances([&*new_url]).connect().unwrap();
     let mut app = HeadlessApp::launch_with(
         Window::new("Live", Size::new(360, 240)),
         Services::default(),
@@ -65,7 +66,6 @@ fn the_count_survives_a_reconnect_and_a_deploy() {
     app.click(&Query::key("increment")).unwrap();
     settle_until(&mut app, "a click after reconnecting", |app| text(app, "count") == "Count 3");
 
-    let (new, new_url) = start();
     old.drain(&new_url, Duration::from_millis(20));
     settle_until(&mut app, "the deploy", |_| new.sessions() == 1);
     settle_until(&mut app, "the state on the new instance", |app| text(app, "count") == "Count 3");

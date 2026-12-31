@@ -74,6 +74,11 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role};
 
+mod dial;
+
+pub use dial::{LiveConnect, LiveError};
+use dial::{Socket, Target, Unreached};
+
 /// The version of the Live wire this build speaks: of [`ClientFrame`],
 /// [`ServerFrame`] and what they carry, the wire tree ([`WireNode`]) too.
 ///
@@ -3478,7 +3483,11 @@ impl<A: LiveApp> LiveServer<A> {
     /// load balancer knows which instances are left.
     ///
     /// Write it with `ws://` or `wss://`: a page also takes `https://`, but a
-    /// [`LiveClient`] does not.
+    /// [`LiveClient`] gives up there ([`LiveClient::failed`]), as it does at a
+    /// `ws://` address if it came by `wss://`, or if that is another machine
+    /// than its own. A `LiveClient` takes its session, and who the person is,
+    /// only to addresses that its application named
+    /// ([`LiveConnect::instances`]): a page is held to that by nobody.
     ///
     /// With `seal_snapshots_once` each session whose client did something then
     /// writes one record, in the queue of the database's writers. Of
@@ -3520,6 +3529,13 @@ impl<A: LiveApp> LiveServer<A> {
 /// Migration (2026-12): the connection of a client that was dropped went on for
 /// ever. Keep the client for as long as something shows it, as [`RemoteView`]
 /// does.
+///
+/// Migration (2027-01): [`connect`](Self::connect) and
+/// [`connect_as`](Self::connect_as) give a `Result`. An address on another
+/// machine needs `wss://` and [`LiveConnect::over`], or
+/// [`LiveConnect::allow_plain_http`]; it was connected to without encryption,
+/// or never. Who [drains](LiveServer::drain) to another address names it in
+/// [`LiveConnect::instances`], or its clients start afresh there.
 #[derive(Clone)]
 pub struct LiveClient {
     inner: Arc<ClientInner>,
@@ -3585,6 +3601,82 @@ struct ClientState {
     watched: Vec<String>,
     /// What the server answered who may not see the session.
     denied: Option<u16>,
+    /// Why there will be no connection any more.
+    failed: Option<LiveError>,
+}
+
+/// How it goes to connect.
+#[derive(Default)]
+struct Trying {
+    /// How often it was tried since a server last had this client.
+    tries: u32,
+    /// What the application's own stream said last.
+    trouble: Option<String>,
+}
+
+impl ClientInner {
+    /// Changes the state, and tells whoever waits.
+    fn change(&self, change: impl FnOnce(&mut ClientState)) {
+        change(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner));
+        self.changed.send_modify(|version| *version += 1);
+    }
+
+    /// There will be no connection any more.
+    fn fail(&self, error: LiveError) {
+        rustnative_core::log::error(&format!("rustnative-sync: {error}"));
+        self.change(|state| {
+            state.connected = false;
+            state.failed = Some(error);
+        });
+    }
+
+    /// The server at `target` does not let the client in, and says `status`.
+    fn not_let_in(&self, status: u16, target: &Target) {
+        if target.known {
+            self.change(|state| state.deny(status));
+        } else {
+            // It was not told who the person is, so that says nothing of them.
+            self.fail(LiveError::Unnamed { origin: target.origin.clone() });
+        }
+    }
+
+    /// Connects to `target`, however often that takes. None once the client is
+    /// `gone`, or there will be no connection.
+    async fn reach(
+        &self,
+        how: &LiveConnect,
+        target: &Target,
+        trying: &mut Trying,
+        gone: &mut oneshot::Receiver<()>,
+    ) -> Option<Socket> {
+        loop {
+            let connecting = tokio::time::timeout(HELLO_TIMEOUT, how.dial(target));
+            match unless(gone, connecting).await? {
+                Ok(Ok(socket)) => {
+                    trying.trouble = None;
+                    return Some(socket);
+                }
+                Ok(Err(Unreached::Denied(status))) => {
+                    self.not_let_in(status, target);
+                    return None;
+                }
+                Ok(Err(Unreached::Ends(error))) => {
+                    self.fail(error);
+                    return None;
+                }
+                // Once: it is asked again for as long as that lasts.
+                Ok(Err(Unreached::Trouble(why))) if trying.trouble.as_ref() != Some(&why) => {
+                    rustnative_core::log::error(&format!(
+                        "rustnative-sync: a live client could not reach {}, and tries again: {why}",
+                        target.origin
+                    ));
+                    trying.trouble = Some(why);
+                }
+                Ok(Err(Unreached::Trouble(_) | Unreached::Away)) | Err(_) => {}
+            }
+            unless(gone, tokio::time::sleep(retry_after(&mut trying.tries))).await?;
+        }
+    }
 }
 
 /// The most events a client keeps for a server that has not answered them
@@ -3641,9 +3733,13 @@ impl ClientState {
 
     /// The server says which session this connection is. Another than the
     /// one before is a fresh start (this one was gone, and no sealed state
-    /// of it was accepted): what was done in the old one is not done to it.
-    fn welcome(&mut self, session: String, secret: String) {
-        if self.session.as_ref().is_some_and(|before| *before != session) {
+    /// of it was accepted): what was done in the old one is not done to it, and
+    /// its sealed state, which opens with it alone, goes no further. So it is
+    /// with a server that was not told of the old one (not `own`), whatever it
+    /// calls this one.
+    fn welcome(&mut self, session: String, secret: String, own: bool) {
+        if self.session.as_ref().is_some_and(|before| !own || *before != session) {
+            self.sealed = None;
             self.unacknowledged.clear();
             self.waiting.clear();
             self.moves.clear();
@@ -3667,6 +3763,18 @@ impl ClientState {
         let (since, told) = self.outdated.unwrap_or((now, false));
         let told = told || protocol > LIVE_PROTOCOL || now - since >= OUTDATED_AFTER;
         self.outdated = Some((since, told));
+    }
+
+    /// What a connection begins with: what opens the session only if `own`.
+    fn hello(&self, own: bool) -> ClientFrame {
+        ClientFrame::Hello {
+            protocol: LIVE_PROTOCOL,
+            session: self.session.clone().filter(|_| own),
+            secret: self.secret.as_ref().filter(|_| own).map(|secret| secret.expose().clone()),
+            sealed: self.sealed.clone().filter(|_| own),
+            dom: None,
+            env: None,
+        }
     }
 
     /// The person may not see the session, or not any more: nothing of it
@@ -3747,6 +3855,10 @@ impl ClientState {
     /// Takes `event` to send: the one place an event is kept, so nothing
     /// grows with what is done while the server is away.
     fn send(&mut self, event: WireEvent) {
+        if self.failed.is_some() {
+            self.refused += 1;
+            return;
+        }
         if self.denied.is_some() || self.join(&event) {
             return;
         }
@@ -3878,83 +3990,75 @@ impl ClientState {
 }
 
 impl LiveClient {
-    /// Connects to `url` (`ws://host:port`) and keeps the connection up,
-    /// on the current tokio runtime, as somebody who is not signed in.
-    #[must_use]
-    pub fn connect(url: &str) -> Self {
-        Self::connect_as(url, Vec::new)
+    /// Connects to `url` and keeps the connection up, on the current tokio
+    /// runtime, as somebody who is not signed in: `ws://` and this machine
+    /// (`ws://127.0.0.1:8095`). To another machine the connection is encrypted,
+    /// by a stream the application brings: [`LiveConnect::over`].
+    ///
+    /// # Errors
+    ///
+    /// The address can never work ([`LiveError`]). Nothing was sent then. That
+    /// the server is not there is no error: the client tries again.
+    pub fn connect(url: &str) -> Result<Self, LiveError> {
+        LiveConnect::to(url).connect()
     }
 
     /// As [`connect`](Self::connect), with the headers `who` gives, which say
-    /// who the person is (a `Cookie`, an `Authorization`): it is asked at each
-    /// connection, so a session renewed meanwhile is told. A server that drains
-    /// names another instance of itself, which gets them too.
+    /// who the person is ([`LiveConnect::signed_in`]).
     ///
     /// Whom the server does not let in, or not any more, is not connected
     /// again: [`denied`](Self::denied) says so, and nothing of the session
     /// stays here. Make another client once they have signed in.
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// Those of [`connect`](Self::connect).
     pub fn connect_as(
         url: &str,
         who: impl Fn() -> Vec<(String, String)> + Send + Sync + 'static,
-    ) -> Self {
+    ) -> Result<Self, LiveError> {
+        LiveConnect::to(url).signed_in(who).connect()
+    }
+
+    /// The client of `how`, which found `target` in its address.
+    fn begin(how: LiveConnect, target: Target) -> Self {
         let inner = Arc::new(ClientInner {
             state: Mutex::new(ClientState::default()),
             changed: watch::channel(0).0,
             unsent: Notify::new(),
         });
         let (open, gone) = oneshot::channel();
-        tokio::spawn(catch_async(Self::maintain(Arc::clone(&inner), url.to_owned(), who, gone)));
+        tokio::spawn(catch_async(Self::maintain(Arc::clone(&inner), how, target, gone)));
         Self { inner, _open: Arc::new(open) }
     }
 
     async fn maintain(
         inner: Arc<ClientInner>,
-        mut url: String,
-        who: impl Fn() -> Vec<(String, String)> + Send + Sync + 'static,
+        how: LiveConnect,
+        mut target: Target,
         mut gone: oneshot::Receiver<()>,
     ) {
         use tokio_tungstenite::tungstenite::Error;
 
-        let deny = |status| {
-            inner.state.lock().unwrap_or_else(PoisonError::into_inner).deny(status);
-            inner.changed.send_modify(|version| *version += 1);
-        };
-        // How often it was tried since a server last had this client.
-        let mut tries = 0;
+        let mut trying = Trying::default();
+        // Which address gave the session its secret, and whether it is one of
+        // the application's.
+        let mut given: Option<(String, bool)> = None;
+        // The last address that was said to be none of the application's.
+        let mut unnamed = None;
         loop {
-            let connecting =
-                async { tokio_tungstenite::connect_async(handshake(&url, who())?).await };
-            let connecting = tokio::time::timeout(HELLO_TIMEOUT, connecting);
-            let Some(connecting) = unless(&mut gone, connecting).await else { return };
-            let socket = match connecting {
-                Ok(Ok((socket, _))) => socket,
-                // The person may not be here. Anything else is asked again: an
-                // instance may not have the route yet.
-                Ok(Err(Error::Http(answer))) if matches!(answer.status().as_u16(), 401 | 403) => {
-                    deny(answer.status().as_u16());
-                    return;
-                }
-                Ok(Err(_)) | Err(_) => {
-                    let pause = tokio::time::sleep(retry_after(&mut tries));
-                    if unless(&mut gone, pause).await.is_none() {
-                        return;
-                    }
-                    continue;
-                }
+            let Some(socket) = inner.reach(&how, &target, &mut trying, &mut gone).await else {
+                return;
             };
             let (mut sink, mut stream) = socket.split();
-            let hello = {
-                let state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
-                ClientFrame::Hello {
-                    protocol: LIVE_PROTOCOL,
-                    session: state.session.clone(),
-                    secret: state.secret.as_ref().map(|secret| secret.expose().clone()),
-                    sealed: state.sealed.clone(),
-                    dom: None,
-                    env: None,
-                }
-            };
+            // What opens the session is for the one that gave it, and among the
+            // application's own servers for each. They do not get one that
+            // another gave: it could be somebody else's, who then sees what is
+            // done in it.
+            let own = given
+                .as_ref()
+                .is_none_or(|(origin, known)| *origin == target.origin || (*known && target.known));
+            let hello = inner.state.lock().unwrap_or_else(PoisonError::into_inner).hello(own);
             // The bytes sent since something was heard, and the most that one
             // message had: on a slow line the server's word comes behind those
             // before it. What the first brings, nobody knows.
@@ -4033,14 +4137,15 @@ impl LiveClient {
                                     .state
                                     .lock()
                                     .unwrap_or_else(PoisonError::into_inner)
-                                    .welcome(session, secret);
+                                    .welcome(session, secret, own);
                                 inner.changed.send_modify(|version| *version += 1);
+                                given = Some((target.origin.clone(), target.known));
                                 welcomed = true;
-                                tries = 0;
+                                trying.tries = 0;
                                 inner.unsent.notify_one();
                             }
                             Ok(ServerFrame::Denied { status }) => {
-                                deny(status);
+                                inner.not_let_in(status, &target);
                                 return;
                             }
                             // What was done is kept, for a server that does.
@@ -4126,14 +4231,24 @@ impl LiveClient {
             inner.state.lock().unwrap_or_else(PoisonError::into_inner).connected = false;
             inner.changed.send_modify(|version| *version += 1);
             if let Some(to) = redirect {
-                url = moved(&url, to);
+                target = match how.sent_on(&target, to) {
+                    Ok(target) => target,
+                    Err(error) => {
+                        inner.fail(error);
+                        return;
+                    }
+                };
+                if !target.known && unnamed.as_ref() != Some(&target.origin) {
+                    target.say_that_it_is_unnamed();
+                    unnamed = Some(target.origin.clone());
+                }
                 // One that had this client said how long to wait. Another only
                 // sends it on, and there may be no end of that.
                 if welcomed {
                     continue;
                 }
             }
-            let pause = if outdated { OUTDATED_RETRY } else { retry_after(&mut tries) };
+            let pause = if outdated { OUTDATED_RETRY } else { retry_after(&mut trying.tries) };
             if unless(&mut gone, tokio::time::sleep(pause)).await.is_none() {
                 return;
             }
@@ -4251,6 +4366,18 @@ impl LiveClient {
         self.inner.state.lock().unwrap_or_else(PoisonError::into_inner).denied
     }
 
+    /// Why the client gave up, if it did: a server that drained sent it to an
+    /// address that can never work, or to one that the application did not name
+    /// and that does not let it in, or the application's own stream refused
+    /// ([`LiveError`] says what is only tried again). What was shown
+    /// stays, but what is done here goes nowhere, and is counted by
+    /// [`refused`](Self::refused). The wait of [`now`](Self::now) ends when this
+    /// changes.
+    #[must_use]
+    pub fn failed(&self) -> Option<LiveError> {
+        self.inner.state.lock().unwrap_or_else(PoisonError::into_inner).failed.clone()
+    }
+
     /// The latest tree, with local echoes applied.
     #[must_use]
     pub fn view(&self) -> Option<Node> {
@@ -4354,35 +4481,6 @@ async fn unless<T>(gone: &mut oneshot::Receiver<()>, work: impl Future<Output = 
         _ = gone => None,
         done = work => Some(done),
     }
-}
-
-/// The request that opens a connection to `url`, with `headers`.
-#[expect(clippy::result_large_err, reason = "the error of the library that takes the request")]
-fn handshake(
-    url: &str,
-    headers: Vec<(String, String)>,
-) -> Result<
-    tokio_tungstenite::tungstenite::handshake::client::Request,
-    tokio_tungstenite::tungstenite::Error,
-> {
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
-    use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
-
-    let mut request = url.into_client_request()?;
-    for (name, value) in headers {
-        match (HeaderName::try_from(&name), HeaderValue::try_from(value)) {
-            (Ok(name), Ok(mut value)) => {
-                value.set_sensitive(true);
-                request.headers_mut().append(name, value);
-            }
-            // Never the value: it says who somebody is.
-            _ => rustnative_core::log::error(&format!(
-                "rustnative-sync: a live connection goes without its header `{}`, which is no header",
-                name.escape_debug()
-            )),
-        }
-    }
-    Ok(request)
 }
 
 /// What a [`LiveClient`] has at one moment ([`LiveClient::now`]), all of the
@@ -5612,7 +5710,7 @@ mod tests {
         state.outdated(super::LIVE_PROTOCOL - 1);
         assert!(told(&state));
         // A server of its own build, and another deploy.
-        state.welcome("session".into(), "secret".into());
+        state.welcome("session".into(), "secret".into(), true);
         assert!(!told(&state));
         state.outdated(super::LIVE_PROTOCOL - 1);
         assert!(!told(&state), "its minute is a new one");
@@ -5626,13 +5724,13 @@ mod tests {
     fn what_was_done_in_a_session_that_is_gone_is_not_done_to_the_next() {
         let mut state = ClientState::default();
         state.send(click());
-        state.welcome("first".into(), "secret".into());
+        state.welcome("first".into(), "secret".into(), true);
         assert_eq!(state.unsent().len(), 1, "done before the first welcome");
         assert!(state.unsent().is_empty(), "once on a connection");
         state.send(typed("name", "Ada"));
-        state.welcome("first".into(), "secret".into());
+        state.welcome("first".into(), "secret".into(), true);
         assert_eq!((state.unsent().len(), state.values().count()), (2, 1), "a resume");
-        state.welcome("second".into(), "secret".into());
+        state.welcome("second".into(), "secret".into(), true);
         assert_eq!((state.unsent().len(), state.values().count()), (0, 0));
     }
 
@@ -5660,7 +5758,7 @@ mod tests {
         assert_eq!(state.waiting, last);
         assert_eq!(state.values().skip(1).collect::<Vec<_>>(), last.iter().collect::<Vec<_>>());
         // There is room again: the text goes out, in the order it was typed.
-        state.welcome("first".into(), "secret".into());
+        state.welcome("first".into(), "secret".into(), true);
         assert_eq!(state.unsent().len(), super::MAX_UNACKNOWLEDGED);
         state.acknowledge(10_001, &[]);
         let sent: Vec<_> = state.unsent().into_iter().map(|frame| format!("{frame:?}")).collect();
@@ -5699,7 +5797,7 @@ mod tests {
             state.unsent().into_iter().map(kind).collect()
         };
         let mut state = ClientState::default();
-        state.welcome("first".into(), "secret".into());
+        state.welcome("first".into(), "secret".into(), true);
         assert!(kinds(&mut state).is_empty(), "nothing is known of the host");
         state.send(typed("name", "Ada"));
         assert!(state.host(|facts| facts.focused = Some("name".into())));
@@ -5707,9 +5805,9 @@ mod tests {
         assert_eq!(kinds(&mut state), ["text", "host", "click"]);
         assert!(!state.host(|facts| facts.focused = Some("name".into())), "it is known");
         assert_eq!(kinds(&mut state), [] as [&str; 0]);
-        state.welcome("first".into(), "secret".into());
+        state.welcome("first".into(), "secret".into(), true);
         assert_eq!(kinds(&mut state), ["text", "host", "click"], "a resume");
-        state.welcome("second".into(), "secret".into());
+        state.welcome("second".into(), "secret".into(), true);
         assert_eq!(kinds(&mut state), ["host"], "another session's tree is a new one");
 
         // Before the host says how large its window is, the session's tree is
@@ -5754,7 +5852,7 @@ mod tests {
             state.send(text("notes", letter));
         }
         state.send(text("title", "e"));
-        state.welcome("first".into(), "secret".into());
+        state.welcome("first".into(), "secret".into(), true);
         let notes = "focus Some(\"notes\")";
         assert_eq!(sent(&mut state), [notes, "1 ab", "focus None", notes, "2 cd", "3 e"]);
 
@@ -5762,7 +5860,7 @@ mod tests {
         state.send(text("title", "f"));
         assert_eq!(sent(&mut state), ["4 f"]);
         // A resume says once where the focus is.
-        state.welcome("first".into(), "secret".into());
+        state.welcome("first".into(), "secret".into(), true);
         assert_eq!(sent(&mut state), ["1 ab", notes, "2 cd", "3 e", "4 f"]);
 
         // Nothing grows with what is done while the server is away.
@@ -5827,7 +5925,7 @@ mod tests {
         assert_eq!(kept(&state)[1..], [Started, now("wor")]);
         assert_eq!(state.moves.len(), 1, "sizes push out no move of the focus");
         assert_eq!(state.moves[0].1.viewport, (600, 429), "and the last is told");
-        state.welcome("first".into(), "secret".into());
+        state.welcome("first".into(), "secret".into(), true);
         assert_eq!(state.unsent().len(), 4, "the text, the composition, and the host");
         // It has heard this one begin, so it hears it end.
         state.send(step(now("worl")));

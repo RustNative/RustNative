@@ -465,6 +465,24 @@ The message prints the line to write ([web/client-subset.md](web/client-subset.m
   answer.
 - `LiveServer::drain(to, …)`: write `to` with `ws://` or `wss://`. A live part that
   is mounted with a page stays at its page's address.
+- `LiveClient::connect` and `connect_as` give a `Result`. To a server on another
+  machine write `wss://` and give the stream, or say that plain text is meant:
+
+  ```rust
+  // before
+  let client = LiveClient::connect_as("ws://live.example.com", who);
+  // after
+  let client = LiveConnect::to("wss://live.example.com")
+      .over(encrypted) // connects to a host and a port, with your TLS
+      .signed_in(who)
+      .connect()?;
+  ```
+
+  `ws://` sent the session's secret and the person's cookie unencrypted, and
+  `wss://` never connected. `LiveClient::failed()` says when a client gave up later.
+- **Do you drain to another address?** Name it when you make the client:
+  `.instances(["wss://live-2.example.com"])`. Otherwise a native client goes there as
+  somebody new, without its session and without saying who the person is.
 - A component in a Live subtree renders in its page's language and direction, and
   hears the browser's traits.
 
@@ -490,6 +508,9 @@ The message prints the line to write ([web/client-subset.md](web/client-subset.m
 - `MqttClient::incoming` is an `mqtt::Incoming` and `LocalBus::incoming` a
   `bus::Incoming`, with the same `recv` and `try_recv`. `publish` returns when the
   message is written; `publish_confirmed` is new and returns when the broker has it.
+- `MqttClient::connect` with a login gives `MqttError::PlainText` for a broker on
+  another machine. Use `MqttClient::over` with a TLS stream, or set
+  `MqttClientOptions::allow_plain_http`, which is a new field.
 - `MqttLimits` has `max_connecting_per_address` and `min_send_rate`, and
   `BrokerLimits` `max_anonymous_sessions`. `Packet` has `Unsubscribe` and `UnsubAck`.
 - **A client that takes less than `MqttLimits::min_send_rate`**, 4096 bytes a second

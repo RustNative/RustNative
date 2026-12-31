@@ -36,7 +36,9 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use parking_lot::Mutex;
 use rustnative_core::secret::Secret;
-use rustnative_core::services::{IDEMPOTENCY_KEY, OWNER, SIGNED_OUT, origin, same_origin};
+use rustnative_core::services::{
+    IDEMPOTENCY_KEY, OWNER, SIGNED_OUT, in_the_clear, origin, same_origin,
+};
 use rustnative_core::{HttpRequest, HttpResponse, HttpService, Method, ServiceError};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -141,15 +143,6 @@ fn no_origin(base: &str) -> String {
 fn is_plain_path(url: &str) -> bool {
     url.strip_prefix('/').is_some_and(|rest| !rest.starts_with(['/', '\\']))
         && !url.contains(char::is_control)
-}
-
-/// Whether `host` is this machine, which nothing on the network can read
-/// the traffic of.
-fn is_loopback(host: &str) -> bool {
-    host == "localhost"
-        || host.ends_with(".localhost")
-        || host == "[::1]"
-        || host.parse::<std::net::Ipv4Addr>().is_ok_and(|address| address.is_loopback())
 }
 
 /// An [`HttpService`] with interceptors; see the [module
@@ -553,9 +546,7 @@ impl Interceptor for BearerAuth {
         if !next.to_own_origin(request.url()) {
             return next.run(request).await;
         }
-        let in_the_clear = origin(request.url())
-            .is_some_and(|(scheme, host, _)| scheme == "http" && !is_loopback(&host));
-        if in_the_clear && !self.plain_http {
+        if in_the_clear(request.url()) && !self.plain_http {
             return Err(ServiceError::new(
                 "the access token is not sent over plain http; use an https base URL, or \
                  BearerAuth::allow_plain_http",

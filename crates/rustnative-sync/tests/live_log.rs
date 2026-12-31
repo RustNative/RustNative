@@ -14,7 +14,7 @@ use rustnative_core::{Component, Event, Node};
 use rustnative_server::auth::session::Sealer;
 use rustnative_server::config::Secret;
 use rustnative_server::db::Db;
-use rustnative_sync::live::{LiveApp, LiveServer};
+use rustnative_sync::live::{LiveApp, LiveClient, LiveConnect, LiveServer};
 use serde_json::{Value, json};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -121,6 +121,69 @@ async fn clients_that_try_again_and_again_do_not_fill_the_log() {
     let lines = LINES.lock().unwrap_or_else(PoisonError::into_inner);
     let said = lines.iter().filter(|line| line.contains("takes no event before")).count();
     assert_eq!(said, 1, "{lines:?}");
+}
+
+// A server that a deploy sends the client on to, and that the application did
+// not name, and a way that fails again and again.
+#[tokio::test]
+async fn where_a_client_goes_unknown_and_why_it_cannot_go_are_said_once() {
+    rustnative_core::log::set_error_log(write);
+    let said = |what: &str| {
+        let lines = LINES.lock().unwrap_or_else(PoisonError::into_inner);
+        lines.iter().filter(|line| line.contains(what)).cloned().collect::<Vec<_>>()
+    };
+    let first = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let second = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let there = format!("ws://{}", second.local_addr().unwrap());
+    let who = || vec![("cookie".to_owned(), "s3cret-cookie".to_owned())];
+    let client = LiveClient::connect_as(&format!("ws://{}", first.local_addr().unwrap()), who);
+    let client = client.unwrap();
+    let next = async |listener: &tokio::net::TcpListener, to: Option<&str>| {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        socket.next().await.unwrap().unwrap();
+        let protocol = rustnative_sync::live::LIVE_PROTOCOL;
+        let mut frames = vec![json!({
+            "frame": "welcome", "protocol": protocol, "session": "s", "secret": "s3cret-key",
+        })];
+        frames.extend(to.map(|to| {
+            json!({
+                "frame": "drain", "to": to, "after_ms": 0, "sealed": null, "acknowledged": 0,
+                "refused": [],
+            })
+        }));
+        for frame in frames {
+            socket.send(Message::Text(frame.to_string())).await.unwrap();
+        }
+        socket
+    };
+    let all = async {
+        next(&first, Some(&format!("{there}/a?token=s3cret-query"))).await;
+        // Its line breaks, and it sends the client to itself.
+        next(&second, None).await;
+        next(&second, Some(&there)).await;
+        next(&second, None).await
+    };
+    let last = tokio::time::timeout(LIMIT, all).await.expect("it came each time");
+    let lines = said(&there);
+    assert!(matches!(&lines[..], [line] if line.contains("LiveConnect::instances")), "{lines:?}");
+    assert!(!lines[0].contains("s3cret"), "{lines:?}");
+    drop((client, last));
+
+    let (asked, mut asks) = tokio::sync::mpsc::unbounded_channel();
+    let client = LiveConnect::to("wss://hotel.test")
+        .over(move |_, _| {
+            asked.send(()).unwrap();
+            async { Err::<tokio::net::TcpStream, _>(std::io::Error::other("not its certificate")) }
+        })
+        .connect()
+        .unwrap();
+    for _ in 0..4 {
+        tokio::time::timeout(LIMIT, asks.recv()).await.expect("it is asked again").unwrap();
+    }
+    let lines = said("wss://hotel.test:443");
+    assert!(matches!(&lines[..], [line] if line.contains("not its certificate")), "{lines:?}");
+    assert!(client.failed().is_none());
 }
 
 // U51 re-review 4: as above, for a client whose seal could not be looked up,

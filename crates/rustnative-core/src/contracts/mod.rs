@@ -10,7 +10,7 @@ mod public_key;
 mod redirect;
 
 pub use public_key::subject_public_key_info;
-pub use redirect::{origin, same_origin};
+pub use redirect::{in_the_clear, origin, same_origin};
 
 use std::error::Error;
 use std::fmt;

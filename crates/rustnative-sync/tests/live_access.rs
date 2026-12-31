@@ -14,7 +14,9 @@ use rustnative_server::auth::session::{EndedSessions, MemoryEnded, Sealer, Sessi
 use rustnative_server::auth::{Authentication, Policy, Principal};
 use rustnative_server::config::Secret;
 use rustnative_server::{RequestContext, ServerApp, ServerError, get};
-use rustnative_sync::live::{LIVE_PROTOCOL, LiveApp, LiveClient, LiveRoute, LiveServer};
+use rustnative_sync::live::{
+    LIVE_PROTOCOL, LiveApp, LiveClient, LiveConnect, LiveRoute, LiveServer,
+};
 use rustnative_web::RequestInfo;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -557,7 +559,8 @@ async fn what_was_done_last_is_sent_before_a_client_ends() {
     let site = site(NEVER).await;
     let ada = site.sign_in("/in/ada").await;
     let url = format!("ws://{}{PAGE}", site.address);
-    let client = LiveClient::connect_as(&url, move || vec![("cookie".to_owned(), ada.clone())]);
+    let client =
+        LiveClient::connect_as(&url, move || vec![("cookie".to_owned(), ada.clone())]).unwrap();
     while client.view().is_none() {
         let (_, changed) = client.now();
         tokio::time::timeout(SOON, changed).await.expect("no tree came");
@@ -590,8 +593,11 @@ async fn what_was_done_last_is_sent_before_a_client_ends() {
 async fn a_drain_leaves_a_live_part_at_its_page() {
     let (first, second) = (site(NEVER).await, site(NEVER).await);
     let ada = first.sign_in("/in/ada").await;
-    let url = format!("ws://{}{PAGE}", first.address);
-    let client = LiveClient::connect_as(&url, move || vec![("cookie".to_owned(), ada.clone())]);
+    let client = LiveConnect::to(&format!("ws://{}{PAGE}", first.address))
+        .signed_in(move || vec![("cookie".to_owned(), ada.clone())])
+        .instances([format!("ws://{}", second.address)])
+        .connect()
+        .unwrap();
     let shows = async |what: &str| {
         let shown = async {
             loop {
@@ -624,7 +630,8 @@ async fn a_native_client_signs_in_and_forgets_what_it_may_not_see() {
     let ada = site.sign_in("/in/ada").await;
     let url = format!("ws://{}{PAGE}", site.address);
     let cookie = ada.clone();
-    let client = LiveClient::connect_as(&url, move || vec![("cookie".to_owned(), cookie.clone())]);
+    let client =
+        LiveClient::connect_as(&url, move || vec![("cookie".to_owned(), cookie.clone())]).unwrap();
     let until = async |done: &dyn Fn() -> bool| {
         let all = async {
             loop {

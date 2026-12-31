@@ -579,7 +579,7 @@ async fn is_done_between(least: u64, most: u64, work: impl Future<Output = ()>) 
 #[tokio::test]
 async fn a_client_notices_that_its_server_is_gone_without_a_word() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let client = LiveClient::connect(&format!("ws://{}", listener.local_addr().unwrap()));
+    let client = LiveClient::connect(&format!("ws://{}", listener.local_addr().unwrap())).unwrap();
     // It neither reads nor answers from here on.
     let _silent = welcomed(&listener).await;
     until(&client, |client| client.view().is_some()).await;
@@ -597,7 +597,7 @@ async fn a_client_notices_that_its_server_is_gone_without_a_word() {
 #[tokio::test]
 async fn a_client_keeps_a_quiet_server_that_answers() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let client = LiveClient::connect(&format!("ws://{}", listener.local_addr().unwrap()));
+    let client = LiveClient::connect(&format!("ws://{}", listener.local_addr().unwrap())).unwrap();
     let mut quiet = welcomed(&listener).await;
     until(&client, |client| client.view().is_some()).await;
     let answering = tokio::spawn(async move { while quiet.next().await.is_some() {} });
@@ -610,7 +610,7 @@ async fn a_client_keeps_a_quiet_server_that_answers() {
 #[tokio::test]
 async fn a_client_asks_a_full_server_less_and_less() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let _client = LiveClient::connect(&format!("ws://{}", listener.local_addr().unwrap()));
+    let _client = LiveClient::connect(&format!("ws://{}", listener.local_addr().unwrap())).unwrap();
     let mut asked = 0;
     let full = async {
         loop {
@@ -630,7 +630,7 @@ async fn a_client_asks_a_full_server_less_and_less() {
 #[tokio::test]
 async fn a_client_asks_again_where_its_address_is_not_there_yet() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let client = LiveClient::connect(&format!("ws://{}", listener.local_addr().unwrap()));
+    let client = LiveClient::connect(&format!("ws://{}", listener.local_addr().unwrap())).unwrap();
     let (mut stream, _) = listener.accept().await.unwrap();
     let mut asked = [0; 1024];
     assert!(stream.read(&mut asked).await.unwrap() > 0);
@@ -646,7 +646,7 @@ async fn a_client_asks_again_where_its_address_is_not_there_yet() {
 async fn a_client_that_is_sent_in_a_circle_goes_round_less_and_less() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
-    let _client = LiveClient::connect(&url);
+    let _client = LiveClient::connect(&url).unwrap();
     let mut asked = 0;
     let circle = async {
         loop {
@@ -667,7 +667,7 @@ async fn a_client_that_is_sent_in_a_circle_goes_round_less_and_less() {
 #[tokio::test]
 async fn a_client_gives_up_a_server_that_does_not_answer_its_handshake() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let client = LiveClient::connect(&format!("ws://{}", listener.local_addr().unwrap()));
+    let client = LiveClient::connect(&format!("ws://{}", listener.local_addr().unwrap())).unwrap();
     let _silent = listener.accept().await.unwrap();
     let _steps = in_small_steps();
     let again = async { drop(listener.accept().await.unwrap()) };

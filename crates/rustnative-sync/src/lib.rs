@@ -108,6 +108,24 @@ pub mod replica;
 #[cfg(feature = "net")]
 mod store;
 
+/// What to connect to for `host`, as an origin has it. A name under `localhost`
+/// is this machine to the rule on plain text
+/// ([`in_the_clear`](rustnative_core::services::in_the_clear)), while some
+/// systems ask the network for it, which could answer with another.
+#[cfg(feature = "net")]
+fn dialled(host: &str) -> &str {
+    if host.ends_with(".localhost") { "localhost" } else { host }
+}
+
+#[cfg(all(test, feature = "net"))]
+#[test]
+fn a_name_under_localhost_is_not_asked_of_the_network() {
+    assert_eq!(dialled("app.localhost"), "localhost");
+    for as_it_is in ["localhost", "broker.example", "notlocalhost", "::1"] {
+        assert_eq!(dialled(as_it_is), as_it_is);
+    }
+}
+
 #[cfg(feature = "net")]
 pub use channel::{Channel, LocalHub, Presence};
 pub use clock::{ClockDrift, Hlc, HlcClock, ReplicaId};
