@@ -989,6 +989,23 @@ mod tests {
         assert!(opened(&sessions, &cookie).is_some(), "signed out by a renewal that failed");
     }
 
+    // Revoked by the application while a request of the session ran.
+    #[test]
+    fn a_session_revoked_before_its_answer_gets_no_new_cookie() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let revoked = Arc::new(AtomicBool::new(false));
+        let asked = Arc::clone(&revoked);
+        let sessions =
+            sessions().with_revocation(Arc::new(move |_| Ok(asked.load(Ordering::SeqCst))));
+        let known = opened(&sessions, &signed_in(&sessions)).unwrap();
+        known.set("theme", &"dark");
+        let new = Session::default();
+        new.sign_in(&"Ada");
+        revoked.store(true, Ordering::SeqCst);
+        assert_eq!(answered(&sessions, &known), None, "what the browser has opens nothing now");
+        assert_eq!(answered(&sessions, &new).as_deref(), Some(""), "not signed in: removed");
+    }
+
     #[cfg(feature = "db")]
     #[test]
     fn a_session_ended_in_the_database_stays_ended_for_another_instance() {

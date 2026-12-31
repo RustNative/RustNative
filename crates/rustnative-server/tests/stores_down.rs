@@ -7,6 +7,7 @@
     reason = "a failed expectation in an integration test is the test failing"
 )]
 
+use std::error::Error;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -77,8 +78,11 @@ fn a_passkey_ceremony_whose_store_is_down_is_an_error_and_no_refusal() {
     let finished = register(&session);
     assert!(matches!(finished, Err(PasskeyError::Store(_))), "{finished:?}");
     assert_eq!(said("passkey", "the challenges cannot be read"), 1);
-    let told = finished.unwrap_err().to_string();
+    let failed = finished.unwrap_err();
+    let told = failed.to_string();
     assert!(!told.contains("cannot be read"), "it may be sent to the browser: {told}");
+    let cause = failed.source().map(ToString::to_string).unwrap_or_default();
+    assert!(cause.contains("the challenges cannot be read"), "for who looks after it: {cause}");
 
     // The store is back: that ceremony is over all the same, and the next one
     // is refused for what the browser sent.
@@ -88,6 +92,7 @@ fn a_passkey_ceremony_whose_store_is_down_is_an_error_and_no_refusal() {
     passkeys.start_registration(&session, b"ada").unwrap();
     let refused = register(&session);
     assert!(matches!(refused, Err(PasskeyError::Refused(_))), "{refused:?}");
+    assert!(refused.unwrap_err().source().is_none(), "nothing failed");
 }
 
 /// Who administers, by the header `x-answer`: `yes`, `no`, or nobody can say.
