@@ -753,7 +753,8 @@ for (const { event, sequence } of client.filter(({ frame }) => frame === "event"
   island.shortcuts = shortcuts.keys;
   const text = event.composition?.Committed?.text;
   if (text) island.dispatch({ type: "TextInput", target: event.target, text });
-  else island.dispatch({ type, ...fields, ...(range && { range }) }, type === "KeyDown" ? { preventDefault() {} } : undefined);
+  // A key is sent if it is a shortcut, or goes along the rows of a list.
+  else island.dispatch({ type, ...fields, ...(range && { range }) }, type === "KeyDown" ? { row: /^row-/.test(event.target), preventDefault() {} } : undefined);
   same(`event ${sequence}`, sorted(sent), sorted(event));
   seen.add(name);
 }
@@ -2763,7 +2764,7 @@ const page = (modern) => {
     update: (typed, caret = typed.length) => put(text().slice(0, from) + typed, from + caret),
     end: () => step("compositionend"),
   };
-  const press = (key, held = {}) => on("keydown", { key, code: "", keyCode: 0, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, ...held });
+  const press = (key, held = {}) => on("keydown", { key, code: "", keyCode: 0, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, repeat: false, ...held });
   return { root, node, on, press, buffer, text, ime };
 };
 const island = (root, heard) => {
@@ -2790,7 +2791,7 @@ fn typed(text: &str) -> Value {
 
 fn pressed(key: &str) -> Value {
     json!({
-        "type": "KeyDown", "key": key,
+        "type": "KeyDown", "key": key, "repeated": false,
         "modifiers": { "shift": false, "ctrl": false, "alt": false, "meta": false },
     })
 }
@@ -2990,7 +2991,7 @@ for (const modern of [true, false]) {
   said.mac = shortcuts();
   said.macLetters = [letters(), letters({ metaKey: true })];
   on_a("Win32");
-  said.pressed = did(() => { said.prevented = [press("Backspace"), press("Enter"), press("a")]; });
+  said.pressed = did(() => { said.prevented = [press("Backspace"), press("Enter"), press("a", { repeat: true })]; });
   said.refused = ["insertText", "insertReplacementText", "deleteContentBackward", "historyUndo", "insertFromPaste", "insertParagraph", "formatBold",
     "insertFromComposition", "deleteByComposition", "deleteByCut", "deleteByDrag"]
     .filter((inputType) => on("beforeinput", { inputType }));
@@ -3043,7 +3044,7 @@ process.stdout.write(JSON.stringify(out));
             "macLetters": ["bfaepndhktoB", "a"],
             "left": [null, null],
             "pressed": [pressed("Backspace"), pressed("Enter"), {
-                "type": "KeyDown", "key": { "Character": "a" },
+                "type": "KeyDown", "key": { "Character": "a" }, "repeated": true,
                 "modifiers": { "shift": false, "ctrl": false, "alt": false, "meta": false },
             }],
             "prevented": [true, true, false],

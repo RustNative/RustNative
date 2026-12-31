@@ -292,6 +292,22 @@
       "frame": "hello",
       "protocol": 1,
       "session": null
+    },
+    {
+      "event": {
+        "event": "key_down",
+        "key": "ArrowDown",
+        "modifiers": {
+          "alt": false,
+          "ctrl": false,
+          "meta": false,
+          "shift": false
+        },
+        "repeated": true,
+        "target": "row-0"
+      },
+      "frame": "event",
+      "sequence": 17
     }
   ],
   "names": {

@@ -152,6 +152,7 @@ fn events() -> Vec<WireEvent> {
         target,
         key: KeyCode::Character('s'),
         modifiers: KeyModifiers { ctrl: true, ..KeyModifiers::default() },
+        repeated: false,
     };
     vec![
         WireEvent::Click { target: "2~save".into() },
@@ -243,6 +244,14 @@ fn client() -> Vec<ClientFrame> {
         // Every page says its browser's platform.
         env: Some(WirePlace { provided: idioms, platform: text("macOS"), ..WirePlace::default() }),
     });
+    // Since 2026-12-31: the key is held down.
+    let event = WireEvent::KeyDown {
+        target: text("row-0"),
+        key: KeyCode::ArrowDown,
+        modifiers: KeyModifiers::default(),
+        repeated: true,
+    };
+    frames.push(ClientFrame::Event { event, sequence: 17 });
     frames
 }
 

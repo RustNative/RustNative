@@ -11,7 +11,7 @@ island's root:
 | `input` on a text control | `TextChanged` (every change, including during a composition) |
 | `input` on a slider or spinner | `ValueChanged` |
 | `change` on a check box, radio, select, date | `Toggled`, `SelectionChanged`, `DateChanged` |
-| `keydown`, `keyup` | `KeyDown`, `KeyUp`, with `KeyCode` and modifiers |
+| `keydown`, `keyup` | `KeyDown`, `KeyUp`, with `KeyCode` and modifiers, and of a `KeyDown` whether the key is held down (`repeated`) |
 | `focusin`, `focusout` | `FocusGained`, `FocusLost` |
 | `pointerdown/move/up/cancel` | `PointerDown/Move/Up/Cancel`, with a `PointerEvent` in the target's own coordinates |
 | `pointerover`, `pointerout` (crossing the node's boundary) | `PointerEnter`, `PointerLeave` |

@@ -39,7 +39,11 @@ pub mod alternatives {
 
     impl Alternatives {
         pub fn update(&mut self, event: Event, _fx: &mut Effects<Msg>) {
-            if let Event::KeyDown { key: KeyCode::Enter | KeyCode::Space, .. } = event {
+            if let Event::KeyDown { repeated: true, .. } = event {
+                self.log.push("held".to_owned());
+            }
+            if let Event::KeyDown { key: KeyCode::Enter | KeyCode::Space, repeated, .. } = event {
+                self.log.push(format!("{repeated}"));
                 self.pressed += 1;
             }
             for pair in [(1, 3), (1, 9), (2, 3), (9, 3)] {
@@ -88,6 +92,7 @@ fn alternatives_inside_a_pattern_agree() {
     let events = [
         click("a"),
         Event::key_down(None, KeyCode::Space, modifiers),
+        Event::KeyDown { target: None, key: KeyCode::Space, modifiers, repeated: true },
         Event::KeyUp { target: None, key: KeyCode::Space, modifiers },
         Event::key_down(None, KeyCode::Tab, modifiers),
     ];

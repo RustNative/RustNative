@@ -55,7 +55,7 @@ async function fetchPage(url) {
 }
 /// Which modifier keys `event` says are held.
 /** @param {any} event */
-const modifiersOf = ({ shiftKey: shift, ctrlKey: ctrl, altKey: alt, metaKey: meta }) => ({ shift, ctrl, alt, meta });
+const modifiersOf = ({ shiftKey: shift = false, ctrlKey: ctrl = false, altKey: alt = false, metaKey: meta = false }) => ({ shift, ctrl, alt, meta });
 
 // ------------------------------------------------- where a subtree is --
 
@@ -2963,7 +2963,7 @@ export class Host {
     this.wrote = true;
     if (gone) {
       if (at) { this.step("Cancelled"); at.text = ""; }
-      for (; gone; gone--) this.say("KeyDown", found.key, { key: "Backspace", modifiers: { shift: false, ctrl: false, alt: false, meta: false } });
+      for (; gone; gone--) this.say("KeyDown", found.key, { key: "Backspace", modifiers: modifiersOf({}), repeated: false });
       if (at) this.step("Started");
     }
     if (!at) {
@@ -3151,7 +3151,7 @@ export class Host {
       // one in another node, or in one that takes no text now.
       if (type === "KeyDown" && key === "Backspace" && typedIn(event.target) && this.buffer?.value?.[1] && !(altKey || ctrlKey || metaKey || event.shiftKey || json([this.shortcuts]).includes(key))) return;
       const found = this.keyOf(event.target);
-      const say = () => this.dispatch({ type, target: found?.key ?? null, key: keyCode(event), modifiers: modifiersOf(event) }, event);
+      const say = () => this.dispatch({ type, target: found?.key ?? null, key: keyCode(event), modifiers: modifiersOf(event), repeated: event.repeat }, event);
       // Whether a session has it is said at once, and what is sent waits.
       const unheard = this.orders ? say() : this.inTurn(say);
       // The keys that edit or move the caret are the component's, not the

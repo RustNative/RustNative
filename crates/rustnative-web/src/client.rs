@@ -970,12 +970,18 @@ pub fn event_json(event: &Event) -> Option<serde_json::Value> {
         Event::TabSelected { target, index } => {
             json!({ "type": "TabSelected", "target": key(*target), "index": index })
         }
-        Event::KeyDown { target, key: code, modifiers, .. }
-        | Event::KeyUp { target, key: code, modifiers } => json!({
-            "type": if matches!(event, Event::KeyDown { .. }) { "KeyDown" } else { "KeyUp" },
+        Event::KeyDown { target, key: code, modifiers, repeated } => json!({
+            "type": "KeyDown",
             "target": target.map(key),
             "key": key_code(code),
-            "modifiers": { "shift": modifiers.shift, "ctrl": modifiers.ctrl, "alt": modifiers.alt, "meta": modifiers.meta },
+            "modifiers": modifiers_json(*modifiers),
+            "repeated": repeated,
+        }),
+        Event::KeyUp { target, key: code, modifiers } => json!({
+            "type": "KeyUp",
+            "target": target.map(key),
+            "key": key_code(code),
+            "modifiers": modifiers_json(*modifiers),
         }),
         Event::TextInput { target, text } => {
             json!({ "type": "TextInput", "target": target.map(key), "text": text })
@@ -1164,7 +1170,8 @@ pub fn event_from_json(json: &serde_json::Value, shown: &WireKeys) -> Option<Eve
         "KeyDown" | "KeyUp" => {
             let (key, modifiers) = (key_code(json.get("key")?), modifiers(json.get("modifiers")));
             if kind == "KeyDown" {
-                Event::key_down(focused()?, key, modifiers)
+                let repeated = json.get("repeated").and_then(Value::as_bool).unwrap_or_default();
+                Event::KeyDown { target: focused()?, key, modifiers, repeated }
             } else {
                 Event::KeyUp { target: focused()?, key, modifiers }
             }
@@ -1345,9 +1352,15 @@ fn pointer_json(pointer: &rustnative_core::PointerEvent) -> serde_json::Value {
         "position": { "x": pointer.position().x, "y": pointer.position().y },
         "button": pointer.button().map(name),
         "buttons": bits,
-        "modifiers": { "shift": modifiers.shift, "ctrl": modifiers.ctrl, "alt": modifiers.alt, "meta": modifiers.meta },
+        "modifiers": modifiers_json(modifiers),
         "pressure": pointer.pressure(),
         "region": pointer.region(),
+    })
+}
+
+fn modifiers_json(modifiers: rustnative_core::KeyModifiers) -> serde_json::Value {
+    serde_json::json!({
+        "shift": modifiers.shift, "ctrl": modifiers.ctrl, "alt": modifiers.alt, "meta": modifiers.meta,
     })
 }
 
@@ -2394,6 +2407,31 @@ mod event_tests {
             assert_eq!(super::event_from_json(&json, &shown), None);
         }
         assert_eq!(rustnative_core::NodeId::interned_keys(), before);
+    }
+
+    // Second pass over the hosts, 7: a page did not say that a key is held
+    // down. One of an earlier build leaves it out: it is a press.
+    #[test]
+    fn a_key_that_is_held_down_is_so_for_a_component_in_a_page() {
+        use serde_json::json;
+        let shown = WireKeys::default();
+        for (said, repeated) in
+            [(json!(true), true), (json!(false), false), (json!(null), false), (json!(1), false)]
+        {
+            let read = super::event_from_json(
+                &json!({ "type": "KeyDown", "key": "Enter", "repeated": said }),
+                &shown,
+            );
+            let (key, modifiers) = (KeyCode::Enter, KeyModifiers::default());
+            let event = Event::KeyDown { target: None, key, modifiers, repeated };
+            assert_eq!(read.as_ref(), Some(&event), "{said}");
+            assert_eq!(
+                super::event_from_json(&super::event_json(&event).unwrap(), &shown),
+                Some(event)
+            );
+        }
+        let earlier = super::event_from_json(&json!({ "type": "KeyDown", "key": "Enter" }), &shown);
+        assert_eq!(earlier, Some(Event::key_down(None, KeyCode::Enter, KeyModifiers::default())));
     }
 
     // U37 fix round 3 (I3): text, keys, composition and clipboard aimed at

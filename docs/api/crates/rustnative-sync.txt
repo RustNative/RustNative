@@ -912,6 +912,7 @@ pub rustnative_sync::live::WireEvent::DateChanged::target: alloc::string::String
 pub rustnative_sync::live::WireEvent::KeyDown
 pub rustnative_sync::live::WireEvent::KeyDown::key: rustnative_core::input::keyboard::KeyCode
 pub rustnative_sync::live::WireEvent::KeyDown::modifiers: rustnative_core::input::keyboard::KeyModifiers
+pub rustnative_sync::live::WireEvent::KeyDown::repeated: bool
 pub rustnative_sync::live::WireEvent::KeyDown::target: core::option::Option<alloc::string::String>
 pub rustnative_sync::live::WireEvent::SelectionChanged
 pub rustnative_sync::live::WireEvent::SelectionChanged::index: core::option::Option<usize>

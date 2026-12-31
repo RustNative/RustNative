@@ -844,6 +844,119 @@ async fn a_shortcut_frame_never_runs_what_no_button_offers() {
     }
 }
 
+/// Hears keys in its field, and has a command for Ctrl+Enter and for Ctrl+Z.
+#[derive(Default)]
+struct Pressing(Vec<&'static str>);
+
+const SEND: rustnative_core::CommandId = rustnative_core::CommandId::new("send");
+const UNDO: rustnative_core::CommandId = rustnative_core::CommandId::new("undo");
+
+impl Component for Pressing {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self::default()
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let heard = Node::label("heard", self.0.join(" "));
+        Node::column("pressing", [Node::text_input("name", ""), heard])
+    }
+    fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, ()>) -> Node {
+        use rustnative_core::{Command, KeyCode, Shortcut};
+        for (id, key) in [(SEND, KeyCode::Enter), (UNDO, KeyCode::Character('z'))] {
+            context.command(Command::new(id, "It").shortcut(Shortcut::ctrl(key)));
+        }
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        self.0.push(match event {
+            Event::Command { id } if id == SEND => "send",
+            Event::Command { .. } => "undo",
+            Event::KeyDown { repeated: true, .. } => "held",
+            Event::KeyDown { .. } => "down",
+            _ => return,
+        });
+    }
+}
+
+struct PressingApp;
+
+impl LiveApp for PressingApp {
+    type Root = Pressing;
+    fn root(&self, _: Option<Value>) -> Pressing {
+        Pressing::default()
+    }
+}
+
+/// What a session of [`Pressing`] makes of a key that is held down.
+const HELD: &str = "send undo undo undo down held held";
+
+// Second pass over the hosts, 7: the wire did not say that a key is held down,
+// so a session ran the command of a held Ctrl+Enter again and again. A client
+// of an earlier build leaves it out: each is a press.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_that_is_held_down_at_a_client_is_held_down_in_the_session() {
+    let earlier = "send send send undo undo undo down down down";
+    for (says_so, wanted) in [(true, HELD), (false, earlier)] {
+        let (_server, url) = server_for(PressingApp, Duration::from_secs(30)).await;
+        let mut socket = raw_hello(&url, json!({ "frame": "hello", "session": null })).await;
+        assert!(next_frame(&mut socket, "tree").await.is_some());
+        let mut sequence = 0;
+        let mut heard = None;
+        for (key, ctrl) in [("Enter", true), ("z", true), ("ArrowDown", false)] {
+            let code = if key == "z" { json!({ "Character": "z" }) } else { json!(key) };
+            for repeated in [false, true, true] {
+                sequence += 1;
+                let mut event = json!({
+                    "event": "key_down", "target": "name", "key": code,
+                    "modifiers": { "shift": false, "ctrl": ctrl, "alt": false, "meta": false },
+                });
+                if says_so {
+                    event["repeated"] = json!(repeated);
+                }
+                send(&mut socket, sequence, event).await;
+                let answered = |frame: &Value| frame["acknowledged"].as_u64() == Some(sequence);
+                let frame = frame_where(&mut socket, answered).await.expect("each is answered");
+                if frame["frame"] == "tree" {
+                    heard = frame_text(&frame, "heard");
+                }
+            }
+        }
+        assert_eq!(heard.as_deref(), Some(wanted), "says so: {says_so}");
+    }
+}
+
+// The same, for a native client: its host says it, and the session is told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_native_client_says_of_a_key_that_it_is_held_down() {
+    use rustnative_core::{KeyCode, KeyModifiers};
+    let (_server, url) = server_for(PressingApp, Duration::from_secs(30)).await;
+    let client = LiveClient::connect(&url).unwrap();
+    until("the field", || label(&client, "heard").is_some()).await;
+    let ctrl = KeyModifiers { ctrl: true, ..KeyModifiers::default() };
+    let keys = [
+        (KeyCode::Enter, ctrl),
+        (KeyCode::Character('z'), ctrl),
+        (KeyCode::ArrowDown, KeyModifiers::default()),
+    ];
+    for (key, modifiers) in keys {
+        for repeated in [false, true, true] {
+            let target = Some(NodeId::from_key("name"));
+            client.send(&Event::KeyDown { target, key, modifiers, repeated });
+        }
+    }
+    // Its last key is heard after all that came before it.
+    until("the last key", || {
+        label(&client, "heard").is_some_and(|heard| heard.split(' ').count() >= 7)
+    })
+    .await;
+    assert_eq!(label(&client, "heard").as_deref(), Some(HELD));
+}
+
 /// A dialog that gives Delete the key Enter, if it is `enabled`.
 struct Confirming(bool);
 
@@ -2009,6 +2122,7 @@ fn an_event_for_a_key_the_session_never_sent_is_dropped() {
             target: Some(target.to_owned()),
             key: rustnative_core::KeyCode::Enter,
             modifiers: rustnative_core::KeyModifiers::default(),
+            repeated: false,
         };
         assert_eq!(key.into_event(&sent), None, "{target}");
     }
@@ -2034,6 +2148,7 @@ fn fifty_thousand_events_to_unknown_targets_leave_the_interner_as_it_was() {
                 target: Some(unknown),
                 key: rustnative_core::KeyCode::Enter,
                 modifiers: rustnative_core::KeyModifiers::default(),
+                repeated: false,
             },
             // A known node, an element no node was ever given.
             2 => WireEvent::AccessibilityAction {

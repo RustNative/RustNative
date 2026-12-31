@@ -24,7 +24,13 @@ pub fn event_fields(variant: &str) -> Option<Vec<(String, Ty)>> {
         "Click" | "FocusGained" | "FocusLost" | "PointerEnter" | "PointerLeave" => vec![target()],
         "TextChanged" => vec![target(), ("value".into(), Ty::Str)],
         "TextInput" => vec![optional_target(), ("text".into(), Ty::Str)],
-        "KeyDown" | "KeyUp" => vec![
+        "KeyDown" => vec![
+            optional_target(),
+            ("key".into(), Ty::KeyCode),
+            ("modifiers".into(), Ty::Modifiers),
+            ("repeated".into(), Ty::Bool),
+        ],
+        "KeyUp" => vec![
             optional_target(),
             ("key".into(), Ty::KeyCode),
             ("modifiers".into(), Ty::Modifiers),

@@ -293,7 +293,11 @@ pub const PARTS: &[Part] = &[
         heading: "Focus, keys and text",
         breaks: &[
             find(
-                &[Code("Event::KeyDown"), Code("RecordedEvent::KeyDown")],
+                &[
+                    Code("Event::KeyDown"),
+                    Code("RecordedEvent::KeyDown"),
+                    Code("WireEvent::KeyDown"),
+                ],
                 "it has `repeated`, whether the key is held down: `Event::key_down` builds a first \
                  press",
             ),

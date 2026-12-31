@@ -183,6 +183,10 @@ pub enum WireEvent {
         key: rustnative_core::KeyCode,
         /// The modifiers held.
         modifiers: rustnative_core::KeyModifiers,
+        /// Whether the key is held down since an earlier press, which this one
+        /// repeats. Left out, as by a client of an earlier build: it is not.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        repeated: bool,
     },
     /// Assistive technology activated one of a node's virtual elements (a
     /// chart's bar).
@@ -333,13 +337,14 @@ impl WireEvent {
                 first: range.first,
                 last_exclusive: range.last_exclusive,
             },
-            Event::KeyDown { target, key: code, modifiers, .. } => Self::KeyDown {
+            Event::KeyDown { target, key: code, modifiers, repeated } => Self::KeyDown {
                 target: match target {
                     Some(target) => Some(key(target)?),
                     None => None,
                 },
                 key: *code,
                 modifiers: *modifiers,
+                repeated: *repeated,
             },
             Event::AccessibilityAction { target, element: Some(element), action } => {
                 Self::AccessibilityAction {
@@ -421,12 +426,12 @@ impl WireEvent {
                     range: rustnative_core::VirtualRange { first, last_exclusive },
                 }
             }
-            Self::KeyDown { target, key, modifiers } => {
+            Self::KeyDown { target, key, modifiers, repeated } => {
                 let target = match target {
                     Some(target) => Some(node(&target)?),
                     None => None,
                 };
-                Event::key_down(target, key, modifiers)
+                Event::KeyDown { target, key, modifiers, repeated }
             }
             Self::AccessibilityAction { target, element, action } => {
                 let target = node(&target)?;
@@ -2345,6 +2350,21 @@ fn shortcuts_of(tree: &ComponentTree) -> [Vec<Pressed>; 2] {
     })
 }
 
+/// Whether `event` is a key that a shortcut of `tree` takes. Held down it runs
+/// again what it ran, as on every host, except with Enter or Space, or where a
+/// dialog gives a command that key.
+fn runs_shortcut(tree: &mut ComponentTree, event: &Event) -> bool {
+    match *event {
+        Event::KeyDown { target, key, modifiers, repeated: false } => {
+            tree.handle_shortcut(key, modifiers, target)
+        }
+        Event::KeyDown { target, key, modifiers, repeated: true } => {
+            tree.repeat_shortcut(key, modifiers, target)
+        }
+        _ => false,
+    }
+}
+
 /// One session's thread: owns the tree, applies events, runs its tasks on
 /// `scheduler`, and sends the tree whenever it changed. It sleeps while there
 /// is nothing to do, and never renders what nothing changed: each open session
@@ -2453,8 +2473,7 @@ fn run_session<A: LiveApp>(
                         // A shortcut goes to its command, routed from focus,
                         // if one of the command's controls could be used; a
                         // key no command takes is an ordinary key event.
-                        Ok(Event::KeyDown { target, key, modifiers, .. })
-                            if tree.handle_shortcut(key, modifiers, target) => {}
+                        Ok(event) if runs_shortcut(&mut tree, &event) => {}
                         Ok(event) => {
                             // The facts that say where the focus is may come
                             // after the text entered there.

@@ -361,7 +361,8 @@ The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
 
 - **`Event::KeyDown` has `repeated`**: whether the key is held down. Name it, or write
   `..`, in a pattern, build one with `Event::key_down`, and let a component that sends
-  or deletes on a key answer the first press alone. `RecordedEvent::KeyDown` has it too.
+  or deletes on a key answer the first press alone. `RecordedEvent::KeyDown` and
+  `WireEvent::KeyDown` have it too; on the wire it may be left out, and is then `false`.
 - **An Enter or a Space that is held down** presses a button, and runs a command, once
   ([components.md](components.md) names the hosts where it does not yet). A command
   that is to go on while it is held needs another key.

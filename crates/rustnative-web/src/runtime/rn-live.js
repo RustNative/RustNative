@@ -389,13 +389,11 @@ export default (rn) => {
         // Only a key the session's commands answer: kept from the browser's
         // own default (Ctrl+S saving the page) and routed to the command on
         // the server, from the focused node.
-        /** @param {unknown} a @param {unknown} b */
-        const same = (a, b) => json(a).toLowerCase() === json(b).toLowerCase();
         /** @param {any} modifiers */
         const held = (modifiers) => Object.keys(event.modifiers).every((name) => Boolean(modifiers[name]) === event.modifiers[name]);
-        const is = (/** @type {any} */ [key, modifiers]) => same(key, event.key) && held(modifiers);
+        const is = (/** @type {any} */ [key, modifiers]) => json(key).toLowerCase() === json(event.key).toLowerCase() && held(modifiers);
         const at = from.target;
-        const enter = event.key === "Enter" && !Object.values(event.modifiers).includes(true);
+        const enter = event.key === "Enter" && !/:t/.test(json(event.modifiers));
         // Whether the dialog on top, if there is one, has what is pressed.
         const top = enter && ([...this.root.querySelectorAll("dialog,[role=dialog]")].filter((node) => !node.closest("[hidden]")).pop() ?? this.root).contains(at);
         if (!this.shortcuts?.some(is)) {
