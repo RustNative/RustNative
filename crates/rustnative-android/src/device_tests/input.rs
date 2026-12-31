@@ -1781,6 +1781,16 @@ fn about_the_keyboard(instrumentation: &Instrumentation) -> String {
         line("dumpsys window", "mCurrentFocus"),
         line("dumpsys input_method", "mInputShown"),
         line("dumpsys input_method", "mServedView"),
+        // Who had it shown and hidden last, where Android keeps that.
+        instrumentation
+            .shell("dumpsys input_method")
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("reason="))
+            .rev()
+            .take(4)
+            .collect::<Vec<_>>()
+            .join(" after "),
     ]
     .join("; ")
 }
@@ -1827,19 +1837,22 @@ pub(super) fn a_tap_before_the_window_has_the_focus_shows_the_keyboard_then(
     for key in ["canvas", "editor"] {
         // A view that is served for the first time gets a connection with
         // the window's focus. One that had it keeps its own, and hears of
-        // the focus only; Android 17 still serves it, and takes the tap for
-        // later. And a window that has the focus, and only now may have a
-        // keyboard, tells its view nothing but to connect.
-        for when in ["first", "again", "with the focus"] {
+        // the focus only; Android 15 and 17 still serve it, and take the tap
+        // for later. Android 15 drops it again when the keyboard that was
+        // hidden before is only now gone, as the test does here itself. And a
+        // window that has the focus, and only now may have a keyboard, tells
+        // its view nothing but to connect.
+        for when in ["first", "again, and dropped", "again", "with the focus"] {
             let case = format!("{key}, {when}");
+            let again = when.starts_with("again");
             launch_targets(instrumentation);
-            if when == "again" {
+            if again {
                 instrumentation.tap(&view(key));
                 assert!(keyboard_is(instrumentation, true), "{case}: a tap shows it");
             }
             no_keyboard(instrumentation);
             let told = told_of_keyboard();
-            assert_eq!(told, when == "again", "{case}: only that tap is told of");
+            assert_eq!(told, again, "{case}: only that tap is told of");
             on_main(|| with_kept(forget_keyboard));
             let (window, keys) = if when == "with the focus" {
                 (None, Some(instrumentation.past_keyboard()))
@@ -1860,15 +1873,19 @@ pub(super) fn a_tap_before_the_window_has_the_focus_shows_the_keyboard_then(
             });
             // Android 8 serves the view at once in a window that has the focus.
             let at_once = when == "with the focus" && instrumentation.api_level() < 28;
-            assert!(
-                when == "again" || at_once || !served,
-                "{case}: Android serves it no input method yet"
-            );
+            assert!(again || at_once || !served, "{case}: Android serves it no input method yet");
             let has = on_main(|| with_kept(|harness| focused(harness).and_then(NodeId::local_key)));
             assert_eq!(has.as_deref(), Some(key), "{case}: the tap gave it the focus");
+            if when == "again, and dropped" {
+                no_keyboard(instrumentation);
+            }
             drop((window, keys));
-            assert!(keyboard_is(instrumentation, true), "{case}: the keyboard comes later");
-            assert!(served || !early, "{case}: nobody is told of one that Android refused");
+            assert!(
+                keyboard_is(instrumentation, true),
+                "{case}: the keyboard comes later: {}",
+                about_the_keyboard(instrumentation)
+            );
+            assert!(at_once || !early, "{case}: nobody is told of one that is not there yet");
             assert!(told_of_keyboard(), "{case}: and is told of the one that came");
         }
     }

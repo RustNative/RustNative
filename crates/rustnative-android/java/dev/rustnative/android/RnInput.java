@@ -231,14 +231,16 @@ final class RnInput extends BaseInputConnection implements ViewTreeObserver.OnPr
      * Shows the soft keyboard for {@code view}, for which the person asked,
      * and says so. Android refuses it while it serves the view no input method:
      * its window has not got the focus, or the keyboard is only starting.
-     * The view still wants it then ({@link #askAgain}).
+     * The view still wants it then ({@link #askAgain}). A yes to a window
+     * without the focus is none to go by: Android 15 forgets the request when
+     * the keyboard's last way out ends after it, and tells nobody.
      */
     private static void show(View view) {
         RnViews.Tag tag = RnViews.tagOf(view);
         InputMethodManager manager = (InputMethodManager)
             view.getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
         if (manager != null) {
-            tag.wantsKeyboard = !manager.showSoftInput(view, 0);
+            tag.wantsKeyboard = !manager.showSoftInput(view, 0) || !view.hasWindowFocus();
             if (!tag.wantsKeyboard) {
                 RnViews.report(tag, Rn.EV_KEYBOARD, 0, 0, null);
             }
