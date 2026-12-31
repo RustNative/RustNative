@@ -917,14 +917,13 @@ impl Drop for Held {
     }
 }
 
-async fn waits_to_write(db: &Db, writers: usize) {
-    for _ in 0..1_000 {
-        if db.writers_waiting() == writers {
-            return;
-        }
+/// Until so many writers wait, `last` being the one that comes last.
+async fn waits_to_write<T>(db: &Db, writers: usize, last: &tokio::task::JoinHandle<T>) {
+    while db.writers_waiting() < writers {
+        assert!(!last.is_finished(), "it ended without waiting for the writer");
         tokio::task::yield_now().await;
     }
-    panic!("{} writers wait, not {writers}", db.writers_waiting());
+    assert_eq!(db.writers_waiting(), writers);
 }
 
 fn orders_shipped(db: &Db) -> Vec<String> {
@@ -944,7 +943,7 @@ async fn an_enqueue_that_waits_to_write_holds_up_no_other_task() {
     let queue = jobs.clone();
     let enqueued = tokio::spawn(async move { queue.enqueue(&Ships { order: 1 }, None).await });
     // This task is on the same thread, and goes on.
-    waits_to_write(&db, 1).await;
+    waits_to_write(&db, 1, &enqueued).await;
     assert!(!enqueued.is_finished());
     drop(held);
     assert!(enqueued.await.unwrap().unwrap());
@@ -962,7 +961,7 @@ async fn an_enqueue_dropped_as_it_waits_adds_nothing_and_loses_nobodys_turn() {
         let queue = jobs.clone();
         let enqueue = async move { queue.enqueue(&Ships { order }, None).await };
         waiting.push(tokio::spawn(enqueue));
-        waits_to_write(&db, waiting.len()).await;
+        waits_to_write(&db, waiting.len(), waiting.last().unwrap()).await;
     }
     let second = waiting.remove(1);
     second.abort();
@@ -998,7 +997,7 @@ async fn a_job_has_the_attempts_its_row_has_when_it_is_claimed() {
     jobs.enqueue(&Counted, None).await.unwrap();
     let held = hold_the_writer(&db);
     let working = tokio::spawn(async move { jobs.work_one().await });
-    waits_to_write(&db, 1).await;
+    waits_to_write(&db, 1, &working).await;
     held.write("UPDATE _jobs SET attempts = 1");
     drop(held);
     assert!(working.await.unwrap().unwrap());
