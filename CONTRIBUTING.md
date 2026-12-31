@@ -142,11 +142,6 @@ Each backend is verified on its own host:
   The tests of WebAssembly subtrees also need the target
   `wasm32-unknown-unknown`, on the same terms; an example that does not
   build always fails them.
-- What runs in Node.js (`rustnative-web`, and the table of formats in
-  `rustnative-i18n`) runs with the version CI's runners have as well as with
-  a newer one, before a push: `RUSTNATIVE_NODE` names a Node other than the
-  one on `PATH`. CI has 24, and 26 is not the same: two tests that were green
-  with 26 failed with 24.
 - The same holds for the Linux packaging read-back tests
   (`RUSTNATIVE_PACKAGING_REQUIRED`, the space-separated tools that must be
   there, such as `rpm gzip`) and for the GTK backend's session tests
@@ -154,6 +149,11 @@ Each backend is verified on its own host:
   private X server). CI's Linux jobs set both for what they install. On
   Windows `RUSTNATIVE_COMPILERS_REQUIRED` does it for MSVC and the .NET
   Framework's C# compiler, which compile the interop bindings.
+- What runs in Node.js (above all `rustnative-web`, and the table of formats
+  in `rustnative-i18n`) runs with the version CI's runners have as well as
+  with a newer one, before a push: `RUSTNATIVE_NODE` names a Node other than the
+  one on `PATH`. CI has 24, and 26 is not the same: two tests that were green
+  with 26 failed with 24.
 - The signing tests (`rustnative-cli`, on Windows) make signing keys and
   certificate stores in the profile of whoever runs them, and remove them
   again. So they are ignored, and refuse to run unless
