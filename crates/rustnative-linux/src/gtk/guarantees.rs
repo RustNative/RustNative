@@ -19,10 +19,11 @@
 //! (`OWED.md`); in a `GtkEntry` GTK's own input method composes real key
 //! presses, from a compose file of the tests' own.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+use gtk::glib;
 use gtk::prelude::*;
 use rustnative_conformance::host::{ConformanceHost, Driver, Means, Offer, Unsupported};
 use rustnative_core::{
@@ -33,6 +34,7 @@ use rustnative_core::{
 
 use super::atspi_reader::{self, Answer, Request};
 use super::backend::{Work, post};
+use super::callbacks::callback;
 use super::lifecycle_integration::{logind, prepare};
 use super::testing::{Harness, on_gtk, pump_for, pump_until, wait_frames};
 use crate::desktop::fake_bus::FakeService;
@@ -144,33 +146,50 @@ impl Driver for LinuxDriver<'_> {
     }
 
     fn press(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Result<(), Unsupported> {
-        let name = match key {
-            KeyCode::Tab => "Tab".to_owned(),
-            KeyCode::Enter => "Return".to_owned(),
-            KeyCode::Space => "space".to_owned(),
-            KeyCode::Escape => "Escape".to_owned(),
-            KeyCode::ArrowDown => "Down".to_owned(),
-            KeyCode::ArrowUp => "Up".to_owned(),
-            KeyCode::ArrowLeft => "Left".to_owned(),
-            KeyCode::ArrowRight => "Right".to_owned(),
-            KeyCode::Character(character) => character.to_ascii_lowercase().to_string(),
-            _ => return Err(Unsupported),
-        };
-        let mut chord = String::new();
-        for (held, prefix) in [
-            (modifiers.ctrl, "ctrl+"),
-            (modifiers.shift, "shift+"),
-            (modifiers.alt, "alt+"),
-            (modifiers.meta, "super+"),
-        ] {
-            if held {
-                chord.push_str(prefix);
-            }
-        }
-        chord.push_str(&name);
+        let chord = chord(key, modifiers)?;
         self.keyboard_to_window();
         xdotool(&["key", &chord]);
         self.settle();
+        Ok(())
+    }
+
+    // The server's own repeats, 660 ms after the press: a second press of a key
+    // that is down it sends to nobody. It repeats until the key is let go, so
+    // the window hears no more than three of them.
+    fn hold(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Result<(), Unsupported> {
+        let chord = chord(key, modifiers)?;
+        self.keyboard_to_window();
+        let presses = Rc::new(Cell::new(0));
+        // The one added last hears a key first.
+        let counts = gtk::EventControllerKey::new();
+        counts.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let heard = Rc::clone(&presses);
+        counts.connect_key_pressed(callback!(
+            "held key counter",
+            None,
+            || glib::Propagation::Proceed,
+            move |controller, _, _, _| {
+                let event = controller
+                    .current_event()
+                    .and_then(|event| event.downcast::<gtk::gdk::KeyEvent>().ok());
+                if event.is_some_and(|event| event.is_modifier()) {
+                    return glib::Propagation::Proceed;
+                }
+                heard.set(heard.get() + 1);
+                if heard.get() > 4 { glib::Propagation::Stop } else { glib::Propagation::Proceed }
+            }
+        ));
+        let window = self.window();
+        window.add_controller(counts.clone());
+        xdotool(&["keydown", &chord]);
+        pump_until("the key's third repeat", Duration::from_secs(10), || presses.get() >= 4);
+        xdotool(&["keyup", &chord]);
+        self.settle();
+        window.remove_controller(&counts);
+        // A control of GTK's that a key presses answers no other for 250 ms.
+        if matches!(key, KeyCode::Enter | KeyCode::Space) {
+            pump_for(Duration::from_millis(270));
+        }
         Ok(())
     }
 
@@ -484,6 +503,36 @@ impl LinuxDriver<'_> {
         wait_frames(&window, 2);
         self.harness.pump();
     }
+}
+
+/// `key` with `modifiers`, as `xdotool` names it.
+fn chord(key: KeyCode, modifiers: KeyModifiers) -> Result<String, Unsupported> {
+    let name = match key {
+        KeyCode::Tab => "Tab".to_owned(),
+        KeyCode::Space => "space".to_owned(),
+        KeyCode::Function(number) => format!("F{number}"),
+        KeyCode::Enter => "Return".to_owned(),
+        KeyCode::Escape => "Escape".to_owned(),
+        KeyCode::ArrowDown => "Down".to_owned(),
+        KeyCode::ArrowUp => "Up".to_owned(),
+        KeyCode::ArrowLeft => "Left".to_owned(),
+        KeyCode::ArrowRight => "Right".to_owned(),
+        KeyCode::Character(character) => character.to_ascii_lowercase().to_string(),
+        _ => return Err(Unsupported),
+    };
+    let mut chord = String::new();
+    for (held, prefix) in [
+        (modifiers.ctrl, "ctrl+"),
+        (modifiers.shift, "shift+"),
+        (modifiers.alt, "alt+"),
+        (modifiers.meta, "super+"),
+    ] {
+        if held {
+            chord.push_str(prefix);
+        }
+    }
+    chord.push_str(&name);
+    Ok(chord)
 }
 
 /// Runs `xdotool` with `args` (XTest input on the private X server).

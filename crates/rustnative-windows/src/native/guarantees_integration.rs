@@ -24,7 +24,7 @@ use windows_sys::Win32::UI::Input::Ime::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyboardState, IsWindowEnabled, SetActiveWindow, SetFocus, SetKeyboardState,
-    VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F4, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT,
+    VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F1, VK_F4, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT,
     VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -189,6 +189,64 @@ fn screen_rect(hwnd: HWND) -> RECT {
     rect
 }
 
+impl WindowsDriver<'_> {
+    /// Sends `strokes` of `key`, each a message and its `lParam`, with
+    /// `modifiers` down.
+    fn strike(
+        &mut self,
+        key: KeyCode,
+        modifiers: KeyModifiers,
+        strokes: &[(u32, isize)],
+    ) -> Result<(), Unsupported> {
+        let virtual_key: u16 = match key {
+            KeyCode::Tab => VK_TAB,
+            KeyCode::Enter => VK_RETURN,
+            KeyCode::Space => VK_SPACE,
+            KeyCode::Escape => VK_ESCAPE,
+            KeyCode::ArrowDown => VK_DOWN,
+            KeyCode::ArrowUp => VK_UP,
+            KeyCode::ArrowLeft => VK_LEFT,
+            KeyCode::ArrowRight => VK_RIGHT,
+            KeyCode::Character(character) if character.is_ascii_alphanumeric() => {
+                u16::from(character.to_ascii_uppercase() as u8)
+            }
+            KeyCode::Function(number @ 1..=24) => VK_F1 + u16::from(number) - 1,
+            _ => return Err(Unsupported),
+        };
+        if modifiers.meta {
+            return Err(Unsupported);
+        }
+        // Posted messages carry no modifier state: `GetKeyState` reads this
+        // thread's keyboard state, which a real press of each modifier
+        // would have set, so it is set for the press and restored.
+        let mut saved = [0_u8; 256];
+        // SAFETY: `saved` is the 256-byte buffer the call requires.
+        unsafe { GetKeyboardState(saved.as_mut_ptr()) };
+        let mut held = saved;
+        for (on, modifier) in
+            [(modifiers.shift, VK_SHIFT), (modifiers.ctrl, VK_CONTROL), (modifiers.alt, VK_MENU)]
+        {
+            if on {
+                held[usize::from(modifier)] = 0x80;
+            }
+        }
+        // SAFETY: as above; affects only this thread's view of the keyboard.
+        unsafe { SetKeyboardState(held.as_ptr()) };
+        // As Windows does it: to what has the keyboard, if that is in the window.
+        // Not the same for both, where the press took it elsewhere.
+        let window = self.harness.hwnd(WindowId::PRIMARY);
+        for &(message, flags) in strokes {
+            let at = focused_window();
+            let at = if root_window(at) == window { at } else { window };
+            self.harness.post(at, message, usize::from(virtual_key), flags);
+        }
+        self.harness.pump();
+        // SAFETY: restores the state saved above.
+        unsafe { SetKeyboardState(saved.as_ptr()) };
+        Ok(())
+    }
+}
+
 impl Driver for WindowsDriver<'_> {
     // The messages a mouse sends, to the control itself: it takes the
     // keyboard, as under a person's, and then says that it was clicked. (To
@@ -293,51 +351,14 @@ impl Driver for WindowsDriver<'_> {
     }
 
     fn press(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Result<(), Unsupported> {
-        let virtual_key: u16 = match key {
-            KeyCode::Tab => VK_TAB,
-            KeyCode::Enter => VK_RETURN,
-            KeyCode::Space => VK_SPACE,
-            KeyCode::Escape => VK_ESCAPE,
-            KeyCode::ArrowDown => VK_DOWN,
-            KeyCode::ArrowUp => VK_UP,
-            KeyCode::ArrowLeft => VK_LEFT,
-            KeyCode::ArrowRight => VK_RIGHT,
-            KeyCode::Character(character) if character.is_ascii_alphanumeric() => {
-                u16::from(character.to_ascii_uppercase() as u8)
-            }
-            _ => return Err(Unsupported),
-        };
-        if modifiers.meta {
-            return Err(Unsupported);
-        }
-        // Posted messages carry no modifier state: `GetKeyState` reads this
-        // thread's keyboard state, which a real press of each modifier
-        // would have set, so it is set for the press and restored.
-        let mut saved = [0_u8; 256];
-        // SAFETY: `saved` is the 256-byte buffer the call requires.
-        unsafe { GetKeyboardState(saved.as_mut_ptr()) };
-        let mut held = saved;
-        for (on, modifier) in
-            [(modifiers.shift, VK_SHIFT), (modifiers.ctrl, VK_CONTROL), (modifiers.alt, VK_MENU)]
-        {
-            if on {
-                held[usize::from(modifier)] = 0x80;
-            }
-        }
-        // SAFETY: as above; affects only this thread's view of the keyboard.
-        unsafe { SetKeyboardState(held.as_ptr()) };
-        // As Windows does it: to what has the keyboard, if that is in the window.
-        // Not the same for both, where the press took it elsewhere.
-        let window = self.harness.hwnd(WindowId::PRIMARY);
-        for (message, flags) in [(WM_KEYDOWN, 0), (WM_KEYUP, 0xC000_0001)] {
-            let at = focused_window();
-            let at = if root_window(at) == window { at } else { window };
-            self.harness.post(at, message, usize::from(virtual_key), flags);
-        }
-        self.harness.pump();
-        // SAFETY: restores the state saved above.
-        unsafe { SetKeyboardState(saved.as_ptr()) };
-        Ok(())
+        self.strike(key, modifiers, &[(WM_KEYDOWN, 0), (WM_KEYUP, 0xC000_0001)])
+    }
+
+    // As Windows sends a key that is held down: bit 30 says that it was down.
+    fn hold(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Result<(), Unsupported> {
+        let again = (WM_KEYDOWN, 1 << 30);
+        let strokes = [(WM_KEYDOWN, 0), again, again, again, (WM_KEYUP, 0xC000_0001)];
+        self.strike(key, modifiers, &strokes)
     }
 
     fn open_list(&mut self, key: &str) -> Result<(), Unsupported> {

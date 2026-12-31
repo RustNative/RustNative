@@ -42,6 +42,8 @@ mod graphics_integration;
 mod guarantees_integration;
 #[cfg(test)]
 pub(crate) mod harness;
+#[cfg(test)]
+mod held_integration;
 pub(crate) mod host_content;
 mod host_traits;
 #[cfg(test)]

@@ -23,6 +23,8 @@ mod embed_integration;
 pub(crate) mod foreign;
 #[cfg(test)]
 mod guarantees;
+#[cfg(test)]
+mod held_integration;
 mod host_traits;
 pub(crate) mod input;
 #[cfg(test)]

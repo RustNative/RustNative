@@ -252,6 +252,14 @@ pub(crate) fn attach(
                 let composition = Composition::Committed { text: typed.to_string() };
                 post(Work::Composition { window: id, target, composition });
             }
+            // Once for each press, as on every host: a button of GTK's would
+            // click again every 250 ms.
+            if repeated
+                && acts(key)
+                && answer(id, |registry| Ok(registry.key_acts(id))) == Some(true)
+            {
+                return glib::Propagation::Stop;
+            }
             glib::Propagation::Proceed
         }
     ));
@@ -511,6 +519,11 @@ fn released(
     }
 }
 
+/// Whether `key` presses a button, checks a box, opens a list.
+const fn acts(key: KeyCode) -> bool {
+    matches!(key, KeyCode::Enter | KeyCode::Space)
+}
+
 /// The name of the controller of [`hear_opened`].
 const OPENED: &str = "rustnative-opened";
 
@@ -542,10 +555,16 @@ fn hear_opened(window: &gtk::Window) {
         "key pressed in what is open",
         None,
         || glib::Propagation::Proceed,
-        move |controller, _, keycode, _| {
+        move |controller, keyval, keycode, _| {
             let time = controller.current_event_time();
             let repeated = DOWN.with(|down| down.borrow_mut().pressed(keycode, time));
             hears(keycode, None, repeated);
+            // Held on, the one that opened a list would choose from it.
+            let opened =
+                HEARD.with_borrow(|heard| heard.get(&keycode).is_some_and(Option::is_some));
+            if repeated && opened && acts(keys::key_code(keyval, None)) {
+                return glib::Propagation::Stop;
+            }
             glib::Propagation::Proceed
         }
     ));
@@ -968,6 +987,19 @@ impl WindowRegistry {
             self.typed(window, Event::KeyUp { target, key, modifiers })?;
         }
         Ok(())
+    }
+
+    /// Whether what has the keyboard in `window` is a control that a key acts
+    /// on, not a text that it writes in, nor a foreign object, whose keys are
+    /// its own.
+    fn key_acts(&self, window: WindowId) -> bool {
+        let Some(runtime) = self.windows.get(&window) else { return false };
+        let Some(focus) = focus_widget(&runtime.root) else { return false };
+        let node = runtime.renderer.registry.node_for_widget(&focus);
+        let ours = node
+            .and_then(|node| runtime.renderer.snapshot.get(node))
+            .is_some_and(|node| node.foreign.is_none());
+        ours && !focus.is::<gtk::Text>() && !focus.is::<gtk::TextView>()
     }
 
     /// Whether a text widget of GTK's is composing in `window`.

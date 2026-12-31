@@ -44,8 +44,6 @@ methods").
 | android | `arrows_choose_among_radio_buttons` | platform | Android moves the focus itself, by place and without choosing, among radio buttons as among any views (its own `RadioGroup` does too), and chooses with Enter or a tap |
 | android | `arrows_go_along_tabs_and_tools` | platform | Android moves the focus itself, by place and without choosing, among the buttons of a bar as among any views, each a stop of Tab (`arrows_choose_among_radio_buttons`) |
 | android | `arrows_stay_among_the_rows_in_view` | platform | Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`) |
-| linux | `a_held_enter_or_space_acts_once` | unwritten | the driver has no `hold`: keep the key down with `xdotool keydown` until the X server has repeated it three times |
-| linux | `a_key_that_is_held_down_says_so` | unwritten | the driver has no `hold` (`a_held_enter_or_space_acts_once`) |
 | terminal | `a_composition_commits_into_the_field` | platform | a terminal's input method composes outside the application and sends only committed text |
 | terminal | `a_disabled_or_hidden_node_takes_no_accessibility_action` | platform | a terminal exposes no accessibility tree to assistive technology |
 | terminal | `a_focus_move_commits_what_was_composed` | platform | a terminal's input method composes outside the application and sends only committed text |
@@ -55,8 +53,6 @@ methods").
 | terminal | `composed_text_arrives_once` | platform | a terminal's input method composes outside the application and sends only committed text |
 | terminal | `reduced_motion_arrives_at_once` | platform | the terminal draws in cells and applies a position change in one step, with or without motion (`transitions_declared_on_position_change_in_one_step`); only opacity and colours animate there |
 | terminal | `reduced_motion_ends_what_is_moving` | platform | the terminal draws in cells and applies a position change in one step, with or without motion (`transitions_declared_on_position_change_in_one_step`); only opacity and colours animate there |
-| windows | `a_held_enter_or_space_acts_once` | unwritten | the driver has no `hold`: send `WM_KEYDOWN` again with bit 30 of `lParam` set, as Windows does for a key that is held down |
-| windows | `a_key_that_is_held_down_says_so` | unwritten | the driver has no `hold` (`a_held_enter_or_space_acts_once`) |
 
 ## Differences in the reference session
 

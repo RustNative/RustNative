@@ -79,18 +79,6 @@ pub const GAPS: &[Gap] = &[
         reason: "Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`)",
     },
     Gap {
-        backend: "linux",
-        suite: "a_held_enter_or_space_acts_once",
-        kind: Kind::Unwritten,
-        reason: "the driver has no `hold`: keep the key down with `xdotool keydown` until the X server has repeated it three times",
-    },
-    Gap {
-        backend: "linux",
-        suite: "a_key_that_is_held_down_says_so",
-        kind: Kind::Unwritten,
-        reason: "the driver has no `hold` (`a_held_enter_or_space_acts_once`)",
-    },
-    Gap {
         backend: "terminal",
         suite: "a_composition_commits_into_the_field",
         kind: Kind::Platform,
@@ -143,18 +131,6 @@ pub const GAPS: &[Gap] = &[
         suite: "reduced_motion_ends_what_is_moving",
         kind: Kind::Platform,
         reason: "the terminal draws in cells and applies a position change in one step, with or without motion (`transitions_declared_on_position_change_in_one_step`); only opacity and colours animate there",
-    },
-    Gap {
-        backend: "windows",
-        suite: "a_held_enter_or_space_acts_once",
-        kind: Kind::Unwritten,
-        reason: "the driver has no `hold`: send `WM_KEYDOWN` again with bit 30 of `lParam` set, as Windows does for a key that is held down",
-    },
-    Gap {
-        backend: "windows",
-        suite: "a_key_that_is_held_down_says_so",
-        kind: Kind::Unwritten,
-        reason: "the driver has no `hold` (`a_held_enter_or_space_acts_once`)",
     },
 ];
 

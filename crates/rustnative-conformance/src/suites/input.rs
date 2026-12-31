@@ -610,6 +610,8 @@ impl Component for Recorder {
                 probe.record(if *repeated { "held" } else { "down" });
                 return;
             }
+            // What a space bar types is no act of the control.
+            (Scene::Held, Event::TextInput { .. }) => return,
             _ => {}
         }
         match event {

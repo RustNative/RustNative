@@ -430,8 +430,19 @@ fn key_down(runtime: &mut Runtime, message: &MSG) -> MessageFlow {
         if !repeated && target.is_some_and(|button| press_button(runtime, button, key, held)) {
             return MessageFlow::Consumed;
         }
+        // The system's link is clicked again by every repeat.
+        let acts = matches!(key, rustnative_core::KeyCode::Enter | rustnative_core::KeyCode::Space);
+        if repeated && acts && target.is_some_and(|link| is_link(runtime, link)) {
+            return MessageFlow::Consumed;
+        }
     }
     MessageFlow::Dispatch
+}
+
+/// Whether `node` is a link.
+fn is_link(runtime: &Runtime, node: rustnative_core::NodeId) -> bool {
+    let node = runtime.renderer.snapshot.get(node);
+    node.is_some_and(|node| matches!(node.control, Some(rustnative_core::Control::Link { .. })))
 }
 
 /// Delivers a key release to the focused component.
