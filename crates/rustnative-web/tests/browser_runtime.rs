@@ -460,12 +460,8 @@ fn what_comes_after_a_focus_on_an_item_kept_from_elsewhere_stands() {
         // A scroll by hand, before each look, and nobody asked for another.
         ("focus(199999999); list().scrollTop += 300", shows(35, 0, last, 0, 1)),
         ("focus(199999999); await frame(); list().scrollTop += 300", shows(35, 0, last, 0, 1)),
-        // The list goes, or the page.
+        // The list goes.
         ("to(199999999); list().remove()", json!([null, "", 0, 1, 0])),
-        (
-            "to(199999999); await import('/rn.js').then((rn) => rn.go('/q'))",
-            json!([null, "", 0, 1, 0]),
-        ),
     ] {
         let page = list_that_keeps(&site, 200_000_000, 0, false, &[0, 30, 199_999_999]);
         let seen = page
@@ -490,6 +486,57 @@ fn what_comes_after_a_focus_on_an_item_kept_from_elsewhere_stands() {
             ))
             .unwrap();
         assert_eq!(seen, expected, "{then}");
+    }
+}
+
+// The next page takes the place of this one once the server has answered: before
+// the frame in which the list would go on to the row, or after it. Neither moves
+// the next page, nor sends the list that is gone anywhere.
+#[test]
+fn a_page_left_after_a_focus_on_an_item_kept_from_elsewhere_moves_nothing() {
+    let Some(site) = Site::start("a_page_left_after_a_focus_on_an_item_kept_from_elsewhere") else {
+        return;
+    };
+    for before in [true, false] {
+        let page = list_that_keeps(&site, 200_000_000, 0, false, &[0, 30, 199_999_999]);
+        // Not `/q`, which the link to it may have had fetched already.
+        site.page("/high", "<h1 style=\"height: 300vh\">High</h1>", &[]);
+        let seen = page
+            .eval(&format!(
+                r#"(async () => {{
+  const rest = async () => {{ for (let round = 0; round < 4; round++) await settled(); }};
+  const {{ go }} = await import("/rn.js");
+  list().scrollTop = 400;
+  await rest();
+  // The frames asked for by the focus, which come once the page is left.
+  const frames = [], frame = requestAnimationFrame;
+  if ({before}) globalThis.requestAnimationFrame = (then) => frames.push(then);
+  const item = document.getElementById("i0-item-199999999");
+  item.focus({{ preventScroll: true }});
+  item.scrollIntoView({{ block: "center" }});
+  globalThis.requestAnimationFrame = frame;
+  if (!{before}) await rest();
+  const went = shown()[0] === 199999990;
+  await go("/high");
+  await rest();
+  let sent = 0, timers = 0, errors = 0;
+  const Observer = ResizeObserver, timer = setTimeout;
+  globalThis.ResizeObserver = class extends Observer {{ constructor(told) {{ super(told); sent++; }} }};
+  globalThis.setTimeout = (...given) => {{ timers++; return timer(...given); }};
+  addEventListener("error", () => errors++);
+  for (const then of frames) then(performance.now());
+  await rest();
+  const high = document.documentElement.scrollHeight > 2 * innerHeight;
+  return [frames.length, went, list(), high, document.activeElement.id, scrollY, sent, timers, errors];
+}})()"#
+            ))
+            .unwrap();
+        let looks = u32::from(before);
+        assert_eq!(
+            seen,
+            json!([looks, !before, null, true, "", 0, 0, looks, 0]),
+            "before: {before}"
+        );
     }
 }
 
