@@ -51,7 +51,16 @@ public class RnTestActivity extends RnActivity {
 
     /** One application's end is not the suite's: the next test needs the activity. */
     @Override
-    public void finish() {}
+    public void finish() {
+        finishes++;
+    }
+
+    private int finishes;
+
+    /** How often an application has asked the activity to finish. */
+    int finishes() {
+        return finishes;
+    }
 
     /** The suite is over. */
     void end() {

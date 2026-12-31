@@ -126,6 +126,8 @@ pub(crate) struct Backend {
     later: RefCell<VecDeque<Work>>,
     busy: Cell<bool>,
     finished: Cell<bool>,
+    /// Whether the end was told and the activities asked to finish.
+    over: Cell<bool>,
     error: RefCell<Option<Error>>,
 }
 
@@ -198,6 +200,7 @@ impl Backend {
             later: RefCell::new(VecDeque::new()),
             busy: Cell::new(false),
             finished: Cell::new(false),
+            over: Cell::new(false),
             error: RefCell::new(None),
         });
         CURRENT.with(|current| *current.borrow_mut() = Some(Rc::clone(&backend)));
@@ -232,16 +235,19 @@ impl Backend {
         if let Some(error) = error {
             self.error.borrow_mut().get_or_insert(error);
         }
-        if !self.finished.replace(true) {
-            // Work that is running has the application: it is told after it.
-            if !self.busy.get() {
-                self.tell_end();
-            }
-            // The application is over: its activities go with it.
-            if let Ok(registry) = self.registry.try_borrow() {
-                registry.finish_activities();
-            }
+        self.finished.set(true);
+        self.end();
+    }
+
+    /// Ends what has finished, once: the application is told, and its
+    /// activities go with it. Work that is running has both: it comes back
+    /// here when it is done (`guarded`).
+    fn end(&self) {
+        if self.busy.get() || self.over.replace(true) {
+            return;
         }
+        self.tell_end();
+        self.registry.borrow().finish_activities();
     }
 
     /// Tells the application that it ends, if it was not told, and has its
@@ -349,8 +355,8 @@ impl Backend {
             }
         };
         if self.finished.get() {
-            // It ended inside that work, which had the application.
-            self.tell_end();
+            // It ended inside that work, as by a panic in a callback.
+            self.end();
         } else if self.registry.borrow().ended {
             // It was told that it ends, and failed at that: whatever the
             // policy keeps running, this is over.

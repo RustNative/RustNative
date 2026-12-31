@@ -9,7 +9,7 @@ use rustnative_core::{
 };
 
 use super::harness::{Harness, Instrumentation, java, on_main};
-use crate::jni_host::{Arg, Class};
+use crate::jni_host::{Arg, Class, call};
 use crate::{MappedProperty, MapperMode, MapperTarget, register_mapper};
 
 struct Panel;
@@ -626,12 +626,19 @@ impl Component for Draft {
                 Node::label("number", shown.to_string()),
                 Node::button("add", "Add"),
                 Node::button("boom", "Boom"),
+                Node::button("callback", "Callback"),
             ],
         )
     }
     fn update(&mut self, event: Event) {
         match event {
             Event::Click { target } if target == NodeId::from_key("add") => self.add(1),
+            // What Java calls while this work runs, and fails at.
+            Event::Click { target } if target == NodeId::from_key("callback") => {
+                crate::jni_host::guard::<()>("nativeViewEvent", || {
+                    panic!("a deliberate panic in a callback")
+                });
+            }
             Event::Click { .. } => panic!("a deliberate panic in a handler"),
             Event::Lifecycle(step) => {
                 ENDED.lock().unwrap().push(format!("{step:?}"));
@@ -646,9 +653,15 @@ impl Component for Draft {
 
 // A run that failed told nobody that it ended and saved nothing, so what was
 // changed since the last timed save was lost; Windows and GTK do both.
+// After a panic in a callback that Java made while work ran, its activities
+// stayed open besides, with a dead application in them.
 pub(super) fn a_run_that_fails_is_told_so_and_saves(_: &Instrumentation) {
     use rustnative_core::{PanicPolicy, Services};
-    let run = |policy: PanicPolicy, fails: bool| {
+    let finishes = || {
+        let activity = super::harness::test_activity();
+        call(&activity, "finishes", "()I", &[]).expect("the suite's activity").int()
+    };
+    let run = |policy: PanicPolicy, fails: bool, button: &'static str| {
         on_main(move || {
             let directory = crate::services::cache_dir().expect("a directory").join("failed-run");
             // Not there the first time.
@@ -666,24 +679,30 @@ pub(super) fn a_run_that_fails_is_told_so_and_saves(_: &Instrumentation) {
             ENDED.lock().unwrap().clear();
             let harness = launch(fails);
             harness.click("add");
-            harness.click("boom");
+            let before = finishes();
+            harness.click(button);
             harness.pump();
             let (ended, error) = harness.ended();
-            assert!(ended && error.is_some_and(|error| error.contains("in a handler")));
+            assert!(ended && error.is_some_and(|error| error.contains("a deliberate panic in a")));
             // Its activity's own end, which comes after.
             let activity = harness.with_registry(|all| all.windows[&WindowId::PRIMARY].activity_id);
             crate::backend::lifecycle(activity, crate::protocol::LC_DESTROY_FINISHING, 0);
             harness.pump();
             let heard = std::mem::take(&mut *ENDED.lock().unwrap());
+            let asked = finishes() - before;
             drop(harness);
-            (heard, launch(false).text("number"))
+            (heard, launch(false).text("number"), asked)
         })
     };
-    let told = (vec!["Terminating".to_owned()], Some("11".to_owned()));
-    assert_eq!(run(PanicPolicy::Terminate, false), told);
+    let told = (vec!["Terminating".to_owned()], Some("11".to_owned()), 1);
+    assert_eq!(run(PanicPolicy::Terminate, false, "boom"), told);
     // The first window cannot be closed for it, so the application ends.
-    assert_eq!(run(PanicPolicy::CloseWindow, false), told);
-    assert_eq!(run(PanicPolicy::Terminate, true), told, "what fails at the end is saved as well");
+    assert_eq!(run(PanicPolicy::CloseWindow, false, "boom"), told);
+    let fails_at_the_end = run(PanicPolicy::Terminate, true, "boom");
+    assert_eq!(fails_at_the_end, told, "what fails at the end is saved as well");
+    for fails in [false, true] {
+        assert_eq!(run(PanicPolicy::Terminate, fails, "callback"), told, "in a callback");
+    }
 }
 
 // L3-F6. Capture stays on for the rest of the process, and keeps the tree of
