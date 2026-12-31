@@ -608,7 +608,10 @@ slept for example: it has to join again.
     answer comes within 10 s: keep the message until then, and publish it
     again. While a call waits for the broker, the client takes in what
     arrives, 16 384 messages past its buffer of 1 024. If nobody reads
-    `incoming` past that, the calls fail.
+    `incoming` past that, the calls fail. The broker has been told of what
+    is in there, so a program that crashes loses what it had not read. The
+    10 s begin when the message is written: a broker that takes no bytes
+    holds the call until the connection ends.
     (Migration, 2026-12: `MqttClient::incoming` is an `mqtt::Incoming`, with
     the same `recv` and `try_recv` as tokio's receiver.)
   - `Broker` holds these semantics.
