@@ -192,11 +192,21 @@ pub(crate) fn pump_for(duration: Duration) {
 
 /// Iterates the main context until `done` answers yes, or panics naming
 /// `what` after `timeout`.
-pub(crate) fn pump_until(what: &str, timeout: Duration, mut done: impl FnMut() -> bool) {
+pub(crate) fn pump_until(what: &str, timeout: Duration, done: impl FnMut() -> bool) {
+    pump_until_or(|| what.to_owned(), timeout, done);
+}
+
+/// [`pump_until`], where what is said of a failure is asked for only then:
+/// what was there instead, say.
+pub(crate) fn pump_until_or(
+    what: impl Fn() -> String,
+    timeout: Duration,
+    mut done: impl FnMut() -> bool,
+) {
     let context = glib::MainContext::default();
     let until = Instant::now() + timeout;
     while !done() {
-        assert!(Instant::now() < until, "timed out waiting for {what}");
+        assert!(Instant::now() < until, "timed out waiting for {}", what());
         if !context.iteration(false) {
             std::thread::sleep(Duration::from_millis(1));
         }

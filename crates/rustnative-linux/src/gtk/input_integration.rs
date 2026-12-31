@@ -25,7 +25,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::backend::{Work, post};
 use super::input::pointer::{Raw, Scrolled};
-use super::testing::{Harness, on_gtk, pump_until};
+use super::testing::{Harness, on_gtk, pump_until, pump_until_or};
 
 const SAVE: CommandId = CommandId::new("test.save");
 
@@ -1252,6 +1252,27 @@ fn a_real_ctrl_s_on_a_russian_layout_reaches_its_command_once() {
     });
 }
 
+/// What tells a lost focus from an engine that is not composing: where the
+/// keyboard is, and what ibus says of its engine.
+fn keyboard_and_engine(window: &gtk::Window, widget: &gtk::Widget) -> String {
+    let ask = |program: &str, arguments: &[&str]| {
+        let said = std::process::Command::new(program).args(arguments).output();
+        said.map_or_else(
+            |error| format!("{program}: {error}"),
+            |said| String::from_utf8_lossy(&said.stdout).trim().to_owned(),
+        )
+    };
+    let begins = ["get", "org.freedesktop.ibus.engine.hangul", "initial-input-mode"];
+    format!(
+        "the window is active: {}, the node has the focus: {}, ibus's engine is {:?} and is set to \
+         begin in {}",
+        window.is_active(),
+        widget.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN),
+        ask("ibus", &["engine"]),
+        ask("gsettings", &begins),
+    )
+}
+
 /// A real input method: `ibus-hangul` composes two syllables from keys the
 /// X server delivers, into GTK's own field and into a node the application
 /// draws itself. The CI job `linux-ibus` starts the daemon and its Hangul
@@ -1286,9 +1307,14 @@ fn ibus_hangul_composes_into_a_field_and_into_a_drawn_node() {
         harness.expect("field").grab_focus();
         harness.pump();
         keys(&word);
-        pump_until("the word in the field", soon, || {
+        let held = || harness.expect_as::<gtk::Entry>("field").text();
+        let instead = || {
+            let state = keyboard_and_engine(&window, &harness.expect("field"));
+            format!("the word in the field, which holds {:?}; {state}", held())
+        };
+        pump_until_or(instead, soon, || {
             harness.pump();
-            harness.expect_as::<gtk::Entry>("field").text().trim_end() == "한글"
+            held().trim_end() == "한글"
         });
 
         log.borrow_mut().clear();
@@ -1305,7 +1331,11 @@ fn ibus_hangul_composes_into_a_field_and_into_a_drawn_node() {
                 })
                 .collect()
         };
-        pump_until("the word in the drawn node", soon, || {
+        let instead = || {
+            let state = keyboard_and_engine(&window, &harness.expect("custom"));
+            format!("the word in the drawn node, which was given {:?}; {state}", committed())
+        };
+        pump_until_or(instead, soon, || {
             harness.pump();
             committed().trim_end() == "한글"
         });
