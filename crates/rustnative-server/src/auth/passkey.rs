@@ -204,6 +204,12 @@ impl Issued {
         self.order.push_back((now + lifetime, challenge.to_owned()));
         self.expires.insert(challenge.to_owned(), now + lifetime);
     }
+
+    /// Whether `challenge` was issued and is still good at `now`; it is not
+    /// from here on.
+    fn take(&mut self, challenge: &str, now: Instant) -> bool {
+        self.expires.remove(challenge).is_some_and(|expires| expires > now)
+    }
 }
 
 impl ChallengeStore for MemoryChallenges {
@@ -215,7 +221,7 @@ impl ChallengeStore for MemoryChallenges {
 
     fn take(&self, challenge: &str) -> Result<bool, ServerError> {
         let mut issued = self.issued.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(issued.expires.remove(challenge).is_some_and(|expires| expires > Instant::now()))
+        Ok(issued.take(challenge, Instant::now()))
     }
 }
 
@@ -690,6 +696,18 @@ mod tests {
         assert!(!issued.expires.contains_key("a"));
         issued.add("e", now + life, life, 3);
         assert_eq!((issued.expires.len(), issued.order.len()), (1, 1), "the expired ones went");
+    }
+
+    #[test]
+    fn a_challenge_is_good_once_and_until_its_time_is_over() {
+        let (mut issued, now, life) = (Issued::default(), Instant::now(), Duration::from_secs(9));
+        for name in ["in time", "at the end"] {
+            issued.add(name, now, life, 3);
+        }
+        assert!(issued.take("in time", now + Duration::new(8, 999_999_999)));
+        assert!(!issued.take("in time", now), "taken already");
+        assert!(!issued.take("at the end", now + life));
+        assert!(!issued.take("at the end", now), "taken, though too late");
     }
 
     // L9-F13 (sibling): entry 1,025 was read as whatever came next.
