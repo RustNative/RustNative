@@ -13,6 +13,13 @@
 //! not at the start of its content ([`ScrollState::base`]): its children are
 //! placed from there, and placed again on the rare scroll that moves it.
 //!
+//! What is itself longer than that is a container, too, and one that need not
+//! scroll: a column of two thousand rows in a scrolled one. Its window leaves
+//! out the part before its parent's base ([`Part::cut`]), and its content
+//! host begins there as well, so that what lies in it is near again, however
+//! deep. All of it follows from the parent's base, and so a scroll still
+//! moves one window, but for the rare one that moves the base.
+//!
 //! This module owns the state that makes that work (where each container is
 //! scrolled to, and how far it *can* scroll) and nothing else. It knows
 //! about `HWND`s and `NodeId`s but not about controls, styles, or the
@@ -22,11 +29,8 @@
 use std::collections::HashMap;
 
 use rustnative_core::{ContentSize, NodeId, Point, Rect, ScrollOffset, Size};
-use windows_sys::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
 
 use super::super::dpi::BASELINE_DPI;
-use super::super::registry::{NativeObject, NativeObjectRegistry};
-use super::super::win32::best_effort;
 
 /// Converts a Win32 `RECT`-derived dimension (`i32`, and documented by
 /// every caller here to already be non-negative in the cases that matter)
@@ -51,10 +55,60 @@ pub(crate) fn dimension_to_i32(value: u32) -> i32 {
 /// device pixels, so that what is in view is less than two of these from it
 /// and 16 bits reach as far again past that. A multiple of 96, which is a
 /// whole number of device pixels at every DPI: moving the base moves nothing
-/// on the screen.
+/// on the screen, as `rect_to_device` rounds the same on both sides of it.
 fn base_step(dpi: u32) -> i32 {
     let dpi = if dpi == 0 { BASELINE_DPI } else { dpi };
     dimension_to_i32((8192 / dpi).max(1) * BASELINE_DPI)
+}
+
+/// The multiple of 96 at or below `length`, which is no less than 0: a whole
+/// number of device pixels at every DPI.
+fn whole(length: i32) -> i32 {
+    let baseline = dimension_to_i32(BASELINE_DPI);
+    length / baseline * baseline
+}
+
+/// How far a window reaches, in logical pixels: 32 767 device pixels, the
+/// most that Windows keeps of a place.
+fn reach(dpi: u32) -> i32 {
+    let dpi = if dpi == 0 { BASELINE_DPI } else { dpi };
+    dimension_to_i32((32_767 / dpi).max(1) * BASELINE_DPI)
+}
+
+/// How finely the content host moves of a container that is scrolled inside
+/// `depth` others that are too long to be one window: each adds up to two
+/// steps to how far from its host's start what is in view may be. An eighth
+/// each time: together they stay below 2.8 of the first.
+fn step_at(dpi: u32, depth: u8) -> i32 {
+    whole(base_step(dpi) >> (3 * u32::from(depth.min(8)))).max(dimension_to_i32(BASELINE_DPI))
+}
+
+/// Of a container's window on one axis: how much of the container's start it
+/// leaves out, and how long it is, for one `length` long that lies `start`
+/// from where its parent's content host begins.
+///
+/// One that is not `long` is its window. A cut end is out of sight: what is
+/// in view begins half a step from the parent's base, or at the start.
+fn part(start: i32, length: i32, long: bool, reach: i32) -> (i32, i32) {
+    if !long {
+        return (0, length);
+    }
+    let cut = whole(start.saturating_neg().clamp(0, length));
+    let from = start.saturating_add(cut).max(0);
+    (cut, (length - cut).min(reach.saturating_sub(from)).max(0))
+}
+
+/// The part of a container that its window is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Part {
+    /// How far from the container's start its window begins, a whole number
+    /// of device pixels.
+    cut: Point,
+    /// How large its window is.
+    size: Size,
+    /// How many scrolled containers too long for a window are around it, on
+    /// each axis, one that is a window by itself starting anew.
+    depth: [u8; 2],
 }
 
 /// Where a content host begins that is scrolled `from` pixels past its
@@ -82,13 +136,18 @@ pub(crate) struct ScrollState {
     host_sizes: HashMap<NodeId, Size>,
     /// How far past its origin each content host begins, unless it is there.
     bases: HashMap<NodeId, Point>,
+    /// The part of each container that its window is, where that is not all
+    /// of it, or what is around it matters ([`Part::depth`]).
+    parts: HashMap<NodeId, Part>,
+    /// The `depth` of what lies in each container, unless it is 0.
+    depths: HashMap<NodeId, [u8; 2]>,
     /// The window's DPI: offsets and extents are logical, and are converted
     /// to device pixels where the content host is moved (`native::dpi`).
     dpi: u32,
 }
 
 impl ScrollState {
-    /// Records the window's DPI, which [`Self::apply`] converts by.
+    /// Records the window's DPI, which [`Self::host`] converts by.
     pub(crate) const fn set_dpi(&mut self, dpi: u32) {
         self.dpi = dpi;
     }
@@ -147,6 +206,8 @@ impl ScrollState {
             if !still_present(*id) {
                 self.offsets.remove(id);
                 self.bases.remove(id);
+                self.parts.remove(id);
+                self.depths.remove(id);
                 continue;
             }
             let range = self.range(*id);
@@ -177,6 +238,28 @@ impl ScrollState {
         self.bases.get(&id).copied().unwrap_or_default()
     }
 
+    /// The part of the container `id` that its window is to be, which lies at
+    /// `rect` from where the content host of `parent` begins: a rectangle
+    /// from there, too. [`Self::settle`] places what is in it by the same.
+    pub(crate) fn place(&mut self, id: NodeId, parent: Option<NodeId>, rect: Rect) -> Rect {
+        let around = parent.and_then(|parent| self.depths.get(&parent)).copied();
+        let around = around.unwrap_or_default();
+        // One no longer than this cannot be out of reach by itself.
+        let (short, reach) = (base_step(self.dpi) / 2, reach(self.dpi));
+        let long = [rect.width > short, rect.height > short];
+        let (left, width) = part(rect.x, rect.width, long[0], reach);
+        let (top, height) = part(rect.y, rect.height, long[1], reach);
+        let size = Rect::new(0, 0, width, height).size();
+        let depth = [0, 1].map(|axis: usize| if long[axis] { around[axis] } else { 0 });
+        let part = Part { cut: Point::new(left, top), size, depth };
+        if size == rect.size() && depth == [0, 0] {
+            self.parts.remove(&id);
+        } else {
+            self.parts.insert(id, part);
+        }
+        Rect::new(rect.x.saturating_add(left), rect.y.saturating_add(top), width, height)
+    }
+
     /// Puts `id` at `offset`, clamped to its scroll range, and reports
     /// whether the offset actually changed.
     ///
@@ -200,82 +283,89 @@ impl ScrollState {
 
     /// The size the content host should be given for `id`: that of what it
     /// holds from its base on, as far as a window reaches, never smaller than
-    /// the viewport it sits in.
+    /// the window it sits in, `part`.
     ///
     /// Falling back to the viewport rectangle when no content size was
     /// recorded keeps a container that has not been measured yet from
     /// collapsing its children to nothing.
-    fn content_extent(&self, id: NodeId, viewport: Rect) -> (i32, i32) {
-        let viewport_size = viewport.size();
-        let content = self.host_sizes.get(&id).copied().unwrap_or(viewport_size);
-        let (base, reach) = (self.base(id), 4 * base_step(self.dpi));
-        let extent = |content, base, viewport| {
+    fn content_extent(&self, id: NodeId, viewport: Rect, part: Part) -> (i32, i32) {
+        let content = self.host_sizes.get(&id).copied().unwrap_or_else(|| viewport.size());
+        let (base, reach) = (self.base(id), reach(self.dpi));
+        let extent = |content, base, window| {
             let left = dimension_to_i32(content).saturating_sub(base).min(reach);
-            left.max(dimension_to_i32(viewport))
+            left.max(dimension_to_i32(window))
         };
         (
-            extent(content.width, base.x, viewport_size.width),
-            extent(content.height, base.y, viewport_size.height),
+            extent(content.width, base.x, part.size.width),
+            extent(content.height, base.y, part.size.height),
         )
     }
 
-    /// Applies `id`'s scroll offset to its native content host.
+    /// Settles where the content host of the container `id`, laid out as large
+    /// as `viewport`, begins now ([`Self::base`]).
     ///
-    /// Only the content host moves; the viewport stays exactly where layout
-    /// put it. That is what makes a scroll invisible to the rest of the
-    /// framework.
-    ///
-    /// Reports whether the host now begins elsewhere, in which case the
-    /// caller places the container's children again.
+    /// Reports whether that is elsewhere, or what is in it is placed by
+    /// another step, in which case the caller places the container's children
+    /// again.
     #[must_use]
-    pub(crate) fn apply(
-        &mut self,
-        id: NodeId,
-        registry: &NativeObjectRegistry,
-        viewport: Rect,
-    ) -> bool {
-        let Some(NativeObject::Container { content, .. }) = registry.get(id) else {
-            return false;
-        };
+    pub(crate) fn settle(&mut self, id: NodeId, viewport: Rect) -> bool {
+        let part = self.part(id, viewport);
         let shift = self.offset(id).shift(self.origin(id));
-        let (before, step) = (self.base(id), base_step(self.dpi));
+        let before = self.base(id);
+        // Counted from where its window begins.
+        let near = |before: i32, cut: i32, shift: i32, depth| {
+            let before = before.saturating_sub(cut).max(0);
+            cut.saturating_add(base_near(before, shift.saturating_neg(), step_at(self.dpi, depth)))
+        };
         let base = Point::new(
-            base_near(before.x, shift.x.saturating_neg(), step),
-            base_near(before.y, shift.y.saturating_neg(), step),
+            near(before.x, part.cut.x, shift.x, part.depth[0]),
+            near(before.y, part.cut.y, shift.y, part.depth[1]),
         );
+        let range = self.range(id);
+        let scrolls = [range.width > 0, range.height > 0];
+        let inside =
+            [0, 1].map(|axis: usize| part.depth[axis].saturating_add(u8::from(scrolls[axis])));
+        let around =
+            if inside == [0, 0] { self.depths.remove(&id) } else { self.depths.insert(id, inside) };
         if base == Point::default() {
             self.bases.remove(&id);
         } else {
             self.bases.insert(id, base);
         }
-        let shift = Point::new(shift.x.saturating_add(base.x), shift.y.saturating_add(base.y));
-        let (width, height) = self.content_extent(id, viewport);
-        let to_device = |value: i32| super::super::dpi::to_device(value, self.dpi);
-        let (x, y, width, height) =
-            (to_device(shift.x), to_device(shift.y), to_device(width), to_device(height));
+        base != before || around.unwrap_or_default() != inside
+    }
 
-        // SAFETY: `content` is a live HWND owned by this node's registry
-        // entry (matched above); a null `hWndInsertAfter` combined with
-        // `SWP_NOZORDER` is the documented way to leave z-order untouched,
-        // so no window-handle argument beyond `*content` itself is
-        // dereferenced by this call.
-        let moved = unsafe {
-            SetWindowPos(
-                *content,
-                std::ptr::null_mut(),
-                x,
-                y,
-                width,
-                height,
-                SWP_NOACTIVATE | SWP_NOZORDER,
-            )
-        } != 0;
-        // Best effort: a failed reposition leaves the content host where it
-        // was, so the container shows a stale scroll position until the next
-        // scroll or relayout — degraded, but not incorrect, and there is no
-        // caller that could act on the failure.
-        best_effort(moved, "SetWindowPos(scroll content)", "the viewport shows a stale offset");
-        base != before
+    /// The part of the container `id` that its window is: all of it, unless
+    /// [`Self::place`] said otherwise.
+    fn part(&self, id: NodeId, viewport: Rect) -> Part {
+        let all = || Part { cut: Point::default(), size: viewport.size(), depth: [0, 0] };
+        self.parts.get(&id).copied().unwrap_or_else(all)
+    }
+
+    /// How large the window of the container `id` is, laid out as large as
+    /// `viewport` ([`Self::place`]).
+    pub(crate) fn window_size(&self, id: NodeId, viewport: Rect) -> Size {
+        self.part(id, viewport).size
+    }
+
+    /// Where `id`'s content host is to be in its window, in device pixels, by
+    /// how far it is scrolled and where it begins ([`Self::settle`]).
+    ///
+    /// Only the content host moves; the viewport, laid out as large as
+    /// `viewport`, stays exactly where it is ([`Self::place`]). That is what
+    /// makes a scroll invisible to the rest of the framework.
+    pub(crate) fn host(&self, id: NodeId, viewport: Rect) -> Rect {
+        let part = self.part(id, viewport);
+        let (shift, base) = (self.offset(id).shift(self.origin(id)), self.base(id));
+        let from_window = |shift: i32, base: i32, cut: i32| shift.saturating_add(base - cut);
+        let (width, height) = self.content_extent(id, viewport, part);
+        let to_device = |value: i32| super::super::dpi::to_device(value, self.dpi);
+        Rect::new(
+            to_device(from_window(shift.x, base.x, part.cut.x)),
+            to_device(from_window(shift.y, base.y, part.cut.y)),
+            to_device(width),
+            to_device(height),
+        )
     }
 }
 
@@ -287,6 +377,40 @@ mod tests {
         let mut state = ScrollState::default();
         state.adopt_layout(HashMap::from([(id, range)]), |_| true);
         state
+    }
+
+    /// A long container's window begins and ends out of sight, on a whole
+    /// device pixel, and where 16 bits reach, wherever its container is
+    /// scrolled to and however many are around it; a short one is its window.
+    #[test]
+    fn the_part_of_a_container_that_is_its_window_holds_what_is_in_view() {
+        for dpi in [0, 96, 120, 144, 168, 192, 288, 384, 480] {
+            let reach = reach(dpi);
+            let device = |value| super::super::super::dpi::to_device(value, dpi);
+            assert!(device(reach) <= i32::from(i16::MAX), "{dpi}");
+            assert_eq!(part(-90_000, 300, false, reach), (0, 300), "a short one is its window");
+            assert_eq!(part(20, 3_000, true, reach), (0, 3_000), "and one that all is near");
+            // What is in view begins no further than this from a host's start,
+            // the steps of all that is around it together.
+            let steps = (0..8).map(|depth| 2 * step_at(dpi, depth)).sum::<i32>();
+            // As tall a screen as there is, in device pixels.
+            let screen = 8_192 / device(96).max(1) * 96;
+            assert!(steps + screen <= reach, "{dpi}: {steps} and {screen} are past {reach}");
+            for length in [5_000, 40_000, 2_000_000] {
+                for start in (-length - 500..steps).step_by(977) {
+                    let (cut, long) = part(start, length, true, reach);
+                    assert_eq!(cut % 96, 0, "a whole number of device pixels");
+                    assert!((0..=length).contains(&cut) && long >= 0 && cut + long <= length);
+                    assert!(long <= reach, "{dpi}: {length} at {start}: a window {long} long");
+                    assert!(device(start + cut) + device(long) <= i32::from(i16::MAX));
+                    // It leaves out nothing between the host's start and what
+                    // is in view.
+                    let (from, to) = (start.max(0), (start + length).min(steps + screen));
+                    let there = start + cut <= from && start + cut + long >= to;
+                    assert!(to <= from || there, "{dpi}: {length} at {start}: {cut}, {long}");
+                }
+            }
+        }
     }
 
     /// Whatever is in view is placed where 16 bits reach, at every scale,

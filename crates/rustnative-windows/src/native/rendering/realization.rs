@@ -41,8 +41,8 @@ use windows_sys::Win32::Foundation::{HWND, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::HFONT;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GA_PARENT, GW_HWNDPREV, GWL_STYLE, GetAncestor, GetParent, GetWindow, GetWindowLongPtrW,
-    HWND_TOP, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SendMessageW, SetParent, SetWindowPos, ShowWindow, WM_GETFONT, WM_SETFONT, WS_VISIBLE,
+    HWND_TOP, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetParent,
+    SetWindowPos, ShowWindow, WM_GETFONT, WM_SETFONT, WS_VISIBLE,
 };
 
 use super::super::measure::WindowsIntrinsicMeasurer;
@@ -56,11 +56,32 @@ use super::super::win32::{best_effort, informational};
 use super::accessibility::AccessibilityBridge;
 use super::animated::AnimatedOverrides;
 use super::controls;
+use super::placing::{HeldDrawing, put, put_all};
 use super::pool::ControlPool;
 use super::scrolling::{ScrollState, dimension_to_u32};
 use super::styling::{ControlStyle, StyleCache};
 use super::virtual_list::VirtualLists;
 use crate::Error;
+
+/// Where a node's window is to be ([`Renderer::place_node`]).
+struct Placed {
+    hwnd: HWND,
+    /// In device pixels, from where its parent's content host begins; none if
+    /// it is there.
+    to: Option<Rect>,
+    /// Whether its window is another part of its container now.
+    reshaped: bool,
+    /// All of a container, in logical pixels.
+    content: Option<Rect>,
+    /// A list box that is to be moved and shows none of its entries yet.
+    unseen_list: Option<HWND>,
+}
+
+impl Placed {
+    fn to_move(&self) -> Option<(HWND, Rect)> {
+        Some((self.hwnd, self.to?))
+    }
+}
 
 /// Reconciles one window's native Win32 objects against the framework's
 /// declarative tree.
@@ -86,6 +107,11 @@ pub(crate) struct Renderer {
     /// relayout cost 4–10 ms a click on a form of forty rows (`PLAN.md`
     /// Milestone 42's input-latency budget).
     positioned: HashMap<NodeId, (isize, Rect)>,
+    /// Where each container's content host was last moved to, in device
+    /// pixels, with the host and how large the window around it was: a
+    /// scroll that moves two thousand containers moves none of what is
+    /// inside each.
+    hosted: HashMap<NodeId, (isize, Rect, Size)>,
     /// Per-frame animated values — see `rendering::animated`.
     animated: AnimatedOverrides,
     /// Transitions the last render or layout pass found, waiting for
@@ -166,6 +192,7 @@ impl Renderer {
             keyboard_moved: false,
             layout: HashMap::new(),
             positioned: HashMap::new(),
+            hosted: HashMap::new(),
             animated: AnimatedOverrides::default(),
             pending_transitions: Vec::new(),
             matched: Vec::new(),
@@ -399,6 +426,7 @@ impl Renderer {
         // positions given to its children are read.
         for id in self.direction.apply(window, &self.snapshot, &self.registry) {
             self.positioned.remove(&id);
+            self.hosted.remove(&id);
             changed.insert(id);
         }
 
@@ -467,6 +495,7 @@ impl Renderer {
         if self.scale_dpi != dpi {
             self.scale_dpi = dpi;
             self.positioned.clear();
+            self.hosted.clear();
             if self.styles.set_dpi(dpi) {
                 for node in self.snapshot.nodes().cloned().collect::<Vec<_>>() {
                     self.apply_control_style(&node);
@@ -546,11 +575,43 @@ impl Renderer {
     /// Puts the content host of the container `id`, laid out at `rect`, where
     /// it is scrolled to, and its children again if it begins elsewhere now.
     fn place_content(&mut self, id: NodeId, rect: Rect) {
-        if self.scroll.apply(id, &self.registry, rect) {
-            for child in self.snapshot.child_ids(id).to_vec() {
-                self.position_node(child);
+        let Some(NativeObject::Container { viewport, content }) = self.registry.get(id) else {
+            return;
+        };
+        let (viewport, content) = (*viewport, *content);
+        let elsewhere = self.scroll.settle(id, rect);
+        // Nobody sees the host at its new place and its children not.
+        let held = elsewhere.then(|| HeldDrawing::of(viewport));
+        let (host, around) = (self.scroll.host(id, rect), self.scroll.window_size(id, rect));
+        let to = (content as isize, host, around);
+        if self.hosted.get(&id) != Some(&to) {
+            let moved = put(content, host);
+            if moved {
+                self.hosted.insert(id, to);
+            } else {
+                self.hosted.remove(&id);
+            }
+            // Best effort: a failed reposition leaves the content host where
+            // it was, so the container shows a stale scroll position until the
+            // next scroll or relayout — degraded, but not incorrect, and there
+            // is no caller that could act on the failure.
+            best_effort(moved, "SetWindowPos(scroll content)", "the viewport shows a stale offset");
+        }
+        if elsewhere {
+            let children = self.snapshot.child_ids(id).to_vec();
+            let placed: Vec<_> = children
+                .into_iter()
+                .filter_map(|child| Some((child, self.place_node(child)?)))
+                .collect();
+            let windows: Vec<_> =
+                placed.iter().filter_map(|(_, placed)| placed.to_move()).collect();
+            let moved = put_all(&windows);
+            best_effort(moved, "SetWindowPos(layout)", "a control keeps its previous geometry");
+            for (child, placed) in placed {
+                self.follow(child, &placed);
             }
         }
+        drop(held);
     }
 
     /// Recomputes every virtual list's visible range from where it is now
@@ -927,6 +988,7 @@ impl Renderer {
         self.removed_nodes.push(id);
         self.layout.remove(&id);
         self.positioned.remove(&id);
+        self.hosted.remove(&id);
         self.mapped.remove(&id);
         self.styles.forget(id)
     }
@@ -1109,13 +1171,24 @@ impl Renderer {
         );
     }
 
+    /// Moves the window of `id` to where it is laid out, and what is in it.
     fn position_node(&mut self, id: NodeId) {
-        let Some(object) = self.registry.get(id) else {
-            return;
-        };
-        let Some(rect) = self.layout.get(&id).copied() else {
-            return;
-        };
+        let Some(placed) = self.place_node(id) else { return };
+        if let Some((hwnd, to)) = placed.to_move() {
+            // Best effort: the control keeps its previous geometry until the
+            // next layout pass, and there is no caller that could act on a
+            // single control failing to move.
+            let moved = put(hwnd, to);
+            best_effort(moved, "SetWindowPos(layout)", "the control keeps its previous geometry");
+        }
+        self.follow(id, &placed);
+    }
+
+    /// Works out where the window of `id` is to be, for the caller to move it
+    /// there and then have the rest [`follow`](Self::follow).
+    fn place_node(&mut self, id: NodeId) -> Option<Placed> {
+        let object = self.registry.get(id)?;
+        let rect = self.layout.get(&id).copied()?;
         // Whatever is animating this node wins over the laid-out geometry
         // until its animation ends (see `rendering::animated`).
         let rect = self.animated.rect_for(id, rect);
@@ -1129,55 +1202,54 @@ impl Renderer {
             rect.width,
             rect.height,
         );
-        let placed = (object.hwnd() as isize, rect);
-        let device = crate::native::dpi::rect_to_device(rect, self.scale_dpi);
-        if self.positioned.insert(id, placed) == Some(placed) {
-            if object.content_hwnd().is_some() {
-                self.place_content(id, rect);
-            }
-            return;
-        }
-
-        let list = match object {
-            super::super::registry::NativeObject::Control { hwnd, tag: "listbox", .. } => {
-                Some(*hwnd).filter(|list| super::native_controls::shows_no_entry(*list))
-            }
-            _ => None,
+        let dpi = self.scale_dpi;
+        let container = object.content_hwnd().is_some();
+        // A container's window is the part of it that is near.
+        let (window, reshaped) = if container {
+            let window = self.scroll.place(id, parent, rect);
+            let all = crate::native::dpi::rect_to_device(rect, dpi);
+            let at = crate::native::dpi::rect_to_device(window, dpi);
+            (window, super::shape::set_box(object.hwnd(), all, at))
+        } else {
+            (rect, false)
         };
         // The layout engine always returns rectangles relative to the native
         // parent. Scrolling is deliberately NOT part of those rectangles;
         // see `super::scrolling`.
-        // SAFETY: `object.hwnd()` is a live HWND owned by this renderer's
-        // registry; a null `hWndInsertAfter` with `SWP_NOZORDER` leaves
-        // z-order untouched, per its documented contract.
-        let moved = unsafe {
-            SetWindowPos(
-                object.hwnd(),
-                std::ptr::null_mut(),
-                device.x,
-                device.y,
-                device.width,
-                device.height,
-                SWP_NOACTIVATE | SWP_NOZORDER,
-            )
-        } != 0;
-        // Best effort: the control keeps its previous geometry until the
-        // next layout pass, and there is no caller that could act on a
-        // single control failing to move.
-        best_effort(moved, "SetWindowPos(layout)", "the control keeps its previous geometry");
-        if let Some(list) = list {
+        let placed = (object.hwnd() as isize, window);
+        let moves = self.positioned.insert(id, placed) != Some(placed);
+        let unseen_list = match object {
+            NativeObject::Control { hwnd, tag: "listbox", .. } if moves => {
+                Some(*hwnd).filter(|list| super::native_controls::shows_no_entry(*list))
+            }
+            _ => None,
+        };
+        Some(Placed {
+            hwnd: object.hwnd(),
+            to: moves.then(|| crate::native::dpi::rect_to_device(window, dpi)),
+            reshaped,
+            content: container.then_some(rect),
+            unseen_list,
+        })
+    }
+
+    /// Has what depends on the window of `id` follow it to where it was
+    /// `placed`: its frame, the window beside it, and what is in it.
+    fn follow(&mut self, id: NodeId, placed: &Placed) {
+        // Another part of it may be in the same place.
+        if placed.reshaped {
+            super::shape::redraw(placed.hwnd);
+        }
+        if let Some(list) = placed.unseen_list {
             super::native_controls::show_chosen(list);
         }
-        if let super::super::registry::NativeObject::Control {
-            hwnd,
-            companion: Some(companion),
-            ..
-        } = object
+        if placed.to.is_some()
+            && let Some(NativeObject::Control { hwnd, companion: Some(companion), .. }) =
+                self.registry.get(id)
         {
             super::native_controls::realign(*hwnd, *companion);
         }
-
-        if object.content_hwnd().is_some() {
+        if let Some(rect) = placed.content {
             self.place_content(id, rect);
         }
     }

@@ -31,6 +31,8 @@ mod dpi_integration;
 mod ear;
 pub(crate) mod embed;
 #[cfg(test)]
+mod far_content_integration;
+#[cfg(test)]
 mod focus_back_integration;
 pub(crate) mod foreign;
 pub(crate) mod graphics;

@@ -7,13 +7,14 @@
 //!   provider whose `HostRawElementProvider` is the window's default proxy,
 //!   so UI Automation merges the two: this provider's answers where the
 //!   portable model says something, the native control's everywhere else.
-//! - [`HostProvider`] — the same, for a node that also has virtual elements.
-//!   It is additionally a fragment root, whose fragment children are those
-//!   elements. (It is a separate type rather than a mode of `NodeProvider`
-//!   because UI Automation decides how to navigate an element by which
-//!   interfaces it *has*: a window-backed provider that claims to be a
-//!   fragment root is navigated through its fragments instead of its child
-//!   windows, which would hide an ordinary container's children.)
+//! - [`HostProvider`] — the same, for a container and for a node that also has
+//!   virtual elements. It is additionally a fragment root, whose fragment
+//!   children are those elements; with none, UI Automation goes on to the
+//!   windows in it. (It is a separate type rather than a mode of
+//!   `NodeProvider` because UI Automation decides what to ask of an element by
+//!   which interfaces it *has*: where an element is, it asks a fragment
+//!   alone, and of a container longer than a window reaches, Windows knows
+//!   only the part that its window is.)
 //! - [`ElementProvider`] — a virtual element: a fragment with no window of
 //!   its own, positioned by its bounds inside its node.
 //! - [`StructureProvider`] — a window that realizes no node of its own: a
@@ -38,6 +39,7 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::core::{IUnknown, Result};
 
+use super::super::dpi::cut_on_screen;
 use super::patterns;
 use super::properties::value;
 use super::target::{Target, invalid_operation};
@@ -234,8 +236,16 @@ mod com {
                 "IRawElementProviderFragment::BoundingRectangle",
                 self.target.window,
                 || {
-                    // Likewise supplied by the host window.
-                    Ok(UiaRect::default())
+                    // Likewise supplied by the host window, unless that is a
+                    // part of the node alone.
+                    let all =
+                        cut_on_screen(self.target.hwnd as windows_sys::Win32::Foundation::HWND);
+                    Ok(all.map_or_else(UiaRect::default, |all| UiaRect {
+                        left: all.x.into(),
+                        top: all.y.into(),
+                        width: all.width.into(),
+                        height: all.height.into(),
+                    }))
                 },
             )
         }

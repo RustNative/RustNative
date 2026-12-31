@@ -481,8 +481,11 @@ fn provider_for(
     let object = renderer.registry.get(node)?;
     let hwnd = if is_field { object.field_hwnd()? } else { object.told_hwnd() } as usize;
     let shown = renderer.snapshot.get(node)?;
-    // Its elements are the node's own.
-    let host = !is_field && !shown.accessibility.elements().is_empty();
+    // Every container, as only a fragment is asked where it is: Windows knows
+    // no more of a long one than the part its window is. Elements are the
+    // node's own, not its field's.
+    let host = !is_field
+        && (object.content_hwnd().is_some() || !shown.accessibility.elements().is_empty());
     let over = is_field || subclass::keeps_proxy(shown.kind, shown.control.as_ref());
     let uia = renderer.accessibility.uia_mut();
     let cache = if is_field { &mut uia.fields } else { &mut uia.nodes };

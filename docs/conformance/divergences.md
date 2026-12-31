@@ -138,6 +138,12 @@ What the suites accept from more than one backend, and why:
   without a pointer on GTK, Windows and Android, so only headless
   (`a_click_scrolls_nothing`) and the terminal (`a_press_scrolls_nothing`)
   have a test of it, their own. That is owed work, with a line in OWED.md.
+- **One control on Windows is seen as far as 32 767 device pixels down it.**
+  Windows keeps the place of a window in 16 bits. A container of any length is
+  shown wherever it is scrolled to, but a single label, field, drawing or image
+  that is longer stands still when it is scrolled past that, and its end is not
+  seen; no other host does that. No suite has one that long. That is owed work,
+  with a line in OWED.md.
 - **A paste or a composition is one change on a native field.** The
   component receives the field's whole new value in `Event::TextChanged`,
   not one change per character.

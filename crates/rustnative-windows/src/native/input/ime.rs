@@ -27,7 +27,7 @@ use windows_sys::Win32::UI::Input::Ime::{
     ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow, NI_COMPOSITIONSTR,
 };
 
-use super::super::dpi::rect_to_device;
+use super::super::dpi::in_window;
 use super::super::registry::NativeObject;
 use super::super::runtime::Runtime;
 use super::super::win32::{best_effort, ignored_by_contract};
@@ -113,7 +113,7 @@ fn place(runtime: &Runtime, node: NodeId) {
     let window = object.content_hwnd().unwrap_or_else(|| object.hwnd());
     // A node that has not said gets its corner.
     let area = runtime.input.carets.get(&node).copied().unwrap_or(Rect::new(0, 0, 0, 0));
-    let area = rect_to_device(area, runtime.renderer.scale_dpi());
+    let Some(area) = in_window(&runtime.renderer, node, area) else { return };
     let mut corner = POINT { x: area.x, y: area.y };
     if window != object.hwnd() {
         // SAFETY: both are live windows of this node, `corner` a valid point.

@@ -24,6 +24,7 @@ use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 
 use super::rendering::Renderer;
+use super::rendering::shape::{box_of, cut_box};
 use super::util::{client_to_screen, screen_to_client};
 
 /// The baseline DPI a logical pixel is defined at.
@@ -155,16 +156,38 @@ pub(crate) fn rect_to_device(rect: Rect, dpi: u32) -> Rect {
 /// virtual elements are in. The only way from one to the other, as a site
 /// that converted for itself forgot the scale (drops and UI Automation did).
 pub(crate) fn node_point(renderer: &Renderer, node: NodeId, screen: POINT) -> Option<Point> {
-    let point = screen_to_client(renderer.registry.get(node)?.hwnd(), screen)?;
+    let hwnd = renderer.registry.get(node)?.hwnd();
+    let (point, all) = (screen_to_client(hwnd, screen)?, box_of(hwnd)?);
     let dpi = renderer.scale_dpi();
-    Some(Point::new(to_logical(point.x, dpi), to_logical(point.y, dpi)))
+    let (x, y) = (point.x.saturating_sub(all.left), point.y.saturating_sub(all.top));
+    Some(Point::new(to_logical(x, dpi), to_logical(y, dpi)))
+}
+
+/// `area` of `node`, in its own logical coordinates, as device pixels in those
+/// of its window, which may be a part of it (`rendering::shape::box_of`).
+pub(crate) fn in_window(renderer: &Renderer, node: NodeId, area: Rect) -> Option<Rect> {
+    let all = box_of(renderer.registry.get(node)?.hwnd())?;
+    let area = rect_to_device(area, renderer.scale_dpi());
+    let (x, y) = (area.x.saturating_add(all.left), area.y.saturating_add(all.top));
+    Some(Rect::new(x, y, area.width, area.height))
 }
 
 /// The way back: `area` of `node` as device pixels on the screen. In a
 /// mirrored window the corners change sides, so both are converted.
 pub(crate) fn on_screen(renderer: &Renderer, node: NodeId, area: Rect) -> Option<Rect> {
-    let hwnd = renderer.registry.get(node)?.hwnd();
-    let area = rect_to_device(area, renderer.scale_dpi());
+    screen_rect(renderer.registry.get(node)?.hwnd(), in_window(renderer, node, area)?)
+}
+
+/// Where all of the container on `hwnd` is on the screen, if its window is
+/// only a part of it: what Windows says of the window is not that.
+pub(crate) fn cut_on_screen(hwnd: HWND) -> Option<Rect> {
+    let all = cut_box(hwnd)?;
+    let (width, height) = (all.right - all.left, all.bottom - all.top);
+    screen_rect(hwnd, Rect::new(all.left, all.top, width, height))
+}
+
+/// `area` of the window `hwnd` on the screen, both in device pixels.
+fn screen_rect(hwnd: HWND, area: Rect) -> Option<Rect> {
     let far = (area.x.saturating_add(area.width), area.y.saturating_add(area.height));
     let one = client_to_screen(hwnd, POINT { x: area.x, y: area.y })?;
     let other = client_to_screen(hwnd, POINT { x: far.0, y: far.1 })?;

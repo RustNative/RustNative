@@ -28,6 +28,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::graphics::canvas;
 use super::rendering::Renderer;
+use super::rendering::shape::box_of;
 use super::runtime::Runtime;
 use super::util::{
     client_rect, client_to_screen, destroy_window, is_window, module_instance, post, wide,
@@ -49,6 +50,8 @@ pub(crate) struct WindowsInspect<'a> {
     pub(crate) renderer: &'a Renderer,
 }
 
+/// Where the node on `hwnd` is in the window around it: all of it, also of a
+/// container whose window is a part of it.
 fn parent_rect(hwnd: HWND) -> Option<[i32; 4]> {
     let rect = window_rect(hwnd)?;
     let mut points = [POINT { x: rect.left, y: rect.top }, POINT { x: rect.right, y: rect.bottom }];
@@ -56,7 +59,11 @@ fn parent_rect(hwnd: HWND) -> Option<[i32; 4]> {
     // null, which maps to screen coordinates); `points` holds the two
     // points the count names.
     unsafe { MapWindowPoints(std::ptr::null_mut(), GetParent(hwnd), points.as_mut_ptr(), 2) };
-    Some([points[0].x, points[0].y, points[1].x - points[0].x, points[1].y - points[0].y])
+    let (all, window) = (box_of(hwnd)?, client_rect(hwnd)?);
+    let (before, above) = (all.left - window.left, all.top - window.top);
+    let (after, below) = (all.right - window.right, all.bottom - window.bottom);
+    let (left, top) = (points[0].x + before, points[0].y + above);
+    Some([left, top, points[1].x + after - left, points[1].y + below - top])
 }
 
 impl WindowsInspect<'_> {

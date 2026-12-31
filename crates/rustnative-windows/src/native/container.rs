@@ -110,7 +110,7 @@ fn container_proc_impl(delivered: &Delivered) -> LRESULT {
             // own, which this call only reads.
             let filled = unsafe { FillRect(hdc, &raw const client, brush) } != 0;
             best_effort(filled, "FillRect", "the container is left unpainted for one frame");
-            super::rendering::shape::paint_border(hwnd, hdc, &client);
+            super::rendering::shape::paint_border(hwnd, hdc);
             // Non-zero tells Win32 the background is erased and it must not
             // erase it again with the class brush.
             1

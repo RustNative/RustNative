@@ -68,14 +68,13 @@
 
 use std::cell::Cell;
 
-use rustnative_core::{Application, ServiceError, WindowId};
+use rustnative_core::{Application, Rect, ServiceError, WindowId};
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    MSG, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
-};
+use windows_sys::Win32::UI::WindowsAndMessaging::MSG;
 
 use super::app::OleApartment;
 use super::message_loop::register_window_classes;
+use super::rendering::placing::put;
 use super::runtime::{Run, Stage};
 use super::util::{is_window, module_instance, post_quit};
 use super::win32::{best_effort, ignored_by_contract};
@@ -288,25 +287,8 @@ impl<'a> EmbeddedRoot<'a> {
     /// coordinates; the tree lays itself out to the new size.
     pub fn set_bounds(&self, x: i32, y: i32, width: i32, height: i32) {
         let Some(hwnd) = self.host.primary() else { return };
-        // SAFETY: `hwnd` is the live root this value owns; a null
-        // insert-after with `SWP_NOZORDER` is documented as "keep the
-        // z-order".
-        let moved = unsafe {
-            SetWindowPos(
-                hwnd,
-                std::ptr::null_mut(),
-                x,
-                y,
-                width,
-                height,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            )
-        };
-        best_effort(
-            moved != 0,
-            "SetWindowPos(embedded root)",
-            "the root keeps its previous bounds",
-        );
+        let moved = put(hwnd, Rect::new(x, y, width, height));
+        best_effort(moved, "SetWindowPos(embedded root)", "the root keeps its previous bounds");
     }
 
     /// Offers a message from the host's loop; see
