@@ -8,12 +8,13 @@ use rustnative_core::{
     Application, CalendarDate, Component, Control, Event, Node, NodeId, Size, Window, WindowId,
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows_sys::Win32::UI::Controls::{EM_GETSEL, EM_REPLACESEL, EM_SETSEL, EM_UNDO};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_RIGHT, VK_SPACE, VK_UP,
+    IsWindowEnabled, VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_RIGHT, VK_SPACE, VK_UP,
 };
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CB_SHOWDROPDOWN, EVENT_OBJECT_SELECTION, EVENT_OBJECT_VALUECHANGE, LB_GETTOPINDEX,
     OBJID_CLIENT, WINEVENT_OUTOFCONTEXT, WM_CHAR, WM_CLEAR, WM_COPY, WM_CUT, WM_IME_CHAR,
@@ -86,6 +87,17 @@ fn field(harness: &NativeHarness, key: &str) -> HWND {
     harness.expect_control(WindowId::PRIMARY, key)
 }
 
+/// Whether the arrows of the number are there to be used.
+fn arrows_work(harness: &NativeHarness) -> bool {
+    let arrows = harness.with_runtime(WindowId::PRIMARY, |runtime| {
+        let number = runtime.renderer.registry.get(NodeId::from_key("number"));
+        number.expect("the number is there").told_hwnd()
+    });
+    assert_ne!(arrows, field(harness, "number"), "a window of their own");
+    // SAFETY: a live window of this thread.
+    unsafe { IsWindowEnabled(arrows) != 0 }
+}
+
 /// Types `text` over all of what `key` shows, with the keyboard there.
 fn type_over(harness: &mut NativeHarness, key: &str, text: &str) -> HWND {
     let hwnd = field(harness, key);
@@ -151,10 +163,11 @@ fn read_only_form(test: impl FnOnce(&mut NativeHarness, &RefCell<Vec<Event>>, &C
 
 /// Catches: a field that says it is read only and is not, for a person or for
 /// another program; one that no keyboard gets to, or in which nothing can be
-/// selected.
+/// selected; and a number that offers its arrows, which then do nothing.
 #[test]
 fn native_nothing_changes_a_field_that_is_read_only() {
     read_only_form(|harness, log, read_only| {
+        assert!(!arrows_work(harness), "arrows that change nothing");
         for key in FIELDS {
             let hwnd = field(harness, key);
             focus_window(hwnd);
@@ -181,6 +194,7 @@ fn native_nothing_changes_a_field_that_is_read_only() {
         }
         read_only.set(false);
         render(harness);
+        assert!(arrows_work(harness), "arrows for a number that can be written again");
         for key in FIELDS {
             type_over(harness, key, "43");
             assert!(!changes(log).is_empty(), "{key} can be written again");
@@ -418,24 +432,67 @@ fn native_nothing_changes_a_control_that_is_read_only() {
     }
 }
 
+thread_local! {
+    /// How many characters got to the control [`reaches`] watches.
+    static TYPED: Cell<u32> = const { Cell::new(0) };
+}
+
+unsafe extern "system" fn counts_typed(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    super::message_loop::guarded(
+        "test subclass",
+        hwnd,
+        // SAFETY: passes on what this procedure was called with.
+        || unsafe { DefSubclassProc(hwnd, message, wparam, lparam) },
+        || {
+            TYPED.set(TYPED.get() + u32::from(message == WM_CHAR));
+            // SAFETY: as above.
+            unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+        },
+    )
+}
+
+/// Whether any of `typed` gets to the control `key`. What Windows makes of one
+/// that does is written back at once, so that only a screen reader, or who looks
+/// closely, meets it.
+fn reaches(harness: &mut NativeHarness, key: &str, typed: &str) -> bool {
+    let hwnd = field(harness, key);
+    focus_window(hwnd);
+    harness.pump();
+    TYPED.set(0);
+    // SAFETY: a live window of this thread, and a procedure of the signature
+    // asked for, which is taken out below.
+    assert_ne!(unsafe { SetWindowSubclass(hwnd, Some(counts_typed), 1, 0) }, 0);
+    type_on(harness, hwnd, typed);
+    harness.pump();
+    // SAFETY: as above.
+    assert_ne!(unsafe { RemoveWindowSubclass(hwnd, Some(counts_typed), 1) }, 0);
+    TYPED.get() > 0
+}
+
 /// Catches: a list that is read only and cannot be looked through to its end,
-/// or keeps what was chosen in it; and a letter or a digit that chooses.
+/// or keeps what was chosen in it; and a letter or a digit that chooses, if only
+/// until the choice is taken back.
 #[test]
 fn native_a_list_that_is_read_only_is_looked_through() {
     let form = Others::new(());
     form.read_only.set(true);
-    let log = form.log.clone();
+    let (read_only, log) = (form.read_only.clone(), form.log.clone());
     let mut application = Application::new(form, Window::new("form", Size::new(320, 560)));
     // SAFETY: `application` outlives `harness`.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
     let harness = &mut harness;
-    for (key, typed) in [("select", "b"), ("list", "2"), ("date", "09")] {
+    let typed = [("select", "b"), ("list", "2"), ("date", "09")];
+    for (key, typed) in typed {
         let hwnd = field(harness, key);
-        focus_window(hwnd);
-        harness.pump();
         let before = state(hwnd, key);
-        type_on(harness, hwnd, typed);
-        harness.pump();
+        assert!(!reaches(harness, key, typed), "{key} gets {typed}");
         assert_eq!((told(&log), state(hwnd, key)), (0, before), "{key}");
     }
 
@@ -467,4 +524,10 @@ fn native_a_list_that_is_read_only_is_looked_through() {
     harness.pump();
     assert!(top(harness) > 50, "a click leaves it where it is");
     assert_eq!((told(&log), state(list, "list")), (0, "Some(0)".to_owned()));
+
+    read_only.set(false);
+    render(harness);
+    for (key, typed) in typed {
+        assert!(reaches(harness, key, typed), "{key} can be changed again");
+    }
 }
