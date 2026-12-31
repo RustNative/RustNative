@@ -32,6 +32,7 @@ use web_subtree::loaded::Loaded;
 use web_subtree::notes::{Notes, NotesProps};
 use web_subtree::pair::Pair;
 use web_subtree::place::Place;
+use web_subtree::rows::Rows;
 use web_subtree::spoken::Spoken;
 
 const TARGET: &str = "wasm32-unknown-unknown";
@@ -89,6 +90,9 @@ enum Kind {
         worker: bool,
     },
     Editor {
+        worker: bool,
+    },
+    Rows {
         worker: bool,
     },
     /// `dark`: the page provides that scheme around it.
@@ -178,6 +182,11 @@ impl Component for Host {
                     WasmSubtree::new,
                 )
             }
+            Kind::Rows { worker } => {
+                let props = WasmProps::new("web-subtree", "rows", ());
+                let props = if worker { props.in_worker() } else { props };
+                context.child_with_props::<WasmSubtree<Rows>, _>("subtree", props, WasmSubtree::new)
+            }
             Kind::Place { worker, dark } => {
                 if dark {
                     context.provide_env(&keys::COLOR_SCHEME, ColorScheme::Dark);
@@ -244,6 +253,7 @@ fn serve(module: Vec<u8>) -> String {
                 &at("editor"),
                 get(move || async move { page(Kind::Editor { worker }) }).public(),
             )
+            .route(&at("rows"), get(move || async move { page(Kind::Rows { worker }) }).public())
             .route(&at("place"), get(place(false)).public())
             .route(&at("dark-place"), get(place(true)).public());
         [false, true].into_iter().fold(app, |app, tells| {
@@ -770,5 +780,34 @@ fn the_hidden_field_stands_at_the_caret_a_subtree_names() {
                       return [field.x - box.x, field.y - box.y, field.height]; })()";
             assert_eq!(page.eval(at).unwrap(), serde_json::json!([caret, 5, 14]), "{path}: {text}");
         }
+    }
+}
+
+// Second pass, C1: a module's request for the keyboard was dropped, and the
+// arrow that made it scrolled the page as well.
+#[test]
+fn a_subtree_moves_the_keyboard_along_its_rows_in_a_browser() {
+    const NAME: &str = "a_subtree_moves_the_keyboard_along_its_rows_in_a_browser";
+    let Some(module) = module(NAME) else { return };
+    let Some(browser) = browser_with_or_skip(NAME, &["Input.dispatchKeyEvent"]) else { return };
+    let origin = serve(module);
+    for path in ["rows", "rows-in-worker"] {
+        let page = browser.page().unwrap();
+        page.goto(&format!("{origin}/{path}")).unwrap();
+        page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+        page.eval("addEventListener('keydown', (event) => { globalThis.last = event; })").unwrap();
+        page.focus("#i0-row-0").unwrap();
+        // Two at once: a worker's answer to the first is never drawn.
+        for _ in 0..2 {
+            page.press("ArrowDown").unwrap();
+            assert_eq!(page.eval("last.defaultPrevented").unwrap(), true, "{path}");
+        }
+        let at = "document.activeElement.id === 'i0-row-2'";
+        page.wait_until(at, WAIT).unwrap_or_else(|error| {
+            panic!("{path}: at {:?}: {error}", page.eval("document.activeElement.id"))
+        });
+        page.press("Enter").unwrap();
+        let clicked = "document.getElementById('i0-clicked').textContent === '[2]'";
+        page.wait_until(clicked, WAIT).unwrap();
     }
 }

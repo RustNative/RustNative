@@ -230,6 +230,7 @@ runs as JavaScript, so it holds the platform's words and not its error.
 | `vibrate` | Vibration | nothing |
 | `online` | `online`/`offline` | always online |
 | `capture_pointer`, `release_pointer` | pointer capture | the tree's input requests |
+| `focus` | moves the keyboard, unless the person has moved it since | the tree's input requests |
 | `set_caret_area` | where the input method shows its candidates | the tree's input requests |
 
 **What `store`, `db_put` and `cache_put` keep is the browser's, not the

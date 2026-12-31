@@ -6,8 +6,6 @@
 // It imports nothing: like a generated client module, it is called with the
 // runtime's own namespace, so both have the same `Island`.
 
-"use strict";
-
 const { max: maxOf, min: minOf } = Math;
 const json = JSON.stringify;
 
@@ -279,8 +277,10 @@ export default (rn) => {
     }
 
     realize() {
-      const { element, rules, carets } = this.latest ?? this.subtree.view(false);
+      const { element, rules, carets, focus } = this.latest ?? this.subtree.view(false);
       this.carets = new Map(carets);
+      // Once this view is in the page.
+      if (focus) queueMicrotask(() => this.goTo(...focus));
       this.latest = null;
       applySheet({ entries: () => rules || [] });
       return element;

@@ -591,6 +591,16 @@ let client = LiveConnect::to("wss://live.example.com")
     `Subtree` tell their host the caret; a component of your own that shows
     `LiveClient::now` gives it `Seen::carets` with
     `InputRequests::set_arrived_caret_area`, when they change.
+  - **Migration (second pass, C1).** A session can move the keyboard
+    (`InputRequests::focus`): `ServerFrame::Focus` is a new variant, sent once,
+    after the frame that shows the node, and an older client passes over it. A
+    client moves the keyboard if it is still where it was as the component
+    asked, so an answer that is late on a slow line takes it from nobody.
+    `RemoteView` and `Subtree` do this; a component of your own that shows
+    `LiveClient::now` gives `Seen::focus` to `InputRequests::focus_arrived`,
+    when its number is another. A browser sends as `key_down` also the keys that
+    go along a list or a tree of which one row takes the focus; while such a key
+    is held on, the next is sent when the last was answered.
   - **Migration (layer-solidity A51).** A `dom` frame names an image by its
     address in the application's image store instead of carrying it, where the
     server is mounted on one (`LiveServer::mount`, which says who can fetch

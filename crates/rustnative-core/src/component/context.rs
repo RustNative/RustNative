@@ -207,6 +207,22 @@ impl InputRequest {
         }
         carets.retain(|key, _| keys.node(key).is_some());
     }
+
+    /// The node `requests` ask the keyboard for, and the one that had it then,
+    /// by their wire keys, for the same peer: it moves its keyboard there if it
+    /// is still where it was.
+    #[must_use]
+    pub fn focus_of(
+        requests: &[Self],
+        keys: &crate::wire::WireKeys,
+    ) -> Option<(String, Option<String>)> {
+        requests.iter().rev().find_map(|request| match request {
+            Self::Focus { node, from } => {
+                Some((keys.key_of(*node), from.map(|from| keys.key_of(from))))
+            }
+            _ => None,
+        })
+    }
 }
 
 /// A component's handle for requesting pointer capture and answering drag
@@ -335,6 +351,13 @@ impl InputRequests {
     /// [`AccessibilityInfo::focusable`]: crate::AccessibilityInfo::focusable
     pub fn focus(&self, key: impl AsRef<str>) {
         let node = self.global(key.as_ref());
+        self.sink.borrow_mut().push_back(InputRequest::Focus { node, from: None });
+    }
+
+    /// [`Self::focus`] for a node of a tree that this component read off a wire
+    /// and shows, by the key it arrived under.
+    pub fn focus_arrived(&self, key: &str) {
+        let node = crate::wire::wire_id(key).below(self.owner);
         self.sink.borrow_mut().push_back(InputRequest::Focus { node, from: None });
     }
 

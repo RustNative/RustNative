@@ -716,6 +716,17 @@ pub enum ServerFrame {
         /// height.
         area: (i32, i32, i32, i32),
     },
+    /// A component asks for the keyboard at a node of its own
+    /// ([`rustnative_core::InputRequest::Focus`]), after the frame that shows
+    /// the node: the client moves it there if it is where it was and no word is
+    /// being composed. A client of an earlier build passes over it.
+    Focus {
+        /// The node's wire key.
+        target: String,
+        /// The node that had the keyboard as the component asked; `null`: no
+        /// node had it.
+        from: Option<String>,
+    },
     /// The key combinations the session's enabled commands answer, sent
     /// when they change: the browser keeps them from its own defaults and
     /// sends them as [`WireEvent::KeyDown`].
@@ -788,6 +799,9 @@ impl std::fmt::Debug for ServerFrame {
             Self::Watch { keys } => f.debug_struct("Watch").field("keys", keys).finish(),
             Self::Caret { target, area } => {
                 f.debug_struct("Caret").field("target", target).field("area", area).finish()
+            }
+            Self::Focus { target, from } => {
+                f.debug_struct("Focus").field("target", target).field("from", from).finish()
             }
             Self::Shortcuts { keys, given } => {
                 f.debug_struct("Shortcuts").field("keys", keys).field("given", given).finish()
@@ -2370,6 +2384,8 @@ fn run_session<A: LiveApp>(
     // this connection knows of it.
     let mut carets = BTreeMap::<String, _>::new();
     let mut carets_sent = carets.clone();
+    // Where a component asked for the keyboard, until there is room to say it.
+    let mut keyboard = None;
     // The sealed state the client has from this connection.
     let mut sealed_sent: Option<String> = None;
     // Whether the log has it that a view was too deep for a native client.
@@ -2540,7 +2556,9 @@ fn run_session<A: LiveApp>(
             keys = now;
             keyed = view.clone();
         }
-        InputRequest::caret_areas(tree.take_input_requests(), &keys, &mut carets);
+        let requests = tree.take_input_requests();
+        keyboard = InputRequest::focus_of(&requests, &keys).or(keyboard);
+        InputRequest::caret_areas(requests, &keys, &mut carets);
         tree.forget_host_requests();
         let Some(sender) = room else { continue };
         let mut batch = Vec::new();
@@ -2579,6 +2597,7 @@ fn run_session<A: LiveApp>(
             }
         }
         carets_sent.clone_from(&carets);
+        batch.extend(keyboard.take().map(|(target, from)| ServerFrame::Focus { target, from }));
         // The nodes a component reads the size of, when they change.
         let watched: Vec<String> =
             tree.watched_nodes().into_iter().map(|node| names.key_of(node)).collect();
@@ -3558,6 +3577,9 @@ struct ClientState {
     outlived: bool,
     /// Where nodes of `tree` draw the text being typed.
     carets: Arc<Carets>,
+    /// How often the session asked for the keyboard, and for which node last,
+    /// until the person moves it.
+    asked: (u64, Option<String>),
     acknowledged: u64,
     session: Option<String>,
     /// The session's secret, which a resume presents.
@@ -3735,6 +3757,14 @@ impl ClientState {
         }
     }
 
+    /// The session asks for the keyboard at `target`, which was at `from` then.
+    fn focus(&mut self, target: String, from: Option<&str>) {
+        let at = self.host.as_ref().and_then(|facts| facts.focused.as_deref());
+        if at == from {
+            self.asked = (self.asked.0 + 1, Some(target));
+        }
+    }
+
     /// The server says which session this connection is. Another than the
     /// one before is a fresh start (this one was gone, and no sealed state
     /// of it was accepted): what was done in the old one is not done to it, and
@@ -3816,6 +3846,9 @@ impl ClientState {
         let facts = facts.clone();
         if before.as_ref() == Some(&facts) {
             return false;
+        }
+        if before.and_then(|facts| facts.focused) != facts.focused {
+            self.asked.1 = None;
         }
         self.host_after = self.sequence;
         match self.moves.last_mut() {
@@ -4224,12 +4257,10 @@ impl LiveClient {
                                 inner.changed.send_modify(|version| *version += 1);
                             }
                             Ok(ServerFrame::Caret { target, area }) => {
-                                inner
-                                    .state
-                                    .lock()
-                                    .unwrap_or_else(PoisonError::into_inner)
-                                    .caret(target, area);
-                                inner.changed.send_modify(|version| *version += 1);
+                                inner.change(|state| state.caret(target, area));
+                            }
+                            Ok(ServerFrame::Focus { target, from }) => {
+                                inner.change(|state| state.focus(target, from.as_deref()));
                             }
                             // This client never asks for elements, and a native
                             // client's keys reach the server as they are.
@@ -4445,6 +4476,7 @@ impl LiveClient {
             ended: state.ended(),
             settled: state.is_settled(),
             carets: Arc::clone(&state.carets),
+            focus: (state.asked.0, state.asked.1.clone()),
         };
         drop(state);
         let changed = async move {
@@ -4533,6 +4565,27 @@ pub struct Seen {
     /// shown for a while. To tell the same one again does no harm, so when in
     /// doubt tell all.
     pub carets: Arc<BTreeMap<String, rustnative_core::Rect>>,
+    /// Where the session wants the keyboard: how often it has asked, and the
+    /// key that node arrived under, or none once the person has moved the focus
+    /// since. A component that shows the view itself passes a request on, once,
+    /// with
+    /// [`InputRequests::focus_arrived`](rustnative_core::InputRequests::focus_arrived),
+    /// when the number is another than it saw, as [`RemoteView`] does.
+    pub focus: (u64, Option<String>),
+}
+
+/// Passes on a request for the keyboard that this view did not see: `told` is
+/// how many it did, none before its first look, which asks for nothing.
+fn tell_focus(
+    told: &mut Option<u64>,
+    (asked, key): (u64, Option<String>),
+    input: &rustnative_core::InputRequests,
+) {
+    if told.replace(asked).is_some_and(|told| told != asked)
+        && let Some(key) = key
+    {
+        input.focus_arrived(&key);
+    }
 }
 
 /// Why nothing more comes to a [`LiveClient`] ([`Seen::ended`]).
@@ -4626,6 +4679,8 @@ pub struct RemoteView {
     client: LiveClient,
     /// The carets the host was told.
     carets: Arc<Carets>,
+    /// How many requests for the keyboard it was told.
+    asked: Option<u64>,
 }
 
 /// A remote tree arrived.
@@ -4636,12 +4691,15 @@ impl Component for RemoteView {
     type Props = LiveClient;
     type Message = Changed;
     fn new(client: LiveClient) -> Self {
-        Self { client, carets: Arc::default() }
+        Self { client, carets: Arc::default(), asked: None }
     }
     fn props(&self) -> &LiveClient {
         &self.client
     }
     fn set_props(&mut self, client: LiveClient) {
+        if self.client != client {
+            self.asked = None;
+        }
         self.client = client;
     }
     fn view(&self) -> Node {
@@ -4657,6 +4715,7 @@ impl Component for RemoteView {
             Changed
         });
         tell_carets(&mut self.carets, Arc::clone(&seen.carets), &context.input());
+        tell_focus(&mut self.asked, seen.focus.clone(), &context.input());
         connected(seen)
     }
 }
@@ -4781,6 +4840,8 @@ pub struct Subtree {
     local: Option<Carried>,
     /// The carets the host was told.
     carets: Arc<Carets>,
+    /// How many requests for the keyboard it was told.
+    asked: Option<u64>,
 }
 
 /// The state a subtree carried from the server (none: a fresh start).
@@ -4791,12 +4852,15 @@ impl Component for Subtree {
     type Props = SubtreeProps;
     type Message = Changed;
     fn new(props: SubtreeProps) -> Self {
-        Self { props, frozen: None, local: None, carets: Arc::default() }
+        Self { props, frozen: None, local: None, carets: Arc::default(), asked: None }
     }
     fn props(&self) -> &SubtreeProps {
         &self.props
     }
     fn set_props(&mut self, props: SubtreeProps) {
+        if self.props.client != props.client {
+            self.asked = None;
+        }
         self.props = props;
     }
     fn view(&self) -> Node {
@@ -4857,6 +4921,7 @@ impl Component for Subtree {
             );
         }
         tell_carets(&mut told, Arc::clone(&seen.carets), &context.input());
+        tell_focus(&mut self.asked, seen.focus.clone(), &context.input());
         self.carets = told;
         connected(seen)
     }

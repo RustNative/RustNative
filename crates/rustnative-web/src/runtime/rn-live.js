@@ -6,8 +6,6 @@
 // It imports nothing: like a generated client module, it is called with the
 // runtime's own namespace, so both have the same `Host`.
 
-"use strict";
-
 const { min: minOf } = Math;
 const json = JSON.stringify;
 /** @param {string} id @returns {any} */
@@ -51,7 +49,7 @@ export default (rn) => {
       this.unacknowledged = [];
       /** @type {any} */
       this.socket = null;
-      // The last value of each control past `UNACKNOWLEDGED`, until there is
+      // The last value of each control past `KEPT`, until there is
       // room.
       /** @type {Map<string, any>} */
       this.waiting = new Map();
@@ -129,7 +127,7 @@ export default (rn) => {
       for (const [event, sent] of this.unacknowledged) if (refused.includes(sent)) this.refuse(event);
       this.unacknowledged = this.unacknowledged.filter(([, sent]) => sent > sequence);
       for (const [control, event] of this.waiting) {
-        if (this.unacknowledged.length >= UNACKNOWLEDGED) break;
+        if (this.unacknowledged.length >= KEPT) break;
         this.waiting.delete(control);
         this.push(event);
       }
@@ -177,7 +175,7 @@ export default (rn) => {
       const element = echo(this.shown, this.unanswered());
       this.draw(element);
       // A value the server refused is in no attribute that changed.
-      this.syncControlled(this.root, element);
+      this.sync(this.root, element);
     }
 
     /** @param {string} [text] @param {any} [left] */
@@ -269,6 +267,9 @@ export default (rn) => {
           break;
         case "caret":
           this.caret(frame.target, frame.area);
+          break;
+        case "focus":
+          this.goTo(frame.target, frame.from);
           break;
         case "shortcuts":
           this.shortcuts = frame.keys;
@@ -393,13 +394,23 @@ export default (rn) => {
         /** @param {any} modifiers */
         const held = (modifiers) => Object.keys(event.modifiers).every((name) => Boolean(modifiers[name]) === event.modifiers[name]);
         const is = (/** @type {any} */ [key, modifiers]) => same(key, event.key) && held(modifiers);
-        if (!this.shortcuts?.some(is)) return true;
+        const at = from.target;
+        const enter = event.key === "Enter" && !Object.values(event.modifiers).includes(true);
+        // Whether the dialog on top, if there is one, has what is pressed.
+        const top = enter && ([...this.root.querySelectorAll("dialog,[role=dialog]")].filter((node) => !node.closest("[hidden]")).pop() ?? this.root).contains(at);
+        if (!this.shortcuts?.some(is)) {
+          // Enter does nothing under a dialog.
+          if (enter && !top) return from.preventDefault();
+          if (!from.row) return true;
+          // Held down it would fill the queue of a slow line.
+          if (from.repeat && this.unacknowledged.length) return;
+        }
         if (this.given?.some(is)) {
           // As core's `enter_of`: a control in the dialog on top, or in a page
           // without one, that answers Enter keeps it, a button once for each
           // press. And a key that is held on answers no dialog.
-          const at = from.target, once = from.repeat && at.matches("button,a,select");
-          if (event.key === "Enter" && !Object.values(event.modifiers).includes(true) && !once && ([...this.root.querySelectorAll("dialog,[role=dialog]")].filter((dialog) => !dialog.closest("[hidden]")).pop() ?? this.root).contains(at) && !at.matches("input:not([type=date],[role=combobox]),textarea[readonly]")) return true;
+          const once = from.repeat && at.matches("button,a,select");
+          if (top && !once && !at.matches("input:not([type=date],[role=combobox]),textarea[readonly]")) return true;
           if (from.repeat) return from.preventDefault();
         }
         from.preventDefault();
@@ -435,7 +446,7 @@ export default (rn) => {
       const last = queue.at(-1);
       if (before && text && before.text.length + text.length < 4096 && !this.moves.some(([facts, after]) => after >= last[1] && facts.focused !== target)) { before.text += text; return; }
       if (whole && last?.[0].event === event.event && last[0].target === target) queue.pop();
-      if (queue.length < UNACKNOWLEDGED) { this.push(event); return; }
+      if (queue.length < KEPT) { this.push(event); return; }
       // Past the bound a control's value waits, the last one only, and what
       // else is done is not sent: the page has to say so.
       if (whole) {
@@ -444,7 +455,7 @@ export default (rn) => {
         this.waiting.set(control, event);
       } else {
         this.refuse(event);
-        if (config.dev) console.warn(`rn: island ${this.index} refused ${event.event} on ${event.target}: the server has not answered ${UNACKNOWLEDGED} events`);
+        if (config.dev) console.warn(`rn: island ${this.index} refused ${event.event} on ${event.target}: the server has not answered ${KEPT} events`);
       }
     }
 
@@ -541,7 +552,7 @@ export default (rn) => {
   const PROTOCOL = 1;
 
   /// `MAX_UNACKNOWLEDGED`: what the server takes at once after a reconnect.
-  const UNACKNOWLEDGED = 128;
+  const KEPT = 128;
 
   /// The events that are the whole new value of a control: only the last one of
   /// a control counts, and it shows on the screen at once. `WireEvent::value_of`

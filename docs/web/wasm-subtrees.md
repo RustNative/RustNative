@@ -141,4 +141,5 @@ clock, merges replicated text, and runs in a worker; and the same client
 component as generated JavaScript, as WebAssembly, and as WebAssembly in a
 worker leaves identical DOM after each step of the same events. A task that
 wakes itself leaves the page its clicks and frames, and the hidden text field
-stands at the caret a subtree names, in the page and in a worker.
+stands at the caret a subtree names, in the page and in a worker. An arrow key
+takes the keyboard along its rows, and Enter clicks the row that has it.

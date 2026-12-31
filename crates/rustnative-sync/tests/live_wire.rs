@@ -88,6 +88,7 @@ kinds!(server_kind, ServerFrame,
     ServerFrame::Acknowledged { .. } => "acknowledged",
     ServerFrame::Watch { .. } => "watch",
     ServerFrame::Caret { .. } => "caret",
+    ServerFrame::Focus { .. } => "focus",
     ServerFrame::Shortcuts { .. } => "shortcuts",
     ServerFrame::Drain { .. } => "drain",
 );
@@ -429,6 +430,9 @@ fn server_frames() -> Vec<ServerFrame> {
             keys: vec![(KeyCode::Enter, KeyModifiers::default())],
             given: vec![(KeyCode::Enter, KeyModifiers::default())],
         },
+        // Since 2026-12-31.
+        ServerFrame::Focus { target: "row-1".into(), from: Some("row-0".into()) },
+        ServerFrame::Focus { target: "row-0".into(), from: None },
     ]
 }
 

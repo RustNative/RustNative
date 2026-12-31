@@ -408,8 +408,9 @@ pub mod host {
     use rustnative_core::services::ServiceError;
     use rustnative_core::wire::{ComponentNames, WireKeys, WirePlace, WireTraits};
     use rustnative_core::{
-        ClipboardService, Clock, Component, ComponentId, ComponentTree, HostExecutor, HostWake,
-        HttpRequest, HttpResponse, HttpService, Scheduler, Services, StorageService, Theme, keys,
+        ClipboardService, Clock, Component, ComponentId, ComponentTree, Event, HostExecutor,
+        HostWake, HttpRequest, HttpResponse, HttpService, Scheduler, Services, StorageService,
+        Theme, keys,
     };
     use serde::de::DeserializeOwned;
     use serde_json::{Value, json};
@@ -489,6 +490,8 @@ pub mod host {
         /// Where the component's own editors draw the text being typed: left,
         /// top, width and height, by node key.
         carets: BTreeMap<String, (i32, i32, i32, i32)>,
+        /// The node a component asked the keyboard for, and where it was then.
+        asked: Option<(String, Option<String>)>,
     }
 
     impl Host {
@@ -582,6 +585,7 @@ pub mod host {
                 options,
                 place,
                 carets: BTreeMap::new(),
+                asked: None,
             });
         });
         1
@@ -601,6 +605,9 @@ pub mod host {
                         offers.tell(&mut host.tree);
                     }
                 } else if let Some(event) = crate::client::event_from_json(&input, &host.shown) {
+                    if matches!(event, Event::FocusGained { .. } | Event::FocusLost { .. }) {
+                        host.asked = None;
+                    }
                     host.tree.dispatch(event);
                 }
             }
@@ -651,6 +658,13 @@ pub mod host {
                 let mut encoded = crate::live::encode(&view, &host.names, &host.options, None);
                 let requests = host.tree.take_input_requests();
                 host.tree.forget_host_requests();
+                // Said until the focus moves: a page passes over a view that is
+                // older than what was done since.
+                let asked = rustnative_core::InputRequest::focus_of(&requests, &host.shown);
+                host.asked = asked.or(host.asked.take());
+                if let Some(asked) = &host.asked {
+                    encoded["focus"] = json!(asked);
+                }
                 if !(host.carets.is_empty() && requests.is_empty()) {
                     let carets = &mut host.carets;
                     rustnative_core::InputRequest::caret_areas(requests, &host.shown, carets);

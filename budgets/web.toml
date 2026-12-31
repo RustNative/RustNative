@@ -9,8 +9,9 @@ target = "web"
 # island's module. 140 until 2026-12: it follows the runtime's limit below,
 # and since then takes a live part out of the page of who may not see it, and
 # keeps one at its page's address when a server drains; and it tells a session
-# where its page is and what the browser is like.
-route_script_kb = { max = 134.5, tolerance = 0.05 }          # 134.5
+# where its page is and what the browser is like. 135: a component moves the
+# keyboard to its next row.
+route_script_kb = { max = 135, tolerance = 0.05 }            # 134.8
 # The browser runtime alone, as shipped: what every island page shares.
 # The limit is the next half KB above the measured size: one byte under a
 # limit, the next honest change would fail for nothing.
@@ -43,16 +44,23 @@ route_script_kb = { max = 134.5, tolerance = 0.05 }          # 134.5
 # ahead is not shown after a write, and an effect that fails takes no other with
 # it.
 # 134: its part for live subtrees is a file of its own.
-runtime_js_kb = { max = 134, tolerance = 0 }                 # 133.8
+# 134.5: it moves the keyboard to the node a component asks for, if the person
+# has not moved it since, and knows the keys that go along a list's rows. Live
+# and WebAssembly subtrees share this; islands have the effect for longer.
+runtime_js_kb = { max = 134.5, tolerance = 0 }               # 134.1
 # What a page with a live subtree loads beside it (`rn-live.js`).
-runtime_live_js_kb = { max = 14.5, tolerance = 0 }           # 14.4
+# 15: it sends a session the keys of a row and moves the keyboard as that asks,
+# and Enter does nothing under a dialog.
+runtime_live_js_kb = { max = 15, tolerance = 0 }             # 14.6
 # What a page with a WebAssembly subtree loads beside it (`rn-wasm.js`).
 # 10: it tells a module what the browser is like.
-runtime_wasm_js_kb = { max = 10, tolerance = 0 }             # 9.7
+runtime_wasm_js_kb = { max = 10, tolerance = 0 }             # 9.8
 # All of them, which a page with both kinds of subtree loads: a change that
 # moves code from one to another gains nothing here. `rn-inspect.js` is not
 # among them: no page loads it, only a tool that asks one.
-runtime_all_js_kb = { max = 158, tolerance = 0 }             # 157.95
+# 158.5: the keys of a list's rows and the keyboard on them, in both kinds of
+# subtree (second pass, C1).
+runtime_all_js_kb = { max = 158.5, tolerance = 0 }           # 158.46
 # What ten unrelated routes with a heavy module add to it: nothing, since
 # each route loads only its own modules.
 unrelated_routes_script_growth_kb = { max = 0, tolerance = 0 }  # 0

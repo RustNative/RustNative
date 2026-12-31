@@ -11,7 +11,8 @@
 //! - [`busy`]: a task that is always ready, beside a button.
 //! - [`editor`]: an editor that draws its own text and names its caret.
 //! - [`spoken`]: says the language and direction it is in.
-//! - [`place`]: says what the browser it is in is like.
+//! - [`place`]: says what the browser it is in is like;
+//! - [`rows`]: takes the keyboard along its rows.
 //!
 //! Built for the browser with
 //! `cargo build -p web-subtree --target wasm32-unknown-unknown --release`.
@@ -25,6 +26,7 @@ rustnative_web::wasm_subtree! {
     "editor" => editor::Editor,
     "spoken" => spoken::Spoken,
     "place" => place::Place,
+    "rows" => rows::Rows,
 }
 
 #[rustnative_web::client]
@@ -566,6 +568,70 @@ pub mod editor {
             let letters = i32::try_from(self.text.chars().count()).unwrap_or(i32::MAX);
             let caret = Rect::new(letters.saturating_mul(8), 5, 1, 14);
             context.input().set_caret_area("editor", caret);
+            self.view()
+        }
+    }
+}
+
+pub mod rows {
+    //! Rows of which one is the stop of Tab; an arrow key takes the keyboard to
+    //! the next, and Enter is a click on the row that has it.
+
+    use rustnative_core::{
+        AccessibilityInfo, AccessibilityRole, Component, ComponentContext, Event, InputRequests,
+        KeyCode, Node,
+    };
+
+    /// See the [module documentation](self).
+    pub struct Rows {
+        at: usize,
+        clicked: Vec<usize>,
+        input: Option<InputRequests>,
+    }
+
+    impl Component for Rows {
+        type Props = ();
+        type Message = ();
+
+        fn new((): ()) -> Self {
+            Self { at: 0, clicked: Vec::new(), input: None }
+        }
+
+        fn props(&self) -> &() {
+            &()
+        }
+
+        fn set_props(&mut self, (): ()) {}
+
+        fn view(&self) -> Node {
+            let row = |index: usize| {
+                let info = AccessibilityInfo::new(AccessibilityRole::ListItem);
+                Node::button(format!("row-{index}"), format!("Row {index}"))
+                    .with_accessibility(info.focusable(index == self.at))
+            };
+            let rows = Node::column("rows", (0..3).map(row).collect::<Vec<_>>())
+                .with_accessibility(AccessibilityInfo::new(AccessibilityRole::List).name("Rows"));
+            Node::column("root", [Node::label("clicked", format!("{:?}", self.clicked)), rows])
+        }
+
+        fn update(&mut self, event: Event) {
+            match event {
+                Event::KeyDown { key: KeyCode::ArrowDown, .. } => {
+                    self.at = (self.at + 1) % 3;
+                    if let Some(input) = &self.input {
+                        input.focus(format!("row-{}", self.at));
+                    }
+                }
+                Event::Click { target } => {
+                    let row = (0..3).find(|index| target.is_key(&format!("row-{index}")));
+                    self.clicked.extend(row);
+                }
+                _ => {}
+            }
+        }
+
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            self.input = Some(context.input());
             self.view()
         }
     }

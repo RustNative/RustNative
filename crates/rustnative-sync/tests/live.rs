@@ -2360,6 +2360,176 @@ async fn a_page_is_told_the_caret_a_session_names_on_every_connection() {
     assert_eq!(next_frame(&mut page, "caret").await.unwrap()["area"], json!([24, 3, 2, 20]));
 }
 
+/// Three rows, one of which is the stop of Tab; an arrow key asks for the
+/// keyboard at the next.
+struct Rows {
+    at: usize,
+    input: Option<rustnative_core::InputRequests>,
+}
+
+impl Component for Rows {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { at: 0, input: None }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        use rustnative_core::{AccessibilityInfo, AccessibilityRole};
+        let row = |index: usize| {
+            let info = AccessibilityInfo::new(AccessibilityRole::ListItem);
+            Node::button(format!("row-{index}"), index.to_string())
+                .with_accessibility(info.focusable(index == self.at))
+        };
+        let rows = Node::column("rows", (0..3).map(row).collect::<Vec<_>>())
+            .with_accessibility(AccessibilityInfo::new(AccessibilityRole::List));
+        Node::column("root", [Node::text_input("name", ""), rows])
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::KeyDown { key: rustnative_core::KeyCode::ArrowDown, .. } = event {
+            self.at = (self.at + 1) % 3;
+            self.input.as_ref().unwrap().focus(format!("row-{}", self.at));
+        }
+    }
+    fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, ()>) -> Node {
+        self.input = Some(context.input());
+        self.view()
+    }
+}
+
+struct RowsApp;
+
+impl LiveApp for RowsApp {
+    type Root = Rows;
+    fn root(&self, _: Option<Value>) -> Rows {
+        Rows::new(())
+    }
+}
+
+async fn rows_server() -> String {
+    let server = LiveServer::new(RowsApp, Duration::from_secs(30));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(server.serve(listener));
+    url
+}
+
+// Second pass, C1: a session's request for the keyboard was dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_is_told_where_a_session_wants_the_keyboard() {
+    let url = rows_server().await;
+    let mut page = raw_hello(&url, json!({ "frame": "hello", "session": null })).await;
+    let arrow = json!({
+        "event": "key_down", "target": "row-0", "key": "ArrowDown",
+        "modifiers": { "shift": false, "ctrl": false, "alt": false, "meta": false },
+    });
+    // With no node in focus as the page says, and with one.
+    send(&mut page, 1, arrow.clone()).await;
+    let focus = next_frame(&mut page, "focus").await.unwrap();
+    assert_eq!(focus, json!({ "frame": "focus", "target": "row-1", "from": null }));
+    let facts = json!({
+        "frame": "host", "viewport": [800, 600], "safe_area": [0, 0, 0, 0], "sizes": [],
+        "focused": "row-1",
+    });
+    let facts = tokio_tungstenite::tungstenite::Message::Text(facts.to_string());
+    futures_util::SinkExt::send(&mut page, facts).await.unwrap();
+    send(&mut page, 2, arrow).await;
+    // After the frame that shows it can be the stop of Tab.
+    let first =
+        frame_where(&mut page, |frame| frame["acknowledged"] == 2 || frame["frame"] == "focus");
+    assert_eq!(first.await.unwrap()["frame"], "tree");
+    let focus = next_frame(&mut page, "focus").await.unwrap();
+    assert_eq!(focus, json!({ "frame": "focus", "target": "row-2", "from": "row-1" }));
+}
+
+/// The node with the wire key `key` in what `tree` shows.
+fn arrived(tree: &ComponentTree, key: &str) -> Option<NodeId> {
+    let mut found = None;
+    tree.view().visit(&mut |node, _, _| {
+        if rustnative_core::wire::arrived_key(node.id()).as_deref() == Some(key) {
+            found = Some(node.id());
+        }
+    });
+    found
+}
+
+// The same, for a native client: its host carries it out, once, in each of the
+// two views, unless the person moved the focus meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_native_host_is_asked_for_the_keyboard_where_a_session_wants_it() {
+    use rustnative_core::InputRequest;
+    use rustnative_sync::live::RemoteView;
+    let url = rows_server().await;
+    for part in [false, true] {
+        let client = LiveClient::connect(&url).unwrap();
+        let mut tree = if part {
+            ComponentTree::new(Screen::new(SubtreeProps {
+                name: "rows".into(),
+                mode: RenderMode::ServerInteractive,
+                client: client.clone(),
+                modules: ClientModules::new(),
+            }))
+        } else {
+            ComponentTree::new(RemoteView::new(client.clone()))
+        };
+        within("the rows", async {
+            while arrived(&tree, "row-0").is_none() {
+                tree.pump_tasks();
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        let [name, first, second, third] =
+            ["name", "row-0", "row-1", "row-2"].map(|key| arrived(&tree, key).unwrap());
+        let arrow = |target| Event::KeyDown {
+            target: Some(target),
+            key: rustnative_core::KeyCode::ArrowDown,
+            modifiers: rustnative_core::KeyModifiers::default(),
+        };
+        tree.dispatch(Event::FocusGained { target: first });
+        tree.dispatch(arrow(first));
+        let mut asked = Vec::new();
+        within("the request", async {
+            while asked.is_empty() {
+                tree.pump_tasks();
+                asked = tree.take_input_requests();
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        assert_eq!(asked, [InputRequest::Focus { node: second, from: Some(first) }], "{part}");
+        tree.dispatch(Event::FocusLost { target: first });
+        tree.dispatch(Event::FocusGained { target: second });
+
+        // The person is in the field before the answer to the arrow is there.
+        tree.dispatch(arrow(second));
+        tree.dispatch(Event::FocusLost { target: second });
+        tree.dispatch(Event::FocusGained { target: name });
+        let shows = |tree: &ComponentTree| {
+            let mut stop = false;
+            tree.view().visit(&mut |node, _, _| {
+                stop |= node.id() == third && node.accessibility().is_focusable();
+            });
+            stop
+        };
+        within("the third row as the stop", async {
+            while !shows(&tree) {
+                tree.pump_tasks();
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        for _ in 0..20 {
+            tree.pump_tasks();
+            assert_eq!(tree.take_input_requests(), [], "{part}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
 /// The editor as another component's.
 struct Desk(());
 

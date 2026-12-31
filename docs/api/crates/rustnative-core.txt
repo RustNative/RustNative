@@ -1797,6 +1797,7 @@ pub rustnative_core::component::InputRequest::SetCaretArea::node: rustnative_cor
 pub rustnative_core::component::InputRequest::SetDropEffect(rustnative_core::DropEffect)
 impl rustnative_core::InputRequest
 pub fn rustnative_core::InputRequest::caret_areas(alloc::vec::Vec<Self>, &rustnative_core::wire::WireKeys, &mut alloc::collections::btree::map::BTreeMap<alloc::string::String, (i32, i32, i32, i32)>)
+pub fn rustnative_core::InputRequest::focus_of(&[Self], &rustnative_core::wire::WireKeys) -> core::option::Option<(alloc::string::String, core::option::Option<alloc::string::String>)>
 impl core::clone::Clone for rustnative_core::InputRequest
 pub fn rustnative_core::InputRequest::clone(&self) -> Self
 impl core::cmp::Eq for rustnative_core::InputRequest
@@ -2148,6 +2149,7 @@ pub struct rustnative_core::component::InputRequests
 impl rustnative_core::InputRequests
 pub fn rustnative_core::InputRequests::capture_pointer(&self, impl core::convert::AsRef<str>, u32)
 pub fn rustnative_core::InputRequests::focus(&self, impl core::convert::AsRef<str>)
+pub fn rustnative_core::InputRequests::focus_arrived(&self, &str)
 pub fn rustnative_core::InputRequests::release_pointer(&self, impl core::convert::AsRef<str>, u32)
 pub fn rustnative_core::InputRequests::set_arrived_caret_area(&self, &str, rustnative_types::geometry::Rect)
 pub fn rustnative_core::InputRequests::set_caret_area(&self, impl core::convert::AsRef<str>, rustnative_types::geometry::Rect)
@@ -12459,6 +12461,7 @@ pub rustnative_core::InputRequest::SetCaretArea::node: rustnative_core::identity
 pub rustnative_core::InputRequest::SetDropEffect(rustnative_core::DropEffect)
 impl rustnative_core::InputRequest
 pub fn rustnative_core::InputRequest::caret_areas(alloc::vec::Vec<Self>, &rustnative_core::wire::WireKeys, &mut alloc::collections::btree::map::BTreeMap<alloc::string::String, (i32, i32, i32, i32)>)
+pub fn rustnative_core::InputRequest::focus_of(&[Self], &rustnative_core::wire::WireKeys) -> core::option::Option<(alloc::string::String, core::option::Option<alloc::string::String>)>
 impl core::clone::Clone for rustnative_core::InputRequest
 pub fn rustnative_core::InputRequest::clone(&self) -> Self
 impl core::cmp::Eq for rustnative_core::InputRequest
@@ -15704,6 +15707,7 @@ pub struct rustnative_core::InputRequests
 impl rustnative_core::InputRequests
 pub fn rustnative_core::InputRequests::capture_pointer(&self, impl core::convert::AsRef<str>, u32)
 pub fn rustnative_core::InputRequests::focus(&self, impl core::convert::AsRef<str>)
+pub fn rustnative_core::InputRequests::focus_arrived(&self, &str)
 pub fn rustnative_core::InputRequests::release_pointer(&self, impl core::convert::AsRef<str>, u32)
 pub fn rustnative_core::InputRequests::set_arrived_caret_area(&self, &str, rustnative_types::geometry::Rect)
 pub fn rustnative_core::InputRequests::set_caret_area(&self, impl core::convert::AsRef<str>, rustnative_types::geometry::Rect)

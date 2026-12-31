@@ -540,10 +540,12 @@ The message prints the line to write ([web/client-subset.md](web/client-subset.m
   - `ServerFrame::Welcome` has `protocol` and `secret`. `Tree` and `Dom` have `sealed`,
     and `Drain` has it in place of `snapshot`. Those three and `Acknowledged` have
     `refused`, and `Shortcuts` has `given`.
-  - New variants: `ServerFrame::Acknowledged`, `Caret`, `Outdated` and `Denied`, and
+  - New variants: `ServerFrame::Acknowledged`, `Caret`, `Focus`, `Outdated` and `Denied`, and
     `WireEvent::Composition`.
-  - `WireNode` has `secret` and `read_only`. `live::Seen` has `carets`: a view of your own hands them on
-    with `InputRequests::set_arrived_caret_area`.
+  - `WireNode` has `secret` and `read_only`. `live::Seen` has `carets`: a view of your own
+    hands them on with `InputRequests::set_arrived_caret_area`. And it has `focus`, where the session
+    wants the keyboard: pass it on with `InputRequests::focus_arrived` when its number
+    changes.
 - The names of live parts are ASCII letters, digits, `-` and `_`. Any other panics as
   the application is built.
 - A client of another make that closes with code 1000 ends its session. A native

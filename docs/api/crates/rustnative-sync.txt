@@ -827,6 +827,9 @@ pub rustnative_sync::live::ServerFrame::Drain::after_ms: u64
 pub rustnative_sync::live::ServerFrame::Drain::refused: alloc::vec::Vec<u64>
 pub rustnative_sync::live::ServerFrame::Drain::sealed: core::option::Option<alloc::string::String>
 pub rustnative_sync::live::ServerFrame::Drain::to: alloc::string::String
+pub rustnative_sync::live::ServerFrame::Focus
+pub rustnative_sync::live::ServerFrame::Focus::from: core::option::Option<alloc::string::String>
+pub rustnative_sync::live::ServerFrame::Focus::target: alloc::string::String
 pub rustnative_sync::live::ServerFrame::Outdated
 pub rustnative_sync::live::ServerFrame::Outdated::protocol: u32
 pub rustnative_sync::live::ServerFrame::Shortcuts
@@ -1088,6 +1091,7 @@ impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::live::RemoteV
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_sync::live::RemoteView
 #[non_exhaustive] pub struct rustnative_sync::live::Seen
 pub rustnative_sync::live::Seen::carets: alloc::rcs::arc::Arc<alloc::collections::btree::map::BTreeMap<alloc::string::String, rustnative_types::geometry::Rect>>
+pub rustnative_sync::live::Seen::focus: (u64, core::option::Option<alloc::string::String>)
 pub rustnative_sync::live::Seen::settled: bool
 pub rustnative_sync::live::Seen::snapshot: core::option::Option<alloc::rcs::arc::Arc<serde_json::value::Value>>
 pub rustnative_sync::live::Seen::view: core::option::Option<rustnative_core::node::Node>

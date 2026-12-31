@@ -769,6 +769,7 @@ const does = {
   acknowledged: (island, frame) => [island.unacknowledged.length, island.snapshot, island.sealed, 0, frame.snapshot, frame.sealed ?? null],
   watch: (island, frame) => [island.watched, frame.keys],
   caret: (island, frame) => [island.carets.get(frame.target), frame.area],
+  focus: (island, frame) => [island.went, [frame.target, frame.from]],
   shortcuts: (island, frame) => [island.shortcuts, island.given ?? null, frame.keys, frame.given ?? null],
   drain: (island, frame) => [island.sealed, island.spec.url, frame.sealed, frame.to || "/live"],
 };
@@ -779,6 +780,7 @@ for (const frame of server) {
   const island = make();
   island.connect();
   island.edit = () => {};
+  island.goTo = (...way) => { island.went = way; };
   told.length = 0;
   island.unacknowledged = [[{ event: "click", target: "pay" }, frame.acknowledged ?? 0]];
   island.receive(frame);
@@ -3329,7 +3331,7 @@ for (const kind of [island, live]) {
   // Nor is it the field's where the node takes no text for now, or is not the
   // one that has the key. What the field was given then is told to nobody.
   key("g");
-  const button = { id: "i0-add", localName: "button", parentNode: node.parentNode, getAttribute: () => null, matches: () => false };
+  const button = { id: "i0-add", localName: "button", parentNode: node.parentNode, getAttribute: () => null, matches: () => false, closest: () => null };
   said.elsewhere = did(() => { press("Backspace", { target: button }); });
   node.takes = false;
   said.readOnly = did(() => { back(); change("insertText", 0, "x"); });

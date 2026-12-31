@@ -1830,6 +1830,16 @@
           }
         ]
       ]
+    },
+    {
+      "frame": "focus",
+      "from": "row-0",
+      "target": "row-1"
+    },
+    {
+      "frame": "focus",
+      "from": null,
+      "target": "row-0"
     }
   ]
 }

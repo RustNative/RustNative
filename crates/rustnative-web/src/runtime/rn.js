@@ -20,8 +20,6 @@
 //
 // Nothing here runs at import: the page's bootstrap calls `start()`.
 
-"use strict";
-
 const { abs, floor, fround, imul, max: maxOf, min: minOf, tan, trunc } = Math;
 /** @param {string} id @returns {any} */
 const byId = (id) => document.getElementById(id);
@@ -1207,7 +1205,7 @@ export function fontFamilies(list) {
 }
 
 /** @param {any} style */
-function visualDeclarations(style) {
+function visuals(style) {
   if (!style) return "";
   let out = "";
   if (style.fg) out += `color:${style.fg};`;
@@ -1227,14 +1225,14 @@ const CURSORS = {
 };
 
 /** @type {any[]} */
-const CONDITION_PARTS = ["state", "scheme", "min", "dir", "motion", "pointer"];
+const ASPECTS = ["state", "scheme", "min", "dir", "motion", "pointer"];
 /** @type {Record<string, any>} */
 const STATE_SELECTOR = { hover: ":hover", focus: ":focus", "focus-visible": ":focus-visible", active: ":active", disabled: ":is(:disabled,[aria-disabled=true])" };
 
 /// `css::visual_rules`.
 /** @param {unknown} style @param {any} opacity @param {any} cursor */
 export function visualRules(style, opacity, cursor) {
-  let normal = visualDeclarations(style);
+  let normal = visuals(style);
   if (abs(fround(opacity) - 1) > 1.1920929e-7) normal += `opacity:${fixed3(opacity)};`;
   if (cursor) normal += `cursor:${CURSORS[cursor]};`;
   return normal && `&{${normal}}`;
@@ -1245,7 +1243,7 @@ export function visualRules(style, opacity, cursor) {
 function stateRules(states) {
   let rules = "";
   for (const [state, selector] of Object.entries(STATE_SELECTOR)) {
-    const declarations = visualDeclarations(states && states[state]);
+    const declarations = visuals(states && states[state]);
     if (declarations) rules += `&${selector}{${declarations}}`;
   }
   return rules;
@@ -1253,12 +1251,12 @@ function stateRules(states) {
 
 /** @param {any} condition @param {any} other */
 function implies(condition, other) {
-  return CONDITION_PARTS.every((part) => other[part] == null || condition[part] === other[part]
+  return ASPECTS.every((part) => other[part] == null || condition[part] === other[part]
     || (part === "min" && condition.min != null && condition.min >= other.min));
 }
 
 /** @param {any} condition */
-function conditionKey(condition) { return json(CONDITION_PARTS.map((part) => condition[part] ?? null)); }
+function conditionKey(condition) { return json(ASPECTS.map((part) => condition[part] ?? null)); }
 
 /// `web::condition_css`: the media query and the selector suffix.
 /** @param {any} condition */
@@ -1280,7 +1278,7 @@ function conditionCss(condition) {
 function conjoin(a, b) {
   /** @type {Record<string, any>} */
   const out = {};
-  for (const part of CONDITION_PARTS) {
+  for (const part of ASPECTS) {
     const x = a[part] ?? null, y = b[part] ?? null;
     if (part === "min") out.min = x === null ? y : y === null ? x : maxOf(x, y);
     else if (x !== null && y !== null && x !== y) return null;
@@ -1304,7 +1302,7 @@ function conjunctions(conditions) {
     }
   }
   /** @param {any} condition */
-  const parts = (condition) => CONDITION_PARTS.filter((part) => condition[part] != null).length;
+  const parts = (condition) => ASPECTS.filter((part) => condition[part] != null).length;
   return out
     .map((condition, index) => ({ condition, index }))
     .sort((a, b) => parts(a.condition) - parts(b.condition) || (a.condition.min ?? 0) - (b.condition.min ?? 0) || a.index - b.index)
@@ -1609,12 +1607,12 @@ export class Realizer {
         const input = el("input", { type: "checkbox" });
         if (data.checked ?? data.on) setAttr(input, "checked", "");
         if (kind === "Toggle") setAttr(input, "role", "switch");
-        return this.labelledControl(node, flow, input, data.label, "CheckBox");
+        return this.labelled(node, flow, input, data.label, "CheckBox");
       }
       case "Radio": {
         const input = el("input", { type: "radio" });
         if (data.selected) setAttr(input, "checked", "");
-        return this.labelledControl(node, flow, input, data.label, "RadioButton");
+        return this.labelled(node, flow, input, data.label, "RadioButton");
       }
       case "Slider": return decorate(el("input", { type: "range", min, max, value }), "Slider");
       case "Spinner": return decorate(el("input", { type: "number", min, max, step: 1, value }), "SpinButton");
@@ -1643,7 +1641,7 @@ export class Realizer {
   }
 
   /** @param {any} node @param {unknown} flow @param {unknown} input @param {string} label @param {unknown} native */
-  labelledControl(node, flow, input, label, native) {
+  labelled(node, flow, input, label, native) {
     setAttr(input, "id", this.elementId(node.k));
     if (native === "RadioButton") {
       // The radios of one container are one group (L7-F26).
@@ -1719,9 +1717,9 @@ export class Realizer {
     if (a11y.name != null && visibleText !== a11y.name && element.t !== "img") setAttr(element, "aria-label", a11y.name);
     set("aria-description", a11y.desc);
     set("data-automation-id", a11y.auto);
-    const nativelyFocusable = NATIVE_FOCUSABLE.includes(element.t);
-    if (a11y.focusable && !nativelyFocusable && native !== "TabList" && getAttr(element, "tabindex") === null) setAttr(element, "tabindex", "0");
-    else if (!a11y.focusable && nativelyFocusable && !FIELDS.includes(element.t)) setAttr(element, "tabindex", "-1");
+    const focuses = NATIVE_FOCUSABLE.includes(element.t);
+    if (a11y.focusable && !focuses && native !== "TabList" && getAttr(element, "tabindex") === null) setAttr(element, "tabindex", "0");
+    else if (!a11y.focusable && focuses && !FIELDS.includes(element.t)) setAttr(element, "tabindex", "-1");
     const type = element.t === "input" && getAttr(element, "type");
     const nativeValue = ["progress", "select", "textarea"].includes(element.t) || ["range", "number", "text", "password", "date"].includes(type);
     if (a11y.value && !nativeValue) {
@@ -2193,13 +2191,13 @@ export function patch(dom, old, next, svg = false) {
       dom.setAttribute(name, allowed);
       if (asked) follow(dom, did);
     }
-    if (name === "value" && dom.value !== value) setValueKeepingSelection(dom, value);
+    if (name === "value" && dom.value !== value) putValue(dom, value);
     if (name === "checked" && !dom.checked) dom.checked = true;
     if (name === "selected" && !dom.selected) dom.selected = true;
   }
   if (next.t === "textarea") {
     const text = (next.c || []).join("");
-    if (dom.value !== text) setValueKeepingSelection(dom, text);
+    if (dom.value !== text) putValue(dom, text);
     return dom;
   }
   patchChildren(dom, old.c || [], next.c || [], inSvg);
@@ -2208,7 +2206,7 @@ export function patch(dom, old, next, svg = false) {
 }
 
 /** @param {any} dom @param {any} value */
-function setValueKeepingSelection(dom, value) {
+function putValue(dom, value) {
   const focused = dom === document.activeElement && typeof dom.selectionStart === "number";
   const [start, end] = focused ? [dom.selectionStart, dom.selectionEnd] : [0, 0];
   dom.value = value;
@@ -2988,6 +2986,14 @@ export class Host {
   /** @param {string} key @param {number[]} area */
   caret(key, area) { this.carets.set(key, area); this.edit(); }
 
+  /// Node `key` gets the keyboard, for which its component asked while it was at
+  /// node `from`, or in none: not if the person has moved it since, or composes.
+  /** @this {any} @param {string} key @param {string | null} from */
+  goTo(key, from) {
+    const at = inFocus(document);
+    if (!this.word && (at === document.body ? null : this.keyOf(at)?.key) === from) perform(this, "focus", [key]);
+  }
+
   /// An input method began to compose in `element`. What it says makes the
   /// sessions core makes of it (`rustnative_core::Composition`): a client
   /// module has no core. A field of the browser's own owns its input, and
@@ -3079,12 +3085,12 @@ export class Host {
 
   /// Shows the values of the last render again.
   /** @this {any} */
-  putBack() { if (this.tree) this.syncControlled(this.root, this.tree); }
+  putBack() { if (this.tree) this.sync(this.root, this.tree); }
 
   // A control shows what `element` says, even when the state refused
   // the person's change (a controlled input).
   /** @param {any} dom @param {any} element */
-  syncControlled(dom, element) {
+  sync(dom, element) {
     if (!dom || isText(element)) return;
     if (element.t === "input") {
       const type = getAttr(element, "type");
@@ -3093,7 +3099,7 @@ export class Host {
         if (dom.checked !== checked) dom.checked = checked;
       } else {
         const value = getAttr(element, "value") ?? "";
-        if (dom.value !== value) setValueKeepingSelection(dom, value);
+        if (dom.value !== value) putValue(dom, value);
       }
       return;
     }
@@ -3104,7 +3110,7 @@ export class Host {
     const children = element.c || [];
     /** @type {any[]} */
     const nodes = [...dom.childNodes];
-    for (let i = 0; i < children.length && i < nodes.length; i++) this.syncControlled(nodes[i], children[i]);
+    for (let i = 0; i < children.length && i < nodes.length; i++) this.sync(nodes[i], children[i]);
   }
 
   /// The node `target` is in. What a person does to a control's `<label>`
@@ -3327,7 +3333,9 @@ export class Host {
         : event.key === "ArrowUp" || event.key === "ArrowRight" ? act(virtual, ["increment"])
         : event.key === "ArrowDown" || event.key === "ArrowLeft" ? act(virtual, ["decrement"])
         : false);
-      if (handled) event.preventDefault(); else { down(event); along(event); }
+      // The component's key scrolls nothing.
+      if (event.row = handled || rowKey(event)) event.preventDefault();
+      if (!handled) { down(event); along(event); }
     });
     // A node whose gestures win (`data-gestures="exclusive"`) keeps the
     // host's long-press menu from taking its long press.
@@ -3529,7 +3537,7 @@ export class Island extends Host {
     this.draw(element);
     this.renders++;
     this.masked ||= hasSecret(element);
-    this.syncControlled(this.root, element);
+    this.sync(this.root, element);
     this.keep();
     if (this.focused?.target.isConnected === false) this.lost();
   }
@@ -3664,6 +3672,16 @@ export async function callServer(path, input) {
   try { return { Ok: decoded(text) }; } catch (error) { return { Err: { Decode: errorOf(error) } }; }
 }
 
+/// Whether a key is for the component of the row it is pressed at, the only one
+/// of its list or tree that takes the focus: one that goes to another row (core's
+/// `goes_along_rows`; a tree has no pages), or a letter that finds one.
+/** @param {any} event */
+function rowKey(event) {
+  const { key, target } = event, list = target.closest("ul,[role=list],[role=tree]");
+  const [row, other] = [...list?.querySelectorAll("li,[role$=item]") ?? []].filter((row) => !row.tabIndex);
+  return row === target && !other && (/^(Arrow|End|Home|[^ ]$)/.test(key) || /^Page/.test(key) && !list.matches("[role=tree]")) && !/:t/.test(json(modifiersOf(event)));
+}
+
 /// Carries out one effect for `island`; replies arrive as messages.
 /** @param {Island} island @param {string} kind @param {any[]} args */
 export function perform(island, kind, args) {
@@ -3736,7 +3754,7 @@ export function perform(island, kind, args) {
     }
     default:
       if (asked[kind]) settle(args.at(-1), reply, () => asked[kind](args, island));
-      else if (capabilityEffects[kind]) capabilityEffects[kind](island, args, reply);
+      else if (asks[kind]) asks[kind](island, args, reply);
       else if (extraEffects[kind]) extraEffects[kind](island, args, reply);
       else console.error("rn: unknown effect", kind);
   }
@@ -3958,7 +3976,7 @@ const asked = {
 };
 
 /** @type {Record<string, any>} */
-const capabilityEffects = {
+const asks = {
   /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
   permission(island, [name, answer], reply) { queryPermission(name).then((state) => reply(answer(state))); },
   /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */

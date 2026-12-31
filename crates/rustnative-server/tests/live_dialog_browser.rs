@@ -366,6 +366,16 @@ fn a_live_dialogs_cancel_and_escape_reach_who_performs_them_in_a_browser() {
     open(0);
     assert_eq!(heard(), "test.keep", "the button");
 
+    // Second pass, C3: Enter pressed the button under the dialog again. This one
+    // destroys, so Enter is nobody's; then there would be two.
+    page.focus("#i0-ask").unwrap();
+    page.press("Enter").unwrap();
+    open(1);
+    page.press("Enter").unwrap();
+    page.press("Escape").unwrap();
+    open(0);
+    assert_eq!(heard(), "test.keep test.keep", "nothing but Escape");
+
     // Pressed in the page under both, as nothing took the focus from there.
     page.click("#i0-ask").unwrap();
     open(1);
@@ -373,7 +383,7 @@ fn a_live_dialogs_cancel_and_escape_reach_who_performs_them_in_a_browser() {
     open(2);
     page.press("Escape").unwrap();
     open(1);
-    assert_eq!(heard(), "test.keep test.stay", "Escape closes the one on top");
+    assert_eq!(heard(), "test.keep test.keep test.stay", "Escape closes the one on top");
 
     // While a word is composed the key is the input method's.
     page.focus("#i0-text").unwrap();
@@ -387,7 +397,7 @@ fn a_live_dialogs_cancel_and_escape_reach_who_performs_them_in_a_browser() {
     page.wait_until("document.getElementById('i0-text').value === '日本'", WAIT).unwrap();
     page.press("Escape").unwrap();
     open(0);
-    assert_eq!(heard(), "test.keep test.stay test.keep", "once, and not for the word");
+    assert_eq!(heard(), "test.keep test.keep test.stay test.keep", "once, and not for the word");
 }
 
 // Finding 9: Enter did nothing in a dialog, but on the button with the focus.
