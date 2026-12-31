@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.MalformedURLException;
 import java.net.URL;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
@@ -222,9 +223,8 @@ final class RnHttp {
                 response.body = drain(in, limit, deadline);
             }
         } catch (Exception e) {
-            String reason = response.refused != null ? response.refused : e.getMessage();
             response.error = response.timedOut
-                ? "the request timed out" : "the request to " + url + " failed: " + reason;
+                ? "the request timed out" : failure(url, response.refused, e);
         } finally {
             watchdog.interrupt();
             if (response.connection != null) {
@@ -232,6 +232,32 @@ final class RnHttp {
             }
         }
         return response;
+    }
+
+    /**
+     * What is told of a request that failed. It names the host and no more of
+     * the address: a path, a query, a fragment or a login may be a secret, and
+     * an error ends up in a log. The platform quotes the whole address where
+     * it cannot read it ("Invalid host: http://..."), so of an exception with
+     * an address in it, or about what it was given, only the kind is told.
+     */
+    private static String failure(String url, String refused, Exception e) {
+        String host;
+        try {
+            host = new URL(url).getHost();
+        } catch (MalformedURLException unreadable) {
+            return "the request's address is not a URL";
+        }
+        String reason = refused;
+        if (reason == null) {
+            String words = e.getMessage();
+            boolean told = (e instanceof IOException || e instanceof SecurityException)
+                && words != null && !words.matches("(?is).*(//|https?:).*");
+            reason = told ? words : e.getClass().getSimpleName();
+        }
+        // Not where the path may be part of what was read as the host.
+        boolean plain = host != null && host.matches("[\\w.:\\[\\]-]+");
+        return "the request" + (plain ? " to " + host : "") + " failed: " + reason;
     }
 
     private static String[] headersOf(HttpURLConnection connection) {

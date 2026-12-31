@@ -336,7 +336,15 @@ pub fn fetch(request: &HttpRequest) -> Value {
 /// redirects.
 #[doc(hidden)]
 pub fn fetched(request: &HttpRequest, answer: &Value) -> Result<HttpResponse, ServiceError> {
-    done(answer)?;
+    if let Some(error) = answer.get("error").and_then(Value::as_str) {
+        // An error names the host at most, as the rest of an address may be a
+        // secret. A browser quotes one it does not take: as it was asked for,
+        // or written out in full.
+        let url = request.url();
+        let told = if url.contains("//") { error.replace(url, "") } else { error.to_owned() };
+        let told: Vec<_> = told.split(' ').filter(|word| !word.contains("//")).collect();
+        return Err(ServiceError::new(told.join(" ")));
+    }
     let status = answer
         .get("status")
         .and_then(Value::as_u64)
@@ -380,6 +388,25 @@ mod tests {
         assert_eq!(sent(Duration::from_micros(1500)), Some(2));
         assert_eq!(sent(Duration::from_secs(30)), Some(30_000));
         assert_eq!(sent(Duration::MAX), Some(u64::MAX));
+    }
+
+    // As Chrome says it, which writes the address out, and as Firefox does.
+    #[test]
+    fn an_error_does_not_quote_the_address_asked_for() {
+        let told = |url: &str, error: &str| {
+            let answer = serde_json::json!({ "error": error });
+            super::fetched(&HttpRequest::get(url), &answer).expect_err("it failed").to_string()
+        };
+        let (url, full) = ("https://me:zq@a.test?t=z q", "https://me:zq@a.test/?t=z%20q");
+        assert_eq!(
+            told(url, &format!("a URL that includes credentials: {full}")),
+            "a URL that includes credentials:"
+        );
+        assert_eq!(
+            told(url, &format!("URL constructor: {url} is not a valid URL.")),
+            "URL constructor:  is not a valid URL."
+        );
+        assert_eq!(told(url, "Failed to fetch"), "Failed to fetch");
     }
 
     // L7-F14, L7.10

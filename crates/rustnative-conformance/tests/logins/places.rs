@@ -20,7 +20,7 @@ pub const PLACES: &[(&str, usize, Carries)] = &[
     ("crates/rustnative/src/emulate/wagi.rs", 1, Not("the request of a module being emulated")),
     ("crates/rustnative/src/net.rs", 1, Not("the development agent's token, on this machine")),
     ("crates/rustnative/src/web.rs", 1, Not("asks a server on this machine if it is up")),
-    ("crates/rustnative-conformance/src/services.rs", 5, Not("a suite's own requests")),
+    ("crates/rustnative-conformance/src/services.rs", 6, Not("a suite's own requests")),
     ("crates/rustnative-core/src/inspect/server.rs", 1, Not("its token, to a loopback address")),
     ("crates/rustnative-core/src/product.rs", 1, Not("a fetch of public flags")),
     ("crates/rustnative-core/src/server_fn.rs", 2, Login(&["call", "fetch_component"])),

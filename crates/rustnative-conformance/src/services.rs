@@ -363,7 +363,9 @@ pub fn work<H: ServiceHost>(host: &H) -> Outcome {
 /// default and handed back as it is under [`Redirects::Stop`], or refused
 /// with an error by a host that declares it cannot see one
 /// ([`ServiceHost::http_redirects_hidden`]); and a response that breaks off
-/// is an error, not the part of it that came. The server answers as
+/// is an error, not the part of it that came. An error names the host at
+/// most: a path, a query, a fragment or a login of the address may be
+/// somebody's secret, and an error ends up in a log. The server answers as
 /// [`http_answer`] says.
 ///
 /// # Panics
@@ -413,19 +415,35 @@ pub fn http<H: ServiceHost>(host: &H) -> Outcome {
     for (path, what) in
         [("short", "fewer bytes than its `Content-Length`"), ("cut", "chunks without the last one")]
     {
-        let request = HttpRequest::get(format!("{origin}/conformance/{path}"));
+        let request = HttpRequest::get(format!("{origin}/conformance/{path}?token=zq-1"));
         let broken = host.block_on(http.execute(request));
         assert!(broken.is_err(), "{what} passed for a whole response: {broken:?}");
+        names_no_address(broken);
+    }
+    // Nobody listens at the first (a browser does not even ask), and the
+    // others are no URLs.
+    for server in ["127.0.0.1:1", "127.0.0.1:port", "a b"] {
+        let address = format!("http://me:zq-2@{server}/zq-3?token=zq-1#zq-4");
+        let nobody = host.block_on(http.execute(HttpRequest::get(address)));
+        assert!(nobody.is_err(), "an answer from `{server}`: {nobody:?}");
+        names_no_address(nobody);
     }
     Outcome::Passed
 }
 
+/// Whether the error in `answer` leaves out what [`http`] put into the
+/// addresses it asked for, to a person and to a developer.
+fn names_no_address(answer: Result<HttpResponse, ServiceError>) {
+    let said = answer.err().map(|error| format!("{error} {error:?}")).unwrap_or_default();
+    assert!(!said.contains("zq-"), "an error quotes the address asked for: {said}");
+}
+
 /// What the fixture server of [`http`] sends back for a `GET` of `path`, byte
-/// for byte; it closes the connection after it. The suite asks for the paths
-/// in [`HTTP_REQUESTS`].
+/// for byte, whatever its query; it closes the connection after it. The suite
+/// asks for the paths in [`HTTP_REQUESTS`].
 #[must_use]
 pub fn http_answer(path: &str) -> &'static [u8] {
-    match path {
+    match path.split('?').next().unwrap_or_default() {
         "/conformance/echo" => {
             b"HTTP/1.1 200 OK\r\nX-Conformance: yes\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"
         }
@@ -451,8 +469,8 @@ pub const HTTP_REQUESTS: [&str; 7] = [
     "/conformance/echo",
     "/conformance/moved",
     "/conformance/echo",
-    "/conformance/short",
-    "/conformance/cut",
+    "/conformance/short?token=zq-1",
+    "/conformance/cut?token=zq-1",
 ];
 
 /// What a host showed can be looked at, or it says why not.
@@ -662,20 +680,26 @@ impl FixtureHttp {
     /// The origin it answers for.
     pub const ORIGIN: &'static str = "http://conformance.invalid";
 
-    fn answer(url: &str) -> HttpResponse {
-        match url.strip_prefix(Self::ORIGIN) {
-            Some("/conformance/echo") => HttpResponse::new(
+    fn answer(url: &str) -> Result<HttpResponse, ServiceError> {
+        let Some(path) = url.strip_prefix(Self::ORIGIN) else {
+            return Err(ServiceError::new("no such host"));
+        };
+        Ok(match path.split('?').next().unwrap_or_default() {
+            "/conformance/echo" => HttpResponse::new(
                 200,
                 vec![("x-conformance".into(), "yes".into())],
                 b"hello".to_vec(),
             ),
-            Some("/conformance/moved") => HttpResponse::new(
+            "/conformance/moved" => HttpResponse::new(
                 302,
                 vec![("Location".into(), "/conformance/echo".into())],
                 Vec::new(),
             ),
+            "/conformance/short" | "/conformance/cut" => {
+                return Err(ServiceError::new("the response stopped"));
+            }
             _ => HttpResponse::new(404, Vec::new(), Vec::new()),
-        }
+        })
     }
 }
 
@@ -683,10 +707,7 @@ impl FixtureHttp {
 impl HttpService for FixtureHttp {
     async fn execute(&self, mut request: HttpRequest) -> Result<HttpResponse, ServiceError> {
         for _ in 0..=HttpRequest::MAX_REDIRECTS {
-            if request.url().ends_with("/short") || request.url().ends_with("/cut") {
-                return Err(ServiceError::new("the response stopped"));
-            }
-            let response = Self::answer(request.url());
+            let response = Self::answer(request.url())?;
             let next = match request.redirect_policy() {
                 Redirects::Stop => None,
                 _ => request.redirected(&response),

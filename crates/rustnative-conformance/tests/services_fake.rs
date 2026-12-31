@@ -535,7 +535,7 @@ impl rustnative_core::HttpService for Short {
         &self,
         request: rustnative_core::HttpRequest,
     ) -> Result<rustnative_core::HttpResponse, ServiceError> {
-        if request.url().ends_with(self.0) {
+        if request.url().contains(self.0) {
             return Ok(rustnative_core::HttpResponse::new(200, Vec::new(), b"hello".to_vec()));
         }
         services::FixtureHttp.execute(request).await
@@ -547,6 +547,36 @@ fn the_http_suite_catches_a_response_that_broke_off() {
     for path in ["/short", "/cut"] {
         let host = broken("http-short", |services| services.with_http(Arc::new(Short(path))));
         catches(services::http, &host, "a response that broke off taken for a whole one");
+    }
+}
+
+/// A client whose errors quote the address asked for: all of it, or only to
+/// a developer, in what is behind the error.
+struct Quotes(bool);
+
+#[async_trait::async_trait]
+impl rustnative_core::HttpService for Quotes {
+    async fn execute(
+        &self,
+        request: rustnative_core::HttpRequest,
+    ) -> Result<rustnative_core::HttpResponse, ServiceError> {
+        let url = request.url().to_owned();
+        services::FixtureHttp.execute(request).await.map_err(|error| {
+            let quoted = format!("the request to {url} failed: {error}");
+            if self.0 {
+                ServiceError::new(quoted)
+            } else {
+                error.with_source(std::io::Error::other(quoted))
+            }
+        })
+    }
+}
+
+#[test]
+fn the_http_suite_catches_an_error_that_quotes_the_address() {
+    for said in [true, false] {
+        let host = broken("http-quotes", |services| services.with_http(Arc::new(Quotes(said))));
+        catches(services::http, &host, "an error that quotes the address asked for");
     }
 }
 
