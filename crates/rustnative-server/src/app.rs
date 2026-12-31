@@ -959,6 +959,15 @@ impl AppService {
         if let Some(settle) = exit.settle {
             settle.left(&response);
         }
+        // Who is refused is one person, so no cache may keep it, and it names who
+        // is there: the worker would believe in the one before, whose session
+        // has ended, and show their pages offline.
+        if matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+            response
+                .headers_mut()
+                .entry(header::CACHE_CONTROL)
+                .or_insert(HeaderValue::from_static("no-store"));
+        }
         if exit.owner {
             // Only on answers no shared cache keeps: a cached answer must
             // not name one person's owner to another (whose worker would
@@ -1109,6 +1118,10 @@ impl AppService {
         let mut asked = None;
         for (middleware, place) in &app.before {
             if let Err(error) = caught(|| middleware(context)) {
+                // Before the session is read nobody knows who is there: told by
+                // the cookies, the same person would be somebody else to the
+                // worker, which drops their queued calls then.
+                exit.owner = context.values.get::<crate::auth::session::Session>().is_some();
                 return fail(error);
             }
             asked = asked.or_else(|| context.personal.read().then_some(*place));
@@ -1143,6 +1156,7 @@ impl AppService {
         }
         if let Some(gate) = &router.gate {
             if let Err(error) = caught(|| gate(context)) {
+                exit.owner = true;
                 return fail(error);
             }
         }

@@ -14,11 +14,13 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use rustnative_core::{Component, ComponentContext, Event, ImageData, Node};
 use rustnative_server::app::turns_nobody_away;
-use rustnative_server::auth::session::Sessions;
+use rustnative_server::auth::session::{Session, Sessions};
 use rustnative_server::auth::token::TokenSigner;
 use rustnative_server::auth::{Authentication, Policy, Principal};
 use rustnative_server::config::Secret;
-use rustnative_server::{AppService, Path, RequestContext, ServerApp, ServerError, get};
+use rustnative_server::{
+    AppService, IntoResponse, Path, RequestContext, ServerApp, ServerError, get,
+};
 use rustnative_web::wasm::{WasmProps, WasmSubtree};
 use rustnative_web::{Head, Page, Strategy, pending, request, runtime};
 
@@ -227,6 +229,84 @@ async fn a_page_behind_middleware_that_asks_who_is_there_is_kept_only_where_its_
     assert!(kept(&service, "/page").await);
     let service = guarded(guard(|request| request.path().starts_with("/page")));
     assert!(kept(&service, "/page").await, "it asked nothing about the person");
+}
+
+// L7-F7: the service worker learns from it that the person before has gone.
+#[tokio::test]
+async fn a_refusal_names_who_is_there_and_no_other_error_does() {
+    let page = || async { Page::new::<Reads>(head(), "nothing") };
+    let stops_at = |path: &'static str| -> rustnative_server::app::Before {
+        Arc::new(
+            move |request: &mut RequestContext| {
+                if request.path() == path { Err(ServerError::forbidden()) } else { Ok(()) }
+            },
+        )
+    };
+    let (before, after) =
+        Sessions::new(&Secret::new([5; 32]), Duration::from_secs(3600)).middleware();
+    let service = ServerApp::new()
+        .before(stops_at("/too-early"))
+        .before(before)
+        .after(after)
+        .before(stops_at("/middleware"))
+        .route("/whole", get(page).public())
+        .route("/gate", get(page).signed_in::<String>())
+        .route("/middleware", get(page).public())
+        .route("/too-early", get(page).public())
+        .route("/handler", get(|| async { Err::<&str, _>(ServerError::unauthorized()) }).public())
+        .route(
+            "/shared",
+            get(|| async {
+                let mut response = ServerError::forbidden().into_response();
+                response.extensions_mut().clear();
+                let shared = http::HeaderValue::from_static("max-age=60");
+                response.headers_mut().insert("cache-control", shared);
+                response
+            })
+            .public(),
+        )
+        .route("/anothers", get(|| async { Err::<&str, _>(ServerError::forbidden()) }).public())
+        .route(
+            "/sign-in",
+            get(|session: Session| async move {
+                session.sign_in(&"ada");
+                "in"
+            })
+            .public(),
+        )
+        .route("/missing", get(|| async { Err::<&str, _>(ServerError::not_found()) }).public())
+        .into_service();
+    let asked = async |path: &str| {
+        let request = http::Request::get(path).body(Bytes::new()).unwrap();
+        let headers = service.handle(request, None).await.headers().clone();
+        let text = |name| {
+            headers.get(name).map(|value: &http::HeaderValue| value.to_str().unwrap().to_owned())
+        };
+        (text("cache-control"), text("x-rn-owner"))
+    };
+    let nobody = asked("/whole").await;
+    assert!(nobody.1.is_some());
+    for path in ["/gate", "/middleware", "/handler"] {
+        assert_eq!(asked(path).await, nobody, "{path}");
+    }
+    // Nobody had read the session yet.
+    assert_eq!(asked("/too-early").await, (nobody.0.clone(), None));
+    assert_eq!(asked("/shared").await, (Some("max-age=60".into()), None), "as its handler says");
+    assert_eq!(asked("/missing").await, (None, None));
+
+    // Somebody who is there and may not have this one stays who they are.
+    let ask = |path: &str, cookie: &str| {
+        let request = http::Request::get(path).header("cookie", cookie).body(Bytes::new());
+        service.handle(request.unwrap(), None)
+    };
+    let signed = ask("/sign-in", "").await;
+    let session = signed.headers().get_all("set-cookie").iter();
+    let session = session.map(|it| it.to_str().unwrap().split(';').next().unwrap());
+    let session = session.collect::<Vec<_>>().join("; ");
+    let ada = ask("/whole", &session).await.headers()["x-rn-owner"].clone();
+    assert_ne!(Some(ada.to_str().unwrap()), nobody.1.as_deref());
+    let refused = ask("/anothers", &session).await;
+    assert_eq!((refused.status().as_u16(), &refused.headers()["x-rn-owner"]), (403, &ada));
 }
 
 // It was a `200` whose body ended at once: its head went before the render.

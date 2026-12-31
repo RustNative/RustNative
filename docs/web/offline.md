@@ -62,6 +62,12 @@ server, so not while there is no network, and whoever can read the browser's
 files does not ask it. Give the word to nothing that must not be read on a shared
 computer. The start address and the pages of `precache` need it as well.
 
+A refusal (`401`, `403`) says who is there, too, so that a session which ended
+takes its person's pages with it at the next one. It has `Cache-Control: no-store`
+for that, unless its handler says otherwise. One from middleware that runs before
+`Sessions` says it not: nobody has read the session yet. Add such middleware after
+it.
+
 Middleware that asks who is there and refuses nobody for it (it reads a theme
 from a cookie, say) is no guard. Say so, or the public pages behind it are not
 kept either:

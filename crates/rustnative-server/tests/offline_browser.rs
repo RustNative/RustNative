@@ -467,7 +467,9 @@ fn serve_guarded_pages() -> String {
         .after(after)
         .before(Authentication::<String>::sessions().middleware())
         .route("/sign-in/:name", get(sign_in).public())
+        .route("/sign-out", get(sign_out).public())
         .route("/lobby", get(home).public())
+        .route("/kept", get(kept).public())
         .route("/start", alices())
         .route("/installed", alices())
         .route("/visited", alices())
@@ -524,6 +526,50 @@ fn a_page_behind_a_guard_is_offline_only_where_its_route_says_so() {
     page.wait_until(&format!("{}.then((is) => !is)", kept("/named")), WAIT).unwrap();
     page.wait_until(&kept("/lobby"), WAIT).unwrap();
     assert_eq!(offline(), [true, false, false, false, false], "Bob's");
+}
+
+// L7-F7, found by a review: a session ended, its person was refused online,
+// and the refusal did not say that nobody is there any more. So without a
+// network the page they had just been refused was shown, and what they had put
+// into an island of another.
+#[test]
+fn a_page_somebody_was_refused_is_not_shown_offline_after_it() {
+    let _alone = one_at_a_time();
+    let Some(browser) = browser_with_or_skip(
+        "a_page_somebody_was_refused_is_not_shown_offline_after_it",
+        &["Target.getTargets", "Network.emulateNetworkConditions"],
+    ) else {
+        return;
+    };
+    let origin = serve_guarded_pages();
+    let page = browser.page().unwrap();
+    let open = |path: &str| {
+        page.goto(&format!("{origin}{path}")).unwrap();
+        page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+    };
+    page.goto(&format!("{origin}/sign-in/alice")).unwrap();
+    open("/lobby");
+    page.wait_until("navigator.serviceWorker.controller !== null", WAIT).unwrap();
+    open("/named");
+    open("/kept");
+    page.click("#i0-add").unwrap();
+    page.wait_until("document.getElementById('i0-count').textContent === '1'", WAIT).unwrap();
+    for path in ["/named", "/kept"] {
+        page.wait_until(&format!("caches.match('{path}').then(Boolean)"), WAIT).unwrap();
+    }
+
+    // As when it ends by its age: no page says so before the refusal.
+    page.goto(&format!("{origin}/sign-out")).unwrap();
+    page.goto(&format!("{origin}/named")).unwrap();
+    let refused = page.eval("document.body.textContent").unwrap();
+    assert!(refused.as_str().unwrap().contains("Unauthorized"), "{refused}");
+
+    page.set_offline_everywhere(true).unwrap();
+    for path in ["/named", "/kept"] {
+        page.goto(&format!("{origin}{path}")).unwrap();
+        let text = page.eval("document.body.textContent").unwrap();
+        assert!(text.as_str().unwrap().contains("You are offline"), "{path}: {text}");
+    }
 }
 
 // L7-F7, found by its review: a page kept as the worker installed, signed out,
@@ -668,6 +714,11 @@ struct Seen {
 async fn sign_in(Path(name): Path<String>, session: Session) -> &'static str {
     session.set(PRINCIPAL_KEY, &name);
     "signed in"
+}
+
+async fn sign_out(session: Session) -> &'static str {
+    session.clear();
+    "signed out"
 }
 
 /// An application with sessions whose `record` function waits `hold` the

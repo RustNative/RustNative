@@ -71,15 +71,18 @@
 //!     mounts [`AppService`](crate::AppService) in its own server has no
 //!     handler deadline here, and needs that server's.
 //! - **An owner.** Every response that is not shared-cacheable (a write's
-//!   answer, a `no-store` or `private` page) names its owner in [`OWNER`],
-//!   and a queued write carries the owner it was queued under. The server
-//!   refuses, with `403` and before anything runs, a write whose owner is
-//!   not the request's own: a write queued under one person never runs in
-//!   the next person's session on a shared device. A write marked
-//!   [`SIGNED_OUT`] is refused so when someone is signed in; without a
-//!   session or a bearer token no one is known to be, and it runs. One that
-//!   names neither, as a client of your own may send it, is not checked: it runs as
-//!   whoever is signed in when it arrives. The owner is an
+//!   answer, a `no-store` or `private` page, a `401` or `403`) names its owner
+//!   in [`OWNER`], and a queued write carries the owner it was queued under.
+//!   The server refuses, with `403` and before anything runs, a write whose
+//!   owner is not the request's own: a write queued under one person never runs
+//!   in the next person's session on a shared device. So when a session ends by
+//!   its age, the writes its person had queued offline are dropped at the first
+//!   answer that says so, though they may sign in again. A write marked
+//!   [`SIGNED_OUT`] is refused so when someone is signed in; without a session
+//!   or a bearer token no one is known to be, and it runs. One that names
+//!   neither, as a client of your own may send it, is not checked: it runs as
+//!   whoever is signed in when it arrives.
+//!   The owner is an
 //!   HMAC-SHA256 digest of who is signed in — the bearer token's principal,
 //!   else the session's, else "signed out" — or, without the framework's
 //!   sessions, of the request's cookies (all but the CSRF cookie). The key
