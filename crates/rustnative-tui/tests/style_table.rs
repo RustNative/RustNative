@@ -110,6 +110,7 @@ fn view(property: Option<StyleProperty>) -> Node {
         Some(P::Overflow) => parent_style = parent_style.overflow(Overflow::Visible),
         Some(P::Opacity) => opacity = 0.3,
         Some(P::Display) => hidden = true,
+        Some(other) => panic!("`{other}` is not on this screen yet: declare it where it shows"),
     }
     label = label.with_style(label_style).with_opacity(opacity).hidden(hidden);
     let parent = Node::column_with_layout(

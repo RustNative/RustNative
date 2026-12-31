@@ -373,6 +373,7 @@ const fn prefix(property: StyleProperty) -> Option<&'static str> {
         | StyleProperty::AlignSelf
         | StyleProperty::Overflow
         | StyleProperty::Display => return None,
+        _ => panic!("a new property: say which prefix sets it, or that its classes are keywords"),
     })
 }
 

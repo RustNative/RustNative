@@ -15,6 +15,7 @@ use crate::value::{Spans, finite};
 
 /// A parsed colour: a literal, or a reference the theme resolves.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ParsedColor {
     /// A literal colour.
     Literal(Color),

@@ -353,33 +353,24 @@ supertrait, then remove its row (`--update`).
 | `rustnative_server::request::FromRequest` | trait | pending |  |
 | `rustnative_server::response::IntoResponse` | trait | pending |  |
 | `rustnative_server::serverless::path::ActorPath` | enum | pending |  |
-| `rustnative_style::Direction` | enum | pending |  |
-| `rustnative_style::Keyword` | enum | pending |  |
-| `rustnative_style::Length` | enum | pending |  |
-| `rustnative_style::Pointer` | enum | pending |  |
-| `rustnative_style::Scheme` | enum | pending |  |
-| `rustnative_style::SetKind` | enum | pending |  |
-| `rustnative_style::State` | enum | pending |  |
-| `rustnative_style::StyleProperty` | enum | pending |  |
-| `rustnative_style::StyleSupport` | enum | pending |  |
-| `rustnative_style::StyleValue` | enum | pending |  |
-| `rustnative_style::ValueKind` | enum | pending |  |
-| `rustnative_style::capability::StyleSupport` | enum | pending |  |
-| `rustnative_style::color::ParsedColor` | enum | pending |  |
-| `rustnative_style::family::FontFamily` | enum | pending |  |
-| `rustnative_style::model::Direction` | enum | pending |  |
-| `rustnative_style::model::Keyword` | enum | pending |  |
-| `rustnative_style::model::Length` | enum | pending |  |
-| `rustnative_style::model::Pointer` | enum | pending |  |
-| `rustnative_style::model::Scheme` | enum | pending |  |
-| `rustnative_style::model::SetKind` | enum | pending |  |
-| `rustnative_style::model::State` | enum | pending |  |
-| `rustnative_style::model::StyleProperty` | enum | pending |  |
-| `rustnative_style::model::StyleValue` | enum | pending |  |
-| `rustnative_style::model::ValueKind` | enum | pending |  |
-| `rustnative_style::sheet::Item` | enum | pending |  |
-| `rustnative_style::sheet::UtilityItem` | enum | pending |  |
-| `rustnative_style::web::SizeValue` | enum | pending |  |
+| `rustnative_style::Direction` | enum | exhaustive | closed: one or the other, there is no third |
+| `rustnative_style::Pointer` | enum | exhaustive | matched in full by our own crates: the resolver judges by it which declarations hold, and one left out would silently never hold |
+| `rustnative_style::Scheme` | enum | exhaustive | closed: one or the other, there is no third |
+| `rustnative_style::SetKind` | enum | exhaustive | matched in full by our own crates: the resolver judges by it which declarations hold, and one left out would silently never hold |
+| `rustnative_style::State` | enum | exhaustive | matched in full by our own crates: the resolver judges by it which declarations hold, and one left out would silently never hold |
+| `rustnative_style::StyleSupport` | enum | exhaustive | matched in full by our own crates: the resolver judges by it which declarations hold, and one left out would silently never hold |
+| `rustnative_style::StyleValue` | enum | exhaustive | matched in full by our own crates: the test that no value breaks out of its style sheet lists each, and the compiler tells it of a new one |
+| `rustnative_style::ValueKind` | enum | exhaustive | matched in full by our own crates: the resolver judges by it which declarations hold, and one left out would silently never hold |
+| `rustnative_style::capability::StyleSupport` | enum | exhaustive | matched in full by our own crates: the resolver judges by it which declarations hold, and one left out would silently never hold |
+| `rustnative_style::family::FontFamily` | enum | exhaustive | closed by CSS: a generic name or a name |
+| `rustnative_style::model::Direction` | enum | exhaustive | closed: one or the other, there is no third |
+| `rustnative_style::model::Pointer` | enum | exhaustive | matched in full by our own crates: the resolver judges by it which declarations hold, and one left out would silently never hold |
+| `rustnative_style::model::Scheme` | enum | exhaustive | closed: one or the other, there is no third |
+| `rustnative_style::model::SetKind` | enum | exhaustive | matched in full by our own crates: the resolver judges by it which declarations hold, and one left out would silently never hold |
+| `rustnative_style::model::State` | enum | exhaustive | matched in full by our own crates: the resolver judges by it which declarations hold, and one left out would silently never hold |
+| `rustnative_style::model::StyleValue` | enum | exhaustive | matched in full by our own crates: the test that no value breaks out of its style sheet lists each, and the compiler tells it of a new one |
+| `rustnative_style::model::ValueKind` | enum | exhaustive | matched in full by our own crates: the resolver judges by it which declarations hold, and one left out would silently never hold |
+| `rustnative_style::web::SizeValue` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |
 | `rustnative_sync::Access` | enum | pending |  |
 | `rustnative_sync::Channel` | trait | pending |  |
 | `rustnative_sync::ConflictPolicy` | enum | pending |  |

@@ -97,6 +97,7 @@ pub fn round_to_i32(value: f64) -> i32 {
 
 /// A length in one of the vocabulary's units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Length {
     /// Logical pixels: the host maps them to device pixels (its unit
     /// mapping, [`crate::UnitMapping`]).
@@ -161,6 +162,7 @@ impl fmt::Display for Length {
 
 /// The keywords a property may take instead of a length or colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Keyword {
     /// `auto`: sized to content, or the parent's alignment.
     Auto,
@@ -353,6 +355,7 @@ macro_rules! properties {
         /// name, its utility spelling, and every backend's capability answer
         /// in the same change (CONTRIBUTING).
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        #[non_exhaustive]
         pub enum StyleProperty {
             $(
                 #[doc = $doc]

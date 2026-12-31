@@ -104,6 +104,7 @@ pub struct TokenDecl {
 
 /// One line of a `@utility` body.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum UtilityItem {
     /// `name: value`.
     Declaration {
@@ -125,6 +126,7 @@ pub enum UtilityItem {
 
 /// A top-level item of the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Item {
     /// A `@theme` block.
     Theme {
