@@ -144,6 +144,20 @@ fn every_locale_writes_what_cldr_says() {
     assert!(wrong.is_empty(), "{} wrong, by {}:\n{}", wrong.len(), versions(), wrong.join("\n"));
 }
 
+/// CLDR's aliases are not among the files in `data/`; Node has them.
+#[test]
+fn an_old_language_code_is_what_cldr_says_it_is() {
+    if generator(&["--samples"]).is_none() {
+        return;
+    }
+    for old in ["iw", "in", "ji", "iw-IL"] {
+        let ask = format!("Intl.getCanonicalLocales('{old}')[0]");
+        let run = node().args(["-p", &ask]).output().unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert_eq!(rustnative_i18n::normalize_locale(old), said.trim(), "{old}, by {}", versions());
+    }
+}
+
 #[test]
 fn a_locale_writes_by_its_own_customs() {
     let of = |tag: &str| Formats::of(tag).expect(tag);

@@ -451,11 +451,12 @@ impl Locale {
     /// script subtag (`az-Arab`) decides by the script.
     #[must_use]
     pub fn direction(&self) -> LayoutDirection {
-        const RTL_LANGUAGES: [&str; 11] =
-            ["ar", "he", "iw", "fa", "ur", "ps", "sd", "ug", "yi", "dv", "ckb"];
+        const RTL_LANGUAGES: [&str; 10] =
+            ["ar", "he", "fa", "ur", "ps", "sd", "ug", "yi", "dv", "ckb"];
         const RTL_SCRIPTS: [&str; 6] = ["arab", "hebr", "thaa", "syrc", "nkoo", "adlm"];
-        let lower = self.tag.to_ascii_lowercase();
-        let mut parts = lower.split(['-', '_']);
+        // Which also knows a language by its old code (`iw`, `ji`).
+        let lower = rustnative_i18n::normalize_locale(&self.tag).to_ascii_lowercase();
+        let mut parts = lower.split('-');
         let language = parts.next().unwrap_or("");
         // BCP 47: the script comes before the first singleton (`-u-`,
         // `-t-`, `-x-`), and a four-character variant starts with a digit.
@@ -618,6 +619,9 @@ mod tests {
     fn locales_know_their_direction() {
         assert_eq!(Locale::new("ar-EG").direction(), LayoutDirection::Rtl);
         assert_eq!(Locale::new("he").direction(), LayoutDirection::Rtl);
+        // By the codes that they had before (Second pass, 12: `ji` was not).
+        assert_eq!(Locale::new("iw_IL").direction(), LayoutDirection::Rtl);
+        assert_eq!(Locale::new("ji").direction(), LayoutDirection::Rtl);
         assert_eq!(Locale::new("en-US").direction(), LayoutDirection::Ltr);
         assert_eq!(Locale::new("pl").direction(), LayoutDirection::Ltr);
         assert_eq!(Locale::new("az-Arab").direction(), LayoutDirection::Rtl);

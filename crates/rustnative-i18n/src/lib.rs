@@ -927,8 +927,13 @@ pub fn parse(source: &str) -> Result<Bundle, Vec<ParseError>> {
     if errors.is_empty() { Ok(bundle) } else { Err(errors) }
 }
 
-/// `tag` in canonical case, separated by `-`: `pt_br` → `pt-BR`,
-/// `zh-hant-tw` → `zh-Hant-TW`.
+/// Languages whose code was changed, with the one they have now: what Java, and
+/// so an older Android, still calls Hebrew, Indonesian and Yiddish. They are
+/// CLDR's aliases (`languageAlias`, reason `deprecated`), the ones a host says.
+const OLD_LANGUAGES: [(&str, &str); 3] = [("iw", "he"), ("in", "id"), ("ji", "yi")];
+
+/// `tag` in canonical case, separated by `-`, and with its language's code of
+/// today: `pt_br` → `pt-BR`, `zh-hant-tw` → `zh-Hant-TW`, `iw_IL` → `he-IL`.
 #[must_use]
 pub fn normalize_locale(tag: &str) -> String {
     let mut out: Vec<String> = Vec::new();
@@ -936,7 +941,13 @@ pub fn normalize_locale(tag: &str) -> String {
     for (index, part) in tag.split(['-', '_']).filter(|part| !part.is_empty()).enumerate() {
         extension |= index > 0 && part.len() == 1;
         let alphabetic = part.bytes().all(|byte| byte.is_ascii_alphabetic());
-        out.push(if index == 0 || extension {
+        out.push(if index == 0 {
+            let language = part.to_ascii_lowercase();
+            OLD_LANGUAGES
+                .iter()
+                .find(|(old, _)| *old == language)
+                .map_or(language, |(_, new)| (*new).to_owned())
+        } else if extension {
             part.to_ascii_lowercase()
         } else if part.len() == 4 && alphabetic {
             let lower = part.to_ascii_lowercase();
@@ -1665,6 +1676,7 @@ mod tests {
         assert_eq!(normalize_locale("zh_hant_tw"), "zh-Hant-TW");
         assert_eq!(normalize_locale("es-419"), "es-419");
         assert_eq!(normalize_locale("de-u-co-phonebk"), "de-u-co-phonebk");
+        assert_eq!(normalize_locale("de-u-in-iw"), "de-u-in-iw", "a language comes first");
         assert_eq!(candidates("pt-br"), ["pt-BR", "pt"]);
         assert_eq!(candidates("zh-Hant-TW"), ["zh-Hant-TW", "zh-TW", "zh-Hant"]);
         assert_eq!(candidates("zh-Hans-CN"), ["zh-Hans-CN", "zh-CN", "zh-Hans", "zh"]);
@@ -1672,6 +1684,23 @@ mod tests {
         assert_eq!(candidates("ha-Latn-NG"), ["ha-Latn-NG", "ha-NG", "ha-Latn", "ha"]);
         assert_eq!(candidates("sr-Latn"), ["sr-Latn"]);
         assert_eq!(candidates("de-u-co-phonebk"), ["de-u-co-phonebk", "de"]);
+    }
+
+    // Second pass, 12: a host that says `iw` did not reach `he.ftl`.
+    #[test]
+    fn an_old_code_reaches_the_catalogue_of_the_language() {
+        assert_eq!(candidates("iw_IL"), ["he-IL", "he"]);
+        let files = [("en", "a = One"), ("he", "a = Two"), ("id", "a = Three"), ("ji", "a = Four")];
+        let catalogues = Catalogues::parse("en", &files).unwrap();
+        for (host, text) in
+            [("iw", "Two"), ("in-ID", "Three"), ("ji", "Four"), ("yi", "Four"), ("he-IL", "Two")]
+        {
+            assert_eq!(catalogues.format(host, "a", &[]), text, "{host}");
+        }
+        for (old, new) in OLD_LANGUAGES {
+            assert_eq!(Formats::of(old), Formats::of(new), "{old}");
+            assert_eq!(plural_categories(old), plural_categories(new), "{old}");
+        }
     }
 
     /// The walk alone, over parents made up for it: `qaa` to `qac` and the
