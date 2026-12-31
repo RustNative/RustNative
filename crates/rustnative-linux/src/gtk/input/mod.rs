@@ -234,10 +234,11 @@ pub(crate) fn attach(
             if shortcut.unwrap_or(false) {
                 return glib::Propagation::Stop;
             }
-            if answer(id, |registry| registry.group_key(id, key, held)).unwrap_or(false) {
+            if answer(id, |registry| registry.group_key(id, key, held, repeated)).unwrap_or(false) {
                 return glib::Propagation::Stop;
             }
-            post(Work::Key { window: id, key, modifiers: held, pressed: true });
+            let stroke = Stroke::press(repeated);
+            post(Work::Key { window: id, key, modifiers: held, stroke });
             // As on Windows: what the key types is told as well, whatever the
             // focused control does with it.
             let types = keyval.to_unicode().filter(|typed| !typed.is_control());
@@ -268,7 +269,7 @@ pub(crate) fn attach(
                     window: id,
                     key,
                     modifiers: keys::modifiers(modifier),
-                    pressed: false,
+                    stroke: Stroke::Released,
                 });
             }
         }
@@ -474,6 +475,21 @@ thread_local! {
 /// does not say that a press is a repeat of one that is held down.
 #[derive(Debug, Default)]
 struct KeyDown(Option<(u32, u32)>);
+
+/// What was done with a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stroke {
+    Pressed,
+    /// Pressed again by the system, as it is held down.
+    Repeated,
+    Released,
+}
+
+impl Stroke {
+    const fn press(repeated: bool) -> Self {
+        if repeated { Self::Repeated } else { Self::Pressed }
+    }
+}
 
 impl KeyDown {
     /// Longer than any wait before a key begins to repeat. A press after it is
@@ -744,7 +760,9 @@ impl WindowRegistry {
         window: WindowId,
         key: KeyCode,
         modifiers: KeyModifiers,
+        repeated: bool,
     ) -> Result<bool, crate::Error> {
+        let stroke = Stroke::press(repeated);
         let Some(pressed_on) = self.focused_node(window) else { return Ok(false) };
         // The component goes along its rows itself. GTK would move the focus,
         // or scroll, before it heard of the key.
@@ -752,13 +770,13 @@ impl WindowRegistry {
             runtime.renderer.snapshot.goes_along_rows(pressed_on, key, modifiers)
         });
         if rows {
-            self.key(window, key, modifiers, true)?;
+            self.key(window, key, modifiers, stroke)?;
             return Ok(true);
         }
         if !self.goes_in_group(window, pressed_on, key, modifiers) {
             return Ok(false);
         }
-        self.key(window, key, modifiers, true)?;
+        self.key(window, key, modifiers, stroke)?;
         // Asked now: what the component did may have changed it, or taken
         // the keyboard elsewhere, as to a dialog. (GTK leaves it on a button
         // that was hidden until later.)
@@ -853,7 +871,7 @@ impl WindowRegistry {
             if self.windows.get(&window).is_none_or(|runtime| runtime.input.focused != target) {
                 break;
             }
-            self.typed(window, Event::KeyDown { target, key, modifiers })?;
+            self.typed(window, Event::key_down(target, key, modifiers))?;
             self.typed(window, Event::KeyUp { target, key, modifiers })?;
         }
         Ok(())
@@ -894,18 +912,18 @@ impl WindowRegistry {
         window: WindowId,
         key: KeyCode,
         modifiers: KeyModifiers,
-        pressed: bool,
+        stroke: Stroke,
     ) -> Result<(), crate::Error> {
         let target = self.windows.get(&window).and_then(|runtime| runtime.input.focused);
-        if pressed {
-            self.dispatch(window, Event::KeyDown { target, key, modifiers })?;
-            if let Some(shortcut) = clipboard_shortcut(key, modifiers) {
-                self.clipboard_shortcut(window, target, shortcut)?;
-            }
-            Ok(())
-        } else {
-            self.dispatch(window, Event::KeyUp { target, key, modifiers })
+        if stroke == Stroke::Released {
+            return self.dispatch(window, Event::KeyUp { target, key, modifiers });
         }
+        let repeated = stroke == Stroke::Repeated;
+        self.dispatch(window, Event::KeyDown { target, key, modifiers, repeated })?;
+        if let Some(shortcut) = clipboard_shortcut(key, modifiers) {
+            self.clipboard_shortcut(window, target, shortcut)?;
+        }
+        Ok(())
     }
 
     /// Reports a focus change as the portable events, and switches the

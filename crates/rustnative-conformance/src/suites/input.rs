@@ -546,10 +546,17 @@ impl Component for Recorder {
             }
             return;
         }
-        if let (Scene::Held, Event::Toggled { on, .. }) = (*scene, &event) {
-            self.saved = *on;
-            probe.record(format!("checked:{on}"));
-            return;
+        match (*scene, &event) {
+            (Scene::Held, Event::Toggled { on, .. }) => {
+                self.saved = *on;
+                probe.record(format!("checked:{on}"));
+                return;
+            }
+            (Scene::Held, Event::KeyDown { key: KeyCode::Function(2), repeated, .. }) => {
+                probe.record(if *repeated { "held" } else { "down" });
+                return;
+            }
+            _ => {}
         }
         match event {
             Event::Command { id } if id == SAVE => probe.record("command"),
@@ -1103,6 +1110,27 @@ pub fn a_held_enter_or_space_acts_once(host: &mut impl ConformanceHost) {
             driver.hold(key, modifiers)?;
             heard.push(did);
             assert_eq!(probe.events(), heard, "{name}: {key:?} held down at `{at}`");
+        }
+        Ok(())
+    });
+}
+
+/// A component hears of a key that is held down again and again, and each time
+/// but the first that it is held ([`Event::KeyDown`]): one that sends or deletes
+/// answers the first alone.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot hold a
+/// key down there and the gap is not declared.
+pub fn a_key_that_is_held_down_says_so(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    run_scene(host, "a_key_that_is_held_down_says_so", Scene::Held, |driver, probe| {
+        driver.press(KeyCode::Tab, KeyModifiers::default())?;
+        for round in 1..=2 {
+            driver.hold(KeyCode::Function(2), KeyModifiers::default())?;
+            let heard = ["down", "held", "held", "held"].repeat(round);
+            assert_eq!(probe.events(), heard, "{name}: F2 held down");
         }
         Ok(())
     });

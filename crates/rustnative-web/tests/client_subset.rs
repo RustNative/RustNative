@@ -1048,11 +1048,7 @@ fn a_todo_list_agrees_in_both_languages() {
         text("draft", "  Buy milk  "),
         click("add"),
         text("draft", "Walk the dog"),
-        Event::KeyDown {
-            target: Some(NodeId::from_key("draft")),
-            key: KeyCode::Enter,
-            modifiers: KeyModifiers::default(),
-        },
+        Event::key_down(Some(NodeId::from_key("draft")), KeyCode::Enter, KeyModifiers::default()),
         Event::Toggled { target: NodeId::from_key("item-0"), on: true },
         Event::TabSelected { target: NodeId::from_key("filter"), index: 1 },
         Event::TabSelected { target: NodeId::from_key("filter"), index: 2 },

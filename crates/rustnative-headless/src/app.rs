@@ -978,7 +978,7 @@ impl HeadlessApp {
         };
         // Refused before the application hears of the key.
         act(self);
-        self.dispatch(Event::KeyDown { target: focused, key, modifiers });
+        self.dispatch(Event::KeyDown { target: focused, key, modifiers, repeated });
         // Nothing behind a dialog that the component opened on this key.
         if self.window == window && self.reachable().is_ok() {
             let tree = self.realized();

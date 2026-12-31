@@ -751,11 +751,7 @@ fn a_node_shown_again_at_once_is_composed_in_where_the_host_left_the_focus() {
 #[test]
 fn a_node_shown_again_at_once_hears_that_it_has_the_focus_before_a_key_or_text() {
     let text = |target| Event::TextInput { target, text: "a".to_owned() };
-    let key = |target| Event::KeyDown {
-        target,
-        key: KeyCode::Character('a'),
-        modifiers: KeyModifiers::default(),
-    };
+    let key = |target| Event::key_down(target, KeyCode::Character('a'), KeyModifiers::default());
     for (kind, event, heard) in [
         (Kind::Editor, text as fn(_) -> _, &["in", "typed a"][..]),
         (Kind::Editor, key, &["in", "key"]),
@@ -780,11 +776,7 @@ fn a_word_at_the_windows_root_ends_before_a_node_shown_again_has_the_focus() {
     type Say = Box<dyn FnOnce(Option<NodeId>) -> Event>;
     let step = |composition| move |target| Event::Composition { target, composition };
     let updated = |text: &str| Composition::Updated { text: text.to_owned(), cursor: 1 };
-    let key = |target| Event::KeyDown {
-        target,
-        key: KeyCode::Character('a'),
-        modifiers: KeyModifiers::default(),
-    };
+    let key = |target| Event::key_down(target, KeyCode::Character('a'), KeyModifiers::default());
     for (word, end) in [
         ("か", &["root Committed { text: \"か\" }", "root typed か"][..]),
         ("", &["root Cancelled"]),

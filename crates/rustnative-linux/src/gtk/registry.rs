@@ -450,8 +450,8 @@ impl WindowRegistry {
             Work::Lifecycle(lifecycle) => self.lifecycle_changed(lifecycle)?,
             Work::HostTraitsChanged => self.refresh_host_traits()?,
             Work::PortalChanged => self.ask_portal(),
-            Work::Key { window, key, modifiers, pressed } => {
-                self.key(window, key, modifiers, pressed)?;
+            Work::Key { window, key, modifiers, stroke } => {
+                self.key(window, key, modifiers, stroke)?;
             }
             Work::Composition { window, target, composition } => {
                 self.composition(window, target, composition)?;

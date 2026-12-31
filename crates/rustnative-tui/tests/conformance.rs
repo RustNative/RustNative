@@ -80,15 +80,16 @@ impl Driver for TuiDriver {
     // As a terminal tells it that says that a key repeats (the kitty
     // protocol's event types): most send the press again (docs/tui.md).
     fn hold(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Result<(), Unsupported> {
-        let code = match key {
-            KeyCode::Enter => 13,
-            KeyCode::Space => 32,
+        let (code, ends) = match key {
+            KeyCode::Enter => (13, 'u'),
+            KeyCode::Space => (32, 'u'),
+            KeyCode::Function(2) => (1, 'Q'),
             _ => return Err(Unsupported),
         };
         let KeyModifiers { shift, alt, ctrl, .. } = modifiers;
         let held = 1 + u8::from(shift) + 2 * u8::from(alt) + 4 * u8::from(ctrl);
         for event in [1, 2, 2, 2] {
-            self.0.send(format!("\x1b[{code};{held}:{event}u").as_bytes());
+            self.0.send(format!("\x1b[{code};{held}:{event}{ends}").as_bytes());
         }
         Ok(())
     }

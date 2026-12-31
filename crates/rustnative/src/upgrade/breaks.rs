@@ -293,6 +293,12 @@ pub const PARTS: &[Part] = &[
         heading: "Focus, keys and text",
         breaks: &[
             find(
+                &[Code("Event::KeyDown"), Code("RecordedEvent::KeyDown")],
+                "it has `repeated`, whether the key is held down: `Event::key_down` builds a first \
+                 press",
+            ),
+            ask("an Enter or a Space that is held down presses a button or runs a command once"),
+            find(
                 &[Code("FocusLost"), Code("FocusGained")],
                 "a component hears `FocusLost` when a render removes the node with the focus, and a \
                  tab bar on Android tells both",

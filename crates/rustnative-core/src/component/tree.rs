@@ -1944,7 +1944,7 @@ impl ComponentTree {
                 self.say_undeclared(&binders, key, modifiers);
             }
             if let Some(owner) = shows {
-                self.deliver_to(owner, &Event::KeyDown { target: None, key, modifiers });
+                self.deliver_to(owner, &Event::key_down(None, key, modifiers));
             }
             return kept;
         };

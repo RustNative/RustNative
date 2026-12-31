@@ -147,7 +147,7 @@ fn hears(harness: &Harness, log: &Log, keys: &[&str], until: &Event) -> Vec<Even
 
 fn down(key: &str, code: KeyCode) -> Event {
     let target = Some(NodeId::from_key(key));
-    Event::KeyDown { target, key: code, modifiers: KeyModifiers::default() }
+    Event::key_down(target, code, KeyModifiers::default())
 }
 
 fn typed(key: &str, text: &str) -> Event {
@@ -227,7 +227,7 @@ fn a_letter_is_a_key_and_what_it_types_where_no_text_is_drawn() {
         // With Ctrl it types nothing.
         let modifiers = KeyModifiers { ctrl: true, ..KeyModifiers::default() };
         let target = Some(NodeId::from_key("button"));
-        let held = Event::KeyDown { target, key: KeyCode::Character('B'), modifiers };
+        let held = Event::key_down(target, KeyCode::Character('B'), modifiers);
         let heard = hears(harness, log, &["ctrl+b"], &held);
         assert!(heard.contains(&held), "{heard:?}");
         assert!(!heard.iter().any(|event| matches!(event, Event::TextInput { .. })), "{heard:?}");

@@ -94,6 +94,11 @@ fn a_held_enter_or_space_acts_once() {
 }
 
 #[test]
+fn a_key_that_is_held_down_says_so() {
+    suites::a_key_that_is_held_down_says_so(&mut HeadlessHost);
+}
+
+#[test]
 fn escape_closes_the_dialog_on_top() {
     suites::escape_closes_the_dialog_on_top(&mut HeadlessHost);
 }

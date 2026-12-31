@@ -333,7 +333,7 @@ impl WireEvent {
                 first: range.first,
                 last_exclusive: range.last_exclusive,
             },
-            Event::KeyDown { target, key: code, modifiers } => Self::KeyDown {
+            Event::KeyDown { target, key: code, modifiers, .. } => Self::KeyDown {
                 target: match target {
                     Some(target) => Some(key(target)?),
                     None => None,
@@ -426,7 +426,7 @@ impl WireEvent {
                     Some(target) => Some(node(&target)?),
                     None => None,
                 };
-                Event::KeyDown { target, key, modifiers }
+                Event::key_down(target, key, modifiers)
             }
             Self::AccessibilityAction { target, element, action } => {
                 let target = node(&target)?;
@@ -2453,7 +2453,7 @@ fn run_session<A: LiveApp>(
                         // A shortcut goes to its command, routed from focus,
                         // if one of the command's controls could be used; a
                         // key no command takes is an ordinary key event.
-                        Ok(Event::KeyDown { target, key, modifiers })
+                        Ok(Event::KeyDown { target, key, modifiers, .. })
                             if tree.handle_shortcut(key, modifiers, target) => {}
                         Ok(event) => {
                             // The facts that say where the focus is may come

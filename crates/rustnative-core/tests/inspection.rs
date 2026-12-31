@@ -22,8 +22,8 @@ use rustnative_core::style::decl::{
 };
 use rustnative_core::{
     Application, Color, Component, ComponentContext, ComponentTree, DeclarationSet, DrawList,
-    EditError, Event, LayoutStyle, Node, NodeId, Paint, RectF, Size, SizeMode, StyleValue, Theme,
-    VisualStyle, Window, classes,
+    EditError, Event, KeyCode, KeyModifiers, LayoutStyle, Node, NodeId, Paint, RectF, Size,
+    SizeMode, StyleValue, Theme, TreeSnapshot, VisualStyle, Window, WindowId, classes,
 };
 use serde_json::{Value, json};
 
@@ -381,6 +381,59 @@ fn a_recording_redacts_replays_and_becomes_a_test() {
     let generated = recording.to_test("replays_the_session", "my_app::Screen::new(())");
     assert!(generated.contains("#[test]\nfn replays_the_session()"));
     assert!(generated.contains("app.replay(&recording)"));
+}
+
+/// Hears each press of a key, and whether it is held down.
+struct Keys(Vec<bool>);
+
+impl Component for Keys {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(Vec::new())
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("keys", [Node::label("heard", format!("{:?}", self.0))])
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::KeyDown { repeated, .. } = event {
+            self.0.push(repeated);
+        }
+    }
+}
+
+// Second pass over the hosts, 7: a component is told that a key is held down,
+// and so is the one a recording is replayed to.
+#[test]
+fn a_recorded_key_that_was_held_down_is_replayed_as_held() {
+    let keys = || Application::new(Keys(Vec::new()), Window::new("Keys", Size::new(200, 100)));
+    let heard = |app: &Application| {
+        let shown = TreeSnapshot::from_node(&app.view_for(WindowId::PRIMARY).unwrap()).unwrap();
+        shown.get(NodeId::from_key("heard")).unwrap().text.clone().unwrap()
+    };
+    let mut app = keys();
+    let start = Request::StartRecording { redact: Vec::new(), reveal: Vec::new() };
+    let _: Value = ask(&mut app, &start);
+    let (target, key, modifiers) = (None, KeyCode::ArrowDown, KeyModifiers::default());
+    app.dispatch(Event::key_down(target, key, modifiers));
+    app.dispatch(Event::KeyDown { target, key, modifiers, repeated: true });
+    let recording: Recording = ask(&mut app, &Request::StopRecording);
+    assert_eq!(heard(&app), "[false, true]");
+    let text = serde_json::to_string(&recording).unwrap();
+    assert_eq!(text.matches("repeated").count(), 1, "said only of the one that is: {text}");
+    let replayed = |text: &str| {
+        let mut app = keys();
+        let recording: Recording = serde_json::from_str(text).unwrap();
+        recording.replay(&mut app, WindowId::PRIMARY, |_, _| {}).unwrap();
+        heard(&app)
+    };
+    assert_eq!(replayed(&text), "[false, true]");
+    // As one that was made before a key said so.
+    assert_eq!(replayed(&text.replace(",\"repeated\":true", "")), "[false, false]");
 }
 
 #[test]

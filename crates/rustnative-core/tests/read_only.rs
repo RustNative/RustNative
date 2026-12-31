@@ -61,7 +61,7 @@ fn a_read_only_node_hears_of_no_change_of_its_value() {
     let key = KeyCode::ArrowUp;
     let others = [
         Event::FocusGained { target },
-        Event::KeyDown { target: Some(target), key, modifiers: KeyModifiers::default() },
+        Event::key_down(Some(target), key, KeyModifiers::default()),
         Event::Click { target },
         asked(AccessibleAction::Focus),
     ];

@@ -87,9 +87,9 @@ fn alternatives_inside_a_pattern_agree() {
     let modifiers = KeyModifiers::default();
     let events = [
         click("a"),
-        Event::KeyDown { target: None, key: KeyCode::Space, modifiers },
+        Event::key_down(None, KeyCode::Space, modifiers),
         Event::KeyUp { target: None, key: KeyCode::Space, modifiers },
-        Event::KeyDown { target: None, key: KeyCode::Tab, modifiers },
+        Event::key_down(None, KeyCode::Tab, modifiers),
     ];
     agree(alternatives::Alternatives::default(), &events, false);
 }

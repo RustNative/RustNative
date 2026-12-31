@@ -420,7 +420,7 @@ fn key_down(runtime: &mut Runtime, message: &MSG) -> MessageFlow {
             return MessageFlow::Consumed;
         }
     }
-    if runtime.dispatch_or_quit(Event::KeyDown { target, key, modifiers: held }) {
+    if runtime.dispatch_or_quit(Event::KeyDown { target, key, modifiers: held, repeated }) {
         clipboard::shortcut(runtime, key, held);
         if target.is_some_and(|from| go_in_group(runtime, from, key, held)) {
             return MessageFlow::Consumed;

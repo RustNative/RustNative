@@ -56,6 +56,12 @@ pub const GAPS: &[Gap] = &[
     },
     Gap {
         backend: "android",
+        suite: "a_key_that_is_held_down_says_so",
+        kind: Kind::Unwritten,
+        reason: "the driver has no `hold` (`a_held_enter_or_space_acts_once`)",
+    },
+    Gap {
+        backend: "android",
         suite: "an_arrow_key_follows_what_its_component_did",
         kind: Kind::Platform,
         reason: "Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`)",
@@ -83,6 +89,12 @@ pub const GAPS: &[Gap] = &[
         suite: "a_held_enter_or_space_acts_once",
         kind: Kind::Unwritten,
         reason: "the driver has no `hold`: keep the key down with `xdotool keydown` until the X server has repeated it three times",
+    },
+    Gap {
+        backend: "linux",
+        suite: "a_key_that_is_held_down_says_so",
+        kind: Kind::Unwritten,
+        reason: "the driver has no `hold` (`a_held_enter_or_space_acts_once`)",
     },
     Gap {
         backend: "terminal",
@@ -143,6 +155,12 @@ pub const GAPS: &[Gap] = &[
         suite: "a_held_enter_or_space_acts_once",
         kind: Kind::Unwritten,
         reason: "the driver has no `hold`: send `WM_KEYDOWN` again with bit 30 of `lParam` set, as Windows does for a key that is held down",
+    },
+    Gap {
+        backend: "windows",
+        suite: "a_key_that_is_held_down_says_so",
+        kind: Kind::Unwritten,
+        reason: "the driver has no `hold` (`a_held_enter_or_space_acts_once`)",
     },
 ];
 

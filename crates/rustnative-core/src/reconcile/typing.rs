@@ -160,7 +160,7 @@ mod tests {
         // One that applies at once leaves nothing open, nor do a release and
         // the end of a composition.
         step(&mut typing, commit("7"), "draft");
-        step(&mut typing, Event::KeyDown { target: editor, key, modifiers }, "draf");
+        step(&mut typing, Event::key_down(editor, key, modifiers), "draf");
         step(&mut typing, Event::KeyUp { target: editor, key, modifiers }, "draf");
         step(&mut typing, composition(Composition::Cancelled), "draf");
         assert!(typing.changed(&shown(""), editor), "emptied by itself");

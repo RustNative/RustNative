@@ -98,6 +98,13 @@ pub enum Event {
         key: KeyCode,
         /// Which modifier keys were held down at the same time.
         modifiers: KeyModifiers,
+        /// Whether the key was down already, and the system presses it again
+        /// and again while the person holds it. False as well where nobody
+        /// says so: of most terminals, and of an older client of a session.
+        ///
+        /// What sends or deletes answers the first press alone, as every
+        /// control does to Enter and Space. What moves goes on.
+        repeated: bool,
     },
     /// Committed text input (e.g. from an IME or a printable keystroke),
     /// delivered independently of [`Event::KeyDown`] since one physical key
@@ -452,6 +459,12 @@ pub enum Event {
 }
 
 impl Event {
+    /// The first press of `key`: a [`Self::KeyDown`] that is not `repeated`.
+    #[must_use]
+    pub const fn key_down(target: Option<NodeId>, key: KeyCode, modifiers: KeyModifiers) -> Self {
+        Self::KeyDown { target, key, modifiers, repeated: false }
+    }
+
     /// Returns the node this event targets, if any. Window-lifecycle and
     /// menu events have no node target: see `crate::window::event_window_id`
     /// for how those are routed instead.

@@ -94,9 +94,12 @@ impl Recording {
             RecordedEvent::TextInput { node, text: typed } => {
                 Event::TextInput { target: optional(node)?, text: text(node.as_ref(), typed)? }
             }
-            RecordedEvent::KeyDown { node, key, modifiers } => {
-                Event::KeyDown { target: optional(node)?, key: *key, modifiers: *modifiers }
-            }
+            RecordedEvent::KeyDown { node, key, modifiers, repeated } => Event::KeyDown {
+                target: optional(node)?,
+                key: *key,
+                modifiers: *modifiers,
+                repeated: *repeated,
+            },
             RecordedEvent::KeyUp { node, key, modifiers } => {
                 Event::KeyUp { target: optional(node)?, key: *key, modifiers: *modifiers }
             }
@@ -162,7 +165,7 @@ impl Recorder {
             // The change of text beside it says that something was typed, and
             // stops a replay. An accent takes a key more than a letter does,
             // and that key has a name on some hosts (Windows).
-            Event::KeyDown { target: Some(target), key, modifiers }
+            Event::KeyDown { target: Some(target), key, modifiers, .. }
             | Event::KeyUp { target: Some(target), key, modifiers }
                 if types(*key, *modifiers)
                     && tree.is_text_field(*target)
@@ -170,14 +173,15 @@ impl Recorder {
             {
                 return;
             }
-            Event::KeyDown { target, key, modifiers } => {
-                match self.key(optional(target), *key, *modifiers, false, masked, pressed) {
+            Event::KeyDown { target, key, modifiers, repeated } => {
+                let press = Some(*repeated);
+                match self.key(optional(target), *key, *modifiers, press, masked, pressed) {
                     None => return,
                     kept => kept,
                 }
             }
             Event::KeyUp { target, key, modifiers } => {
-                match self.key(optional(target), *key, *modifiers, true, masked, pressed) {
+                match self.key(optional(target), *key, *modifiers, None, masked, pressed) {
                     None => return,
                     kept => kept,
                 }

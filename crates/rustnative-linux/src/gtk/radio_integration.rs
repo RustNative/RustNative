@@ -179,7 +179,12 @@ fn an_arrow_leaves_the_chosen_radio_button_as_the_next_is_taken_out_of_use() {
             assert!(middle.grab_focus(), "{how:?}: the focus is on it");
             harness.pump();
             let went = super::backend::answer(WindowId::PRIMARY, |registry| {
-                registry.group_key(WindowId::PRIMARY, KeyCode::ArrowDown, KeyModifiers::default())
+                registry.group_key(
+                    WindowId::PRIMARY,
+                    KeyCode::ArrowDown,
+                    KeyModifiers::default(),
+                    false,
+                )
             });
             assert_eq!(went, Some(true), "{how:?}: the arrow goes on");
             harness.pump();
@@ -252,7 +257,12 @@ fn an_arrow_chooses_no_tab_behind_a_dialog_that_its_focus_opens() {
             assert!(harness.expect("first").grab_focus(), "opens {opens}: the focus is on it");
             harness.pump();
             let went = super::backend::answer(WindowId::PRIMARY, |registry| {
-                registry.group_key(WindowId::PRIMARY, KeyCode::ArrowDown, KeyModifiers::default())
+                registry.group_key(
+                    WindowId::PRIMARY,
+                    KeyCode::ArrowDown,
+                    KeyModifiers::default(),
+                    false,
+                )
             });
             assert_eq!(went, Some(true), "opens {opens}: the arrow goes on");
             harness.pump();

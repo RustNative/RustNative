@@ -137,10 +137,8 @@ fn text_events(target: Option<NodeId>, step: i32, text: String, count: i32) -> V
         2 => Composition::Committed { text },
         4 | 5 => {
             let key = if step == 4 { KeyCode::Backspace } else { KeyCode::Delete };
-            let press = [
-                Event::KeyDown { target, key, modifiers },
-                Event::KeyUp { target, key, modifiers },
-            ];
+            let press =
+                [Event::key_down(target, key, modifiers), Event::KeyUp { target, key, modifiers }];
             return (0..count.min(MOST_KEYS)).flat_map(|_| press.clone()).collect();
         }
         _ => Composition::Cancelled,
@@ -234,7 +232,7 @@ mod platform {
                         runtime.input.tab_told = frame.action == 0;
                     }
                     let event = if frame.action == 0 {
-                        Event::KeyDown { target, key, modifiers }
+                        Event::KeyDown { target, key, modifiers, repeated: frame.repeat > 0 }
                     } else {
                         Event::KeyUp { target, key, modifiers }
                     };
@@ -525,7 +523,7 @@ mod tests {
             assert!(java.contains(&format!("static final int {name} = {step};")));
             let events = text_events(target, step, String::new(), 2);
             let modifiers = KeyModifiers::default();
-            let down = Event::KeyDown { target, key: expected, modifiers };
+            let down = Event::key_down(target, expected, modifiers);
             let up = Event::KeyUp { target, key: expected, modifiers };
             assert_eq!(events, [down.clone(), up.clone(), down, up]);
             let most = text_events(target, step, String::new(), i32::MAX).len();

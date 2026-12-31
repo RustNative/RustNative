@@ -765,11 +765,7 @@ mod tests {
             vec![Series::new("Revenue", [1.0, 2.0, 3.0]), Series::new("Returns", [1.0, 2.0])],
         );
         for key in [KeyCode::End, KeyCode::ArrowDown] {
-            chart.update(Event::KeyDown {
-                target: None,
-                key,
-                modifiers: rustnative_core::KeyModifiers::default(),
-            });
+            chart.update(Event::key_down(None, key, rustnative_core::KeyModifiers::default()));
         }
         assert_eq!(chart.focused, Some((1, 2)));
         assert_eq!(chart.announcement(1, 2), "Returns, Mar: no value");
@@ -797,11 +793,11 @@ mod tests {
                 kind,
                 vec![Series::new("A", values), Series::new("B", [f64::NEG_INFINITY, 1.0, 2.0])],
             );
-            chart.update(Event::KeyDown {
-                target: None,
-                key: KeyCode::Home,
-                modifiers: rustnative_core::KeyModifiers::default(),
-            });
+            chart.update(Event::key_down(
+                None,
+                KeyCode::Home,
+                rustnative_core::KeyModifiers::default(),
+            ));
             let (low, high) = chart.range();
             assert!(low.is_finite() && high.is_finite() && low < high, "{kind:?}: {low}..{high}");
             let drawn = format!("{:?}", chart.draw());
@@ -833,11 +829,7 @@ mod tests {
         );
         assert_eq!(chart.accessibility().elements().len(), 6, "a cell per category per series");
         for key in [KeyCode::Home, KeyCode::ArrowDown, KeyCode::End] {
-            chart.update(Event::KeyDown {
-                target: None,
-                key,
-                modifiers: rustnative_core::KeyModifiers::default(),
-            });
+            chart.update(Event::key_down(None, key, rustnative_core::KeyModifiers::default()));
         }
         assert_eq!(chart.focused, Some((1, 2)));
         assert_eq!(chart.announcement(1, 2), "B, Mar: no value");
@@ -853,11 +845,11 @@ mod tests {
             assert_eq!(chart.range(), (0.0, 3.0), "{kind:?}");
             assert_eq!(chart.accessibility().elements().len(), 3, "{kind:?}");
             assert!(chart.summary().ends_with("A from 1 to 3."), "{kind:?}: {}", chart.summary());
-            chart.update(Event::KeyDown {
-                target: None,
-                key: KeyCode::End,
-                modifiers: rustnative_core::KeyModifiers::default(),
-            });
+            chart.update(Event::key_down(
+                None,
+                KeyCode::End,
+                rustnative_core::KeyModifiers::default(),
+            ));
             assert_eq!(chart.focused, Some((0, 2)), "{kind:?}");
             if kind == ChartKind::Pie {
                 let wedges = format!("{:?}", chart.draw()).matches("FillPath(").count();
@@ -877,11 +869,7 @@ mod tests {
     }
 
     fn press(chart: &mut Chart, key: KeyCode) {
-        chart.update(Event::KeyDown {
-            target: None,
-            key,
-            modifiers: rustnative_core::KeyModifiers::default(),
-        });
+        chart.update(Event::key_down(None, key, rustnative_core::KeyModifiers::default()));
     }
 
     #[test]

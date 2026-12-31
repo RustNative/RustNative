@@ -462,11 +462,11 @@ async fn a_shortcut_reaches_its_command_on_the_server() {
     let client = LiveClient::connect(&url).unwrap();
     until("the first tree", || label(&client, "count").as_deref() == Some("Count 0")).await;
     let ctrl = rustnative_core::KeyModifiers { ctrl: true, ..Default::default() };
-    client.send(&Event::KeyDown {
-        target: Some(NodeId::from_key("name")),
-        key: rustnative_core::KeyCode::Character('k'),
-        modifiers: ctrl,
-    });
+    client.send(&Event::key_down(
+        Some(NodeId::from_key("name")),
+        rustnative_core::KeyCode::Character('k'),
+        ctrl,
+    ));
     until("the command", || label(&client, "count").as_deref() == Some("Count 1")).await;
 }
 
@@ -2487,10 +2487,12 @@ async fn a_native_host_is_asked_for_the_keyboard_where_a_session_wants_it() {
         .await;
         let [name, first, second, third] =
             ["name", "row-0", "row-1", "row-2"].map(|key| arrived(&tree, key).unwrap());
-        let arrow = |target| Event::KeyDown {
-            target: Some(target),
-            key: rustnative_core::KeyCode::ArrowDown,
-            modifiers: rustnative_core::KeyModifiers::default(),
+        let arrow = |target| {
+            Event::key_down(
+                Some(target),
+                rustnative_core::KeyCode::ArrowDown,
+                rustnative_core::KeyModifiers::default(),
+            )
         };
         tree.dispatch(Event::FocusGained { target: first });
         tree.dispatch(arrow(first));
@@ -2550,11 +2552,11 @@ async fn a_native_host_goes_on_from_a_row_that_a_session_deleted() {
     .await;
     let [first, second] = ["row-0", "row-1"].map(|key| arrived(&tree, key).unwrap());
     tree.dispatch(Event::FocusGained { target: first });
-    tree.dispatch(Event::KeyDown {
-        target: Some(first),
-        key: rustnative_core::KeyCode::Character('x'),
-        modifiers: rustnative_core::KeyModifiers::default(),
-    });
+    tree.dispatch(Event::key_down(
+        Some(first),
+        rustnative_core::KeyCode::Character('x'),
+        rustnative_core::KeyModifiers::default(),
+    ));
     let mut asked = Vec::new();
     within("the request", async {
         while asked.is_empty() {
@@ -3133,7 +3135,7 @@ async fn a_sessions_dialog_has_its_keys_on_a_native_client_too() {
         let press = |tree: &mut ComponentTree, key| {
             let modifiers = KeyModifiers::default();
             if !tree.handle_shortcut(key, modifiers, target) {
-                tree.dispatch(Event::KeyDown { target, key, modifiers });
+                tree.dispatch(Event::key_down(target, key, modifiers));
             }
         };
         // At the button itself Enter is the host's click.

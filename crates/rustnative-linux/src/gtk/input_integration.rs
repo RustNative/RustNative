@@ -24,6 +24,7 @@ use rustnative_core::{
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::backend::{Work, post};
+use super::input::Stroke;
 use super::input::pointer::{Raw, Scrolled};
 use super::testing::{Harness, on_gtk, pump_until, pump_until_or};
 
@@ -178,14 +179,14 @@ fn focus_and_keys_go_to_the_focused_node() {
             window: WindowId::PRIMARY,
             key: KeyCode::Enter,
             modifiers: KeyModifiers::default(),
-            pressed: true,
+            stroke: Stroke::Pressed,
         });
         harness.pump();
-        assert!(log.borrow().contains(&Event::KeyDown {
-            target: Some(field),
-            key: KeyCode::Enter,
-            modifiers: KeyModifiers::default()
-        }));
+        assert!(log.borrow().contains(&Event::key_down(
+            Some(field),
+            KeyCode::Enter,
+            KeyModifiers::default()
+        )));
 
         // A text the application draws takes focus, loses it the field's way,
         // and gets an input method: committed text and compositions reach it.
@@ -494,7 +495,7 @@ fn the_input_method_is_told_where_the_caret_is() {
             window: WindowId::PRIMARY,
             key: KeyCode::Function(2),
             modifiers: KeyModifiers::default(),
-            pressed: true,
+            stroke: Stroke::Pressed,
         });
         pump_until("the caret the node drew", Duration::from_secs(2), || {
             let (x, y) = corner();
@@ -592,7 +593,7 @@ fn an_input_method_edits_the_text_before_the_caret() {
         };
         let press = |key| {
             let (window, modifiers) = (WindowId::PRIMARY, KeyModifiers::default());
-            post(Work::Key { window, key, modifiers, pressed: true });
+            post(Work::Key { window, key, modifiers, stroke: Stroke::Pressed });
         };
         let shows = || {
             harness.pump();
@@ -626,7 +627,7 @@ fn an_input_method_edits_the_text_before_the_caret() {
             *log.borrow(),
             [
                 step(Composition::Cancelled),
-                Event::KeyDown { target, key: KeyCode::Backspace, modifiers },
+                Event::key_down(target, KeyCode::Backspace, modifiers),
                 Event::KeyUp { target, key: KeyCode::Backspace, modifiers },
                 Event::TextInput { target, text: "e".into() },
                 step(Composition::Started),
@@ -1121,7 +1122,7 @@ fn clipboard_changes_and_shortcuts_are_reported() {
             window: WindowId::PRIMARY,
             key: KeyCode::Character('V'),
             modifiers: ctrl,
-            pressed: true,
+            stroke: Stroke::Pressed,
         });
         pump_until("the paste", Duration::from_secs(2), || {
             harness.pump();

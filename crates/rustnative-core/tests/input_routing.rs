@@ -387,7 +387,7 @@ fn a_component_asks_for_the_focus_of_its_own_nodes_that_take_it() {
     let key = |tree: &mut ComponentTree, at: Option<&str>, letter: char| {
         let target = at.map(NodeId::from_key);
         let (key, modifiers) = (KeyCode::Character(letter), KeyModifiers::default());
-        tree.dispatch(Event::KeyDown { target, key, modifiers });
+        tree.dispatch(Event::key_down(target, key, modifiers));
     };
     let to = |node: &str, from: Option<&str>| InputRequest::Focus {
         node: NodeId::from_key(node),
@@ -446,7 +446,7 @@ fn no_component_behind_a_dialog_gets_the_focus() {
     app.take_input_requests(window);
     let (key, modifiers) = (KeyCode::Character('b'), KeyModifiers::default());
     app.open_window(Desk::new(true), Window::new("Over", Size::new(100, 100)), Some(window));
-    app.dispatch_to_window(window, Event::KeyDown { target: None, key, modifiers });
+    app.dispatch_to_window(window, Event::key_down(None, key, modifiers));
     assert_eq!(app.take_input_requests(window), []);
 }
 
@@ -497,7 +497,7 @@ fn the_focus_stays_in_the_dialog_on_top_of_a_window() {
         let mut tree = ComponentTree::new(Asking::new(()));
         tree.dispatch(Event::FocusGained { target: id("yes") });
         let (key, modifiers) = (KeyCode::Character(letter), KeyModifiers::default());
-        tree.dispatch(Event::KeyDown { target: Some(id("yes")), key, modifiers });
+        tree.dispatch(Event::key_down(Some(id("yes")), key, modifiers));
         let to = to.map(|(to, from)| InputRequest::Focus { node: id(to), from: from.map(id) });
         assert_eq!(tree.take_input_requests(), Vec::from_iter(to), "{letter}");
     }

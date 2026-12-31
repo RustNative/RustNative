@@ -71,7 +71,7 @@ pub(crate) enum Work {
         window: WindowId,
         key: rustnative_core::KeyCode,
         modifiers: rustnative_core::KeyModifiers,
-        pressed: bool,
+        stroke: super::input::Stroke,
     },
     /// What an input method said, committed text included.
     Composition {
@@ -122,8 +122,8 @@ impl std::fmt::Debug for Work {
             Self::Lifecycle(lifecycle) => write!(f, "Lifecycle({lifecycle:?})"),
             Self::HostTraitsChanged => f.write_str("HostTraitsChanged"),
             Self::PortalChanged => f.write_str("PortalChanged"),
-            Self::Key { window, key, pressed, .. } => {
-                write!(f, "Key({window:?}, {key:?}, {pressed})")
+            Self::Key { window, key, stroke, .. } => {
+                write!(f, "Key({window:?}, {key:?}, {stroke:?})")
             }
             Self::Composition { window, .. } => write!(f, "Composition({window:?})"),
             Self::Deletion { window, characters, .. } => {

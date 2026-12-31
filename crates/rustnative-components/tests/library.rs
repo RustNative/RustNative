@@ -798,8 +798,7 @@ fn a_chart_is_a_table_of_its_points_and_reads_them_by_keyboard() {
     );
     assert_eq!(info.elements()[2].info().name_hint(), Some("2025, Mar: 42"));
 
-    let key =
-        |key| Event::KeyDown { target: Some(plot.id), key, modifiers: KeyModifiers::default() };
+    let key = |key| Event::key_down(Some(plot.id), key, KeyModifiers::default());
     app.dispatch(key(KeyCode::ArrowRight));
     assert_eq!(text(&app, "point"), "2025, Jan: 10");
     app.dispatch(key(KeyCode::ArrowRight));
@@ -1340,7 +1339,7 @@ fn list_of(items: &Store<Vec<String>>, sections: Vec<(usize, String)>) -> Headle
 /// Presses `key` in the node `key_of`.
 fn press_in(app: &mut HeadlessApp, node: &str, key: KeyCode) {
     let target = Some(app.find(&Query::key(node)).unwrap().id);
-    app.dispatch(Event::KeyDown { target, key, modifiers: KeyModifiers::default() });
+    app.dispatch(Event::key_down(target, key, KeyModifiers::default()));
 }
 
 #[test]
@@ -1592,11 +1591,7 @@ fn news_of_the_focus_that_comes_late_does_not_take_the_choice_back() {
     let props = ListViewProps { items, selected: selected.clone(), ..Default::default() };
     let mut tree = ComponentTree::new(ListView::new(props));
     let row = |item: usize| NodeId::from_key(&format!("item-{item}"));
-    let down = |at| Event::KeyDown {
-        target: Some(row(at)),
-        key: KeyCode::ArrowDown,
-        modifiers: KeyModifiers::default(),
-    };
+    let down = |at| Event::key_down(Some(row(at)), KeyCode::ArrowDown, KeyModifiers::default());
     let asked = |tree: &mut ComponentTree| match tree.take_input_requests()[..] {
         [InputRequest::Focus { node, .. }] => Some(node),
         _ => None,

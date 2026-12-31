@@ -3014,6 +3014,7 @@ pub rustnative_core::event::Event::Gesture::target: rustnative_core::identity::N
 pub rustnative_core::event::Event::KeyDown
 pub rustnative_core::event::Event::KeyDown::key: rustnative_core::KeyCode
 pub rustnative_core::event::Event::KeyDown::modifiers: rustnative_core::KeyModifiers
+pub rustnative_core::event::Event::KeyDown::repeated: bool
 pub rustnative_core::event::Event::KeyDown::target: core::option::Option<rustnative_core::identity::NodeId>
 pub rustnative_core::event::Event::KeyUp
 pub rustnative_core::event::Event::KeyUp::key: rustnative_core::KeyCode
@@ -3087,6 +3088,7 @@ pub rustnative_core::event::Event::WindowStateChanged
 pub rustnative_core::event::Event::WindowStateChanged::state: rustnative_core::lifecycle::WindowPresentation
 pub rustnative_core::event::Event::WindowStateChanged::window: rustnative_core::identity::WindowId
 impl rustnative_core::event::Event
+pub const fn rustnative_core::event::Event::key_down(core::option::Option<rustnative_core::identity::NodeId>, rustnative_core::KeyCode, rustnative_core::KeyModifiers) -> Self
 pub const fn rustnative_core::event::Event::target(&self) -> core::option::Option<rustnative_core::identity::NodeId>
 impl core::clone::Clone for rustnative_core::event::Event
 pub fn rustnative_core::event::Event::clone(&self) -> Self
@@ -5116,6 +5118,7 @@ pub rustnative_core::inspect::RecordedEvent::KeyDown
 pub rustnative_core::inspect::RecordedEvent::KeyDown::key: rustnative_core::KeyCode
 pub rustnative_core::inspect::RecordedEvent::KeyDown::modifiers: rustnative_core::KeyModifiers
 pub rustnative_core::inspect::RecordedEvent::KeyDown::node: core::option::Option<rustnative_core::inspect::NodeRef>
+pub rustnative_core::inspect::RecordedEvent::KeyDown::repeated: bool
 pub rustnative_core::inspect::RecordedEvent::KeyUp
 pub rustnative_core::inspect::RecordedEvent::KeyUp::key: rustnative_core::KeyCode
 pub rustnative_core::inspect::RecordedEvent::KeyUp::modifiers: rustnative_core::KeyModifiers
@@ -11969,6 +11972,7 @@ pub rustnative_core::Event::Gesture::target: rustnative_core::identity::NodeId
 pub rustnative_core::Event::KeyDown
 pub rustnative_core::Event::KeyDown::key: rustnative_core::KeyCode
 pub rustnative_core::Event::KeyDown::modifiers: rustnative_core::KeyModifiers
+pub rustnative_core::Event::KeyDown::repeated: bool
 pub rustnative_core::Event::KeyDown::target: core::option::Option<rustnative_core::identity::NodeId>
 pub rustnative_core::Event::KeyUp
 pub rustnative_core::Event::KeyUp::key: rustnative_core::KeyCode
@@ -12042,6 +12046,7 @@ pub rustnative_core::Event::WindowStateChanged
 pub rustnative_core::Event::WindowStateChanged::state: rustnative_core::lifecycle::WindowPresentation
 pub rustnative_core::Event::WindowStateChanged::window: rustnative_core::identity::WindowId
 impl rustnative_core::event::Event
+pub const fn rustnative_core::event::Event::key_down(core::option::Option<rustnative_core::identity::NodeId>, rustnative_core::KeyCode, rustnative_core::KeyModifiers) -> Self
 pub const fn rustnative_core::event::Event::target(&self) -> core::option::Option<rustnative_core::identity::NodeId>
 impl core::clone::Clone for rustnative_core::event::Event
 pub fn rustnative_core::event::Event::clone(&self) -> Self

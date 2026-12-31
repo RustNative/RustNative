@@ -212,6 +212,10 @@ pub enum RecordedEvent {
         key: KeyCode,
         /// The modifiers held.
         modifiers: KeyModifiers,
+        /// Whether it was down already ([`crate::Event::KeyDown`]). Left out,
+        /// and read, as false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        repeated: bool,
     },
     /// A key came up.
     KeyUp {
@@ -569,18 +573,19 @@ impl Recorder {
 
     /// A key event: a key that types, at what is not revealed, is withheld,
     /// and one without a name leaves nothing. What types into a text field
-    /// does not come here ([`Self::record`]).
+    /// does not come here ([`Self::record`]). `press` is `None` for a release,
+    /// and else whether the press is a repeated one.
     pub(crate) fn key(
         &self,
         node: Option<NodeRef>,
         key: KeyCode,
         modifiers: KeyModifiers,
-        up: bool,
+        press: Option<bool>,
         masked: bool,
         pressed: bool,
     ) -> Option<RecordedEvent> {
         if masked || !self.reveals(node.as_ref()) {
-            let kind = if up { "KeyUp" } else { "KeyDown" }.to_owned();
+            let kind = if press.is_some() { "KeyDown" } else { "KeyUp" }.to_owned();
             // Each key by name, so that a new one is asked about here: where
             // the spaces and the accents of a password are says much of it.
             match key {
@@ -609,10 +614,9 @@ impl Recorder {
                 | KeyCode::Function(_) => {}
             }
         }
-        Some(if up {
-            RecordedEvent::KeyUp { node, key, modifiers }
-        } else {
-            RecordedEvent::KeyDown { node, key, modifiers }
+        Some(match press {
+            None => RecordedEvent::KeyUp { node, key, modifiers },
+            Some(repeated) => RecordedEvent::KeyDown { node, key, modifiers, repeated },
         })
     }
 

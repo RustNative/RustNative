@@ -56,11 +56,11 @@ fn type_secrets(app: &mut Application) {
     let canvas = NodeId::from_key("form");
     app.dispatch(Event::TextInput { target: Some(canvas), text: MARKER.into() });
     for character in MARKER.chars() {
-        app.dispatch(Event::KeyDown {
-            target: Some(password),
-            key: KeyCode::Character(character),
-            modifiers: KeyModifiers::default(),
-        });
+        app.dispatch(Event::key_down(
+            Some(password),
+            KeyCode::Character(character),
+            KeyModifiers::default(),
+        ));
     }
     app.dispatch(Event::Clipboard {
         target: Some(note),
@@ -669,11 +669,11 @@ fn a_recording_told_to_reveal_a_masked_field_still_withholds_it() {
         }
         app.dispatch(Event::TextInput { target: Some(secret), text: MARKER.into() });
         for character in MARKER.chars() {
-            app.dispatch(Event::KeyDown {
-                target: Some(secret),
-                key: KeyCode::Character(character),
-                modifiers: KeyModifiers::default(),
-            });
+            app.dispatch(Event::key_down(
+                Some(secret),
+                KeyCode::Character(character),
+                KeyModifiers::default(),
+            ));
         }
         let recording = serde_json::to_string(&app.stop_recording().unwrap()).unwrap();
         assert!(!recording.contains(MARKER), "{recording}");
@@ -699,7 +699,7 @@ fn chords_recorded(
 ) -> Vec<String> {
     let target = Some(NodeId::from_key(target));
     let pressed = keys.iter().flat_map(|&key| {
-        [Event::KeyDown { target, key, modifiers }, Event::KeyUp { target, key, modifiers }]
+        [Event::key_down(target, key, modifiers), Event::KeyUp { target, key, modifiers }]
     });
     recorded(policy, pressed)
 }
@@ -795,7 +795,7 @@ fn a_recording_does_not_say_which_letter_of_a_field_has_an_accent() {
         let (target, modifiers) = (NodeId::from_key(field), KeyModifiers::default());
         let press = |key| {
             let target = Some(target);
-            [Event::KeyDown { target, key, modifiers }, Event::KeyUp { target, key, modifiers }]
+            [Event::key_down(target, key, modifiers), Event::KeyUp { target, key, modifiers }]
         };
         let typed = |text: &str| Event::TextChanged { target, value: text.to_owned() };
         let plain = [

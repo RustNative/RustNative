@@ -552,7 +552,7 @@ impl Driver for HeadlessDriver {
             Offer::Click => self.0.dispatch(Event::Click { target }),
             Offer::Key(character) => {
                 let (target, key) = (Some(target), KeyCode::Character(character));
-                self.0.dispatch(Event::KeyDown { target, key, modifiers });
+                self.0.dispatch(Event::key_down(target, key, modifiers));
                 self.0.dispatch(Event::KeyUp { target, key, modifiers });
             }
             Offer::Text(character) => {

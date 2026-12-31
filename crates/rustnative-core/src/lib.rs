@@ -475,6 +475,14 @@
 //! `from` any more. It gives a key that [`TreeSnapshot::goes_along_rows`]
 //! names to the component before it moves the focus or scrolls by it itself.
 //!
+//! # Migration note (2026-12, a key that is held down)
+//!
+//! [`Event::KeyDown`] says whether it is `repeated`. A pattern that names each of
+//! its fields takes `..`, and what builds one is shorter with
+//! [`Event::key_down`]. A backend says what the system tells it, beside
+//! [`ComponentTree::repeat_shortcut`], which runs no command for an Enter or a
+//! Space that is held down.
+//!
 //! # Migration notes (2026-12, `U51c`)
 //!
 //! - **`IntrinsicMeasurer::measure_control`** takes the width the control may

@@ -140,6 +140,9 @@ pub enum Mutation {
     EnterChecks,
     /// A key that is held down is pressed again and again.
     HeldPressesAgain,
+    /// A key that is held down is told as pressed for the first time each time,
+    /// though it acts once.
+    HeldUntold,
     /// The arrow keys go nowhere among the buttons of a bar.
     ArrowsStay,
     /// The window is resized 100 px narrower than asked.
@@ -343,6 +346,12 @@ pub const ALL: &[Case] = &[
         suites::a_held_enter_or_space_acts_once,
         || MutantHost::new(Mutation::HeldPressesAgain),
         "Enter held down at `go`",
+    ),
+    (
+        "a_key_that_is_held_down_says_so",
+        suites::a_key_that_is_held_down_says_so,
+        || MutantHost::new(Mutation::HeldUntold),
+        "F2 held down",
     ),
     (
         "a_resize_reaches_the_window_width",
@@ -750,7 +759,7 @@ impl Driver for MutantDriver {
             }
             Mutation::ShortcutToField if modifiers.ctrl || modifiers.alt || modifiers.meta => {
                 let focused = self.inner.0.realized().focused();
-                self.inner.0.dispatch(Event::KeyDown { target: focused, key, modifiers });
+                self.inner.0.dispatch(Event::key_down(focused, key, modifiers));
                 if let (Some(field), KeyCode::Character(character)) =
                     (focused.and_then(NodeId::local_key), key)
                 {
@@ -760,7 +769,7 @@ impl Driver for MutantDriver {
             }
             Mutation::EscapeToNode if key == KeyCode::Escape => {
                 let target = self.inner.0.realized().focused();
-                self.inner.0.dispatch(Event::KeyDown { target, key, modifiers });
+                self.inner.0.dispatch(Event::key_down(target, key, modifiers));
                 Ok(())
             }
             Mutation::ArrowsStay if key != KeyCode::Tab => Ok(()),
@@ -791,6 +800,13 @@ impl Driver for MutantDriver {
         if self.mutation == Mutation::HeldPressesAgain {
             for _ in 0..4 {
                 self.inner.press(key, modifiers)?;
+            }
+            return Ok(());
+        }
+        if self.mutation == Mutation::HeldUntold {
+            for _ in 0..4 {
+                let target = self.inner.0.realized().focused();
+                self.inner.0.dispatch(Event::key_down(target, key, modifiers));
             }
             return Ok(());
         }

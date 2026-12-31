@@ -970,7 +970,7 @@ pub fn event_json(event: &Event) -> Option<serde_json::Value> {
         Event::TabSelected { target, index } => {
             json!({ "type": "TabSelected", "target": key(*target), "index": index })
         }
-        Event::KeyDown { target, key: code, modifiers }
+        Event::KeyDown { target, key: code, modifiers, .. }
         | Event::KeyUp { target, key: code, modifiers } => json!({
             "type": if matches!(event, Event::KeyDown { .. }) { "KeyDown" } else { "KeyUp" },
             "target": target.map(key),
@@ -1164,7 +1164,7 @@ pub fn event_from_json(json: &serde_json::Value, shown: &WireKeys) -> Option<Eve
         "KeyDown" | "KeyUp" => {
             let (key, modifiers) = (key_code(json.get("key")?), modifiers(json.get("modifiers")));
             if kind == "KeyDown" {
-                Event::KeyDown { target: focused()?, key, modifiers }
+                Event::key_down(focused()?, key, modifiers)
             } else {
                 Event::KeyUp { target: focused()?, key, modifiers }
             }
@@ -2325,21 +2325,17 @@ mod event_tests {
             Event::SelectionChanged { target: id(), index: Some(2) },
             Event::TabSelected { target: id(), index: 1 },
             Event::DateChanged { target: id(), date: CalendarDate::new(2026, 9, 27).unwrap() },
-            Event::KeyDown {
-                target: Some(id()),
-                key: KeyCode::Character('é'),
-                modifiers: KeyModifiers { ctrl: true, ..KeyModifiers::default() },
-            },
+            Event::key_down(
+                Some(id()),
+                KeyCode::Character('é'),
+                KeyModifiers { ctrl: true, ..KeyModifiers::default() },
+            ),
             Event::KeyUp {
                 target: None,
                 key: KeyCode::Function(5),
                 modifiers: KeyModifiers::default(),
             },
-            Event::KeyDown {
-                target: None,
-                key: KeyCode::ArrowLeft,
-                modifiers: KeyModifiers::default(),
-            },
+            Event::key_down(None, KeyCode::ArrowLeft, KeyModifiers::default()),
             Event::FocusGained { target: id() },
             Event::PointerDown { target: id(), pointer: pointer.clone() },
             Event::PointerMove { target: id(), pointer },
