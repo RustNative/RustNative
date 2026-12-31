@@ -452,7 +452,14 @@ jobs:
           target: google_apis_playstore
           # The transition tests need motion: off, they would see reduced motion.
           disable-animations: false
-          script: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" tools/android-device-test.sh && ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" cargo run --release -p rustnative-cli -- bench --target android --check --unpaced-display
+          # One command, as the action runs each line in a shell of its own and
+          # stops at the first that fails: the budgets are measured after a red
+          # suite too, and either one makes the job red.
+          script: >-
+            export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"; red=0;
+            tools/android-device-test.sh || { echo "RED: the device suite"; red=1; };
+            cargo run --release -p rustnative-cli -- bench --target android --check --unpaced-display || { echo "RED: the budgets"; red=1; };
+            exit "$red"
 
   android-min-sdk:
     # Plan task 6.6: the device suite on the oldest Android the backend
