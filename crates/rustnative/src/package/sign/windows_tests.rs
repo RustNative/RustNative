@@ -376,7 +376,7 @@ fn nobody() -> TemporaryStore {
     TemporaryStore { name: "none".to_owned(), thumbprint: String::new(), closed: true }
 }
 
-// Seen in the first run that got so far (b0e16281): three lines for two keys.
+// Seen in the first run that got so far (c97c619d): three lines for two keys.
 #[test]
 fn a_thing_that_is_found_in_two_ways_is_named_once() {
     let said =
@@ -544,7 +544,7 @@ fn a_protected_certificate_signs_and_leaves_no_key_behind() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-// The first run on Windows (415d6a35) stopped in both tests above, and left a
+// The first run on Windows (6ba6f76d) stopped in both tests above, and left a
 // key and a folder among the person's.
 #[test]
 #[ignore = "makes keys and stores among the person's own; CI runs it"]

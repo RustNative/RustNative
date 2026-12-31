@@ -811,7 +811,7 @@ mod tests {
     /// Macros whose bodies hold what is no markup yet, laid out as no
     /// formatter would.
     const PATTERNS: [&str; 4] = [
-        // U51: `249fa09`, the suite of every attribute.
+        // U51: `syntax_equivalence.rs`, the suite of every attribute.
         r#"macro_rules! layout {
     ($attribute:ident in $values:expr) => {
         for value in $values {

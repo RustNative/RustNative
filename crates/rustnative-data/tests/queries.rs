@@ -1322,7 +1322,7 @@ fn a_write_the_server_ran_before_a_crash_is_not_run_again_by_the_next_run() {
 
 #[test]
 fn a_mutation_made_signed_out_never_runs_as_who_has_signed_in_meanwhile() {
-    // The review of dafe2165, against a RustNative server: another process
+    // The review of c75058c8, against a RustNative server: another process
     // signed in to the session this one shares, and this one is not told.
     let (backend, ran_as) = Backend::with_sessions();
     let store = Arc::new(MemoryStateStore::new());
@@ -3773,7 +3773,7 @@ impl StateStore for Faulty {
 
 #[test]
 fn a_mutation_the_store_keeps_from_being_sent_says_why_and_goes_soon_after() {
-    // The review of c90d197d: held for up to an hour, as for a server, and
+    // The review of c247a218: held for up to an hour, as for a server, and
     // "could not be asked" was all it said.
     let process = rustnative_data::mutation::Process::another();
     let store = Arc::new(Faulty::default());
@@ -3825,7 +3825,7 @@ fn a_store_the_executor_cannot_ask_holds_a_mutation_up_and_does_not_spin() {
 
 #[test]
 fn mutations_the_store_loses_before_they_are_sent_are_put_back() {
-    // The review of c90d197d: none was sent, none was left, and nothing said so.
+    // The review of c247a218: none was sent, none was left, and nothing said so.
     let directory = shared_directory("damaged");
     for how in ["removed", "damaged", "the last write"] {
         std::fs::remove_dir_all(&directory).ok();
@@ -4077,7 +4077,7 @@ type Sent = Arc<Mutex<Vec<serde_json::Value>>>;
 
 #[test]
 fn an_older_version_that_writes_beside_a_new_one_loses_nothing() {
-    // The review of dafe2165: it keeps no names of writes, so the next new
+    // The review of c75058c8: it keeps no names of writes, so the next new
     // write began a queue of another name, which looked like a loss.
     for how in ["given up", "signed out", "signed out by the older one"] {
         let store = Arc::new(MemoryStateStore::new());
@@ -4119,7 +4119,7 @@ fn a_queue_named_anew_after_an_older_version_still_shows_a_loss() {
 
 #[test]
 fn what_was_given_up_stays_given_up_for_every_window_and_the_next_run() {
-    // The review of dafe2165: the store goes back one write, and another
+    // The review of c75058c8: the store goes back one write, and another
     // window, or the next run, looks before the one that gave it up.
     use rustnative_data::mutation::Process;
     for who in ["another window", "another process", "the next run"] {

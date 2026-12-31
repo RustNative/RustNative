@@ -538,7 +538,7 @@ async fn a_token_clients_key_is_its_own() {
 
 #[tokio::test]
 async fn a_write_made_signed_out_never_runs_for_who_is_signed_in() {
-    // The review of dafe2165: two processes share a session, and one signs in.
+    // The review of c75058c8: two processes share a session, and one signs in.
     let signer = TokenSigner::new(Secret::new([4; 32]));
     let token = format!("Bearer {}", signer.issue("\"ada\"", Duration::from_secs(60)));
     let sessions = Sessions::new(&Secret::new([5; 32]), Duration::from_secs(60));

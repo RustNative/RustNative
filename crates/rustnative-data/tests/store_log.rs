@@ -45,7 +45,7 @@ impl Component for Host {
     fn update(&mut self, _: Event) {}
 }
 
-// The review of c90d197d: the file store says once that its files were damaged,
+// The review of c247a218: the file store says once that its files were damaged,
 // and what asked it then threw the error away.
 #[test]
 fn a_stored_queue_that_was_damaged_is_told_of_and_put_back() {
@@ -85,7 +85,7 @@ fn a_stored_queue_that_was_damaged_is_told_of_and_put_back() {
     a_loss_that_cannot_be_told_from_sending_is_told_of();
 }
 
-/// The review of dafe2165: after more writes than the queue names, or one of
+/// The review of c75058c8: after more writes than the queue names, or one of
 /// an earlier version, a mutation that was lost was gone without a word.
 fn a_loss_that_cannot_be_told_from_sending_is_told_of() {
     for (writes, older, told) in [(1, false, "put back"), (20, false, "tell"), (1, true, "tell")] {

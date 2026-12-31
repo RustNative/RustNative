@@ -1150,7 +1150,7 @@ fn a_mutation_taken_over_before_its_request_began_is_left_to_who_has_it() {
 
 #[test]
 fn a_queue_the_store_lost_is_put_back_by_those_who_made_it() {
-    // The review of c90d197d: what was made and not yet sent was gone, with
+    // The review of c247a218: what was made and not yet sent was gone, with
     // nothing said. Gone back by one write, the store has the first alone.
     for back in [false, true] {
         for network in [Network::Up, Network::Hangs, Network::LosesAnswers] {
@@ -1183,7 +1183,7 @@ fn a_write_that_was_made_and_reported_as_failed_loses_and_repeats_nothing() {
 
 #[test]
 fn a_sign_out_the_store_refused_costs_nothing_made_after_signing_in_again() {
-    // The review of c90d197d: once its store worked again, the window that had
+    // The review of c247a218: once its store worked again, the window that had
     // signed out dropped what the other had made since.
     for fault in [Fault::Full, Fault::Locked, Fault::Late] {
         for refused in 0..2 {
@@ -1227,7 +1227,7 @@ fn what_a_sign_out_dropped_stays_dropped_when_the_store_loses_the_queue() {
 
 #[test]
 fn a_conflict_keeps_its_place_when_the_store_wrote_and_said_it_failed() {
-    // The review of c90d197d: the forced request went to the end of the
+    // The review of c247a218: the forced request went to the end of the
     // queue, behind what was made after it.
     crash_everywhere(&[
         Op::Store(1, Fault::Late),

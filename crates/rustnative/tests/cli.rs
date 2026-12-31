@@ -496,8 +496,8 @@ fn receive(output: &mut impl std::io::BufRead) -> serde_json::Value {
     serde_json::from_slice(&body).unwrap()
 }
 
-/// `249fa09`, a suite whose macro takes the attribute's name: `fmt` stopped
-/// at it, and with it at every file named after it.
+/// `syntax_equivalence.rs`, a suite whose macro takes the attribute's name:
+/// `fmt` stopped at it, and with it at every file named after it.
 #[test]
 fn fmt_says_nothing_of_a_pattern_for_markup_in_a_macros_body() {
     let folder = std::env::temp_dir().join(format!("rustnative-fmt-body-{}", std::process::id()));
