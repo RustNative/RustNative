@@ -1,19 +1,24 @@
 //! The scheduler's code that several threads run at once, in every order its
 //! threads can be switched in and with every value a read may see (loom,
 //! Task 3.5). It is the scheduler's own code, not a copy: with `--cfg loom`
-//! [`crate::lock::Lock`] and the run queue's flags are loom's.
+//! [`crate::lock::Lock`] and the scheduler's atomics are loom's.
 //!
 //! `tools/gate/loom.sh` runs these and nothing else: any other test of the
 //! crate would use loom's types outside a model.
 //!
-//! Not in a model yet, and with the standard library's atomics under `--cfg
-//! loom` too, so that nothing here speaks for their orderings: `Suspension`
-//! and `Gated`, the scheduler's `cancelled` and `fired` flags, and its counters
-//! of ids. `Offloaded`'s slot and the scheduler's host slot are locks, and no
-//! model reaches them either.
+//! Some orderings weaker than `SeqCst` no model can turn red, as something
+//! else does their work. `Gated`'s second look at `suspended` is under the
+//! lock that both writes are under, and a first look that finds `true` leads
+//! to it. `TaskScope::is_suspended` is asked on the one thread that writes the
+//! flag, as a scope is not `Send`. Where a result is queued or delivered, or a
+//! local task begins, nothing is read by way of `cancelled`, and a cancel that
+//! came before is seen in any ordering. A counter of ids is `Relaxed`: a
+//! read-modify-write gives each caller a number of its own, and nothing is read
+//! by way of the number. No model reaches `Offloaded`'s slot, which is a lock.
 
 use std::future::Future;
 use std::pin::pin;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
@@ -23,8 +28,10 @@ use loom::thread;
 
 use super::queue::RunQueue;
 use super::supervise::{Acquire, Credit};
-use super::{Executor, HostExecutor};
+use super::suspend::{Gated, Suspension};
+use super::{Executor, HostExecutor, HostWake, LocalPool, Resumed, Scheduler, TaskScope};
 use crate::clock::ManualClock;
+use crate::identity::ComponentId;
 
 /// Runs `model` in every order with at most three switches that no thread
 /// asked for: more than any of the races these were written for needs, and
@@ -210,5 +217,141 @@ fn a_place_given_back_wakes_the_collection_that_waits_for_it() {
         drop(waited);
         let all = [take(), take(), take()].map(|place| place.is_ready());
         assert_eq!(all, [true, true, false], "both places are back, and no third");
+    });
+}
+
+/// `future`, paused while `suspension` is.
+fn gated<F: Future>(suspension: &Arc<Suspension>, future: F) -> Gated<F> {
+    Gated { future: Box::pin(future), suspension: Arc::clone(suspension), key: None }
+}
+
+// Never: a wake lost. A pass finds the scope suspended and parks the task while
+// the scope resumes: parked after the resume has taken the wakers, nobody
+// would wake it.
+#[test]
+fn a_task_that_pauses_while_its_scope_resumes_goes_on() {
+    explore(|| {
+        let executor = HostExecutor::new(Arc::new(ManualClock::new()));
+        let suspension = Arc::new(Suspension::default());
+        suspension.suspend();
+        let _handle = executor.spawn(Box::pin(gated(&suspension, async {})));
+        let pausing = executor.clone();
+        let pausing = thread::spawn(move || pausing.run_ready());
+        suspension.resume();
+        // Hidden and shown again: it may be parked from the first time still.
+        suspension.suspend();
+        suspension.resume();
+        pausing.join().unwrap();
+        settle(&executor);
+    });
+}
+
+// Never: a task that goes on in a scope from before it was shown. It finds the
+// flag down without a lock, so the flag alone hands over what the resuming
+// thread wrote first.
+#[test]
+fn a_task_that_goes_on_sees_what_was_written_before_the_resume() {
+    explore(|| {
+        let suspension = Arc::new(Suspension::default());
+        suspension.suspend();
+        let written = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&written);
+        let mut task = gated(&suspension, async move { seen.load(Ordering::Relaxed) });
+        let going_on = thread::spawn(move || {
+            let polled = pin!(&mut task).poll(&mut Context::from_waker(Waker::noop()));
+            assert_ne!(polled, Poll::Ready(0), "it ran on what was there before the resume");
+        });
+        written.store(1, Ordering::Relaxed);
+        suspension.resume();
+        going_on.join().unwrap();
+    });
+}
+
+/// A scheduler whose tasks run when `HostExecutor::run_ready` is called.
+fn scheduler() -> (Scheduler, HostExecutor) {
+    let executor = HostExecutor::new(Arc::new(ManualClock::new()));
+    let host = HostWake::new(|| {}, || Resumed::Queued);
+    (Scheduler::with_host(Arc::new(executor.clone()), host), executor)
+}
+
+// Never: a task seen as cancelled, and not why. `TaskHandle::is_cancelled` is
+// for any thread, and asks nothing but the flag.
+#[test]
+fn who_sees_a_task_cancelled_sees_what_was_written_before() {
+    explore(|| {
+        let (scheduler, _executor) = scheduler();
+        let handle = scheduler.spawn(ComponentId::ROOT, async {});
+        let written = Arc::new(AtomicUsize::new(0));
+        let (seen, asked) = (Arc::clone(&written), handle.clone());
+        let asking = thread::spawn(move || {
+            assert!(!asked.is_cancelled() || seen.load(Ordering::Relaxed) == 1, "and not why");
+        });
+        written.store(1, Ordering::Relaxed);
+        handle.cancel();
+        asking.join().unwrap();
+    });
+}
+
+// Never: a cancelled task's result delivered (P1.5). The task ends on another
+// thread meanwhile, and may have looked at the flag before it was up: whoever
+// delivers looks again.
+#[test]
+fn a_task_cancelled_while_it_ends_delivers_nothing() {
+    explore(|| {
+        let (scheduler, executor) = scheduler();
+        let handle = scheduler.spawn(ComponentId::ROOT, async {});
+        let ending = executor.clone();
+        let ending = thread::spawn(move || ending.run_ready());
+        handle.cancel();
+        assert!(scheduler.drain().is_empty(), "delivered after the cancel");
+        ending.join().unwrap();
+        settle(&executor);
+        assert!(scheduler.drain().is_empty(), "delivered after the cancel, later");
+    });
+}
+
+// Never: a cancelled task run on. It is polled while it is cancelled, and asks
+// for the next poll as ever.
+#[test]
+fn a_task_cancelled_while_it_runs_runs_no_further() {
+    explore(|| {
+        let (scheduler, executor) = scheduler();
+        let polls = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&polls);
+        let handle = scheduler.spawn::<(), _>(
+            ComponentId::ROOT,
+            std::future::poll_fn(move |cx| {
+                count.fetch_add(1, Ordering::Relaxed);
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }),
+        );
+        let running = executor.clone();
+        let running = thread::spawn(move || running.run_ready());
+        handle.cancel();
+        running.join().unwrap();
+        let polled = polls.load(Ordering::Relaxed);
+        executor.run_ready();
+        assert_eq!(polls.load(Ordering::Relaxed), polled, "it ran on");
+        settle(&executor);
+    });
+}
+
+// Never: a task settled twice. Its scope takes the second for a task that ended
+// before it was registered and keeps an entry for it for good, as it would for
+// one whose end it missed while registering it.
+#[test]
+fn a_task_cancelled_while_it_ends_leaves_no_entry_in_its_scope() {
+    explore(|| {
+        let (scheduler, executor) = scheduler();
+        let local = Rc::new(LocalPool::new(scheduler.host_waker()));
+        let scope = TaskScope::new(scheduler, local, ComponentId::ROOT);
+        let ending = executor.clone();
+        let ending = thread::spawn(move || ending.run_ready());
+        let handle = scope.spawn(async {});
+        handle.cancel();
+        ending.join().unwrap();
+        settle(&executor);
+        assert!(scope.inner.tasks.lock().is_empty(), "an entry for a task that is over");
     });
 }

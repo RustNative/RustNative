@@ -33,11 +33,11 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll, Waker};
 
-use super::{TaskHandle, TaskScope};
+use super::{AtomicBool, AtomicU64, TaskHandle, TaskScope};
 use crate::lock::{Lock, call_out};
 
 /// What happens to a task while its scope is suspended; see the [module
@@ -97,7 +97,7 @@ pub(crate) struct Suspension {
 }
 
 impl Suspension {
-    fn suspend(&self) {
+    pub(super) fn suspend(&self) {
         {
             let _parked = self.parked.lock();
             self.suspended.store(true, Ordering::Release);
@@ -110,7 +110,7 @@ impl Suspension {
         }
     }
 
-    fn resume(&self) {
+    pub(super) fn resume(&self) {
         let wakers = {
             let mut parked = self.parked.lock();
             self.suspended.store(false, Ordering::Release);

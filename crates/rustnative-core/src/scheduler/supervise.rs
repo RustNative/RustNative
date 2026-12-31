@@ -46,11 +46,14 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use super::{ExecutorHandle, LocalExecutor, Scheduler, TaskHandle, TaskId, TaskScope};
+use super::{
+    AtomicBool, ExecutorHandle, LocalExecutor, Scheduler, TaskHandle, TaskId, TaskScope,
+    settling_once,
+};
 use crate::lock::{Lock, call_out};
 use crate::panic::{Caught, Kept, WorkDropped, resume, spend};
 
@@ -448,12 +451,7 @@ impl Scheduler {
         F: Future<Output = ()> + Send + 'static,
     {
         let id = TaskId::next(&self.inner.next_id);
-        let fired = AtomicBool::new(false);
-        let settled: Arc<dyn Fn(TaskId) + Send + Sync> = Arc::new(move |id| {
-            if !fired.swap(true, Ordering::AcqRel) {
-                settled(id);
-            }
-        });
+        let settled = settling_once(settled);
         let cancelled = Arc::new(AtomicBool::new(false));
         let poster = Poster { scheduler: self.clone(), target, cancelled: Arc::clone(&cancelled) };
         let work = CatchUnwind::delivered(body(poster));

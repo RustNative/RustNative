@@ -102,8 +102,13 @@ use std::fmt;
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
+#[cfg(not(all(test, loom)))]
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::Duration;
+
+#[cfg(all(test, loom))]
+use loom::sync::atomic::{AtomicBool, AtomicU64};
 
 use crate::identity::ComponentId;
 use crate::lock::{Lock, call_out};
@@ -149,6 +154,23 @@ impl TaskId {
             }
         }
     }
+}
+
+/// `settled`, called for the first of a task's ends alone. A task settles by
+/// completing, by being cancelled, or both (a cancel that races completion,
+/// or `cancel` called twice), and the callback must see exactly one of those:
+/// [`TaskScope`] reads a second settlement of a task it already removed as
+/// "settled before it was registered" and would strand a tombstone for it.
+fn settling_once(settled: Arc<dyn Fn(TaskId) + Send + Sync>) -> Arc<dyn Fn(TaskId) + Send + Sync> {
+    let fired = AtomicBool::new(false);
+    Arc::new(move |id| {
+        // `SeqCst`, as nothing asks for less: that it is a swap is what lets
+        // one caller alone find it false, and who comes second reads nothing
+        // the first has written. It happens once or twice in a task's life.
+        if !fired.swap(true, Ordering::SeqCst) {
+            settled(id);
+        }
+    })
 }
 
 /// Settles a task when dropped: when it completes, and also when its
@@ -899,17 +921,7 @@ impl Scheduler {
         F: Future<Output = M> + Send + 'static,
     {
         let id = TaskId::next(&self.inner.next_id);
-        // A task settles by completing, by being cancelled, or both (a
-        // cancel that races completion, or `cancel` called twice). The
-        // callback must see exactly one of those: `TaskScope` reads a second
-        // settlement of a task it already removed as "settled before it was
-        // registered" and would strand a tombstone for it.
-        let fired = AtomicBool::new(false);
-        let settled: Arc<dyn Fn(TaskId) + Send + Sync> = Arc::new(move |id| {
-            if !fired.swap(true, Ordering::AcqRel) {
-                settled(id);
-            }
-        });
+        let settled = settling_once(settled);
         let cancelled = Arc::new(AtomicBool::new(false));
         let inner = Arc::clone(&self.inner);
         let task_cancelled = Arc::clone(&cancelled);
@@ -946,14 +958,7 @@ impl Scheduler {
         F: Future<Output = M> + 'static,
     {
         let id = TaskId::next(&self.inner.next_id);
-        // Exactly-once settlement, for the reason `spawn_with_settlement`
-        // gives.
-        let fired = AtomicBool::new(false);
-        let settled: Arc<dyn Fn(TaskId) + Send + Sync> = Arc::new(move |id| {
-            if !fired.swap(true, Ordering::AcqRel) {
-                settled(id);
-            }
-        });
+        let settled = settling_once(settled);
         let cancelled = Arc::new(AtomicBool::new(false));
         let inner = Arc::clone(&self.inner);
         let task_cancelled = Arc::clone(&cancelled);
