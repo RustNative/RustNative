@@ -24,6 +24,7 @@ use rustnative_core::{CalendarDate, KeyCode, KeyModifiers};
 
 /// What a key press did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Outcome {
     /// Nothing: the behaviour does not handle this key here.
     Ignored,

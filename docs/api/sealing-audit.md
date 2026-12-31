@@ -20,16 +20,7 @@ supertrait, then remove its row (`--update`).
 | `rustnative_android::MapperMode` | enum | pending |  |
 | `rustnative_android::MapperTarget` | enum | pending |  |
 | `rustnative_android::Ownership` | enum | pending |  |
-| `rustnative_components::ButtonVariant` | enum | pending |  |
-| `rustnative_components::ChartKind` | enum | pending |  |
-| `rustnative_components::SectionLayout` | enum | pending |  |
-| `rustnative_components::Tone` | enum | pending |  |
-| `rustnative_components::behaviour::DateSegment` | enum | pending |  |
-| `rustnative_components::behaviour::Outcome` | enum | pending |  |
-| `rustnative_components::chart::ChartKind` | enum | pending |  |
-| `rustnative_components::widgets::ButtonVariant` | enum | pending |  |
-| `rustnative_components::widgets::SectionLayout` | enum | pending |  |
-| `rustnative_components::widgets::Tone` | enum | pending |  |
+| `rustnative_components::behaviour::DateSegment` | enum | exhaustive | closed: a date has a year, a month and a day |
 | `rustnative_conformance::gaps::Kind` | enum | pending |  |
 | `rustnative_conformance::host::ConformanceHost` | trait | pending |  |
 | `rustnative_conformance::host::Driver` | trait | pending |  |

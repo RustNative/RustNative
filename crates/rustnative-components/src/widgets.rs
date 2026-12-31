@@ -107,6 +107,7 @@ macro_rules! stateless {
 
 /// How prominent a button is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum ButtonVariant {
     /// The host's own button.
     #[default]
@@ -403,6 +404,7 @@ stateless!(Card, CardProps);
 
 /// How a badge reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Tone {
     /// Neutral.
     #[default]
@@ -1051,6 +1053,7 @@ impl Component for ListView {
 
 /// How one section of a [`SectionedView`] lays its items out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SectionLayout {
     /// One item per row.
     List,

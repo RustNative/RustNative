@@ -43,6 +43,7 @@ use crate::idioms::{STRINGS, Strings, fill};
 
 /// What kind of chart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum ChartKind {
     /// Points joined by lines.
     #[default]
