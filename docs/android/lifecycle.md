@@ -74,6 +74,12 @@ process. Content shared to the application (`ACTION_SEND` of one of
 `share-types`) arrives as `Event::ShareReceived`. A tap on a notification,
 widget, tile, or launcher shortcut arrives as `Event::SurfaceAction`.
 
+Before Android 13 any application can start the activity with an address that
+no filter of it takes, by naming it. So the host asks the application's own
+manifest, and an address of which it says nothing brings no event. In a
+Gradle project of your own the manifest's `ACTION_VIEW` filters are what
+`url-schemes` is here.
+
 What an intent brings is told once. An activity keeps its last intent: one
 that the system makes anew from its saved state, or that the person opens from
 Recents, brings nothing. What another application put into an intent that is of

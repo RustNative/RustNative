@@ -164,7 +164,8 @@ pub(super) fn no_intent_ends_the_application(instrumentation: &Instrumentation) 
         ("numbers", Some(alone.as_str())),
         ("half a character", Some("Some(\"a\u{fffd}\u{fffd}\u{fffd}b\") None []")),
         ("a clip", Some(words)),
-        ("an address that is no path", Some("link mailto:a")),
+        // An address that is no path.
+        ("rustnativetest:a", Some("link rustnativetest:a")),
         ("no address", None),
         ("a document", Some(with_document.as_str())),
     ] {
@@ -201,6 +202,41 @@ pub(super) fn no_intent_ends_the_application(instrumentation: &Instrumentation) 
         other => wrong.push(format!("a drop with an intent nobody can read: {other:?}")),
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// docs/android.md: a deep link has one of the application's `url-schemes`.
+// Its activity is exported, and an intent that names it goes past its filters.
+pub(super) fn only_a_link_of_a_declared_scheme_arrives(instrumentation: &Instrumentation) {
+    use super::harness::{Harness, keep, on_main, stop_running, test_activity, with_kept};
+    RECEIVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    let activity = on_main(|| {
+        let window = Window::new("Receiver", Size::new(300, 200));
+        keep(Harness::launch(Application::new(Receiver, window)));
+        test_activity()
+    });
+    let ours = ["rustnativetest://open/1?a=b#c", "rustnativetest:a"];
+    let foreign = [
+        "other://open/1",
+        "rustnativetest2://open/1",
+        "https://example.com/",
+        "mailto:a",
+        "file:///etc/passwd",
+        "content://settings/system/font_scale",
+        "javascript:alert(1)",
+    ];
+    for address in [ours[0]].iter().chain(&foreign).chain(&[ours[1]]) {
+        crate::jni_host::call(
+            &instrumentation.0,
+            "sendStrange",
+            "(Landroid/app/Activity;Ljava/lang/String;)V",
+            &[Arg::Obj(&activity), Arg::Str(address)],
+        )
+        .expect("sent");
+    }
+    on_main(|| with_kept(Harness::pump));
+    on_main(stop_running);
+    let heard = RECEIVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    assert_eq!(heard, ours.map(|address| format!("link {address}")));
 }
 
 // Android may end the process while the person is in the picker. The answer

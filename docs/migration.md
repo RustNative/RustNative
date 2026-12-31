@@ -290,6 +290,11 @@ The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
   joins the application's task: leave the flag out. With a `launcher`, a link opens
   `RnActivity` in a task beside the launcher's
   ([android/lifecycle.md](android/lifecycle.md)).
+- **A deep link on Android has a scheme that the application declared**, as
+  [android.md](android.md) always said. An address that another application, or
+  your own code, sent to the activity by name arrived whatever its scheme was;
+  now it brings no event. Add the scheme to `url-schemes`, or the filter to the
+  manifest of a Gradle project of your own.
 - **`{:?}` prints no values** of a request, a cookie, a token, a form or a
   configuration, and an error about a URL does not name it. A test or a log that
   compares such text changes.

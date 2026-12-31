@@ -1,5 +1,6 @@
 package dev.rustnative.android;
 
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import java.util.ArrayList;
@@ -15,7 +16,8 @@ final class RnIntents {
     private RnIntents() {}
 
     /**
-     * {@code ["view", url]}, {@code ["send", text, subject, uri, type, uri,
+     * {@code ["view", url]} for an address the application opens
+     * ({@link #declares}), {@code ["send", text, subject, uri, type, uri,
      * type, ...]}, or {@code [""]}.
      */
     static String[] describe(Intent intent) {
@@ -23,8 +25,9 @@ final class RnIntents {
             return new String[] {""};
         }
         String action = intent.getAction();
-        if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null) {
-            return new String[] {"view", intent.getData().toString()};
+        if (Intent.ACTION_VIEW.equals(action)) {
+            return intent.getData() != null && declares(RnServices.context(), intent)
+                ? new String[] {"view", intent.getData().toString()} : new String[] {""};
         }
         if (Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action)) {
             List<String> out = new ArrayList<>();
@@ -36,6 +39,23 @@ final class RnIntents {
             return out.toArray(new String[0]);
         }
         return new String[] {""};
+    }
+
+    /**
+     * Whether the manifest says that the application opens the address of
+     * {@code intent}: {@code url-schemes} is an intent filter for each. An
+     * intent that names the activity reaches it past every filter, before
+     * Android 13 from any application, so what is declared is asked for here.
+     */
+    static boolean declares(Context context, Intent intent) {
+        String type = intent.getType();
+        if (type == null && "content".equals(intent.getScheme())) {
+            // Or Android asks the application that serves it, on this thread.
+            type = "*/*";
+        }
+        Intent address = new Intent(Intent.ACTION_VIEW).setDataAndType(intent.getData(), type)
+            .setPackage(context.getPackageName());
+        return !context.getPackageManager().queryIntentActivities(address, 0).isEmpty();
     }
 
     /**

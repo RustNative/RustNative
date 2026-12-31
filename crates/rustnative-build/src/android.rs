@@ -1017,6 +1017,15 @@ mod tests {
         );
     }
 
+    // The host reads from the manifest which links the application opens.
+    #[test]
+    fn an_application_without_url_schemes_opens_no_address() {
+        let mut project = AndroidProject::new("dev.rustnative.notes", "Notes", "1.0.0", "notes");
+        assert!(!project.manifest().contains("android.intent.action.VIEW"));
+        project.url_schemes = vec!["notes".into()];
+        assert_eq!(project.manifest().matches("android.intent.action.VIEW").count(), 1);
+    }
+
     // Before Android 11 an activity of any application whose affinity is this
     // one's name had the next launch, link or share open in its own task.
     #[test]

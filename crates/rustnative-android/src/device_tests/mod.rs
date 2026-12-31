@@ -513,6 +513,10 @@ const TESTS: &[(&str, Test)] = &[
     ("surfaces::a_document_chosen_for_an_ended_run_arrives", surfaces::a_document_chosen_for_an_ended_run_arrives),
     ("surfaces::a_share_is_received_once", surfaces::a_share_is_received_once),
     ("surfaces::no_intent_ends_the_application", surfaces::no_intent_ends_the_application),
+    (
+        "surfaces::only_a_link_of_a_declared_scheme_arrives",
+        surfaces::only_a_link_of_a_declared_scheme_arrives,
+    ),
     ("surfaces::only_a_debuggable_build_is_inspected", surfaces::only_a_debuggable_build_is_inspected),
     ("realization::a_focused_field_outlives_the_container_it_leaves", realization::a_focused_field_outlives_the_container_it_leaves),
     ("realization::a_field_is_emptied_before_it_is_unmasked", realization::a_field_is_emptied_before_it_is_unmasked),

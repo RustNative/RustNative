@@ -1135,8 +1135,11 @@ final class RnProbe {
         }
     }
 
-    /** What another application can send that no honest one does. */
+    /** What another application can send that no honest one does; an address is one to open. */
     static Intent strange(String how) {
+        if (how.indexOf(':') > 0) {
+            return arrived(new Intent(Intent.ACTION_VIEW, Uri.parse(how)));
+        }
         android.net.Uri document = android.net.Uri.parse("content://settings/system/font_scale");
         java.util.ArrayList<android.os.Parcelable> several = new java.util.ArrayList<>();
         Intent one = new Intent(Intent.ACTION_SEND).setType("image/png")
@@ -1173,8 +1176,6 @@ final class RnProbe {
             case "a clip":
                 one.setClipData(android.content.ClipData.newIntent("", new Intent().putExtra("x", new Unknown())));
                 return arrived(one);
-            case "an address that is no path":
-                return arrived(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("mailto:a")));
             case "no address":
                 return arrived(new Intent(Intent.ACTION_VIEW).putExtra("x", new Unknown()));
             default:

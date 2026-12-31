@@ -238,6 +238,11 @@ pub const PARTS: &[Part] = &[
                  of your own that joins the application's task is started without \
                  `FLAG_ACTIVITY_NEW_TASK`",
             ),
+            find(
+                &[Code("DeepLink")],
+                "on Android a link arrives only with a scheme in `url-schemes`, or in the manifest \
+                 of a Gradle project of your own",
+            ),
             ask("`{:?}` prints no values of requests, cookies, tokens, forms and configurations"),
         ],
     },
