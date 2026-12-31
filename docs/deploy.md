@@ -62,9 +62,10 @@ rustnative deploy local status
   files of `rustnative deploy export` start the application alone, without this
   proxy, so they need nothing.
 - **Live sessions.** Before you stop an instance that has some, call
-  `LiveServer::drain` on it, and keep its process for ten seconds after that, also
-  when `drain` was given a longer pause. Stopped sooner, it can lose the state of
-  who had only read for a while ([sync.md](sync.md), "Deployment draining").
+  `LiveServer::drain` on it. Then let its application shut down: that waits until
+  each client has heard where to go, for ten seconds at most, and give the process
+  as long before you kill it. Killed sooner, it can lose the state of who had only
+  read for a while ([sync.md](sync.md), "Deployment draining").
 - **Moving traffic.** Promotions and rollbacks move traffic without
   restarting anything. What a promotion leaves goes to the heaviest of the
   other revisions, or to the last one before it where no other has traffic.

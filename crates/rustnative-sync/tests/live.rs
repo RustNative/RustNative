@@ -219,7 +219,7 @@ async fn a_screen_survives_a_reconnect_and_a_deploy() {
     until("a click on the new instance", || label(&client, "count").as_deref() == Some("Count 4"))
         .await;
     assert_eq!(new.sessions(), 1);
-    assert_eq!(old.sessions(), 0);
+    until("the end of the old connection", || old.sessions() == 0).await;
 }
 
 // Whole-branch review, finding 5: the connection went on for ever, and its

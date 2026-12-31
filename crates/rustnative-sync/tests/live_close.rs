@@ -19,11 +19,13 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use rustnative_core::{Component, Event, Node, NodeId};
+use rustnative_server::security::Security;
+use rustnative_server::{MethodRouter, ServerApp};
 use rustnative_sync::live::{LIVE_PROTOCOL, LiveApp, LiveClient, LiveConnect, LiveServer};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_tungstenite::WebSocketStream;
@@ -431,6 +433,7 @@ async fn no_client_holds_a_drained_server_and_many_no_longer_than_one() {
         assert_eq!(heard(pipe, "close").await.last().unwrap(), "close");
     }
     assert!(stay.iter().all(|(_, end)| !end.is_finished()), "it did not wait for the client");
+    assert_eq!(server.sessions(), 60, "who stops at 0 stops before they have heard");
     tokio::time::pause();
     let start = now();
     for (pipe, end) in leaves {
@@ -464,6 +467,95 @@ async fn no_client_holds_a_drained_server_and_many_no_longer_than_one() {
     for sending in sending {
         sending.await.unwrap();
     }
+    assert_eq!(server.sessions(), 0);
+}
+
+/// An application with `server` at `/`, which waits for `grace` at most when
+/// it stops: its address, what stops it, and its end.
+async fn applied(
+    server: &Arc<LiveServer<App>>,
+    grace: Duration,
+) -> (String, oneshot::Sender<()>, JoinHandle<io::Result<()>>) {
+    let security = Security { shutdown_grace: grace, ..Security::default() };
+    let app = server.mount::<()>(ServerApp::new().security(security), "/", MethodRouter::public);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let (stop, told) = oneshot::channel();
+    let stopped = tokio::spawn(app.into_service().serve(listener, async {
+        drop(told.await);
+    }));
+    (url, stop, stopped)
+}
+
+const NEVER: Duration = Duration::from_secs(3600);
+
+// As a deploy does it. The process is gone as soon as the application has
+// stopped, and its connections with it.
+#[test]
+fn an_application_that_stops_right_after_a_drain_is_heard_to_the_end() {
+    let theirs = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let its_own = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let server = server();
+    let (url, stop, stopped) = theirs.block_on(applied(&server, NEVER));
+    let mut socket = its_own.block_on(async {
+        let mut socket = socket(&url, hello()).await;
+        heard(&mut socket, "tree and a seal").await;
+        socket
+    });
+    server.drain("", Duration::ZERO).unwrap();
+    stop.send(()).unwrap();
+    let (say, gone) = std::sync::mpsc::channel();
+    let process = std::thread::spawn(move || {
+        theirs.block_on(stopped).unwrap().unwrap();
+        drop(theirs);
+        say.send(()).unwrap();
+    });
+    // The client stands still, and clicks before it has heard anything.
+    let early = gone.recv_timeout(Duration::from_millis(300)).is_ok();
+    its_own.block_on(async {
+        // Of a connection that is no more, this may say so already.
+        drop(socket.send(click(1)).await);
+        if early {
+            until_it_is_told(&mut socket).await;
+        }
+        let heard = heard(&mut socket, "the end").await;
+        let last: Vec<_> = heard.iter().skip_while(|kind| !kind.starts_with("drain")).collect();
+        assert_eq!(last, ["drain and a seal", "close", "the end"], "{heard:?}");
+    });
+    assert!(!early, "it stopped before its client had heard");
+    process.join().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_drained_application_that_nobody_is_connected_to_stops_at_once() {
+    let server = server();
+    let (url, stop, stopped) = applied(&server, NEVER).await;
+    // Its session waits for somebody who has gone.
+    let mut gone = socket(&url, hello()).await;
+    heard(&mut gone, "tree and a seal").await;
+    drop(gone);
+    server.drain("", NEVER).unwrap();
+    stop.send(()).unwrap();
+    soon("the end", stopped).await.unwrap().unwrap();
+    assert_eq!(server.sessions(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clients_that_never_close_hold_an_application_no_longer_than_it_waits_for_anybody() {
+    let server = server();
+    let (url, stop, stopped) = applied(&server, Duration::from_millis(200)).await;
+    let mut all = Vec::new();
+    for _ in 0..20 {
+        let mut socket = socket(&url, hello()).await;
+        heard(&mut socket, "tree and a seal").await;
+        all.push(socket);
+    }
+    server.drain("", Duration::ZERO).unwrap();
+    stop.send(()).unwrap();
+    // One after another they would take longer, and so would the first alone.
+    let ended = tokio::time::timeout(Duration::from_secs(5), stopped).await;
+    ended.expect("it waits for them").unwrap().unwrap();
+    drop(all);
 }
 
 // It stands for a network that fails: that takes leave of nobody either.

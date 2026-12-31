@@ -668,8 +668,10 @@ The message prints the line to write ([web/client-subset.md](web/client-subset.m
 - `LiveServer::drain(to, …)` gives a `Result`, and goes only to an address that the
   server was given: `live.instances(["wss://live-2.example.com"])?` at the start, then
   `live.drain("wss://live-2.example.com", pause)?`. An empty `to` always works. Write
-  an address with `ws://` or `wss://`. Keep the process for ten seconds after it:
-  stopped at once, as before too, it can lose a session's state
+  an address with `ws://` or `wss://`. An application that
+  shuts down after it waits until each client has heard where to go, for ten seconds
+  at most. With a listener of your own, keep the process until `sessions()` is 0,
+  which counts these too: stopped sooner, it can lose a session's state
   ([sync.md](sync.md), "Deployment draining").
 - **Does a page of yours go to another address when its server drains?** It does not
   any more: a page stays at its own scheme, host and port, and takes only the path from

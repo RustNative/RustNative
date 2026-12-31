@@ -418,6 +418,8 @@ async fn a_drained_application_stops_once_what_was_begun_is_done() {
     site.began(1).await;
     site.live.drain("", Duration::ZERO).unwrap();
     while told(&mut socket).await.is_some() {}
+    // Nor does it wait for the connection.
+    drop(socket);
     assert_eq!(site.live.sessions(), 1, "it is not done");
     site.stop.take().unwrap().send(()).unwrap();
     let early = tokio::time::timeout(Duration::from_millis(200), &mut site.stopped).await;

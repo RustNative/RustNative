@@ -558,7 +558,7 @@ async fn a_secret_is_only_what_the_server_sent() {
     };
     let arrival = Arrival {
         attachment: 1,
-        cut: Arc::default(),
+        line: Arc::default(),
         outbound,
         browser: None,
         visit: Some(visit),

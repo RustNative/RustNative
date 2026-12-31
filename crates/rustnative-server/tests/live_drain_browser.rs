@@ -190,5 +190,14 @@ fn a_page_goes_on_at_another_path_of_its_own_server() {
     tab.eval("document.querySelector('[id$=\"add\"]').click()").unwrap();
     wait(&tab, "count() === '1'");
     assert_eq!(tab.eval("asked").unwrap(), json!([format!("{host}/next")]));
-    assert_eq!((live.sessions(), next.sessions()), (0, 1));
+    assert_eq!(next.sessions(), 1);
+    let ends = async {
+        while live.sessions() > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    runtime
+        .block_on(async { tokio::time::timeout(WAIT, ends).await })
+        .expect("the old connection goes on");
 }

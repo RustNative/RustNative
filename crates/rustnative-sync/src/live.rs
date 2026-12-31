@@ -1206,7 +1206,7 @@ struct Page {
     name: String,
     /// Has the application wait for the session, when it shuts down, until
     /// what this returns is dropped.
-    work: Box<dyn Fn() -> Box<dyn Send> + Send + Sync>,
+    work: Box<dyn Fn() -> Box<dyn Send + Sync> + Send + Sync>,
 }
 
 /// What a session asks of its connection for as long as it is attached:
@@ -1573,10 +1573,26 @@ struct Leaving {
     grace: Duration,
     /// The page it is of, as the log names it.
     page: String,
-    /// It counts against the limits until this is dropped, and the application
-    /// it is mounted on waits for it when it shuts down.
+    counts: Arc<Counts>,
+}
+
+/// A session on its way out counts against the limits until this is dropped,
+/// and the application it is mounted on waits for it when it shuts down. A
+/// drained one has it for its thread ([`Leaving`]) and for its connection
+/// ([`Line`]), until both have ended.
+struct Counts {
     _place: ConnectionSlot,
-    _work: Option<Box<dyn Send>>,
+    _work: Option<Box<dyn Send + Sync>>,
+}
+
+/// A connection, as its session has it.
+#[derive(Default)]
+struct Line {
+    /// Cuts it off.
+    cut: Notify,
+    /// Its session was drained, and it is waited for until its client has heard
+    /// that. The connection drops this once it has let its socket go.
+    counts: Mutex<Option<Arc<Counts>>>,
 }
 
 impl Leaving {
@@ -1588,8 +1604,10 @@ impl Leaving {
             until,
             grace: Duration::ZERO,
             page: "/test".to_owned(),
-            _place: ConnectionSlot { connections, client: None },
-            _work: None,
+            counts: Arc::new(Counts {
+                _place: ConnectionSlot { connections, client: None },
+                _work: None,
+            }),
         }
     }
 
@@ -1730,9 +1748,9 @@ struct SessionHandle {
     /// When the seal it was resumed from expires, in seconds since the Unix
     /// epoch (0: it was not).
     expires: u64,
-    /// The connection attached last, and what cuts it off.
+    /// The connection attached last.
     attachment: u64,
-    cut: Arc<Notify>,
+    line: Arc<Line>,
     /// The page that one came from; none on a listener of the server's own.
     page: Option<Arc<Page>>,
     /// The room for its clients' messages ([`MAX_WAITING`]), across every
@@ -1748,11 +1766,11 @@ struct SessionHandle {
     frames: FrameWindow,
 }
 
-/// A connection that is to attach to a session: its number, what cuts it off,
+/// A connection that is to attach to a session: its number, the connection,
 /// where the frames for it go, how its browser gets the tree, and who it is.
 struct Arrival {
     attachment: u64,
-    cut: Arc<Notify>,
+    line: Arc<Line>,
     outbound: Outbound,
     browser: Option<Box<Browser>>,
     visit: Option<Visit>,
@@ -1787,8 +1805,8 @@ impl SessionHandle {
     /// client does not read would keep its slot for as long as its write may
     /// take, and a client could take them all with one session (`L9-F4`).
     fn attach(&mut self, id: &str, arrival: Arrival) -> Joined {
-        let Arrival { attachment, cut, outbound, browser, visit, place: _ } = arrival;
-        std::mem::replace(&mut self.cut, cut).notify_one();
+        let Arrival { attachment, line, outbound, browser, visit, place: _ } = arrival;
+        std::mem::replace(&mut self.line, line).cut.notify_one();
         self.attachment = attachment;
         self.page = visit.as_ref().map(|visit| Arc::clone(&visit.page));
         self.detached_at = None;
@@ -3199,7 +3217,7 @@ impl<A: LiveApp> LiveServer<A> {
             client,
             expires,
             attachment: 0,
-            cut: Arc::default(),
+            line: Arc::default(),
             page: None,
             room: Arc::new(Semaphore::new(MAX_WAITING)),
             issued: Arc::clone(&issued),
@@ -3247,7 +3265,7 @@ impl<A: LiveApp> LiveServer<A> {
             return None;
         }
         if let Some(held) = sessions.insert(id, handle) {
-            held.cut.notify_one();
+            held.line.cut.notify_one();
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "the session thread may already have stopped, and then the command has nothing to act on"
@@ -3309,8 +3327,10 @@ impl<A: LiveApp> LiveServer<A> {
                 || std::any::type_name::<A::Root>().to_owned(),
                 |page| page.name.clone(),
             ),
-            _place: ConnectionSlot { connections: Arc::clone(&self.leaving), client },
-            _work: page.map(|page| (page.work)()),
+            counts: Arc::new(Counts {
+                _place: ConnectionSlot { connections: Arc::clone(&self.leaving), client },
+                _work: page.map(|page| (page.work)()),
+            }),
         }
     }
 
@@ -3376,7 +3396,8 @@ impl<A: LiveApp> LiveServer<A> {
     /// How many sessions the server holds, with those that nobody comes to any
     /// more (their client has left, or the server was [drained](Self::drain))
     /// and that are not done yet with what a person began there. Of those one
-    /// is counted until it has ended.
+    /// is counted until it has ended, and a drained one until its connection has
+    /// too.
     #[must_use]
     pub fn sessions(&self) -> usize {
         self.reap();
@@ -3560,13 +3581,14 @@ impl<A: LiveApp> LiveServer<A> {
             let _ = socket.send(Message::Close(None)).await;
             return;
         };
-        let cut = Arc::<Notify>::default();
+        // It outlives the socket, for who waits for that.
+        let line = Arc::<Line>::default();
         tokio::select! {
             biased;
             // Its session is the other's, or the network is to have failed: it
             // has nothing to be told.
-            () = cut.notified() => {}
-            () = self.serve_session(socket, client, images, guest, &cut) => {}
+            () = line.cut.notified() => {}
+            () = self.serve_session(socket, client, images, guest, &line) => {}
         }
     }
 
@@ -3582,7 +3604,7 @@ impl<A: LiveApp> LiveServer<A> {
         client: Option<IpAddr>,
         images: Option<LiveImages>,
         guest: Option<Guest>,
-        cut: &Arc<Notify>,
+        line: &Arc<Line>,
     ) where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
@@ -3643,7 +3665,8 @@ impl<A: LiveApp> LiveServer<A> {
         let browser = dom.and_then(|options| self.browser(options, images));
         let (outbound, mut frames) = async_mpsc::channel(BATCHES);
         let place = Box::new(env.unwrap_or_default());
-        let arrival = Arrival { attachment, cut: Arc::clone(cut), outbound, browser, visit, place };
+        let arrival =
+            Arrival { attachment, line: Arc::clone(line), outbound, browser, visit, place };
         let secret = claimed(secret, arrival.who());
         // Only state this deployment sealed for this very session and secret
         // becomes a session's state; anything else starts fresh.
@@ -3813,7 +3836,7 @@ impl<A: LiveApp> LiveServer<A> {
     pub fn drop_connections(&self) {
         for handle in self.sessions.lock().unwrap_or_else(PoisonError::into_inner).values() {
             // A failure takes leave of nobody.
-            handle.cut.notify_one();
+            handle.line.cut.notify_one();
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "the session thread may already have stopped, and then the command has nothing to act on"
@@ -3862,18 +3885,18 @@ impl<A: LiveApp> LiveServer<A> {
     /// `wss://`, or if that is another machine than its own.
     ///
     /// What a person had begun in a session goes on here to its end, for the
-    /// grace period at most. An application the server is mounted on waits for
-    /// it when it is told to shut down (`AppService::serve`), within
-    /// `Security::shutdown_grace`. On a listener of its own, let the process go
-    /// on until [`sessions`](Self::sessions) is 0.
+    /// grace period at most. And each connection stays until its client has heard
+    /// where to go and closed it, for ten seconds at most, however long `after`
+    /// is: who has heard waits by themselves.
     ///
-    /// Neither waits for the connections: each stays until its client has heard
-    /// where to go and closed it, for ten seconds at most. **Keep the process for
-    /// ten seconds after this**, however long `after` is: who has heard waits by
-    /// themselves. A process that ends sooner can leave a client without its new
-    /// seal and the address. It tries again where it was, with the seal it had,
-    /// and if nothing has happened for longer than that is good, the session's
-    /// state is lost.
+    /// An application the server is mounted on waits for both when it is told to
+    /// shut down (`AppService::serve`), within `Security::shutdown_grace`: that
+    /// may be right after this, if its runtime goes on until `serve` returns. **On
+    /// a listener of its own, let the process go on until
+    /// [`sessions`](Self::sessions) is 0.** A process that ends sooner can leave a
+    /// client without its new seal and the address. It tries again where it was,
+    /// with the seal it had, and if nothing has happened for longer than that is
+    /// good, the session's state is lost.
     ///
     /// # Errors
     ///
@@ -3896,15 +3919,16 @@ impl<A: LiveApp> LiveServer<A> {
         self.draining.store(true, Ordering::SeqCst);
         let after_ms = u64::try_from(after.as_millis()).unwrap_or(u64::MAX);
         for (_, handle) in self.sessions.lock().unwrap_or_else(PoisonError::into_inner).drain() {
+            let leaving = self.leaving(&handle);
+            // Without a connection nobody else has the line, and this goes with
+            // the handle.
+            *handle.line.counts.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(Arc::clone(&leaving.counts));
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "the session thread may already have stopped, and then the command has nothing to act on"
             )]
-            let _ = handle.commands.send(Command::Drain(
-                to.to_owned(),
-                after_ms,
-                self.leaving(&handle),
-            ));
+            let _ = handle.commands.send(Command::Drain(to.to_owned(), after_ms, leaving));
         }
         Ok(())
     }
@@ -4645,6 +4669,9 @@ impl LiveClient {
                                     // new instance must not apply them again.
                                     state.acknowledge(acknowledged, &refused);
                                 }
+                                // It has heard all of this one, which may wait
+                                // for that before it stops.
+                                drop((sink, stream));
                                 let pause = tokio::time::sleep(Duration::from_millis(after_ms));
                                 if unless(&mut gone, pause).await.is_none() {
                                     return;
@@ -5491,7 +5518,7 @@ mod tests {
     fn arrival(attachment: u64, outbound: super::Outbound) -> super::Arrival {
         super::Arrival {
             attachment,
-            cut: Arc::default(),
+            line: Arc::default(),
             outbound,
             browser: None,
             visit: None,
@@ -6353,7 +6380,7 @@ mod tests {
             client: None,
             expires: 0,
             attachment: 0,
-            cut: Arc::default(),
+            line: Arc::default(),
             page: None,
             room: Arc::new(super::Semaphore::new(super::MAX_WAITING)),
             issued: Arc::new(AtomicU64::new(0)),

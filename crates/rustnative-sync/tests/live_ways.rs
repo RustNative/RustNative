@@ -270,6 +270,23 @@ async fn a_server_cannot_send_its_clients_on_in_plain_text() {
     }
 }
 
+// A server that stops waits until its clients have closed.
+#[tokio::test]
+async fn who_is_told_to_wait_before_it_goes_on_keeps_no_connection_meanwhile() {
+    let (server, port) = listener().await;
+    let client = LiveClient::connect(&format!("ws://127.0.0.1:{port}")).unwrap();
+    let mut visit = visit(&server).await;
+    let mut drain = drain("");
+    drain["after_ms"] = json!(3_600_000);
+    say(&mut visit, &[welcome("s", "k"), tree(), drain]).await;
+    soon("the end of the connection", async {
+        while visit.socket.next().await.is_some_and(|frame| frame.is_ok()) {}
+    })
+    .await;
+    assert!(heard_nothing(server), "it did not wait");
+    assert!(shown(&client) && client.failed().is_none());
+}
+
 #[tokio::test]
 async fn only_the_addresses_an_application_named_hear_who_somebody_is() {
     // One that is not named may call its session as the first one's is called.
@@ -500,7 +517,13 @@ async fn a_server_drains_only_to_an_address_that_it_was_given() {
     old.drain(&format!("{second}/at/any/path"), Duration::ZERO).unwrap();
     client.send(&click("keep"));
     until("a click on the other", &client, || sees(&client, "3 kept")).await;
-    assert_eq!((old.sessions(), new.sessions()), (0, 1));
+    assert_eq!(new.sessions(), 1);
+    soon("the end of the old connection", async {
+        while old.sessions() > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
     // Where they are is always a way.
     assert_eq!(new.drain("", Duration::ZERO), Ok(()));
 }

@@ -569,15 +569,16 @@ let client = LiveConnect::to("wss://live.example.com")
   records: give the process some seconds before it exits.
   What a person had begun goes on in the old instance ("What was begun when
   somebody leaves"), and what it changes in the component does not reach the new
-  one. An application the server is mounted on waits for it as it shuts down, for
-  `Security::shutdown_grace` at most; with a listener of its own, wait until
-  `LiveServer::sessions` is 0.
-  Neither waits for the connections, which the clients close once they have heard
-  where to go. **Keep the process for ten seconds after `drain`**, however long the
-  pause is: who has heard waits by themselves. A process that ends sooner can leave
-  a client without its new seal and the address. It tries again where it was, with
-  the seal it had, and if nothing has happened for longer than `lifetime`, the
-  session's state is lost.
+  one. And each connection stays until its client has heard where to go and closed
+  it, for ten seconds at most, however long the pause is: who has heard waits by
+  themselves.
+  An application the server is mounted on waits for both as it shuts down, so tell
+  it to right after `drain`, and keep its runtime until `serve` has returned. It
+  waits for `Security::shutdown_grace` at most: leave that at ten seconds or more.
+  **With a listener of its own, keep the process until `LiveServer::sessions` is
+  0.** A process that ends sooner can leave a client without its new seal and the
+  address. It tries again where it was, with the seal it had, and if nothing has
+  happened for longer than `lifetime`, the session's state is lost.
 - **Render mode per subtree.** `Subtree` has four modes:
   - `Static`: rendered once.
   - `ServerInteractive`.
