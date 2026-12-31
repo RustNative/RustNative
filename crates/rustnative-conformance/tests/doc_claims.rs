@@ -33,17 +33,18 @@ const CLAIMS: [&str; 14] = [
 /// Phrases that contain a claim word but name a mechanism.
 const MECHANISMS: [&str; 1] = ["fast path"];
 
-fn workspace() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .map(Path::to_path_buf)
-        .unwrap_or_default()
+/// The workspace; `None` in a published copy of this crate, which has none to
+/// read.
+fn workspace() -> Option<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    root.join("STANDARDS.md").is_file().then_some(root)
 }
 
+/// Every Markdown file under `directory` that is held to this; fails when one
+/// of its folders cannot be read.
 fn markdown_under(directory: &Path, into: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(directory) else { return };
-    for entry in entries.flatten() {
+    let entries: std::io::Result<Vec<_>> = std::fs::read_dir(directory).and_then(Iterator::collect);
+    for entry in entries.unwrap_or_else(|error| panic!("{}: {error}", directory.display())) {
         let path = entry.path();
         let name = entry.file_name();
         if path.is_dir() {
@@ -73,12 +74,16 @@ fn unsupported_claims(text: &str) -> Vec<String> {
 
 #[test]
 fn every_performance_claim_cites_a_budget() {
-    let root = workspace();
+    let Some(root) = workspace() else { return };
     let mut documents = vec![root.join("README.md")];
     markdown_under(&root.join("docs"), &mut documents);
+    for known in ["docs/tui.md", "docs/performance/core-costs.md"] {
+        assert!(documents.contains(&root.join(known)), "{known} is not among what is read");
+    }
     let mut problems = Vec::new();
     for document in documents {
-        let text = std::fs::read_to_string(&document).unwrap_or_default();
+        let text = std::fs::read_to_string(&document)
+            .unwrap_or_else(|error| panic!("{}: {error}", document.display()));
         for claim in unsupported_claims(&text) {
             problems.push(format!("  {}: {claim}", document.display()));
         }
@@ -89,6 +94,14 @@ fn every_performance_claim_cites_a_budget() {
          with the number):\n{}",
         problems.join("\n")
     );
+}
+
+// Finding 14 of the hosts' second pass (its P4): what could not be read was
+// passed over, as if it made no claim.
+#[test]
+#[should_panic(expected = "nowhere")]
+fn a_folder_that_is_not_there_is_no_folder_without_a_claim() {
+    markdown_under(Path::new("nowhere"), &mut Vec::new());
 }
 
 #[test]

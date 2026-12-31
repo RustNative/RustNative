@@ -255,6 +255,16 @@ struct Cost {
     visits: usize,
 }
 
+/// Clicks `target`, and fails unless that shows: a click that renders nothing
+/// costs nothing either, and would pass every bound here. The text is compared
+/// with the one before, for the count in it begins anew after ten clicks.
+fn click(app: &mut HeadlessApp, target: NodeId, measured: impl FnOnce(&mut HeadlessApp)) {
+    let text = |app: &HeadlessApp| app.realized().get(target).and_then(|node| node.text.clone());
+    let before = text(app);
+    measured(app);
+    assert_ne!(text(app), before, "the click rendered");
+}
+
 fn one_click(depth: u32, resize: bool) -> Cost {
     click_in(Shape { depth, resize, split: false, mode: Mode::Text })
 }
@@ -280,24 +290,24 @@ fn click_in(shape: Shape) -> Cost {
         app.realized().nodes().map(|node| (node.id, node.window_rect)).collect::<Vec<_>>()
     };
     let mut before_last = Vec::new();
-    for click in 0..10 {
-        if click == 9 {
+    for round in 0..10 {
+        if round == 9 {
             before_last = rects(&app);
         }
-        let before = ALLOCATIONS.load(Ordering::Relaxed);
-        let _before_this_click = perf::take_visits();
-        let started = Instant::now();
-        app.dispatch(Event::Click { target });
-        times.push(started.elapsed());
-        visits = visits.max(perf::take_visits());
-        last = ALLOCATIONS.load(Ordering::Relaxed) - before;
-        allocations = allocations.max(last);
+        click(&mut app, target, |app| {
+            let before = ALLOCATIONS.load(Ordering::Relaxed);
+            let _before_this_click = perf::take_visits();
+            let started = Instant::now();
+            app.dispatch(Event::Click { target });
+            times.push(started.elapsed());
+            visits = visits.max(perf::take_visits());
+            last = ALLOCATIONS.load(Ordering::Relaxed) - before;
+            allocations = allocations.max(last);
+        });
     }
     let after: std::collections::HashMap<NodeId, rustnative_core::Rect> =
         rects(&app).into_iter().collect();
     let moved = before_last.iter().filter(|(id, rect)| after.get(id) != Some(rect)).count();
-    let text = app.realized().get(target).and_then(|node| node.text.clone()).unwrap_or_default();
-    assert!(text.contains('#') || text.ends_with('!'), "the click rendered: {text}");
     #[allow(clippy::cast_precision_loss, reason = "counts far below 2^52")]
     let per_moved = last as f64 / moved.max(1) as f64;
     let (time, median) = slowest_and_median(times);
@@ -543,17 +553,17 @@ fn one_click_in_a_list(rows: usize, declares: bool) -> (usize, usize, usize, Vec
         .id;
     let (mut each, mut allocations, mut times) = (Vec::new(), 0, Vec::new());
     for _ in 0..10 {
-        let before = ALLOCATIONS.load(Ordering::Relaxed);
-        let _before_this_click = perf::take_visits();
-        let started = Instant::now();
-        app.dispatch(Event::Click { target });
-        let took = started.elapsed();
-        each.push(perf::take_visits());
-        allocations = allocations.max(ALLOCATIONS.load(Ordering::Relaxed) - before);
-        times.push(took);
+        click(&mut app, target, |app| {
+            let before = ALLOCATIONS.load(Ordering::Relaxed);
+            let _before_this_click = perf::take_visits();
+            let started = Instant::now();
+            app.dispatch(Event::Click { target });
+            let took = started.elapsed();
+            each.push(perf::take_visits());
+            allocations = allocations.max(ALLOCATIONS.load(Ordering::Relaxed) - before);
+            times.push(took);
+        });
     }
-    let text = app.realized().get(target).and_then(|node| node.text.clone()).unwrap_or_default();
-    assert!(text.ends_with("#0"), "the clicks rendered: {text}");
     let visits = each.iter().copied().max().unwrap_or(0);
     let (slowest, median) = slowest_and_median(times);
     println!("list of {rows}: slowest click {slowest:?}, median {median:?}");
