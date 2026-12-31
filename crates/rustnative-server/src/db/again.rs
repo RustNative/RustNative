@@ -20,6 +20,8 @@ use super::{BUSY_TIMEOUT, DbError};
 /// # Errors
 ///
 /// The last error of `attempt`; any other than a lock is answered at once.
+// Public for the framework's own crates (durable, sync), not for applications.
+#[doc(hidden)]
 pub fn again_while_locked<T>(attempt: impl FnMut() -> Result<T, DbError>) -> Result<T, DbError> {
     let began = Instant::now();
     again_while(|| began.elapsed() < BUSY_TIMEOUT, attempt)
@@ -33,6 +35,8 @@ pub fn again_while_locked<T>(attempt: impl FnMut() -> Result<T, DbError>) -> Res
 /// # Errors
 ///
 /// As [`again_while_locked`].
+// Public as the one above is.
+#[doc(hidden)]
 pub fn transaction_while_locked<T>(
     connection: &mut Connection,
     mut work: impl FnMut(&Transaction<'_>) -> Result<T, DbError>,

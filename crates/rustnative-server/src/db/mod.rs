@@ -378,10 +378,10 @@ impl Db {
     /// at once with `SQLITE_LOCKED` ("database table is locked") where one on a
     /// file reads what was there before, or waits its turn to write. A write
     /// fails so too while rows of its table are being read. The framework's
-    /// own work in the background tries again ([`again_while_locked`]); a
-    /// statement of the application's can meet the error. A test that is to
-    /// behave as the application does on a file opens one, in a temporary
-    /// directory, with [`Self::open`].
+    /// own work in the background tries again; a statement of the
+    /// application's can meet the error. A test that is to behave as the
+    /// application does on a file opens one, in a temporary directory, with
+    /// [`Self::open`].
     ///
     /// # Errors
     ///
