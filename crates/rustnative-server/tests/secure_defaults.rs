@@ -59,6 +59,13 @@ async fn a_default_response_has_exactly_these_headers_and_cookies() {
             assert_eq!(headers.insert(name.as_str().to_owned(), value.to_owned()), None, "{name}");
         }
     }
+    // What is left of the hour it was sealed for: a second may pass before the
+    // answer is written.
+    let session = cookies.get_mut("__Host-session").unwrap();
+    let (attributes, left) = session.split_once("; Max-Age=").unwrap();
+    let left: u64 = left.parse().unwrap();
+    assert!((3540..=3600).contains(&left), "{left}");
+    *session = attributes.to_owned();
     let csp = headers.remove("content-security-policy").unwrap();
     let nonce = csp.split("'nonce-").nth(1).unwrap().split('\'').next().unwrap().to_owned();
     assert!(nonce.len() >= 22, "128 bits: {nonce}");
@@ -91,7 +98,7 @@ async fn a_default_response_has_exactly_these_headers_and_cookies() {
     let expected = [
         // The page's script sends it back, so it may read it.
         ("__Host-csrf", "Path=/; Secure; SameSite=Strict"),
-        ("__Host-session", "Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=3600"),
+        ("__Host-session", "Path=/; Secure; HttpOnly; SameSite=Lax"),
     ];
     let expected: BTreeMap<_, _> =
         expected.into_iter().map(|(name, value)| (name.to_owned(), value.to_owned())).collect();
