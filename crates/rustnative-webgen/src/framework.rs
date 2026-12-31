@@ -11,6 +11,7 @@ use syn::spanned::Spanned;
 use syn::visit::Visit;
 
 use crate::emit::unraw;
+use crate::items::derives;
 use crate::ty::{FRAMEWORK, is_own, written};
 
 /// Whether `path` begins with a crate whose names are the framework's.
@@ -33,6 +34,29 @@ pub fn path(name: &str) -> String {
         _ => "rustnative_core",
     };
     format!("{module}::{name}")
+}
+
+/// For each type of `module` that does not derive `Copy`: an item that
+/// compiles if it is not `Copy` by another way (`use std::marker::Copy as K;`
+/// with `#[derive(K)]`, or an `impl` outside the module). A copy that the
+/// translator does not see would be the same object in the browser.
+pub fn moved(module: &syn::ItemMod) -> Vec<TokenStream> {
+    let items = module.content.iter().flat_map(|(_, items)| items);
+    let types = items.filter_map(|item| match item {
+        syn::Item::Struct(item) => Some((&item.ident, &item.attrs)),
+        syn::Item::Enum(item) => Some((&item.ident, &item.attrs)),
+        _ => None,
+    });
+    let seen = |attrs: &[syn::Attribute]| derives(attrs).iter().any(|it| it == "Copy");
+    let assertion = |(name, _): (&syn::Ident, _)| {
+        quote_spanned!(name.span()=>
+            const _: () = {
+                use ::rustnative_web::client::rt::Moved as _;
+                ::rustnative_web::client::rt::Is::<#name>::MOVED
+            };
+        )
+    };
+    types.filter(|(_, attrs)| !seen(attrs)).map(assertion).collect()
 }
 
 /// For each path in `module` whose type has the name of a framework type and

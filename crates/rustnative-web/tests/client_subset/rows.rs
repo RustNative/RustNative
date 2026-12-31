@@ -1083,6 +1083,21 @@ pub const ROWS_WITH: &[[&str; 3]] = &[
         "",
         "let mut n = 0; let mut w = W { f: Box::new(move || { n += 1; n }) }; (w.f)(); say!((w.f)());",
     ],
+    [
+        "#[derive(Clone, PartialEq)] struct Q { a: i32 } #[derive(Clone, PartialEq)] enum K { One(Q), Two }",
+        "",
+        "let v = vec![K::One(Q { a: 1 }), K::Two]; let w = v.clone(); say!(v == w); say!(w.contains(&K::One(Q { a: 1 }))); say!(v.iter().cloned().collect::<Vec<_>>() == w.to_vec());",
+    ],
+    [
+        "trait Sized2 { fn size(&self) -> i32; } struct Q { a: i32 } impl Sized2 for Q { fn size(&self) -> i32 { self.a } } impl Q { fn area(&self) -> i32 { self.a * 2 } }",
+        "",
+        "say!(Q { a: 2 }.area()); say!(Q::area(&Q { a: 3 })); let v = vec![1,2]; say!(v.clone().len());",
+    ],
+    [
+        "struct Q { a: i32 } impl Q { fn default() -> Q { Q { a: 4 } } }",
+        "",
+        "say!(Q::default().a);",
+    ],
 ];
 
 /// Programs the browser would run otherwise than Rust, and does not run: what
@@ -1672,6 +1687,270 @@ pub const REFUSED: &[(&str, [&str; 3])] = &[
             "struct Q { a: i32 } impl Default for Q { fn default() -> Q { println!(\"q\"); Q { a: 1 } } }",
             "",
             "let mut v = vec![3,1,2]; v.sort_by_key(|x| { let q: Option<Q> = None; q.unwrap_or_default().a * *x }); say!(v[0]);",
+        ],
+    ),
+    (
+        "`impl C for Q`",
+        [
+            "#[derive(Debug)] struct Q { a: i32 } use std::clone::Clone as C; impl C for Q { fn clone(&self) -> Q { Q { a: self.a + 1 } } }",
+            "",
+            "say!(Q { a: 1 }.clone().a);",
+        ],
+    ),
+    (
+        "`impl E for Q`",
+        [
+            "#[derive(Debug)] struct Q { a: i32 } use std::cmp::PartialEq as E; impl E for Q { fn eq(&self, o: &Q) -> bool { self.a % 2 == o.a % 2 } }",
+            "",
+            "say!(Q { a: 1 } == Q { a: 3 });",
+        ],
+    ),
+    (
+        "`impl E for Q`",
+        [
+            "#[derive(Debug)] struct Q { a: i32 } use std::cmp::{PartialEq as E}; impl E for Q { fn eq(&self, o: &Q) -> bool { self.a % 2 == o.a % 2 } }",
+            "",
+            "let v = vec![Q { a: 1 }]; say!(v.contains(&Q { a: 3 }));",
+        ],
+    ),
+    (
+        "`impl c::PartialEq for Q`",
+        [
+            "#[derive(Debug)] struct Q { a: i32 } use std::cmp as c; impl c::PartialEq for Q { fn eq(&self, o: &Q) -> bool { self.a % 2 == o.a % 2 } }",
+            "",
+            "say!(Q { a: 1 }.eq(&Q { a: 3 }));",
+        ],
+    ),
+    (
+        "`impl Default for Q`",
+        [
+            "#[derive(Debug)] struct Q { a: i32 } use std::clone::Clone as Default; impl Default for Q { fn clone(&self) -> Q { Q { a: self.a + 1 } } }",
+            "",
+            "say!(Q { a: 1 }.clone().a);",
+        ],
+    ),
+    (
+        "`.clone()`, which the trait `Copied` has",
+        [
+            "#[derive(Debug)] struct Q { a: i32 } trait Copied { fn clone(&self) -> Self; } impl Copied for Q { fn clone(&self) -> Q { Q { a: self.a + 1 } } }",
+            "",
+            "say!(Q { a: 1 }.clone().a);",
+        ],
+    ),
+    (
+        "`.trim()`, which the trait `Neat` has",
+        [
+            "trait Neat { fn trim(&self) -> i32; } impl Neat for String { fn trim(&self) -> i32 { 7 } }",
+            "",
+            "let s = String::from(\" a \"); say!(s.trim());",
+        ],
+    ),
+    (
+        "`Into::into`",
+        [
+            "trait Into { fn into(self) -> i64; } impl Into for i32 { fn into(self) -> i64 { 7 } }",
+            "",
+            "let k: i64 = Into::into(5_i32); say!(k);",
+        ],
+    ),
+    (
+        "does not derive `Clone`",
+        [
+            "#[derive(Debug)] struct Q { a: i32 } mod by_hand { impl Clone for super::Q { fn clone(&self) -> super::Q { super::Q { a: self.a + 1 } } } }",
+            "",
+            "let v = vec![Q { a: 1 }]; say!(v.clone()[0].a);",
+        ],
+    ),
+    (
+        "does not derive `PartialEq`",
+        [
+            "#[derive(Debug)] struct Q { a: i32 } mod by_hand { impl PartialEq for super::Q { fn eq(&self, _: &super::Q) -> bool { true } } }",
+            "",
+            "say!(Some(Q { a: 1 }) == Some(Q { a: 3 }));",
+        ],
+    ),
+    (
+        "does not derive `Clone`",
+        [
+            "struct Q { a: i32 } #[derive(Clone)] struct H { q: Q } mod by_hand { impl Clone for super::Q { fn clone(&self) -> super::Q { super::Q { a: self.a + 1 } } } }",
+            "",
+            "let h = H { q: Q { a: 1 } }; say!(h.clone().q.a);",
+        ],
+    ),
+    (
+        "`.cloned()` is outside",
+        [
+            "struct Q { a: i32 } mod by_hand { impl Clone for super::Q { fn clone(&self) -> super::Q { super::Q { a: self.a + 1 } } } }",
+            "",
+            "let v = vec![Q { a: 1 }]; say!(v.iter().cloned().map(|q| q.a).max().unwrap_or(0));",
+        ],
+    ),
+    (
+        "`.cloned()` is outside",
+        [
+            "struct Q { a: i32 } mod by_hand { impl Clone for super::Q { fn clone(&self) -> super::Q { super::Q { a: self.a + 1 } } } }",
+            "",
+            "let v = vec![Q { a: 1 }]; say!(v.first().cloned().map(|q| q.a).unwrap_or(0));",
+        ],
+    ),
+    (
+        "`.to_vec()` is outside",
+        [
+            "struct Q { a: i32 } mod by_hand { impl Clone for super::Q { fn clone(&self) -> super::Q { super::Q { a: self.a + 1 } } } }",
+            "",
+            "let v = [Q { a: 1 }]; say!(v.to_vec()[0].a);",
+        ],
+    ),
+    (
+        "`.extend_from_slice()` is outside",
+        [
+            "struct Q { a: i32 } mod by_hand { impl Clone for super::Q { fn clone(&self) -> super::Q { super::Q { a: self.a + 1 } } } }",
+            "",
+            "let v = vec![Q { a: 1 }]; let mut w: Vec<Q> = Vec::new(); w.extend_from_slice(&v); say!(w[0].a);",
+        ],
+    ),
+    (
+        "`vec![value; count]`",
+        [
+            "struct Q { a: i32 } mod by_hand { impl Clone for super::Q { fn clone(&self) -> super::Q { super::Q { a: self.a + 1 } } } }",
+            "",
+            "let v = vec![Q { a: 1 }; 2]; say!(v[0].a);",
+        ],
+    ),
+    (
+        "`.len()`, which the trait `Long` has",
+        [
+            "trait Long { fn len(self) -> i32; } impl Long for Vec<i32> { fn len(self) -> i32 { 9 } }",
+            "",
+            "let v = vec![1,2]; say!(v.len());",
+        ],
+    ),
+    (
+        "`Q::default` beside the `Default` of `Q`",
+        [
+            "#[derive(Default)] struct Q { a: i32 } impl Q { fn default() -> Q { Q { a: 4 } } }",
+            "",
+            "let q: Option<Q> = None; say!(q.unwrap_or_default().a);",
+        ],
+    ),
+    (
+        "`Q::default` beside the `Default` of `Q`",
+        [
+            "struct Q { a: i32 } impl Default for Q { fn default() -> Q { Q { a: 1 } } } impl Q { fn default() -> Q { Q { a: 4 } } }",
+            "",
+            "let q: Option<Q> = None; say!(q.unwrap_or_default().a);",
+        ],
+    ),
+    (
+        "`.sum()` into a `Q`",
+        [
+            "struct Q { a: i32 } mod by_hand { impl std::iter::Sum<i32> for super::Q { fn sum<I: Iterator<Item = i32>>(all: I) -> super::Q { super::Q { a: all.count() as i32 } } } }",
+            "",
+            "let q: Q = vec![1, 5].into_iter().sum(); say!(q.a);",
+        ],
+    ),
+    (
+        "`impl M`",
+        [
+            "#[derive(Debug, PartialEq, Clone)] struct Q { a: i32 } type M = Q; impl M { fn clone(&self) -> Q { Q { a: 9 } } }",
+            "",
+            "say!(Q { a: 1 }.clone().a);",
+        ],
+    ),
+    (
+        "`impl M`",
+        [
+            "#[derive(Debug, PartialEq, Clone)] struct Q { a: i32 } use self::Q as M; impl M { fn clone(&self) -> Q { Q { a: 9 } } }",
+            "",
+            "say!(Q { a: 1 }.clone().a);",
+        ],
+    ),
+    (
+        "by an `impl` that is written by hand",
+        [
+            "#[derive(Debug, PartialEq, Clone)] struct Q { a: i32 } mod by_hand { impl PartialEq<i32> for super::Q { fn eq(&self, _: &i32) -> bool { true } } }",
+            "",
+            "say!(Q { a: 1 } == 3);",
+        ],
+    ),
+    (
+        "by an `impl` that is written by hand",
+        [
+            "#[derive(Debug, PartialEq, Clone)] struct Q { a: i32 } mod by_hand { impl PartialEq<i32> for super::Q { fn eq(&self, _: &i32) -> bool { true } } }",
+            "",
+            "say!(Q { a: 1 }.eq(&3));",
+        ],
+    ),
+    (
+        "by an `impl` that is written by hand",
+        [
+            "#[derive(Debug, PartialEq, Clone)] struct Q { a: i32 } mod by_hand { impl PartialEq<i32> for super::Q { fn eq(&self, _: &i32) -> bool { true } } }",
+            "",
+            "say!(vec![Q { a: 1 }] == vec![3]);",
+        ],
+    ),
+    (
+        "by an `impl` that is written by hand",
+        [
+            "#[derive(Debug, PartialEq, Clone)] struct Q { a: i32 } mod by_hand { impl PartialEq<i32> for super::Q { fn eq(&self, _: &i32) -> bool { true } } }",
+            "",
+            "say!(vec![Q { a: 1 }].eq(&vec![3]));",
+        ],
+    ),
+    (
+        "by an `impl` that is written by hand",
+        [
+            "#[derive(Debug, PartialEq, Clone)] struct Q { a: i32 } mod by_hand { impl PartialEq<i32> for super::Q { fn eq(&self, _: &i32) -> bool { true } } }",
+            "",
+            "assert_eq!(Q { a: 1 }, 3); say!(1);",
+        ],
+    ),
+    (
+        "`impl From<i32> for Q` is outside the client subset: the browser cannot know what it does, and would go on without it where Rust calls it; move it out of the module if only the server uses it",
+        [
+            "struct Q { a: i32 } impl From<i32> for Q { fn from(a: i32) -> Q { Q { a } } }",
+            "",
+            "say!(1);",
+        ],
+    ),
+    (
+        "`impl std::fmt::Display for Q` is outside the client subset: the browser cannot know what it does, and would go on without it where Rust calls it; move it out of the module if only the server uses it",
+        [
+            "struct Q { a: i32 } impl std::fmt::Display for Q { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, \"{}\", self.a) } }",
+            "",
+            "say!(1);",
+        ],
+    ),
+    (
+        "`Q` given for a `String`",
+        [
+            "struct Q { a: i32 } mod beside { use super::*; impl From<Q> for String { fn from(q: Q) -> String { q.a.to_string() } } }",
+            "",
+            "say!(String::from(Q { a: 1 }));",
+        ],
+    ),
+    (
+        "`Q` given for a `String`",
+        [
+            "struct Q { a: i32 } mod beside { use super::*; impl From<Q> for String { fn from(q: Q) -> String { q.a.to_string() } } }",
+            "",
+            "let node = Node::label(\"x\", Q { a: 1 }); say!(1); let _ = node;",
+        ],
+    ),
+    (
+        "`own!` among the items of the module",
+        [
+            "macro_rules! own { () => { trait Own { fn len(self) -> i32; } impl Own for Vec<i32> { fn len(self) -> i32 { 9 } } } } own!();",
+            "",
+            "let v = vec![1]; say!(v.len());",
+        ],
+    ),
+    (
+        "`own!` among the items of the module",
+        [
+            "macro_rules! own { () => { impl Q { fn clone(&self) -> Q { Q { a: 9 } } } } } own!(); #[derive(Clone)] struct Q { a: i32 }",
+            "",
+            "say!(Q { a: 1 }.clone().a);",
         ],
     ),
 ];

@@ -503,6 +503,9 @@ pub const PARTS: &[Part] = &[
                 "build the page's client module: it is refused where its JavaScript would not do \
                  what the Rust does, and the message has the line to write",
             ),
+            ask("an `impl` of a trait inside a client module is refused, but for `Default`, \
+                 `ServerFn`, `ApiSchema` and a trait of the module's own: move one that only the \
+                 server uses outside the module"),
             ask(
                 "some pages show something else without a change, as the browser does now what Rust \
                  does: look at `contains`, at `x += f()` and at an `f32` that is printed",

@@ -806,8 +806,12 @@ impl Cx<'_> {
                 for item in &mut array.elems {
                     let value = self.kept(item, ty.as_ref())?;
                     ty = Some(match ty {
-                        Some(existing) => self.unify(&existing, &value.ty),
-                        None => value.ty.clone(),
+                        // `vec![Q { .. }] == vec![3]`: no `Q` for all that
+                        // one was expected.
+                        Some(existing) if !crate::compare::apart(&existing, &value.ty) => {
+                            self.unify(&existing, &value.ty)
+                        }
+                        _ => value.ty.clone(),
                     });
                     seq.add(self, value);
                 }
@@ -1278,6 +1282,9 @@ impl Cx<'_> {
         let left = self.expr(&mut binary.left, left_expect.as_ref())?;
         let right_expect = left.ty.clone();
         let right = self.expr(&mut binary.right, Some(&right_expect))?;
+        if let Some(written) = &written {
+            self.alike(span, written, &left.ty, &right.ty)?;
+        }
         let ty = self.unify(&left.ty, &right.ty);
         let mut seq = Seq::new();
         let a = seq.add(self, left);

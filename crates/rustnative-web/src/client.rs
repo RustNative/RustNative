@@ -1717,6 +1717,62 @@ pub mod rt {
     #[doc(hidden)]
     pub const fn framework_type<A: FrameworkType<T>, T>() {}
 
+    /// What [`Is`] says of a type that is not `Copy`.
+    #[doc(hidden)]
+    pub trait Moved {
+        /// Nothing to object to.
+        const MOVED: () = ();
+    }
+    impl<T: ?Sized> Moved for T {}
+
+    /// Asks whether a type of a client module is `Copy` where its translator
+    /// saw no `#[derive(Copy)]`: the browser would share what Rust copies.
+    ///
+    /// ```compile_fail,E0080
+    /// # #[rustnative_web::client]
+    /// # mod sample {
+    /// #     use rustnative_core::{Event, Node};
+    /// #     use rustnative_web::Effects;
+    /// use std::marker::Copy as K;
+    /// #[derive(Clone, K)]
+    /// pub struct Spot { pub x: i32 }
+    /// #     #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    /// #     pub struct State { n: i32 }
+    /// #     impl State {
+    /// #         pub fn update(&mut self, _event: Event, _fx: &mut Effects<()>) {}
+    /// #         pub fn view(&self) -> Node { Node::label("n", "n") }
+    /// #     }
+    /// # }
+    /// ```
+    ///
+    /// ```
+    /// # #[rustnative_web::client]
+    /// # mod sample {
+    /// #     use rustnative_core::{Event, Node};
+    /// #     use rustnative_web::Effects;
+    /// #[derive(Clone, Copy)]
+    /// pub struct Spot { pub x: i32 }
+    /// #     #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    /// #     pub struct State { n: i32 }
+    /// #     impl State {
+    /// #         pub fn update(&mut self, _event: Event, _fx: &mut Effects<()>) {}
+    /// #         pub fn view(&self) -> Node { Node::label("n", "n") }
+    /// #     }
+    /// # }
+    /// ```
+    #[doc(hidden)]
+    #[derive(Debug)]
+    pub struct Is<T: ?Sized>(core::marker::PhantomData<T>);
+
+    impl<T: Copy> Is<T> {
+        #[allow(clippy::panic, reason = "it is said while the module compiles")]
+        #[allow(missing_docs, reason = "the one of `Moved`, for a type that is `Copy`")]
+        pub const MOVED: () = panic!(
+            "this type of a client module is `Copy`, and the translator does not see it: write \
+             `#[derive(Copy)]` on it, by that name and in the module"
+        );
+    }
+
     narrow!(i8, i16, i32, u8, u16, u32);
     wide!(i64, u64, isize, usize);
 

@@ -368,7 +368,7 @@ fn a_hand_written_standard_trait_impl_is_refused() {
             fn eq(&self, _other: &Self) -> bool { true }
         }
     });
-    assert!(errors.iter().any(|error| error.contains("`impl PartialEq`")), "{errors:?}");
+    assert!(errors.iter().any(|error| error.contains("`impl PartialEq for Loose`")), "{errors:?}");
 }
 
 #[test]
@@ -1013,7 +1013,7 @@ fn an_attribute_that_changes_the_program_is_refused_wherever_it_stands() {
             ),
             "`#[cfg(..)]`",
         ),
-        (quote!(impl Serialize for Kind { fn serialize(&self) {} }), "`impl Serialize`"),
+        (quote!(impl Serialize for Kind { fn serialize(&self) {} }), "`impl Serialize for Kind`"),
     ] {
         let errors = module_refusals(items).concat();
         assert!(errors.contains(refusal), "{refusal}: {errors}");

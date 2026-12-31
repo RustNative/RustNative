@@ -89,6 +89,12 @@ pub struct Module {
     /// wherever one is named, and JavaScript has the one object (web
     /// review 7).
     pub const_values: HashSet<String>,
+    /// What each of its types derives, by type.
+    pub derived: HashMap<String, Vec<String>>,
+    /// The traits it declares, by name, and their methods.
+    pub traits: HashMap<String, Vec<String>>,
+    /// The other names it gives to types: `type M = N;`, `use self::N as M;`.
+    pub aliases: HashSet<String>,
     /// The type of the message its component's `update` takes.
     pub message: Ty,
     /// Whether one of its `move` closures writes to what it took with it: a
@@ -169,17 +175,43 @@ impl Module {
     /// The type in `ty` for which the runtime's `rn.eq` may not answer as
     /// its `PartialEq` does: one from outside the module, by itself or
     /// inside another, which may compare in any way (L7-F12). A type of the
-    /// module derives it (a hand-written one is refused), and the
-    /// framework's are known.
+    /// module derives it (see `underived`), and the framework's are known.
     pub fn outsider(&self, ty: &Ty) -> Option<String> {
-        self.outside(ty, &mut HashSet::new())
-    }
-
-    fn outside(&self, ty: &Ty, seen: &mut HashSet<String>) -> Option<String> {
-        match ty {
+        let outside = |ty: &Ty| match ty {
             // What the runtime itself makes, and what holds no value yet.
             Ty::Opaque(name) if matches!(name.as_str(), "VirtualRange" | "Ordering") => None,
             Ty::Opaque(name) => Some(name.clone()),
+            _ => None,
+        };
+        self.within(ty, &outside, &mut HashSet::new())
+    }
+
+    /// The type of the module in `ty` that does not derive `wanted`: where
+    /// Rust uses that trait all the same, its `impl` is written by hand, in
+    /// a place or under a name the translator does not see.
+    pub fn underived(&self, ty: &Ty, wanted: &str) -> Option<String> {
+        let lacks = |ty: &Ty| match ty {
+            Ty::Adt(name) => {
+                let all = self.derived.get(name);
+                let has = all.is_some_and(|all| all.iter().any(|it| it == wanted));
+                (!has).then(|| name.clone())
+            }
+            _ => None,
+        };
+        self.within(ty, &lacks, &mut HashSet::new())
+    }
+
+    /// The first type for which `found` has an answer: `ty`, or one it holds.
+    fn within(
+        &self,
+        ty: &Ty,
+        found: &dyn Fn(&Ty) -> Option<String>,
+        seen: &mut HashSet<String>,
+    ) -> Option<String> {
+        if let Some(answer) = found(ty) {
+            return Some(answer);
+        }
+        match ty {
             Ty::Adt(name) => {
                 if !seen.insert(name.clone()) {
                     return None;
@@ -191,15 +223,17 @@ impl Module {
                     Shape::Tuple(items) => items.iter().collect(),
                     Shape::Struct(fields) => fields.iter().map(|(_, ty)| ty).collect(),
                 });
-                fields.map(|(_, ty)| ty).chain(held).find_map(|ty| self.outside(ty, seen))
+                fields.map(|(_, ty)| ty).chain(held).find_map(|ty| self.within(ty, found, seen))
             }
             Ty::Vec(inner)
             | Ty::Array(inner)
             | Ty::Opt(inner)
             | Ty::Mut(inner)
-            | Ty::Iter(inner, _) => self.outside(inner, seen),
-            Ty::Res(ok, err) => self.outside(ok, seen).or_else(|| self.outside(err, seen)),
-            Ty::Tuple(items) => items.iter().find_map(|ty| self.outside(ty, seen)),
+            | Ty::Iter(inner, _) => self.within(inner, found, seen),
+            Ty::Res(ok, err) => {
+                self.within(ok, found, seen).or_else(|| self.within(err, found, seen))
+            }
+            Ty::Tuple(items) => items.iter().find_map(|ty| self.within(ty, found, seen)),
             _ => None,
         }
     }
@@ -261,59 +295,45 @@ impl Module {
     }
 }
 
-/// Standard traits whose hand-written impls the translator refuses: the
-/// translated operators and methods would not call them.
-const STD_TRAITS: &[&str] = &[
-    "PartialEq",
-    "Eq",
-    "PartialOrd",
-    "Ord",
-    "Clone",
-    "Copy",
-    "Hash",
-    "Debug",
-    "Display",
-    "From",
-    "Into",
-    "TryFrom",
-    "TryInto",
-    "FromStr",
-    "ToString",
-    "AsRef",
-    "AsMut",
-    "Borrow",
-    "BorrowMut",
-    "Deref",
-    "DerefMut",
-    "Drop",
-    "Serialize",
-    "Deserialize",
-    "Iterator",
-    "IntoIterator",
-    "Extend",
-    "FromIterator",
-    "Index",
-    "IndexMut",
-    "Add",
-    "Sub",
-    "Mul",
-    "Div",
-    "Rem",
-    "Neg",
-    "Not",
-    "AddAssign",
-    "SubAssign",
-    "MulAssign",
-    "DivAssign",
-    "RemAssign",
-    "Sum",
-    "Product",
-    "Serialize",
-    "Deserialize",
-    "Fn",
-    "FnMut",
-    "FnOnce",
-];
+/// The names that `tree` gives by `as`.
+fn renamed(tree: &syn::UseTree, out: &mut HashSet<String>) {
+    match tree {
+        syn::UseTree::Rename(name) => {
+            out.insert(unraw(&name.rename));
+        }
+        syn::UseTree::Path(path) => renamed(&path.tree, out),
+        syn::UseTree::Group(group) => group.items.iter().for_each(|tree| renamed(tree, out)),
+        syn::UseTree::Name(_) | syn::UseTree::Glob(_) => {}
+    }
+}
+
+/// Whether `items` derive or write `Default` for their type `name`.
+fn defaults(items: &[syn::Item], name: &str) -> bool {
+    let derived = |attrs: &[syn::Attribute]| derives(attrs).iter().any(|it| it == "Default");
+    items.iter().any(|item| match item {
+        syn::Item::Struct(item) => unraw(&item.ident) == name && derived(&item.attrs),
+        syn::Item::Enum(item) => unraw(&item.ident) == name && derived(&item.attrs),
+        syn::Item::Impl(item) => {
+            let of = matches!(&*item.self_ty, syn::Type::Path(ty) if crate::ty::last_segment(&ty.path) == name);
+            of && is_default(item)
+        }
+        _ => false,
+    })
+}
+
+/// The framework's traits that a type of a client module may have: nothing
+/// that is translated calls them.
+const FOR_THE_SERVER: &[&str] = &["ApiSchema", "ServerFn"];
+
+/// Whether `item` is the one `impl` of a trait that is translated: `Default`
+/// itself, and not another trait that `use` calls so.
+pub fn is_default(item: &syn::ItemImpl) -> bool {
+    let named =
+        item.trait_.as_ref().is_some_and(|(_, path, _)| crate::ty::last_segment(path) == "Default");
+    let only =
+        |it: &syn::ImplItem| matches!(it, syn::ImplItem::Fn(it) if it.sig.ident == "default");
+    named && item.items.iter().all(only)
+}
 
 /// How a name is bound in a function.
 #[derive(Debug, Clone)]
@@ -740,7 +760,7 @@ fn has_attr_path(attrs: &[syn::Attribute], name: &str) -> bool {
     attrs.iter().any(|attr| attr.path().is_ident(name))
 }
 
-fn derives(attrs: &[syn::Attribute]) -> Vec<String> {
+pub fn derives(attrs: &[syn::Attribute]) -> Vec<String> {
     let mut out = Vec::new();
     for attr in attrs {
         if attr.path().is_ident("derive") {
@@ -958,6 +978,7 @@ fn collect(module: &syn::ItemMod, errors: &mut Vec<syn::Error>) -> Module {
                         default: derived.iter().any(|d| d == "Default"),
                     },
                 );
+                out.derived.insert(unraw(&item.ident), derived);
             }
             syn::Item::Enum(item) => {
                 if !item.generics.params.is_empty() {
@@ -1013,6 +1034,7 @@ fn collect(module: &syn::ItemMod, errors: &mut Vec<syn::Error>) -> Module {
                     unraw(&item.ident),
                     EnumDef { variants, copy: derived.iter().any(|d| d == "Copy"), default },
                 );
+                out.derived.insert(unraw(&item.ident), derived);
             }
             _ => {}
         }
@@ -1028,17 +1050,39 @@ fn collect(module: &syn::ItemMod, errors: &mut Vec<syn::Error>) -> Module {
                     out.const_values.insert(unraw(&item.ident));
                 }
             }
+            syn::Item::Type(item) => {
+                out.aliases.insert(unraw(&item.ident));
+            }
+            syn::Item::Use(item) => renamed(&item.tree, &mut out.aliases),
+            syn::Item::Trait(item) => {
+                let methods = item.items.iter().filter_map(|it| match it {
+                    syn::TraitItem::Fn(method) => Some(unraw(&method.sig.ident)),
+                    _ => None,
+                });
+                out.traits.insert(unraw(&item.ident), methods.collect());
+            }
             syn::Item::Impl(item) => {
                 let syn::Type::Path(self_ty) = &*item.self_ty else { continue };
                 let type_name = crate::ty::last_segment(&self_ty.path);
-                let trait_name =
-                    item.trait_.as_ref().map(|(_, path, _)| crate::ty::last_segment(path));
-                if trait_name.as_deref() == Some("Default")
-                    && let Some(def) = out.structs.get_mut(&type_name)
+                let second = item.items.iter().find_map(|it| match it {
+                    syn::ImplItem::Fn(it) if it.sig.ident == "default" => Some(it.sig.ident.span()),
+                    _ => None,
+                });
+                if let Some(span) = second.filter(|_| item.trait_.is_none())
+                    && defaults(items, &type_name)
                 {
-                    def.default = true;
+                    errors.push(refuse(
+                        span,
+                        &format!("`{type_name}::default` beside the `Default` of `{type_name}`"),
+                        "they are two functions, and Rust calls now one and now the other; give this one \
+                         another name",
+                    ));
                 }
-                if trait_name.is_some() && trait_name.as_deref() != Some("Default") {
+                if is_default(item) {
+                    if let Some(def) = out.structs.get_mut(&type_name) {
+                        def.default = true;
+                    }
+                } else if item.trait_.is_some() {
                     continue;
                 }
                 for impl_item in &item.items {
@@ -1562,25 +1606,42 @@ pub fn translate_module(module: &mut syn::ItemMod) -> Result<Translation, Vec<sy
                 );
             }
             syn::Item::Impl(item) => {
-                let syn::Type::Path(self_ty) = &*item.self_ty else { continue };
-                let type_name = crate::ty::last_segment(&self_ty.path);
-                let trait_name =
-                    item.trait_.as_ref().map(|(_, path, _)| crate::ty::last_segment(path));
-                if let Some(name) = trait_name.as_deref() {
-                    // A standard trait the subset's operators and methods
-                    // would consult is not translated, so its impl would be
-                    // silently ignored (L7-F12): `==` would stay structural.
-                    if STD_TRAITS.contains(&name) {
+                if let Some((_, path, _)) = item.trait_.as_ref().filter(|_| !is_default(item)) {
+                    // Rust's operators and methods would call it and the
+                    // browser's do not (L7-F12): `==` stays structural. The
+                    // rule names what may stay, as `use` can give any trait
+                    // any name: the module's own traits, whose methods are
+                    // refused where they are called, and the server's.
+                    let name = crate::ty::last_segment(path);
+                    let own = info.traits.contains_key(&name) && crate::ty::is_own(path, 0);
+                    if !own && !FOR_THE_SERVER.contains(&name.as_str()) {
+                        let plain = |tokens| {
+                            let text = crate::compare::source(tokens);
+                            text.replace(" < ", "<").replace(" >", ">")
+                        };
+                        let written = plain(quote::quote!(#path));
+                        let ty = &item.self_ty;
+                        let of = plain(quote::quote!(#ty));
                         errors.push(refuse(
                             item.span(),
-                            &format!("`impl {name}`"),
-                            "the subset uses the derived behaviour or none; a hand-written impl of this \
-                             standard trait is not translated",
+                            &format!("`impl {written} for {of}`"),
+                            "the browser cannot know what it does, and would go on without it where Rust calls \
+                             it; move it out of the module if only the server uses it, and else derive the \
+                             trait or write methods of the type itself, under names of their own",
                         ));
                     }
-                    if name != "Default" {
-                        continue;
-                    }
+                    continue;
+                }
+                let syn::Type::Path(self_ty) = &*item.self_ty else { continue };
+                let type_name = crate::ty::last_segment(&self_ty.path);
+                if info.aliases.contains(&type_name) {
+                    // Its methods would not be found: a `clone` of the
+                    // type's own would be the derived one.
+                    errors.push(refuse(
+                        self_ty.span(),
+                        &format!("`impl {type_name}`"),
+                        "it is another name of a type; write the `impl` for the name the type is declared by",
+                    ));
                 }
                 for impl_item in &mut item.items {
                     let syn::ImplItem::Fn(method) = impl_item else { continue };
@@ -1602,6 +1663,15 @@ pub fn translate_module(module: &mut syn::ItemMod) -> Result<Translation, Vec<sy
                     );
                     method.block = *function_item.block;
                 }
+            }
+            // `macro_rules!` alone makes nothing.
+            syn::Item::Macro(item) if item.ident.is_none() => {
+                errors.push(refuse(
+                    item.span(),
+                    &format!("`{}!` among the items of the module", crate::ty::written(&item.mac.path)),
+                    "the browser cannot know what it makes, which may be an `impl` or a function; write out \
+                     what it makes, or move it out of the module if only the server uses it",
+                ));
             }
             _ => {}
         }

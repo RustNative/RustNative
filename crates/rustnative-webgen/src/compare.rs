@@ -134,6 +134,23 @@ impl Written {
     }
 }
 
+/// Whether a type of the module stands in `a` where another type stands in
+/// `b`, or the other way round. A type that is not known is no other one.
+pub fn apart(a: &Ty, b: &Ty) -> bool {
+    match (a, b) {
+        (Ty::Opaque(_), _) | (_, Ty::Opaque(_)) => false,
+        (Ty::Mut(a), b) | (b, Ty::Mut(a)) => apart(a, b),
+        (Ty::Adt(a), Ty::Adt(b)) => a != b,
+        (Ty::Adt(_), _) | (_, Ty::Adt(_)) => true,
+        (Ty::Vec(a) | Ty::Array(a), Ty::Vec(b) | Ty::Array(b)) | (Ty::Opt(a), Ty::Opt(b)) => {
+            apart(a, b)
+        }
+        (Ty::Res(ok, err), Ty::Res(other, failed)) => apart(ok, other) || apart(err, failed),
+        (Ty::Tuple(a), Ty::Tuple(b)) => a.iter().zip(b).any(|(a, b)| apart(a, b)),
+        _ => false,
+    }
+}
+
 fn dotted(side: &Side, field: &str) -> String {
     format!("{}.{field}", side.text)
 }
@@ -155,9 +172,40 @@ impl Cx<'_> {
     /// Refuses a comparison for equality of values of `ty` that the runtime
     /// does not compare as Rust does.
     pub(crate) fn compared(&mut self, span: Span, written: &Written, ty: &Ty) -> R<()> {
-        let Some(outside) = self.module.outsider(ty) else { return Ok(()) };
+        let Some(outside) = self.module.outsider(ty) else {
+            return self.derives(span, &format!("`{}`", written.text), ty, "PartialEq");
+        };
         let why = format!("{EQ_REFUSAL}{}", written.instead(&outside, ty));
         self.fail(span, &format!("`{}`", written.text), &why)
+    }
+
+    /// Refuses a comparison of a type of the module with another type: its
+    /// `PartialEq<Other>` is written by hand, outside the module.
+    pub(crate) fn alike(&mut self, span: Span, written: &Written, a: &Ty, b: &Ty) -> R<()> {
+        if !apart(a, b) {
+            return Ok(());
+        }
+        let what = format!("`{}`", written.text);
+        let why = format!(
+            "a `{a}` is compared with a `{b}` by an `impl` that is written by hand, which the browser does \
+             not call; compare the fields"
+        );
+        self.fail(span, &what, &why)
+    }
+
+    /// Refuses `what`, which clones a `ty`, if a type of the module in it
+    /// does not derive `Clone`.
+    pub(crate) fn cloned(&mut self, span: Span, what: &str, ty: &Ty) -> R<()> {
+        self.derives(span, what, ty, "Clone")
+    }
+
+    fn derives(&mut self, span: Span, what: &str, ty: &Ty, wanted: &str) -> R<()> {
+        let Some(name) = self.module.underived(ty, wanted) else { return Ok(()) };
+        let why = format!(
+            "`{name}` does not derive `{wanted}` in this module, and the browser does not call one that is \
+             written by hand elsewhere; derive it"
+        );
+        self.fail(span, what, &why)
     }
 
     /// Refuses `what` (`<`, `.sort()`, …), which orders values of `ty`, if

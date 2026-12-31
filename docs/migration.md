@@ -593,6 +593,16 @@ The message prints the line to write ([web/client-subset.md](web/client-subset.m
   it inside the closure. A method of the module's own that has the name of a
   built-in one (`position`, `map`) is held to what both do, unless it is called
   on `self` or on a variable: give it another name where that is refused.
+- **An `impl` of a trait inside the module** is refused, except of `Default`,
+  `ServerFn`, `ApiSchema` and a trait the module declares. A `Clone` or
+  `PartialEq` that `use` had given another name was passed over before, and the
+  page copied and compared field by field. **This also refuses code that
+  worked**: move an `impl` that only the server uses outside the module. A
+  method that a trait of the module has too cannot be called: write it in an
+  `impl` of the type, under another name. Derive `Clone`, `Copy` and `PartialEq`
+  by these names, and give a type's own `default()` beside its `Default` another.
+  A macro called among the items of the module (`own!();`) is refused too, and a
+  value of a module's type given where a `String` is taken.
 - A constant whose computation goes beyond 2^53 - 1 at any step: write the number if
   it is not beyond that itself. Otherwise count in a larger unit, or compute it on
   the server.

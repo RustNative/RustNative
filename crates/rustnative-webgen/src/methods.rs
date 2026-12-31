@@ -415,6 +415,16 @@ fn arguments_with(
                 value
             }
         };
+        if let Some(expect) = expect
+            && matches!(value.ty, Ty::Adt(_))
+            && crate::compare::apart(expect, &value.ty)
+        {
+            // rustc takes it where the parameter is an `impl Into<String>`.
+            let what = format!("`{}` given for a `{expect}`", value.ty);
+            let why = "the browser does not know what turns one into the other; write that as a method of \
+                       the type, under a name of its own, and call it";
+            return cx.fail(arg.span(), &what, why);
+        }
         if let (Some(expect), false) = (expect, matches!(value.ty, Ty::Fn(..)))
             && !cx.fits(expect, &value.ty)
         {
@@ -786,6 +796,13 @@ impl Cx<'_> {
                 Ty::Adt(owner)
             };
             return self.default_value(&ty, span);
+        }
+        if own && (self.module.is_local(&owner) || self.module.traits.contains_key(&owner)) {
+            return self.fail(
+                span,
+                &format!("`{owner}::{name}`"),
+                "it is not a function that an `impl` of a type of the client module has",
+            );
         }
         self.framework_call(&owner, &name, call, expect, span)
     }
@@ -1392,11 +1409,27 @@ impl Cx<'_> {
 
     // ----------------------------------------------------- method calls ----
 
+    /// Refuses a call of `method` if a trait of the module has one of that
+    /// name: Rust may take it, before the type's own or a built-in one, and
+    /// the translator would take those.
+    fn of_no_trait(&mut self, span: Span, method: &str) -> R<()> {
+        let has = |methods: &Vec<String>| methods.iter().any(|it| it == method);
+        let of = self.module.traits.iter().filter(|(_, methods)| has(methods));
+        let Some(name) = of.map(|(name, _)| name).min().cloned() else { return Ok(()) };
+        self.fail(
+            span,
+            &format!("`.{method}()`, which the trait `{name}` has"),
+            "a trait's methods are not translated; write it as a method of the type itself, under a name \
+             that no trait of the module has",
+        )
+    }
+
     pub(crate) fn method_call(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
         let syn::Expr::MethodCall(call) = expr else { return Err(()) };
         let span = call.method.span();
         let method = unraw(&call.method);
         let written = Written::method(call);
+        self.of_no_trait(span, &method)?;
         // Methods that change a string in place need its place.
         if matches!(
             method.as_str(),
@@ -1534,16 +1567,22 @@ impl Cx<'_> {
                     return Ok(all.finish(js, sig.ret));
                 }
                 match method.as_str() {
-                    "clone" => Ok(receiver.map(|js| self.module.own(js))),
+                    "clone" => {
+                        self.cloned(span, "`.clone()`", &receiver_ty)?;
+                        Ok(receiver.map(|js| self.module.own(js)))
+                    }
                     "eq" | "ne" => {
                         let mut all = Seq::new();
                         all.add(self, receiver);
-                        arguments_into(
+                        let (_, types) = arguments_into(
                             self,
                             &mut all,
                             &mut call.args,
                             std::slice::from_ref(&receiver_ty),
                         )?;
+                        if let Some(other) = types.first() {
+                            self.alike(span, &written, &receiver_ty, other)?;
+                        }
                         self.compared(span, &written, &receiver_ty)?;
                         let negate = if method == "ne" { "!" } else { "" };
                         let js = format!("{negate}rn.eq({}, {})", all.get(0), all.get(1));
@@ -1777,6 +1816,7 @@ impl Cx<'_> {
                 if ty.is_primitive() {
                     done!(r, ty);
                 }
+                self.cloned(span, &format!("`.{method}()`"), &ty)?;
                 done!(self.module.own(&r), ty);
             }
             "as_str" | "as_ref" | "borrow" | "as_deref"
@@ -1820,6 +1860,7 @@ impl Cx<'_> {
             }
             "eq" | "ne" => {
                 let (args, types) = args!(ty.clone());
+                self.alike(span, written, &ty, &types[0])?;
                 let ty = self.unify(&ty, &types[0]);
                 self.compared(span, written, &ty)?;
                 let js = if ty.is_primitive() {
@@ -2134,6 +2175,7 @@ impl Cx<'_> {
                             Ty::Mut(lent) => (format!("({r} === null ? null : {r}.$v)"), *lent),
                             inner => (r, inner),
                         };
+                        self.cloned(span, &format!("`.{method}()`"), &inner)?;
                         let js = if inner.is_primitive() { value } else { self.module.own(&value) };
                         done!(js, Ty::Opt(Box::new(inner)));
                     }
@@ -2616,6 +2658,9 @@ impl Cx<'_> {
                 if let Some(item) = types[0].element() {
                     self.learn(&call.receiver, &Ty::Vec(Box::new(item)));
                 }
+                if method == "extend_from_slice" {
+                    self.cloned(span, "`.extend_from_slice()`", &types[0])?;
+                }
                 all.statement(format!(
                     "{r}.push(...{});",
                     self.module.own(&format!("[...{}]", args[0]))
@@ -2638,7 +2683,12 @@ impl Cx<'_> {
                 };
                 all.finish(format!("{r}.join({})", args[0]), Ty::Str)
             }
-            "to_vec" | "into_vec" => all.finish(self.module.own(r), vec),
+            "to_vec" | "into_vec" => {
+                if method == "to_vec" {
+                    self.cloned(span, "`.to_vec()`", &vec)?;
+                }
+                all.finish(self.module.own(r), vec)
+            }
             "iter" | "iter_mut" | "into_iter" | "drain" => {
                 if method == "drain" {
                     let whole = |arg: &syn::Expr| matches!(arg, syn::Expr::Range(range) if range.start.is_none() && range.end.is_none());
@@ -2782,6 +2832,13 @@ impl Cx<'_> {
                 if let Some(named) = &named {
                     self.meet(named, &element);
                 }
+                if let Some(Ty::Adt(name)) = named.as_ref().or(expect) {
+                    return self.fail(
+                        span,
+                        &format!("`.{method}()` into a `{name}`"),
+                        "the browser adds up numbers only; go through the values with `for`",
+                    );
+                }
                 let ty = match (element, named.as_ref().or(expect)) {
                     (Ty::Opaque(_), Some(known)) => known.clone(),
                     (element, _) => element,
@@ -2865,6 +2922,7 @@ impl Cx<'_> {
                 all.finish("undefined", Ty::Unit)
             }
             "cloned" | "copied" => {
+                self.cloned(span, &format!("`.{method}()`"), &element)?;
                 if element.is_primitive() {
                     all.finish(it, iter(element))
                 } else if self.module.counts {
@@ -3234,6 +3292,7 @@ impl Cx<'_> {
                 }
                 let values = pre.operands().to_vec();
                 let test = if pairwise {
+                    self.alike(span, &written, &types[0], &types[1])?;
                     let ty = self.unify(&types[0], &types[1]);
                     self.compared(span, &written, &ty)?;
                     let equal = if types[0].is_primitive() {
@@ -3315,6 +3374,7 @@ impl Cx<'_> {
                 if let Ok(repeat) = syn::parse2::<syn::ExprRepeat>(quote!([#tokens])) {
                     let mut repeat = syn::Expr::Repeat(repeat);
                     let value = self.expr(&mut repeat, expect)?;
+                    self.cloned(mac.span(), "`vec![value; count]`", &value.ty)?;
                     let value = value.typed_vec();
                     if let syn::Expr::Repeat(repeat) = repeat {
                         let (value_expr, len) = (repeat.expr, repeat.len);

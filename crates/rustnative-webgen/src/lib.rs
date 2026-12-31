@@ -195,9 +195,11 @@ pub fn client(attribute: TokenStream, item: TokenStream) -> TokenStream {
         )
     });
     let assertions = framework::assertions(&module);
+    let moved = framework::moved(&module);
     let generated = quote! {
         #(#style_inputs)*
         #(#assertions)*
+        #(#moved)*
         #[doc(hidden)]
         pub static #module_const: ::rustnative_web::ClientModule = ::rustnative_web::ClientModule {
             name: #name,
