@@ -159,24 +159,29 @@ mod tests {
         _: usize,
         _: usize,
     ) -> LRESULT {
-        // SAFETY: passes on what this procedure was called with.
-        let pass_on = || unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
-        crate::native::message_loop::guarded("test subclass", hwnd, pass_on, || {
-            let (then, left, presses) = PLAN.get();
-            if message == WM_LBUTTONUP && then == Then::Ignored {
-                // SAFETY: no arguments; this thread's own capture.
-                unsafe { ReleaseCapture() };
-                return 0;
-            }
-            let answer = pass_on();
-            if message == WM_LBUTTONDOWN {
-                PLAN.set((then, left.saturating_sub(1), presses + 1));
-                if left > 0 {
-                    happens(then, hwnd);
+        crate::native::message_loop::guarded(
+            "test subclass",
+            hwnd,
+            // SAFETY: passes on what this procedure was called with.
+            || unsafe { DefSubclassProc(hwnd, message, wparam, lparam) },
+            || {
+                let (then, left, presses) = PLAN.get();
+                if message == WM_LBUTTONUP && then == Then::Ignored {
+                    // SAFETY: no arguments; this thread's own capture.
+                    unsafe { ReleaseCapture() };
+                    return 0;
                 }
-            }
-            answer
-        })
+                // SAFETY: as above.
+                let answer = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+                if message == WM_LBUTTONDOWN {
+                    PLAN.set((then, left.saturating_sub(1), presses + 1));
+                    if left > 0 {
+                        happens(then, hwnd);
+                    }
+                }
+                answer
+            },
+        )
     }
 
     fn happens(then: Then, hwnd: HWND) {
