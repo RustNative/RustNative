@@ -138,7 +138,8 @@ impl Imports {
         let Some(shown) = shown.or_else(|| path.last().cloned()) else { return };
         // Two meanings, under a `cfg` each: neither is certain, unless both are
         // the framework's.
-        let both = self.paths.get(&shown).is_none_or(|known| ours(known) && ours(&path));
+        let known = self.paths.get(&shown);
+        let both = known.is_none_or(|known| *known == path || (ours(known) && ours(&path)));
         if both {
             self.paths.insert(shown, path);
         } else {
@@ -334,8 +335,8 @@ impl Calls<'_> {
                 let name = call.method.to_string();
                 let same = name.starts_with("with_") || by_method(&name) == Answer::Handled;
                 match self.kind(&call.receiver) {
-                    kind @ (Kind::Platform | Kind::Application) if same => kind,
-                    Kind::Own => Kind::Own,
+                    // Any other can answer a platform of the framework's.
+                    kind @ (Kind::Platform | Kind::Application | Kind::Own) if same => kind,
                     _ => Kind::Other,
                 }
             }
@@ -349,7 +350,11 @@ impl Calls<'_> {
             syn::Expr::Call(call) => {
                 let syn::Expr::Path(path) = &*call.func else { return Kind::Other };
                 let Some(full) = self.imports.framework(&segments(&path.path)) else {
-                    let own = self.is_elsewhere(&path.path);
+                    let makes = path.path.segments.last().is_some_and(|last| {
+                        let name = last.ident.to_string();
+                        name == "new" || name == "default" || name.starts_with(char::is_uppercase)
+                    });
+                    let own = makes && self.is_elsewhere(&path.path);
                     return if own { Kind::Own } else { Kind::Other };
                 };
                 let [before @ .., last] = full.as_slice() else { return Kind::Other };
@@ -405,8 +410,31 @@ impl Calls<'_> {
     /// `?`, a method or a pattern takes it for a `Result`.
     fn answer_of(&self, name: &str, from: LineColumn, to: LineColumn) -> Answer {
         let mut answer = Answer::Plain;
+        let mut depth = 0_usize;
+        // The block in which another has the name, once its `let` is over.
+        let (mut coming, mut hidden) = (None, None);
         for (at, token) in self.tokens.iter().enumerate() {
-            if token.text != name || token.at <= from || token.at >= to {
+            if token.at <= from || token.at >= to {
+                continue;
+            }
+            match token.text.as_str() {
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" => {
+                    depth = depth.saturating_sub(1);
+                    coming = coming.filter(|block| *block <= depth);
+                    hidden = hidden.filter(|block| *block <= depth);
+                }
+                ";" if coming == Some(depth) => hidden = hidden.or(coming.take()),
+                _ => {}
+            }
+            // A field has the name too, but `..name` is no field.
+            let back = |by: usize| at.checked_sub(by).map_or("", |at| text(self.tokens, at));
+            let field = back(1) == "." && back(2) != ".";
+            if token.text != name || hidden.is_some() || field {
+                continue;
+            }
+            if back(1) == "let" || (back(1) == "mut" && back(2) == "let") {
+                coming = coming.or(Some(depth));
                 continue;
             }
             let after = match text(self.tokens, at + 1) {
@@ -499,6 +527,18 @@ impl Calls<'_> {
         }
     }
 
+    /// An id given to something that this file does not show to be a platform.
+    fn checks_somewhere(&mut self, at: LineColumn, end: LineColumn, answer: Answer) {
+        let later = self.seen_to.get(&end).copied().filter(|_| answer == Answer::Plain);
+        if ![Answer::Handled, Answer::Tried].contains(&later.unwrap_or(answer)) {
+            self.report(
+                at,
+                "if this is a platform of the framework's, it checks the id and answers a \
+                 `Result`: say what an error does",
+            );
+        }
+    }
+
     /// A call that checks an id now, and ends at `end`.
     fn checks(&mut self, at: LineColumn, end: LineColumn, answer: Answer) {
         let answer = match answer {
@@ -524,7 +564,7 @@ impl Calls<'_> {
         let mut seen_to = BTreeMap::new();
         if matches!(&signature.output, syn::ReturnType::Type(_, answer) if is_result_type(answer)) {
             // It answered a platform or an identity before.
-            answered(block.stmts.last(), &mut seen_to);
+            answered(block.stmts.last(), Answer::Handled, &mut seen_to);
             Returns(&mut seen_to).visit_block(block);
         }
         let mut inner = Calls {
@@ -636,27 +676,31 @@ fn is_of_result(pattern: &syn::Pat) -> bool {
     }
 }
 
-/// Where the calls end that the last statement of a function answers.
-fn answered(last: Option<&syn::Stmt>, into: &mut BTreeMap<LineColumn, Answer>) {
+/// Where the calls end that the last statement of a function or a block answers,
+/// and what is `done` with that.
+fn answered(last: Option<&syn::Stmt>, done: Answer, into: &mut BTreeMap<LineColumn, Answer>) {
     let Some(syn::Stmt::Expr(expr, None)) = last else { return };
-    answers(expr, into);
+    answers(expr, done, into);
 }
 
-fn answers(expr: &syn::Expr, into: &mut BTreeMap<LineColumn, Answer>) {
+fn answers(expr: &syn::Expr, done: Answer, into: &mut BTreeMap<LineColumn, Answer>) {
     match expr {
         syn::Expr::Call(_) | syn::Expr::MethodCall(_) => {
-            into.insert(expr.span().end(), Answer::Handled);
+            into.insert(expr.span().end(), done);
         }
-        syn::Expr::Paren(inner) => answers(&inner.expr, into),
-        syn::Expr::Block(inner) => answered(inner.block.stmts.last(), into),
-        syn::Expr::Unsafe(inner) => answered(inner.block.stmts.last(), into),
+        syn::Expr::Paren(inner) => answers(&inner.expr, done, into),
+        syn::Expr::Reference(inner) => answers(&inner.expr, done, into),
+        syn::Expr::Block(inner) => answered(inner.block.stmts.last(), done, into),
+        syn::Expr::Unsafe(inner) => answered(inner.block.stmts.last(), done, into),
         syn::Expr::If(inner) => {
-            answered(inner.then_branch.stmts.last(), into);
+            answered(inner.then_branch.stmts.last(), done, into);
             if let Some((_, other)) = &inner.else_branch {
-                answers(other, into);
+                answers(other, done, into);
             }
         }
-        syn::Expr::Match(inner) => inner.arms.iter().for_each(|arm| answers(&arm.body, into)),
+        syn::Expr::Match(inner) => {
+            inner.arms.iter().for_each(|arm| answers(&arm.body, done, into));
+        }
         _ => {}
     }
 }
@@ -667,7 +711,7 @@ struct Returns<'a>(&'a mut BTreeMap<LineColumn, Answer>);
 impl<'ast> Visit<'ast> for Returns<'_> {
     fn visit_expr_return(&mut self, node: &'ast syn::ExprReturn) {
         if let Some(expr) = &node.expr {
-            answers(expr, self.0);
+            answers(expr, Answer::Handled, self.0);
         }
         syn::visit::visit_expr_return(self, node);
     }
@@ -686,11 +730,13 @@ fn fails(answer: &syn::Type, imports: &Imports) -> Fails {
         return Fails::No;
     };
     let Some(full) = imports.full(&segments(&path.path)) else { return Fails::No };
-    if any(&full) {
+    let error = match &last.arguments {
+        syn::PathArguments::AngleBracketed(arguments) => arguments.args.iter().nth(1),
+        _ => None,
+    };
+    if any(&full) && error.is_none() {
         return Fails::Sent;
     }
-    let syn::PathArguments::AngleBracketed(arguments) = &last.arguments else { return Fails::No };
-    let error = arguments.args.iter().nth(1);
     let Some(syn::GenericArgument::Type(syn::Type::Path(error))) = error else { return Fails::No };
     let named = segments(&error.path);
     let ends =
@@ -746,7 +792,7 @@ impl<'ast> Visit<'ast> for Calls<'_> {
                 pattern if is_of_result(pattern) => Answer::Handled,
                 _ => Answer::Plain,
             };
-            self.seen_to.insert(end, later);
+            answers(&init.expr, later, &mut self.seen_to);
         }
         syn::visit::visit_local(self, node);
         let syn::Pat::Ident(name) = pattern else { return };
@@ -808,8 +854,13 @@ impl<'ast> Visit<'ast> for Calls<'_> {
                 _ => self.given_somewhere(argument),
             }
         }
-        if kind == Kind::Platform && method == "with_app_id" {
-            self.checks(node.method.span().start(), node.paren_token.span.close().end(), answer);
+        if method == "with_app_id" {
+            let (at, end) = (node.method.span().start(), node.paren_token.span.close().end());
+            match kind {
+                Kind::Platform => self.checks(at, end, answer),
+                Kind::Own => {}
+                _ => self.checks_somewhere(at, end, answer),
+            }
         }
         self.given_to(by_method(&method), |calls| calls.visit_expr(&node.receiver));
         for argument in &node.args {
@@ -834,7 +885,13 @@ impl<'ast> Visit<'ast> for Calls<'_> {
 
     fn visit_expr(&mut self, node: &'ast syn::Expr) {
         // What is around a call and is not one hands nothing on.
-        if !matches!(node, syn::Expr::MethodCall(_) | syn::Expr::Call(_) | syn::Expr::Paren(_)) {
+        if !matches!(
+            node,
+            syn::Expr::MethodCall(_)
+                | syn::Expr::Call(_)
+                | syn::Expr::Paren(_)
+                | syn::Expr::Reference(_)
+        ) {
             self.answer = Answer::Plain;
         }
         syn::visit::visit_expr(self, node);
@@ -998,6 +1055,22 @@ mod tests {
             // Not the framework's platform, or nothing that runs.
             (format!("{MADE} Runner::new().run(&mut app)?; Ok(())"), 0, 0),
             (format!("{MADE} self.run(&mut app)?; Ok(())"), 0, 0),
+            // Either may answer a platform of the framework's.
+            (format!("{MADE} self.platform().run(&mut app)?; Ok(())"), 0, 1),
+            (format!("{MADE} Runner::platform().run(&mut app)?; Ok(())"), 0, 1),
+            (
+                "let p = match b { true => tui(), _ => gui() }; go(p.with_app_id(ID)); Ok(())"
+                    .into(),
+                0,
+                1,
+            ),
+            (
+                "let p = match b { true => tui(), _ => gui() }; go(p.with_app_id(ID)?); Ok(())"
+                    .into(),
+                0,
+                0,
+            ),
+            ("go(Runner::new().with_app_id(ID)); Ok(())".into(), 0, 0),
             ("mine.run(&mut job)?; Ok(())".into(), 0, 0),
             (format!("{MADE} HostPlatform::new().run(app)?; Ok(())"), 0, 0),
             // In a macro.
@@ -1035,6 +1108,14 @@ mod tests {
             format!("let made = {ID}; let p = made?;"),
             format!("let made = {ID}; let p = made.unwrap();"),
             format!("let made: Result<HostPlatform, InvalidAppId> = {ID};"),
+            format!("let made = if dev {{ {ID} }} else {{ {ID} }}; let p = made?;"),
+            format!(
+                "let made = match b {{ true => {ID}, _ => {{ log(); {ID} }} }}; go(made.unwrap());"
+            ),
+            "match &AppIdentity::new(ID, NAME) { Ok(id) => go(id), Err(error) => tell(error) }"
+                .into(),
+            format!("let made = {ID}; {{ let made = 3; go(made); }} let p = made?;"),
+            format!("let made = {ID}; let made = made?; go(made);"),
             format!("let p = {ID}.context(\"an id\")?;"),
             format!("let p = {ID}.with_context(|| \"an id\")?;"),
             format!("let p = {ID}.inspect_err(|error| tell(error))?;"),
@@ -1052,6 +1133,27 @@ mod tests {
         // What is only used further is not done, and an unknown method is asked of.
         for (body, edits, manual) in [
             ("let id = AppIdentity::new(ID, NAME); go(id.clone()); go(&id.name); Ok(())", 1, 0),
+            // Of another that has the name.
+            (
+                "let id = AppIdentity::new(ID, NAME); go(id); let user = args.id.unwrap(); Ok(())",
+                1,
+                0,
+            ),
+            (
+                "let id = AppIdentity::new(ID, NAME); go(id); let id = other(); go(id?); Ok(())",
+                1,
+                0,
+            ),
+            (
+                "let id = AppIdentity::new(ID, NAME); { let mut id = other(); id?; } go(id); Ok(())",
+                1,
+                0,
+            ),
+            (
+                "let id = if b { AppIdentity::new(ID, NAME) } else { AppIdentity::new(OF, NAME) }; go(id); Ok(())",
+                2,
+                0,
+            ),
             ("let id = AppIdentity::new(ID, NAME).logged()?; Ok(())", 0, 1),
             ("let id = AppIdentity::new(ID, NAME); go(id.logged()); Ok(())", 0, 1),
         ] {
@@ -1111,6 +1213,8 @@ mod tests {
             ("", "Result<(), AppError>", 0),
             ("use anyhow::Result;", "Result<()>", 1),
             ("use color_eyre::eyre::Result;", "Result<()>", 1),
+            ("use anyhow::Result;\nmod tests { use anyhow::Result; }", "Result<()>", 1),
+            ("", "anyhow::Result<(), Mine>", 0),
             ("", "Result<(), anyhow::Error>", 1),
             ("use std::io::Result;", "Result<()>", 0),
             ("type Result<T> = std::result::Result<T, Mine>;", "Result<()>", 0),

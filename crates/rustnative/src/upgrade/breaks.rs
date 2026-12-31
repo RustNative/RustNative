@@ -638,6 +638,8 @@ pub const PARTS: &[Part] = &[
                     Code("mark_interactive"),
                     Code("update::activate"),
                     Beside(".stage(", "Updater"),
+                    Code("AndroidUpdater::"),
+                    Beside(".install(", "AndroidUpdater"),
                 ],
                 "it takes `TrustedKey`s, a `Version` and a reader",
             ),
@@ -645,9 +647,11 @@ pub const PARTS: &[Part] = &[
                 &[
                     Beside("Installation", "rustnative_update"),
                     Beside("Installation", "Updater"),
+                    Beside("Installation", "AndroidUpdater"),
                     Code("UpdateManifest"),
                     Beside("Decision::", "rustnative_update"),
                     Beside("Decision::", "Updater"),
+                    Beside("Decision::", "AndroidUpdater"),
                     Code("UpdateError::"),
                 ],
                 "a version is a `Version`, only what `check` answers can be staged, and there are \

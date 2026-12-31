@@ -127,7 +127,7 @@ sides of `EdgeInsets`:
   is reported.
 - **Uncertain cases.** Where a codemod cannot be certain (a `.left` on a
   value of unknown type, an application that is used again after its run or that
-  something unknown runs, a call in a macro), it prints the position and the
+  something unknown runs, an id given to something unknown, a call in a macro), it prints the position and the
   change to make, and does not guess. A run whose platform and application both
   come from other files it does not see: rustc names that one.
 - **The corpus.** Each codemod is tested against a corpus in
