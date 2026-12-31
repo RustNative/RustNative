@@ -347,7 +347,7 @@ impl Cx<'_> {
             }
             _ => {
                 let mark = self.w.mark();
-                let result = self.expr(expr, None).map(|value| {
+                let result = self.expr_ref(expr, None).map(|value| {
                     let js = self.flush(value);
                     if !js.is_empty() && js != "undefined" && js != "null" {
                         self.w.line(&format!("{js};"), Some(span));
@@ -364,12 +364,36 @@ impl Cx<'_> {
         let _ = result;
     }
 
+    /// What a variable written without its type turns out to hold, once
+    /// something of a known type is put in it: `place` is given a value of
+    /// `ty`.
+    pub(crate) fn learn(&mut self, place: &syn::Expr, ty: &Ty) {
+        let syn::Expr::Path(path) = bare(place) else { return };
+        let Some(name) = path.path.get_ident().map(unraw) else { return };
+        let Some(known) = self.lookup(&name).map(|binding| binding.ty.clone()) else { return };
+        if known.is_unseen() {
+            let learned = self.unify(&known, ty);
+            let bindings = self.scopes.iter_mut().rev().flat_map(|scope| scope.iter_mut().rev());
+            if let Some((_, binding)) = bindings.into_iter().find(|(bound, _)| *bound == name) {
+                binding.ty = learned;
+            }
+        }
+    }
+
     // ------------------------------------------------- expressions ----
 
     /// A by-value read of `expr`: a `Copy` value read from a place is a
     /// copy, where JavaScript would share the object (L7-F12).
     pub(crate) fn expr(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
         let value = self.expr_ref(expr, expect)?;
+        // `()` is `null`, and what a function gives that returns nothing is
+        // not.
+        let value = match value.js.as_str() {
+            _ if value.ty != Ty::Unit => value,
+            "null" => value,
+            "undefined" => value.map(|_| "null".to_owned()),
+            _ => value.map(|js| format!("({js}, null)")),
+        };
         if let Some(expect) = expect {
             // A variable that holds a literal is what is expected of it.
             self.meet(expect, &value.ty);
@@ -666,6 +690,7 @@ impl Cx<'_> {
                 let ty = place.ty.clone();
                 let value = self.expr(&mut assign.right, Some(&ty))?;
                 self.unify(&ty, &value.ty);
+                self.learn(&assign.left, &value.ty);
                 let mut seq = Seq::new();
                 let value = seq.add_written(self, value, &place, false);
                 let place = seq.place(self, place);
@@ -1072,6 +1097,10 @@ impl Cx<'_> {
                 }) = &*unary.expr
                 {
                     let value = self.expr(&mut unary.expr, expect)?;
+                    // An integer has no negative zero.
+                    if value.js == "0" && matches!(value.ty, Ty::Int(_)) {
+                        return Ok(value);
+                    }
                     return Ok(value.map(|js| format!("-{js}")));
                 }
                 let value = self.expr(&mut unary.expr, expect)?;

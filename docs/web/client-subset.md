@@ -155,6 +155,13 @@ difference) is refused.
 `sort_by_cached_key` calls its key once per element, in order, as Rust
 does.
 
+**Conversions.** `into`, `from` and `Into::<T>::into` between integers, from
+a `bool` or a `char` to an integer, from a number to a float, from a `u8` to
+a `char`, from a text or a `char` to a `String`, from an array to a `Vec`,
+and from a value to an `Option` of it; `try_from` from an integer to an
+integer. The type an `into` makes must be written or follow from where it is
+put.
+
 **`Option` and `Result`.** `is_some`, `is_none`, `unwrap`, `expect` (a
 `Result`'s panic message shows its error as `{:?}` writes it, so its error
 is a string, a number, a `char`, `bool`, `()`, or a parse error), the
@@ -275,6 +282,7 @@ forward.
 | a range of anything but integers (`'a'..='e'`), or to a value from outside the module | the browser counts integers; go over a text's `chars()`, and give the outside value its type first |
 | a value of an unknown type where a list is taken (`extend`, `chain`, `zip`, `flat_map`, a `for` loop) | it may be an `Option`, or a map; give it its type first, `let tags: Vec<String> = post.tags.clone();` |
 | `sum` and `product` of `Option`s or `Result`s, or of numbers whose type the translator does not see | take the values out first; write the type, as in `sum::<u32>()` |
+| an `into` whose type the translator does not see, or a conversion that [Conversions](#what-is-in-the-subset) does not list (`text.into()` to a `Vec<u8>`, `u8::try_from('a')`) | the value would stay what it was; write `u32::from(flag)`, or build the value |
 | `Default::default()` whose type the translator does not see | write it: `let count: i32 = Default::default();` |
 | a width, a fill, a sign or a precision (`{:>8}`, `{:.2}`) for a value from outside the module, or for one that is no text, number, `bool` or parse error | each type's own `Display` decides whether it heeds them; give the value its type first, or `format!` it and pad that |
 | `with_state_style` of `ControlState::Normal`, or of a state in a variable | `Normal` is the node's own style: write `.with_style(..)` |
@@ -453,6 +461,21 @@ refused, or mean what Rust means where it did not before:
   - `with_state_style(ControlState::Normal, ..)` set no style.
   - A block with a label in a `match` arm, and a label again inside its own
     loop, made a module the browser did not load.
+- **Refused now, and wrong in the browser before: a conversion the subset
+  does not know (2026-12).** `let bytes: Vec<u8> = text.into();` left a text,
+  and `u8::try_from('a')` was an `Err`.
+- **Different results, now Rust's (2026-12): conversions and numbers' types.**
+  `let one: u32 = flag.into();` stayed `true` and `'a'.into()` a text;
+  `list = array.into()` shared the array. An `f32` in a variable written
+  without its type (`let x; x = 0.1_f32;`, `let mut v = vec![];
+  v.push(0.1_f32);`), or out of `zip`, printed as
+  `0.10000000149011612`. `1.0_f64.powf(f64::NAN)` was `NaN`, `-0` of an
+  integer printed `-0` as a float, `{:.2}` of a `bool` or a parse error did
+  not cut it, and `Ok(())` was not equal to `Ok(f())` of an `f` that returns
+  nothing.
+- **Accepted again (2026-12).** A float literal beside an `f32` in `map_or`,
+  `or`, `or_else`, `xor`, `unwrap_or_else`, `get_or_insert_with` or
+  `sum::<f32>()` is an `f32` without its suffix.
 - **`parse` is stricter than Rust (layer-solidity U41).** `parse` of an
   `i64`, `u64`, `isize` or `usize` past ±(2⁵³ − 1) is an `Err` ("number too
   large to fit in target type", or "too small") in both languages: the

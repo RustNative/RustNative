@@ -1449,26 +1449,20 @@ impl Cx<'_> {
             (kind, "from") if IntK::from_name(kind).is_some() || kind == "f64" || kind == "f32" => {
                 let (pre, args, types) = arguments(self, &mut call.args, &[])?;
                 let ty = crate::ty::read(&syn::parse_str(kind).map_err(|_| ())?, &|_| false);
-                let value = &args[0];
-                let js = match &ty {
-                    Ty::Float(kind) => self.round(&format!("Number({value})"), *kind),
-                    Ty::Int(kind) => {
-                        // A lossless `From`: from an integer, a `bool`, or
-                        // a `char`, as the source type says.
-                        let from = match types[0] {
-                            Ty::Bool => "bool",
-                            Ty::Char => "char",
-                            _ => "int",
-                        };
-                        format!("rn.castInt({value}, {}, \"{from}\")", self.kind_js(*kind))
-                    }
-                    _ => return Err(()),
-                };
+                let js = self.converted(&args[0], &types[0], &ty, span)?;
                 Ok(pre.finish(js, ty))
             }
             (kind, "try_from") if IntK::from_name(kind).is_some() => {
                 let kind = IntK::from_name(kind).unwrap_or(IntK::I32);
-                let (pre, args, _) = arguments(self, &mut call.args, &[])?;
+                let (pre, args, types) = arguments(self, &mut call.args, &[])?;
+                if !matches!(types[0], Ty::Int(_)) {
+                    return self.fail(
+                        span,
+                        &format!("`{}::try_from` of {}", kind.name(), described(&types[0])),
+                        "the subset makes an integer of another integer so; give a value from \
+                         outside its type first, as in `let id: i64 = item.id;`",
+                    );
+                }
                 Ok(pre.finish(
                     format!("rn.tryFrom({}, {})", args[0], self.kind_js(kind)),
                     Ty::Res(Box::new(Ty::Int(kind)), Box::new(Ty::ParseError)),
@@ -1495,14 +1489,12 @@ impl Cx<'_> {
                 Ok(pre.finish(format!("rn.it({})", args[0]), Ty::iter_over(element)))
             }
             ("Into" | "From", "into" | "from") => {
-                let (pre, args, types) = arguments(
-                    self,
-                    &mut call.args,
-                    &expect.into_iter().cloned().collect::<Vec<_>>(),
-                )?;
-                let ty = expect.cloned().unwrap_or_else(|| types[0].clone());
-                let js =
-                    if ty == Ty::Str { format!("String({})", args[0]) } else { args[0].clone() };
+                // `Into::<u32>::into(flag)` names what it makes.
+                let named = named_type(&call.func).map(|ty| self.module.read(&ty));
+                let (pre, args, types) = arguments(self, &mut call.args, &[])?;
+                let to = named.as_ref().or(expect);
+                let ty = self.target_type(to, span)?;
+                let js = self.converted(&args[0], &types[0], &ty, span)?;
                 Ok(pre.finish(js, ty))
             }
             ("IntoChildren", "extend_into") => {
@@ -1732,6 +1724,7 @@ impl Cx<'_> {
         if method == "get_or_insert_with" {
             let make = closure_arg(self, call.args.first_mut()?, &[]);
             return Some(make.map(|make| {
+                self.meet(&inner, &result_of(&make.ty));
                 let make = all.operand(self, make);
                 all.statement(format!("if ({place} === null) {place} = {}();", make.js));
                 all.finish(place.clone(), inner).borrowing(place)
@@ -1916,18 +1909,15 @@ impl Cx<'_> {
                 }
                 done!(format!("rn.clone({r})"), ty);
             }
-            "as_str" | "as_ref" | "borrow" | "as_deref" | "into"
+            "as_str" | "as_ref" | "borrow" | "as_deref"
                 if !matches!(ty, Ty::Opt(_) | Ty::Res(..)) =>
             {
-                let target = if method == "into" {
-                    expect.cloned().unwrap_or(ty.clone())
-                } else {
-                    ty.clone()
-                };
-                if method == "into" && target == Ty::Str {
-                    done!(format!("String({r})"), Ty::Str);
-                }
-                done!(r, target);
+                done!(r, ty);
+            }
+            "into" => {
+                let target = self.target_type(expect, span)?;
+                let js = self.converted(&r, &ty, &target, span)?;
+                done!(js, target);
             }
             "to_string" => {
                 let js = match &ty {
@@ -2159,7 +2149,14 @@ impl Cx<'_> {
                             "atan2" => "Math.atan2",
                             _ => "Math.hypot",
                         };
-                        done!(wrap(self, format!("{function}({r}, {})", args[0])), Ty::Float(kind));
+                        let mut js = format!("{function}({r}, {})", args[0]);
+                        if method == "powf" {
+                            // Of 1 any power is 1, and of -1 an endless one:
+                            // NaN in JavaScript.
+                            let one = format!("({r} === 1 || {r} === -1 && Math.abs({}) === Infinity)", args[0]);
+                            js = format!("({one} ? 1 : {js})");
+                        }
+                        done!(wrap(self, js), Ty::Float(kind));
                     }
                     "clamp" => {
                         let (args, _) = args!(Ty::Float(kind), Ty::Float(kind));
@@ -2250,6 +2247,7 @@ impl Cx<'_> {
                     "unwrap_or_else" => {
                         let Some(argument) = call.args.first_mut() else { return Err(()) };
                         let make = closure_arg(self, argument, &[])?;
+                        self.meet(&inner, &result_of(&make.ty));
                         let make = all.operand(self, make);
                         done!(format!("rn.orElse({r}, {})", make.js), inner);
                     }
@@ -2311,6 +2309,7 @@ impl Cx<'_> {
                     "unwrap_or_else" => {
                         let Some(argument) = call.args.first_mut() else { return Err(()) };
                         let make = closure_arg(self, argument, &[err])?;
+                        self.meet(&ok, &result_of(&make.ty));
                         let make = all.operand(self, make);
                         done!(format!("(\"Ok\" in {r} ? {r}.Ok : {}({r}.Err))", make.js), ok);
                     }
@@ -2348,6 +2347,85 @@ impl Cx<'_> {
             }
             Ty::Opaque(_) => self.fail(span, &format!("`.{method}()` on data from outside the module"), "the subset cannot see its type; bind it with a type annotation or declare the type in the client module"),
             other => unknown(self, &other),
+        }
+    }
+
+    /// The type an `into` makes, which only what it is written for says.
+    fn target_type(&mut self, expect: Option<&Ty>, span: Span) -> R<Ty> {
+        match expect {
+            Some(ty) if !matches!(ty, Ty::Opaque(name) if name == "_") => Ok(ty.clone()),
+            _ => self.fail(
+                span,
+                "an `into` whose type the translator does not see",
+                "write the type, as in `let text: String = name.into();` or `u32::from(flag)`",
+            ),
+        }
+    }
+
+    /// `value`, a `from`, as the `to` that its `From` makes of it.
+    fn converted(&mut self, value: &str, from: &Ty, to: &Ty, span: Span) -> R<String> {
+        Ok(match (from, to) {
+            (Ty::Str | Ty::Char | Ty::Opaque(_), Ty::Str) => format!("String({value})"),
+            (Ty::Int(_), Ty::Int(kind)) => {
+                format!("rn.castInt({value}, {}, \"int\")", self.kind_js(*kind))
+            }
+            (Ty::Bool, Ty::Int(kind)) => {
+                format!("rn.castInt({value}, {}, \"bool\")", self.kind_js(*kind))
+            }
+            (Ty::Char, Ty::Int(kind)) => {
+                format!("rn.castInt({value}, {}, \"char\")", self.kind_js(*kind))
+            }
+            (Ty::Int(_) | Ty::Float(_) | Ty::Bool, Ty::Float(kind)) => {
+                self.round(&format!("Number({value})"), *kind)
+            }
+            (Ty::Int(kind), Ty::Char) => {
+                self.unify_int(*kind, IntK::U8);
+                format!("String.fromCodePoint({value})")
+            }
+            // `Some` of it, which is it.
+            (from, Ty::Opt(inner)) if !matches!(from, Ty::Opt(_)) => {
+                if !self.is_one(from, inner) {
+                    return self.no_conversion(from, to, span);
+                }
+                value.to_owned()
+            }
+            (Ty::Int(_) | Ty::Float(_) | Ty::Str | Ty::Bool, Ty::Opaque(name))
+                if name == "Value" =>
+            {
+                value.to_owned()
+            }
+            _ if self.is_one(from, to) => value.to_owned(),
+            _ => return self.no_conversion(from, to, span),
+        })
+    }
+
+    fn no_conversion(&mut self, from: &Ty, to: &Ty, span: Span) -> R<String> {
+        self.fail(
+            span,
+            &format!("`into` from {} to {}", described(from), described(to)),
+            "the subset does not know this conversion; build the value, or give one from outside \
+             its type first, as in `let id: u32 = item.id;`",
+        )
+    }
+
+    /// Whether the two are one type; an array is a `Vec` in the browser.
+    fn is_one(&mut self, from: &Ty, to: &Ty) -> bool {
+        match (from, to) {
+            (Ty::Int(x), Ty::Int(y)) => self.unify_int(*x, *y),
+            (Ty::Float(_), Ty::Float(_)) => {
+                self.meet(to, from);
+                true
+            }
+            (Ty::Vec(x) | Ty::Array(x), Ty::Vec(y))
+            | (Ty::Array(x), Ty::Array(y))
+            | (Ty::Opt(x), Ty::Opt(y)) => {
+                matches!((&**x, &**y), (Ty::Opaque(name), _) | (_, Ty::Opaque(name)) if name == "_")
+                    || self.is_one(x, y)
+            }
+            (Ty::Tuple(x), Ty::Tuple(y)) => {
+                x.len() == y.len() && x.iter().zip(y).all(|(x, y)| self.is_one(x, y))
+            }
+            (from, to) => from == to,
         }
     }
 
@@ -2434,6 +2512,8 @@ impl Cx<'_> {
                     closure_arg(self, default, &[])?
                 };
                 let function = closure_arg(self, function, &[inner])?;
+                // A literal in one is of the type of the other.
+                self.meet(&result_of(&default.ty), &result_of(&function.ty));
                 let default = all.operand(self, default);
                 let function = all.operand(self, function);
                 let fallback =
@@ -2465,6 +2545,13 @@ impl Cx<'_> {
                 } else {
                     self.expr(argument, None)?
                 };
+                if method != "zip" {
+                    self.meet(&Ty::Opt(Box::new(inner.clone())), &result_of(&other.ty));
+                }
+                let second = match &other.ty {
+                    Ty::Opt(second) => (**second).clone(),
+                    _ => Ty::Opaque("_".into()),
+                };
                 let other = all.operand(self, other);
                 let o = if method == "or_else" { format!("{}()", other.js) } else { other.js };
                 Ok(match method {
@@ -2477,7 +2564,7 @@ impl Cx<'_> {
                     ),
                     _ => all.finish(
                         format!("({r} !== null && {o} !== null ? [{r}, {o}] : null)"),
-                        Ty::Opt(Box::new(Ty::Tuple(vec![inner, Ty::Opaque("_".into())]))),
+                        Ty::Opt(Box::new(Ty::Tuple(vec![inner, second]))),
                     ),
                 })
             }
@@ -2512,6 +2599,7 @@ impl Cx<'_> {
             "is_empty" => all.finish(format!("({r}.length === 0)"), Ty::Bool),
             "push" => {
                 let (args, types) = args!(element.clone());
+                self.learn(&call.receiver, &Ty::Vec(Box::new(types[0].clone())));
                 let copied = if self.module.is_copy(&types[0]) {
                     format!("rn.clone({})", args[0])
                 } else {
@@ -2524,7 +2612,8 @@ impl Cx<'_> {
                 all.finish(format!("({r}.length ? {r}.pop() : null)"), Ty::Opt(Box::new(element)))
             }
             "insert" => {
-                let (args, _) = args!(USIZE, element.clone());
+                let (args, types) = args!(USIZE, element.clone());
+                self.learn(&call.receiver, &Ty::Vec(Box::new(types[1].clone())));
                 all.statement(format!("rn.vecInsert({r}, {}, {});", args[0], args[1]));
                 all.finish("undefined", Ty::Unit)
             }
@@ -2650,7 +2739,10 @@ impl Cx<'_> {
                 all.finish("undefined", Ty::Unit)
             }
             "extend" | "append" | "extend_from_slice" => {
-                let (args, _) = args!(Ty::Vec(Box::new(element)));
+                let (args, types) = args!(Ty::Vec(Box::new(element)));
+                if let Some(item) = types[0].element() {
+                    self.learn(&call.receiver, &Ty::Vec(Box::new(item)));
+                }
                 all.statement(format!("{r}.push(...rn.clone([...{}]));", args[0]));
                 if method == "append" {
                     all.statement(format!("{}.length = 0;", args[0]));
@@ -3587,9 +3679,15 @@ impl Cx<'_> {
                 Some(precision) => format!("[...{js}].slice(0, {precision}).join(\"\")"),
                 None => js.clone(),
             },
-            ("", Ty::Bool) => format!("String({js})"),
+            ("", Ty::Bool) => match spec.precision {
+                Some(precision) => format!("String({js}).slice(0, {precision})"),
+                None => format!("String({js})"),
+            },
             ("", Ty::ServerFnError | Ty::ParseError | Ty::CapabilityError) => {
-                format!("rn.errorText({js})")
+                match spec.precision {
+                    Some(precision) => format!("rn.errorText({js}).slice(0, {precision})"),
+                    None => format!("rn.errorText({js})"),
+                }
             }
             ("", Ty::Date) => format!("rn.dateText({js})"),
             ("", Ty::Opaque(_)) => format!("rn.display({js}, \"any\")"),
@@ -3645,6 +3743,18 @@ const ONLY_READ: &[&str] = &[
     "clone", "contains", "eq", "first", "get", "is_empty", "is_none", "is_some", "iter", "join",
     "last", "len", "ne", "to_vec",
 ];
+
+/// The type a path names in brackets: `Into::<u32>::into`.
+fn named_type(path: &syn::Expr) -> Option<syn::Type> {
+    let syn::Expr::Path(path) = path else { return None };
+    path.path.segments.iter().find_map(|segment| match &segment.arguments {
+        syn::PathArguments::AngleBracketed(args) => args.args.iter().find_map(|arg| match arg {
+            syn::GenericArgument::Type(ty) => Some(ty.clone()),
+            _ => None,
+        }),
+        _ => None,
+    })
+}
 
 fn strip_ref(expr: &mut syn::Expr) -> &mut syn::Expr {
     match expr {

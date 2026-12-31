@@ -1198,6 +1198,105 @@ fn a_receiver_is_read_before_its_arguments() {
     agree(start, &[click("a"), click("b")], false);
 }
 
+/// A value made into another type is one of it.
+#[rustnative_web::client]
+#[allow(clippy::unnecessary_lazy_evaluations, reason = "what the module is about")]
+pub mod conversions {
+    use rustnative_core::{Event, Node};
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Conversions {
+        pub numbers: Vec<u32>,
+        pub floats: Vec<f64>,
+        pub maybe: Option<u32>,
+        pub board: [i32; 2],
+        pub scale: Option<f32>,
+        pub empty: Option<f32>,
+        pub small: Vec<f32>,
+        pub log: Vec<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Msg {}
+
+    fn number(value: u32) -> u32 {
+        value + 1
+    }
+
+    impl Conversions {
+        fn whole(&mut self) {
+            let flag = self.log.is_empty();
+            let one: u32 = flag.into();
+            let letter: u32 = 'a'.into();
+            let byte: u8 = 200;
+            let wide: u32 = byte.into();
+            let wider: i64 = wide.into();
+            let char: char = 65_u8.into();
+            let half: f64 = 3_u32.into();
+            self.numbers.push(one);
+            self.numbers.push(letter + 1);
+            self.numbers.push(number(true.into()));
+            self.numbers.push(Into::<u32>::into(false));
+            self.numbers.push(u32::from('b'));
+            self.numbers.push(wide + 1);
+            self.floats.push(half / 2.0);
+            self.floats.push(f64::from(1.5_f32));
+            self.maybe = one.into();
+            self.log.push(format!("{one} {letter} {wider} {char} {}", one == 1));
+            let text: String = 'x'.into();
+            let more: String = "yz".into();
+            self.log.push(format!("{text}{more}"));
+            let mut list: Vec<i32> = self.board.into();
+            list[0] += 1;
+            self.log.push(format!("{} {}", list[0], self.board[0]));
+            let total = [1_u8, 2].iter().map(|it| u32::from(*it)).sum::<u32>();
+            self.log.push(format!("{total}"));
+        }
+
+        /// A literal beside an `f32` is one, wherever the two meet.
+        fn small(&mut self) {
+            for at in [self.scale, self.empty] {
+                self.small.push(at.map_or(0.1, |it| it * 0.1));
+                self.small.push(at.map_or_else(|| 0.2, |it| it + 0.2));
+                self.small.push(at.or(Some(0.3)).unwrap_or(0.0));
+                self.small.push(at.or_else(|| Some(0.4)).unwrap_or(0.0));
+                self.small.push(at.unwrap_or_else(|| 0.7));
+                self.small.push(at.xor(Some(0.6)).unwrap_or(0.0));
+            }
+            let mut slot = self.empty;
+            self.small.push(*slot.get_or_insert_with(|| 0.9));
+            let count = self.small.iter().map(|_| 0.1).sum::<f32>();
+            self.log.push(format!("{count} {}", self.scale.map_or(0.1, |_| 0.1) + self.small[0]));
+        }
+
+        pub fn update(&mut self, _event: Event, _fx: &mut Effects<Msg>) {
+            self.whole();
+            self.small();
+        }
+
+        pub fn view(&self) -> Node {
+            Node::label("root", self.log.join("; "))
+        }
+    }
+}
+
+#[test]
+fn a_value_made_into_another_type_is_one_of_it() {
+    let start = conversions::Conversions {
+        numbers: Vec::new(),
+        floats: Vec::new(),
+        maybe: None,
+        board: [4, 5],
+        scale: Some(1.1),
+        empty: None,
+        small: Vec::new(),
+        log: Vec::new(),
+    };
+    agree(start, &[click("a"), click("b")], false);
+}
+
 /// Variables called what the translator calls its own.
 #[rustnative_web::client]
 #[allow(
@@ -1323,4 +1422,78 @@ pub mod written {
 #[test]
 fn a_value_is_computed_before_its_place_is_read() {
     agree(written::Written { list: vec![1, 2], ..Default::default() }, &[click("a")], false);
+}
+
+/// A type that is known only later, and values with a second spelling.
+#[rustnative_web::client]
+#[allow(
+    clippy::no_effect_underscore_binding,
+    clippy::needless_late_init,
+    clippy::vec_init_then_push,
+    clippy::unit_arg,
+    reason = "what the module is about"
+)]
+pub mod late {
+    use rustnative_core::{Event, Node};
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct Late {
+        pub count: i32,
+        pub log: Vec<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Msg {}
+
+    fn nothing() {
+        let _x = 1;
+    }
+
+    impl Late {
+        pub fn update(&mut self, _event: Event, _fx: &mut Effects<Msg>) {
+            let late;
+            if self.count == 0 {
+                late = 0.1_f32;
+            } else {
+                late = 0.2_f32;
+            }
+            self.log.push(format!("{late}"));
+            let mut parts = vec![];
+            parts.push((1, 0.1_f32));
+            for (_, part) in &parts {
+                self.log.push(format!("{part}"));
+            }
+            let mut more = Vec::new();
+            more.extend(vec![0.7_f32]);
+            more.insert(0, 0.3);
+            self.log.push(format!("{} {}", more[0], more[1]));
+            if let Some((_, second)) = Some(1).zip(Some(0.1_f32)) {
+                self.log.push(format!("{second}"));
+            }
+            let done: Result<(), String> = Ok(());
+            let made: Result<(), String> = Ok(nothing());
+            self.log.push(format!("{}", done == made));
+            let zero = -0;
+            self.log.push(format!("{} {}", f64::from(zero), f64::from(-0_i32) * 1.0));
+            for power in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, 2.0] {
+                self.log.push(format!("{}", 1.0_f64.powf(power)));
+                self.log.push(format!("{} {}", (-1.0_f64).powf(power), 2.0_f32.powf(1.5)));
+            }
+            self.log.push(format!("{:.2}|{:>6}|{:.0}|", true, false, true));
+            if let Err(error) = "x".parse::<i32>() {
+                self.log.push(format!("{error:.7}|{error:>40}|"));
+            }
+        }
+
+        pub fn view(&self) -> Node {
+            Node::label("root", self.log.join("; "))
+        }
+    }
+}
+
+#[test]
+fn a_type_known_later_and_a_second_spelling_agree() {
+    agree(late::Late::default(), &[click("a")], false);
 }

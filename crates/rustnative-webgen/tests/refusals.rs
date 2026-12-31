@@ -1170,6 +1170,43 @@ fn a_block_with_a_label_is_refused_as_a_match_arm_too() {
     );
 }
 
+/// The value stayed what it was, whatever it was to become.
+#[test]
+fn an_into_the_subset_cannot_make_is_refused() {
+    each_refused(
+        vec![
+            quote! { let _x: Vec<u8> = self.text.clone().into(); },
+            quote! { let _x: HashSet<i32> = [1, 2].into(); },
+            quote! { let _x: crate::Name = self.text.clone().into(); },
+            quote! { let _x: Vec<u8> = Into::into(self.text.clone()); },
+        ],
+        "`into` from ",
+        "does not know",
+    );
+    each_refused(
+        vec![
+            quote! { let _x = self.count.into(); },
+            quote! { let _x = crate::Name { text: "a".into() }; },
+        ],
+        "an `into`",
+        "`u32::from(flag)`",
+    );
+    // Of what comes from outside nothing is known.
+    for body in [
+        quote! { let _x: u32 = o.flag.into(); },
+        quote! { let _x = u32::from(o.flag); },
+        quote! { let _x = u8::try_from(o.flag); },
+        quote! { let _x = u8::try_from('a'); },
+    ] {
+        let errors = module_refusals(quote! {
+            use crate::Outside;
+            pub fn asked(o: &Outside) { #body }
+        });
+        assert_eq!(errors.len(), 1, "{body}: {errors:?}");
+        assert!(errors[0].contains("outside the client subset"), "{body}: {errors:?}");
+    }
+}
+
 /// A range of characters was counted as one of numbers: once, or as NaN.
 #[test]
 fn a_range_counts_integers_only() {
