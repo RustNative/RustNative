@@ -1,0 +1,81 @@
+# On by default: none. Shown as well: serde.
++ impl serde_core::ser::Serialize for rustnative_types::color::Color
++ pub fn rustnative_types::color::Color::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
++ impl<'de> serde_core::de::Deserialize<'de> for rustnative_types::color::Color
++ pub fn rustnative_types::color::Color::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
++ impl serde_core::ser::Serialize for rustnative_types::geometry::Alignment
++ pub fn rustnative_types::geometry::Alignment::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
++ impl<'de> serde_core::de::Deserialize<'de> for rustnative_types::geometry::Alignment
++ pub fn rustnative_types::geometry::Alignment::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
++ impl serde_core::ser::Serialize for rustnative_types::geometry::LayoutDirection
++ pub fn rustnative_types::geometry::LayoutDirection::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
++ impl<'de> serde_core::de::Deserialize<'de> for rustnative_types::geometry::LayoutDirection
++ pub fn rustnative_types::geometry::LayoutDirection::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
++ impl serde_core::ser::Serialize for rustnative_types::geometry::Overflow
++ pub fn rustnative_types::geometry::Overflow::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
++ impl<'de> serde_core::de::Deserialize<'de> for rustnative_types::geometry::Overflow
++ pub fn rustnative_types::geometry::Overflow::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
++ impl serde_core::ser::Serialize for rustnative_types::geometry::SizeMode
++ pub fn rustnative_types::geometry::SizeMode::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
++ impl<'de> serde_core::de::Deserialize<'de> for rustnative_types::geometry::SizeMode
++ pub fn rustnative_types::geometry::SizeMode::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
++ impl serde_core::ser::Serialize for rustnative_types::geometry::EdgeInsets
++ pub fn rustnative_types::geometry::EdgeInsets::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
++ impl<'de> serde_core::de::Deserialize<'de> for rustnative_types::geometry::EdgeInsets
++ pub fn rustnative_types::geometry::EdgeInsets::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
++ impl serde_core::ser::Serialize for rustnative_types::geometry::Margin
++ pub fn rustnative_types::geometry::Margin::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
++ impl<'de> serde_core::de::Deserialize<'de> for rustnative_types::geometry::Margin
++ pub fn rustnative_types::geometry::Margin::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
++ impl serde_core::ser::Serialize for rustnative_types::geometry::Point
++ pub fn rustnative_types::geometry::Point::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
++ impl<'de> serde_core::de::Deserialize<'de> for rustnative_types::geometry::Point
++ pub fn rustnative_types::geometry::Point::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
++ impl serde_core::ser::Serialize for rustnative_types::geometry::Rect
++ pub fn rustnative_types::geometry::Rect::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
++ impl<'de> serde_core::de::Deserialize<'de> for rustnative_types::geometry::Rect
++ pub fn rustnative_types::geometry::Rect::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
++ impl serde_core::ser::Serialize for rustnative_types::geometry::Size
++ pub fn rustnative_types::geometry::Size::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
++ impl<'de> serde_core::de::Deserialize<'de> for rustnative_types::geometry::Size
++ pub fn rustnative_types::geometry::Size::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
++ impl serde_core::ser::Serialize for rustnative_types::geometry::Alignment
++ pub fn rustnative_types::geometry::Alignment::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
++ impl<'de> serde_core::de::Deserialize<'de> for rustnative_types::geometry::Alignment
++ pub fn rustnative_types::geometry::Alignment::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
++ impl serde_core::ser::Serialize for rustnative_types::geometry::LayoutDirection
++ pub fn rustnative_types::geometry::LayoutDirection::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
++ impl<'de> serde_core::de::Deserialize<'de> for rustnative_types::geometry::LayoutDirection
++ pub fn rustnative_types::geometry::LayoutDirection::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
++ impl serde_core::ser::Serialize for rustnative_types::geometry::Overflow
++ pub fn rustnative_types::geometry::Overflow::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
++ impl<'de> serde_core::de::Deserialize<'de> for rustnative_types::geometry::Overflow
++ pub fn rustnative_types::geometry::Overflow::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
++ impl serde_core::ser::Serialize for rustnative_types::geometry::SizeMode
++ pub fn rustnative_types::geometry::SizeMode::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
++ impl<'de> serde_core::de::Deserialize<'de> for rustnative_types::geometry::SizeMode
++ pub fn rustnative_types::geometry::SizeMode::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
++ impl serde_core::ser::Serialize for rustnative_types::color::Color
++ pub fn rustnative_types::color::Color::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
++ impl<'de> serde_core::de::Deserialize<'de> for rustnative_types::color::Color
++ pub fn rustnative_types::color::Color::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
++ impl serde_core::ser::Serialize for rustnative_types::geometry::EdgeInsets
++ pub fn rustnative_types::geometry::EdgeInsets::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
++ impl<'de> serde_core::de::Deserialize<'de> for rustnative_types::geometry::EdgeInsets
++ pub fn rustnative_types::geometry::EdgeInsets::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
++ impl serde_core::ser::Serialize for rustnative_types::geometry::Margin
++ pub fn rustnative_types::geometry::Margin::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
++ impl<'de> serde_core::de::Deserialize<'de> for rustnative_types::geometry::Margin
++ pub fn rustnative_types::geometry::Margin::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
++ impl serde_core::ser::Serialize for rustnative_types::geometry::Point
++ pub fn rustnative_types::geometry::Point::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
++ impl<'de> serde_core::de::Deserialize<'de> for rustnative_types::geometry::Point
++ pub fn rustnative_types::geometry::Point::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
++ impl serde_core::ser::Serialize for rustnative_types::geometry::Rect
++ pub fn rustnative_types::geometry::Rect::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
++ impl<'de> serde_core::de::Deserialize<'de> for rustnative_types::geometry::Rect
++ pub fn rustnative_types::geometry::Rect::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
++ impl serde_core::ser::Serialize for rustnative_types::geometry::Size
++ pub fn rustnative_types::geometry::Size::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
++ impl<'de> serde_core::de::Deserialize<'de> for rustnative_types::geometry::Size
++ pub fn rustnative_types::geometry::Size::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>

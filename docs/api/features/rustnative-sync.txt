@@ -1,0 +1,27 @@
+# On by default: net. Shown as well: server.
+- #[non_exhaustive] pub enum rustnative_sync::live::LiveImages
+- impl core::fmt::Debug for rustnative_sync::live::LiveImages
+- pub fn rustnative_sync::live::LiveImages::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+- impl core::marker::Forget for rustnative_sync::live::LiveImages
+- impl core::marker::Freeze for rustnative_sync::live::LiveImages
+- impl core::marker::Move for rustnative_sync::live::LiveImages
+- impl core::marker::Send for rustnative_sync::live::LiveImages
+- impl core::marker::Sync for rustnative_sync::live::LiveImages
+- impl core::marker::Unpin for rustnative_sync::live::LiveImages
+- impl core::marker::UnsafeUnpin for rustnative_sync::live::LiveImages
+- impl core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::live::LiveImages
+- impl core::panic::unwind_safe::UnwindSafe for rustnative_sync::live::LiveImages
+- pub type rustnative_sync::live::BrowserEncoding = alloc::rcs::arc::Arc<(dyn core::ops::function::Fn(&rustnative_core::node::Node, &rustnative_core::wire::ComponentNames, &serde_json::value::Value, core::option::Option<&mut rustnative_sync::live::LiveImages>) -> serde_json::value::Value + core::marker::Send + core::marker::Sync)>
++ pub mod rustnative_sync::http::server
++ pub fn rustnative_sync::http::server::mount<P: core::clone::Clone + core::marker::Send + core::marker::Sync + 'static>(rustnative_server::app::ServerApp, &alloc::rcs::arc::Arc<std::sync::poison::mutex::Mutex<rustnative_sync::replica::SyncServer>>, impl core::ops::function::Fn(rustnative_server::handler::MethodRouter) -> rustnative_server::handler::MethodRouter<rustnative_server::handler::Guarded>, impl core::ops::function::Fn(&P) -> alloc::string::String + core::marker::Send + core::marker::Sync + 'static) -> rustnative_server::app::ServerApp
++ pub use rustnative_sync::live::LiveImages
++ pub fn rustnative_sync::live::LiveServer<A>::seal_snapshots(&self, rustnative_server::auth::session::Sealer, core::time::Duration)
++ pub fn rustnative_sync::live::LiveServer<A>::seal_snapshots_once(&self, rustnative_server::auth::session::Sealer, core::time::Duration, rustnative_server::db::Db) -> core::result::Result<(), rustnative_server::db::DbError>
++ pub fn rustnative_sync::live::LiveServer<A>::mount<P: core::clone::Clone + serde_core::ser::Serialize + core::marker::Send + core::marker::Sync + 'static>(&alloc::rcs::arc::Arc<Self>, rustnative_server::app::ServerApp, &str, impl core::ops::function::FnOnce(rustnative_server::handler::MethodRouter) -> rustnative_server::handler::MethodRouter<rustnative_server::handler::Guarded>) -> rustnative_server::app::ServerApp
++ pub trait rustnative_sync::live::LiveRoute: rustnative_sync::live::sealed::Sealed + core::marker::Sized
++ pub fn rustnative_sync::live::LiveRoute::live<P: core::clone::Clone + serde_core::ser::Serialize + core::marker::Send + core::marker::Sync + 'static>(self, &str, &alloc::rcs::arc::Arc<rustnative_sync::live::LiveServer<impl rustnative_sync::live::LiveApp>>) -> Self
++ impl rustnative_sync::live::LiveRoute for rustnative_server::handler::MethodRouter<rustnative_server::handler::Guarded>
++ pub fn rustnative_server::handler::MethodRouter<rustnative_server::handler::Guarded>::live<P: core::clone::Clone + serde_core::ser::Serialize + core::marker::Send + core::marker::Sync + 'static>(self, &str, &alloc::rcs::arc::Arc<rustnative_sync::live::LiveServer<impl rustnative_sync::live::LiveApp>>) -> Self
++ pub type rustnative_sync::live::BrowserEncoding = alloc::rcs::arc::Arc<(dyn core::ops::function::Fn(&rustnative_core::node::Node, &rustnative_core::wire::ComponentNames, &serde_json::value::Value, core::option::Option<&mut rustnative_web::live::LiveImages>) -> serde_json::value::Value + core::marker::Send + core::marker::Sync)>
++ pub fn rustnative_sync::replica::SyncServer::with_database(self, rustnative_server::db::Db) -> core::result::Result<Self, rustnative_server::db::DbError>
++ pub fn rustnative_sync::replica::SyncServer::with_database(self, rustnative_server::db::Db) -> core::result::Result<Self, rustnative_server::db::DbError>
