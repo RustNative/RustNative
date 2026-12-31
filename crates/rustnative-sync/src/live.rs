@@ -1129,6 +1129,19 @@ async fn part<S>(
     drop(tokio::time::timeout(HELLO_TIMEOUT, gone).await);
 }
 
+/// Closes `socket`, for which there is no place, and waits for nobody: no
+/// ceiling counts it.
+async fn no_place<S>(mut socket: WebSocketStream<S>)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
+    )]
+    let _ = socket.send(Message::Close(None)).await;
+}
+
 /// Tells the browser at `socket` that it is not let in, and nothing else:
 /// what it says is not looked at.
 #[cfg(feature = "server")]
@@ -1136,9 +1149,9 @@ async fn turn_away<S>(socket: WebSocketStream<S>, slot: Option<ConnectionSlot>, 
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    let denied = slot.as_ref().map(|_| said(&ServerFrame::Denied { status }));
+    let Some(_slot) = slot else { return no_place(socket).await };
     let (sink, stream) = socket.split();
-    part(sink, stream, denied).await;
+    part(sink, stream, Some(said(&ServerFrame::Denied { status }))).await;
 }
 
 /// Who is there, as the page's own check has just said.
@@ -3565,7 +3578,7 @@ impl<A: LiveApp> LiveServer<A> {
     /// to an application, and `guest` who the application says is there.
     async fn converse<S>(
         &self,
-        mut socket: WebSocketStream<S>,
+        socket: WebSocketStream<S>,
         client: Option<IpAddr>,
         images: Option<LiveImages>,
         slot: Option<ConnectionSlot>,
@@ -3573,14 +3586,7 @@ impl<A: LiveApp> LiveServer<A> {
     ) where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
-        let Some(_slot) = slot else {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
-            )]
-            let _ = socket.send(Message::Close(None)).await;
-            return;
-        };
+        let Some(_slot) = slot else { return no_place(socket).await };
         // It outlives the socket, for who waits for that.
         let line = Arc::<Line>::default();
         tokio::select! {

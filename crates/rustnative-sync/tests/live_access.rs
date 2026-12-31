@@ -383,6 +383,19 @@ async fn a_browser_that_is_refused_is_told_so_and_nothing_else() {
     assert_eq!(site.live.sessions(), 1, "a session was held for them");
 }
 
+// No ceiling counts it then, so nobody may keep it.
+#[tokio::test]
+async fn a_browser_that_is_refused_past_the_ceiling_is_let_go_at_once() {
+    let site = site(NEVER).await;
+    site.live.set_max_connections(0);
+    let mut socket = site.connect(PAGE, "", true).await.expect("a connection");
+    // It is not told of the close frame, so it does not answer it.
+    let mut rest = Vec::new();
+    let ends = socket.get_mut().read_to_end(&mut rest);
+    // One with a place has ten seconds.
+    tokio::time::timeout(Duration::from_secs(5), ends).await.expect("it is kept").unwrap();
+}
+
 // With the session, its secret and its sealed state: all that its client had.
 #[tokio::test]
 async fn somebody_with_other_rights_starts_afresh_and_the_same_person_goes_on() {
