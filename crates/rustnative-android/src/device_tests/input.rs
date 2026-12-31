@@ -1269,6 +1269,28 @@ fn keyboard_is(instrumentation: &Instrumentation, shown: bool) -> bool {
     true
 }
 
+/// What decides whether Android shows a keyboard, for a test that saw none.
+fn about_the_keyboard(instrumentation: &Instrumentation) -> String {
+    let setting = |name: &str| {
+        let value = instrumentation.shell(&format!("settings get secure {name}"));
+        format!("{name} {}", value.trim())
+    };
+    let line = |command: &str, word: &str| {
+        let said = instrumentation.shell(command);
+        let line = said.lines().map(str::trim).find(|line| line.contains(word));
+        line.map_or_else(|| format!("no {word}"), str::to_owned)
+    };
+    [
+        line("am get-config", "config:"),
+        setting("show_ime_with_hard_keyboard"),
+        setting("default_input_method"),
+        line("dumpsys window", "mCurrentFocus"),
+        line("dumpsys input_method", "mInputShown"),
+        line("dumpsys input_method", "mServedView"),
+    ]
+    .join("; ")
+}
+
 /// Has the backend forget that it was told of a keyboard.
 fn forget_keyboard(harness: &Harness) {
     harness.with_registry(|registry| {
@@ -1380,10 +1402,14 @@ pub(super) fn a_keyboard_goes_when_nothing_is_left_to_type_in(instrumentation: &
     });
     if !shown {
         super::harness::skip(
-            "below API 30 no keyboard can be shown for a window with no view to type in",
+            "before Android 16 no keyboard can be shown for a window with no view to type in",
         );
     }
-    assert!(keyboard_is(instrumentation, true), "the keyboard asked for did not come in 10 s");
+    assert!(
+        keyboard_is(instrumentation, true),
+        "the keyboard asked for did not come in 10 s: {}",
+        about_the_keyboard(instrumentation)
+    );
     on_main(|| {
         with_kept(|harness| {
             // As when a tap's report arrives after its target went.

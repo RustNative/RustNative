@@ -24,9 +24,14 @@ import java.util.List;
 final class RnProbe {
     private RnProbe() {}
 
-    /** Shows the soft keyboard in {@code view}'s window for no view in it, if Android has a way to (API 30). */
+    /**
+     * Shows the soft keyboard in {@code view}'s window for no view in it, if
+     * Android has a way to: the window's insets, from Android 16. Before,
+     * they too show it only for a view that is typed in
+     * ({@code InputMethodManager.requestImeShow}).
+     */
     static boolean showKeyboard(View view) {
-        if (Build.VERSION.SDK_INT < 30) {
+        if (Build.VERSION.SDK_INT < 36) {
             return false;
         }
         view.getWindowInsetsController().show(android.view.WindowInsets.Type.ime());

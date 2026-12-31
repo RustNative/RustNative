@@ -719,7 +719,9 @@ impl Component for Ends {
         let list = Node::virtual_list_with_layout(
             "list",
             VirtualListStyle::new(self.count, self.extent.0).axis(self.axis).overscan(1),
-            LayoutStyle::new().width(SizeMode::Fixed(300)).height(SizeMode::Fixed(if down {
+            // No wider than a phone of 320 dp leaves it: a narrower list ends
+            // sooner, and so does its last row.
+            LayoutStyle::new().width(SizeMode::Fixed(240)).height(SizeMode::Fixed(if down {
                 400
             } else {
                 60
@@ -860,7 +862,7 @@ pub(super) fn the_focus_scrolls_to_a_far_row_of_a_list_that_runs_sideways(
     for (count, direction) in [(FAR[0], Ltr), (FAR[1], Ltr), (FAR[0], Rtl), (FAR[1], Rtl)] {
         let list = Ends { axis: rustnative_core::Axis::Horizontal, direction, ..Ends::of(count) };
         let ends = list.show(instrumentation);
-        tab_from_end_to_end(instrumentation, &ends, (true, direction == Rtl), 260);
+        tab_from_end_to_end(instrumentation, &ends, (true, direction == Rtl), 200);
     }
 }
 
