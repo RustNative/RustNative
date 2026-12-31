@@ -251,6 +251,18 @@ fn what_can_be_written_is_listed() {
 }
 
 #[test]
+fn every_class_that_is_listed_resolves() {
+    // A border has no width and no sides, whatever a project's colours are called.
+    let source = "@theme { --color-2: #010203; --color-t: #010203; --color-x-1: #010203; }";
+    for vocabulary in [Vocabulary::defaults(), Vocabulary::with_style_file(source).unwrap()] {
+        let listed = vocabulary.class_names();
+        let refused = listed.iter().filter(|class| vocabulary.resolve_classes(class).is_err());
+        assert_eq!(refused.collect::<Vec<_>>(), Vec::<&String>::new());
+    }
+    assert!(!refused("text-shadow-lgg").contains("`text-shadow-lg`"));
+}
+
+#[test]
 fn the_nearest_word_is_as_near_as_its_edits() {
     let near = |word, candidate| nearest(word, [candidate].into_iter()).is_some();
     // Two edits, or a third of the word where that is more.

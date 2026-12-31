@@ -875,15 +875,10 @@ impl Vocabulary {
             return self.color_utility(utility, P::Background, value);
         }
         if let Some(value) = body.strip_prefix("border-") {
-            if value.chars().all(|c| c.is_ascii_digit())
-                || value.starts_with('[') && value.ends_with("px]")
-            {
+            if is_border_width(value) {
                 return Err(border_width(utility));
             }
-            if ["t", "b", "l", "r", "s", "e", "x", "y"]
-                .iter()
-                .any(|side| value == *side || value.starts_with(&format!("{side}-")))
-            {
+            if is_border_side(value) {
                 return Err(format!(
                     "`{utility}`: a border is one colour on every side; per-side borders have no typed property"
                 ));
@@ -1127,6 +1122,18 @@ pub fn faded(color: Color, percent: u8) -> Color {
     Color::rgba(color.red, color.green, color.blue, u8::try_from(alpha).unwrap_or(u8::MAX))
 }
 
+/// Whether `border-<value>` asks for a width.
+fn is_border_width(value: &str) -> bool {
+    value.chars().all(|c| c.is_ascii_digit()) || value.starts_with('[') && value.ends_with("px]")
+}
+
+/// Whether `border-<value>` is about one side, or two.
+fn is_border_side(value: &str) -> bool {
+    ["t", "b", "l", "r", "s", "e", "x", "y"]
+        .iter()
+        .any(|side| value == *side || value.starts_with(&format!("{side}-")))
+}
+
 fn border_width(utility: &str) -> String {
     format!(
         "`{utility}`: border width has no typed property (a node's border is the host's own); the colour is `border-{{colour}}`"
@@ -1319,22 +1326,29 @@ fn known_classes(vocabulary: &Vocabulary) -> Vec<String> {
         known.push(format!("{prefix}-4"));
     }
     for name in vocabulary.tokens.keys() {
+        // Not every token of a namespace has a value the property takes:
+        // `--text-sm--line-height` is no font size.
+        let mut token = |property, class: String| {
+            if vocabulary.check_token(name, property).is_ok() {
+                known.push(class);
+            }
+        };
         if let Some(color) = name.strip_prefix("color-") {
-            known.extend([
-                format!("bg-{color}"),
-                format!("text-{color}"),
-                format!("border-{color}"),
-            ]);
+            token(StyleProperty::Background, format!("bg-{color}"));
+            token(StyleProperty::Foreground, format!("text-{color}"));
+            if !is_border_width(color) && !is_border_side(color) {
+                token(StyleProperty::BorderColor, format!("border-{color}"));
+            }
         } else if let Some(size) = name.strip_prefix("text-") {
-            known.push(format!("text-{size}"));
+            token(StyleProperty::FontSize, format!("text-{size}"));
         } else if let Some(weight) = name.strip_prefix("font-weight-") {
-            known.push(format!("font-{weight}"));
+            token(StyleProperty::FontWeight, format!("font-{weight}"));
         } else if let Some(radius) = name.strip_prefix("radius-") {
-            known.push(format!("rounded-{radius}"));
+            token(StyleProperty::BorderRadius, format!("rounded-{radius}"));
         } else if let Some(shadow) = name.strip_prefix("shadow-") {
-            known.push(format!("shadow-{shadow}"));
+            token(StyleProperty::Shadow, format!("shadow-{shadow}"));
         } else if let Some(family) = name.strip_prefix("font-") {
-            known.push(format!("font-{family}"));
+            token(StyleProperty::FontFamily, format!("font-{family}"));
         }
     }
     known.extend(vocabulary.utilities.keys().cloned());
