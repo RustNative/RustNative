@@ -161,40 +161,25 @@ supertrait, then remove its row (`--update`).
 | `rustnative_core::wire::WireKind` | enum | exhaustive | a wire format, read and written in full; the wire tests list each case, and the compiler tells them of a new one |
 | `rustnative_core::wire::WireWant` | enum | exhaustive | a wire format, read and written in full; the wire tests list each case, and the compiler tells them of a new one |
 | `rustnative_data::Conditions` | trait | pending |  |
-| `rustnative_data::ConflictPolicy` | enum | pending |  |
 | `rustnative_data::FieldValue` | trait | pending |  |
 | `rustnative_data::ImageDecoder` | trait | pending |  |
 | `rustnative_data::Interceptor` | trait | pending |  |
-| `rustnative_data::Kind` | enum | pending |  |
-| `rustnative_data::MachineProblem` | enum | pending |  |
 | `rustnative_data::MachineState` | trait | pending |  |
-| `rustnative_data::MutationError` | enum | pending |  |
-| `rustnative_data::NoValue` | enum | pending |  |
-| `rustnative_data::OperationState` | enum | pending |  |
-| `rustnative_data::Owner` | enum | pending |  |
-| `rustnative_data::QueryState` | enum | pending |  |
+| `rustnative_data::OperationState` | enum | exhaustive | closed by contract: a component shows every state (`C29`), and the compiler tells it of a new one |
+| `rustnative_data::Owner` | enum | exhaustive | who is signed in: a fallback for an unknown case would let somebody see what is another's |
+| `rustnative_data::QueryState` | enum | exhaustive | closed by contract: a component shows every state (`C29`), and the compiler tells it of a new one |
 | `rustnative_data::Row` | trait | pending |  |
-| `rustnative_data::Rule` | enum | pending |  |
-| `rustnative_data::Submission` | enum | pending |  |
-| `rustnative_data::SubmitError` | enum | pending |  |
+| `rustnative_data::Submission` | enum | exhaustive | closed by contract: a component shows every state (`C29`), and the compiler tells it of a new one |
 | `rustnative_data::document::Document` | trait | pending |  |
-| `rustnative_data::document::ExternalChange` | enum | pending |  |
 | `rustnative_data::forms::FieldValue` | trait | pending |  |
-| `rustnative_data::forms::Kind` | enum | pending |  |
-| `rustnative_data::forms::NoValue` | enum | pending |  |
-| `rustnative_data::forms::Rule` | enum | pending |  |
-| `rustnative_data::forms::Submission` | enum | pending |  |
-| `rustnative_data::forms::SubmitError` | enum | pending |  |
+| `rustnative_data::forms::Submission` | enum | exhaustive | closed by contract: a component shows every state (`C29`), and the compiler tells it of a new one |
 | `rustnative_data::http::Interceptor` | trait | pending |  |
 | `rustnative_data::image::ImageDecoder` | trait | pending |  |
-| `rustnative_data::list::ListChange` | enum | pending |  |
-| `rustnative_data::machine::MachineProblem` | enum | pending |  |
+| `rustnative_data::list::ListChange` | enum | exhaustive | closed: a list is changed by taking out, putting in and moving; who applies the steps must do each |
 | `rustnative_data::machine::MachineState` | trait | pending |  |
-| `rustnative_data::mutation::ConflictPolicy` | enum | pending |  |
-| `rustnative_data::mutation::MutationError` | enum | pending |  |
-| `rustnative_data::mutation::Owner` | enum | pending |  |
-| `rustnative_data::operation::OperationState` | enum | pending |  |
-| `rustnative_data::query::QueryState` | enum | pending |  |
+| `rustnative_data::mutation::Owner` | enum | exhaustive | who is signed in: a fallback for an unknown case would let somebody see what is another's |
+| `rustnative_data::operation::OperationState` | enum | exhaustive | closed by contract: a component shows every state (`C29`), and the compiler tells it of a new one |
+| `rustnative_data::query::QueryState` | enum | exhaustive | closed by contract: a component shows every state (`C29`), and the compiler tells it of a new one |
 | `rustnative_data::table::Row` | trait | pending |  |
 | `rustnative_data::work::Conditions` | trait | pending |  |
 | `rustnative_drawlist::RasterTarget` | trait | pending |  |

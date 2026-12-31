@@ -40,6 +40,7 @@ pub trait MachineState: Clone + PartialEq + fmt::Debug + 'static {
 /// Something wrong with a machine's declared transitions; see
 /// [`StateMachine::check`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MachineProblem {
     /// No path of transitions leads from the initial state to this one.
     Unreachable {

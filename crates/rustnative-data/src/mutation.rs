@@ -550,6 +550,7 @@ pub struct Waiting {
 
 /// Why the server did not accept a mutation.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum MutationError {
     /// It will never be accepted as it is.
     Rejected(String),
@@ -587,6 +588,7 @@ pub enum MutationError {
 
 /// How a conflict with the server's version is resolved.
 #[derive(Clone, Copy)]
+#[non_exhaustive]
 pub enum ConflictPolicy {
     /// The server's version stands: the mutation is dropped and rolled back.
     ServerWins,

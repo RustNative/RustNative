@@ -139,6 +139,7 @@ impl From<io::Error> for DocumentError {
 
 /// What changed on disk since the document was opened or saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ExternalChange {
     /// Nothing.
     None,

@@ -45,6 +45,7 @@ mod rules;
 
 /// The type a field casts its raw text to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Kind {
     /// Any text.
     Text,
@@ -141,6 +142,7 @@ impl Field<bool> {
 
 /// A rule a field's value must satisfy.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum Rule {
     /// It must not be empty.
     Required,
@@ -221,6 +223,7 @@ struct Spec {
 
 /// Why [`Valid::get`] has no value for a field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NoValue {
     /// The schema does not have this field, so nothing checked it.
     NotInSchema(&'static str),
@@ -600,6 +603,7 @@ impl<'a> Form<'a> {
 
 /// Why a submission failed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum SubmitError {
     /// The server's storage refused it by this constraint.
     Constraint(String),
