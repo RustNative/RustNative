@@ -30,6 +30,11 @@ exclude_re = [
     # A term this deep is refused where the catalogues are read.
     'replace < with <= in Writer<.*>::term',
     'replace \+ with \* in Writer<.*>::term',
+    # The translator's `R<T>` is `Result<T, ()>`, which cargo-mutants does not know:
+    # it writes `R::new()`, `R::from(..)` and `R::from_iter(..)`, and none of them
+    # builds. It has no other value for such a function: only what stands in it is
+    # changed.
+    ' -> R<.* with R::',
 ]
 exclude_globs = ["**/tests/**", "**/device_tests/**", "examples/**", "fuzz/**"]
 timeout_multiplier = 3.0
