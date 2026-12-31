@@ -281,19 +281,19 @@ export function fixed(value, precision) {
   const view = new DataView(new ArrayBuffer(8));
   view.setFloat64(0, abs(value));
   const bits = view.getBigUint64(0);
-  const exponentBits = Number((bits >> 52n) & 0x7ffn);
+  const biased = Number((bits >> 52n) & 0x7ffn);
   let mantissa = bits & 0xfffffffffffffn;
   /** @type {any} */
   let exponent;
-  if (exponentBits === 0) { exponent = -1074; } else { mantissa |= 1n << 52n; exponent = exponentBits - 1075; }
+  if (biased === 0) { exponent = -1074; } else { mantissa |= 1n << 52n; exponent = biased - 1075; }
   // value = mantissa * 2^exponent; scaled = value * 10^precision.
   let numerator = mantissa * 10n ** BigInt(precision);
-  let denominator = 1n;
-  if (exponent >= 0) numerator <<= BigInt(exponent); else denominator <<= BigInt(-exponent);
-  let quotient = numerator / denominator;
-  const remainder = numerator % denominator;
-  const twice = remainder * 2n;
-  if (twice > denominator || (twice === denominator && (quotient & 1n) === 1n)) quotient += 1n;
+  let divisor = 1n;
+  if (exponent >= 0) numerator <<= BigInt(exponent); else divisor <<= BigInt(-exponent);
+  let quotient = numerator / divisor;
+  const rest = numerator % divisor;
+  const twice = rest * 2n;
+  if (twice > divisor || (twice === divisor && (quotient & 1n) === 1n)) quotient += 1n;
   let digits = quotient.toString();
   if (precision > 0) {
     digits = digits.padStart(precision + 1, "0");
