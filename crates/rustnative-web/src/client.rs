@@ -1765,8 +1765,9 @@ pub mod rt {
     pub struct Is<T: ?Sized>(core::marker::PhantomData<T>);
 
     impl<T: Copy> Is<T> {
+        /// Takes the place of [`Moved`]'s where the type is `Copy`, and does not
+        /// compile.
         #[allow(clippy::panic, reason = "it is said while the module compiles")]
-        #[allow(missing_docs, reason = "the one of `Moved`, for a type that is `Copy`")]
         pub const MOVED: () = panic!(
             "this type of a client module is `Copy`, and the translator does not see it: write \
              `#[derive(Copy)]` on it, by that name and in the module"
