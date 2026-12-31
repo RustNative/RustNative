@@ -22,6 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::context::{root_window, window_state};
 use super::harness::NativeHarness;
 use super::modal::Over;
+use super::test_support::{OtherProgram, behind_another_program, come_back, who_has_what};
 use super::util::{active_window, enable_window, focus_window, focused_window, wide};
 
 /// What a [`Field`] opens windows with, once it was rendered.
@@ -99,21 +100,24 @@ fn open(harness: &mut NativeHarness, requests: &Requests, parent: Option<WindowI
     opened
 }
 
-/// The window is the person's again, and the keyboard where it was.
-fn assert_back(harness: &NativeHarness, main: HWND, case: &str) {
+/// The window is the person's again, and the keyboard where it was, once they
+/// have come back to it.
+fn assert_back(harness: &mut NativeHarness, main: HWND, case: &str) {
     assert!(window_state(main).0, "{case}: the last is gone");
+    come_back(harness, main);
     let field = harness.expect_control(WindowId::PRIMARY, "field");
-    let active = active_window();
-    assert_eq!(focused_window(), field, "{case}: the keyboard; active {active:?}, main {main:?}");
+    let state = who_has_what();
+    assert_eq!(focused_window(), field, "{case}: the keyboard; {state}, main {main:?}");
 }
 
 /// Catches: a window that a person can use while a dialog is still over it,
 /// as the first to close gave it back.
 #[test]
 fn native_two_dialogs_give_the_window_back_with_the_last() {
-    for newest_first in [true, false] {
+    for (newest_first, behind) in [(true, false), (false, false), (true, true), (false, true)] {
         with_field(|harness, requests, main| {
-            let case = format!("newest first: {newest_first}");
+            let _other = behind.then(OtherProgram::new);
+            let case = format!("newest first: {newest_first}, behind another: {behind}");
             let mut open = [(); 2].map(|()| open(harness, requests, Some(WindowId::PRIMARY)));
             if newest_first {
                 open.reverse();
@@ -161,10 +165,13 @@ impl SystemDialog {
 
     /// Goes on until it is the active window, as it is when a person answers
     /// it.
-    fn wait_until_active(&self, main: HWND, case: &str) {
+    fn wait_until_active(&self, harness: &mut NativeHarness, main: HWND, case: &str) {
         let limit = Instant::now() + Duration::from_secs(3);
         let is_active = || active_window() == self.hwnd;
-        NativeHarness::pump_until(false, || is_active() || Instant::now() >= limit);
+        NativeHarness::pump_until(false, || {
+            is_active() || behind_another_program() || Instant::now() >= limit
+        });
+        come_back(harness, self.hwnd);
         let keyboard = focused_window();
         let there = format!("the keyboard: {keyboard:?}, main: {main:?}");
         assert_eq!(active_window(), self.hwnd, "{case}: the box; {there}");
@@ -187,11 +194,13 @@ impl SystemDialog {
 fn native_a_dialog_of_the_system_and_one_of_ours_give_the_window_back_with_the_last() {
     // One that is not counted is known only where it was open first.
     for (counted, system_first) in [(true, true), (true, false), (false, true)] {
-        for system_ends_first in [true, false] {
+        let ends = [(true, false), (false, false), (true, true), (false, true)];
+        for (system_ends_first, behind) in ends {
             with_field(|harness, requests, main| {
+                let _other = behind.then(OtherProgram::new);
                 let case = format!(
                     "counted: {counted}, the system's opens first: {system_first}, \
-                     and closes first: {system_ends_first}"
+                     and closes first: {system_ends_first}, behind another: {behind}"
                 );
                 let parent = Some(WindowId::PRIMARY);
                 let (system, ours) = if system_first {
@@ -212,7 +221,7 @@ fn native_a_dialog_of_the_system_and_one_of_ours_give_the_window_back_with_the_l
                     harness.request_close(ours);
                     assert!(!window_state(main).0, "{case}: the system's is still open");
                     assert_ne!(active_window(), main, "{case}: the active one");
-                    system.wait_until_active(main, &case);
+                    system.wait_until_active(harness, main, &case);
                     system.close(harness);
                 }
                 assert_back(harness, main, &case);

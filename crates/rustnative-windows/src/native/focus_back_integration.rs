@@ -21,7 +21,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::context::{root_window, with_runtime};
 use super::harness::NativeHarness;
 use super::input::sync_focus;
-use super::test_support::TestWindow;
+use super::test_support::{
+    OtherProgram, TestWindow, behind_another_program, come_back, who_has_what,
+};
 use super::util::{active_window, focus_window, focused_window};
 
 const FIELDS: [&str; 3] = ["first", "second", "third"];
@@ -197,13 +199,14 @@ fn dialog(owner: HWND) -> HWND {
     if over == owner { std::ptr::null_mut() } else { over }
 }
 
-/// Closes what is over `owner`, as a person does, and goes on until `owner`
-/// can be used again.
+/// Closes what is over `owner`, as a person does, and goes on until they have
+/// come back to `owner`.
 fn close(harness: &mut NativeHarness, by_host: bool, owner: HWND) {
     // SAFETY: a live window, or one that just closed; plain values.
     unsafe { PostMessageW(dialog(owner), WM_CLOSE, 0, 0) };
     NativeHarness::pump_until(by_host, || super::uia::reachable(owner).enabled);
     harness.pump();
+    come_back(harness, owner);
 }
 
 /// [`open`] for a dialog whose loop runs inside the key's callback, closed
@@ -234,26 +237,34 @@ fn open_and_close(harness: &mut NativeHarness, by_host: bool, key: u16) {
     NativeHarness::pump_until(by_host, || closer.is_finished());
     assert!(closer.join().expect("the closer"), "it opened and closed");
     // One of another thread is gone only after the window can be used.
-    NativeHarness::pump_until(by_host, || root_window(focused_window()) as usize == owner);
+    let owner = owner as HWND;
+    NativeHarness::pump_until(by_host, || {
+        root_window(focused_window()) == owner
+            || dialog(owner).is_null() && behind_another_program()
+    });
     harness.pump();
+    come_back(harness, owner);
 }
 
 /// Catches: the keyboard on the window itself after a dialog, so that a
-/// person starts again at the first field.
-// U51k review 6.
+/// person starts again at the first field, also where they come back to the
+/// program only later: another was in front as the dialog closed.
+// U51k review 6; red on CI, where another program most likely has a window.
 #[test]
 fn native_the_keyboard_is_back_where_it_was_after_any_dialog() {
     for (what, key) in DIALOGS {
-        for by_host in [false, true] {
-            let case = format!("{what}, in a host's loop: {by_host}");
+        for (by_host, behind) in [(false, false), (true, false), (false, true), (true, true)] {
+            let case = format!("{what}, in a host's loop: {by_host}, behind another: {behind}");
             with_form(|harness, shared| {
+                let _other = behind.then(OtherProgram::new);
                 if key == VK_F4 {
                     let at = focused_window();
                     harness.post(at, WM_KEYDOWN, usize::from(key), 0);
                 } else {
                     open_and_close(harness, by_host, key);
                 }
-                assert_eq!(keyboard(harness, WindowId::PRIMARY), Some("second"), "{case}");
+                let at = keyboard(harness, WindowId::PRIMARY);
+                assert_eq!(at, Some("second"), "{case}: {}", who_has_what());
                 assert_eq!(gained(shared), ["second"], "{case}: told once");
                 harness.post(focused_window(), WM_CHAR, usize::from(b'a'), 0);
                 let heard = shared.heard.borrow();
@@ -268,21 +279,32 @@ fn native_the_keyboard_is_back_where_it_was_after_any_dialog() {
 /// over the first overwrites.
 #[test]
 fn native_a_dialog_over_a_dialog_gives_the_keyboard_back_in_each() {
-    with_form(|harness, _| {
-        let main = harness.hwnd(WindowId::PRIMARY);
-        open(false, VK_F1);
-        harness.pump();
-        let over = harness.live_window_ids().into_iter().find(|id| *id != WindowId::PRIMARY);
-        let over = over.expect("the dialog");
-        focus_window(harness.expect_control(over, "third"));
-        harness.pump();
-        for key in [VK_F2, VK_F3] {
-            open_and_close(harness, false, key);
-            assert_eq!(keyboard(harness, over), Some("third"), "in the dialog");
-        }
-        close(harness, false, main);
-        assert_eq!(keyboard(harness, WindowId::PRIMARY), Some("second"), "in the window");
-    });
+    for behind in [false, true] {
+        with_form(|harness, _| {
+            let _other = behind.then(OtherProgram::new);
+            let main = harness.hwnd(WindowId::PRIMARY);
+            open(false, VK_F1);
+            harness.pump();
+            let over = harness.live_window_ids().into_iter().find(|id| *id != WindowId::PRIMARY);
+            let over = over.expect("the dialog");
+            focus_window(harness.expect_control(over, "third"));
+            harness.pump();
+            for key in [VK_F2, VK_F3] {
+                open_and_close(harness, false, key);
+                let at = keyboard(harness, over);
+                let state = who_has_what();
+                assert_eq!(at, Some("third"), "in the dialog, behind another: {behind}: {state}");
+            }
+            close(harness, false, main);
+            let at = keyboard(harness, WindowId::PRIMARY);
+            assert_eq!(
+                at,
+                Some("second"),
+                "in the window, behind another: {behind}: {}",
+                who_has_what()
+            );
+        });
+    }
 }
 
 /// Catches: the keyboard given to a control that can no longer use it, and a
@@ -290,9 +312,11 @@ fn native_a_dialog_over_a_dialog_gives_the_keyboard_back_in_each() {
 #[test]
 fn native_a_control_lost_during_a_dialog_leaves_what_it_leaves_without_one() {
     for (command, lost) in LOST {
-        let next = |dialog_open: bool| {
+        let next = |dialog_open: bool, behind: bool| {
             let mut next = None;
+            let case = format!("{lost:?}, dialog: {dialog_open}, behind another: {behind}");
             with_form(|harness, shared| {
+                let _other = behind.then(OtherProgram::new);
                 let main = harness.hwnd(WindowId::PRIMARY);
                 if dialog_open {
                     open(false, VK_F1);
@@ -305,16 +329,19 @@ fn native_a_control_lost_during_a_dialog_leaves_what_it_leaves_without_one() {
                 if dialog_open {
                     close(harness, false, main);
                 }
-                assert_eq!(focused_window(), main, "{lost:?}, dialog: {dialog_open}");
-                assert_eq!(gained(shared), [""; 0], "{lost:?}, dialog: {dialog_open}");
+                assert_eq!(focused_window(), main, "{case}: {}", who_has_what());
+                assert_eq!(gained(shared), [""; 0], "{case}");
                 harness.press_key(WindowId::PRIMARY, u32::from(VK_TAB));
                 next = keyboard(harness, WindowId::PRIMARY);
             });
             next
         };
-        assert_eq!(next(true), next(false), "{lost:?}");
+        let without = next(false, false);
+        for behind in [false, true] {
+            assert_eq!(next(true, behind), without, "{lost:?}, behind another: {behind}");
+        }
         if lost == Second::Gone {
-            assert_eq!(next(true), Some("third"), "its neighbour");
+            assert_eq!(without, Some("third"), "its neighbour");
         }
     }
 }

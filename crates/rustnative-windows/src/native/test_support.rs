@@ -26,12 +26,18 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::System::StationsAndDesktops::GetThreadDesktop;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_MESSAGE, RegisterClassW,
-    WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDNEXT, GW_OWNER,
+    GetForegroundWindow, GetMessageW, GetTopWindow, GetWindow, GetWindowThreadProcessId,
+    HWND_MESSAGE, IsWindowVisible, MSG, PostThreadMessageW, RegisterClassW, WM_QUIT, WNDCLASSW,
+    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
-use super::util::{module_instance, wide};
+use super::harness::NativeHarness;
+use super::util::{active_window, focused_window, module_instance, wide};
 
 static CLASS_COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -179,6 +185,113 @@ impl Drop for TestWindow {
         unsafe {
             DestroyWindow(self.hwnd);
         }
+    }
+}
+
+/// A window that is not this thread's, as another program's are: while one is
+/// there, a dialog of this thread that closes leaves the thread without an
+/// active window, unless the program is in front. So it most likely is on
+/// CI's runner.
+///
+/// Not measured: this program in front, and another one's window right behind
+/// it. None is ever in front on a desktop that is not shown (`OWED.md`).
+///
+/// Made while a harness is, which holds the lock.
+pub(crate) struct OtherProgram {
+    thread: Option<std::thread::JoinHandle<()>>,
+    id: u32,
+}
+
+impl OtherProgram {
+    pub(crate) fn new() -> Self {
+        let (tell, told) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let class = wide("STATIC");
+            // SAFETY: a class of the system's and a text that outlive the
+            // call; the window goes with this thread.
+            let hwnd = unsafe {
+                let (none, no_menu) = (std::ptr::null_mut(), std::ptr::null_mut());
+                let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+                let (text, nothing) = (class.as_ptr(), std::ptr::null());
+                CreateWindowExW(0, text, text, style, 0, 0, 400, 300, none, no_menu, none, nothing)
+            };
+            assert!(!hwnd.is_null(), "a window of another thread");
+            // SAFETY: no arguments.
+            tell.send(unsafe { GetCurrentThreadId() }).expect("the test waits");
+            let mut message = MSG::default();
+            // SAFETY: a writable message; this thread's windows have the
+            // system's own procedures.
+            while unsafe { GetMessageW(&raw mut message, std::ptr::null_mut(), 0, 0) } > 0 {
+                // SAFETY: a message just taken off this thread's queue.
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::DispatchMessageW(
+                        &raw const message,
+                    )
+                };
+            }
+        });
+        let id = told.recv().expect("the window is there");
+        assert!(another_program_shows(), "it shows");
+        Self { thread: Some(thread), id }
+    }
+}
+
+impl Drop for OtherProgram {
+    fn drop(&mut self) {
+        // SAFETY: plain values; the thread has a queue, as it has a window.
+        unsafe { PostThreadMessageW(self.id, WM_QUIT, 0, 0) };
+        let ended = self.thread.take().map(std::thread::JoinHandle::join);
+        assert!(!matches!(ended, Some(Err(_))) || std::thread::panicking(), "it went on");
+    }
+}
+
+/// Whether a window over nothing, and not of this thread, shows here.
+fn another_program_shows() -> bool {
+    // SAFETY: no arguments but null, the desktop.
+    let mut at = unsafe { GetTopWindow(std::ptr::null_mut()) };
+    // SAFETY: any handle values; one that is none is answered with null.
+    unsafe {
+        while !at.is_null() {
+            let thread = GetWindowThreadProcessId(at, std::ptr::null_mut());
+            let over = GetWindow(at, GW_OWNER);
+            if thread != GetCurrentThreadId() && over.is_null() && IsWindowVisible(at) != 0 {
+                return true;
+            }
+            at = GetWindow(at, GW_HWNDNEXT);
+        }
+    }
+    false
+}
+
+/// Whether this thread has no active window and another program's window shows,
+/// which is reason enough for it.
+pub(crate) fn behind_another_program() -> bool {
+    active_window().is_null() && another_program_shows()
+}
+
+/// Which window has what, for the message of a test that is red on a machine
+/// nobody can look at.
+pub(crate) fn who_has_what() -> String {
+    // SAFETY: no arguments, and this thread; neither handle is to be closed.
+    let (front, desktop) =
+        unsafe { (GetForegroundWindow(), GetThreadDesktop(GetCurrentThreadId())) };
+    format!(
+        "in front {front:?}, active {:?}, the keyboard {:?}, another program's window shows: {}, \
+         desktop {:?}",
+        active_window(),
+        focused_window(),
+        another_program_shows(),
+        super::harness::station_name(desktop).ok(),
+    )
+}
+
+/// Comes back to `window` as a person does, if this program is behind another:
+/// Windows makes the window active and gives it the keyboard.
+pub(crate) fn come_back(harness: &mut NativeHarness, window: HWND) {
+    if behind_another_program() {
+        // SAFETY: a live window.
+        unsafe { SetActiveWindow(window) };
+        harness.pump();
     }
 }
 

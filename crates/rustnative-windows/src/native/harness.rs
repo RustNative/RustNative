@@ -393,7 +393,8 @@ impl NativeHarness {
             let step = handle_message(&message).expect("pumping must not fail");
             assert_ne!(step, LoopStep::Quit, "the application goes on");
         }
-        panic!("it did not come about within {MAX_MESSAGES_PER_PUMP} messages");
+        let state = super::test_support::who_has_what();
+        panic!("it did not come about within {MAX_MESSAGES_PER_PUMP} messages: {state}");
     }
 
     /// Whether a live window has deferred work or a resume outstanding: its
