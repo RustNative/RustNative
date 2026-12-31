@@ -9,8 +9,10 @@ Reads what cargo-mutants wrote: `mutants.json`, every mutant it was to test,
 and `caught.txt`, `missed.txt`, `timeout.txt` and `unviable.txt`, a line for
 each by how it ended. Several directories are the parts of one run, and
 `--parts` says how many there have to be. The score is the share that the tests
-noticed, of those that built: a mutant whose tests hang was noticed. Prints a
-Markdown table row, how many mutants were not reached, and the missed ones.
+noticed, of those that built: a mutant whose tests hang was noticed. So was one
+that ran out of the memory `mutants.sh` gives a test program; how many did is
+told beside it. Prints a Markdown table row, how many mutants were not reached,
+and the missed ones.
 Fails when one was not reached: half a run has no score. Fails too where the
 machine broke, for a full disk ends a build or a test like a mutant does: when
 a log in `log/` says so, and when most of ten or more did not build. With
@@ -30,11 +32,14 @@ ENDS = ("caught", "missed", "timeout", "unviable")
 # disk itself tells nothing afterwards: cargo-mutants has removed its copy.
 BROKE = re.compile(r"No space left on device|ld terminated with signal|[/`]rustc[ `].*\(signal: 9\b")
 
+# What a test program says that asked for more memory than it gets.
+FULL = re.compile(r"memory allocation of \d+ bytes failed|Cannot allocate memory")
+
 
 def judge(name, directories, least=None, none_missed=False, parts=None):
     """(the lines to print, whether the run passes)"""
     found = {end: [] for end in ENDS}
-    planned, silent, broke = 0, 0, []
+    planned, silent, full, broke = 0, 0, 0, []
     for directory in directories:
         for end in ENDS:
             path = directory / f"{end}.txt"
@@ -46,7 +51,9 @@ def judge(name, directories, least=None, none_missed=False, parts=None):
         else:
             silent += 1
         for log in sorted(directory.glob("log/*.log")):
-            if BROKE.search(log.read_text(encoding="utf-8", errors="replace")):
+            said = log.read_text(encoding="utf-8", errors="replace")
+            full += bool(FULL.search(said))
+            if BROKE.search(said):
                 broke.append(log.name)
     silent += max(0, (parts or 0) - len(directories))
     unreached = planned - sum(len(lines) for lines in found.values())
@@ -55,7 +62,7 @@ def judge(name, directories, least=None, none_missed=False, parts=None):
     counts = " | ".join(f"{len(found[end])} {end}" for end in ENDS)
     score = f"{100 * noticed / tested:.1f} %" if tested else "no score"
     bar = f", at least {least} %" if least else ""
-    lines = [f"| {name} | {counts} | {unreached} not reached | {score}{bar} |"]
+    lines = [f"| {name} | {counts} | {full} out of memory | {unreached} not reached | {score}{bar} |"]
     wrong = []
     if silent:
         wrong.append(f"{silent} of its parts left no result")
@@ -91,7 +98,7 @@ def self_test():
             return judge("canary", [part(pathlib.Path(folder) / "a", planned, **ends)], least, none_missed)
 
     lines, passed = run(12, 90, caught=8, timeout=1, missed=1, unviable=2)
-    row = "| canary | 8 caught | 1 missed | 1 timeout | 2 unviable | 0 not reached | 90.0 %, at least 90 % |"
+    row = "| canary | 8 caught | 1 missed | 1 timeout | 2 unviable | 0 out of memory | 0 not reached | 90.0 %, at least 90 % |"
     assert passed and lines[0] == row, lines
     # Planted: each must fail.
     lines, passed = run(10, 90, caught=8, missed=2)
@@ -119,6 +126,14 @@ def self_test():
             (directory / "log").mkdir()
             (directory / "log/a.log").write_text(f"before\n{said}\nafter\n", encoding="utf-8")
             assert judge("canary", [directory])[1] != broken, said
+    for said in ("memory allocation of 4294967296 bytes failed", "Os { code: 12, message: \"Cannot allocate memory\" }"):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = part(pathlib.Path(folder) / "a", 2, caught=2)
+            (directory / "log").mkdir()
+            (directory / "log/a.log").write_text(f"before\n{said}\n{said}\n", encoding="utf-8")
+            (directory / "log/b.log").write_text("test a ... FAILED\n", encoding="utf-8")
+            lines, passed = judge("canary", [directory])
+            assert passed and "2 caught" in lines[0] and "| 1 out of memory |" in lines[0], lines
     # Without a bar the score is told, and half a run still has none.
     assert run(10, caught=1, missed=9)[1] and not run(20, caught=10)[1]
     assert run(10, none_missed=True, caught=9, timeout=1)[1]

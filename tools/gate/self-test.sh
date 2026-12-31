@@ -170,7 +170,7 @@ echo "limit $1"; shift
 exit "${ENDS:-$code}"
 FAKE
     fake "$at" cargo-mutants <<'FAKE'
-echo "asked: $*, with ${RUSTFLAGS-no flags}"
+echo "asked: $*, with ${RUSTFLAGS-no flags}, by ${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER-nothing}"
 [ -n "${PLANNED:-}" ] || exit "$CODE"
 mkdir -p mutants/mutants.out
 echo "$PLANNED" > mutants/mutants.out/mutants.json
@@ -191,6 +191,11 @@ FAKE
         fail "mutants.sh: not the tests it was asked for: $said"
     said="$(RUSTFLAGS="-D warnings" part '[{}]' 0)" && [[ "$said" == *"with no flags"* ]] ||
         fail "mutants.sh: a warning keeps a mutant from the tests: $said"
+    if [ "$(uname -sm)" = "Linux x86_64" ]; then
+        [[ "$said" == *"by prlimit --data="* ]] || fail "mutants.sh: a mutant may fill the memory: $said"
+        # What it asks for is not only accepted: a program that keeps all ends.
+        prlimit --data=268435456 "$python" -I -c 'bytearray(1 << 29)' 2> /dev/null && fail "prlimit limits nothing here"
+    fi
     grep -q '^| a 0/2 | 1 caught' "$at/run/summary" || fail "mutants.sh: nothing in the summary"
     said="$(part '[{},{}]' 2)" && [[ "$said" == *"missed: src/lib.rs:2:1"* ]] || fail "mutants.sh: does not tell a miss: $said"
     part '[{},{}]' 2 "" 1 > /dev/null && fail "mutants.sh: is green over a miss"

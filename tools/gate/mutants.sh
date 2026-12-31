@@ -34,6 +34,15 @@ unset RUSTFLAGS
 # Each mutant is one changed line of a package built before (rust-cache turns
 # this off), and nobody debugs it.
 export CARGO_INCREMENTAL=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+# A mutant can go on for ever and keep all it makes. That filled the runner's
+# memory before the test's time was up, and the runner went, with its part. So a
+# test program gets 4 GB: past that it fails, and the mutant is caught. The tests
+# run under the same limit without a mutant first, and a run where they fail then
+# is none. It counts what a program may write to, not the address space that Node
+# reserves.
+if [ "$(uname -sm)" = "Linux x86_64" ]; then
+    export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="prlimit --data=4294967296"
+fi
 
 # Not through `cargo`, which would end at the signal, before its command does.
 # In turns: the parts end at about the same time.
