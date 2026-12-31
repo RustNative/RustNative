@@ -21,11 +21,12 @@ use rustnative_core::{CalendarDate, Control, DrawList, RectF};
 use windows_sys::Win32::Foundation::{HWND, SYSTEMTIME};
 use windows_sys::Win32::System::SystemServices::{SS_ETCHEDHORZ, SS_NOPREFIX, SS_NOTIFY};
 use windows_sys::Win32::UI::Controls::{
-    DTM_GETSYSTEMTIME, DTM_SETSYSTEMTIME, EM_GETMODIFY, EM_GETSEL, EM_SCROLLCARET, EM_SETREADONLY,
-    EM_SETSEL, GDT_VALID, ICC_BAR_CLASSES, ICC_DATE_CLASSES, ICC_LINK_CLASS, ICC_PROGRESS_CLASS,
-    ICC_UPDOWN_CLASS, INITCOMMONCONTROLSEX, InitCommonControlsEx, PBM_SETMARQUEE, PBM_SETPOS,
-    PBS_MARQUEE, PBS_SMOOTH, TBM_SETPOS, TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBS_HORZ, TBS_NOTICKS,
-    UDM_SETBUDDY, UDM_SETRANGE32, UDS_ALIGNRIGHT, UDS_ARROWKEYS, UDS_NOTHOUSANDS, UDS_SETBUDDYINT,
+    DTM_GETSYSTEMTIME, DTM_SETSYSTEMTIME, EM_GETMODIFY, EM_GETSEL, EM_SCROLLCARET, EM_SETLIMITTEXT,
+    EM_SETREADONLY, EM_SETSEL, GDT_VALID, ICC_BAR_CLASSES, ICC_DATE_CLASSES, ICC_LINK_CLASS,
+    ICC_PROGRESS_CLASS, ICC_UPDOWN_CLASS, INITCOMMONCONTROLSEX, InitCommonControlsEx,
+    PBM_SETMARQUEE, PBM_SETPOS, PBS_MARQUEE, PBS_SMOOTH, TBM_SETPOS, TBM_SETRANGEMAX,
+    TBM_SETRANGEMIN, TBS_HORZ, TBS_NOTICKS, UDM_SETBUDDY, UDM_SETRANGE32, UDS_ALIGNRIGHT,
+    UDS_ARROWKEYS, UDS_NOTHOUSANDS, UDS_SETBUDDYINT,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -174,6 +175,15 @@ pub(crate) fn written_lines(hwnd: HWND) -> String {
     application_lines(&shown)
 }
 
+/// Lifts the limit of the field `hwnd` to the most that Windows' `EDIT` takes,
+/// which is no fewer than 0x7FFFFFFE characters. It comes with one for what a
+/// person types or pastes (32,767 characters by its documentation, and 30,000
+/// were counted), and drops the rest without a word. What a program writes has
+/// none.
+pub(crate) fn take_text_of_any_length(hwnd: HWND) {
+    send(hwnd, EM_SETLIMITTEXT, 0, 0);
+}
+
 fn write_text(hwnd: HWND, text: &str) {
     let text = wide(text);
     // SAFETY: a live window; NUL-terminated text alive for the call.
@@ -230,6 +240,9 @@ pub(crate) fn create(control: &Control, parent: HWND) -> Option<(HWND, Option<HW
         }
         (None, _) => return None,
     };
+    if class == "EDIT" {
+        take_text_of_any_length(hwnd);
+    }
     let companion = if let Control::Spinner { .. } = control {
         let updown = create_window(
             "msctls_updown32",

@@ -394,6 +394,9 @@ pub const PARTS: &[Part] = &[
             ask(
                 "on Windows and GTK a key pressed in an open list, calendar or menu is that one's alone",
             ),
+            ask(
+                "on Windows a text field takes text of any length: it stopped at some 30,000 characters",
+            ),
         ],
     },
     Part {

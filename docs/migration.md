@@ -450,6 +450,11 @@ The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
   On Windows it ran commands and dialogs' keys as well, and the component heard it;
   on GTK the component heard its release. Listen to what was chosen
   (`Event::SelectionChanged`, `Event::DateChanged`).
+- **On Windows, a text field** takes typed and pasted text of any length. It took
+  some 30,000 characters and dropped the rest without a word. Give an answer that
+  must be short a limit in your own check. (On GTK a field of one line holds no
+  more than 65,534 bytes, also of what the application sets: longer text needs a
+  field of several lines.)
 
 ### Windows and the application's end
 

@@ -55,6 +55,8 @@ mod inspect_integration;
 #[cfg(test)]
 mod integration;
 mod lifecycle;
+#[cfg(test)]
+mod long_text_integration;
 mod measure;
 mod memory_watch;
 mod menu;

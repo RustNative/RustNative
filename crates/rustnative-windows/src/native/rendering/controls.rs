@@ -461,6 +461,9 @@ fn create_simple(
             null(),
         )
     };
+    if node.kind == NodeKind::TextInput {
+        native_controls::take_text_of_any_length(hwnd);
+    }
     adopt(registry, node, hwnd, wrap, class_name)
 }
 

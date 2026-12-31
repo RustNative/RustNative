@@ -232,3 +232,31 @@ fn enter_in_a_fields_menu_chooses_the_entry_and_confirms_nothing() {
         assert_eq!(heard.take()[..1], ["confirm"], "the next one is the dialog's");
     });
 }
+
+// The hosts, second pass, 3: GTK keeps no more than 65,535 bytes in a field of
+// one line; one of several has no limit.
+#[test]
+fn a_field_of_several_lines_takes_text_of_any_length() {
+    on_gtk(|| {
+        for (key, given, kept) in [("line", 70_000, 65_534), ("lines", 200_000, 200_000)] {
+            let text = "a".repeat(given);
+            let field: gtk::Widget = if key == "line" {
+                let field = gtk::Entry::new();
+                field.set_text(&text);
+                field.upcast()
+            } else {
+                let field = gtk::TextView::new();
+                field.buffer().set_text(&text);
+                field.upcast()
+            };
+            let holds = field.downcast_ref::<gtk::Entry>().map_or_else(
+                || {
+                    let buffer = field.downcast_ref::<gtk::TextView>().expect("a text").buffer();
+                    buffer.char_count()
+                },
+                |field| i32::from(field.text_length()),
+            );
+            assert_eq!(usize::try_from(holds), Ok(kept), "`{key}`");
+        }
+    });
+}
