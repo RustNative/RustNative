@@ -71,6 +71,10 @@ fn a_refused_address_is_told_to_the_developer_once_and_not_quoted() {
 
     let hostile = vec!["javascript:alert('secret')", "java\tscript:alert('secret')", "/fine"];
     let lines = logged(hostile);
+    if !cfg!(debug_assertions) {
+        assert_eq!(lines, [""; 0], "an optimized build tells nobody");
+        return;
+    }
     assert_eq!(lines.len(), 3, "the form and two links, each once: {lines:?}");
     for (place, reason) in [
         ("the form \"send\"", "\"javascript\""),

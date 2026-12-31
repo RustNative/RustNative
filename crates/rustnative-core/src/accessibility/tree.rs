@@ -734,7 +734,9 @@ mod tests {
             tree.update(&snapshot, &diff);
             let visits = crate::perf::take_visits();
             assert!(visits <= 8 * (ROWS + 1), "{visits} with {left} of {ROWS} rows left");
-            assert!(visits >= ROWS - left, "each row taken out is counted: {visits}");
+            // An optimized build counts nothing.
+            let counted = !cfg!(debug_assertions) || visits >= ROWS - left;
+            assert!(counted, "each row taken out is counted: {visits}");
             assert_eq!(tree, AccessibilityTree::from_snapshot(&snapshot));
         }
     }

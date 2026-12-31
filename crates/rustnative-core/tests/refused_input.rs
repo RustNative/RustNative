@@ -73,6 +73,10 @@ fn the_run_that_speaks() {
 #[test]
 fn a_development_run_says_once_which_node_refused_which_input() {
     let said = said(Some("1"));
+    if !cfg!(debug_assertions) {
+        assert_eq!(said, [""; 0], "an optimized build tells nobody");
+        return;
+    }
     let about = |node: &str, input: &str| {
         said.iter().filter(|line| line.contains(&format!("{input} at `{node}`"))).count()
     };

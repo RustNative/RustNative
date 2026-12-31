@@ -869,7 +869,8 @@ mod tests {
             steps
         };
         let (few, many) = (steps(100), steps(1_000));
-        assert!(few >= 100, "counted: {few}");
+        // An optimized build counts nothing.
+        assert!(!cfg!(debug_assertions) || few >= 100, "counted: {few}");
         assert!(many <= few * 11, "ten times the regions: {few}, then {many}");
     }
 

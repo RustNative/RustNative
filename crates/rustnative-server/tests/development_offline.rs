@@ -77,6 +77,10 @@ async fn a_development_run_says_which_middleware_takes_a_page_out_of_offline_use
     unsafe { std::env::set_var("RUSTNATIVE_DEV", "1") };
     let (line, app_with) = (line!(), app().before(theme()));
     let lines = said(app_with).await;
+    if !cfg!(debug_assertions) {
+        assert_eq!(lines, [""; 0], "an optimized build tells nobody");
+        return;
+    }
     assert_eq!(lines.len(), 2, "once for each page: {lines:?}");
     assert!(lines[0].contains("/ is not") && lines[1].contains("/about is not"), "{lines:?}");
     for said in &lines {

@@ -113,8 +113,9 @@ The application receives it as `RUSTNATIVE_RESOURCE_<NAME>`, which
 
 ### Errors
 
-A development run is started with `RUSTNATIVE_DEV=1`. In that run, a
-component panic shows the panic message and where it happened. When the code
+A development run is started with `RUSTNATIVE_DEV=1`; a release build is never
+one, and says nothing meant for its developer, whatever the variable is set to.
+In that run, a component panic shows the panic message and where it happened. When the code
 was lowered from markup, the position is in the `.rsx` file, found through
 the source map the build writes (`rustnative_core::dev`).
 

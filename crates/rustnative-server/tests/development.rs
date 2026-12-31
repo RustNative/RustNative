@@ -1,6 +1,6 @@
 //! Development mode follows `rustnative dev`'s `RUSTNATIVE_DEV=1`, and only
-//! that value: a release server started with the variable set to anything
-//! else stays a release server (`L9-F20`). Its pages then say which build of
+//! that value: a server started with the variable set to anything else is no
+//! development server (`L9-F20`), and one built with optimization never is. Its pages then say which build of
 //! the run they are of. One test in its own process, because it sets the
 //! environment.
 
@@ -46,7 +46,7 @@ async fn answer(path: &str) -> (u16, String) {
 
 #[tokio::test]
 async fn only_rustnative_dev_1_turns_on_development_mode() {
-    for (value, dev) in [("0", false), ("", false), ("1", true)] {
+    for (value, dev) in [("0", false), ("", false), ("1", cfg!(debug_assertions))] {
         // SAFETY: this process's only test; nothing else reads the
         // environment while it changes.
         unsafe {

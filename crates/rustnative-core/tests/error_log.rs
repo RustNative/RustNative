@@ -198,6 +198,7 @@ fn a_development_run_says_once_that_a_keys_command_is_not_declared() {
         let said = String::from_utf8(output.stderr).unwrap();
         said.lines().filter(|line| line.contains("test.cancel")).count()
     };
-    assert_eq!(said("1"), 1);
+    // An optimized build is no development run, whatever is set.
+    assert_eq!(said("1"), usize::from(cfg!(debug_assertions)));
     assert_eq!(said("0"), 0, "the person who uses the application is told nothing");
 }

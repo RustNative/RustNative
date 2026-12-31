@@ -72,6 +72,10 @@ async fn a_development_run_says_what_of_a_handlers_headers_is_not_sent() {
     // while it changes.
     unsafe { std::env::set_var("RUSTNATIVE_DEV", "1") };
     let lines = said("/lost", lost).await;
+    if !cfg!(debug_assertions) {
+        assert_eq!(lines, [""; 0], "an optimized build tells nobody");
+        return;
+    }
     assert_eq!(lines.len(), 1, "{lines:?}");
     for (name, _) in lost {
         assert!(lines[0].contains(&format!(" {name}")), "{lines:?}");
