@@ -219,6 +219,12 @@ two sides, tested round trip against the JSON form (which is larger).
 
 ## Backends
 
+GTK, Android and the terminal answer the protocol too, over the same transport,
+each with its own objects: widgets, views, cells (`GtkInspect`, `AndroidInspect`,
+`TuiInspect`). They draw the overlay over the window, or into the cells. Their
+`lifetimes` are counts, without the most recent of each. Windows and headless in
+detail:
+
 | | Windows | Headless |
 |---|---|---|
 | Answers the protocol | yes (`native::inspect`, polled on the primary window's wake) | yes (`HeadlessInspect`, polled as it settles; `HeadlessApp::inspect`) |
@@ -230,11 +236,10 @@ two sides, tested round trip against the JSON form (which is larger).
 
 ## Owed
 
-- **Terminal and embedded backends** answer the protocol in reduced form: over
-  a side channel for the terminal, and over a probe or serial line through
-  `compact` for embedded. They are owed with their backends (Milestones 36 and
-  37). So are emitting the trace to existing embedded trace formats and
-  debugger kernel-awareness (`C92`).
+- **Embedded backends** answer in the reduced form, over a probe or a serial
+  line through `compact`. That is owed with the backend (Milestone 37). So are
+  emitting the trace to existing embedded trace formats and debugger
+  kernel-awareness (`C92`).
 - **Device recordings** with sensor inputs, replayed in the host-side simulator
   (`C88`), are owed with the device backends.
 - **Recorded services.** Only HTTP is recorded. Storage and clipboard

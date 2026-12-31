@@ -271,9 +271,12 @@ let client = LiveConnect::to("wss://live.example.com")
   (default 1,024) bounds how many a server holds, and a connection past it
   is closed — the page keeps its server-rendered content — while a
   reconnect to a held session always gets in. (The thread of a session just
-  let go or replaced may take some seconds to end, and is not counted.) Clicks, text, toggles,
-  values, and a virtual list's scrolled range travel; other events stay in
-  the browser.
+  let go or replaced may take some seconds to end, and is not counted.)
+  What travels back: clicks, text (what is being composed too, where a node
+  draws its own), toggles, values, choices, tabs, dates, a virtual list's
+  scrolled range, the keys of declared shortcuts, and accessibility actions.
+  The node in focus travels with the window's size. Other events stay in the
+  browser.
 - **Services.** A session renders with what `LiveServer::set_services` was
   given: the message catalogues above all, without which a message shows its
   key (`⟦id⟧`). Give it the `Services` the pages have
@@ -527,9 +530,12 @@ let client = LiveConnect::to("wss://live.example.com")
     safe area, the sizes of the watched nodes, the node in focus, and the
     person's colour scheme, motion, contrast and pointer). A page's `hello`
     says its language and direction, in which the session's tree begins;
-  - server to client: `welcome`, `tree`, `acknowledged` (events were
+  - server to client: `welcome`, `outdated` (the server does not speak the
+    client's version), `denied` (to a browser: the person may not see this),
+    `tree` (`dom` to a browser, with elements), `acknowledged` (events were
     applied and the tree is as it was), `watch` (the nodes to measure),
-    `caret` (where an editor that draws its own text draws it), and `drain`.
+    `caret` (where an editor that draws its own text draws it), `shortcuts`
+    (the keys that the enabled commands answer), and `drain`.
   - **Migration (layer-solidity U01).** `hello` lost `snapshot` and gained
     `secret` and `sealed`; `welcome` gained `secret`; `tree` and `dom`
     gained `sealed`; `drain`'s `snapshot` became `sealed`. A server never

@@ -42,7 +42,8 @@ application is scoped (`C16`):
 - **Application** scope: `Services`.
 - **Window** scope: provided by the window's root.
 - **Destination** scope: provided by a navigation entry's screen.
-- **Request** scope: arrives with the server (Milestone 49).
+- **Request** scope: on the server, `rustnative_server::RequestScope`
+  ([`server.md`](server.md)).
 
 A scoped value is dropped when its provider unmounts.
 
@@ -709,8 +710,3 @@ any query.
 
 - A hidden subtree's stream collection pauses (Milestone 54). A query's
   interval revalidation still runs while its only observers are hidden.
-- Request-scoped services and server-side validation with the shared
-  schema arrive with Milestone 49.
-- The progress component that shows an `Operation` arrives with
-  Milestone 48.
-- Mobile hosts' own background schedulers arrive with the other backends.

@@ -243,6 +243,16 @@ mod tests {
     }
 
     #[test]
+    fn an_escaped_quote_opens_no_string() {
+        for quote in ['\'', '"'] {
+            let text = format!(r"font-family: Foo\{quote}s; color: red");
+            let first = format!(r"font-family: Foo\{quote}s");
+            assert_eq!(split_top_level(&text, b';'), [first.as_str(), " color: red"]);
+            assert!(Scan::all(&text).errors.is_empty(), "{text}");
+        }
+    }
+
+    #[test]
     fn every_unbalanced_construct_is_an_error_spanned_to_it() {
         for (text, at) in [
             ("a: Foo's; b: c", 6),

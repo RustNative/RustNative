@@ -8,15 +8,18 @@ survived. Everything is JSON with serde's default shapes: an `Option` is
 ## The page
 
 A server-rendered page is ordinary HTML. When it has interactive subtrees,
-the end of `<body>` holds the page data and one module script, the runtime:
+the end of `<body>` holds the page data and a module script, the runtime. A page
+with a live subtree has a second one before it, `rn-live.<hash>.js`, marked
+`async`:
 
 ```html
 <script type="application/json" id="rn-data">{ "config": {…}, "islands": [ … ] }</script>
 <script type="module" src="/_rn/rn.<hash>.js" nonce="…"></script>
 ```
 
-A page with no interactive subtree has neither (selective attachment,
-`W-IS-1`). `<`, `>`, `&`, U+2028 and U+2029 in the data are JSON escapes, so
+A page with no interactive subtree has none of it (selective attachment,
+`W-IS-1`), unless the application can be installed: then every page has the data
+and the runtime ([`offline.md`](offline.md)). `<`, `>`, `&`, U+2028 and U+2029 in the data are JSON escapes, so
 nothing in it can end the element.
 
 `config`:
@@ -122,6 +125,8 @@ is served over `https`). A part of its page's route has the page's own address w
 | `dom` | server | `element` (the subtree's element), `rules` (the `(class, rule)` pairs it needs), `acknowledged` (the last event applied), `snapshot` (what `LiveApp::handoff` gives `Auto` mode's client module, `null` by default; never read back), `sealed` |
 | `acknowledged` | server | `acknowledged`, `snapshot`, `sealed`: events were applied and the subtree looks as it did. Here and in `dom`, `sealed` is absent while it is the one this connection was sent last, and `refused` has the numbers of events that were taken and given to no component |
 | `caret` | server | `target`, `area` (`[left, top, width, height]` in the node): where a node that draws its own text draws the text being typed. Sent when it changes, and again on every connection |
+| `watch` | server | `keys`: the nodes whose size a component reads, by element id without the scope. The browser tells their sizes in `host` |
+| `shortcuts` | server | `keys` (each a key and its modifiers: what the session's enabled commands answer; the browser keeps these from its own defaults and sends them as `key_down`), `given` (those of them that a dialog gives a command; absent when there are none). Sent when they change |
 | `drain` | server | `to`, `after_ms`, `sealed`, `acknowledged`, `refused` (as in `acknowledged`): this instance is going away. A part of a page (`_rn_live` in its address) takes only the server from `to`; an empty `to` is the same address |
 
 A `host` frame has the `viewport`, the `safe_area`, the `sizes` of the watched

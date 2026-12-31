@@ -283,8 +283,8 @@ embedded third party, or injected script.
 ## Verified, and where
 
 In headless Microsoft Edge: text composed with an input method arriving as
-`TextChanged` alone (U36, not run yet); Tab order across islands; pointer capture delivering moves
-and the release outside the node; client-side navigation keeping the
+`TextChanged` alone; Tab order across islands; pointer capture delivering
+moves and the release outside the node; client-side navigation keeping the
 runtime, with back and forward restoring each page's island state; a deep
 link with a typed query, with scripts off; lifecycle events (the test
 changes `document.visibilityState` itself, because a headless browser
@@ -292,6 +292,7 @@ never hides its page); storage, the clipboard with its permission granted,
 and HTTP; the capability answer (no Bluetooth or sensors) and the policy
 closing an undeclared feature. The same client logic runs natively and in
 Node with the same pointer, wheel, composition, and clipboard events and
-the same capability replies. Firefox and Safari are not available here;
-hardware-bound capabilities (Bluetooth, sensors, camera) are implemented
-and capability-answered, not exercised.
+the same capability replies. Of all this Firefox and Safari run only what is in
+the runtime's own tests (`tests/browser_runtime.rs`). Hardware-bound
+capabilities (Bluetooth, sensors, camera) are implemented and
+capability-answered, not exercised.

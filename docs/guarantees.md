@@ -2,10 +2,10 @@
 
 `PLAN.md` Milestone 41: every claim the framework makes is a guarantee with a
 named test, or it is not made. A backend is not called complete until it passes
-every row it can answer. The shipped backends are **Windows** and the
-**headless** reference backend, and the **Web** backend (Web milestones A–K),
-whose guarantees are in their own table below; the deferred native backends
-(Milestones 33–38 and 70) owe their own column.
+every row it can answer. The columns are for **Windows** and the **headless**
+reference backend, and the **Web** backend has its own table below. The shared
+suites run on Linux (GTK), on Android and in the terminal as well; those three
+owe a column of their own here.
 
 Suites written once and run on every backend live in
 `crates/rustnative-conformance`: `src/suites.rs` over the
@@ -42,8 +42,8 @@ Suites written once and run on every backend live in
 | **Layout conformance**: text scales 1.0/1.5/2.0 × pseudo-localized × mirrored; no clipping (each control on the screen: label, text input, checkbox, select, date picker, link, button; not yet radio, toggle, list box, spinner or multiline text), no overlap, nothing over its parent's padding, targets ≥ 24×24, all reachable by Tab in reading order; a scrolled list too. Each is seen whole when Tab reaches it | `rustnative-conformance/tests/layout_conformance.rs` | `the_reference_screen_fits_its_text_at_every_scale` (the system's own font metrics) |
 | **Accessibility in CI**: roles, names, states, relationships, focus order, live regions | the portable tree: `rustnative-headless` queries (`Query::role`, …) in `tests/portable_surface.rs` | through UI Automation: `native_uia_reads_names_types_relationships_and_positions`, `native_uia_patterns_round_trip_through_the_component`, `native_uia_virtual_elements_are_navigable_invokable_and_disconnected`, `native_uia_live_region_change_is_announced`, `native_uia_a_busy_live_region_is_announced_once_an_interval`; every pattern each native control kind promises, operated through UI Automation: `native_uia_every_native_kind_offers_what_it_promises`; actions refused behind a modal dialog, on a disabled or hidden control, and on a button its own click removed: `native_uia_actions_are_refused_out_of_reach`; focus order: `native_focus_traversal` |
 | **Everything interactive has a name** (L3-F46; U36): every library component in each state, and the example screens, at three widths | `rustnative-conformance/tests/a11y_lint.rs` | — (the lint reads the portable tree) |
-| **Composed text arrives once** (U36; not yet run on Android), in the node it was composed in, whatever focus does | `rustnative-core/tests/ime.rs` (random programs of steps and focus moves); `suites::input::composed_text_arrives_once`, `suites::input::a_focus_move_commits_what_was_composed` | same suites, from the backend's hand-over to core on; an installed input method is owed (`OWED.md`) |
-| **Tab goes on from where a removed node stood** (L5-F16; U36) | `rustnative-core/tests/focus_order.rs`; headless and the terminal have a test each | `tab_after_the_focused_row_was_deleted_goes_to_its_neighbour`; GTK has a test too (not run yet, `OWED.md`); Android uses the platform's own chain (owed) |
+| **Composed text arrives once** (U36), in the node it was composed in, whatever focus does | `rustnative-core/tests/ime.rs` (random programs of steps and focus moves); `suites::input::composed_text_arrives_once`, `suites::input::a_focus_move_commits_what_was_composed` | same suites, from the backend's hand-over to core on; an installed input method is owed (`OWED.md`) |
+| **Tab goes on from where a removed node stood** (L5-F16; U36) | `rustnative-core/tests/focus_order.rs`; headless and the terminal have a test each | `tab_after_the_focused_row_was_deleted_goes_to_its_neighbour`; GTK has a test too; Android uses the platform's own chain (owed) |
 | **A recorded pass with the host's own assistive technology** | n/a | — (**owed to a person**: `docs/conformance/windows-screen-reader-pass.md` is the checklist; no pass is claimed until one is recorded there) |
 | **The published comparison** | n/a | — (`docs/comparison/methodology.md`; the Windows column is measured by the tests above against `examples/reference-app`; the self-drawing and embedded-engine columns are **not yet measured**) |
 
@@ -51,7 +51,8 @@ Suites written once and run on every backend live in
 
 Browser suites run in headless Edge (or Chrome) through
 `rustnative-web-testing`; a machine without one skips them and says so.
-Firefox and Safari are not run.
+The runtime's own tests (`rustnative-web` `tests/browser_runtime.rs`) also run in
+Firefox and in Safari, in jobs of their own in CI.
 
 | Guarantee | Test |
 |---|---|

@@ -183,7 +183,8 @@ ServerApp::new()
 - A node's virtual elements — a chart's bars and cells — become a visually
   hidden tree of ARIA elements inside it, and the node a `figure`, so a
   screen reader reads a chart the way UI Automation, AT-SPI, and Android
-  expose it. Their actions are not yet delivered from the browser.
+  expose it. An action that an element declares reaches the component as an
+  `AccessibilityAction`, from a click and from the keyboard alike.
 
 The wire format between the server and the runtime is
 `docs/web/wire-format.md`.
@@ -293,4 +294,6 @@ rollback are in `docs/web/deploy.md`. The security model is
   protocol: clicks, typing, the accessibility tree, offline, throttling.
   `rustnative test --browser` runs the suites that need it.
 
-Only Chromium engines are tested; Firefox and Safari are not.
+The browser suites run in a Chromium engine. The runtime's own tests
+(`rustnative-web` `tests/browser_runtime.rs`) run in Firefox and in Safari too,
+each in a job of its own in CI.
