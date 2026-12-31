@@ -78,13 +78,29 @@ pub(crate) fn browser_of(executable: &Path) -> Option<&'static str> {
     }
 }
 
-/// The command that starts the server at `executable`, and its port.
+/// The command that starts the server at `executable`, and its port: 0 for one
+/// that takes a free port itself and says in its log which.
+///
+/// A port taken here to be let go is not free at once: a process that another
+/// thread starts at that moment holds it until its `exec`, and would be taken
+/// for the server. That is left for Safari's, which was not seen to take one.
 pub(crate) fn command(executable: &Path) -> Result<(Command, u16)> {
-    // Free now; the server binds it itself.
-    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?.port();
+    let port = if browser_of(executable) == Some("firefox") {
+        0
+    } else {
+        TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?.port()
+    };
     let mut command = Command::new(executable);
     command.args(["--port", &port.to_string()]).stdin(Stdio::null());
     Ok((command, port))
+}
+
+/// The port that geckodriver says in its log, `said`, that it listens on. A
+/// line is whole once it has ended.
+fn listening(said: &str) -> Option<u16> {
+    said.split_inclusive('\n')
+        .filter_map(|line| line.strip_suffix('\n')?.split_once("Listening on ")?.1.rsplit_once(':'))
+        .find_map(|(_, port)| port.trim_end().parse().ok())
 }
 
 /// `error`, of a server that did not start, with the end of what it wrote to
@@ -128,15 +144,31 @@ pub(crate) struct Driver {
 }
 
 impl Driver {
-    /// Waits for the server at `port` and opens a session of `browser`.
-    pub(crate) fn connect(port: u16, browser: &str, expired: &AtomicBool) -> Result<Self> {
+    /// Waits for the server at `port`, or at the one it says in the file `log`
+    /// if that is 0, and opens a session of `browser`.
+    pub(crate) fn connect(
+        port: u16,
+        log: &Path,
+        browser: &str,
+        expired: &AtomicBool,
+    ) -> Result<Self> {
         let deadline = Instant::now() + Duration::from_secs(30);
-        while TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err() {
+        let port = loop {
+            let port = match port {
+                0 => std::fs::read_to_string(log).ok().and_then(|said| listening(&said)),
+                port => Some(port),
+            };
+            match port {
+                Some(port) if TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok() => {
+                    break port;
+                }
+                _ => {}
+            }
             if expired.load(Ordering::Acquire) || Instant::now() > deadline {
                 return Err(Error::Timeout("the WebDriver server".into()));
             }
             std::thread::sleep(Duration::from_millis(50));
-        }
+        };
         let mut wanted = json!({ "browserName": browser });
         if browser == "firefox" {
             wanted["moz:firefoxOptions"] = json!({ "args": ["-headless"] });
@@ -536,12 +568,44 @@ mod tests {
         port
     }
 
+    // A browser in some 250 did not start (Firefox, 31 December 2026): the port
+    // that was taken for its driver and let go was held by a process that
+    // another test began, which was asked for the session.
+    #[test]
+    fn geckodriver_takes_its_port_itself_and_is_asked_where_it_says() {
+        let (command, port) = super::command(Path::new("/usr/bin/geckodriver")).unwrap();
+        assert_eq!(port, 0, "no port is let go for another to hold");
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["--port", "0"]);
+        let (command, port) = super::command(Path::new("/usr/bin/safaridriver")).unwrap();
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["--port", &*port.to_string()]);
+        assert_ne!(port, 0);
+
+        let log = std::env::temp_dir().join(format!("rn-geckodriver-{}.log", std::process::id()));
+        std::fs::write(&log, "").unwrap();
+        let driver = {
+            let log = log.clone();
+            std::thread::spawn(move || {
+                Driver::connect(0, &log, "firefox", &AtomicBool::new(false)).map(|it| it.port)
+            })
+        };
+        let port = server(Arc::default());
+        let line = format!("1767175804123\tgeckodriver\tINFO\tListening on 127.0.0.1:{port}");
+        // It may be read before all of it is written.
+        for length in 0..=line.len() {
+            assert_eq!(super::listening(&line.chars().take(length).collect::<String>()), None);
+        }
+        std::fs::write(&log, format!("a warning: 1\n{line}\n")).unwrap();
+        assert_eq!(driver.join().unwrap().unwrap(), port);
+        std::fs::remove_file(&log).unwrap();
+    }
+
     #[test]
     fn a_pages_steps_are_asked_of_a_webdriver_server() {
         let asked = Arc::default();
         let port = server(Arc::clone(&asked));
         let wait = Duration::from_secs(5);
-        let mut driver = Driver::connect(port, "firefox", &AtomicBool::new(false)).unwrap();
+        let mut driver =
+            Driver::connect(port, Path::new(""), "firefox", &AtomicBool::new(false)).unwrap();
         let version = driver.call(None, "Browser.getVersion", &json!({}), wait).unwrap();
         assert_eq!(version["product"], "firefox/9");
         let seven = driver.call(None, "Runtime.evaluate", &json!({ "expression": "3 + 4" }), wait);
@@ -594,7 +658,8 @@ mod tests {
         let asked = Arc::default();
         let port = server(Arc::clone(&asked));
         let wait = Duration::from_secs(5);
-        let mut driver = Driver::connect(port, "safari", &AtomicBool::new(false)).unwrap();
+        let mut driver =
+            Driver::connect(port, Path::new(""), "safari", &AtomicBool::new(false)).unwrap();
         let script = json!({ "expression": "3 + 4" });
         let seven = driver.call(None, "Runtime.evaluate", &script, wait).unwrap();
         assert_eq!(seven, json!({ "result": { "value": 7 } }));
@@ -614,7 +679,8 @@ mod tests {
         let asked: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
         let port = server(Arc::clone(&asked));
         let wait = Duration::from_secs(5);
-        let mut driver = Driver::connect(port, "firefox", &AtomicBool::new(false)).unwrap();
+        let mut driver =
+            Driver::connect(port, Path::new(""), "firefox", &AtomicBool::new(false)).unwrap();
         let mut scripts = |expression: &str| {
             asked.lock().unwrap().clear();
             let script = json!({ "expression": expression });
@@ -663,7 +729,8 @@ mod tests {
     fn statements_that_a_pages_policy_refuses_are_called_so() {
         let port = server(Arc::default());
         let wait = Duration::from_secs(5);
-        let mut driver = Driver::connect(port, "safari", &AtomicBool::new(false)).unwrap();
+        let mut driver =
+            Driver::connect(port, Path::new(""), "safari", &AtomicBool::new(false)).unwrap();
         let script = json!({ "expression": "a = 1; a" });
         let answer = driver.call(None, "Runtime.evaluate", &script, wait).unwrap();
         let said = answer["exceptionDetails"]["text"].as_str().unwrap();
@@ -677,7 +744,8 @@ mod tests {
         let asked = Arc::default();
         let port = server(Arc::clone(&asked));
         let wait = Duration::from_secs(5);
-        let mut driver = Driver::connect(port, "firefox", &AtomicBool::new(false)).unwrap();
+        let mut driver =
+            Driver::connect(port, Path::new(""), "firefox", &AtomicBool::new(false)).unwrap();
         for method in SERVED {
             assert!(serves(method));
             driver.call(None, method, &json!({}), wait).unwrap();

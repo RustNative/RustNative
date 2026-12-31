@@ -792,7 +792,7 @@ impl Browser {
         }
         let connected = match driven {
             Some(browser) => {
-                webdriver::Driver::connect(port, browser, &expired).map(Transport::WebDriver)
+                webdriver::Driver::connect(port, &said, browser, &expired).map(Transport::WebDriver)
             }
             None => Self::connect(&expired, &profile.join("DevToolsActivePort"))
                 .map(|socket| Transport::DevTools(Box::new(socket))),
