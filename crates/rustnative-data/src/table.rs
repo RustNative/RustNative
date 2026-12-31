@@ -39,6 +39,10 @@
 //! shortly before is lost: call [`LocalTable::flush`] on
 //! [`Lifecycle::Suspending`](rustnative_core::Lifecycle::Suspending) and
 //! [`Lifecycle::Terminating`](rustnative_core::Lifecycle::Terminating).
+//!
+//! A change that was refused counts from when it is saved, so it can replace a
+//! later one of another table to the same row. To empty a table, remove its
+//! rows, not its key in the store: a save still owed writes all of them again.
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
@@ -172,7 +176,7 @@ fn decode<T: Row>(bytes: &[u8]) -> Result<BTreeMap<String, T>, String> {
 }
 
 /// Saves what is owed when dropped: when the turn's task runs, or when it is
-/// dropped unrun because its component is gone.
+/// dropped unrun because the component tree is gone.
 struct EndOfTurn<T: Row>(Rc<Persist<T>>);
 
 impl<T: Row> Drop for EndOfTurn<T> {
@@ -184,7 +188,7 @@ impl<T: Row> Drop for EndOfTurn<T> {
 }
 
 /// Saves what is still owed when dropped: when the task that tries again is
-/// dropped before it could, because its component is gone.
+/// dropped before it could, because the component tree is gone.
 struct LastTry<T: Row>(Rc<Persist<T>>);
 
 impl<T: Row> Drop for LastTry<T> {

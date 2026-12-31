@@ -434,6 +434,9 @@ A `LocalTable<T>` is kept in memory, and in the state store if asked.
   component tree is dropped. `upsert` does not say whether the row was
   stored: call `flush()` where that matters, and on `Lifecycle::Suspending`
   and `Lifecycle::Terminating`, after which the system may end the process.
+  A change that was refused counts from when it is saved, so it can replace a
+  later one of another table to the same row. To empty a table, remove its rows,
+  not its key in the store: a save still owed writes all of them again.
 
 ## HTTP
 

@@ -435,6 +435,22 @@ fn a_table_whose_save_was_refused_is_saved_without_another_change() {
 }
 
 #[test]
+fn a_table_that_is_dropped_before_its_save_was_taken_is_saved_later() {
+    let (executor, mut tree, background) = host();
+    let store = Arc::new(BrokenStore::default());
+    let open =
+        || LocalTable::<Message>::persisted("inbox", store.clone(), "inbox", &background).unwrap();
+    let table = open();
+    *store.refuses.lock() = true;
+    table.upsert(message(1));
+    settle(&executor, &mut tree);
+    drop(table);
+    *store.refuses.lock() = false;
+    pass(&executor, &mut tree, 5);
+    assert_eq!(open().len(), 1);
+}
+
+#[test]
 fn a_table_that_waits_to_save_again_does_so_as_the_application_ends() {
     let (executor, mut tree, background) = host();
     let store = Arc::new(BrokenStore::default());
