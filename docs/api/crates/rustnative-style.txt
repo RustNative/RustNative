@@ -803,6 +803,10 @@ impl core::marker::Unpin for rustnative_style::sheet::StyleErrors
 impl core::marker::UnsafeUnpin for rustnative_style::sheet::StyleErrors
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::sheet::StyleErrors
 impl core::panic::unwind_safe::UnwindSafe for rustnative_style::sheet::StyleErrors
+pub mod rustnative_style::tokens
+pub fn rustnative_style::tokens::declaration_set(&[rustnative_style::model::ConditionalDeclaration], &[alloc::string::String], bool, &proc_macro2::TokenStream, &proc_macro2::TokenStream) -> proc_macro2::TokenStream
+pub fn rustnative_style::tokens::token_table(&rustnative_style::vocabulary::ProjectTheme, &proc_macro2::TokenStream) -> proc_macro2::TokenStream
+pub fn rustnative_style::tokens::value(&rustnative_style::model::StyleValue, &proc_macro2::TokenStream) -> proc_macro2::TokenStream
 pub mod rustnative_style::value
 pub const rustnative_style::value::MAX_NESTING: usize
 pub fn rustnative_style::value::function(&str) -> core::option::Option<(&str, &str)>

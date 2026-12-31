@@ -718,6 +718,8 @@ pub fn rustnative_sync::device::DeviceModel::to_resources(&self) -> alloc::colle
 pub fn rustnative_sync::device::decode<T: serde_core::de::DeserializeOwned>(&[u8]) -> core::result::Result<rustnative_sync::device::Versioned<T>, rustnative_sync::device::DeviceError>
 pub fn rustnative_sync::device::encode<T: serde_core::ser::Serialize>(&rustnative_sync::device::Versioned<T>) -> core::result::Result<alloc::vec::Vec<u8>, rustnative_sync::device::DeviceError>
 pub mod rustnative_sync::http
+pub mod rustnative_sync::http::server
+pub fn rustnative_sync::http::server::mount<P: core::clone::Clone + core::marker::Send + core::marker::Sync + 'static>(rustnative_server::app::ServerApp, &alloc::rcs::arc::Arc<std::sync::poison::mutex::Mutex<rustnative_sync::replica::SyncServer>>, impl core::ops::function::Fn(rustnative_server::handler::MethodRouter) -> rustnative_server::handler::MethodRouter<rustnative_server::handler::Guarded>, impl core::ops::function::Fn(&P) -> alloc::string::String + core::marker::Send + core::marker::Sync + 'static) -> rustnative_server::app::ServerApp
 pub struct rustnative_sync::http::HttpSync
 impl rustnative_sync::http::HttpSync
 pub fn rustnative_sync::http::HttpSync::new(alloc::rcs::arc::Arc<dyn rustnative_core::contracts::HttpService>, &str, impl core::convert::Into<rustnative_core::contracts::caller::CallerHeaders>) -> Self
@@ -736,6 +738,7 @@ impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::http::HttpSyn
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_sync::http::HttpSync
 pub const rustnative_sync::http::FORMAT: u64
 pub mod rustnative_sync::live
+pub use rustnative_sync::live::LiveImages
 pub enum rustnative_sync::live::ClientFrame
 pub rustnative_sync::live::ClientFrame::Event
 pub rustnative_sync::live::ClientFrame::Event::event: rustnative_sync::live::WireEvent
@@ -822,18 +825,6 @@ impl core::marker::Unpin for rustnative_sync::live::LiveError
 impl core::marker::UnsafeUnpin for rustnative_sync::live::LiveError
 impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::live::LiveError
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_sync::live::LiveError
-pub enum rustnative_sync::live::LiveImages
-impl core::fmt::Debug for rustnative_sync::live::LiveImages
-pub fn rustnative_sync::live::LiveImages::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Forget for rustnative_sync::live::LiveImages
-impl core::marker::Freeze for rustnative_sync::live::LiveImages
-impl core::marker::Move for rustnative_sync::live::LiveImages
-impl core::marker::Send for rustnative_sync::live::LiveImages
-impl core::marker::Sync for rustnative_sync::live::LiveImages
-impl core::marker::Unpin for rustnative_sync::live::LiveImages
-impl core::marker::UnsafeUnpin for rustnative_sync::live::LiveImages
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::live::LiveImages
-impl core::panic::unwind_safe::UnwindSafe for rustnative_sync::live::LiveImages
 #[non_exhaustive] pub enum rustnative_sync::live::RenderMode
 pub rustnative_sync::live::RenderMode::Auto
 pub rustnative_sync::live::RenderMode::ClientInteractive
@@ -1143,6 +1134,8 @@ pub fn rustnative_sync::live::LiveServer<A>::drain(&self, &str, core::time::Dura
 pub fn rustnative_sync::live::LiveServer<A>::drop_connections(&self)
 pub fn rustnative_sync::live::LiveServer<A>::instances<I: core::convert::Into<alloc::string::String>>(&self, impl core::iter::traits::collect::IntoIterator<Item = I>) -> core::result::Result<(), rustnative_sync::live::DrainError>
 pub fn rustnative_sync::live::LiveServer<A>::new(A, core::time::Duration) -> alloc::rcs::arc::Arc<Self>
+pub fn rustnative_sync::live::LiveServer<A>::seal_snapshots(&self, rustnative_server::auth::session::Sealer, core::time::Duration)
+pub fn rustnative_sync::live::LiveServer<A>::seal_snapshots_once(&self, rustnative_server::auth::session::Sealer, core::time::Duration, rustnative_server::db::Db) -> core::result::Result<(), rustnative_server::db::DbError>
 pub async fn rustnative_sync::live::LiveServer<A>::serve(alloc::rcs::arc::Arc<Self>, tokio::net::tcp::listener::TcpListener)
 pub fn rustnative_sync::live::LiveServer<A>::sessions(&self) -> usize
 pub fn rustnative_sync::live::LiveServer<A>::set_browser_encoding(&self, rustnative_sync::live::BrowserEncoding)
@@ -1153,6 +1146,8 @@ pub fn rustnative_sync::live::LiveServer<A>::set_max_sessions(&self, usize)
 pub fn rustnative_sync::live::LiveServer<A>::set_max_sessions_per_client(&self, usize)
 pub fn rustnative_sync::live::LiveServer<A>::set_services(&self, rustnative_core::services::Services)
 pub async fn rustnative_sync::live::LiveServer<A>::snapshot(&self, &str) -> core::option::Option<serde_json::value::Value>
+impl<A: rustnative_sync::live::LiveApp> rustnative_sync::live::LiveServer<A>
+pub fn rustnative_sync::live::LiveServer<A>::mount<P: core::clone::Clone + serde_core::ser::Serialize + core::marker::Send + core::marker::Sync + 'static>(&alloc::rcs::arc::Arc<Self>, rustnative_server::app::ServerApp, &str, impl core::ops::function::FnOnce(rustnative_server::handler::MethodRouter) -> rustnative_server::handler::MethodRouter<rustnative_server::handler::Guarded>) -> rustnative_server::app::ServerApp
 impl<A> core::marker::Forget for rustnative_sync::live::LiveServer<A>
 impl<A> !core::marker::Freeze for rustnative_sync::live::LiveServer<A>
 impl<A> core::marker::Move for rustnative_sync::live::LiveServer<A>
@@ -1254,7 +1249,11 @@ pub trait rustnative_sync::live::LiveApp: core::marker::Send + core::marker::Syn
 pub type rustnative_sync::live::LiveApp::Root: rustnative_core::component::Component
 pub fn rustnative_sync::live::LiveApp::handoff(&self, &serde_json::value::Value) -> core::option::Option<serde_json::value::Value>
 pub fn rustnative_sync::live::LiveApp::root(&self, core::option::Option<serde_json::value::Value>) -> Self::Root
-pub type rustnative_sync::live::BrowserEncoding = alloc::rcs::arc::Arc<(dyn core::ops::function::Fn(&rustnative_core::node::Node, &rustnative_core::wire::ComponentNames, &serde_json::value::Value, core::option::Option<&mut rustnative_sync::live::LiveImages>) -> serde_json::value::Value + core::marker::Send + core::marker::Sync)>
+pub trait rustnative_sync::live::LiveRoute: core::marker::Sized
+pub fn rustnative_sync::live::LiveRoute::live<P: core::clone::Clone + serde_core::ser::Serialize + core::marker::Send + core::marker::Sync + 'static>(self, &str, &alloc::rcs::arc::Arc<rustnative_sync::live::LiveServer<impl rustnative_sync::live::LiveApp>>) -> Self
+impl rustnative_sync::live::LiveRoute for rustnative_server::handler::MethodRouter<rustnative_server::handler::Guarded>
+pub fn rustnative_server::handler::MethodRouter<rustnative_server::handler::Guarded>::live<P: core::clone::Clone + serde_core::ser::Serialize + core::marker::Send + core::marker::Sync + 'static>(self, &str, &alloc::rcs::arc::Arc<rustnative_sync::live::LiveServer<impl rustnative_sync::live::LiveApp>>) -> Self
+pub type rustnative_sync::live::BrowserEncoding = alloc::rcs::arc::Arc<(dyn core::ops::function::Fn(&rustnative_core::node::Node, &rustnative_core::wire::ComponentNames, &serde_json::value::Value, core::option::Option<&mut rustnative_web::live::LiveImages>) -> serde_json::value::Value + core::marker::Send + core::marker::Sync)>
 pub mod rustnative_sync::mqtt
 #[non_exhaustive] pub enum rustnative_sync::mqtt::MqttError
 pub rustnative_sync::mqtt::MqttError::FieldTooLong
@@ -1809,6 +1808,7 @@ pub fn rustnative_sync::replica::SyncServer::pull(&self, &str, &rustnative_sync:
 pub fn rustnative_sync::replica::SyncServer::push(&mut self, &str, rustnative_sync::replica::Push) -> core::result::Result<rustnative_sync::replica::PushReply, rustnative_sync::replica::SyncError>
 pub fn rustnative_sync::replica::SyncServer::subscribe(&mut self, &str, &str) -> core::option::Option<tokio::sync::watch::Receiver<()>>
 pub fn rustnative_sync::replica::SyncServer::with_clock(self, rustnative_sync::clock::HlcClock) -> Self
+pub fn rustnative_sync::replica::SyncServer::with_database(self, rustnative_server::db::Db) -> core::result::Result<Self, rustnative_server::db::DbError>
 impl core::default::Default for rustnative_sync::replica::SyncServer
 pub fn rustnative_sync::replica::SyncServer::default() -> Self
 impl core::marker::Forget for rustnative_sync::replica::SyncServer
@@ -2538,6 +2538,7 @@ pub fn rustnative_sync::replica::SyncServer::pull(&self, &str, &rustnative_sync:
 pub fn rustnative_sync::replica::SyncServer::push(&mut self, &str, rustnative_sync::replica::Push) -> core::result::Result<rustnative_sync::replica::PushReply, rustnative_sync::replica::SyncError>
 pub fn rustnative_sync::replica::SyncServer::subscribe(&mut self, &str, &str) -> core::option::Option<tokio::sync::watch::Receiver<()>>
 pub fn rustnative_sync::replica::SyncServer::with_clock(self, rustnative_sync::clock::HlcClock) -> Self
+pub fn rustnative_sync::replica::SyncServer::with_database(self, rustnative_server::db::Db) -> core::result::Result<Self, rustnative_server::db::DbError>
 impl core::default::Default for rustnative_sync::replica::SyncServer
 pub fn rustnative_sync::replica::SyncServer::default() -> Self
 impl core::marker::Forget for rustnative_sync::replica::SyncServer

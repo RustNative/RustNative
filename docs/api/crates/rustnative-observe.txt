@@ -223,6 +223,47 @@ impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::metrics::Metri
 pub const rustnative_observe::metrics::MAX_SERIES: usize
 pub const rustnative_observe::metrics::OVERFLOW: rustnative_observe::metrics::Label
 pub type rustnative_observe::metrics::Label = (&'static str, &'static str)
+pub mod rustnative_observe::server
+pub enum rustnative_observe::server::Caller
+pub rustnative_observe::server::Caller::Trusted
+pub rustnative_observe::server::Caller::Untrusted
+impl core::clone::Clone for rustnative_observe::server::Caller
+pub fn rustnative_observe::server::Caller::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_observe::server::Caller
+impl core::cmp::PartialEq for rustnative_observe::server::Caller
+pub fn rustnative_observe::server::Caller::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_observe::server::Caller
+pub fn rustnative_observe::server::Caller::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rustnative_observe::server::Caller
+impl core::marker::StructuralPartialEq for rustnative_observe::server::Caller
+impl core::marker::Forget for rustnative_observe::server::Caller
+impl core::marker::Freeze for rustnative_observe::server::Caller
+impl core::marker::Move for rustnative_observe::server::Caller
+impl core::marker::Send for rustnative_observe::server::Caller
+impl core::marker::Sync for rustnative_observe::server::Caller
+impl core::marker::Unpin for rustnative_observe::server::Caller
+impl core::marker::UnsafeUnpin for rustnative_observe::server::Caller
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::server::Caller
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::server::Caller
+pub struct rustnative_observe::server::RequestSpan(pub core::option::Option<rustnative_observe::trace::SpanContext>)
+impl core::clone::Clone for rustnative_observe::server::RequestSpan
+pub fn rustnative_observe::server::RequestSpan::clone(&self) -> Self
+impl core::default::Default for rustnative_observe::server::RequestSpan
+pub fn rustnative_observe::server::RequestSpan::default() -> Self
+impl core::fmt::Debug for rustnative_observe::server::RequestSpan
+pub fn rustnative_observe::server::RequestSpan::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl rustnative_server::request::FromRequest for rustnative_observe::server::RequestSpan
+pub fn rustnative_observe::server::RequestSpan::from_request(&rustnative_server::request::RequestContext) -> core::result::Result<Self, rustnative_server::response::ServerError>
+impl core::marker::Forget for rustnative_observe::server::RequestSpan
+impl core::marker::Freeze for rustnative_observe::server::RequestSpan
+impl core::marker::Move for rustnative_observe::server::RequestSpan
+impl core::marker::Send for rustnative_observe::server::RequestSpan
+impl core::marker::Sync for rustnative_observe::server::RequestSpan
+impl core::marker::Unpin for rustnative_observe::server::RequestSpan
+impl core::marker::UnsafeUnpin for rustnative_observe::server::RequestSpan
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::server::RequestSpan
+impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::server::RequestSpan
+pub fn rustnative_observe::server::middleware(rustnative_observe::trace::Tracer, rustnative_observe::server::Caller) -> (rustnative_server::app::Before, rustnative_server::app::After)
 pub mod rustnative_observe::trace
 #[non_exhaustive] pub enum rustnative_observe::trace::Level
 pub rustnative_observe::trace::Level::Debug

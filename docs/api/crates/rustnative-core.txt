@@ -6655,8 +6655,29 @@ impl core::marker::UnsafeUnpin for rustnative_core::lifecycle::WindowPresentatio
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::lifecycle::WindowPresentation
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::lifecycle::WindowPresentation
 pub mod rustnative_core::listen
+pub struct rustnative_core::listen::WriteDeadline<T>
+impl<T> rustnative_core::listen::WriteDeadline<T>
+pub fn rustnative_core::listen::WriteDeadline<T>::new(T, core::time::Duration, u64) -> Self
+impl<T: tokio::io::async_read::AsyncRead + core::marker::Unpin> tokio::io::async_read::AsyncRead for rustnative_core::listen::WriteDeadline<T>
+pub fn rustnative_core::listen::WriteDeadline<T>::poll_read(core::pin::Pin<&mut Self>, &mut core::task::wake::Context<'_>, &mut tokio::io::read_buf::ReadBuf<'_>) -> core::task::poll::Poll<core::io::error::Result<()>>
+impl<T: tokio::io::async_write::AsyncWrite + core::marker::Unpin> tokio::io::async_write::AsyncWrite for rustnative_core::listen::WriteDeadline<T>
+pub fn rustnative_core::listen::WriteDeadline<T>::is_write_vectored(&self) -> bool
+pub fn rustnative_core::listen::WriteDeadline<T>::poll_flush(core::pin::Pin<&mut Self>, &mut core::task::wake::Context<'_>) -> core::task::poll::Poll<core::io::error::Result<()>>
+pub fn rustnative_core::listen::WriteDeadline<T>::poll_shutdown(core::pin::Pin<&mut Self>, &mut core::task::wake::Context<'_>) -> core::task::poll::Poll<core::io::error::Result<()>>
+pub fn rustnative_core::listen::WriteDeadline<T>::poll_write(core::pin::Pin<&mut Self>, &mut core::task::wake::Context<'_>, &[u8]) -> core::task::poll::Poll<core::io::error::Result<usize>>
+pub fn rustnative_core::listen::WriteDeadline<T>::poll_write_vectored(core::pin::Pin<&mut Self>, &mut core::task::wake::Context<'_>, &[core::io::io_slice::IoSlice<'_>]) -> core::task::poll::Poll<core::io::error::Result<usize>>
+impl<T> core::marker::Forget for rustnative_core::listen::WriteDeadline<T>
+impl<T> core::marker::Freeze for rustnative_core::listen::WriteDeadline<T> where T: core::marker::Freeze
+impl<T> core::marker::Move for rustnative_core::listen::WriteDeadline<T>
+impl<T> core::marker::Send for rustnative_core::listen::WriteDeadline<T> where T: core::marker::Send
+impl<T> core::marker::Sync for rustnative_core::listen::WriteDeadline<T> where T: core::marker::Sync
+impl<T> core::marker::Unpin for rustnative_core::listen::WriteDeadline<T> where T: core::marker::Unpin
+impl<T> core::marker::UnsafeUnpin for rustnative_core::listen::WriteDeadline<T> where T: core::marker::UnsafeUnpin
+impl<T> !core::panic::unwind_safe::RefUnwindSafe for rustnative_core::listen::WriteDeadline<T>
+impl<T> !core::panic::unwind_safe::UnwindSafe for rustnative_core::listen::WriteDeadline<T>
 pub const rustnative_core::listen::MIN_SEND_RATE: u64
 pub const rustnative_core::listen::WRITE_WINDOW: core::time::Duration
+pub async fn rustnative_core::listen::accept(&tokio::net::tcp::listener::TcpListener) -> core::io::error::Result<(tokio::net::tcp::stream::TcpStream, core::net::socket_addr::SocketAddr)>
 pub fn rustnative_core::listen::accept_blocking(&std::net::tcp::TcpListener) -> core::io::error::Result<(std::net::tcp::TcpStream, core::net::socket_addr::SocketAddr)>
 pub mod rustnative_core::localization
 pub fn rustnative_core::localization::pseudo_localize(&str) -> alloc::string::String
