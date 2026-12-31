@@ -351,8 +351,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn conditions_answer_without_failing() {
-        let conditions = WindowsConditions;
-        let _ = (conditions.network(), conditions.charging());
+    fn conditions_are_what_windows_says_and_an_error_where_it_does_not_know() {
+        WindowsConditions.network().unwrap();
+        let mut status = SYSTEM_POWER_STATUS::default();
+        // SAFETY: Windows fills the structure given.
+        let asked = unsafe { GetSystemPowerStatus(&raw mut status) } != 0;
+        let known = asked && status.ACLineStatus < 2;
+        let powered = known.then_some(status.ACLineStatus == 1);
+        assert_eq!(WindowsConditions.charging().ok(), powered);
     }
 }

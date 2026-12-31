@@ -535,7 +535,7 @@ mod tests {
 
     #[test]
     fn conditions_answer_without_failing() {
-        let conditions = LinuxConditions;
-        let _ = (conditions.network(), conditions.charging());
+        LinuxConditions.network().expect("asked");
+        LinuxConditions.charging().expect("asked");
     }
 }
