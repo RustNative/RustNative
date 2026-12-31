@@ -492,6 +492,8 @@ fn enter_does_not_confirm_what_destroys() {
 /// where it is `searched`, a command palette over that.
 struct Shelf {
     searched: bool,
+    /// Whether the page declares what the dialog confirms with Enter.
+    keyed: bool,
     query: Store<String>,
 }
 
@@ -502,7 +504,7 @@ impl Component for Shelf {
     type Props = ();
     type Message = ();
     fn new((): ()) -> Self {
-        Self { searched: false, query: Store::new("shelf", String::new()) }
+        Self { searched: false, keyed: false, query: Store::new("shelf", String::new()) }
     }
     fn props(&self) -> &() {
         &()
@@ -521,7 +523,9 @@ impl Component for Shelf {
         let escape = Shortcut::new(KeyCode::Escape, KeyModifiers::default());
         context.command(Command::new(SAVE, "Save").shortcut(Shortcut::ENTER));
         context.command(Command::new(LEAVE, "Leave").shortcut(escape));
-        for id in [OK, CANCEL, CLOSE] {
+        let ok = Command::new(OK, OK.name());
+        context.command(if self.keyed { ok.shortcut(Shortcut::ENTER) } else { ok });
+        for id in [CANCEL, CLOSE] {
             context.command(Command::new(id, id.name()));
         }
         let props = DialogProps {
@@ -546,14 +550,14 @@ impl Component for Shelf {
 }
 
 /// A [`Shelf`] with the focus in `at`, or nowhere.
-fn shelf(searched: bool, query: &str, at: Option<&str>) -> HeadlessApp {
+fn shelf([searched, keyed]: [bool; 2], query: &str, at: Option<&str>) -> HeadlessApp {
     INVOKED.with(|invoked| invoked.borrow_mut().clear());
     let query = Store::new("shelf", query.to_owned());
     let mut app = HeadlessApp::launch_with(
         Window::new("Shelf", Size::new(400, 600)),
         Services::default(),
         with_roles(rustnative_core::Theme::default()),
-        move || Shelf { searched, query: query.clone() },
+        move || Shelf { searched, keyed, query: query.clone() },
     );
     if let Some(at) = at {
         tab_to(&mut app, at);
@@ -562,6 +566,7 @@ fn shelf(searched: bool, query: &str, at: Option<&str>) -> HeadlessApp {
 }
 
 // Second pass, C3: Enter saved the page under the question whether to delete.
+// Found in review: it deleted, where the page declares that command with Enter.
 #[test]
 fn enter_under_a_dialog_that_destroys_reaches_no_command_of_the_page() {
     let none = KeyModifiers::default();
@@ -571,11 +576,13 @@ fn enter_under_a_dialog_that_destroys_reaches_no_command_of_the_page() {
         (Some("cancel"), Some(CANCEL)),
         (Some("confirm"), Some(OK)),
     ] {
-        let mut app = shelf(false, "", at);
-        app.press(KeyCode::Enter, none);
-        assert_eq!(invoked(), Vec::from_iter(enter), "at {at:?}");
-        app.press(KeyCode::Escape, none);
-        assert_eq!(invoked().last(), Some(&CANCEL), "at {at:?}");
+        for keyed in [false, true] {
+            let mut app = shelf([false, keyed], "", at);
+            app.press(KeyCode::Enter, none);
+            assert_eq!(invoked(), Vec::from_iter(enter), "at {at:?}, a key of its own: {keyed}");
+            app.press(KeyCode::Escape, none);
+            assert_eq!(invoked().last(), Some(&CANCEL), "at {at:?}, a key of its own: {keyed}");
+        }
     }
 }
 
@@ -586,7 +593,7 @@ fn a_palette_over_a_dialog_has_enter_and_escape_to_itself() {
     // What is typed, and the first that is found.
     for (typed, found) in [("save", Some(SAVE)), ("e", Some(LEAVE)), ("", None), ("zz", None)] {
         for at in [None, Some("name"), Some("query"), Some("cancel")] {
-            let mut app = shelf(true, typed, at);
+            let mut app = shelf([true, false], typed, at);
             app.press(KeyCode::Enter, none);
             assert_eq!(invoked(), Vec::from_iter(found), "{typed:?} at {at:?}");
             app.press(KeyCode::Escape, none);

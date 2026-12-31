@@ -44,6 +44,9 @@ pub(crate) enum Scene {
     /// A page with a dialog that asks for a name and gives its commands Enter
     /// and Escape ([`Naming`]).
     Naming,
+    /// [`Scene::Naming`], where confirming destroys something and the page
+    /// declares that command with Enter.
+    Destroying,
     /// A toolbar in a row and a tab list in a column, of three buttons each,
     /// between two buttons.
     Bars,
@@ -192,20 +195,26 @@ impl Component for Asking {
 const NAME: [CommandId; 2] =
     [CommandId::new("conformance.confirm"), CommandId::new("conformance.cancel")];
 
-/// A dialog in the window with a field, a check box and two buttons; Enter is
-/// its first button's key.
-struct Naming;
+/// What Enter does in a [`Naming`] that destroys something, but at its buttons.
+const NOTHING: CommandId = CommandId::new("conformance.nothing");
+
+/// A dialog in the window with a field, a check box and two buttons. Escape
+/// cancels, and Enter confirms if that does not destroy something: then it
+/// goes to a command that is never enabled, as in the library's `Dialog`.
+struct Naming(bool);
 
 impl Component for Naming {
-    type Props = ();
+    type Props = bool;
     type Message = ();
-    fn new((): ()) -> Self {
-        Self
+    fn new(destroys: bool) -> Self {
+        Self(destroys)
     }
-    fn props(&self) -> &() {
-        &()
+    fn props(&self) -> &bool {
+        &self.0
     }
-    fn set_props(&mut self, (): ()) {}
+    fn set_props(&mut self, destroys: bool) {
+        self.0 = destroys;
+    }
     fn view(&self) -> Node {
         let [confirm, cancel] = NAME;
         let info = AccessibilityInfo::new(AccessibilityRole::Dialog).name("Name it");
@@ -219,7 +228,11 @@ impl Component for Naming {
     }
     fn update(&mut self, _: Event) {}
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
-        context.bind_shortcut(NAME[0], Shortcut::ENTER);
+        if self.0 {
+            context.command(Command::new(NOTHING, "").enabled(false));
+        }
+        context.bind_shortcut(if self.0 { NOTHING } else { NAME[0] }, Shortcut::ENTER);
+        context.bind_shortcut(NAME[1], Shortcut::new(KeyCode::Escape, KeyModifiers::default()));
         self.view()
     }
 }
@@ -400,11 +413,12 @@ impl Component for Recorder {
                 let button = Node::button("ask", "Ask");
                 Node::column("root", std::iter::once(button).chain(dialogs).collect::<Vec<_>>())
             }
-            Scene::Naming => {
-                for command in NAME {
-                    context.command(Command::new(command, "Answer"));
-                }
-                let naming = context.child_with_props::<Naming, _>("naming", (), Naming::new);
+            Scene::Naming | Scene::Destroying => {
+                let destroys = *scene == Scene::Destroying;
+                let [confirm, cancel] = NAME.map(|id| Command::new(id, "Answer"));
+                context.command(if destroys { confirm.shortcut(Shortcut::ENTER) } else { confirm });
+                context.command(cancel);
+                let naming = context.child_with_props::<Naming, _>("naming", destroys, Naming::new);
                 Node::column("root", [Node::button("before", "Before"), naming])
             }
             Scene::Bars => {
@@ -584,6 +598,9 @@ impl Component for Recorder {
             Event::Click { target } if self.props.1 == Scene::Bars => {
                 self.chosen = key_of(target);
                 probe.record(format!("chose:{}", self.chosen));
+            }
+            Event::Click { target } if self.props.1 == Scene::Destroying => {
+                probe.record(format!("click:{}", key_of(target)));
             }
             Event::Click { target } if is(target, "go") => {
                 probe.record("click:go");
@@ -995,6 +1012,50 @@ pub fn enter_confirms_the_dialog(host: &mut impl ConformanceHost) {
             driver.press(KeyCode::Enter, KeyModifiers::default())?;
             heard.push(runs);
             assert_eq!(probe.events(), heard, "{name}: what Enter did at `{key}`");
+        }
+        Ok(())
+    });
+}
+
+/// Enter does nothing in a dialog that destroys something but at its buttons,
+/// each of which it presses once: not with the focus nowhere, on the page, in a
+/// field or at a check box, though the page declares the confirming command
+/// with Enter. Escape cancels from everywhere.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot press
+/// Enter there and the gap is not declared.
+pub fn enter_confirms_what_destroys_at_its_button_alone(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    let suite = "enter_confirms_what_destroys_at_its_button_alone";
+    run_scene(host, suite, Scene::Destroying, |driver, probe| {
+        let [confirm, cancel] = NAME.map(CommandId::name);
+        let mut heard = Vec::new();
+        for (at, enter) in [
+            (None, None),
+            (Some("before"), None),
+            (Some("name"), None),
+            (Some("all"), None),
+            (Some("no"), Some(cancel)),
+            (Some("yes"), Some(confirm)),
+        ] {
+            // A host may go to the first control by itself at the first key.
+            for _ in 0..6 {
+                if at.is_none() || driver.focused()?.as_deref() == at {
+                    break;
+                }
+                driver.press(KeyCode::Tab, KeyModifiers::default())?;
+            }
+            if at.is_some() {
+                assert_eq!(driver.focused()?.as_deref(), at, "{name}: Tab goes there");
+            }
+            driver.press(KeyCode::Enter, KeyModifiers::default())?;
+            heard.extend(enter);
+            assert_eq!(probe.events(), heard, "{name}: what Enter did at {at:?}");
+            driver.press(KeyCode::Escape, KeyModifiers::default())?;
+            heard.push(cancel);
+            assert_eq!(probe.events(), heard, "{name}: what Escape did at {at:?}");
         }
         Ok(())
     });

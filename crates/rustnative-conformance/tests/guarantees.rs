@@ -84,6 +84,11 @@ fn enter_confirms_the_dialog() {
 }
 
 #[test]
+fn enter_confirms_what_destroys_at_its_button_alone() {
+    suites::enter_confirms_what_destroys_at_its_button_alone(&mut HeadlessHost);
+}
+
+#[test]
 fn escape_closes_the_dialog_on_top() {
     suites::escape_closes_the_dialog_on_top(&mut HeadlessHost);
 }

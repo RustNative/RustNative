@@ -815,6 +815,7 @@ pub fn rustnative_conformance::suites::arrows_stay_among_the_rows_in_view(&mut i
 pub fn rustnative_conformance::suites::assistive_technology_is_told_what_is_read_only(&mut impl rustnative_conformance::host::ConformanceHost)
 pub fn rustnative_conformance::suites::composed_text_arrives_once(&mut impl rustnative_conformance::host::ConformanceHost)
 pub fn rustnative_conformance::suites::enter_confirms_the_dialog(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::enter_confirms_what_destroys_at_its_button_alone(&mut impl rustnative_conformance::host::ConformanceHost)
 pub fn rustnative_conformance::suites::escape_closes_the_dialog_on_top(&mut impl rustnative_conformance::host::ConformanceHost)
 pub fn rustnative_conformance::suites::hovering_enters_the_node(&mut impl rustnative_conformance::host::ConformanceHost)
 pub fn rustnative_conformance::suites::mount_unmount_returns_to_baseline(&mut impl rustnative_conformance::host::ConformanceHost)

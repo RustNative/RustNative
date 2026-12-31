@@ -46,8 +46,10 @@ a command that has its button in it, or has none. Every other shortcut goes by
 the focus, also under a dialog.
 
 Enter confirms a `Dialog`, on every host, unless what it confirms is
-`destructive`: that takes its button. Enter then does nothing but at the control
-that has the focus in the dialog: on Cancel it cancels. A button, a link, a list of choices or
+`destructive`: that takes its button. Enter then confirms only with the focus on
+that button, on Cancel it cancels, and anywhere else it does nothing, whatever key
+the page declares for the command. A dialog of your own does the same if it gives
+Enter to a disabled command of its own (`bind_shortcut`). A button, a link, a list of choices or
 text of several lines that has the focus in the dialog keeps Enter for itself; a
 field of one line, a check box, a radio button, a slider and a read-only text do
 not, also on a host whose own answers it (GTK's check box). Each press answers once: the Enter

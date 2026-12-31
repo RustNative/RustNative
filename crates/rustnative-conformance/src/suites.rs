@@ -25,8 +25,8 @@ pub use input::{
     an_accessibility_invoke_reaches_the_node, an_arrow_key_follows_what_its_component_did,
     arrows_choose_among_radio_buttons, arrows_go_along_tabs_and_tools,
     arrows_stay_among_the_rows_in_view, composed_text_arrives_once, enter_confirms_the_dialog,
-    escape_closes_the_dialog_on_top, hovering_enters_the_node, tab_moves_focus_in_order,
-    tab_scrolls_the_focused_control_into_view,
+    enter_confirms_what_destroys_at_its_button_alone, escape_closes_the_dialog_on_top,
+    hovering_enters_the_node, tab_moves_focus_in_order, tab_scrolls_the_focused_control_into_view,
 };
 pub use read_only::{
     a_read_only_control_takes_no_change, a_read_only_field_can_be_copied_from,
@@ -897,6 +897,7 @@ pub fn all(host: &mut impl ConformanceHost) {
     a_shortcut_reaches_its_command_before_the_focused_field(host);
     escape_closes_the_dialog_on_top(host);
     enter_confirms_the_dialog(host);
+    enter_confirms_what_destroys_at_its_button_alone(host);
     a_resize_reaches_the_window_width(host);
     a_lifecycle_change_reaches_the_root(host);
     a_close_request_reaches_the_root(host);
@@ -938,6 +939,7 @@ pub const NAMES: &[&str] = &[
     "a_shortcut_reaches_its_command_before_the_focused_field",
     "escape_closes_the_dialog_on_top",
     "enter_confirms_the_dialog",
+    "enter_confirms_what_destroys_at_its_button_alone",
     "a_resize_reaches_the_window_width",
     "a_lifecycle_change_reaches_the_root",
     "a_close_request_reaches_the_root",

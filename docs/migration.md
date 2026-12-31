@@ -302,7 +302,8 @@ The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
 - **Enter and Escape are the dialog's on top**, also where it gives them to
   nothing: a page's own command with one of the two keys does not answer under a
   dialog, nor does a button there that has the focus. Under a `destructive` dialog
-  Enter ran the page's command before. If a page's key is to work in a dialog that
+  Enter ran the page's command before; it confirms there only with the focus on
+  the confirming button, also where the page declares that command with Enter. If a page's key is to work in a dialog that
   it shows, put the command's button in the dialog. A component that shows a
   dialog and answers one of the two keys in `Event::KeyDown` hears it with no
   `target` where the focus is outside the dialog, and once for each press.

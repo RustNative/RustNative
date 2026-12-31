@@ -1857,35 +1857,98 @@ enum At {
     Both,
     /// In a component that is the dialog.
     Handed,
+    /// In a component on the page.
+    Child,
     Nowhere,
 }
 
-/// A dialog that shows what it is given.
-struct Holder(Vec<Node>);
+/// What shows what it is given, as `role` or as a column.
+struct Holder((Option<AccessibilityRole>, Vec<Node>));
 
 impl Component for Holder {
-    type Props = Vec<Node>;
+    type Props = (Option<AccessibilityRole>, Vec<Node>);
     type Message = ();
-    fn new(given: Vec<Node>) -> Self {
+    fn new(given: Self::Props) -> Self {
         Self(given)
     }
-    fn props(&self) -> &Vec<Node> {
+    fn props(&self) -> &Self::Props {
         &self.0
     }
-    fn set_props(&mut self, given: Vec<Node>) {
+    fn set_props(&mut self, given: Self::Props) {
         self.0 = given;
     }
     fn view(&self) -> Node {
-        let info = AccessibilityInfo::new(AccessibilityRole::Dialog).name("Sure?");
-        Node::column("sheet", self.0.clone()).with_accessibility(info)
+        let (role, given) = &self.0;
+        let column = Node::column("sheet", given.clone());
+        let named = |role| AccessibilityInfo::new(role).name("Sure?");
+        role.map_or(column.clone(), |role| column.with_accessibility(named(role)))
     }
     fn update(&mut self, _: Event) {}
 }
 
-/// A page that shows a dialog of its own making, with the commands of both.
-struct Kiosk(At, u32);
+/// A page that shows a dialog of its own making, with the commands of both;
+/// or, `given` them, one that has Save from what is around it.
+struct Kiosk {
+    props: (At, bool),
+    heard: u32,
+}
 
 impl Component for Kiosk {
+    type Props = (At, bool);
+    type Message = ();
+    fn new(props: (At, bool)) -> Self {
+        Self { props, heard: 0 }
+    }
+    fn props(&self) -> &(At, bool) {
+        &self.props
+    }
+    fn set_props(&mut self, props: (At, bool)) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, event: Event) {
+        self.heard += u32::from(matches!(event, Event::Command { .. }));
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (at, given) = self.props;
+        if given {
+            context.bind_shortcut(SAVE, Shortcut::ENTER);
+        } else {
+            context.command(Command::new(SAVE, "Save").shortcut(Shortcut::ENTER));
+        }
+        let find = Shortcut::ctrl(KeyCode::Character('f'));
+        context.command(Command::new(CLOSE, "Find").shortcut(find));
+        let button = |key: &str, shown: bool| {
+            let button = Node::button(key, "Save").with_command(SAVE);
+            shown.then_some(button)
+        };
+        let below = button("below", matches!(at, At::Page | At::Both | At::Child));
+        let above = button("above", matches!(at, At::Dialog | At::Both | At::Handed));
+        let inside = [Node::text_input("in", "")].into_iter().chain(above).collect::<Vec<_>>();
+        let dialog = (Some(AccessibilityRole::Dialog), inside);
+        let dialog = if at == At::Handed {
+            context.child_with_props::<Holder, _>("frame", dialog, Holder::new)
+        } else {
+            Holder::new(dialog).view()
+        };
+        let below = below.map(|button| {
+            let props = (None, vec![button.clone()]);
+            let mut held =
+                |props| context.child_with_props::<Holder, _>("held", props, Holder::new);
+            if at == At::Child { held(props) } else { button }
+        });
+        let heard = (!given).then(|| Node::label("heard", self.heard.to_string()));
+        let page = [Node::text_input("name", "")].into_iter().chain(heard);
+        Node::column("page", page.chain(below).chain([dialog]))
+    }
+}
+
+/// What is around a [`Kiosk`] and performs its Save.
+struct Hall(At, u32);
+
+impl Component for Hall {
     type Props = At;
     type Message = ();
     fn new(at: At) -> Self {
@@ -1898,46 +1961,36 @@ impl Component for Kiosk {
         self.0 = at;
     }
     fn view(&self) -> Node {
-        Node::column("page", [])
+        Node::column("hall", [])
     }
     fn update(&mut self, event: Event) {
         self.1 += u32::from(matches!(event, Event::Command { .. }));
     }
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
-        context.command(Command::new(SAVE, "Save").shortcut(Shortcut::ENTER));
-        let find = Shortcut::ctrl(KeyCode::Character('f'));
-        context.command(Command::new(CLOSE, "Find").shortcut(find));
-        let button = |key: &str, shown: bool| {
-            let button = Node::button(key, "Save").with_command(SAVE);
-            shown.then_some(button)
-        };
-        let below = button("below", matches!(self.0, At::Page | At::Both));
-        let above = button("above", matches!(self.0, At::Dialog | At::Both | At::Handed));
-        let inside = [Node::text_input("in", "")].into_iter().chain(above).collect::<Vec<_>>();
-        let dialog = if self.0 == At::Handed {
-            context.child_with_props::<Holder, _>("frame", inside, Holder::new)
-        } else {
-            Holder::new(inside).view()
-        };
-        let page = [Node::text_input("name", ""), Node::label("heard", self.1.to_string())];
-        Node::column("page", page.into_iter().chain(below).chain([dialog]))
+        context.command(Command::new(SAVE, "Save"));
+        let kiosk = context.child_with_props::<Kiosk, _>("kiosk", (self.0, true), Kiosk::new);
+        Node::column("hall", [Node::label("heard", self.1.to_string()), kiosk])
     }
 }
+
+/// Whether Enter is the page's while its dialog is shown.
+const HAS_ENTER: [(At, bool); 6] = [
+    (At::Page, false),
+    (At::Child, false),
+    (At::Dialog, true),
+    (At::Both, true),
+    (At::Handed, true),
+    (At::Nowhere, true),
+];
 
 // Second pass, C3: Enter ran the page's command under a dialog that asks.
 #[test]
 fn a_page_with_a_dialog_of_its_own_has_enter_where_its_button_is() {
-    for (at, answers) in [
-        (At::Page, false),
-        (At::Dialog, true),
-        (At::Both, true),
-        (At::Handed, true),
-        (At::Nowhere, true),
-    ] {
-        let known = ComponentTree::new(Kiosk::new(at)).shortcuts();
+    for (at, answers) in HAS_ENTER {
+        let known = ComponentTree::new(Kiosk::new((at, false))).shortcuts();
         assert_eq!(known.contains(&Shortcut::ENTER), answers, "{at:?}");
         for focused in [None, Some("name"), Some("in")] {
-            let mut application = Application::new(Kiosk::new(at), window());
+            let mut application = Application::new(Kiosk::new((at, false)), window());
             // What has the focus in the dialog has the key if nobody takes it.
             let inside = focused == Some("in");
             let focused = focused.map(|key| in_each_pane(&application, key)[0]);
@@ -1953,6 +2006,20 @@ fn a_page_with_a_dialog_of_its_own_has_enter_where_its_button_is() {
             let find = press(KeyCode::Character('f'), true);
             assert_eq!(find, (true, (heard + 1).to_string()), "{at:?}, {focused:?}");
         }
+    }
+}
+
+// Found in review: not so where the page has the command from above and hands
+// its button to the dialog.
+#[test]
+fn a_page_that_gives_anothers_command_enter_has_it_where_its_button_is() {
+    for (at, answers) in HAS_ENTER {
+        let known = ComponentTree::new(Hall::new(at)).shortcuts();
+        assert_eq!(known.contains(&Shortcut::ENTER), answers, "{at:?}");
+        let mut application = Application::new(Hall::new(at), window());
+        let none = KeyModifiers::default();
+        assert!(application.handle_shortcut(WindowId::PRIMARY, KeyCode::Enter, none, None));
+        assert_eq!(copies(&application), [u32::from(answers).to_string()], "{at:?}");
     }
 }
 

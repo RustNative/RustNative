@@ -1751,10 +1751,15 @@ impl ComponentTree {
         let Some(layer) = layer else { return true };
         let own = || {
             let shows = self.dialogs.get(&component);
-            // Its own, and those of what it gave another component to show.
+            // Its own, and those of what it gave another component to show:
+            // of a command that is its own, or that both have from above.
+            let declarer = |chain: &[ComponentId]| Some(self.commands.resolve(id, chain)?.0);
+            let given = declarer(&self.chain_from(Some(component)));
             let whose = |owner: ComponentId| {
-                let declarer = self.commands.resolve(id, &self.chain_from(Some(owner)));
-                owner == component || declarer.is_some_and(|(declarer, _)| declarer == component)
+                let chain = self.chain_from(Some(owner));
+                let invokes = declarer(&chain);
+                let same = invokes.is_some() && invokes == given && chain.contains(&component);
+                owner == component || invokes == Some(component) || same
             };
             let controls = self.binders.iter().filter_map(|(owner, bound)| {
                 let mut bound = bound.iter().filter(|(of, _)| *of == id).peekable();

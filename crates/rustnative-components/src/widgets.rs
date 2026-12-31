@@ -19,10 +19,10 @@ use std::time::Duration;
 use rustnative_core::environment::keys;
 use rustnative_core::i18n::{InvariantLocale, LocaleService as _};
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, CommandId, Component, ComponentContext, Constraints,
-    EdgeInsets, Event, ImageData, ItemExtent, KeyCode, LayoutDirection, LayoutStyle, LiveRegion,
-    Locale, Node, NodeId, RowStyle, SizeClass, SizeMode, Store, SuspendRule, VirtualListStyle,
-    VirtualRange, classes,
+    AccessibilityInfo, AccessibilityRole, Command, CommandId, Component, ComponentContext,
+    Constraints, EdgeInsets, Event, ImageData, ItemExtent, KeyCode, LayoutDirection, LayoutStyle,
+    LiveRegion, Locale, Node, NodeId, RowStyle, SizeClass, SizeMode, Store, SuspendRule,
+    VirtualListStyle, VirtualRange, classes,
 };
 
 use crate::behaviour::{ListSelection, Outcome, TreeItem, TreeNav};
@@ -649,6 +649,9 @@ impl Default for DialogProps {
     }
 }
 
+/// What Enter does in a [`Dialog`] that destroys something, but at its buttons.
+const NOTHING: CommandId = CommandId::new("rustnative.dialog.nothing");
+
 /// A dialog laid out by the host's idioms (`docs/idioms/windows.md`): its
 /// buttons in the host's order, its destructive action marked, Escape
 /// cancelling, and Enter confirming what destroys nothing.
@@ -716,9 +719,15 @@ impl Component for Dialog {
             // and would keep it from the component that does.
             context.bind_shortcut(self.props.cancel.0, ESCAPE);
         }
-        if !self.props.destructive {
-            context.bind_shortcut(self.props.confirm.0, rustnative_core::Shortcut::ENTER);
-        }
+        // Enter confirms, but nothing that destroys: there it goes to a command
+        // that is never enabled, so that no command of the page has it either.
+        let enter = if self.props.destructive {
+            context.command(Command::new(NOTHING, "").enabled(false));
+            NOTHING
+        } else {
+            self.props.confirm.0
+        };
+        context.bind_shortcut(enter, rustnative_core::Shortcut::ENTER);
         self.view()
     }
 }

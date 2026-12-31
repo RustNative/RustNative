@@ -328,6 +328,12 @@ pub const ALL: &[Case] = &[
         "what Enter did at `all`",
     ),
     (
+        "enter_confirms_what_destroys_at_its_button_alone",
+        suites::enter_confirms_what_destroys_at_its_button_alone,
+        || MutantHost::new(Mutation::EnterClicksTwice),
+        "what Enter did at",
+    ),
+    (
         "a_resize_reaches_the_window_width",
         suites::a_resize_reaches_the_window_width,
         || MutantHost::new(Mutation::ResizeShort),
