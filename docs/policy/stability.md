@@ -103,7 +103,8 @@ before and after: what to look for, what to do instead, and whether a codemod
 does it.
 
 - A place is found by its tokens: a name, or a few in a row, in Rust, macros
-  and markup, in no comment and no text. The search knows no types, so it also
+  and markup, and in no comment. Texts are looked at only for the few rows that
+  are about one, as an `http://` address. The search knows no types, so it also
   names a place where your own code uses the same word, and what an import
   renames it does not see. rustc finds what stops compiling; the report is
   there for what to do about it, and for what compiles and behaves otherwise.
@@ -119,19 +120,23 @@ sides of `EdgeInsets`:
   rest of each file, including its formatting and comments, is left as it
   was.
 - **Whose type.** A name is the framework's when the file says so: by its
-  path, or by what it imports. A type of the same name defined in the
-  application is left alone.
+  path, or by what it imports. A type of the same name that the application
+  defines, or imports from elsewhere, is left alone, an error type too.
 - **Macros and markup.** The one for `EdgeInsets` rewrites `.rsx` files,
   `rsx!`, and macros that take expressions too. A macro body that is not Rust
   is reported.
 - **Uncertain cases.** Where a codemod cannot be certain (a `.left` on a
-  value of unknown type, an application that is used again after its run), it
-  prints the position and the change to make, and does not guess.
+  value of unknown type, an application that is used again after its run or that
+  something unknown runs, a call in a macro), it prints the position and the
+  change to make, and does not guess. A run whose platform and application both
+  come from other files it does not see: rustc names that one.
 - **The corpus.** Each codemod is tested against a corpus in
   `crates/rustnative/tests/codemod-corpus/`. Each case holds the input,
   the expected output, and the places that must be reported. An output
   with nothing left to do by hand is compiled against the new type. Running a
-  codemod twice changes nothing more. A project that `rustnative new` made
+  codemod again changes nothing more, also where a person did in between what
+  it had left: a `Result` that a `match`, a pattern or a method takes gets no
+  `?`. A project that `rustnative new` made
   before 0.1.0 is upgraded and compiled.
 
 ## MSRV

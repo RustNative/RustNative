@@ -3,22 +3,28 @@
 //! `docs/migration.md` that has the code before and after.
 //!
 //! A row says how the change shows in the text of a project, if it does. What
-//! does not show there is listed for a person to go through.
+//! does not show there is listed for a person to go through. A few rows name what
+//! came after 80d185bcb and changed again: they are for a project that followed
+//! the framework from commit to commit.
 
 /// How a change shows in a project.
 #[derive(Debug, Clone, Copy)]
 pub enum Look {
     /// These tokens in a `.rs` or `.rsx` file, however they are spaced, in a
-    /// macro too, and in no comment and no text.
+    /// macro too, and in no comment. A `…` is anything in between, in one
+    /// statement and with its brackets closed. A text in quotes is that whole
+    /// text.
     Code(&'static str),
     /// The same, in a file that has this name as well: for a word that much
     /// else is called by.
     Beside(&'static str, &'static str),
+    /// A text that begins so, and does not go on with one of these.
+    Text(&'static str, &'static [&'static str]),
     /// A crate that a `Cargo.toml` names.
     Dependency(&'static str),
 }
 
-use Look::{Beside, Code, Dependency};
+use Look::{Beside, Code, Dependency, Text};
 
 /// One change.
 #[derive(Debug, Clone, Copy)]
@@ -63,12 +69,13 @@ pub const PARTS: &[Part] = &[
         breaks: &[
             done("`Platform::run` and `rustnative_host::run` take the application itself"),
             done("`AppIdentity::new` and `with_app_id` check the id and answer a `Result`"),
+            ask("a run whose platform and application both come from another file: rustc names it"),
             find(
-                &[Beside(".take()", "Application")],
+                &[Code("Application::take"), Code("application.take()"), Code("app.take()")],
                 "`Application::take` is gone: a backend of your own is given the application",
             ),
             find(
-                &[Code("impl Platform for")],
+                &[Code("Platform for")],
                 "a backend's `run` takes an `Application` and answers a `RunError`",
             ),
         ],
@@ -77,7 +84,7 @@ pub const PARTS: &[Part] = &[
         heading: "Say what a computed length is below zero",
         breaks: &[
             find(
-                &[Code(".margin(EdgeInsets"), Code("margin: EdgeInsets")],
+                &[Code(".margin(EdgeInsets"), Code("margin: EdgeInsets"), Code("margin={")],
                 "a margin that may be negative is a `Margin`; a field `margin` always is one",
             ),
             find(
@@ -102,7 +109,7 @@ pub const PARTS: &[Part] = &[
         heading: "Match on errors, not on their text",
         breaks: &[
             find(
-                &[Code("Result<(), String>"), Code("Err(String)"), Code(", String>")],
+                &[Code("Result<…, String>")],
                 "no function of the framework answers a `String` for an error, and none takes a \
                  function that does: return an `AppError`, of which `?` makes one",
             ),
@@ -139,12 +146,12 @@ pub const PARTS: &[Part] = &[
             ),
             find(
                 &[
-                    Code("impl LocalExecutor for"),
-                    Code("impl FieldValue for"),
-                    Beside("impl IntoChildren", "rustnative_core"),
-                    Beside("impl Handler", "rustnative_server"),
-                    Beside("impl Channel for", "rustnative_sync"),
-                    Beside("impl Presence for", "rustnative_sync"),
+                    Code("LocalExecutor for"),
+                    Code("FieldValue for"),
+                    Code("IntoChildren for"),
+                    Beside("Handler<…> for", "rustnative_server"),
+                    Beside("Channel for", "rustnative_sync"),
+                    Beside("Presence for", "rustnative_sync"),
                 ],
                 "this trait is the framework's own: use an `async fn` for a `Handler`, a `LocalHub` \
                  for the last two",
@@ -204,12 +211,16 @@ pub const PARTS: &[Part] = &[
                  kept for offline use",
             ),
             find(
-                &[Code("impl LiveApp for")],
+                &[Code("LiveApp for")],
                 "`handoff` says what an `Auto` part gives its client, by default nothing; `root` \
                  gets `None` for a new session",
             ),
             find(
-                &[Beside(".get(", "SecureStorage"), Beside(".get(", "secrets")],
+                &[
+                    Code(".secure_storage()"),
+                    Code("secrets.get("),
+                    Beside("storage.get(", "SecureStorage"),
+                ],
                 "a secret that Android cannot open, or in a locked keyring on Linux, is an error and \
                  not `None`",
             ),
@@ -258,7 +269,10 @@ pub const PARTS: &[Part] = &[
     Part {
         heading: "Controls",
         breaks: &[
-            find(&[Code("read_only")], "this holds for every control with a value, on every host"),
+            find(
+                &[Code(".read_only(")],
+                "this holds for every control with a value, on every host",
+            ),
             find(
                 &[Code("TreeViewProps {"), Code("<TreeView")],
                 "`selected` and `activated` are stores that the component holds, or the selection \
@@ -276,7 +290,13 @@ pub const PARTS: &[Part] = &[
                  the two",
             ),
             find(
-                &[Code("Toolbar"), Code("tab_bar"), Code("TabList")],
+                &[
+                    Beside("<Toolbar", "rustnative_components"),
+                    Beside("Toolbar::", "rustnative_components"),
+                    Code("AccessibilityRole::Toolbar"),
+                    Code("tab_bar"),
+                    Code("TabList"),
+                ],
                 "its buttons or tabs are one stop of Tab, with the arrow keys along them",
             ),
             find(
@@ -520,12 +540,12 @@ pub const PARTS: &[Part] = &[
                 "it returns when the message is written; `publish_confirmed` when the broker has it",
             ),
             find(
-                &[Code("MqttLimits"), Code("BrokerLimits"), Code("Packet::")],
+                &[Code("MqttLimits"), Code("BrokerLimits"), Beside("Packet::", "mqtt")],
                 "it has more fields or variants; a client that takes less than `min_send_rate` is \
                  cut off, so set that below your slowest line",
             ),
             find(
-                &[Code("LocalHub")],
+                &[Beside("LocalHub", "rustnative_sync")],
                 "it drops a silent member at its timeout by itself, and that one has to `join` again",
             ),
         ],
@@ -579,7 +599,7 @@ pub const PARTS: &[Part] = &[
                 "it answers `Signalled`: start the execution first, or the signal is refused",
             ),
             find(
-                &[Code("EdgeRequest"), Code("edge::answer"), Code("impl AlarmClock for")],
+                &[Code("EdgeRequest"), Code("edge::answer"), Code("AlarmClock for")],
                 "a request has a `key`, an answer `headers` to send, and an alarm clock `noted` and \
                  `note`",
             ),
@@ -613,14 +633,21 @@ pub const PARTS: &[Part] = &[
         heading: "An application that updates itself",
         breaks: &[
             find(
-                &[Code("Updater::new"), Code("mark_interactive"), Beside(".stage(", "Updater")],
+                &[
+                    Code("Updater::new"),
+                    Code("mark_interactive"),
+                    Code("update::activate"),
+                    Beside(".stage(", "Updater"),
+                ],
                 "it takes `TrustedKey`s, a `Version` and a reader",
             ),
             find(
                 &[
-                    Code("Installation"),
+                    Beside("Installation", "rustnative_update"),
+                    Beside("Installation", "Updater"),
                     Code("UpdateManifest"),
-                    Code("Decision::"),
+                    Beside("Decision::", "rustnative_update"),
+                    Beside("Decision::", "Updater"),
                     Code("UpdateError::"),
                 ],
                 "a version is a `Version`, only what `check` answers can be staged, and there are \
@@ -658,7 +685,8 @@ pub const PARTS: &[Part] = &[
                  more",
             ),
             find(
-                &[Code("\"http://")],
+                // Of this machine, or the name of an SVG and not its address.
+                &[Text("http://", &["localhost", "127.", "[::1]", "0.0.0.0", "www.w3.org"])],
                 "Android 8 refuses an address in the clear too, as Android 9 does: serve over HTTPS",
             ),
             find(

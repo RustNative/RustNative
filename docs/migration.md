@@ -13,8 +13,8 @@ list and not one for each version.
    [where they stand](#where-the-rest-stands).
 
 `rustnative upgrade --from 0.0` goes through this page with you: it writes the first
-change below, names each other place where your project uses something that has
-changed, with its line and what to do, and lists what no text can show.
+change below, names each other place where your project's text shows something that
+has changed, with its line and what to do, and lists what no text can show.
 `--dry-run` writes nothing ([policy/stability.md](policy/stability.md), "Automated
 migration").
 
@@ -741,6 +741,7 @@ update::mark_interactive(&root, &"1.2.0".parse()?)?;
 - `Installation::current` gives a `&Version`, and `Installation::model_directory` a
   `Result`. `UpdateManifest::open` is gone: `check` opens one. So is `newer`: compare
   with `Version::precedence`.
+- `update::activate`, the function, takes a `&Version` as `mark_interactive` does.
 - `UpdateManifest` has `size`, and its `version` is a `Version`. Publish each manifest
   again: one of an older format is refused.
 - `Decision::Update` holds a `Box<VerifiedManifest>`, and `Decision` has `RolledBack`.

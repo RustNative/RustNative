@@ -3,17 +3,21 @@
 //!
 //! It rewrites a call where the file shows all of it: a platform of the
 //! framework's, and an application that the same function made and does not
-//! name again. Every other place is named, with what to do.
+//! name again. Where the file shows a part, as an application that something
+//! unknown runs, or a call inside a macro, the place is named with what to do.
+//! A run whose platform and application both come from elsewhere is left to
+//! rustc, which names it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use proc_macro2::{LineColumn, Span, TokenStream};
+use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
 use syn::visit::Visit;
 
 use super::search::{Token, flat};
-use super::{Rewrite, is_framework, offset, segments};
+use super::{NOT_READ, Rewrite, is_framework, offset, segments};
 use crate::rust_source::Source;
 
 const PLATFORMS: &[&str] = &[
@@ -25,22 +29,67 @@ const PLATFORMS: &[&str] = &[
     "HeadlessPlatform",
 ];
 
-/// The methods of a `Result` that a call with one may already be given to.
-const HANDLED: &[&str] = &[
+/// The methods of a `Result`, some of them of crates that add one.
+const OF_RESULT: &[&str] = &[
     "unwrap",
-    "expect",
     "unwrap_or",
     "unwrap_or_else",
     "unwrap_or_default",
+    "unwrap_err",
+    "expect",
+    "expect_err",
     "map",
+    "map_or",
+    "map_or_else",
     "map_err",
+    "and",
     "and_then",
+    "or",
     "or_else",
     "ok",
     "err",
     "is_ok",
+    "is_ok_and",
     "is_err",
+    "is_err_and",
+    "inspect",
+    "inspect_err",
+    "as_ref",
+    "as_mut",
+    "context",
+    "with_context",
+    "wrap_err",
+    "wrap_err_with",
 ];
+
+/// The methods of a platform and of an identity that do not begin with `with_`.
+const OF_THEIRS: &[&str] = &[
+    "run", "app_id", "id", "toolkit", "session", "channel", "config", "realized", "embed", "clone",
+];
+
+/// What is done with a call's answer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    /// It is used as it was before.
+    Plain,
+    /// It is given to a method that this does not know.
+    Unsure,
+    /// It is taken for a `Result`: by one of its methods, or by a pattern.
+    Handled,
+    /// A `?` stands behind it.
+    Tried,
+}
+
+/// What giving something to `method` says of it.
+fn by_method(method: &str) -> Answer {
+    if OF_RESULT.contains(&method) {
+        Answer::Handled
+    } else if method.starts_with("with_") || OF_THEIRS.contains(&method) {
+        Answer::Plain
+    } else {
+        Answer::Unsure
+    }
+}
 
 /// What the names of a file are, wherever they are imported.
 #[derive(Default)]
@@ -51,6 +100,8 @@ struct Imports {
     framework: bool,
     /// Whether everything is imported from somewhere this file does not show.
     others: bool,
+    /// The fields of the file's own structs, with what they are.
+    fields: BTreeMap<String, Kind>,
 }
 
 impl Imports {
@@ -95,6 +146,45 @@ impl Imports {
         }
     }
 
+    /// The path that `path` is short for, if the file does not define it.
+    fn full(&self, path: &[String]) -> Option<Vec<String>> {
+        let first = path.first().filter(|first| !self.own.contains(*first))?;
+        let known = self.paths.get(first);
+        Some(
+            known
+                .into_iter()
+                .flatten()
+                .chain(&path[usize::from(known.is_some())..])
+                .cloned()
+                .collect(),
+        )
+    }
+
+    /// Whether the file says that `path` is not the framework's.
+    fn is_elsewhere(&self, path: &[String]) -> bool {
+        let Some(full) = self.full(path) else { return true };
+        let local = ["crate", "self", "super"].contains(&full[0].as_str());
+        local || (self.paths.contains_key(&path[0]) && !ours(&full))
+    }
+
+    /// What a type is, and whether it is borrowed.
+    fn kind_of_type(&self, ty: &syn::Type) -> Kind {
+        let (ty, borrowed) = match ty {
+            syn::Type::Reference(borrow) => (&*borrow.elem, true),
+            ty => (ty, false),
+        };
+        let syn::Type::Path(path) = ty else { return Kind::Other };
+        let named = segments(&path.path);
+        let full = self.framework(&named);
+        match full.as_ref().and_then(|full| full.last()).map(String::as_str) {
+            Some("Application") if borrowed => Kind::Borrowed,
+            Some("Application") => Kind::Application,
+            Some(name) if PLATFORMS.contains(&name) => Kind::Platform,
+            None if self.is_elsewhere(&named) => Kind::Own,
+            _ => Kind::Other,
+        }
+    }
+
     /// The path that `path` is short for, if that is the framework's.
     fn framework(&self, path: &[String]) -> Option<Vec<String>> {
         let first = path.first()?;
@@ -110,6 +200,21 @@ impl Imports {
             None => return None,
         };
         ours(&full).then_some(full)
+    }
+}
+
+/// Finds what the fields of a file's structs are.
+struct Fields<'a>(&'a mut Imports);
+
+impl<'ast> Visit<'ast> for Fields<'_> {
+    fn visit_field(&mut self, node: &'ast syn::Field) {
+        let Some(name) = &node.ident else { return };
+        let kind = self.0.kind_of_type(&node.ty);
+        // Two structs, two meanings: neither is certain.
+        let known = self.0.fields.entry(name.to_string()).or_insert(kind);
+        if *known != kind {
+            *known = Kind::Other;
+        }
     }
 }
 
@@ -142,6 +247,9 @@ enum Kind {
     /// An application that is borrowed: `application: &mut Application`.
     Borrowed,
     Platform,
+    /// A type of the project's own, or of another crate.
+    Own,
+    /// The file does not say.
     Other,
 }
 
@@ -169,6 +277,9 @@ enum Fails {
     No,
 }
 
+/// The crates whose error is made of any other that can be sent.
+const ANY_ERROR: &[&str] = &["anyhow", "eyre", "color_eyre"];
+
 /// One change of the text: what is taken out, from a place to another, and what
 /// is put there.
 struct Edit {
@@ -184,8 +295,13 @@ struct Calls<'a> {
     ends: Vec<LineColumn>,
     depth: usize,
     fails: Fails,
-    /// Whether what is visited next is given to a `?` or a method of `Result`.
-    handled: bool,
+    /// What is done with the answer of what is visited next.
+    answer: Answer,
+    /// What is done with the calls that end there: the function answers it, or
+    /// it has a name first.
+    seen_to: BTreeMap<LineColumn, Answer>,
+    /// Whether this is inside a macro, which is not rewritten.
+    macros: bool,
     edits: Vec<Edit>,
     manual: Vec<(usize, usize, String)>,
 }
@@ -208,16 +324,33 @@ impl Calls<'_> {
             syn::Expr::Paren(inner) => self.kind(&inner.expr),
             syn::Expr::Try(inner) => self.kind(&inner.expr),
             syn::Expr::Reference(inner) => self.kind(&inner.expr),
+            syn::Expr::Field(field) => match &field.member {
+                syn::Member::Named(name) => {
+                    self.imports.fields.get(&name.to_string()).copied().unwrap_or(Kind::Other)
+                }
+                syn::Member::Unnamed(_) => Kind::Other,
+            },
             syn::Expr::MethodCall(call) => {
                 let name = call.method.to_string();
-                let same = name.starts_with("with_") || HANDLED.contains(&name.as_str());
-                if same { self.kind(&call.receiver) } else { Kind::Other }
+                let same = name.starts_with("with_") || by_method(&name) == Answer::Handled;
+                match self.kind(&call.receiver) {
+                    kind @ (Kind::Platform | Kind::Application) if same => kind,
+                    Kind::Own => Kind::Own,
+                    _ => Kind::Other,
+                }
             }
-            syn::Expr::Path(_) => self.local(expr).map_or(Kind::Other, |(_, local)| local.kind),
+            syn::Expr::Path(path) => match self.local(expr) {
+                Some((_, local)) => local.kind,
+                // A method of the project's own.
+                None if path.path.is_ident("self") => Kind::Own,
+                None if self.is_elsewhere(&path.path) => Kind::Own,
+                None => Kind::Other,
+            },
             syn::Expr::Call(call) => {
                 let syn::Expr::Path(path) = &*call.func else { return Kind::Other };
                 let Some(full) = self.imports.framework(&segments(&path.path)) else {
-                    return Kind::Other;
+                    let own = self.is_elsewhere(&path.path);
+                    return if own { Kind::Own } else { Kind::Other };
                 };
                 let [before @ .., last] = full.as_slice() else { return Kind::Other };
                 match before.last().map(String::as_str) {
@@ -231,6 +364,14 @@ impl Calls<'_> {
             }
             _ => Kind::Other,
         }
+    }
+
+    /// Whether `path` names a type that is not the framework's, or something of
+    /// one: a function in lower case can answer anything.
+    fn is_elsewhere(&self, path: &syn::Path) -> bool {
+        let named = segments(path);
+        let of_type = named.iter().any(|name| name.starts_with(char::is_uppercase));
+        of_type && self.imports.is_elsewhere(&named)
     }
 
     /// Whether `path` is the framework's `AppIdentity::new`.
@@ -260,6 +401,54 @@ impl Calls<'_> {
             .count()
     }
 
+    /// What is done with what is called `name` from `from` to `to`: whether a
+    /// `?`, a method or a pattern takes it for a `Result`.
+    fn answer_of(&self, name: &str, from: LineColumn, to: LineColumn) -> Answer {
+        let mut answer = Answer::Plain;
+        for (at, token) in self.tokens.iter().enumerate() {
+            if token.text != name || token.at <= from || token.at >= to {
+                continue;
+            }
+            let after = match text(self.tokens, at + 1) {
+                "?" => Answer::Handled,
+                // A field has no bracket.
+                "." if text(self.tokens, at + 3) == "(" => by_method(text(self.tokens, at + 2)),
+                _ => Answer::Plain,
+            };
+            let mut before = self.tokens[..at].iter().rev().map(|token| token.text.as_str());
+            let taken = match before.find(|word| !["&", "mut"].contains(word)) {
+                Some("match") => true,
+                // `Ok(it) = name`
+                Some("=") => before.next() == Some(")"),
+                _ => false,
+            };
+            match after {
+                _ if taken => return Answer::Handled,
+                Answer::Handled => return Answer::Handled,
+                Answer::Unsure => answer = Answer::Unsure,
+                Answer::Plain | Answer::Tried => {}
+            }
+        }
+        answer
+    }
+
+    /// The application given to something that this file does not show to be a
+    /// platform.
+    fn given_somewhere(&mut self, argument: &syn::Expr) {
+        let lent = match argument {
+            syn::Expr::Reference(borrow) if borrow.mutability.is_some() => {
+                [Kind::Application, Kind::Borrowed].contains(&self.kind(&borrow.expr))
+            }
+            argument => self.kind(argument) == Kind::Borrowed,
+        };
+        if lent {
+            self.report(
+                argument.span().start(),
+                "if this is a platform of the framework's, its `run` takes the application itself",
+            );
+        }
+    }
+
     /// The application given to a run: `argument` of a platform's `run`.
     fn given(&mut self, argument: &syn::Expr, tried: bool) {
         const GONE: &str = "`run` takes the application itself, and it is gone afterwards: give it \
@@ -284,7 +473,7 @@ impl Calls<'_> {
                 && local.depth == self.depth
                 && self.named(shown, name, local.until) == 0
         });
-        let Some((shown, local)) = sure else {
+        let Some((shown, local)) = sure.filter(|_| !self.macros) else {
             self.report(at, GONE);
             return;
         };
@@ -301,15 +490,25 @@ impl Calls<'_> {
                 "the error of a run cannot be sent to another thread: \
                  `.map_err(RunError::into_error)` before the `?`",
             );
+        } else if tried && self.fails == Fails::No {
+            self.report(
+                at,
+                "the error of a run is a `RunError` now: look whether the `?` still goes into \
+                 what this function answers",
+            );
         }
     }
 
     /// A call that checks an id now, and ends at `end`.
-    fn checks(&mut self, at: LineColumn, end: LineColumn, handled: bool) {
-        if handled {
+    fn checks(&mut self, at: LineColumn, end: LineColumn, answer: Answer) {
+        let answer = match answer {
+            Answer::Plain => self.seen_to.get(&end).copied().unwrap_or(answer),
+            answer => answer,
+        };
+        if [Answer::Handled, Answer::Tried].contains(&answer) {
             return;
         }
-        if self.fails == Fails::No {
+        if self.fails == Fails::No || self.macros || answer == Answer::Unsure {
             self.report(at, "this checks the id and answers a `Result`: say what an error does");
         } else {
             self.edits.push(Edit { from: end, to: end, text: "?" });
@@ -319,9 +518,15 @@ impl Calls<'_> {
     /// A function's body, with what its parameters are and what it returns.
     fn body(&mut self, signature: &syn::Signature, block: &syn::Block) {
         let fails = match &signature.output {
-            syn::ReturnType::Type(_, answer) => fails(answer),
+            syn::ReturnType::Type(_, answer) => fails(answer, self.imports),
             syn::ReturnType::Default => Fails::No,
         };
+        let mut seen_to = BTreeMap::new();
+        if matches!(&signature.output, syn::ReturnType::Type(_, answer) if is_result_type(answer)) {
+            // It answered a platform or an identity before.
+            answered(block.stmts.last(), &mut seen_to);
+            Returns(&mut seen_to).visit_block(block);
+        }
         let mut inner = Calls {
             imports: self.imports,
             tokens: self.tokens,
@@ -329,7 +534,9 @@ impl Calls<'_> {
             ends: vec![block.brace_token.span.close().start()],
             depth: 0,
             fails: if signature.asyncness.is_some() { Fails::No } else { fails },
-            handled: false,
+            answer: Answer::Plain,
+            seen_to,
+            macros: false,
             edits: Vec::new(),
             manual: Vec::new(),
         };
@@ -337,8 +544,8 @@ impl Calls<'_> {
             if let syn::FnArg::Typed(input) = input
                 && let syn::Pat::Ident(name) = &*input.pat
             {
-                let kind = self.kind_of_type(&input.ty);
-                inner.know(&name.ident, None, kind);
+                let kind = self.imports.kind_of_type(&input.ty);
+                inner.know(&name.ident, name.mutability.map(|mutable| mutable.span), kind);
             }
         }
         inner.visit_block(block);
@@ -346,18 +553,29 @@ impl Calls<'_> {
         self.manual.append(&mut inner.manual);
     }
 
-    fn kind_of_type(&self, ty: &syn::Type) -> Kind {
-        let (ty, borrowed) = match ty {
-            syn::Type::Reference(borrow) => (&*borrow.elem, true),
-            ty => (ty, false),
-        };
-        let syn::Type::Path(path) = ty else { return Kind::Other };
-        let full = self.imports.framework(&segments(&path.path));
-        match full.as_ref().and_then(|full| full.last()).map(String::as_str) {
-            Some("Application") if borrowed => Kind::Borrowed,
-            Some("Application") => Kind::Application,
-            Some(name) if PLATFORMS.contains(&name) => Kind::Platform,
-            _ => Kind::Other,
+    /// `visit`, of what is given to something that does `answer` with it.
+    fn given_to(&mut self, answer: Answer, visit: impl FnOnce(&mut Self)) {
+        self.answer = answer;
+        visit(self);
+        self.answer = Answer::Plain;
+    }
+
+    /// Names what is in a macro whose text is not a list of expressions.
+    fn in_tokens(&mut self, stream: TokenStream) {
+        const THERE: &str = "this may have to change, and no codemod writes in this macro: `run` \
+                             takes the application itself, and an id is checked";
+        let mut tokens = Vec::new();
+        flat(stream, &mut tokens);
+        for (at, token) in tokens.iter().enumerate() {
+            let next = |words: &[&str]| {
+                words.iter().enumerate().all(|(on, word)| text(&tokens, at + 1 + on) == *word)
+            };
+            let runs = token.text == "run" && next(&["(", "&", "mut"]);
+            let checks = token.text == "with_app_id"
+                || (token.text == "AppIdentity" && next(&[":", ":", "new"]));
+            if runs || (checks && !is_seen_to(&tokens[at..])) {
+                self.report(token.at, THERE);
+            }
         }
     }
 
@@ -376,23 +594,113 @@ impl Calls<'_> {
     }
 }
 
-/// Whether a `?` of any error goes into what a function answers.
-fn fails(answer: &syn::Type) -> Fails {
+fn text(tokens: &[Token], at: usize) -> &str {
+    tokens.get(at).map_or("", |token| token.text.as_str())
+}
+
+/// Whether the first call in `tokens` is given to a `?` or a method of `Result`.
+fn is_seen_to(tokens: &[Token]) -> bool {
+    let mut depth = 0_usize;
+    let close = tokens.iter().position(|token| {
+        match token.text.as_str() {
+            "(" => depth += 1,
+            ")" if depth == 1 => return true,
+            ")" => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        false
+    });
+    let Some(close) = close else { return false };
+    match text(tokens, close + 1) {
+        "?" => true,
+        "." => by_method(text(tokens, close + 2)) == Answer::Handled,
+        _ => false,
+    }
+}
+
+fn is_result_type(ty: &syn::Type) -> bool {
+    let syn::Type::Path(path) = ty else { return false };
+    path.path.segments.last().is_some_and(|last| last.ident == "Result")
+}
+
+/// Whether `pattern` takes a `Result` apart.
+fn is_of_result(pattern: &syn::Pat) -> bool {
+    match pattern {
+        syn::Pat::TupleStruct(it) => {
+            it.path.segments.last().is_some_and(|last| last.ident == "Ok" || last.ident == "Err")
+        }
+        syn::Pat::Or(it) => it.cases.iter().any(is_of_result),
+        syn::Pat::Paren(it) => is_of_result(&it.pat),
+        syn::Pat::Reference(it) => is_of_result(&it.pat),
+        _ => false,
+    }
+}
+
+/// Where the calls end that the last statement of a function answers.
+fn answered(last: Option<&syn::Stmt>, into: &mut BTreeMap<LineColumn, Answer>) {
+    let Some(syn::Stmt::Expr(expr, None)) = last else { return };
+    answers(expr, into);
+}
+
+fn answers(expr: &syn::Expr, into: &mut BTreeMap<LineColumn, Answer>) {
+    match expr {
+        syn::Expr::Call(_) | syn::Expr::MethodCall(_) => {
+            into.insert(expr.span().end(), Answer::Handled);
+        }
+        syn::Expr::Paren(inner) => answers(&inner.expr, into),
+        syn::Expr::Block(inner) => answered(inner.block.stmts.last(), into),
+        syn::Expr::Unsafe(inner) => answered(inner.block.stmts.last(), into),
+        syn::Expr::If(inner) => {
+            answered(inner.then_branch.stmts.last(), into);
+            if let Some((_, other)) = &inner.else_branch {
+                answers(other, into);
+            }
+        }
+        syn::Expr::Match(inner) => inner.arms.iter().for_each(|arm| answers(&arm.body, into)),
+        _ => {}
+    }
+}
+
+/// Where the calls end that a function's `return`s answer.
+struct Returns<'a>(&'a mut BTreeMap<LineColumn, Answer>);
+
+impl<'ast> Visit<'ast> for Returns<'_> {
+    fn visit_expr_return(&mut self, node: &'ast syn::ExprReturn) {
+        if let Some(expr) = &node.expr {
+            answers(expr, self.0);
+        }
+        syn::visit::visit_expr_return(self, node);
+    }
+    // These return from somewhere else.
+    fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+    fn visit_expr_async(&mut self, _: &'ast syn::ExprAsync) {}
+    fn visit_item(&mut self, _: &'ast syn::Item) {}
+}
+
+/// Whether a `?` of any error goes into what a function answers, by what the
+/// names in it are: one that the application defines is not known.
+fn fails(answer: &syn::Type, imports: &Imports) -> Fails {
+    let any = |path: &[String]| path.first().is_some_and(|first| ANY_ERROR.contains(&&**first));
     let syn::Type::Path(path) = answer else { return Fails::No };
     let Some(last) = path.path.segments.last().filter(|last| last.ident == "Result") else {
         return Fails::No;
     };
-    let first = path.path.segments.first().map(|first| first.ident.to_string());
-    if first.is_some_and(|first| first == "anyhow" || first == "eyre") {
+    let Some(full) = imports.full(&segments(&path.path)) else { return Fails::No };
+    if any(&full) {
         return Fails::Sent;
     }
     let syn::PathArguments::AngleBracketed(arguments) = &last.arguments else { return Fails::No };
     let error = arguments.args.iter().nth(1);
     let Some(syn::GenericArgument::Type(syn::Type::Path(error))) = error else { return Fails::No };
-    let Some(error) = error.path.segments.last() else { return Fails::No };
-    if error.ident == "AppError" {
+    let named = segments(&error.path);
+    let ends =
+        |path: &[String], names: &[&str]| path.last().is_some_and(|last| names.contains(&&**last));
+    let whole =
+        imports.full(&named).is_some_and(|full| any(&full) && ends(&full, &["Error", "Report"]));
+    if whole || imports.framework(&named).is_some_and(|full| ends(&full, &["AppError"])) {
         return Fails::Sent;
     }
+    let Some(error) = error.path.segments.last() else { return Fails::No };
     let syn::PathArguments::AngleBracketed(inner) = &error.arguments else { return Fails::No };
     match inner.args.first() {
         Some(syn::GenericArgument::Type(syn::Type::TraitObject(object)))
@@ -426,14 +734,26 @@ impl<'ast> Visit<'ast> for Calls<'_> {
     }
 
     fn visit_local(&mut self, node: &'ast syn::Local) {
-        syn::visit::visit_local(self, node);
         let (pattern, typed) = match &node.pat {
             syn::Pat::Type(typed) => (&*typed.pat, Some(&*typed.ty)),
             pattern => (pattern, None),
         };
+        if let (Some(init), Some(until)) = (&node.init, self.ends.last().copied()) {
+            let end = init.expr.span().end();
+            let later = match pattern {
+                _ if typed.is_some_and(is_result_type) => Answer::Handled,
+                syn::Pat::Ident(name) => self.answer_of(&name.ident.to_string(), end, until),
+                pattern if is_of_result(pattern) => Answer::Handled,
+                _ => Answer::Plain,
+            };
+            self.seen_to.insert(end, later);
+        }
+        syn::visit::visit_local(self, node);
         let syn::Pat::Ident(name) = pattern else { return };
         let made = node.init.as_ref().map_or(Kind::Other, |init| self.kind(&init.expr));
-        let kind = typed.map_or(made, |ty| self.kind_of_type(ty));
+        // `Result<HostPlatform, _>` is as good as one: it is taken apart later.
+        let typed = typed.filter(|ty| !is_result_type(ty));
+        let kind = typed.map_or(made, |ty| self.imports.kind_of_type(ty));
         let whole =
             !matches!(node.init.as_ref().map(|init| &*init.expr), Some(syn::Expr::Reference(_)));
         let kind = if kind == Kind::Application && !whole { Kind::Borrowed } else { kind };
@@ -441,42 +761,72 @@ impl<'ast> Visit<'ast> for Calls<'_> {
     }
 
     fn visit_expr_try(&mut self, node: &'ast syn::ExprTry) {
-        self.handled = true;
-        self.visit_expr(&node.expr);
-        self.handled = false;
+        self.given_to(Answer::Tried, |calls| calls.visit_expr(&node.expr));
+    }
+
+    fn visit_expr_match(&mut self, node: &'ast syn::ExprMatch) {
+        let apart = node.arms.iter().any(|arm| is_of_result(&arm.pat));
+        let answer = if apart { Answer::Handled } else { Answer::Plain };
+        self.given_to(answer, |calls| calls.visit_expr(&node.expr));
+        for arm in &node.arms {
+            self.visit_arm(arm);
+        }
+    }
+
+    fn visit_expr_let(&mut self, node: &'ast syn::ExprLet) {
+        let answer = if is_of_result(&node.pat) { Answer::Handled } else { Answer::Plain };
+        self.given_to(answer, |calls| calls.visit_expr(&node.expr));
+    }
+
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        let list = Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated;
+        let Ok(list) = node.parse_body_with(list) else {
+            self.in_tokens(node.tokens.clone());
+            return;
+        };
+        let name = node.path.segments.last().map(|last| last.ident.to_string());
+        // `matches!` and `assert_matches!` take a pattern.
+        let apart = name.is_some_and(|name| name.ends_with("matches"));
+        let before = std::mem::replace(&mut self.macros, true);
+        for expr in &list {
+            let answer = if apart { Answer::Handled } else { Answer::Plain };
+            self.given_to(answer, |calls| calls.visit_expr(expr));
+        }
+        self.macros = before;
     }
 
     fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
-        let handled = std::mem::take(&mut self.handled);
+        let answer = std::mem::replace(&mut self.answer, Answer::Plain);
         let method = node.method.to_string();
-        let platform = self.kind(&node.receiver) == Kind::Platform;
-        if platform
-            && method == "run"
+        let kind = self.kind(&node.receiver);
+        if method == "run"
             && let (Some(argument), 1) = (node.args.first(), node.args.len())
         {
-            self.given(argument, handled);
+            match kind {
+                Kind::Platform => self.given(argument, answer == Answer::Tried),
+                Kind::Own => {}
+                _ => self.given_somewhere(argument),
+            }
         }
-        if platform && method == "with_app_id" {
-            self.checks(node.method.span().start(), node.paren_token.span.close().end(), handled);
+        if kind == Kind::Platform && method == "with_app_id" {
+            self.checks(node.method.span().start(), node.paren_token.span.close().end(), answer);
         }
-        self.handled = HANDLED.contains(&method.as_str());
-        self.visit_expr(&node.receiver);
-        self.handled = false;
+        self.given_to(by_method(&method), |calls| calls.visit_expr(&node.receiver));
         for argument in &node.args {
             self.visit_expr(argument);
         }
     }
 
     fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
-        let handled = std::mem::take(&mut self.handled);
+        let answer = std::mem::replace(&mut self.answer, Answer::Plain);
         if let syn::Expr::Path(path) = &*node.func {
             if self.is_identity(&path.path) {
-                self.checks(path.span().start(), node.paren_token.span.close().end(), handled);
+                self.checks(path.span().start(), node.paren_token.span.close().end(), answer);
             }
             let full = self.imports.framework(&segments(&path.path));
             let runs = full.is_some_and(|full| full == ["rustnative_host", "run"]);
             if runs && let Some(argument) = node.args.first() {
-                self.given(argument, handled);
+                self.given(argument, answer == Answer::Tried);
             }
         }
         syn::visit::visit_expr_call(self, node);
@@ -485,7 +835,7 @@ impl<'ast> Visit<'ast> for Calls<'_> {
     fn visit_expr(&mut self, node: &'ast syn::Expr) {
         // What is around a call and is not one hands nothing on.
         if !matches!(node, syn::Expr::MethodCall(_) | syn::Expr::Call(_) | syn::Expr::Paren(_)) {
-            self.handled = false;
+            self.answer = Answer::Plain;
         }
         syn::visit::visit_expr(self, node);
     }
@@ -526,7 +876,7 @@ pub fn run_application(text: &str, path: &Path, src_root: &Path) -> Rewrite {
     let (source, file, stream) = match read {
         Ok(read) => read,
         Err((line, why)) => {
-            let why = format!("the file does not parse ({why}); nothing was changed");
+            let why = format!("{NOT_READ} ({why}); nothing was changed");
             return unchanged(vec![(line, 0, why)]);
         }
     };
@@ -534,6 +884,7 @@ pub fn run_application(text: &str, path: &Path, src_root: &Path) -> Rewrite {
     flat(stream, &mut tokens);
     let mut imports = Imports::default();
     imports.visit_file(&file);
+    Fields(&mut imports).visit_file(&file);
     let mut calls = Calls {
         imports: &imports,
         tokens: &tokens,
@@ -541,7 +892,9 @@ pub fn run_application(text: &str, path: &Path, src_root: &Path) -> Rewrite {
         ends: Vec::new(),
         depth: 0,
         fails: Fails::No,
-        handled: false,
+        answer: Answer::Plain,
+        seen_to: BTreeMap::new(),
+        macros: false,
         edits: Vec::new(),
         manual: Vec::new(),
     };
@@ -593,7 +946,7 @@ mod tests {
     fn function(answer: &str, body: &str) -> Rewrite {
         rust(&format!(
             "use rustnative_core::{{AppError, Application}};\nuse rustnative_host::{{AppIdentity, HostPlatform}};\n\
-             fn main() -> {answer} {{\n{body}\n}}\n"
+             use crate::Runner;\nfn main() -> {answer} {{\n{body}\n}}\n"
         ))
     }
 
@@ -633,9 +986,25 @@ mod tests {
             // Not made here.
             ("HostPlatform::new().run(&mut make())?; Ok(())".into(), 0, 1),
             ("HostPlatform::new().run(&mut self.app)?; Ok(())".into(), 0, 1),
+            // It may be a platform.
+            (format!("{MADE} mine.run(&mut app)?; Ok(())"), 0, 1),
+            (
+                format!(
+                    "{MADE} let mut p = match b {{ true => tui(), _ => gui() }}; p.run(&mut app)?; Ok(())"
+                ),
+                0,
+                1,
+            ),
             // Not the framework's platform, or nothing that runs.
-            (format!("{MADE} mine.run(&mut app)?; Ok(())"), 0, 0),
+            (format!("{MADE} Runner::new().run(&mut app)?; Ok(())"), 0, 0),
+            (format!("{MADE} self.run(&mut app)?; Ok(())"), 0, 0),
+            ("mine.run(&mut job)?; Ok(())".into(), 0, 0),
             (format!("{MADE} HostPlatform::new().run(app)?; Ok(())"), 0, 0),
+            // In a macro.
+            (format!("{MADE} assert!(HostPlatform::new().run(&mut app).is_ok()); Ok(())"), 0, 1),
+            (format!("{MADE} mine! {{ it => HostPlatform::new().run(&mut app); }} Ok(())"), 0, 1),
+            ("show!(AppIdentity::new(ID, NAME)); Ok(())".into(), 0, 1),
+            ("mine! { it => AppIdentity::new(ID, NAME); } Ok(())".into(), 0, 1),
             // An id that is checked.
             ("let id = AppIdentity::new(ID, NAME).unwrap(); Ok(())".into(), 0, 0),
             ("let id = AppIdentity::new(ID, NAME)?; Ok(())".into(), 0, 0),
@@ -645,6 +1014,122 @@ mod tests {
             assert_eq!((done.edits, done.manual.len()), (edits, manual), "{body}: {done:?}");
             assert!(syn::parse_file(&done.text).is_ok(), "{}", done.text);
         }
+    }
+
+    // Found in review: each of these got a second `?`, or was named on every
+    // run, in a project that had done its part by hand.
+    #[test]
+    fn what_was_done_by_hand_is_left_alone() {
+        const ID: &str = "HostPlatform::new().with_app_id(ID)";
+        for body in [
+            "match AppIdentity::new(ID, NAME) { Ok(id) => go(id), Err(error) => tell(&error) }"
+                .into(),
+            "if let Ok(id) = AppIdentity::new(ID, NAME) { go(id) }".into(),
+            "while let Err(error) = AppIdentity::new(ID, NAME) { tell(&error) }".into(),
+            "let Ok(id) = AppIdentity::new(ID, NAME) else { return end() };".into(),
+            "assert!(matches!(AppIdentity::new(ID, NAME), Err(_)));".into(),
+            "assert!(AppIdentity::new(ID, NAME).is_ok());".into(),
+            "mine! { it => AppIdentity::new(ID, NAME)?; it => p.with_app_id(ID).unwrap(); }".into(),
+            format!("let made = {ID}; match made {{ Ok(p) => go(p), Err(error) => tell(&error) }}"),
+            format!("let made = {ID}; if let Err(error) = &made {{ tell(error) }}"),
+            format!("let made = {ID}; let p = made?;"),
+            format!("let made = {ID}; let p = made.unwrap();"),
+            format!("let made: Result<HostPlatform, InvalidAppId> = {ID};"),
+            format!("let p = {ID}.context(\"an id\")?;"),
+            format!("let p = {ID}.with_context(|| \"an id\")?;"),
+            format!("let p = {ID}.inspect_err(|error| tell(error))?;"),
+        ] {
+            for answer in [ANY, "anyhow::Result<()>", "()"] {
+                let done = function(answer, &body);
+                assert_eq!((done.edits, done.manual), (0, Vec::new()), "{answer}: {body}");
+            }
+        }
+        // The function answers it.
+        for body in [ID.to_owned(), format!("if b {{ return {ID}; }} {ID}")] {
+            let done = function("Result<HostPlatform, InvalidAppId>", &body);
+            assert_eq!((done.edits, done.manual), (0, Vec::new()), "{body}");
+        }
+        // What is only used further is not done, and an unknown method is asked of.
+        for (body, edits, manual) in [
+            ("let id = AppIdentity::new(ID, NAME); go(id.clone()); go(&id.name); Ok(())", 1, 0),
+            ("let id = AppIdentity::new(ID, NAME).logged()?; Ok(())", 0, 1),
+            ("let id = AppIdentity::new(ID, NAME); go(id.logged()); Ok(())", 0, 1),
+        ] {
+            let done = function(ANY, body);
+            assert_eq!((done.edits, done.manual.len()), (edits, manual), "{body}: {done:?}");
+        }
+    }
+
+    // Found in review: they were passed over without a word.
+    #[test]
+    fn what_a_struct_holds_and_what_a_function_is_given_is_named() {
+        let head =
+            "use rustnative_core::{Application, Platform};\nuse rustnative_host::HostPlatform;\n";
+        for (code, manual) in [
+            (
+                "fn start(platform: &mut impl Platform, app: &mut Application) { platform.run(app) }",
+                1,
+            ),
+            (
+                "fn start<P: Platform>(platform: &mut P, app: &mut Application) { platform.run(app) }",
+                1,
+            ),
+            (
+                "struct Shell { platform: HostPlatform, app: Application }\n\
+                 impl Shell { fn go(&mut self) { self.platform.run(&mut self.app) } }",
+                1,
+            ),
+            (
+                "struct Shell { platform: Mine, app: Application }\n\
+                 impl Shell { fn go(&mut self) { self.platform.run(&mut self.app) } }",
+                1,
+            ),
+            ("struct Mine;\nfn go(mine: &mut Mine, app: &mut Application) { mine.run(app) }", 0),
+        ] {
+            let done = rust(&format!("{head}{code}\n"));
+            assert_eq!((done.edits, done.manual.len()), (0, manual), "{code}: {done:?}");
+        }
+        // One that is given whole needs no `mut` any more.
+        let done = rust(&format!(
+            "{head}fn go(mut app: Application) {{ let _ = HostPlatform::new().run(&mut app); }}\n"
+        ));
+        assert_eq!((done.edits, done.manual.len()), (2, 0), "{done:?}");
+        assert!(
+            done.text.contains("fn go(app: Application) { let _ = HostPlatform::new().run(app); }")
+        );
+    }
+
+    // Found in review: an application's own `AppError` got a `?` that it may
+    // have no `From` for.
+    #[test]
+    fn whose_error_it_is_goes_by_what_the_file_says() {
+        for (head, answer, edits) in [
+            ("use rustnative_core::AppError;", "Result<(), AppError>", 1),
+            ("", "Result<(), rustnative_core::AppError>", 1),
+            ("use crate::AppError;", "Result<(), AppError>", 0),
+            ("enum AppError {}", "Result<(), AppError>", 0),
+            ("", "Result<(), AppError>", 0),
+            ("use anyhow::Result;", "Result<()>", 1),
+            ("use color_eyre::eyre::Result;", "Result<()>", 1),
+            ("", "Result<(), anyhow::Error>", 1),
+            ("use std::io::Result;", "Result<()>", 0),
+            ("type Result<T> = std::result::Result<T, Mine>;", "Result<()>", 0),
+        ] {
+            let done = rust(&format!(
+                "{head}\nuse rustnative_host::AppIdentity;\n\
+                 fn main() -> {answer} {{ let id = AppIdentity::new(ID, NAME); Ok(()) }}\n"
+            ));
+            assert_eq!(
+                (done.edits, done.manual.len()),
+                (edits, 1 - edits),
+                "{head} {answer}: {done:?}"
+            );
+        }
+        // What the run fails with is another type than before.
+        let run = "let app = Application::new(Root, w); HostPlatform::new().run(&mut app)?; Ok(())";
+        let done = function("Result<(), WindowsError>", run);
+        assert_eq!((done.edits, done.manual.len()), (1, 1), "{done:?}");
+        assert!(done.manual[0].2.contains("`RunError`"));
     }
 
     #[test]

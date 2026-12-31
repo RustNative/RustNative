@@ -40,8 +40,7 @@ pub fn flat(stream: TokenStream, into: &mut Vec<Token>) {
     }
 }
 
-/// What a row looks for, as tokens. A text that is not closed is the beginning
-/// of one.
+/// What a row looks for, as tokens.
 fn words(look: &str) -> Vec<&str> {
     let mut words = Vec::new();
     let mut rest = look.trim_start();
@@ -62,19 +61,52 @@ fn words(look: &str) -> Vec<&str> {
     words
 }
 
-fn is(word: &str, token: &Token) -> bool {
-    let open = word.len() > 1 && word.starts_with('"') && !word.ends_with('"');
-    if open { token.text.starts_with(word) } else { token.text == word }
+/// Whether `tokens` begin with `words`.
+fn begins(words: &[&str], tokens: &[Token]) -> bool {
+    let Some((word, rest)) = words.split_first() else { return true };
+    if *word != "…" {
+        return tokens
+            .split_first()
+            .is_some_and(|(token, after)| token.text == *word && begins(rest, after));
+    }
+    let mut open = 0_usize;
+    let mut before = "";
+    for (at, token) in tokens.iter().enumerate() {
+        if open == 0 && begins(rest, &tokens[at..]) {
+            return true;
+        }
+        match token.text.as_str() {
+            "(" | "[" | "<" => open += 1,
+            // The end of an arrow is none of a bracket.
+            ">" if before == "-" || before == "=" => {}
+            ")" | "]" | ">" if open == 0 => return false,
+            ")" | "]" | ">" => open -= 1,
+            ";" | "{" | "}" => return false,
+            _ => {}
+        }
+        before = &token.text;
+    }
+    false
+}
+
+/// Where a text begins with `begin` and goes on with none of `but`.
+fn texts(begin: &str, but: &[&str], tokens: &[Token]) -> Vec<LineColumn> {
+    let texts = tokens.iter().filter(|token| {
+        let text = token.text.trim_start_matches('r').trim_start_matches('#');
+        let rest = text.strip_prefix('"').and_then(|text| text.strip_prefix(begin));
+        rest.is_some_and(|rest| !but.iter().any(|but| rest.starts_with(but)))
+    });
+    texts.map(|token| token.at).collect()
 }
 
 /// Where `look` is in `tokens`.
 fn places(look: &str, tokens: &[Token]) -> Vec<LineColumn> {
     let words = words(look);
-    let here = |window: &&[Token]| words.iter().zip(*window).all(|(word, token)| is(word, token));
     // From its first name on: that is what a person looks for.
     let named = |word: &str| word.starts_with(|sign: char| sign.is_alphanumeric() || sign == '_');
     let name = words.iter().position(|word| named(word)).unwrap_or(0);
-    tokens.windows(words.len().max(1)).filter(here).map(|window| window[name].at).collect()
+    let from = (0..tokens.len()).filter(|at| begins(&words, &tokens[*at..]));
+    from.filter_map(|at| tokens.get(at + name)).map(|token| token.at).collect()
 }
 
 /// The lines of a `Cargo.toml` that name the crate `name`.
@@ -156,6 +188,9 @@ pub fn search<'a>(files: impl Iterator<Item = (&'a Path, &'a str)>, src_root: &P
                             if tokens.iter().any(|token| token.text == *beside) =>
                         {
                             (*look, self::places(look, tokens))
+                        }
+                        (Look::Text(begin, but), Read::Code(tokens, _)) => {
+                            (*begin, texts(begin, but, tokens))
                         }
                         (Look::Dependency(name), Read::Manifest(text)) => {
                             (*name, dependencies(name, text))
@@ -239,12 +274,12 @@ mod tests {
                     Look::Dependency(name) => {
                         ("Cargo.toml", format!("[dependencies]\n{name} = \"1\"\n"))
                     }
+                    Look::Text(begin, _) => {
+                        ("src/lib.rs", format!("\nconst A: &str = \"{begin}\";\n"))
+                    }
                     Look::Code(code) | Look::Beside(code, _) => {
                         // Closed, so that it is Rust.
-                        let mut text = words(code).join(" ");
-                        if text.matches('"').count() == 1 {
-                            text.push('"');
-                        }
+                        let mut text = words(code).join(" ").replace('…', "Map<u8, fn() -> u8>");
                         for (open, close) in [('(', ')'), ('{', '}'), ('[', ']')] {
                             let open = text.matches(open).count();
                             let shut = text.matches(close).count();
@@ -285,6 +320,25 @@ mod tests {
         // A word that much else is called by counts only beside its type.
         assert_eq!(found("src/lib.rs", "fn f() { twin.report(1) }"), []);
         assert_eq!(found("src/lib.rs", "use sync::Twin; fn f() { twin.report(1) }").len(), 1);
+
+        // Found in review: an error that is a text, and no map of texts.
+        for (code, count) in [
+            ("fn f() -> Result<(), String> {}", 1),
+            ("fn f() -> Result<Map<String, Vec<String>>, String> {}", 1),
+            ("fn f() -> Result<Box<dyn Fn(u8) -> u8>, String> {}", 1),
+            ("fn f(a: Map<String, String>) {}", 0),
+            ("fn f() -> Result<Map<String, String>, AppError> {}", 0),
+            // An address of this machine, and what is none.
+            ("const A: &str = \"http://example.com/\";", 1),
+            ("fn f() { get(format!(\"http://{host}/\")) }", 1),
+            ("const A: [&str; 2] = [\"http://localhost:80\", \"http://127.0.0.1:80/\"];", 0),
+            ("const A: &str = \"http://www.w3.org/2000/svg\";", 0),
+            ("impl<T: Clone> rustnative_core::Platform for Mine<T> {}", 1),
+            ("fn f() { slot.take() } struct A(Application);", 0),
+            ("fn f() -> Node { rsx! { <Column key=\"c\" margin={EdgeInsets::all(4)} /> } }", 1),
+        ] {
+            assert_eq!(found("src/lib.rs", code).len(), count, "{code}");
+        }
 
         let manifest =
             "[dependencies]\nserde = \"1\"\nrusqlite = \"0.32\"\n\n[dev-dependencies.rusqlite]\n";

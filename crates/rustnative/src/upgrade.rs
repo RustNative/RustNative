@@ -53,6 +53,9 @@ pub struct Rewrite {
     pub manual: Vec<(usize, usize, String)>,
 }
 
+/// How a codemod begins what it says of a file that is no Rust.
+const NOT_READ: &str = "the file does not parse";
+
 /// Every codemod, oldest first.
 pub const CODEMODS: &[Codemod] = &[
     Codemod {
@@ -470,20 +473,14 @@ fn logical_insets(text: &str, path: &Path, src_root: &Path) -> Rewrite {
     let source = match Source::read(text, path, src_root) {
         Ok(source) => source,
         Err((line, why)) => {
-            return unchanged(
-                line,
-                format!("the file does not parse ({why}); nothing was changed"),
-            );
+            return unchanged(line, format!("{NOT_READ} ({why}); nothing was changed"));
         }
     };
     let file = match syn::parse_file(&source.code) {
         Ok(file) => file,
         Err(error) => {
             let line = error.span().start().line;
-            return unchanged(
-                line,
-                format!("the file does not parse ({error}); nothing was changed"),
-            );
+            return unchanged(line, format!("{NOT_READ} ({error}); nothing was changed"));
         }
     };
     let mut names = Names::of(file.items.iter());
@@ -563,12 +560,17 @@ pub fn run(root: &Path, from: &str, dry_run: bool) -> Result<()> {
     }
     let src_root = root.join("src");
     let shown = |path: &Path| path.strip_prefix(root).unwrap_or(path).display().to_string();
+    // A file that is no Rust is told once, and not by each that reads it.
+    let mut unread = BTreeSet::new();
     for codemod in due {
         println!("upgrade: {} — {}", codemod.release, codemod.summary);
         for (path, text) in &mut files {
             let rewrite = (codemod.rewrite)(text, path, &src_root);
             let name = shown(path);
             for (line, column, why) in &rewrite.manual {
+                if why.starts_with(NOT_READ) && !unread.insert(path.clone()) {
+                    continue;
+                }
                 println!("  {name}:{line}:{}: by hand: {why}", column + 1);
             }
             if rewrite.edits > 0 {
@@ -591,7 +593,9 @@ pub fn run(root: &Path, from: &str, dry_run: bool) -> Result<()> {
             files.push((path, text));
         }
         let files = files.iter().map(|(path, text)| (path.as_path(), text.as_str()));
-        print!("{}", told(&search::search(files, &src_root), shown));
+        let mut report = search::search(files, &src_root);
+        report.unread.retain(|(path, ..)| !unread.contains(path));
+        print!("{}", told(&report, shown));
     }
     Ok(())
 }
