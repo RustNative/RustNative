@@ -1431,7 +1431,7 @@ Contributions are held to the engineering standards in
 lists the checks to run and the design rules. On Windows, run:
 
 ```powershell
-cargo fmt --all -- --check
+python -I tools/gate/format.py --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 cargo doc --workspace --no-deps

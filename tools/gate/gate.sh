@@ -281,7 +281,8 @@ proofs() {
 }
 
 ci_scripts() {
-    "$PYTHON" -I tools/gate/targets.py --self-test &&
+    "$PYTHON" -I tools/gate/format.py --self-test &&
+        "$PYTHON" -I tools/gate/targets.py --self-test &&
         "$PYTHON" -I tools/gate/targets.py --lint &&
         "$PYTHON" -I tools/gate/features.py --self-test &&
         "$PYTHON" -I tools/gate/flakes.py --self-test &&
@@ -306,7 +307,8 @@ linux_backend() {
     done
 }
 
-step fmt cargo fmt --all -- --check
+# Not `cargo fmt --all`: its one command line is longer than Windows takes.
+step fmt "$PYTHON" -I tools/gate/format.py --check
 step clippy cargo clippy --workspace --all-targets --all-features -- -D warnings
 # Release drops `cfg(debug_assertions)` code: the crates that have some must
 # still build without warnings there (CI's release jobs run -D warnings).
