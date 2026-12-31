@@ -1592,9 +1592,27 @@ impl<S: ClientLogic, const PERSIST: bool> Component for Client<S, PERSIST> {
 /// JavaScript stops being exact — is the same error in Rust (this panic, in
 /// every build, as a debug build already does) and in the browser (the
 /// generated code throws).
+///
+/// Its traits are sealed: they are for Rust's integers and references to
+/// them, which is what the generated code computes with.
 pub mod rt {
+    mod sealed {
+        /// What the traits of [`super`] are implemented for.
+        pub trait Sealed {}
+        macro_rules! sealed {
+            ($($type:ty),*) => {$(
+                impl Sealed for $type {}
+                impl Sealed for &$type {}
+                impl Sealed for &&$type {}
+                impl Sealed for &mut $type {}
+            )*};
+        }
+        sealed!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
+    }
+    use sealed::Sealed;
+
     /// An integer type client logic may compute with.
-    pub trait Int: Copy + PartialOrd {
+    pub trait Int: Sealed + Copy + PartialOrd {
         /// `self + other`, if it fits.
         fn checked_add(self, other: Self) -> Option<Self>;
         /// `self - other`, if it fits.
@@ -1706,7 +1724,7 @@ pub mod rt {
 
     /// An integer the type of which is known: a receiver (`Checked(x)`) or
     /// a cast's source, the integer or a reference to one.
-    pub trait Value {
+    pub trait Value: Sealed {
         /// The integer type.
         type Int: Int;
         /// The integer.
@@ -1732,7 +1750,7 @@ pub mod rt {
     /// `T`, the operator's type as the translator resolved it
     /// (`rt::add::<u8>(a, b)`), so operands nested in operators whose type
     /// only the result decides (`let y: i64 = 7 % 4 / 1`) agree with it too.
-    pub trait Operand<T: Int> {
+    pub trait Operand<T: Int>: Sealed {
         /// The integer.
         fn int(self) -> T;
     }
@@ -1882,7 +1900,7 @@ pub mod rt {
     }
 
     /// An integer type's `abs_diff`, whose result is its unsigned type.
-    pub trait AbsDiff: Int {
+    pub trait AbsDiff: Sealed + Int {
         /// The unsigned type of the difference.
         type Output: Int;
         /// `self.abs_diff(other)`.
@@ -1957,7 +1975,7 @@ pub mod rt {
         }
     }
     /// An integer as an `i128` and back, with `as`'s wrapping.
-    pub trait Cast: Int {
+    pub trait Cast: Sealed + Int {
         /// Widened.
         fn widen(self) -> i128;
         /// `value as Self`.
