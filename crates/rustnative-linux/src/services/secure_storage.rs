@@ -181,7 +181,7 @@ impl Session {
             until: Cell::new(started + OPEN_LIMIT),
             opened: (path("/")?, None),
         };
-        this.opened = this
+        (_, this.opened) = this
             .ask_for(
                 SESSION,
                 SERVICE_PATH,
@@ -227,9 +227,10 @@ impl Session {
             .map_err(|e| Failure::new(what, &e))
     }
 
-    /// Makes a call that answers with an object to give back. One that comes
-    /// after the operation's time is given back at once: the answer is heard
-    /// on a thread that waits for it longer than the caller does.
+    /// Makes a call that answers with an object to give back: the answer, and
+    /// that object. One that comes after the operation's time is given back at
+    /// once: the answer is heard on a thread that waits for it longer than the
+    /// caller does.
     fn ask_for(
         &self,
         given: Given,
@@ -238,7 +239,7 @@ impl Session {
         method: &'static str,
         arguments: &glib::Variant,
         what: &str,
-    ) -> Result<Object, Failure> {
+    ) -> Result<(glib::Variant, Object), Failure> {
         let left = self.left(what)?;
         let (tell, told) = std::sync::mpsc::channel();
         let (connection, service) = (self.connection.clone(), self.service);
@@ -258,13 +259,19 @@ impl Session {
                     gio::Cancellable::NONE,
                 );
                 // Dropped, and so given back, when nobody waits any more.
-                drop(tell.send(reply.map(|reply| given.object(&connection, service, &reply))));
+                drop(tell.send(reply.map(|reply| {
+                    let object = given.object(&connection, service, &reply);
+                    (reply, object)
+                })));
             })
             .map_err(|e| Failure { error: error(what, e), locked: false })?;
-        told.recv_timeout(left)
+        let (reply, object) = told
+            .recv_timeout(left)
             .map_err(|_| Failure::too_slow(what))?
-            .map_err(|e| Failure::new(what, &e))?
-            .ok_or_else(|| Failure { error: error(what, "no object path"), locked: false })
+            .map_err(|e| Failure::new(what, &e))?;
+        let object = object
+            .ok_or_else(|| Failure { error: error(what, "no object path"), locked: false })?;
+        Ok((reply, object))
     }
 
     /// Completes the prompt and returns whether the person did not dismiss
@@ -330,7 +337,7 @@ impl Session {
 
     /// Unlocks `objects`, prompting if the service must.
     fn unlock(&self, objects: Vec<glib::variant::ObjectPath>) -> Result<(), ServiceError> {
-        let prompt = self.ask_for(
+        let (_, prompt) = self.ask_for(
             prompt_at(1),
             SERVICE_PATH,
             SERVICE_INTERFACE,
@@ -376,6 +383,16 @@ impl Session {
             reply.child_value(0).get().unwrap_or_default(),
             reply.child_value(1).get().unwrap_or_default(),
         ))
+    }
+
+    /// Whether an item matching `attributes` is in `collection`.
+    fn has_in(
+        &self,
+        collection: &glib::variant::ObjectPath,
+        attributes: &HashMap<String, String>,
+    ) -> Result<bool, ServiceError> {
+        let (unlocked, locked) = self.search(attributes)?;
+        Ok(unlocked.iter().chain(&locked).any(|item| is_in(item, collection)))
     }
 
     /// All of `items`, once the locked ones are not any more.
@@ -466,17 +483,25 @@ impl SecureStorage for LinuxSecureStorage {
         };
         // Only what the service says is locked is unlocked: any other failure
         // may have stored the secret, or would come again (review A4).
-        let prompt = match create() {
+        let (made, prompt) = match create() {
             Err(failure) if failure.locked => {
                 session.unlock(vec![collection.clone()])?;
                 create()?
             }
             other => other?,
         };
-        if session.prompt(prompt)? {
+        let prompted = prompt.1.is_some();
+        if !session.prompt(prompt)? {
+            return Err(error("store the secret", "the person declined"));
+        }
+        let made = made.try_child_get::<glib::variant::ObjectPath>(0).ok().flatten();
+        // After a prompt not every keyring may say which item it made.
+        if made.is_some_and(|item| item.as_str() != "/")
+            || (prompted && session.has_in(&collection, &self.attributes(name))?)
+        {
             Ok(())
         } else {
-            Err(error("store the secret", "the person declined"))
+            Err(error("store the secret", "it names no item, and has none"))
         }
     }
 
@@ -502,7 +527,7 @@ impl SecureStorage for LinuxSecureStorage {
     fn delete(&self, name: &str) -> Result<(), ServiceError> {
         let session = Session::open(self.service)?;
         for item in session.unlocked(session.search(&self.attributes(name))?)? {
-            let prompt = session.ask_for(
+            let (_, prompt) = session.ask_for(
                 prompt_at(0),
                 item.as_str(),
                 ITEM_INTERFACE,
@@ -688,16 +713,23 @@ mod tests {
         });
     }
 
-    /// A keyring whose `CreateItem` answers with `create`, in order.
-    fn storing(name: &'static str, create: Vec<Result<glib::Variant, String>>) -> Storing {
+    /// A keyring whose `CreateItem` answers with `create`, in order, and that
+    /// has the item `there` after.
+    fn storing(
+        name: &'static str,
+        create: Vec<Result<glib::Variant, String>>,
+        there: &str,
+    ) -> Storing {
         let left = std::sync::Mutex::new(create.into_iter());
         let nothing: Vec<glib::variant::ObjectPath> = Vec::new();
+        let found = (vec![path_of(there)], nothing.clone()).to_variant();
         let service = secret_service(
             name,
             std::sync::Arc::new(move |method, _| match method {
                 "OpenSession" => Ok(("".to_variant(), path_of("/session")).to_variant()),
                 "ReadAlias" => Ok((path_of("/collection"),).to_variant()),
                 "Unlock" => Ok((nothing.clone(), path_of("/")).to_variant()),
+                "SearchItems" => Ok(found.clone()),
                 "CreateItem" => left
                     .lock()
                     .map_err(|_| "a test that panicked")?
@@ -720,16 +752,45 @@ mod tests {
     fn a_keyring_is_unlocked_only_when_it_says_that_it_is_locked() {
         let stored = || Ok((path_of("/item"), path_of("/")).to_variant());
         let locked = Err(format!("{IS_LOCKED}: unlock it first"));
-        let keyring = storing("dev.rustnative.StoresLocked", vec![locked, stored()]);
+        let keyring = storing("dev.rustnative.StoresLocked", vec![locked, stored()], OLD);
         keyring.store.put("token", b"secret").expect("stored once unlocked");
         assert_eq!(keyring.service.calls_to("Unlock").len(), 1);
 
         let refused = Err("the disk is full".to_owned());
-        let keyring = storing("dev.rustnative.StoresNothing", vec![refused, stored()]);
+        let keyring = storing("dev.rustnative.StoresNothing", vec![refused, stored()], OLD);
         let refused = keyring.store.put("token", b"secret").expect_err("the disk is full");
         assert_eq!(refused.kind(), ServiceErrorKind::Other, "a keyring that answers is there");
         assert!(keyring.service.calls_to("Unlock").is_empty(), "it was not locked");
         assert_eq!(keyring.service.calls_to("CreateItem").len(), 1, "nor is it asked again");
+    }
+
+    // Each was taken for "saved".
+    #[test]
+    fn a_keyring_that_made_no_item_has_not_saved_the_secret() {
+        let made_none = || vec![Ok((path_of("/"), path_of("/")).to_variant())];
+        let keyring = storing("dev.rustnative.MakesNothing", made_none(), NEW);
+        let refused = keyring.store.put("token", b"secret").expect_err("nothing was made");
+        assert!(refused.to_string().contains("names no item"), "{refused}");
+
+        // The person agrees, and the keyring does not say what it made.
+        for (name, there, saved) in [
+            ("dev.rustnative.MadeAfterAsking", NEW, true),
+            ("dev.rustnative.NotMadeAfterAsking", OLD, false),
+        ] {
+            let asks = vec![Ok((path_of("/"), path_of("/prompt")).to_variant())];
+            let Storing { service, store } = storing(name, asks, there);
+            // Not on this thread, which may be the one that GTK is on.
+            let putting = std::thread::spawn(move || store.put("token", b"secret"));
+            let until = Instant::now() + Duration::from_secs(5);
+            while service.calls_to("Prompt").is_empty() {
+                assert!(Instant::now() < until, "{name}: nobody is asked");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let agreed = (false, path_of("/").to_variant()).to_variant();
+            service.emit("/prompt", PROMPT_INTERFACE, "Completed", agreed);
+            let outcome = putting.join().expect("it ends");
+            assert_eq!(outcome.is_ok(), saved, "{name}: {outcome:?}");
+        }
     }
 
     type Names = &'static [&'static str];
