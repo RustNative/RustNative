@@ -484,15 +484,18 @@ impl AndroidProject {
         );
         out.push_str("        <uses-library android:name=\"androidx.window.extensions\" android:required=\"false\" />\n");
         // The launcher activity: window 0, the primary window — or the
-        // application's own, which embeds `RustNativeView`.
+        // application's own, which embeds `RustNativeView`. Neither has an
+        // affinity: by default it is the application's name, and before
+        // Android 11 a launch joins the task of whichever application's
+        // activity claims that name, under what it shows.
         if let Some(launcher) = &self.launcher {
             let _ = writeln!(
                 out,
-                "        <activity\n            android:name=\"{}\"\n            android:exported=\"true\"\n            android:configChanges=\"{CONFIG_CHANGES}\">\n            <intent-filter>\n                <action android:name=\"android.intent.action.MAIN\" />\n                <category android:name=\"android.intent.category.LAUNCHER\" />\n            </intent-filter>\n        </activity>",
+                "        <activity\n            android:name=\"{}\"\n            android:exported=\"true\"\n            android:taskAffinity=\"\"\n            android:configChanges=\"{CONFIG_CHANGES}\">\n            <intent-filter>\n                <action android:name=\"android.intent.action.MAIN\" />\n                <category android:name=\"android.intent.category.LAUNCHER\" />\n            </intent-filter>\n        </activity>",
                 xml(launcher)
             );
         }
-        out.push_str("        <activity\n            android:name=\"dev.rustnative.android.RnActivity\"\n            android:exported=\"true\"\n            android:launchMode=\"singleTask\"\n");
+        out.push_str("        <activity\n            android:name=\"dev.rustnative.android.RnActivity\"\n            android:exported=\"true\"\n            android:launchMode=\"singleTask\"\n            android:taskAffinity=\"\"\n");
         let _ = writeln!(out, "            android:configChanges=\"{CONFIG_CHANGES}\"");
         out.push_str("            android:windowSoftInputMode=\"adjustResize\">\n");
         if self.launcher.is_none() {
@@ -1012,6 +1015,27 @@ mod tests {
             manifest.contains("android:permission=\"android.permission.BIND_QUICK_SETTINGS_TILE\""),
             "only the system binds an exported tile"
         );
+    }
+
+    // Before Android 11 an activity of any application whose affinity is this
+    // one's name had the next launch, link or share open in its own task.
+    #[test]
+    fn what_others_can_start_joins_no_task_by_its_name() {
+        let mut project = AndroidProject::new("dev.rustnative.notes", "Notes", "1.0.0", "notes");
+        for launcher in [None, Some("dev.notes.HostActivity".to_owned())] {
+            project.launcher = launcher;
+            let manifest = project.manifest();
+            let activities: Vec<_> = manifest
+                .split("<activity\n")
+                .skip(1)
+                .map(|rest| rest.split('>').next().unwrap_or_default())
+                .filter(|element| element.contains("android:exported=\"true\""))
+                .collect();
+            assert_eq!(activities.len(), 1 + usize::from(project.launcher.is_some()));
+            for element in activities {
+                assert!(element.contains("android:taskAffinity=\"\""), "{element}");
+            }
+        }
     }
 
     #[test]

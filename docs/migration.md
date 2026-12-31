@@ -284,6 +284,12 @@ The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
   none of their items, and is an error if one stays locked. The secret may still be
   there: ask again later, and store no new one in its place. Code that ends at any
   error of `get` has to expect this one ([linux.md](linux.md)).
+- **The main activity on Android has no task affinity**, and nor has a `launcher`
+  of the application's own. Nothing changes for an application without activities
+  of its own. One of those that is started with `FLAG_ACTIVITY_NEW_TASK` no longer
+  joins the application's task: leave the flag out. With a `launcher`, a link opens
+  `RnActivity` in a task beside the launcher's
+  ([android/lifecycle.md](android/lifecycle.md)).
 - **`{:?}` prints no values** of a request, a cookie, a token, a form or a
   configuration, and an error about a URL does not name it. A test or a log that
   compares such text changes.

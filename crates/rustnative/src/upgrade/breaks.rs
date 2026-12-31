@@ -233,6 +233,11 @@ pub const PARTS: &[Part] = &[
             ask("issue a bearer token's subject in the same words each time, or a write queued \
                  before is refused as another person's"),
             ask("on Windows a proxy that wants a Windows sign-in ends each request with its `407`"),
+            ask(
+                "on Android the main activity and a `launcher` have no task affinity: an activity \
+                 of your own that joins the application's task is started without \
+                 `FLAG_ACTIVITY_NEW_TASK`",
+            ),
             ask("`{:?}` prints no values of requests, cookies, tokens, forms and configurations"),
         ],
     },

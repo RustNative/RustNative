@@ -55,6 +55,16 @@ runs `main` again, and the state store restores what was flushed before
 the first frame. Nothing needs to be done for it beyond giving the
 application a `FileStateStore`.
 
+## Tasks
+
+The main activity, and an own `launcher`, have no task affinity
+(`android:taskAffinity=""`): before Android 11 another application could have
+the next launch open in a task of its own, under what it shows there. A launch,
+a link, a share and a tap on a surface find the running application all the
+same. An activity of the application's own that is started with
+`FLAG_ACTIVITY_NEW_TASK` gets a task of its own; without that flag it opens in
+the task it is started from.
+
 ## Intents
 
 A deep link (`ACTION_VIEW` with one of `rustnative.toml`'s `url-schemes`) —
