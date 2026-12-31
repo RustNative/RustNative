@@ -381,9 +381,6 @@ impl Changes<'_, '_> {
                 self.visit_expr(&index.index);
             }
             syn::Expr::Unary(unary) => self.read(&unary.expr),
-            syn::Expr::Reference(reference) if reference.mutability.is_none() => {
-                self.read(&reference.expr);
-            }
             other => self.visit_expr(other),
         }
     }
@@ -440,8 +437,6 @@ impl Changes<'_, '_> {
         let number = IntK::from_name(&owner).is_some() || matches!(owner.as_str(), "f32" | "f64");
         FUNCTIONS.contains(&(owner.as_str(), name.as_str()))
             || number && matches!(name.as_str(), "from" | "try_from")
-            || (number || matches!(owner.as_str(), "String" | "Vec" | "Option" | "char" | "str"))
-                && READING.contains(&name.as_str())
     }
 
     /// `function` is given to one that calls it.

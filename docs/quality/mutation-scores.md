@@ -32,7 +32,6 @@ function and operator that the tests do notice.
 | In `rustnative-webgen`, `src/changes.rs` | Why |
 | --- | --- |
 | `holds_mut`: without the arm for a `Result`, or with `&&` in it | a `Result` that holds a `&mut` is refused where it is made. The arm stays, so that this file does not depend on that |
-| `read`: the guard of the arm for a reference is `false` | `visit_expr` does the same with a `&` |
-| `known`: `number \|\| from`, `.. \|\| READING`, `number && (String, Vec ..)` | the functions that only these let through (`i32::abs`, `String::len`) are not in the subset and are refused as that. With `.. \|\| READING` two that are get through too: `IntoIterator::into_iter`, whose refusal in a sort is needless, and `String::from_str`, which is translated wrongly wherever it stands. Both are in OWED.md |
+| `known`: `number \|\| from` | the functions that only this lets through (`i32::abs`) are not in the subset and are refused as that |
 | `function`: the guard of the arm for a reference is `true` | it takes `&mut f` of a function that is seen to change nothing, and of no other. That refusal is needless too, and stands there |
 | `visit_item` does nothing | an item inside a function is refused where it is translated |
