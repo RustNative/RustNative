@@ -10,6 +10,7 @@
 
 /// Which `Node` constructor an element lowers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Constructor {
     /// `Node::label_with_layout(key, text, layout)`.
     Label,
@@ -63,6 +64,7 @@ pub enum Constructor {
 
 /// What kind of attribute an attribute is, which decides how it lowers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AttrKind {
     /// The constructor's key.
     Key,

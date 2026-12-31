@@ -239,15 +239,11 @@ supertrait, then remove its row (`--update`).
 | `rustnative_linux::desktop::open_uri::Opened` | enum | pending |  |
 | `rustnative_linux::desktop::portal::Response` | enum | pending |  |
 | `rustnative_linux::desktop::single_instance::Claim` | enum | pending |  |
-| `rustnative_markup::AttrKind` | enum | pending |  |
-| `rustnative_markup::AttrValue` | enum | pending |  |
-| `rustnative_markup::Child` | enum | pending |  |
-| `rustnative_markup::Constructor` | enum | pending |  |
-| `rustnative_markup::ast::AttrValue` | enum | pending |  |
-| `rustnative_markup::ast::Child` | enum | pending |  |
-| `rustnative_markup::ast::ElseBranch` | enum | pending |  |
-| `rustnative_markup::table::AttrKind` | enum | pending |  |
-| `rustnative_markup::table::Constructor` | enum | pending |  |
+| `rustnative_markup::AttrValue` | enum | exhaustive | matched in full by our own crates: the command line walks the markup, and one left out would silently be skipped |
+| `rustnative_markup::Child` | enum | exhaustive | matched in full by our own crates: the command line walks the markup, and one left out would silently be skipped |
+| `rustnative_markup::ast::AttrValue` | enum | exhaustive | matched in full by our own crates: the command line walks the markup, and one left out would silently be skipped |
+| `rustnative_markup::ast::Child` | enum | exhaustive | matched in full by our own crates: the command line walks the markup, and one left out would silently be skipped |
+| `rustnative_markup::ast::ElseBranch` | enum | exhaustive | matched in full by our own crates: the command line walks the markup, and one left out would silently be skipped |
 | `rustnative_observe::Exporter` | trait | pending |  |
 | `rustnative_observe::Level` | enum | pending |  |
 | `rustnative_observe::SpanKind` | enum | pending |  |
