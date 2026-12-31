@@ -660,7 +660,8 @@ impl Cx<'_> {
                 path.qself.as_ref().map(|qself| self.module.read(&qself.ty)),
             ),
             _ => {
-                let callee = self.expr(&mut call.func, None)?;
+                // Called where it is: a copy would count by itself.
+                let callee = self.expr_ref(&mut call.func, None)?;
                 let ty = result_of(&callee.ty);
                 let params = self.indirect_params(&callee.ty, &call.args, span)?;
                 let mut all = Seq::new();
@@ -1523,7 +1524,7 @@ impl Cx<'_> {
                             receiver.map(|_| over)
                         }
                         Some(crate::items::Receiver::Value) if self.module.copies(&receiver_ty) => {
-                            receiver.map(|js| format!("rn.clone({js})"))
+                            receiver.map(|js| self.module.own(js))
                         }
                         _ => receiver,
                     };
@@ -1533,7 +1534,7 @@ impl Cx<'_> {
                     return Ok(all.finish(js, sig.ret));
                 }
                 match method.as_str() {
-                    "clone" => Ok(receiver.map(|js| format!("rn.clone({js})"))),
+                    "clone" => Ok(receiver.map(|js| self.module.own(js))),
                     "eq" | "ne" => {
                         let mut all = Seq::new();
                         all.add(self, receiver);
@@ -1707,7 +1708,7 @@ impl Cx<'_> {
                         if (other == "db_put" || other == "worker")
                             && let Some(value) = args.get_mut(if other == "db_put" { 2 } else { 1 })
                         {
-                            *value = format!("rn.clone({value})");
+                            *value = self.module.own(value);
                         }
                         format!("{}.{extra}({});", a[0], args.join(", "))
                     }));
@@ -1747,8 +1748,7 @@ impl Cx<'_> {
             all.add_const(self, receiver)
         } else if taken && self.module.is_copy(&ty) && reads_place(&call.receiver) {
             let own = self.module.copies(&ty);
-            let receiver =
-                if own { receiver.map(|js| format!("rn.clone({js})")) } else { receiver };
+            let receiver = if own { receiver.map(|js| self.module.own(js)) } else { receiver };
             all.add_const(self, receiver)
         } else {
             all.add_once(self, receiver)
@@ -1777,7 +1777,7 @@ impl Cx<'_> {
                 if ty.is_primitive() {
                     done!(r, ty);
                 }
-                done!(format!("rn.clone({r})"), ty);
+                done!(self.module.own(&r), ty);
             }
             "as_str" | "as_ref" | "borrow" | "as_deref"
                 if !matches!(ty, Ty::Opt(_) | Ty::Res(..)) =>
@@ -2134,7 +2134,7 @@ impl Cx<'_> {
                             Ty::Mut(lent) => (format!("({r} === null ? null : {r}.$v)"), *lent),
                             inner => (r, inner),
                         };
-                        let js = if inner.is_primitive() { value } else { format!("rn.clone({value})") };
+                        let js = if inner.is_primitive() { value } else { self.module.own(&value) };
                         done!(js, Ty::Opt(Box::new(inner)));
                     }
                     "as_ref" | "as_mut" | "as_deref" | "as_deref_mut" => {
@@ -2472,7 +2472,7 @@ impl Cx<'_> {
                 let (args, types) = args!(element.clone());
                 self.learn(&call.receiver, &Ty::Vec(Box::new(types[0].clone())));
                 let copied = if self.module.is_copy(&types[0]) {
-                    format!("rn.clone({})", args[0])
+                    self.module.own(&args[0])
                 } else {
                     args[0].clone()
                 };
@@ -2616,7 +2616,10 @@ impl Cx<'_> {
                 if let Some(item) = types[0].element() {
                     self.learn(&call.receiver, &Ty::Vec(Box::new(item)));
                 }
-                all.statement(format!("{r}.push(...rn.clone([...{}]));", args[0]));
+                all.statement(format!(
+                    "{r}.push(...{});",
+                    self.module.own(&format!("[...{}]", args[0]))
+                ));
                 if method == "append" {
                     all.statement(format!("{}.length = 0;", args[0]));
                 }
@@ -2635,7 +2638,7 @@ impl Cx<'_> {
                 };
                 all.finish(format!("{r}.join({})", args[0]), Ty::Str)
             }
-            "to_vec" | "into_vec" => all.finish(format!("rn.clone({r})"), vec),
+            "to_vec" | "into_vec" => all.finish(self.module.own(r), vec),
             "iter" | "iter_mut" | "into_iter" | "drain" => {
                 if method == "drain" {
                     let whole = |arg: &syn::Expr| matches!(arg, syn::Expr::Range(range) if range.start.is_none() && range.end.is_none());
@@ -2864,6 +2867,8 @@ impl Cx<'_> {
             "cloned" | "copied" => {
                 if element.is_primitive() {
                     all.finish(it, iter(element))
+                } else if self.module.counts {
+                    all.finish(format!("{it}.map($own)"), iter(element))
                 } else {
                     all.finish(format!("{it}.cloned()"), iter(element))
                 }
@@ -3915,7 +3920,7 @@ pub(crate) fn framework_struct(
         } else {
             let value = cx.expr(rest, Some(&ty))?;
             let index = pre.add(cx, value);
-            format!("rn.clone({})", pre.get(index))
+            cx.module.own(pre.get(index))
         };
         format!("{{ ...{base}, {} }}", values.join(", "))
     } else {

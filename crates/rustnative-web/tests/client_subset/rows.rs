@@ -338,6 +338,25 @@ pub const ROWS: &[&str] = &[
     "let mut k = 0; let v = vec![3,1,2]; let m = v.iter().min_by_key(|x| { k = k * 10 + **x; **x }).copied(); say!(k); say!(m == Some(1));",
     "let mut k = 0; let m = vec![3].into_iter().max_by_key(|x| { k += 1; *x }); say!(k); say!(m == Some(3));",
     r#"let s = String::from("abc"); let mut v = vec!["b","a"]; v.sort_by_key(|x| s.replace(x, "").len()); say!(v[0]);"#,
+    "let mut n = 0; let p = move || { n += 1; n }; let mut a = p; let mut b = p; a(); a(); say!(b()); say!(a()); say!(n);",
+    "let mut n = 0; let mut p = move || { n += 1; n }; p(); let mut a = p; say!(a()); say!(p()); say!(a());",
+    "let mut n = 0; let p = move |x: i32| { n += x; n }; say!(Some(1).map(p) == Some(1)); say!(Some(1).map(p) == Some(1));",
+    "let mut n = 0; let p = move |x: i32| { n += 1; x * n }; for x in vec![1,1,1].into_iter().map(p) { say!(x); } for x in vec![1,1,1].into_iter().map(p) { say!(x); }",
+    "let mut n = 0; let mut p = move || { n += 1; n }; let r = &mut p; r(); r(); say!(p());",
+    "let mut n = 0; let mut p = move || { n += 1; n }; say!((p)()); say!((p)()); say!(p());",
+    "let mut n = 0; let p = move || { n += 1; n }; for _i in 0..2 { let mut q = p; q(); say!(q()); }",
+    "let mut n = 0; let p = move || { n += 1; n }; let a = [p; 2]; for mut f in a { f(); say!(f()); } for mut f in a { say!(f()); }",
+    "let mut n = 0; let p = move || { n += 1; n }; let t = (p, 1); let (mut a, _) = t; let (mut b, _) = t; a(); say!(a()); say!(b());",
+    "let mut n = 0; let p = move || { n += 1; n }; let o = Some(p); if let Some(mut f) = o { f(); say!(f()); } if let Some(mut f) = o { say!(f()); }",
+    "let mut v = vec![1]; let mut p = move || { v.push(1); v.len() }; p(); let mut q = p.clone(); say!(q()); say!(q()); say!(p());",
+    "let mut n = 0; let mut p = move || { n += 1; n }; let mut q = move || p() * 10; let mut r = q; q(); say!(q()); say!(r());",
+    "let mut n = 0; let mut p = move |x: &i32| { n += 1; *x > 0 && n < 3 }; let mut v = vec![1,2,3,4]; v.retain(p); say!(v.len()); v.retain(&mut p); say!(p(&1)); say!(v.len());",
+    "let mut n = 0; let mut p = || { n += 1; n }; p(); p(); say!(n);",
+    "let mut n = 0; let fs = vec![move || { n += 1; n }; 2]; for mut f in fs.iter().copied() { f(); say!(f()); } for mut f in fs { say!(f()); }",
+    "let mut n = 0; let fs = vec![move || { n += 1; n }; 1]; let mut a = fs.iter().copied().collect::<Vec<_>>(); (a[0])(); say!((a[0])()); let mut b = fs.iter().cloned().collect::<Vec<_>>(); say!((b[0])());",
+    "let mut n = 0; let mut p = move || { n += 1; n }; let mut q = move || p() * 10; q(); say!(q()); say!(p());",
+    "let mut n = 0; let p = move |x: &i32| { n += 1; *x + n > 3 }; let v = vec![1,1,1,1]; say!(v.iter().position(p) == Some(2)); say!(v.iter().filter(|x| p.clone()(x)).count()); say!(v.iter().any(p)); say!(v.iter().all(p));",
+    "let mut n = 0; let p = move |x: i32| { n += x; n }; say!(Some(1).map_or(0, p)); say!(Some(1).and_then(|x| Some(x).map(p)).unwrap_or(0)); say!(vec![1,2,3].into_iter().map(p).sum::<i32>()); say!(vec![1,2].into_iter().flat_map(|x| vec![x]).map(p).max().unwrap_or(0));",
 ];
 
 /// Programs with items of their own (the first), methods of `T` (the
@@ -1033,6 +1052,36 @@ pub const ROWS_WITH: &[[&str; 3]] = &[
         "",
         "",
         "let mut g = [[1,2],[3,4]]; let all = g.iter_mut().enumerate(); say!(g[0][{ for (i, it) in all { *it = [i as i32 + 9, 8]; } 0 }]);",
+    ],
+    [
+        "fn g(mut f: impl FnMut() -> i32) -> i32 { f(); f() }",
+        "",
+        "let mut n = 0; let p = move || { n += 1; n }; say!(g(p)); say!(g(p)); let mut q = p; say!(g(&mut q)); say!(q());",
+    ],
+    [
+        "fn g(f: impl FnMut() -> i32 + Copy) -> i32 { let mut a = f; let mut b = f; a(); a(); b() }",
+        "",
+        "let mut n = 0; let p = move || { n += 1; n }; say!(g(p)); say!(g(move || { n += 5; n }));",
+    ],
+    [
+        "fn g(f: &mut impl FnMut() -> i32) -> i32 { f(); f() }",
+        "",
+        "let mut n = 0; let mut p = move || { n += 1; n }; say!(g(&mut p)); say!(p());",
+    ],
+    [
+        "fn g(f: impl FnMut() -> i32) -> i32 { let mut a = f; a(); a() }",
+        "",
+        "let mut n = 0; let mut p = move || { n += 1; n }; say!(g(&mut p)); say!(p()); say!(g(p)); say!(p());",
+    ],
+    [
+        "fn make() -> impl FnMut() -> i32 { let mut n = 0; move || { n += 1; n } }",
+        "",
+        "let mut a = make(); let mut b = make(); a(); say!(a()); say!(b());",
+    ],
+    [
+        "struct W { f: Box<dyn FnMut() -> i32> }",
+        "",
+        "let mut n = 0; let mut w = W { f: Box::new(move || { n += 1; n }) }; (w.f)(); say!((w.f)());",
     ],
 ];
 

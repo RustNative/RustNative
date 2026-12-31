@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::{Span, TokenStream, TokenTree};
 use syn::visit::Visit;
 
 use crate::emit::unraw;
@@ -284,6 +284,8 @@ struct Changes<'a, 'b> {
     own: Vec<HashMap<String, bool>>,
     /// The first thing it may change.
     found: Option<String>,
+    /// Whether it may write to a variable that is not its own.
+    wrote: bool,
 }
 
 impl Changes<'_, '_> {
@@ -309,6 +311,7 @@ impl Changes<'_, '_> {
             syn::Expr::Path(path) => {
                 let name = path.path.get_ident().map(unraw);
                 if name.as_ref().is_none_or(|name| self.own(name).is_none()) {
+                    self.wrote = true;
                     self.found(name.unwrap_or_else(|| crate::ty::written(&path.path)));
                 }
             }
@@ -522,7 +525,10 @@ impl Changes<'_, '_> {
         {
             self.found(name.clone());
         }
-        if writes || own.iter().any(|(_, sig)| sig.receiver == Some(Receiver::Mut)) {
+        if writes
+            || own.is_empty() && !known
+            || own.iter().any(|(_, sig)| sig.receiver == Some(Receiver::Mut))
+        {
             self.written(&call.receiver);
         }
         // `into_iter` of a `&mut` lends each item to be written.
@@ -845,8 +851,15 @@ pub(crate) fn harmless(module: &Module, items: &[syn::Item]) -> Harmless {
         for (of, sig, block) in &bodies {
             let self_ty = (!of.is_empty()).then_some(of.as_str());
             let own = vec![HashMap::from([("self".to_owned(), false)])];
-            let mut changes =
-                Changes { module, harmless: &harmless, cx: None, self_ty, own, found: None };
+            let mut changes = Changes {
+                module,
+                harmless: &harmless,
+                cx: None,
+                self_ty,
+                own,
+                found: None,
+                wrote: false,
+            };
             for input in &sig.inputs {
                 if let syn::FnArg::Typed(typed) = input {
                     changes.visit_pat(&typed.pat);
@@ -864,6 +877,62 @@ pub(crate) fn harmless(module: &Module, items: &[syn::Item]) -> Harmless {
     }
 }
 
+/// Whether a `move` closure among `items` may write to what it took with it.
+pub(crate) fn counts(module: &Module, items: &[syn::Item]) -> bool {
+    struct Closures<'a>(&'a Module, bool);
+    impl<'ast> Visit<'ast> for Closures<'_> {
+        fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
+            if closure.capture.is_some() {
+                let harmless = &self.0.harmless;
+                let own = Vec::new();
+                let mut changes = Changes {
+                    module: self.0,
+                    harmless,
+                    cx: None,
+                    self_ty: None,
+                    own,
+                    found: None,
+                    wrote: false,
+                };
+                changes.visit_expr_closure(closure);
+                self.1 |= changes.wrote;
+            }
+            syn::visit::visit_expr_closure(self, closure);
+        }
+
+        // Any macro may have one in its arguments, whatever it makes of them.
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            self.1 |= in_tokens(self.0, mac.tokens.clone());
+        }
+    }
+    fn in_tokens(module: &Module, tokens: TokenStream) -> bool {
+        let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+        tokens.iter().enumerate().any(|(at, token)| match token {
+            TokenTree::Group(group) => in_tokens(module, group.stream()),
+            TokenTree::Ident(word) if word == "move" => {
+                let rest = tokens[at..].iter().cloned().collect();
+                let closure = |input: syn::parse::ParseStream<'_>| {
+                    let closure: syn::ExprClosure = input.parse()?;
+                    input.parse::<TokenStream>()?;
+                    Ok(closure)
+                };
+                let mut closures = Closures(module, false);
+                match syn::parse::Parser::parse2(closure, rest) {
+                    Ok(closure) => closures.visit_expr_closure(&closure),
+                    Err(_) => closures.1 = true,
+                }
+                closures.1
+            }
+            _ => false,
+        })
+    }
+    let mut closures = Closures(module, false);
+    for item in items {
+        closures.visit_item(item);
+    }
+    closures.1
+}
+
 impl Cx<'_> {
     fn looks(&self) -> Changes<'_, '_> {
         Changes {
@@ -873,6 +942,7 @@ impl Cx<'_> {
             self_ty: self.self_ty.as_deref(),
             own: Vec::new(),
             found: None,
+            wrote: false,
         }
     }
 

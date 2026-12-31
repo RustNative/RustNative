@@ -226,12 +226,10 @@ borrows. The translation keeps Rust's meaning:
   borrow to a `&mut` variable. Bind it with `let` in each branch instead.
 - `match`ing through a `&mut` (`match self { State::A { n } => *n += 1 }`)
   binds places in it.
-- One copy is shared where Rust has two: a `move` closure that counts in what
-  it took with it (`let p = move || { n += 1; n };`) is `Copy` when
-  all it took is, and after `let q = p;`, or `p` handed to a function twice,
-  each copy of it counts by itself in Rust and both count together in the
-  browser. Nothing refuses it. Call the closure by one name, or leave out
-  `move`, so that it counts in the variable outside.
+- A `move` closure that counts in what it took with it (`let p = move || { n
+  += 1; n };`) is `Copy` when all it took is, and each copy counts by itself:
+  after `let q = p;`, and where `p` is handed to a function twice. `&mut p`
+  is no copy, and counts in `p`.
 
 `update`, `message` and `init` take the state as a `&mut self`; the
 generated module returns the state after each call, so replacing all of it
@@ -460,6 +458,10 @@ refused, or mean what Rust means where it did not before:
   the loop wrote to it, and `grid[self.row()][self.column()]` the array from
   before an index wrote another; `[1, 2].map(f)` gave no array. A `match` directly
   inside another through a `&mut` was a module the browser did not load.
+- **Different results, now Rust's (2026-12): a copy of a closure that counts.**
+  After `let mut n = 0; let p = move || { n += 1; n }; let mut a = p; let mut
+  b = p;` the two counted together in the browser, and `Some(1).map(p)`, done
+  twice, went on from the first.
 - **Refused now, and wrong in the browser before, in silence (2026-12).**
   - `text.contains(|c: char| ..)`, `starts_with(['a', 'b'])`, `split`,
     `replace` and `ends_with` of a function or an array looked for its source

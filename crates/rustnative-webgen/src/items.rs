@@ -91,6 +91,9 @@ pub struct Module {
     pub const_values: HashSet<String>,
     /// The type of the message its component's `update` takes.
     pub message: Ty,
+    /// Whether one of its `move` closures writes to what it took with it: a
+    /// copy of that closure counts by itself (L7-F12).
+    pub counts: bool,
     /// Its functions that are seen to change nothing but what they are given.
     pub harmless: crate::changes::Harmless,
 }
@@ -120,6 +123,12 @@ pub fn writable(ty: &Ty) -> bool {
 }
 
 impl Module {
+    /// A copy of the value that `js` reads. `rn.clone` leaves a function as
+    /// it is; where one may count, its copy is another function.
+    pub fn own(&self, js: &str) -> String {
+        format!("{}({js})", if self.counts { "$own" } else { "rn.clone" })
+    }
+
     /// Whether `name` is a type this module declares.
     pub fn is_local(&self, name: &str) -> bool {
         self.structs.contains_key(name) || self.enums.contains_key(name)
@@ -136,6 +145,8 @@ impl Module {
         let part = |item: &Ty| item.is_primitive() || self.is_copy(item);
         match ty {
             Ty::Opaque(_) => true,
+            // Only the copy of one that counts is another.
+            Ty::Fn(..) => self.counts,
             Ty::Adt(name) => {
                 self.structs.get(name).is_some_and(|def| def.copy)
                     || self.enums.get(name).is_some_and(|def| def.copy)
@@ -1043,6 +1054,7 @@ fn collect(module: &syn::ItemMod, errors: &mut Vec<syn::Error>) -> Module {
         }
     }
     out.harmless = crate::changes::harmless(&out, items);
+    out.counts = crate::changes::counts(&out, items);
     out
 }
 
@@ -1234,7 +1246,7 @@ fn function(
         Some(function.sig.ident.span()),
     );
     for param in own {
-        cx.w.line(&format!("{param} = rn.clone({param});"), None);
+        cx.w.line(&format!("{param} = {};", module.own(&param)), None);
     }
     let ret = cx.ret.clone();
     cx.body(&mut function.block, &ret);
@@ -1431,6 +1443,13 @@ pub fn translate_module(module: &mut syn::ItemMod) -> Result<Translation, Vec<sy
     );
     out.open("export default function (rn, fns) {", None);
     out.line("\"use strict\";", None);
+    if info.counts {
+        // A function that counts says how it is copied, with its count.
+        out.line(
+            "const $own = ($v) => typeof $v === \"function\" ? ($v.$copy ? $v.$copy() : $v) : Array.isArray($v) ? $v.map($own) : $v !== null && typeof $v === \"object\" && Object.getPrototypeOf($v) === Object.prototype ? Object.fromEntries(Object.entries($v).map(([$k, $item]) => [$k, $own($item)])) : $v;",
+            None,
+        );
+    }
     // Defaults for the module's `Default` structs.
     let mut names: Vec<&String> = info.structs.keys().collect();
     names.sort();

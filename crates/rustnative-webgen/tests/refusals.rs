@@ -1775,3 +1775,42 @@ fn a_sort_function_is_refused_for_what_it_writes_and_for_nothing_else() {
     });
     assert!(errors.iter().any(|it| it.contains("something outside itself (`r`)")), "{errors:?}");
 }
+
+/// A copy of a closure that counts is another function, which takes some more
+/// JavaScript: a module that has none is written without it.
+#[test]
+fn only_a_module_whose_closures_count_pays_for_their_copies() {
+    let copies = |body: proc_macro2::TokenStream| {
+        let mut module: syn::ItemMod = syn::parse2(quote! {
+            mod sample {
+                use rustnative_core::{Event, Node};
+                use rustnative_web::Effects;
+                #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+                pub struct State { pub count: i32 }
+                impl State {
+                    pub fn update(&mut self, _event: Event, _fx: &mut Effects<()>) { #body }
+                    pub fn view(&self) -> Node { Node::label("x", "x") }
+                }
+            }
+        })
+        .unwrap();
+        rustnative_webgen::translate(&mut module).unwrap().js.contains("$copy")
+    };
+    for counts in [
+        quote! { let mut n = 0; let mut f = move || { n += 1; n }; f(); },
+        quote! { let mut v = vec![1]; let mut f = move || v.push(1); f(); },
+        quote! { let mut n = 0; let _all = vec![move || { n += 1; n }]; },
+        quote! { let mut n = 0; assert!((move || { n += 1; n })() == 1); },
+        quote! { let mut n = 0; let f = move || { let mut g = || n += 1; g(); n }; let _g = f; },
+    ] {
+        assert!(copies(counts.clone()), "{counts}");
+    }
+    for none in [
+        quote! { let mut n = 0; let mut f = || { n += 1; n }; f(); },
+        quote! { let n = self.count; let f = move |x: i32| x + n; self.count = f(1); },
+        quote! { let f = move |x: i32| { let mut n = x; n += 1; n }; self.count = f(1); },
+        quote! { let v = vec![1]; let f = move || v.iter().map(|x| x + 1).sum::<i32>(); self.count = f(); },
+    ] {
+        assert!(!copies(none.clone()), "{none}");
+    }
+}

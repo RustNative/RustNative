@@ -127,6 +127,7 @@ const READING: &[&str] = &[
     "rn.checked",
     "rn.clamp",
     "rn.clone",
+    "$own",
     "rn.cmp",
     "rn.div",
     "rn.eq",

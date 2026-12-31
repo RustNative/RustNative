@@ -428,8 +428,16 @@ impl Cx<'_> {
             // A variable that holds a literal is what is expected of it.
             self.meet(expect, &value.ty);
         }
+        if value.mutref.is_some()
+            && self.module.counts
+            && matches!(value.ty, Ty::Fn(..))
+            && !matches!(expect, Some(Ty::Mut(_)))
+        {
+            // `&mut f` given as a function: it counts in `f`, and is no copy.
+            return Ok(value.map(|js| format!("((...$a) => {js}(...$a))")));
+        }
         if value.mutref.is_none() && reads_place(expr) && self.module.copies(&value.ty) {
-            return Ok(value.map(|js| format!("rn.clone({js})")));
+            return Ok(value.map(|js| self.module.own(js)));
         }
         Ok(self.own_const(expr, value))
     }
@@ -454,11 +462,7 @@ impl Cx<'_> {
         let constant = name.is_some_and(|name| {
             self.module.const_values.contains(&name) && self.lookup(&name).is_none()
         });
-        if constant && writable(&value.ty) {
-            value.map(|js| format!("rn.clone({js})"))
-        } else {
-            value
-        }
+        if constant && writable(&value.ty) { value.map(|js| self.module.own(js)) } else { value }
     }
 
     /// A by-value read of what is kept: an element, a branch's value, a
@@ -640,11 +644,8 @@ impl Cx<'_> {
             }
             ty if through_mut => self.alias_mut(name, value.to_owned(), ty),
             ty => {
-                let read = if self.module.copies(&ty) {
-                    format!("rn.clone({value})")
-                } else {
-                    value.to_owned()
-                };
+                let read =
+                    if self.module.copies(&ty) { self.module.own(value) } else { value.to_owned() };
                 let variable = self.bind(name, ty);
                 self.w.line(&format!("let {variable} = {read};"), span);
             }
@@ -821,7 +822,7 @@ impl Cx<'_> {
                 // Evaluated once, and cloned into each element.
                 let value = seq.add_once(self, value);
                 let count = seq.add(self, count);
-                let js = format!("Array.from({{ length: {} }}, () => rn.clone({}))", seq.get(count), seq.get(value));
+                let js = format!("Array.from({{ length: {} }}, () => {})", seq.get(count), self.module.own(seq.get(value)));
                 Ok(seq.finish(js, Ty::Array(Box::new(element))))
             }
             syn::Expr::Closure(closure) => self.closure(closure, expect),
@@ -1862,12 +1863,24 @@ impl Cx<'_> {
                 );
             }
             copies.push(match binding.ty {
-                ty if ty.is_primitive() || matches!(ty, Ty::Fn(..)) => binding.js.clone(),
-                _ => format!("rn.clone({})", binding.js),
+                ty if ty.is_primitive() => binding.js.clone(),
+                Ty::Fn(..) if !self.module.counts => binding.js.clone(),
+                _ => self.module.own(&binding.js),
             });
             names.push(binding.js);
         }
-        Ok(function.map(|js| format!("(({}) => {js})({})", names.join(", "), copies.join(", "))))
+        let (names, copies) = (names, copies.join(", "));
+        if self.module.counts {
+            // A copy starts from what this one has come to.
+            let again: Vec<String> = names.iter().map(|name| self.module.own(name)).collect();
+            let (names, again) = (names.join(", "), again.join(", "));
+            return Ok(function.map(|js| {
+                format!(
+                    "(($new) => ($new = ({names}) => {{ const $f = {js}; $f.$copy = () => $new({again}); return $f; }})({copies}))()"
+                )
+            }));
+        }
+        Ok(function.map(|js| format!("(({}) => {js})({copies})", names.join(", "))))
     }
 
     /// A closure whose parameters have `params`' types.
@@ -1998,7 +2011,7 @@ impl Cx<'_> {
                         let value = self.expr(rest, Some(&Ty::Adt(struct_name.clone())))?;
                         seq.settle(self);
                         let base = seq.add(self, value);
-                        format!("rn.clone({})", seq.get(base))
+                        self.module.own(seq.get(base))
                     };
                     format!("...{base}, ")
                 }
