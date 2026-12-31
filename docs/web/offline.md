@@ -56,7 +56,9 @@ One that fails is not repeated: the page is kept when it is next visited, or
 after the next change. A kept page that names another person than the one who is
 known is not shown. Without the framework's sessions or bearer tokens a person is
 told by the request's cookies, so each cookie that changes is a change of person
-and fetches the pages again; list few pages there, or use `Sessions`.
+and fetches the pages again. A server that changes a cookie with every answer
+has that at every page, and none of these pages is kept, since each answer names
+the next person. Use `Sessions` there, or list few pages.
 Migration, 2026-12: they went with the first page through the worker. A worker
 from before that has no note that nobody was known, so its pages go once more.
 
