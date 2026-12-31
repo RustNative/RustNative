@@ -1129,6 +1129,7 @@ fn every_row_of_the_style_table_is_read_back_from_gtk() {
                 | P::Gap
                 | P::AlignItems
                 | P::AlignSelf => assert_eq!((card.width, card.height), (100, 40)),
+                _ => panic!("{property} is new: say what shows it here"),
             }
         }
     });
