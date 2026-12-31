@@ -75,17 +75,20 @@ fn refused(result: Result<MqttClient, MqttError>) -> u8 {
     }
 }
 
-// `127.1` stands for another machine: the rule does not know that form of this
-// one, and the system does, so the listener hears whatever goes out.
+// It stands for another machine: the rule does not know that form of this one,
+// and the system does, so the listener hears whatever goes out. Windows takes
+// no short form of an address.
+const ANOTHER: &str = if cfg!(windows) { "localhost." } else { "127.1" };
+
 #[tokio::test]
 async fn a_login_stays_on_this_machine_in_plain_tcp_unless_asked() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let there = format!("127.1:{}", listener.local_addr().unwrap().port());
+    let there = format!("{ANOTHER}:{}", listener.local_addr().unwrap().port());
     let refused = MqttClient::connect(&there, connect("sensor-7"), login("sensor-7", b"s3cret"));
     // One that goes out waits for an answer that never comes.
     let refused = tokio::time::timeout(std::time::Duration::from_secs(5), refused).await;
     let error = refused.expect("it is refused at once").err().expect("it is refused");
-    assert!(matches!(&error, MqttError::PlainText { host } if host == "127.1"), "{error}");
+    assert!(matches!(&error, MqttError::PlainText { host } if host == ANOTHER), "{error}");
     let listener = listener.into_std().unwrap();
     let heard = listener.accept().map_err(|error| error.kind());
     assert_eq!(heard.err(), Some(std::io::ErrorKind::WouldBlock), "something went out");
@@ -101,7 +104,7 @@ async fn a_login_stays_on_this_machine_in_plain_tcp_unless_asked() {
 
     // It is the login that stays: with the word it goes, and without a login
     // nothing is asked.
-    let address = broker(acl()).await.replace("127.0.0.1", "127.1");
+    let address = broker(acl()).await.replace("127.0.0.1", ANOTHER);
     let options = MqttClientOptions {
         login: login("sensor-7", b"s3cret"),
         allow_plain_http: true,

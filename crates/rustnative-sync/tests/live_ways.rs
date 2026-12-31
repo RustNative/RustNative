@@ -2,8 +2,8 @@
 //! beyond this machine, and who the person is only to the addresses that the
 //! application named. Every server is a listener of the test's own.
 //!
-//! `127.1` stands for another machine: the rule goes by what is written, and
-//! that is no form of this one it knows, but the system takes it for
+//! [`ANOTHER`] stands for another machine: the rule goes by what is written,
+//! and that is no form of this one it knows, but the system takes it for
 //! `127.0.0.1`. So the test's listener hears whatever goes out.
 
 #![allow(
@@ -35,6 +35,9 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
 const SOON: Duration = Duration::from_secs(20);
+
+// Windows takes no short form of an address.
+const ANOTHER: &str = if cfg!(windows) { "localhost." } else { "127.1" };
 
 async fn soon<T>(what: &str, work: impl Future<Output = T>) -> T {
     let Ok(done) = tokio::time::timeout(SOON, work).await else {
@@ -177,10 +180,10 @@ fn shown(client: &LiveClient) -> bool {
 #[tokio::test]
 async fn plain_text_stays_on_this_machine_unless_asked() {
     let (server, port) = listener().await;
-    let there = format!("ws://127.1:{port}/live?day=1");
+    let there = format!("ws://{ANOTHER}:{port}/live?day=1");
     for refused in [LiveClient::connect(&there), LiveClient::connect_as(&there, ada)] {
         let error = refused.err().expect("it is refused");
-        assert!(matches!(&error, LiveError::PlainText { host } if host == "127.1"), "{error}");
+        assert!(matches!(&error, LiveError::PlainText { host } if host == ANOTHER), "{error}");
         assert!(error.to_string().contains("allow_plain_http"), "{error}");
         assert!(!error.to_string().contains("day"), "{error}");
     }
@@ -194,7 +197,7 @@ async fn plain_text_stays_on_this_machine_unless_asked() {
 
     // It would have been heard.
     let (server, port) = listener().await;
-    let there = format!("ws://127.1:{port}");
+    let there = format!("ws://{ANOTHER}:{port}");
     let client = LiveConnect::to(&there).signed_in(ada).allow_plain_http().connect().unwrap();
     assert_eq!(visit(&server).await.authorization.as_deref(), Some("Bearer ada"));
     drop(client);
