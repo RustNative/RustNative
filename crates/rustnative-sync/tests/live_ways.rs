@@ -591,6 +591,43 @@ async fn what_is_done_on_the_screen_of_a_session_that_is_over_is_not_done_to_the
     assert_eq!(client.refused(), 1);
 }
 
+// Found in review: the range a list shows was refused with the clicks, and as it
+// is said once, the next session never heard where the person had scrolled to.
+#[tokio::test]
+async fn what_a_list_shows_is_told_to_the_next_session_before_its_first_screen() {
+    let shows = |list: &str| Event::VisibleRangeChanged {
+        target: NodeId::from_key(list),
+        range: rustnative_core::VirtualRange { first: 40, last_exclusive: 62 },
+    };
+    let (server, port) = listener().await;
+    let client = LiveClient::connect(&format!("ws://127.0.0.1:{port}")).unwrap();
+    let mut before = visit(&server).await;
+    say_and_wait(&mut before, &[welcome("s", "k"), tree()]).await;
+    drop(before);
+
+    let mut next = visit(&server).await;
+    // Nobody has said yet whose it is: it was for the session before.
+    client.send(&shows("early"));
+    say(&mut next, &[welcome("s2", "k2")]).await;
+    next.socket.send(Message::Ping(b"taken".to_vec())).await.unwrap();
+    soon("the client to take it", async {
+        loop {
+            match next.socket.next().await.unwrap().unwrap() {
+                Message::Pong(_) => break,
+                Message::Text(text) => assert!(!text.contains("early"), "{text}"),
+                _ => {}
+            }
+        }
+    })
+    .await;
+    assert!(shown(&client), "the screen is gone");
+    client.send(&click("here"));
+    client.send(&shows("rows"));
+    let (target, _) = event(&mut next).await;
+    assert!(target.ends_with("rows"), "{target} went to the next session");
+    assert_eq!(client.refused(), 1, "the click, and nothing else");
+}
+
 struct Counter(u32);
 
 impl Component for Counter {

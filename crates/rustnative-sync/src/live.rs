@@ -3904,7 +3904,7 @@ struct ClientInner {
 struct ClientState {
     tree: Option<WireNode>,
     /// Whether `tree` is of the session before this one, which has sent none
-    /// yet: what is done on it is for neither.
+    /// yet: what is done on it is for neither. Only a Welcome says so.
     outlived: bool,
     /// Where nodes of `tree` draw the text being typed.
     carets: Arc<Carets>,
@@ -4233,7 +4233,9 @@ impl ClientState {
     /// Takes `event` to send: the one place an event is kept, so nothing
     /// grows with what is done while the server is away.
     fn send(&mut self, event: WireEvent) {
-        if self.failed.is_some() || self.outlived {
+        // What a list shows is no act of the person's: this session has to know.
+        let shows = matches!(event, WireEvent::VisibleRangeChanged { .. });
+        if self.failed.is_some() || (self.outlived && !shows) {
             self.refused += 1;
             return;
         }
