@@ -882,7 +882,13 @@ fn csi_event(
     final_byte: u8,
 ) -> Vec<InputEvent> {
     let modifiers = first(params, 1).map_or_else(KeyModifiers::default, modifiers_from);
-    let key = |code: KeyCode| vec![InputEvent::Key(Key::new(code).with(modifiers))];
+    // kitty: `modifiers:event`, with every key.
+    let kind = match params.get(1).and_then(|param| param.get(1)) {
+        Some(2) => KeyKind::Repeat,
+        Some(3) => KeyKind::Release,
+        _ => KeyKind::Press,
+    };
+    let key = |code| vec![InputEvent::Key(Key { kind, ..Key::new(code).with(modifiers) })];
     match (private, final_byte) {
         (Some(b'<'), b'M') => mouse_event(params, false).into_iter().collect(),
         (Some(b'<'), b'm') => mouse_event(params, true).into_iter().collect(),
@@ -912,7 +918,7 @@ fn csi_event(
         (None, b'Z') => {
             let mut shifted = modifiers;
             shifted.shift = true;
-            vec![InputEvent::Key(Key::new(KeyCode::Tab).with(shifted))]
+            vec![InputEvent::Key(Key { kind, ..Key::new(KeyCode::Tab).with(shifted) })]
         }
         (None, b'I') if params.is_empty() => vec![InputEvent::Focus(true)],
         (None, b'O') if params.is_empty() => vec![InputEvent::Focus(false)],
@@ -942,11 +948,6 @@ fn csi_event(
             let typed = part(0).unwrap_or(0);
             let code =
                 part(2).filter(|base| command && typed > 0x7F && latin(base)).unwrap_or(typed);
-            let kind = match params.get(1).and_then(|param| param.get(1)) {
-                Some(2) => KeyKind::Repeat,
-                Some(3) => KeyKind::Release,
-                _ => KeyKind::Press,
-            };
             let text: Option<String> = params
                 .get(2)
                 .map(|codes| codes.iter().filter_map(|c| char::from_u32(u32::from(*c))).collect());
@@ -1100,6 +1101,25 @@ mod tests {
         assert_eq!(only_key(b"\x1b[57364u").code, KeyCode::Function(1));
         assert_eq!(only_key(b"\x1b[27;6;65~"), key(KeyCode::Character('A'), true, false, true));
         assert!(keys(b"\x1b[57441u").is_empty(), "a modifier alone is no key");
+    }
+
+    // Second pass over the hosts, 7: only a key sent as a code told it.
+    #[test]
+    fn a_key_held_down_or_released_says_so_however_it_is_sent() {
+        for (form, end, code) in [
+            ("13", 'u', KeyCode::Enter),
+            ("1", 'A', KeyCode::ArrowUp),
+            ("1", 'F', KeyCode::End),
+            ("1", 'Q', KeyCode::Function(2)),
+            ("3", '~', KeyCode::Delete),
+        ] {
+            for (event, kind) in [(1, KeyKind::Press), (2, KeyKind::Repeat), (3, KeyKind::Release)]
+            {
+                let sent = only_key(format!("\x1b[{form};5:{event}{end}").as_bytes());
+                let ctrl = KeyModifiers { ctrl: true, ..KeyModifiers::default() };
+                assert_eq!(sent, Key { kind, ..Key::new(code).with(ctrl) }, "{form} {end} {event}");
+            }
+        }
     }
 
     // L3-F47 (U36 M6): Ctrl+C on a Russian layout; a key alone types what it
