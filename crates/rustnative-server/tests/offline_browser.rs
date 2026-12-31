@@ -1998,11 +1998,13 @@ fn a_page_shown_again_without_a_network_is_loaded_anew_too() {
         )
         .unwrap();
         page.wait_until("!globalThis.old && document.readyState === 'complete'", WAIT).unwrap();
+        // Chromium's headless shell leaves its error page empty.
         let shown = page
             .eval(
                 "[document.getElementById('i0-count')?.textContent, \
                   getComputedStyle(document.body).visibility, \
-                  document.body.innerText.trim() !== '']",
+                  document.body.innerText.trim() !== '' || \
+                  location.href === 'chrome-error://chromewebdata/']",
             )
             .unwrap();
         let count = worker.then_some("0");
