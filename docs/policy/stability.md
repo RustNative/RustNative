@@ -18,7 +18,9 @@ The public API of every published `rustnative-*` crate:
 
 Two things are not covered:
 
-- items marked `#[doc(hidden)]`;
+- items marked `#[doc(hidden)]`: public only because another crate of ours,
+  a test, or the code a macro writes has to reach them. The snapshots leave
+  them out. What nobody outside its crate needs is `pub(crate)` instead;
 - anything under `docs/superpowers/`, which holds working notes.
 
 ## Versions

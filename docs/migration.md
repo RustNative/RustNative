@@ -158,19 +158,19 @@ as before.
 | Crate | Enums |
 |---|---|
 | core | `AccessibleAction`, `AccessibleActionKind`, `AnimationOwner`, `BackEdge`, `Breakpoint`, `Contrast`, `Easing`, `Fill`, `GamepadAxis`, `GamepadButton`, `Gesture`, `GestureConflict`, `HostRole`, `ImageError`, `KeyNames`, `NavigationCommand`, `PermissionState`, `PointerPrecision`, `Posture`, `Priority`, `ReducedMotion`, `Relation`, `RenderCause`, `RouteError`, `RunError`, `SizeClass`, `SupervisionPolicy`, `SurfaceContent`, `SuspendRule`, `WindowMode`, `WindowPresentation`, `inspect::Origin`, `inspect::OverlayMode`, `inspect::TraceKind`, `inspect::compact::Arg`, `inspect::compact::CompactError`, `package::PackageError`, `perf::StartupPhase`, `server_fn::ServerFnError` |
-| style | `Keyword`, `Length`, `StyleProperty`, `color::ParsedColor`, `sheet::Item`, `sheet::UtilityItem` |
+| style | `Keyword`, `Length`, `StyleProperty`, `color::ParsedColor` |
 | components | `ButtonVariant`, `ChartKind`, `SectionLayout`, `Tone`, `behaviour::Outcome` |
 | markup | `AttrKind`, `Constructor` |
 | data | `ConflictPolicy`, `Kind`, `MachineProblem`, `MutationError`, `NoValue`, `Rule`, `SubmitError`, `document::ExternalChange` |
-| web | `Strategy`, `capability::PermissionState`, `capability::SocketEvent`, `client::ClientMessage`, `client::IslandKind`, `client::Note`, `client::StateError`, `css::Container`, `css::Display`, `css::Flow`, `css::Layer`, `dom::Child`, `mappers::MapperMode`, `mappers::MapperTarget` |
+| web | `Strategy`, `capability::PermissionState`, `capability::SocketEvent`, `client::StateError`, `dom::Child`, `mappers::MapperMode`, `mappers::MapperTarget` |
 | web-testing | `Error` |
 | server | `Body`, `db::DbError`, `deferred::Claim`, `deploy::Target`, `jobs::ScheduleError` |
-| sync | `Access`, `ConflictPolicy`, `PullReply`, `SyncError`, `Wrote`, `bus::Refused`, `device::DevicePolicy`, `live::RenderMode`, `mqtt::Packet` |
+| sync | `Access`, `ConflictPolicy`, `PullReply`, `SyncError`, `Wrote`, `bus::Refused`, `device::DevicePolicy`, `live::RenderMode` |
 | durable | `RemoteState`, `Status`, `WorkerEvent`, `WorkflowError` |
 | observe | `Level`, `SpanKind` |
 | update | `Decision`, `UpdateError` |
 | headless | `QueryError` |
-| tui | `ColorDepth`, `decode::InputEvent`, `decode::MouseKind`, `decode::Reply`, `probe::ClipboardSupport`, `probe::NotificationProtocol`, `services::UrlOpener`, `term::Pushed`, `term::Signal` |
+| tui | `ColorDepth`, `Signal`, `services::UrlOpener` |
 | interop | `idl::Receiver`, `idl::Threading`, `idl::Type`, `runtime::Affinity` |
 | conformance | `mutants::Action`, `mutants::Mutation`, `services::Outcome`, `suites::read_only::Value` |
 | android | `MapperMode`, `MapperTarget` |
@@ -188,8 +188,29 @@ implement them any more:
 - data: `FieldValue`
 - server: `Handler`; write an `async fn` of extractors, as before
 - sync: `Channel`, `Presence`; use `LocalHub`, as before
-- tui: `term::Terminal`
-- web: the traits of `client::rt`
+
+### What is not public any more
+
+These were public without a reason. Nothing in the guides, the templates or the
+examples used them, and an application should not have to:
+
+- core: `affinity::NotSend`. A test of your own that a type is not `Send` can have the
+  three lines itself (`crates/rustnative-core/tests/affinity.rs`).
+- web: `client::{Island, IslandKind, Note}`, `ServerRender::register` and `islands`,
+  `css::{Container, Display, Flow, Layer, layout_css, node_rules}`, `StyleSheet::add`,
+  `Realizer::element` and the field `Marks::notes`. `dom::column_flow` is gone.
+
+These can still be reached, by our own tools and tests and by what a macro writes, but
+they are hidden from the documentation and are no promise: they may change in any
+release.
+
+- style: `sheet::{parse, Sheet, Item, UtilityItem, TokenDecl}`; `Vocabulary` reads a
+  style file
+- sync: `mqtt::Packet`
+- tui: the modules `decode`, `edit`, `probe` and `term`. A test that sends a signal
+  names it `rustnative_tui::Signal`
+- web: the modules `css` and `client::rt`, `client::ClientMessage`,
+  `dom::{Marks, Realizer}`
 
 ### Rust 1.91
 
@@ -461,13 +482,10 @@ The message prints the line to write ([web/client-subset.md](web/client-subset.m
 
 - `live::encode` and `BrowserEncoding` take other arguments, and `event_from_json`
   has a second one.
-- `dom::Marks` has `names`, `live`, and one field `notes` in place of `forms` and
-  `links`. `Island` has `placed_by`, and `Flow::Grid` the number of columns.
 - `client::ServerRender`: write `form::form`, `form::link` and `pending` for
   `note_form`, `note_link` and `note_pending`. `forms`, `links`, `boundaries`,
   `unresolved` and `revision` are not public.
-- `IslandKind::Live` and `Wasm` have a field `env`, a `WirePlace`.
-  `rustnative_web::client::Traits` is `rustnative_core::wire::WireTraits`.
+- `rustnative_web::client::Traits` is `rustnative_core::wire::WireTraits`.
 - The ids of child components' elements are other ones.
 - What an island publishes (`fx.publish`) ends with its page. Keep what several
   pages share in `fx.store`.

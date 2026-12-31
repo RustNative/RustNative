@@ -81,7 +81,6 @@ supertrait, then remove its row (`--update`).
 | `rustnative_core::accessibility::AccessibleValue` | enum | exhaustive | matched in full by our own crates: each backend tells assistive technology by it, and one left out would silently not be told |
 | `rustnative_core::accessibility::CheckedState` | enum | exhaustive | matched in full by our own crates: each backend tells assistive technology by it, and one left out would silently not be told |
 | `rustnative_core::accessibility::LiveRegion` | enum | exhaustive | matched in full by our own crates: each backend tells assistive technology by it, and one left out would silently not be told |
-| `rustnative_core::affinity::NotSend` | trait | open | a blanket impl covers every type it can be for, so nobody can write another |
 | `rustnative_core::animation::FrameClock` | trait | open | the seam to a backend: a backend outside this repository implements it |
 | `rustnative_core::animation::MotionPreference` | enum | exhaustive | closed: one or the other, there is no third |
 | `rustnative_core::animation::Repeat` | enum | exhaustive | closed: once, a number of times, or without end |
@@ -245,8 +244,6 @@ supertrait, then remove its row (`--update`).
 | `rustnative_sync::replica::Record` | trait | open | an application's own code implements it |
 | `rustnative_sync::replica::SyncTransport` | trait | open | a link, store or transport an application may bring its own of |
 | `rustnative_tui::color::TermColor` | enum | exhaustive | closed by what terminals can be told: none, 16, 256, or red, green and blue |
-| `rustnative_tui::decode::KeyKind` | enum | exhaustive | closed by the keyboard protocol: press, repeat, release |
-| `rustnative_tui::decode::MouseButton` | enum | exhaustive | closed: `Other` has the number of every button without a name |
 | `rustnative_types::Alignment` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |
 | `rustnative_types::LayoutDirection` | enum | exhaustive | closed: one or the other, there is no third |
 | `rustnative_types::Overflow` | enum | exhaustive | matched in full by our own crates: the layout and each backend's own give space by it; one left out would silently be placed wrong |

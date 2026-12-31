@@ -597,8 +597,7 @@ let client = LiveConnect::to("wss://live.example.com")
     is as before, a closure passes them on, and a direct call gives
     `&ComponentNames::default()`. An encoding of your own keys each element by
     `names.key_of(id)`, no longer by `wire::key_of(id)`: the session finds an
-    event's target by that. A `rustnative_web::client::Island` says who placed
-    it (`placed_by`; `None` for a client component).
+    event's target by that.
     A session gives a name to one component only, so an event on its way to a
     row that went finds nothing, though another row came under its key. Two
     limits: it remembers this for its first 4096 names, and a component mounted
