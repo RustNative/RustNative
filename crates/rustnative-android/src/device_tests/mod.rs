@@ -345,6 +345,10 @@ const TESTS: &[(&str, Test)] = &[
         "input::an_input_method_composes_into_a_custom_text_target",
         input::an_input_method_composes_into_a_custom_text_target,
     ),
+    (
+        "services::every_system_service_is_there_on_any_thread",
+        services::every_system_service_is_there_on_any_thread,
+    ),
     ("services::the_clipboard_round_trips", services::the_clipboard_round_trips),
     ("services::a_url_nothing_opens_says_so", services::a_url_nothing_opens_says_so),
     ("services::a_url_the_policy_allows_reaches_what_opens_it", services::a_url_the_policy_allows_reaches_what_opens_it),

@@ -43,6 +43,14 @@ pub(super) fn the_clipboard_round_trips(_: &Instrumentation) {
     assert!(read.as_deref() == Some("from the suite"), "another text");
 }
 
+// A service may be called from any thread. Before Android 9 the clipboard's
+// was refused to one without a looper, until the main thread had asked for it.
+pub(super) fn every_system_service_is_there_on_any_thread(_: &Instrumentation) {
+    let failures =
+        java(Class::Probe, "servicesOffTheMainThread", "()Ljava/lang/String;", &[]).string();
+    assert_eq!(failures.as_deref(), Some(""));
+}
+
 pub(super) fn a_url_nothing_opens_says_so(_: &Instrumentation) {
     let policy = UrlPolicy::default().allow_scheme("rustnative-nothing-handles-this").unwrap();
     let system = AndroidSystem::default().with_url_policy(policy);

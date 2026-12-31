@@ -25,6 +25,31 @@ final class RnProbe {
     private RnProbe() {}
 
     /**
+     * What the application's context answers a thread without a looper for
+     * each system service that {@link RnServices} asks it for: the failures.
+     */
+    static String servicesOffTheMainThread() throws InterruptedException {
+        final StringBuilder failures = new StringBuilder();
+        Thread asks = new Thread(() -> {
+            for (Class<?> service : new Class<?>[] {android.content.ClipboardManager.class,
+                android.app.NotificationManager.class, android.content.pm.ShortcutManager.class,
+                android.net.ConnectivityManager.class, android.os.BatteryManager.class,
+                android.app.job.JobScheduler.class, android.app.ActivityManager.class}) {
+                try {
+                    if (RnServices.context().getSystemService(service) == null) {
+                        failures.append(service.getName()).append(": none\n");
+                    }
+                } catch (RuntimeException e) {
+                    failures.append(service.getName()).append(": ").append(e).append('\n');
+                }
+            }
+        });
+        asks.start();
+        asks.join();
+        return failures.toString();
+    }
+
+    /**
      * Shows the soft keyboard in {@code view}'s window for no view in it, if
      * Android has a way to: the window's insets, from Android 16. Before,
      * they too show it only for a view that is typed in

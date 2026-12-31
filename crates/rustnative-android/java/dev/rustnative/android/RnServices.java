@@ -88,6 +88,16 @@ final class RnServices {
             return;
         }
         context = application.getApplicationContext();
+        if (Build.VERSION.SDK_INT < 28) {
+            // Before Android 9 the clipboard's manager makes its handler on
+            // the thread that first asks for it, and a service may be called
+            // from one that has no looper. The context keeps what it made.
+            if (RnBridge.main().getLooper().isCurrentThread()) {
+                context.getSystemService(ClipboardManager.class);
+            } else {
+                RnBridge.main().post(() -> context.getSystemService(ClipboardManager.class));
+            }
+        }
         ((Application) context).registerActivityLifecycleCallbacks(
             new Application.ActivityLifecycleCallbacks() {
                 @Override public void onActivityCreated(Activity activity, Bundle saved) { top = activity; }
