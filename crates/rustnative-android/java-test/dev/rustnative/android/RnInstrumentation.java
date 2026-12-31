@@ -345,10 +345,22 @@ public class RnInstrumentation extends Instrumentation {
      * Gives {@code activity}'s window the focus, or takes it away as a
      * dialog does or the other half of a split screen, and says whether it
      * followed (instrumentation thread). A touch reaches it all the same.
+     *
+     * <p>A window that came to the front without the focus, as after {@link
+     * #leaveAndReturn}, is still coming forward for Android 8 when it is given
+     * the focus here, and Android shows a keyboard then for any text editor in
+     * it. Newer versions have forgotten that by then. So it is forgotten here:
+     * a keyboard that comes is one the application asked for.
      */
     boolean windowFocus(final Activity activity, final boolean on) {
         final int flag = android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
-        runOnMainSync(() -> activity.getWindow().setFlags(on ? 0 : flag, flag));
+        runOnMainSync(() -> {
+            if (on) {
+                activity.getWindow().getAttributes().softInputMode &= ~android.view.WindowManager
+                    .LayoutParams.SOFT_INPUT_IS_FORWARD_NAVIGATION;
+            }
+            activity.getWindow().setFlags(on ? 0 : flag, flag);
+        });
         for (int waited = 0; waited < 10_000; waited += 50) {
             if (activity.hasWindowFocus() == on) {
                 waitForIdleSync();
