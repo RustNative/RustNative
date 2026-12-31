@@ -291,7 +291,9 @@ impl std::fmt::Debug for Login {
     }
 }
 
-/// A control packet.
+/// A control packet. The codec is this module's own, public for its fuzz
+/// target; no promise.
+#[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Packet {
