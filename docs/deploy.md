@@ -70,6 +70,9 @@ rustnative deploy local status
   (`Security::trusted_proxies`), so each revision's rate limit counts
   clients, not the proxy. Behind another proxy or load balancer, add its
   addresses to `trusted_proxies`.
+- **A proxy that ends TLS** passes on the browser's `Host`, and says `https` in
+  `X-Forwarded-Proto`. Live parts of a page need the first, and are safer with
+  the second ([sync.md](sync.md), "Who is served").
 
 ## Container and infrastructure descriptions
 

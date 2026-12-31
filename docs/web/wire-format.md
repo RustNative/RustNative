@@ -108,7 +108,8 @@ by their keys below the form (`dom-mapping.md`). The body is
 
 A `live` island speaks `rustnative-sync`'s frames over a WebSocket at its
 `url` (on the application's own port and origin; a connection from another
-origin is refused). A part of its page's route has the page's own address with
+origin is refused, and so is one from the site's own name over `http` where it
+is served over `https`). A part of its page's route has the page's own address with
 `_rn_live` and its name added to the query.
 
 | Frame | From | Fields |

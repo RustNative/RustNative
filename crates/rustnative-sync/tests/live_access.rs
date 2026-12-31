@@ -644,3 +644,51 @@ async fn a_native_client_signs_in_and_forgets_what_it_may_not_see() {
     assert_eq!(client.denied(), Some(401));
     assert!(client.view().is_none() && client.snapshot().is_none() && client.session().is_none());
 }
+
+// The origin was compared without its scheme. A page that somebody on the
+// person's network answers for `http://app.example` could open a session of
+// `https://app.example` with the person's cookies.
+#[tokio::test]
+async fn a_page_over_http_opens_no_session_of_a_site_that_is_served_over_https() {
+    let site = site(NEVER).await;
+    let ada = site.sign_in("/in/ada").await;
+    let connect =
+        async |host: &str, origin: &str, cookie: &str, more: Option<(&'static str, &str)>| {
+            let mut request = format!("ws://{}{PAGE}", site.address).into_client_request().unwrap();
+            let headers = request.headers_mut();
+            headers.insert("host", host.parse().unwrap());
+            headers.insert("origin", origin.parse().unwrap());
+            headers.insert("cookie", cookie.parse().unwrap());
+            if let Some((name, value)) = more {
+                headers.insert(name, value.parse().unwrap());
+            }
+            match tokio_tungstenite::connect_async(request).await {
+                Ok(_) => 101,
+                Err(Error::Http(answer)) => answer.status().as_u16(),
+                Err(error) => panic!("{error}"),
+            }
+        };
+    // A browser sends the cookie of a session over https only.
+    assert_eq!(connect("app.example", "http://app.example", &ada, None).await, 403);
+    assert_eq!(connect("app.example", "https://app.example", &ada, None).await, 101);
+    // So does one with a name of the application's own, where the proxy in
+    // front that ends TLS says what it was spoken to in.
+    // Some proxies name it as the browser's address does.
+    let table = [("https", 403), ("https, http", 403), ("wss", 403), ("http", 101), ("ws", 101)];
+    for (said, answer) in table {
+        let said = Some(("x-forwarded-proto", said));
+        assert_eq!(connect("app.example", "http://app.example", "own=1", said).await, answer);
+        assert_eq!(connect("app.example", "https://app.example", "own=1", said).await, 101);
+    }
+    // A site over plain http goes on as it was, and a browser counts the
+    // machine itself as safe and sends it the cookie.
+    assert_eq!(connect("app.example", "http://app.example", "own=1", None).await, 101);
+    for host in ["localhost:8080", "127.0.0.1:8080", "[::1]:8080", "app.localhost:8080"] {
+        assert_eq!(connect(host, &format!("http://{host}"), &ada, None).await, 101, "{host}");
+    }
+    // The port is a part of it, and may be written out where it is the usual.
+    assert_eq!(connect("app.example:443", "https://app.example", &ada, None).await, 101);
+    assert_eq!(connect("app.example", "https://app.example:8443", &ada, None).await, 403);
+    assert_eq!(connect("app.example:80", "https://app.example", &ada, None).await, 403);
+    assert_eq!(connect("app.example", "null", &ada, None).await, 403);
+}

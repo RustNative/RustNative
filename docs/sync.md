@@ -301,6 +301,24 @@ Application::new(RemoteView::new(client), window)
     not ask again. `LiveClient::denied` is the same for a native client. Any
     other refusal, a `404` from an instance that has not the route yet, is asked
     again, less and less often.
+  - *From which page.* A browser says from which page it connects, and only one
+    of the same scheme, host and port is let in: another is answered `403`. The
+    port may be missing where it is the usual one. The server speaks no TLS, so
+    whether the site is served over `https` is told by the request:
+    - a cookie whose name begins with `__Host-` or `__Secure-`, as the
+      framework's session has, which a browser sends over `https` only (and to
+      `localhost`, which is let in);
+    - `X-Forwarded-Proto: https` (or `wss`), from the proxy in front that ends
+      TLS.
+
+    With either, a page at `http://` is refused, since anybody on the person's
+    network can answer for one. The log says it, once. **Do you sign people in
+    with a cookie of another name, or by something else than a cookie? Then
+    have the proxy send `X-Forwarded-Proto`** (nginx: `proxy_set_header
+    X-Forwarded-Proto $scheme;`, in the proxy that ends TLS). Without it such a
+    page is not told from yours. A site over plain `http` needs nothing. The
+    proxy has to pass `Host` on as the browser sent it, as before. (Migration,
+    2026-12: the scheme was not compared.)
   - *Not any more.* Signing out ends the person's connections on that instance
     at once. All else is found by asking again: by default every 10 s, so
     **somebody whose session is revoked, runs out, or is ended on another

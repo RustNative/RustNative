@@ -1275,11 +1275,76 @@ where
 /// socket carries the person's cookies; a client that is not a browser
 /// sends no `Origin`. Both of a server's paths ask this — its own listener
 /// and an application's it is mounted on.
+///
+/// The server speaks no TLS itself, so the request has to say whether the
+/// person's browser spoke it ([`over_https`]). Where it does, a page over
+/// `http` is another origin: anybody on the way can answer for one.
 fn same_origin(headers: &tokio_tungstenite::tungstenite::http::HeaderMap) -> bool {
+    static SAID: std::sync::Once = std::sync::Once::new();
     let Some(origin) = headers.get("origin") else { return true };
-    let Ok(origin) = origin.to_str() else { return false };
+    let origin = origin.to_str().ok().and_then(|origin| origin.split_once("://"));
+    let Some((scheme, from)) = origin else { return false };
+    let usual = match scheme {
+        "https" => ":443",
+        "http" => ":80",
+        _ => return false,
+    };
     let host = headers.get("host").and_then(|value| value.to_str().ok()).unwrap_or_default();
-    origin.split_once("://").map_or(origin, |(_, rest)| rest) == host
+    let named = |authority: &str| authority.strip_suffix(usual).unwrap_or(authority).to_owned();
+    if !named(from).eq_ignore_ascii_case(&named(host)) {
+        return false;
+    }
+    let same = scheme == "https" || !over_https(headers, host);
+    if !same {
+        SAID.call_once(|| {
+            rustnative_core::log::error(
+                "a page over http asked for a live session of this site, which is served over \
+                 https, and was refused, as every other one will be: send people from http to \
+                 https (docs/sync.md, \"Who is served\")",
+            );
+        });
+    }
+    same
+}
+
+/// Whether the browser that sent `headers` to `host` did so over TLS: the proxy
+/// in front, which ended it, says so in `X-Forwarded-Proto` (`https`, or `wss`,
+/// as some name it for a WebSocket); or there is a cookie that a browser sends
+/// in no other way, by its name. It does send one to the machine itself, which
+/// it counts as safe.
+///
+/// Both are believed from anybody, for nothing is gained by making them up:
+/// `https` only refuses more. Nor by a false `http` before the proxy's own
+/// word, which is taken as if nothing had been said: the page this keeps out
+/// cannot set a header of its handshake, and a client that can is no browser,
+/// and may as well send no `Origin`.
+fn over_https(headers: &tokio_tungstenite::tungstenite::http::HeaderMap, host: &str) -> bool {
+    let said = headers.get("x-forwarded-proto").and_then(|value| value.to_str().ok());
+    // The first is the proxy the browser spoke to.
+    let said = said.and_then(|said| said.split(',').next());
+    let tls = |said: &str| said.eq_ignore_ascii_case("https") || said.eq_ignore_ascii_case("wss");
+    if said.is_some_and(|said| tls(said.trim())) {
+        return true;
+    }
+    let secure = headers.get_all("cookie").iter().any(|cookies| {
+        cookies.as_bytes().split(|byte| *byte == b';').any(|cookie| {
+            let name = cookie.trim_ascii_start();
+            name.starts_with(b"__Host-") || name.starts_with(b"__Secure-")
+        })
+    });
+    secure && !is_this_machine(host)
+}
+
+/// Whether `host`, with a port or without, is the machine of the browser itself.
+fn is_this_machine(host: &str) -> bool {
+    let name = match host.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
+        Some((address, _)) => address,
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    let name = name.to_ascii_lowercase();
+    name == "localhost"
+        || name.ends_with(".localhost")
+        || name.parse::<IpAddr>().is_ok_and(|address| address.is_loopback())
 }
 
 /// How many connections a server has: in all, and of each address
