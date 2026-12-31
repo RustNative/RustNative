@@ -108,6 +108,10 @@ What CI's long-running jobs cost, and what to cut first when they cost too
 much: `docs/quality/ci-budget.md`. Which limits were chosen by judgment, and when
 each is looked at again: `docs/quality/bounds-review.md`.
 
+At the end of every group of changes, before it lands, run the size budgets
+of the targets it reaches: the `*_kb` keys of `rustnative bench --target
+<target> --check`. They need no quiet machine.
+
 Each backend is verified on its own host:
 
 - `rustnative-windows`: a real Windows session (its `native` module is

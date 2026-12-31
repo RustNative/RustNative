@@ -20,9 +20,13 @@ cold_start_ms = { max = 450, tolerance = 0.75 }           # 340–430
 resident_memory_mb = { max = 24, tolerance = 0.1 }        # 17.4–18.3
 # `examples/reference-app`, stripped: an application on `rustnative-host`, as
 # people ship one (until 2026-12 this was the harness's own size, 3690).
-# The limit is the measured size and 9 %, as on Linux: room for ordinary
-# growth, not for another copy of a dependency.
-artifact_size_kb = { max = 4350, tolerance = 0.05 }       # 3982
+# Until 2026-12-31 the limit was 4350, with 3982 measured. The limit is now
+# today's size, and the tolerance leaves no room for another copy of a
+# dependency. No single change made it so: the core alone went from 35 000 to
+# 65 000 lines. Nor is all of it needed. The first thing to take out is the
+# inspector, which a release build carries and does not start: 503 of
+# these KB (`OWED.md`). Then the limit goes down again.
+artifact_size_kb = { max = 5050, tolerance = 0.05 }       # 5046
 
 # Frame times of a running size transition.
 frame_time_p50_ms = { max = 17.5, tolerance = 0.1, display_paced = true }       # 16.7

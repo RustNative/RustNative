@@ -144,6 +144,10 @@ A budget is changed in the same commit as the change that moves it. The
 commit says why. The measured values are recorded next to each key, as
 comments.
 
+Run the budgets at the end of every group of changes, before it lands, and
+not only in CI. The sizes (`*_kb`) need no quiet machine. A growth that is
+found many groups later has no single change to point at.
+
 ## Web keys (`web.toml`)
 
 | Key | Meaning |
