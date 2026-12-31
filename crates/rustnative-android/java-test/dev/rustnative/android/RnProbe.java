@@ -1083,6 +1083,25 @@ final class RnProbe {
         }
     }
 
+    /** Holds a view as a container's list of its children does. */
+    static final class Ordered {
+        private final ArrayList<View> views = new ArrayList<>();
+    }
+
+    /** Holds a view further from its root than a list does. */
+    private static Object[] deep;
+
+    /** A list with a watched view in it, which something else holds {@code also}. */
+    static Ordered ordered(boolean also) {
+        Ordered list = new Ordered();
+        View view = new View(RnServices.context());
+        list.views.add(view);
+        watch(view);
+        deep = also ? new Object[] {new Object[] {new Object[] {new Object[] {
+            new Object[] {view}}}}} : null;
+        return list;
+    }
+
     /**
      * The watched views that are still there. A method of its own, as its
      * frame goes with the views in it before the next collection.

@@ -278,13 +278,14 @@ impl<'a> Heap<'a> {
         held
     }
 
-    /// What the references of class `name` refer to yet.
-    fn referred(&self, name: &str) -> Vec<u64> {
+    /// What the references of class `name` that are held refer to yet.
+    fn referred(&self, name: &str, ways: &HashMap<u64, Way>) -> Vec<u64> {
         let classes: Vec<u64> =
             self.classes.keys().copied().filter(|class| self.class_name(*class) == name).collect();
         let mut referred: Vec<u64> = self
             .objects
             .iter()
+            .filter(|(object, _)| ways.contains_key(object))
             .filter(
                 |(_, body)| matches!(body, Body::Fields { class, .. } if classes.contains(class)),
             )
@@ -297,8 +298,9 @@ impl<'a> Heap<'a> {
         referred
     }
 
-    /// How each object that is held is reached first.
-    fn ways(&self) -> HashMap<u64, Way> {
+    /// How each object that is held is reached first, the field `cut` of an
+    /// object (that, and the field's name) left out.
+    fn ways(&self, cut: Option<(u64, u64)>) -> HashMap<u64, Way> {
         let mut ways = HashMap::new();
         let mut next = VecDeque::new();
         for (object, root) in &self.roots {
@@ -309,7 +311,8 @@ impl<'a> Heap<'a> {
         }
         while let Some(object) = next.pop_front() {
             for (held, way) in self.held(object) {
-                if held != 0 {
+                let left_out = matches!(way, Way::Field { of, name } if cut == Some((of, name)));
+                if held != 0 && !left_out {
                     ways.entry(held).or_insert_with(|| {
                         next.push_back(held);
                         way
@@ -318,6 +321,21 @@ impl<'a> Heap<'a> {
             }
         }
         ways
+    }
+
+    /// The first field on the way to `object`: the object it is of, and its name.
+    fn first_field(object: u64, ways: &HashMap<u64, Way>) -> Option<(u64, u64)> {
+        let (mut first, mut at) = (None, object);
+        loop {
+            at = match ways.get(&at)? {
+                Way::Root(_) => return first,
+                Way::Item { of, .. } => *of,
+                Way::Field { of, name } => {
+                    first = Some((*of, *name));
+                    *of
+                }
+            };
+        }
     }
 
     /// The way to `object`, from its root on. A static field is one: its class
@@ -355,17 +373,52 @@ impl<'a> Heap<'a> {
     }
 }
 
+/// Android's own list of a container's children, as it holds a view that was
+/// taken out of a window's root.
+///
+/// To say in which order children are drawn, `ViewGroup` puts them in a list,
+/// and from API 26 to 30 it leaves them there until the list is filled again
+/// (`View.populateAccessibilityNodeInfoDrawingOrderInParent`, by the
+/// published sources; from 31 on it empties it). There is one such list for
+/// each container, so it does not grow. A view in it has what was in the view
+/// when that has a list too: that is another way, and is not excused.
+pub(super) const DRAWING_ORDER: &str = "a native global reference: \
+    dev.rustnative.android.RnLayout.mPreSortedChildren -> java.util.ArrayList.elementData -> \
+    [0] -> dev.rustnative.android.RnLayout";
+
 /// Who holds each of the views that `RnProbe.leaked` found, a line for each.
 pub(super) fn holders() -> String {
+    holders_but(None).0
+}
+
+/// The same, without a view that is held in the way `excused` and in no
+/// other, and how many such there were: one at most. Every other is told.
+pub(super) fn holders_but(excused: Option<&str>) -> (String, usize) {
     let path = java(Class::Probe, "dump", "()Ljava/lang/String;", &[]).string();
     let path = path.expect("a dump of the heap");
     let bytes = std::fs::read(&path);
     std::fs::remove_file(&path).expect("the dump removed");
     let bytes = bytes.expect("the dump read");
     let heap = Heap::read(&bytes);
-    let ways = heap.ways();
-    let views = heap.referred("dev.rustnative.android.RnProbe$Watched");
-    views.iter().map(|view| heap.told(*view, &ways) + "\n").collect()
+    let ways = heap.ways(None);
+    let (mut lines, mut count) = (String::new(), 0);
+    for view in heap.referred("dev.rustnative.android.RnProbe$Watched", &ways) {
+        let told = heap.told(view, &ways);
+        lines += &told;
+        if excused == Some(told.as_str()) {
+            // The shortest way hides another holder: without it, there may be none.
+            let others = heap.ways(Heap::first_field(view, &ways));
+            if others.contains_key(&view) {
+                lines.extend([", and ", heap.told(view, &others).as_str()]);
+            } else if heap.whole && count == 0 {
+                lines.truncate(lines.len() - told.len());
+                count = 1;
+                continue;
+            }
+        }
+        lines.push('\n');
+    }
+    (lines, count)
 }
 
 /// Whether the way to a view is told, one held by a field and one by a soft
@@ -385,4 +438,31 @@ pub(super) fn the_holder_of_a_view_is_named(_: &super::Instrumentation) {
             format!("{probe}.softly -> java.lang.ref.SoftReference.referent -> android.view.View"),
         ]
     );
+}
+
+/// Whether one view in a list like Android's is let pass, and one that has
+/// another holder too, or a second one, is not.
+pub(super) fn a_view_is_excused_for_one_holder_alone(_: &super::Instrumentation) {
+    let way = "a native global reference: dev.rustnative.android.RnProbe$Ordered.views -> \
+               java.util.ArrayList.elementData -> [0] -> android.view.View";
+    let ordered = |also: bool| {
+        super::harness::on_main(move || {
+            let signature = "(Z)Ldev/rustnative/android/RnProbe$Ordered;";
+            java(Class::Probe, "ordered", signature, &[Arg::Bool(also)]).obj().expect("the list")
+        })
+    };
+    let list = ordered(false);
+    assert_eq!(holders_but(Some(way)), (String::new(), 1), "one view in the list");
+    drop(list);
+    let list = ordered(false);
+    assert_eq!(holders_but(None), (format!("{way}\n"), 0), "where no list is excused");
+    drop(list);
+    let list = ordered(true);
+    let deep = "a static field: dev.rustnative.android.RnProbe.deep -> \
+                [0] -> [0] -> [0] -> [0] -> [0] -> android.view.View";
+    assert_eq!(holders_but(Some(way)), (format!("{way}, and {deep}\n"), 0), "another holder");
+    drop(list);
+    let lists = [ordered(false), ordered(false)];
+    assert_eq!(holders_but(Some(way)), (format!("{way}\n"), 1), "a second view");
+    drop(lists);
 }

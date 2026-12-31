@@ -252,8 +252,15 @@ pub(super) fn a_hundred_mounts_leave_no_reference_and_no_view(instrumentation: &
     // Off the main thread, which may still have a view on its stack.
     let leaked = java(Class::Probe, "leaked", "()Ljava/lang/String;", &[]).string();
     let leaked = leaked.expect("the views still held");
-    let holders = if leaked.is_empty() { String::new() } else { super::heap::holders() };
-    assert!(leaked.is_empty(), "views nothing shows are still held:\n{leaked}{holders}");
+    // One may be Android's, where its own list of children holds it.
+    let excused =
+        (26..=30).contains(&instrumentation.api_level()).then_some(super::heap::DRAWING_ORDER);
+    let (holders, androids) =
+        if leaked.is_empty() { (String::new(), 0) } else { super::heap::holders_but(excused) };
+    assert!(
+        holders.is_empty() && androids == leaked.lines().count(),
+        "views nothing shows are still held, {androids} by Android alone:\n{leaked}{holders}"
+    );
 }
 
 /// Opens a second window when asked.
