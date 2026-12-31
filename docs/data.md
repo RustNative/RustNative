@@ -559,7 +559,9 @@ holds for
 - the headers of a native client component's calls (`ClientConfig`);
 - a `LiveClient`, signed in or not, as its session has a secret
   ([sync.md](sync.md#server-interactive-mode));
-- the login of an `MqttClient`.
+- the login of an `MqttClient`;
+- what the `TrafficSplitter` passes on for visitors
+  ([deploy.md](deploy.md#a-long-lived-server)).
 
 ```rust
 let who = CallerHeaders::from(&[("Authorization", bearer.as_str())]).allow_plain_http();

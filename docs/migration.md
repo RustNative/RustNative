@@ -554,6 +554,12 @@ The message prints the line to write ([web/client-subset.md](web/client-subset.m
 - `Jobs::run` leaves jobs that are still due in the queue at shutdown.
 - `LocalAdapter::promote` to less than 100 percent is refused where no other
   revision can serve the rest (`DeployError::NoOther`).
+- **Do your revisions run on other machines than the proxy, as in a network of
+  containers?** `LocalAdapter::deploy` and `rustnative deploy local add` refuse them
+  (`DeployError::PlainText`), as visitors' cookies go there unencrypted. For a
+  network that you trust start with `rustnative deploy local start
+  --allow-plain-http`, or call `allow_plain_http()` on the `TrafficSplitter` or the
+  `LocalAdapter`.
 - A `401` or `403`, and the answer to a sign-in or a sign-out, has
   `Cache-Control: no-store` unless its handler sets one.
 - `rustnative deploy export` names no `RUSTNATIVE_RESOURCE_*`, which a release build

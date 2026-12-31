@@ -47,6 +47,20 @@ rustnative deploy local status
   so it can be shared with testers. The proxy removes both headers before
   forwarding. In code, `TrafficSplitter::with_preview_token` turns previews
   on, and a splitter without a token serves none.
+- **Revisions on other machines.** The proxy passes requests on over plain HTTP,
+  cookies and all, so it takes revisions on this machine only: `add` refuses
+  another address and names it. In a network that you trust, such as a private
+  one of containers, say so when you start it, or in code with
+  `allow_plain_http`:
+
+  ```sh
+  rustnative deploy local start --address 0.0.0.0 --port 8080 --allow-plain-http
+  rustnative deploy local add r1 10.0.0.7:9001
+  ```
+
+  Add the proxy's address to `Security::trusted_proxies` of such a revision. The
+  files of `rustnative deploy export` start the application alone, without this
+  proxy, so they need nothing.
 - **Moving traffic.** Promotions and rollbacks move traffic without
   restarting anything. What a promotion leaves goes to the heaviest of the
   other revisions, or to the last one before it where no other has traffic.

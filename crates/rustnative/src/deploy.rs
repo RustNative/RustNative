@@ -57,6 +57,10 @@ pub enum LocalAction {
         /// `0.0.0.0` for every machine that can reach it.
         #[arg(long, default_value = "127.0.0.1")]
         address: std::net::IpAddr,
+        /// Take revisions on other machines too. What visitors send, their
+        /// cookies too, goes to them unencrypted: for a network that you trust.
+        #[arg(long)]
+        allow_plain_http: bool,
         /// The loopback control port the other actions use.
         #[arg(long, default_value_t = 8081)]
         control: u16,
@@ -65,7 +69,8 @@ pub enum LocalAction {
     Add {
         /// Its name.
         name: String,
-        /// Where it listens (`127.0.0.1:9001`).
+        /// Where it listens (`127.0.0.1:9001`); on another machine only if the
+        /// deployment was started with `--allow-plain-http`.
         address: String,
         /// The control port.
         #[arg(long, default_value_t = 8081)]
@@ -353,7 +358,13 @@ pub fn run(here: &Path, command: DeployCommand) -> Result<()> {
             Ok(())
         }
         DeployCommand::Local { action } => match action {
-            LocalAction::Start { target, port, address, control: control_port } => {
+            LocalAction::Start {
+                target,
+                port,
+                address,
+                allow_plain_http,
+                control: control_port,
+            } => {
                 let runtime =
                     tokio::runtime::Runtime::new().map_err(io("start the runtime".into()))?;
                 runtime.block_on(async {
@@ -368,9 +379,12 @@ pub fn run(here: &Path, command: DeployCommand) -> Result<()> {
                     // deployment that has it.
                     let (preview, preview_file) = issue_token(control_port, TokenKind::Preview)?;
                     let (token, file) = issue_token(control_port, TokenKind::Control)?;
-                    let adapter =
+                    let mut adapter =
                         rustnative_server::deploy::LocalAdapter::for_target(target.into())
                             .with_preview_token(preview);
+                    if allow_plain_http {
+                        adapter = adapter.allow_plain_http();
+                    }
                     println!(
                         "deploy: a {} on {address} port {port}; control on 127.0.0.1:{control_port}, its token in {}",
                         adapter.target().name(),
@@ -619,6 +633,7 @@ mod tests {
             target: DeployTarget::Server,
             port: 0,
             address: std::net::Ipv4Addr::LOCALHOST.into(),
+            allow_plain_http: false,
             control,
         };
         let refused = run(Path::new("."), DeployCommand::Local { action: start }).unwrap_err();

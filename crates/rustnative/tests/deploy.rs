@@ -285,16 +285,13 @@ fn status_of(port: u16, request: &str) -> String {
     response.lines().next().unwrap_or_default().to_owned()
 }
 
-/// `deploy local`'s other commands reach the control API with the token
-/// `start` left for this user; nothing without it does.
-#[test]
-fn the_local_control_api_answers_only_this_user_s_cli() {
-    let runtime = project("deploy-run");
-    let (proxy, control) = (free_port(), free_port());
-    let _deployment = Process(
-        in_user_directory(&mut Command::new(env!("CARGO_BIN_EXE_rustnative")), &runtime)
+/// A deployment started with `options`, once it answers.
+fn deployment(runtime: &std::path::Path, proxy: u16, control: u16, options: &[&str]) -> Process {
+    let deployment = Process(
+        in_user_directory(&mut Command::new(env!("CARGO_BIN_EXE_rustnative")), runtime)
             .args(["deploy", "local", "start"])
             .args(["--port", &proxy.to_string(), "--control", &control.to_string()])
+            .args(options)
             .stdout(Stdio::null())
             .spawn()
             .unwrap(),
@@ -305,6 +302,39 @@ fn the_local_control_api_answers_only_this_user_s_cli() {
         assert!(started.elapsed() < Duration::from_secs(60), "the deployment did not start");
         std::thread::sleep(Duration::from_millis(50));
     }
+    deployment
+}
+
+#[test]
+fn a_revision_on_another_machine_needs_a_deployment_that_allows_plain_http() {
+    let runtime = project("deploy-far");
+    for (options, allowed) in [(&[][..], false), (&["--allow-plain-http"][..], true)] {
+        let (proxy, control) = (free_port(), free_port());
+        let _deployment = deployment(&runtime, proxy, control, options);
+        let far = in_user_directory(&mut Command::new(env!("CARGO_BIN_EXE_rustnative")), &runtime)
+            .args(["deploy", "local", "add", "r1", "10.0.0.7:9001"])
+            .args(["--control", &control.to_string()])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&far.stderr);
+        assert_eq!(far.status.success(), allowed, "{said}");
+        assert!(
+            allowed || said.contains("10.0.0.7") && said.contains("--allow-plain-http"),
+            "{said}"
+        );
+    }
+    std::fs::remove_dir_all(runtime).unwrap();
+}
+
+/// `deploy local`'s other commands reach the control API with the token
+/// `start` left for this user; nothing without it does.
+#[test]
+fn the_local_control_api_answers_only_this_user_s_cli() {
+    let runtime = project("deploy-run");
+    let (proxy, control) = (free_port(), free_port());
+    let _deployment = deployment(&runtime, proxy, control, &[]);
+    #[cfg(unix)]
+    let token_file = runtime.join("rustnative-deploy").join(format!("deploy-{control}.token"));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

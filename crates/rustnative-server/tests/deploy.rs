@@ -51,6 +51,38 @@ async fn served_by(adapter: &LocalAdapter, from: SocketAddr, preview: Option<&st
     body
 }
 
+// A visitor's cookies went to any address in plain text. `::ffff:127.0.0.1` is
+// this machine to the system and another one to the rule, so what goes out is
+// heard here.
+#[tokio::test]
+async fn a_revision_on_another_machine_is_refused_unless_plain_http_is_allowed() {
+    let local = revision("far").await;
+    let port = local.address.port();
+    let there: SocketAddr = format!("[::ffff:127.0.0.1]:{port}").parse().unwrap();
+    let far = || Revision { name: "far".into(), address: there };
+    let adapter = LocalAdapter::default();
+    for address in [there, "10.0.0.7:9001".parse().unwrap(), "[fd00::7]:9001".parse().unwrap()] {
+        let refused = adapter.deploy(Revision { name: "far".into(), address }).await.unwrap_err();
+        assert_eq!(refused, DeployError::PlainText { host: address.ip() });
+        let said = refused.to_string();
+        assert!(said.contains(&address.ip().to_string()), "{said}");
+        assert!(said.contains("allow_plain_http"), "{said}");
+    }
+    assert_eq!(adapter.status().revisions, [], "it is refused before any visitor comes");
+    adapter.deploy(local).await.unwrap();
+    adapter
+        .deploy(Revision { name: "six".into(), address: "[::1]:9".parse().unwrap() })
+        .await
+        .unwrap();
+
+    let allowed = LocalAdapter::default().allow_plain_http();
+    allowed.deploy(far()).await.unwrap();
+    // Windows does not reach an IPv4 listener by such an address.
+    if cfg!(unix) {
+        assert_eq!(served_by(&allowed, client(1), None).await, "far");
+    }
+}
+
 #[tokio::test]
 async fn revisions_are_previewed_promoted_by_percentage_and_rolled_back() {
     let adapter = LocalAdapter::default().with_preview_token(PREVIEW_TOKEN);
@@ -600,6 +632,13 @@ fn container_descriptions_ask_only_for_what_is_declared() {
     }
     let systemd = container::systemd(&service);
     assert!(systemd.contains("DynamicUser=yes") && systemd.contains("StateDirectory=notes"));
+    // Each starts the application alone. One that started the splitter, whose
+    // revisions are then on other machines, would need `--allow-plain-http`.
+    for description in [&dockerfile, &kubernetes, &compose, &systemd] {
+        let splits = description.contains("deploy local");
+        assert_eq!(splits, description.contains("--allow-plain-http"), "{description}");
+        assert!(!splits, "say so in docs/deploy.md: {description}");
+    }
 }
 
 #[test]

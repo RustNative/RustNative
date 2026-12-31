@@ -24,6 +24,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use rustnative_core::AppError;
+use rustnative_core::services::in_the_clear;
 use serde::{Deserialize, Serialize};
 
 use crate::config::Secret;
@@ -108,7 +109,8 @@ impl Target {
 pub struct Revision {
     /// Its name (`r3`, a commit hash).
     pub name: String,
-    /// Where it listens.
+    /// Where it listens: on this machine, unless
+    /// [`TrafficSplitter::allow_plain_http`] was said.
     pub address: SocketAddr,
 }
 
@@ -136,6 +138,13 @@ pub enum DeployError {
     /// No other revision could serve this many percent of the clients, which
     /// the promotion would have left to nobody.
     NoOther(u8),
+    /// The revision is on another machine, and what visitors send it, their
+    /// cookies too, would go there unencrypted
+    /// ([`TrafficSplitter::allow_plain_http`]).
+    PlainText {
+        /// That machine.
+        host: std::net::IpAddr,
+    },
     /// The target's own error.
     Other(AppError),
 }
@@ -152,6 +161,12 @@ impl std::fmt::Display for DeployError {
                 formatter,
                 "no other revision serves the remaining {percent}% of clients; nothing was changed"
             ),
+            Self::PlainText { host } => write!(
+                formatter,
+                "a revision on {host} would get visitors' requests, their cookies too, over plain \
+                 http: allow it with `allow_plain_http`, or `rustnative deploy local start \
+                 --allow-plain-http`, for a network that you trust"
+            ),
             Self::Other(error) => write!(formatter, "{error}"),
         }
     }
@@ -161,7 +176,11 @@ impl std::error::Error for DeployError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Other(error) => Some(error.as_error()),
-            Self::Exists(_) | Self::NoRevision(_) | Self::NoPrevious | Self::NoOther(_) => None,
+            Self::Exists(_)
+            | Self::NoRevision(_)
+            | Self::NoPrevious
+            | Self::NoOther(_)
+            | Self::PlainText { .. } => None,
         }
     }
 }
@@ -205,11 +224,15 @@ pub trait DeploymentAdapter: Send + Sync {
 /// traffic yet, so it is refused unless the request also presents the
 /// preview token ([`Self::with_preview_token`]) as `x-preview-token`. A
 /// splitter without one serves no previews.
+///
+/// It passes requests on over plain HTTP, so its revisions are on this machine
+/// unless [`Self::allow_plain_http`] is said.
 #[derive(Clone)]
 pub struct TrafficSplitter {
     status: Arc<Mutex<DeploymentStatus>>,
     limits: Arc<crate::Security>,
     preview_token: Option<Secret<String>>,
+    plain_http: bool,
 }
 
 impl Default for TrafficSplitter {
@@ -218,6 +241,7 @@ impl Default for TrafficSplitter {
             status: Arc::default(),
             limits: Arc::new(crate::Security::default()),
             preview_token: None,
+            plain_http: false,
         }
     }
 }
@@ -253,6 +277,23 @@ impl TrafficSplitter {
     pub fn with_preview_token(mut self, token: impl Into<String>) -> Self {
         self.preview_token = Some(Secret::new(token.into()));
         self
+    }
+
+    /// Takes revisions on other machines too. Anyone on the way to them can
+    /// read what visitors send, their cookies too, and answer in the revision's
+    /// place: for a network that you trust, such as a private one of containers.
+    #[must_use]
+    pub const fn allow_plain_http(mut self) -> Self {
+        self.plain_http = true;
+        self
+    }
+
+    /// Whether this splitter may send visitors to `address`.
+    fn admits(&self, address: SocketAddr) -> Result<(), DeployError> {
+        if !self.plain_http && in_the_clear(&format!("http://{address}")) {
+            return Err(DeployError::PlainText { host: address.ip() });
+        }
+        Ok(())
     }
 
     /// Whether `presented` is this splitter's preview token.
@@ -475,8 +516,8 @@ async fn exchange_with(
     Ok(http::Response::from_parts(parts, body))
 }
 
-/// A deployment on this machine: revisions are processes on local ports
-/// behind a [`TrafficSplitter`] — servers, or, for the other targets, the
+/// A deployment on this machine: revisions are processes on local ports (or,
+/// with [`Self::allow_plain_http`], elsewhere) behind a [`TrafficSplitter`] — servers, or, for the other targets, the
 /// emulators serving each revision's artifact.
 #[derive(Clone, Default)]
 pub struct LocalAdapter {
@@ -505,6 +546,14 @@ impl LocalAdapter {
         self
     }
 
+    /// This adapter, its splitter taking revisions on other machines too
+    /// ([`TrafficSplitter::allow_plain_http`]).
+    #[must_use]
+    pub fn allow_plain_http(mut self) -> Self {
+        self.splitter = self.splitter.allow_plain_http();
+        self
+    }
+
     /// Its target.
     #[must_use]
     pub const fn target(&self) -> Target {
@@ -523,6 +572,7 @@ impl DeploymentAdapter for LocalAdapter {
     }
 
     async fn deploy(&self, revision: Revision) -> Result<(), DeployError> {
+        self.splitter.admits(revision.address)?;
         self.splitter.update(|status| {
             if status.revisions.iter().any(|existing| existing.name == revision.name) {
                 return Err(DeployError::Exists(revision.name));

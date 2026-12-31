@@ -38,7 +38,8 @@ pub const PLACES: &[(&str, usize, Carries)] = &[
     (
         "crates/rustnative-server/src/deploy.rs",
         1,
-        Not("what a visitor sent, to a revision at the address its operator gave"),
+        Not("what a visitor sent, to this machine or by the operator's `allow_plain_http`: \
+             `a_revision_on_another_machine_is_refused_unless_plain_http_is_allowed`"),
     ),
     ("crates/rustnative-server/src/push.rs", 1, Not("a token, by https to a known host only")),
     (
