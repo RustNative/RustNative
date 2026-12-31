@@ -232,7 +232,7 @@ impl Drop for Folding {
 const ACTIVITY: &str = "(Landroid/app/Activity;)V";
 
 pub(super) fn every_key_android_feeds_arrives_in_the_window(instrumentation: &Instrumentation) {
-    let api = instrumentation.shell("getprop ro.build.version.sdk").trim().parse().unwrap_or(0);
+    let api = instrumentation.api_level();
     if api < 33 {
         super::harness::skip("an application has a language of its own from Android 13 on");
     }

@@ -83,6 +83,21 @@ final class RnProbe {
      * the system may. The process it was, and the id.
      */
     static int[] notificationOfAnotherRun() throws Exception {
+        // Android 8 may hand out the provider of the process that was just
+        // ended, for as long as it has not heard of the end.
+        for (int waited = 0; ; waited += 20) {
+            try {
+                return askAnotherRun();
+            } catch (android.os.DeadObjectException e) {
+                if (waited >= 10000) {
+                    throw e;
+                }
+                android.os.SystemClock.sleep(20);
+            }
+        }
+    }
+
+    private static int[] askAnotherRun() throws Exception {
         Uri writer = Uri.parse("content://" + RnServices.packageName() + ".rn.writer");
         try (android.content.ContentProviderClient client = RnServices.context()
                  .getContentResolver().acquireUnstableContentProviderClient(writer)) {
@@ -266,8 +281,10 @@ final class RnProbe {
             TextView textView = (TextView) view;
             text = Float.intBitsToFloat(textView.getCurrentTextColor());
             size = textView.getTextSize();
-            if (Build.VERSION.SDK_INT >= 28 && textView.getTypeface() != null) {
-                weight = textView.getTypeface().getWeight();
+            android.graphics.Typeface face = textView.getTypeface();
+            if (face != null) {
+                // Before Android 9 a typeface tells only whether it is bold.
+                weight = Build.VERSION.SDK_INT >= 28 ? face.getWeight() : face.isBold() ? 700 : 400;
             }
         }
         return new float[] {
@@ -616,10 +633,43 @@ final class RnProbe {
         turn(150);
     }
 
+    /**
+     * Takes the focus from {@code view} and gives it to none. Before Android 9
+     * {@code clearFocus} gives it to the first view that takes it, which may
+     * be the same one.
+     */
+    static void leaveNothingFocused(View view) {
+        android.view.ViewGroup root = (android.view.ViewGroup) view.getRootView();
+        int before = root.getDescendantFocusability();
+        root.setDescendantFocusability(android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        view.clearFocus();
+        root.setDescendantFocusability(before);
+    }
+
+    /**
+     * The content of each window of this process. Before Android 10 only a
+     * class that is not public tells.
+     */
+    private static List<View> windows() {
+        if (Build.VERSION.SDK_INT >= 29) {
+            return android.view.inspector.WindowInspector.getGlobalWindowViews();
+        }
+        try {
+            Class<?> global = Class.forName("android.view.WindowManagerGlobal");
+            Object all = global.getMethod("getInstance").invoke(null);
+            List<View> views = new ArrayList<>();
+            for (String name : (String[]) global.getMethod("getViewRootNames").invoke(all)) {
+                views.add((View) global.getMethod("getRootView", String.class).invoke(all, name));
+            }
+            return views;
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
     /** What is on the screen above {@code activity}'s own window: a dialog, or a list to choose from. */
     private static List<View> open(RnActivity activity) {
-        List<View> above = new ArrayList<>(
-            android.view.inspector.WindowInspector.getGlobalWindowViews());
+        List<View> above = new ArrayList<>(windows());
         above.remove(activity.getWindow().getDecorView());
         return above;
     }

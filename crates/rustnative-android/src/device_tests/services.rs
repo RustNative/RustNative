@@ -185,8 +185,7 @@ struct Prompt<'a>(&'a Instrumentation);
 
 impl Prompt<'_> {
     fn begin(instrumentation: &Instrumentation) -> Prompt<'_> {
-        let sdk = instrumentation.shell("getprop ro.build.version.sdk");
-        if sdk.trim().parse().unwrap_or(0) < 34 {
+        if instrumentation.api_level() < 34 {
             super::harness::skip("the suite presses the buttons of Android 14's questions");
         }
         Prompt(instrumentation)
@@ -504,8 +503,7 @@ pub(super) fn a_keystore_that_fails_says_so_and_keeps_every_secret(
     instrumentation: &Instrumentation,
 ) {
     // Before Android 13 it does not say which of the two failed.
-    let api = instrumentation.shell("getprop ro.build.version.sdk");
-    let told = api.trim().parse::<u32>().expect("a number") >= 33;
+    let told = instrumentation.api_level() >= 33;
     let store = AndroidSecureStorage;
     let kept = |after: &str| {
         let secret = store.get("kept").unwrap_or_else(|error| panic!("{after}: {error}"));
@@ -531,10 +529,19 @@ pub(super) fn a_keystore_that_fails_says_so_and_keeps_every_secret(
     }
     // The key is gone for good: what it sealed cannot be opened, which is not
     // "nothing there", and new secrets are sealed with a new one.
-    let mut losses = vec![
-        (Keystore::KEY_INVALIDATED, "an invalidated key"),
-        (Keystore::KEY_GONE_IN_USE, "a key gone when it is used"),
-    ];
+    let mut losses = vec![(Keystore::KEY_INVALIDATED, "an invalidated key")];
+    let gone_in_use = (Keystore::KEY_GONE_IN_USE, "a key gone when it is used");
+    if instrumentation.api_level() >= 31 {
+        losses.push(gone_in_use);
+    } else {
+        // Before Android 12 the cipher fails without saying why: that is an
+        // error too, and never an empty secret. The next look finds no key.
+        let stands = Keystore::stands(gone_in_use.0);
+        let refused = store.get("kept").expect_err(gone_in_use.1);
+        assert_eq!(refused.kind(), ServiceErrorKind::Other, "{}: {refused}", gone_in_use.1);
+        drop(stands);
+        kept(gone_in_use.1);
+    }
     if told {
         losses.push((Keystore::KEY_DAMAGED, "a damaged key"));
     }
@@ -1522,19 +1529,20 @@ pub(super) fn a_dismissed_document_picker_answers_none(instrumentation: &Instrum
         assert!(std::time::Instant::now() < until, "the picker never came up: {resumed}");
         std::thread::sleep(Duration::from_millis(200));
     }
-    std::thread::sleep(Duration::from_millis(500));
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "the test asserts on the effect below, not on what the call returns"
-    )]
-    let _ = call(&instrumentation.0, "sendKeyDownUpSync", "(I)V", &[Arg::Int(4)]);
-    // Bounded: a picker that never answers fails here, not the whole run.
-    let chosen = answer
-        .recv_timeout(Duration::from_secs(15))
-        .expect("the picker answered in time")
-        .expect("answered");
-    assert_eq!(chosen, None, "backing out chooses nothing");
+    // From the shell: Android 8 lets a test press no key in another
+    // application's window. Again when it was too early for the picker, or
+    // closed something of its own. Bounded: one that never answers fails
+    // here, not the whole run.
+    let chosen = (0..10).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(500));
+        instrumentation.shell("input keyevent KEYCODE_BACK");
+        answer.recv_timeout(Duration::from_secs(2)).ok()
+    });
+    // Before anything is said of it: one left open would hide the window
+    // from every test after this.
     instrumentation.bring_to_front();
+    let chosen = chosen.expect("the picker answered in time").expect("answered");
+    assert_eq!(chosen, None, "backing out chooses nothing");
 }
 
 pub(super) fn package() -> String {

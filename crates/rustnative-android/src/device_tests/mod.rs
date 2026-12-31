@@ -248,6 +248,7 @@ const TESTS: &[(&str, Test)] = &[
         styling::a_container_that_no_longer_scrolls_is_at_its_start,
     ),
     ("styling::the_safe_area_is_the_windows_insets", styling::the_safe_area_is_the_windows_insets),
+    ("accessibility::a_title_is_told_as_a_heading", accessibility::a_title_is_told_as_a_heading),
     (
         "accessibility::the_tree_carries_the_portable_model",
         accessibility::the_tree_carries_the_portable_model,

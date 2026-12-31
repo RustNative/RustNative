@@ -578,6 +578,11 @@ impl Instrumentation {
             .unwrap_or_default()
     }
 
+    /// The API level of the device: 26 is Android 8.0.
+    pub(crate) fn api_level(&self) -> u32 {
+        self.shell("getprop ro.build.version.sdk").trim().parse().expect("the API level")
+    }
+
     /// Waits until `done` holds on the main thread, letting the main looper
     /// run in between.
     ///

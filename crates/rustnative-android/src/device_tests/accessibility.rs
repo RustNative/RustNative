@@ -197,11 +197,20 @@ fn the_tree(instrumentation: &Instrumentation) -> Vec<A11y> {
     }
 }
 
-pub(super) fn the_tree_carries_the_portable_model(instrumentation: &Instrumentation) {
+// Told in a list on every version, and outside one from Android 9 on only.
+pub(super) fn a_title_is_told_as_a_heading(instrumentation: &Instrumentation) {
+    if instrumentation.api_level() < 28 {
+        super::harness::skip("before Android 9 a service hears of a heading in a list only");
+    }
     launch_form();
     let tree = the_tree(instrumentation);
     let title = find(&tree, "Settings");
     assert!(title.flags.contains('h'), "the title is a heading: {title:?}");
+}
+
+pub(super) fn the_tree_carries_the_portable_model(instrumentation: &Instrumentation) {
+    launch_form();
+    let tree = the_tree(instrumentation);
     let wifi = find(&tree, "Wi-Fi");
     assert_eq!(wifi.class, "android.widget.CheckBox");
     assert!(
@@ -272,6 +281,9 @@ pub(super) fn the_tree_is_served_to_a_running_talkback(instrumentation: &Instrum
     const TALKBACK: &str =
         "com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService";
     let installed = instrumentation.shell("pm list packages com.google.android.marvin.talkback");
+    if !installed.contains("talkback") && instrumentation.api_level() < 28 {
+        super::harness::skip("Android 8's emulator image has no TalkBack");
+    }
     assert!(installed.contains("talkback"), "TalkBack is installed on this device");
     // Put back in the other order: the service last.
     let _service = instrumentation.set("secure", "enabled_accessibility_services", TALKBACK);

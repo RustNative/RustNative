@@ -146,8 +146,7 @@ impl Component for Receiver {
 pub(super) fn no_intent_ends_the_application(instrumentation: &Instrumentation) {
     use super::harness::{Harness, keep, on_main, stop_running, test_activity, with_kept};
     // Before Android 13 one extra nobody can read takes the others with it.
-    let sdk = instrumentation.shell("getprop ro.build.version.sdk");
-    let apart = sdk.trim().parse().unwrap_or(0) >= 33;
+    let apart = instrumentation.api_level() >= 33;
     let words = r#"Some("words") None []"#;
     let document = r#"["content://settings/system/font_scale"]"#;
     let with_document = format!(r#"Some("words") None {document}"#);
@@ -418,15 +417,12 @@ pub(super) fn an_ongoing_activity_shows_until_it_ends(instrumentation: &Instrume
 pub(super) fn an_ongoing_activity_nobody_sees_is_not_called_shown(
     instrumentation: &Instrumentation,
 ) {
-    // Before notifications were a permission, forbidding them ends nobody.
-    let sdk = instrumentation.shell("getprop ro.build.version.sdk");
-    let old = sdk.trim().parse::<u32>().expect("the API level") < 33;
-    let allow = |mode: &str| {
-        instrumentation.shell(&format!("cmd appops set {} POST_NOTIFICATION {mode}", package()));
-    };
-    if old {
-        allow("ignore");
-    } else if AndroidPermissions.state(Permission::Notifications) == Ok(PermissionState::Granted) {
+    if instrumentation.api_level() < 33 {
+        // The switch in the settings is asked there, and `appops`, which a
+        // command can set, is not.
+        super::harness::skip("before Android 13 no command forbids an application's notifications");
+    }
+    if AndroidPermissions.state(Permission::Notifications) == Ok(PermissionState::Granted) {
         super::harness::skip("notifications are allowed already, and it ends us to forbid them");
     }
     let id = ongoing_id("unseen");
@@ -438,9 +434,6 @@ pub(super) fn an_ongoing_activity_nobody_sees_is_not_called_shown(
     )
     .string();
     let shows = java(Class::Services, "notificationShowing", "(I)Z", &[Arg::Int(id)]).bool();
-    if old {
-        allow("allow");
-    }
     assert!(!shows, "it shows");
     assert!(said.is_some(), "nobody sees it, and nobody is told");
 }

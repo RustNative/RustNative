@@ -205,6 +205,9 @@ politely or assertively. The device suite reads the tree back through
 `UiAutomation`, as TalkBack does, and again with TalkBack running. See
 [`android/accessibility.md`](android/accessibility.md).
 
+On Android 8.0 and 8.1 a screen reader is told of a heading in a list only:
+Android has a word for one anywhere else from 9 on.
+
 ## Lifecycle
 
 | Android | Portable |

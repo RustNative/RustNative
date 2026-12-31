@@ -739,6 +739,13 @@ public class RnInstrumentation extends Instrumentation {
      */
     android.view.accessibility.AccessibilityNodeInfo ourRoot() {
         android.app.UiAutomation automation = automation();
+        if (android.os.Build.VERSION.SDK_INT < 29) {
+            // Before Android 10 a service keeps the nodes of what is gone when
+            // the view that tells of the change is one it does not see, as a
+            // layout is (`AccessibilityCache.clearSubTreeRecursiveLocked`).
+            // This empties what it kept.
+            automation.setServiceInfo(automation.getServiceInfo());
+        }
         String ours = getTargetContext().getPackageName();
         for (android.view.accessibility.AccessibilityWindowInfo window : automation.getWindows()) {
             android.view.accessibility.AccessibilityNodeInfo root = window.getRoot();

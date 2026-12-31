@@ -1364,7 +1364,12 @@ pub(super) fn a_tap_before_the_window_has_the_focus_shows_the_keyboard_then(
                 )
                 .bool()
             });
-            assert!(when == "again" || !served, "{case}: Android serves it no input method yet");
+            // Android 8 serves the view at once in a window that has the focus.
+            let at_once = when == "with the focus" && instrumentation.api_level() < 28;
+            assert!(
+                when == "again" || at_once || !served,
+                "{case}: Android serves it no input method yet"
+            );
             let has = on_main(|| with_kept(|harness| focused(harness).and_then(NodeId::local_key)));
             assert_eq!(has.as_deref(), Some(key), "{case}: the tap gave it the focus");
             drop((window, keys));
@@ -1376,7 +1381,9 @@ pub(super) fn a_tap_before_the_window_has_the_focus_shows_the_keyboard_then(
 }
 
 // Android hides no keyboard at the request of a window it serves no view of:
-// one that had only just come when its text target went stayed.
+// one that had only just come when its text target went stayed. What a person
+// meets every day, a field that has the keyboard and goes away, is
+// `an_editor_taken_away_in_a_word_says_so_once`, on every version.
 pub(super) fn a_keyboard_goes_when_nothing_is_left_to_type_in(instrumentation: &Instrumentation) {
     let _touch = instrumentation.touch_mode(true);
     let _soft = instrumentation.set("secure", "show_ime_with_hard_keyboard", "1");
@@ -1435,7 +1442,12 @@ pub(super) fn a_keyboard_that_came_too_late_does_not_come(instrumentation: &Inst
             "the focus left" => on_main(|| {
                 with_kept(|harness| {
                     let editor = harness.expect("editor");
-                    call(&editor, "clearFocus", "()V", &[]).expect("cleared");
+                    java(
+                        Class::Probe,
+                        "leaveNothingFocused",
+                        "(Landroid/view/View;)V",
+                        &[Arg::Obj(&editor)],
+                    );
                     harness.pump();
                     assert_eq!(focused(harness), None, "nothing has the focus");
                     // Back again, and nobody tapped.
