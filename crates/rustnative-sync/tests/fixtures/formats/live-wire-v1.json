@@ -1571,6 +1571,36 @@
           "top": 24
         }
       }
+    },
+    {
+      "disabled": false,
+      "focusable": true,
+      "hidden": false,
+      "key": "iban",
+      "kind": "text_input",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "opacity": 1.0,
+      "read_only": true,
+      "role": "TextInput",
+      "value": "DE02"
     }
   ],
   "server": [

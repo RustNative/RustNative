@@ -516,7 +516,7 @@ The message prints the line to write ([web/client-subset.md](web/client-subset.m
     `refused`, and `Shortcuts` has `given`.
   - New variants: `ServerFrame::Acknowledged`, `Caret`, `Outdated` and `Denied`, and
     `WireEvent::Composition`.
-  - `WireNode` has `secret`. `live::Seen` has `carets`: a view of your own hands them on
+  - `WireNode` has `secret` and `read_only`. `live::Seen` has `carets`: a view of your own hands them on
     with `InputRequests::set_arrived_caret_area`.
 - The names of live parts are ASCII letters, digits, `-` and `_`. Any other panics as
   the application is built.

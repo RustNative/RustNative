@@ -6,8 +6,8 @@
 //!
 //! What travels: every node kind's content (text, values, tabs, controls,
 //! a foreign kind), keys, layout, container style, grids and virtual
-//! lists, the accessibility role, name, description, and focusability,
-//! input interest, and the disabled, hidden, opacity, item index, command,
+//! lists, the accessibility role, name, description, focusability, and whether
+//! the control is read-only, input interest, and the disabled, hidden, opacity, item index, command,
 //! cursor, and shared-identity modifiers. What does not: a canvas's draw
 //! list (a drawing is the client's to make), and compiled style — the
 //! client's own theme styles what the server sends, as it styles
@@ -48,7 +48,8 @@
 //!
 //! Migration (2026-12): [`WireNode`] has a field `secret`, which code that
 //! builds one sets: `false`, or `true` for a node that draws the text typed in
-//! it and is masked ([`Node::masked`]).
+//! it and is masked ([`Node::masked`]). And a field `read_only`: `false`, or
+//! `true` for a control whose value a person cannot change.
 //!
 //! ```
 //! use rustnative_core::wire::WireNode;
@@ -200,6 +201,12 @@ pub struct WireNode {
     /// its own text; a text input's content says it itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secret: bool,
+    /// Whether a person can read its value and not change it
+    /// ([`AccessibilityInfo::read_only`]). An older sender does not say
+    /// so, and an older reader shows the control as one to change; what is
+    /// done to it is refused by the server alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 const fn one() -> f32 {
@@ -709,6 +716,7 @@ impl WireNode {
             shared_id: node.shared_id().map(key_of),
             input: WireInput::of(node.input()),
             secret: node.is_masked() && !matches!(node, Node::TextInput(_)),
+            read_only: accessibility.is_read_only(),
         }
     }
 
@@ -793,6 +801,9 @@ impl WireNode {
             if let Some(description) = self.description {
                 info = info.description(description);
             }
+            node = node.with_accessibility(info.read_only(self.read_only));
+        } else if self.read_only {
+            let info = built.clone().read_only(true);
             node = node.with_accessibility(info);
         }
         node.set_id(id);
@@ -873,6 +884,36 @@ mod tests {
             let thread = std::thread::Builder::new().stack_size(mib * 1024 * 1024);
             thread.spawn_scoped(scope, work).unwrap().join().unwrap()
         })
+    }
+
+    // Second pass 5: a native Live client showed a read-only field as one to
+    // write in, and no screen reader said what it is.
+    #[test]
+    fn a_read_only_control_is_one_on_the_other_side() {
+        let read_only = |node: Node| {
+            let info = node.accessibility().clone().read_only(true);
+            node.with_accessibility(info)
+        };
+        for node in [
+            Node::text_input("name", "Ada"),
+            Node::text_input("pin", "1234").masked(true),
+            Node::multiline_text("text", "one\ntwo"),
+            Node::checkbox("agree", "I agree", true),
+            Node::slider("volume", 10, 0, 100),
+            Node::select("size", ["S", "M"], Some(0)),
+        ] {
+            let sent = read_only(node.clone());
+            let read = through_json(&sent).into_node();
+            assert!(read.accessibility().is_read_only(), "{sent:?}");
+            assert_eq!(read, sent, "and is otherwise what it was");
+            assert_eq!(through_json(&node).into_node(), node, "one to change stays one");
+        }
+        let described = AccessibilityInfo::new(AccessibilityRole::TextInput)
+            .name("Name")
+            .description("As on your card")
+            .read_only(true);
+        let sent = Node::text_input("name", "Ada").with_accessibility(described);
+        assert_eq!(through_json(&sent).into_node(), sent);
     }
 
     // The reader refused what a server had rendered without a word.

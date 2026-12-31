@@ -339,9 +339,15 @@ fn wire_nodes() -> Vec<WireNode> {
             policy: WireGesturePolicy::Simultaneous,
         },
         secret: false,
+        read_only: false,
     });
     // Since 2026-12-28.
     nodes.push(WireNode::from_node(&Node::column("code", []).masked(true)));
+    // Since 2026-12-31. Without it (every other node here) a control is one to
+    // change, as an older server's are.
+    let field = Node::text_input("iban", "DE02");
+    let info = field.accessibility().clone().read_only(true);
+    nodes.push(WireNode::from_node(&field.with_accessibility(info)));
     nodes
 }
 
@@ -478,6 +484,19 @@ fn live_wire_v1_still_reads_and_writes_the_same() {
     assert_eq!(sampled, names_of::<Control>(), "each control has a sample");
     let frozen: Value = serde_json::from_str(FROZEN).unwrap();
     assert_eq!(names(), frozen["names"]);
+}
+
+// A new optional field does not raise the version: a client of before it reads
+// the node without it, as this one does with a field that is to come.
+#[test]
+fn a_field_that_a_client_does_not_know_is_passed_over() {
+    let frozen: Value = serde_json::from_str(FROZEN).unwrap();
+    for node in frozen["nodes"].as_array().unwrap() {
+        let known: WireNode = serde_json::from_value(node.clone()).unwrap();
+        let mut newer = node.clone();
+        newer["to_come"] = json!({ "of": ["another", 1] });
+        assert_eq!(serde_json::from_value::<WireNode>(newer).unwrap(), known, "{node}");
+    }
 }
 
 // A peer of before the versions names none, and its frames are version 1's.

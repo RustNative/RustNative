@@ -265,7 +265,9 @@ let client = LiveConnect::to("wss://live.example.com")
   timer has something for it and then renders what that changed. The tree
   travels as a
   `rustnative_core::wire::WireNode`. The client reconciles each arrival like
-  any tree. A thread per session means a ceiling: `set_max_sessions`
+  any tree. A control that is read-only is one at a native client too, and
+  assistive technology hears it there; a client from before 2026-12-31 shows
+  it as one to change, and the server refuses the change. A thread per session means a ceiling: `set_max_sessions`
   (default 1,024) bounds how many a server holds, and a connection past it
   is closed — the page keeps its server-rendered content — while a
   reconnect to a held session always gets in. (The thread of a session just

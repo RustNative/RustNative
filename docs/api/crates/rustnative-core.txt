@@ -10967,6 +10967,7 @@ pub rustnative_core::wire::WireNode::key: alloc::string::String
 pub rustnative_core::wire::WireNode::layout: rustnative_core::LayoutStyle
 pub rustnative_core::wire::WireNode::name: core::option::Option<alloc::string::String>
 pub rustnative_core::wire::WireNode::opacity: f32
+pub rustnative_core::wire::WireNode::read_only: bool
 pub rustnative_core::wire::WireNode::role: rustnative_core::AccessibilityRole
 pub rustnative_core::wire::WireNode::secret: bool
 pub rustnative_core::wire::WireNode::shared_id: core::option::Option<alloc::string::String>
