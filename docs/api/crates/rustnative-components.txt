@@ -24,7 +24,7 @@ impl core::marker::Unpin for rustnative_components::behaviour::DateSegment
 impl core::marker::UnsafeUnpin for rustnative_components::behaviour::DateSegment
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::behaviour::DateSegment
 impl core::panic::unwind_safe::UnwindSafe for rustnative_components::behaviour::DateSegment
-pub enum rustnative_components::behaviour::Outcome
+#[non_exhaustive] pub enum rustnative_components::behaviour::Outcome
 pub rustnative_components::behaviour::Outcome::Activated
 pub rustnative_components::behaviour::Outcome::Changed
 pub rustnative_components::behaviour::Outcome::Closed
@@ -247,7 +247,7 @@ impl core::marker::UnsafeUnpin for rustnative_components::behaviour::TreeNav
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::behaviour::TreeNav
 impl core::panic::unwind_safe::UnwindSafe for rustnative_components::behaviour::TreeNav
 pub mod rustnative_components::chart
-pub enum rustnative_components::chart::ChartKind
+#[non_exhaustive] pub enum rustnative_components::chart::ChartKind
 pub rustnative_components::chart::ChartKind::Area
 pub rustnative_components::chart::ChartKind::Bar
 pub rustnative_components::chart::ChartKind::Line
@@ -391,7 +391,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::idioms::
 impl core::panic::unwind_safe::UnwindSafe for rustnative_components::idioms::Strings
 pub static rustnative_components::idioms::STRINGS: rustnative_core::environment::EnvKey<rustnative_components::idioms::Strings>
 pub mod rustnative_components::widgets
-pub enum rustnative_components::widgets::ButtonVariant
+#[non_exhaustive] pub enum rustnative_components::widgets::ButtonVariant
 pub rustnative_components::widgets::ButtonVariant::Destructive
 pub rustnative_components::widgets::ButtonVariant::Primary
 pub rustnative_components::widgets::ButtonVariant::Secondary
@@ -415,7 +415,7 @@ impl core::marker::Unpin for rustnative_components::ButtonVariant
 impl core::marker::UnsafeUnpin for rustnative_components::ButtonVariant
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::ButtonVariant
 impl core::panic::unwind_safe::UnwindSafe for rustnative_components::ButtonVariant
-pub enum rustnative_components::widgets::SectionLayout
+#[non_exhaustive] pub enum rustnative_components::widgets::SectionLayout
 pub rustnative_components::widgets::SectionLayout::Carousel
 pub rustnative_components::widgets::SectionLayout::Grid(u16)
 pub rustnative_components::widgets::SectionLayout::List
@@ -437,7 +437,7 @@ impl core::marker::Unpin for rustnative_components::SectionLayout
 impl core::marker::UnsafeUnpin for rustnative_components::SectionLayout
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::SectionLayout
 impl core::panic::unwind_safe::UnwindSafe for rustnative_components::SectionLayout
-pub enum rustnative_components::widgets::Tone
+#[non_exhaustive] pub enum rustnative_components::widgets::Tone
 pub rustnative_components::widgets::Tone::Accent
 pub rustnative_components::widgets::Tone::Danger
 pub rustnative_components::widgets::Tone::Neutral
@@ -1299,7 +1299,7 @@ impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::TreeViewPr
 pub fn rustnative_components::widgets::palette_matches(&[(rustnative_core::command::CommandId, alloc::string::String)], &str) -> alloc::vec::Vec<usize>
 pub fn rustnative_components::widgets::sorted_order(&[alloc::vec::Vec<alloc::string::String>], rustnative_components::Sort) -> alloc::vec::Vec<usize>
 pub type rustnative_components::widgets::Sort = core::option::Option<(usize, bool)>
-pub enum rustnative_components::ButtonVariant
+#[non_exhaustive] pub enum rustnative_components::ButtonVariant
 pub rustnative_components::ButtonVariant::Destructive
 pub rustnative_components::ButtonVariant::Primary
 pub rustnative_components::ButtonVariant::Secondary
@@ -1323,7 +1323,7 @@ impl core::marker::Unpin for rustnative_components::ButtonVariant
 impl core::marker::UnsafeUnpin for rustnative_components::ButtonVariant
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::ButtonVariant
 impl core::panic::unwind_safe::UnwindSafe for rustnative_components::ButtonVariant
-pub enum rustnative_components::ChartKind
+#[non_exhaustive] pub enum rustnative_components::ChartKind
 pub rustnative_components::ChartKind::Area
 pub rustnative_components::ChartKind::Bar
 pub rustnative_components::ChartKind::Line
@@ -1349,7 +1349,7 @@ impl core::marker::Unpin for rustnative_components::chart::ChartKind
 impl core::marker::UnsafeUnpin for rustnative_components::chart::ChartKind
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::chart::ChartKind
 impl core::panic::unwind_safe::UnwindSafe for rustnative_components::chart::ChartKind
-pub enum rustnative_components::SectionLayout
+#[non_exhaustive] pub enum rustnative_components::SectionLayout
 pub rustnative_components::SectionLayout::Carousel
 pub rustnative_components::SectionLayout::Grid(u16)
 pub rustnative_components::SectionLayout::List
@@ -1371,7 +1371,7 @@ impl core::marker::Unpin for rustnative_components::SectionLayout
 impl core::marker::UnsafeUnpin for rustnative_components::SectionLayout
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_components::SectionLayout
 impl core::panic::unwind_safe::UnwindSafe for rustnative_components::SectionLayout
-pub enum rustnative_components::Tone
+#[non_exhaustive] pub enum rustnative_components::Tone
 pub rustnative_components::Tone::Accent
 pub rustnative_components::Tone::Danger
 pub rustnative_components::Tone::Neutral

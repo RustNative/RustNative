@@ -211,7 +211,9 @@ pub fn rustnative_conformance::host::Driver::hold(&mut self, rustnative_core::in
 pub fn rustnative_conformance::host::Driver::hover(&mut self, &str) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
 pub fn rustnative_conformance::host::Driver::input_method(&mut self, &str, rustnative_core::input::ime::Composition) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
 pub fn rustnative_conformance::host::Driver::lifecycle(&mut self, rustnative_core::lifecycle::Lifecycle) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
+pub fn rustnative_conformance::host::Driver::list_is_open(&self, &str) -> core::result::Result<bool, rustnative_conformance::host::Unsupported>
 pub fn rustnative_conformance::host::Driver::offer(&mut self, &str, rustnative_conformance::host::Offer) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
+pub fn rustnative_conformance::host::Driver::open_list(&mut self, &str) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
 pub fn rustnative_conformance::host::Driver::paste(&mut self, &str, &str) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
 pub fn rustnative_conformance::host::Driver::press(&mut self, rustnative_core::input::keyboard::KeyCode, rustnative_core::input::keyboard::KeyModifiers) -> core::result::Result<(), rustnative_conformance::host::Unsupported>
 pub fn rustnative_conformance::host::Driver::realized_objects(&self) -> usize
@@ -316,7 +318,7 @@ pub fn rustnative_conformance::markup_file::control_flow(bool, u8, &[&str], core
 pub fn rustnative_conformance::markup_file::held(&mut rustnative_conformance::markup_file::Held<'_, '_>) -> rustnative_core::node::Node
 pub fn rustnative_conformance::markup_file::tail(&[&str]) -> rustnative_core::node::Node
 pub mod rustnative_conformance::mutants
-pub enum rustnative_conformance::mutants::Action
+#[non_exhaustive] pub enum rustnative_conformance::mutants::Action
 pub rustnative_conformance::mutants::Action::AccessibilityAction
 pub rustnative_conformance::mutants::Action::Advance
 pub rustnative_conformance::mutants::Action::Change
@@ -328,6 +330,7 @@ pub rustnative_conformance::mutants::Action::Hover
 pub rustnative_conformance::mutants::Action::InputMethod
 pub rustnative_conformance::mutants::Action::Lifecycle
 pub rustnative_conformance::mutants::Action::Offer
+pub rustnative_conformance::mutants::Action::OpenList
 pub rustnative_conformance::mutants::Action::Paste
 pub rustnative_conformance::mutants::Action::Press
 pub rustnative_conformance::mutants::Action::RequestClose
@@ -353,7 +356,7 @@ impl core::marker::Unpin for rustnative_conformance::mutants::Action
 impl core::marker::UnsafeUnpin for rustnative_conformance::mutants::Action
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::mutants::Action
 impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::mutants::Action
-pub enum rustnative_conformance::mutants::Mutation
+#[non_exhaustive] pub enum rustnative_conformance::mutants::Mutation
 pub rustnative_conformance::mutants::Mutation::ActionToParent
 pub rustnative_conformance::mutants::Mutation::ArrowChoosesReadOnly
 pub rustnative_conformance::mutants::Mutation::ArrowsChooseTwice
@@ -376,6 +379,7 @@ pub rustnative_conformance::mutants::Mutation::InputBehindTasks
 pub rustnative_conformance::mutants::Mutation::InputMethodToFocused
 pub rustnative_conformance::mutants::Mutation::LeakPerClick
 pub rustnative_conformance::mutants::Mutation::LifecycleAsLowMemory
+pub rustnative_conformance::mutants::Mutation::ListKeysFallThrough
 pub rustnative_conformance::mutants::Mutation::MotionStopsHalfway
 pub rustnative_conformance::mutants::Mutation::NeverRuns
 pub rustnative_conformance::mutants::Mutation::None
@@ -504,8 +508,10 @@ impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::nests::Num
 pub fn rustnative_conformance::nests::check(rustnative_types::geometry::Rect, rustnative_types::geometry::Rect, &[rustnative_conformance::nests::Around]) -> core::result::Result<(), rustnative_core::error::AppError>
 pub mod rustnative_conformance::pictures
 pub fn rustnative_conformance::pictures::a_large_picture_is_refused_before_it_is_kept(impl core::ops::function::Fn(&[u8]) -> core::result::Result<(u32, u32), rustnative_core::error::AppError>, impl core::ops::function::Fn() -> u64)
+pub fn rustnative_conformance::pictures::a_photo_is_shown_as_it_was_held(impl core::ops::function::Fn(&[u8]) -> core::option::Option<(u32, u32)>, impl core::ops::function::Fn(&[u8], core::option::Option<(u32, u32)>) -> core::result::Result<rustnative_core::graphics::image::ImageData, rustnative_core::error::AppError>)
 pub fn rustnative_conformance::pictures::interlaced_png(u32, u32) -> alloc::vec::Vec<u8>
 pub fn rustnative_conformance::pictures::peak_memory() -> core::option::Option<u64>
+pub fn rustnative_conformance::pictures::photo(u16) -> alloc::vec::Vec<u8>
 pub fn rustnative_conformance::pictures::progressive_jpeg(u16, u16) -> alloc::vec::Vec<u8>
 pub mod rustnative_conformance::reference
 pub struct rustnative_conformance::reference::ReferenceScreen
@@ -554,7 +560,7 @@ impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::reference:
 pub mod rustnative_conformance::refusal
 pub fn rustnative_conformance::refusal::a_refused_start_leaves_it_unstarted<E: core::fmt::Debug>(impl core::ops::function::FnOnce(rustnative_core::application::Application) -> core::result::Result<(), rustnative_core::platform::RunError<E>>) -> E
 pub mod rustnative_conformance::services
-pub enum rustnative_conformance::services::Outcome
+#[non_exhaustive] pub enum rustnative_conformance::services::Outcome
 pub rustnative_conformance::services::Outcome::Passed
 pub rustnative_conformance::services::Outcome::Unsupported
 impl core::clone::Clone for rustnative_conformance::services::Outcome
@@ -627,7 +633,7 @@ impl core::fmt::Debug for rustnative_conformance::services::MemoryWork
 pub fn rustnative_conformance::services::MemoryWork::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl rustnative_core::services::hosted::WorkScheduler for rustnative_conformance::services::MemoryWork
 pub fn rustnative_conformance::services::MemoryWork::cancel(&self, &str) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
-pub fn rustnative_conformance::services::MemoryWork::is_pending(&self, &str) -> bool
+pub fn rustnative_conformance::services::MemoryWork::is_pending(&self, &str) -> core::result::Result<bool, rustnative_core::contracts::ServiceError>
 pub fn rustnative_conformance::services::MemoryWork::schedule(&self, &str, rustnative_core::services::hosted::WorkConstraints) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
 impl core::marker::Forget for rustnative_conformance::services::MemoryWork
 impl !core::marker::Freeze for rustnative_conformance::services::MemoryWork
@@ -713,7 +719,7 @@ impl core::marker::Unpin for rustnative_conformance::suites::read_only::Kind
 impl core::marker::UnsafeUnpin for rustnative_conformance::suites::read_only::Kind
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_conformance::suites::read_only::Kind
 impl core::panic::unwind_safe::UnwindSafe for rustnative_conformance::suites::read_only::Kind
-pub enum rustnative_conformance::suites::read_only::Value
+#[non_exhaustive] pub enum rustnative_conformance::suites::read_only::Value
 pub rustnative_conformance::suites::read_only::Value::Choice(core::option::Option<usize>)
 pub rustnative_conformance::suites::read_only::Value::Date(rustnative_core::control::CalendarDate)
 pub rustnative_conformance::suites::read_only::Value::Number(i64)
@@ -814,6 +820,7 @@ pub fn rustnative_conformance::suites::a_task_that_wakes_itself_leaves_input_and
 pub fn rustnative_conformance::suites::all(&mut impl rustnative_conformance::host::ConformanceHost)
 pub fn rustnative_conformance::suites::an_accessibility_invoke_reaches_the_node(&mut impl rustnative_conformance::host::ConformanceHost)
 pub fn rustnative_conformance::suites::an_arrow_key_follows_what_its_component_did(&mut impl rustnative_conformance::host::ConformanceHost)
+pub fn rustnative_conformance::suites::an_open_list_takes_the_keys_before_its_dialog(&mut impl rustnative_conformance::host::ConformanceHost)
 pub fn rustnative_conformance::suites::animation_frames_render_nothing(&mut impl rustnative_conformance::host::ConformanceHost)
 pub fn rustnative_conformance::suites::arrows_choose_among_radio_buttons(&mut impl rustnative_conformance::host::ConformanceHost)
 pub fn rustnative_conformance::suites::arrows_go_along_tabs_and_tools(&mut impl rustnative_conformance::host::ConformanceHost)

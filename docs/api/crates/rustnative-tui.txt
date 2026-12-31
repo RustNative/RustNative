@@ -1,6 +1,6 @@
 pub mod rustnative_tui
 pub mod rustnative_tui::color
-pub enum rustnative_tui::color::ColorDepth
+#[non_exhaustive] pub enum rustnative_tui::color::ColorDepth
 pub rustnative_tui::color::ColorDepth::Ansi16
 pub rustnative_tui::color::ColorDepth::Ansi256
 pub rustnative_tui::color::ColorDepth::None
@@ -83,294 +83,6 @@ pub fn rustnative_tui::color::blend(rustnative_types::color::Color, rustnative_t
 pub fn rustnative_tui::color::nearest_16((u8, u8, u8)) -> u8
 pub fn rustnative_tui::color::nearest_256((u8, u8, u8)) -> u8
 pub fn rustnative_tui::color::palette_256(u8) -> (u8, u8, u8)
-pub mod rustnative_tui::decode
-pub enum rustnative_tui::decode::InputEvent
-pub rustnative_tui::decode::InputEvent::Focus(bool)
-pub rustnative_tui::decode::InputEvent::Key(rustnative_tui::decode::Key)
-pub rustnative_tui::decode::InputEvent::Mouse(rustnative_tui::decode::Mouse)
-pub rustnative_tui::decode::InputEvent::Paste(alloc::string::String)
-pub rustnative_tui::decode::InputEvent::Reply(rustnative_tui::decode::Reply)
-impl core::clone::Clone for rustnative_tui::decode::InputEvent
-pub fn rustnative_tui::decode::InputEvent::clone(&self) -> Self
-impl core::cmp::Eq for rustnative_tui::decode::InputEvent
-impl core::cmp::PartialEq for rustnative_tui::decode::InputEvent
-pub fn rustnative_tui::decode::InputEvent::eq(&self, &Self) -> bool
-impl core::fmt::Debug for rustnative_tui::decode::InputEvent
-pub fn rustnative_tui::decode::InputEvent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for rustnative_tui::decode::InputEvent
-impl core::marker::Forget for rustnative_tui::decode::InputEvent
-impl core::marker::Freeze for rustnative_tui::decode::InputEvent
-impl core::marker::Move for rustnative_tui::decode::InputEvent
-impl core::marker::Send for rustnative_tui::decode::InputEvent
-impl core::marker::Sync for rustnative_tui::decode::InputEvent
-impl core::marker::Unpin for rustnative_tui::decode::InputEvent
-impl core::marker::UnsafeUnpin for rustnative_tui::decode::InputEvent
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::decode::InputEvent
-impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::decode::InputEvent
-pub enum rustnative_tui::decode::KeyKind
-pub rustnative_tui::decode::KeyKind::Press
-pub rustnative_tui::decode::KeyKind::Release
-pub rustnative_tui::decode::KeyKind::Repeat
-impl core::clone::Clone for rustnative_tui::decode::KeyKind
-pub fn rustnative_tui::decode::KeyKind::clone(&self) -> Self
-impl core::cmp::Eq for rustnative_tui::decode::KeyKind
-impl core::cmp::PartialEq for rustnative_tui::decode::KeyKind
-pub fn rustnative_tui::decode::KeyKind::eq(&self, &Self) -> bool
-impl core::default::Default for rustnative_tui::decode::KeyKind
-pub fn rustnative_tui::decode::KeyKind::default() -> Self
-impl core::fmt::Debug for rustnative_tui::decode::KeyKind
-pub fn rustnative_tui::decode::KeyKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for rustnative_tui::decode::KeyKind
-pub fn rustnative_tui::decode::KeyKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for rustnative_tui::decode::KeyKind
-impl core::marker::StructuralPartialEq for rustnative_tui::decode::KeyKind
-impl core::marker::Forget for rustnative_tui::decode::KeyKind
-impl core::marker::Freeze for rustnative_tui::decode::KeyKind
-impl core::marker::Move for rustnative_tui::decode::KeyKind
-impl core::marker::Send for rustnative_tui::decode::KeyKind
-impl core::marker::Sync for rustnative_tui::decode::KeyKind
-impl core::marker::Unpin for rustnative_tui::decode::KeyKind
-impl core::marker::UnsafeUnpin for rustnative_tui::decode::KeyKind
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::decode::KeyKind
-impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::decode::KeyKind
-pub enum rustnative_tui::decode::MouseButton
-pub rustnative_tui::decode::MouseButton::Left
-pub rustnative_tui::decode::MouseButton::Middle
-pub rustnative_tui::decode::MouseButton::Other(u8)
-pub rustnative_tui::decode::MouseButton::Right
-impl core::clone::Clone for rustnative_tui::decode::MouseButton
-pub fn rustnative_tui::decode::MouseButton::clone(&self) -> Self
-impl core::cmp::Eq for rustnative_tui::decode::MouseButton
-impl core::cmp::PartialEq for rustnative_tui::decode::MouseButton
-pub fn rustnative_tui::decode::MouseButton::eq(&self, &Self) -> bool
-impl core::fmt::Debug for rustnative_tui::decode::MouseButton
-pub fn rustnative_tui::decode::MouseButton::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for rustnative_tui::decode::MouseButton
-pub fn rustnative_tui::decode::MouseButton::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for rustnative_tui::decode::MouseButton
-impl core::marker::StructuralPartialEq for rustnative_tui::decode::MouseButton
-impl core::marker::Forget for rustnative_tui::decode::MouseButton
-impl core::marker::Freeze for rustnative_tui::decode::MouseButton
-impl core::marker::Move for rustnative_tui::decode::MouseButton
-impl core::marker::Send for rustnative_tui::decode::MouseButton
-impl core::marker::Sync for rustnative_tui::decode::MouseButton
-impl core::marker::Unpin for rustnative_tui::decode::MouseButton
-impl core::marker::UnsafeUnpin for rustnative_tui::decode::MouseButton
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::decode::MouseButton
-impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::decode::MouseButton
-pub enum rustnative_tui::decode::MouseKind
-pub rustnative_tui::decode::MouseKind::Down(rustnative_tui::decode::MouseButton)
-pub rustnative_tui::decode::MouseKind::Drag(rustnative_tui::decode::MouseButton)
-pub rustnative_tui::decode::MouseKind::Move
-pub rustnative_tui::decode::MouseKind::Up(core::option::Option<rustnative_tui::decode::MouseButton>)
-pub rustnative_tui::decode::MouseKind::Wheel(i8, i8)
-impl core::clone::Clone for rustnative_tui::decode::MouseKind
-pub fn rustnative_tui::decode::MouseKind::clone(&self) -> Self
-impl core::cmp::Eq for rustnative_tui::decode::MouseKind
-impl core::cmp::PartialEq for rustnative_tui::decode::MouseKind
-pub fn rustnative_tui::decode::MouseKind::eq(&self, &Self) -> bool
-impl core::fmt::Debug for rustnative_tui::decode::MouseKind
-pub fn rustnative_tui::decode::MouseKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for rustnative_tui::decode::MouseKind
-pub fn rustnative_tui::decode::MouseKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for rustnative_tui::decode::MouseKind
-impl core::marker::StructuralPartialEq for rustnative_tui::decode::MouseKind
-impl core::marker::Forget for rustnative_tui::decode::MouseKind
-impl core::marker::Freeze for rustnative_tui::decode::MouseKind
-impl core::marker::Move for rustnative_tui::decode::MouseKind
-impl core::marker::Send for rustnative_tui::decode::MouseKind
-impl core::marker::Sync for rustnative_tui::decode::MouseKind
-impl core::marker::Unpin for rustnative_tui::decode::MouseKind
-impl core::marker::UnsafeUnpin for rustnative_tui::decode::MouseKind
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::decode::MouseKind
-impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::decode::MouseKind
-pub enum rustnative_tui::decode::Reply
-pub rustnative_tui::decode::Reply::Background(rustnative_types::color::Color)
-pub rustnative_tui::decode::Reply::Clipboard(alloc::string::String)
-pub rustnative_tui::decode::Reply::KittyKeyboard(u16)
-pub rustnative_tui::decode::Reply::Mode
-pub rustnative_tui::decode::Reply::Mode::mode: u16
-pub rustnative_tui::decode::Reply::Mode::state: u8
-pub rustnative_tui::decode::Reply::PrimaryAttributes(alloc::vec::Vec<u16>)
-impl core::clone::Clone for rustnative_tui::decode::Reply
-pub fn rustnative_tui::decode::Reply::clone(&self) -> Self
-impl core::cmp::Eq for rustnative_tui::decode::Reply
-impl core::cmp::PartialEq for rustnative_tui::decode::Reply
-pub fn rustnative_tui::decode::Reply::eq(&self, &Self) -> bool
-impl core::fmt::Debug for rustnative_tui::decode::Reply
-pub fn rustnative_tui::decode::Reply::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for rustnative_tui::decode::Reply
-impl core::marker::Forget for rustnative_tui::decode::Reply
-impl core::marker::Freeze for rustnative_tui::decode::Reply
-impl core::marker::Move for rustnative_tui::decode::Reply
-impl core::marker::Send for rustnative_tui::decode::Reply
-impl core::marker::Sync for rustnative_tui::decode::Reply
-impl core::marker::Unpin for rustnative_tui::decode::Reply
-impl core::marker::UnsafeUnpin for rustnative_tui::decode::Reply
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::decode::Reply
-impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::decode::Reply
-pub struct rustnative_tui::decode::Decoder
-impl rustnative_tui::decode::Decoder
-pub fn rustnative_tui::decode::Decoder::feed(&mut self, &[u8]) -> alloc::vec::Vec<rustnative_tui::decode::InputEvent>
-pub fn rustnative_tui::decode::Decoder::flush(&mut self) -> alloc::vec::Vec<rustnative_tui::decode::InputEvent>
-pub fn rustnative_tui::decode::Decoder::has_pending(&self) -> bool
-pub fn rustnative_tui::decode::Decoder::new() -> Self
-pub fn rustnative_tui::decode::Decoder::pending_timeout(&self) -> core::option::Option<core::time::Duration>
-impl core::default::Default for rustnative_tui::decode::Decoder
-pub fn rustnative_tui::decode::Decoder::default() -> Self
-impl core::fmt::Debug for rustnative_tui::decode::Decoder
-pub fn rustnative_tui::decode::Decoder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Forget for rustnative_tui::decode::Decoder
-impl core::marker::Freeze for rustnative_tui::decode::Decoder
-impl core::marker::Move for rustnative_tui::decode::Decoder
-impl core::marker::Send for rustnative_tui::decode::Decoder
-impl core::marker::Sync for rustnative_tui::decode::Decoder
-impl core::marker::Unpin for rustnative_tui::decode::Decoder
-impl core::marker::UnsafeUnpin for rustnative_tui::decode::Decoder
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::decode::Decoder
-impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::decode::Decoder
-pub struct rustnative_tui::decode::Key
-pub rustnative_tui::decode::Key::code: rustnative_core::input::keyboard::KeyCode
-pub rustnative_tui::decode::Key::kind: rustnative_tui::decode::KeyKind
-pub rustnative_tui::decode::Key::modifiers: rustnative_core::input::keyboard::KeyModifiers
-pub rustnative_tui::decode::Key::text: core::option::Option<alloc::string::String>
-impl rustnative_tui::decode::Key
-pub fn rustnative_tui::decode::Key::new(rustnative_core::input::keyboard::KeyCode) -> Self
-pub const fn rustnative_tui::decode::Key::with(self, rustnative_core::input::keyboard::KeyModifiers) -> Self
-impl core::clone::Clone for rustnative_tui::decode::Key
-pub fn rustnative_tui::decode::Key::clone(&self) -> Self
-impl core::cmp::Eq for rustnative_tui::decode::Key
-impl core::cmp::PartialEq for rustnative_tui::decode::Key
-pub fn rustnative_tui::decode::Key::eq(&self, &Self) -> bool
-impl core::fmt::Debug for rustnative_tui::decode::Key
-pub fn rustnative_tui::decode::Key::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for rustnative_tui::decode::Key
-pub fn rustnative_tui::decode::Key::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::StructuralPartialEq for rustnative_tui::decode::Key
-impl core::marker::Forget for rustnative_tui::decode::Key
-impl core::marker::Freeze for rustnative_tui::decode::Key
-impl core::marker::Move for rustnative_tui::decode::Key
-impl core::marker::Send for rustnative_tui::decode::Key
-impl core::marker::Sync for rustnative_tui::decode::Key
-impl core::marker::Unpin for rustnative_tui::decode::Key
-impl core::marker::UnsafeUnpin for rustnative_tui::decode::Key
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::decode::Key
-impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::decode::Key
-pub struct rustnative_tui::decode::Mouse
-pub rustnative_tui::decode::Mouse::column: u16
-pub rustnative_tui::decode::Mouse::kind: rustnative_tui::decode::MouseKind
-pub rustnative_tui::decode::Mouse::modifiers: rustnative_core::input::keyboard::KeyModifiers
-pub rustnative_tui::decode::Mouse::row: u16
-impl core::clone::Clone for rustnative_tui::decode::Mouse
-pub fn rustnative_tui::decode::Mouse::clone(&self) -> Self
-impl core::cmp::Eq for rustnative_tui::decode::Mouse
-impl core::cmp::PartialEq for rustnative_tui::decode::Mouse
-pub fn rustnative_tui::decode::Mouse::eq(&self, &Self) -> bool
-impl core::fmt::Debug for rustnative_tui::decode::Mouse
-pub fn rustnative_tui::decode::Mouse::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for rustnative_tui::decode::Mouse
-pub fn rustnative_tui::decode::Mouse::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for rustnative_tui::decode::Mouse
-impl core::marker::StructuralPartialEq for rustnative_tui::decode::Mouse
-impl core::marker::Forget for rustnative_tui::decode::Mouse
-impl core::marker::Freeze for rustnative_tui::decode::Mouse
-impl core::marker::Move for rustnative_tui::decode::Mouse
-impl core::marker::Send for rustnative_tui::decode::Mouse
-impl core::marker::Sync for rustnative_tui::decode::Mouse
-impl core::marker::Unpin for rustnative_tui::decode::Mouse
-impl core::marker::UnsafeUnpin for rustnative_tui::decode::Mouse
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::decode::Mouse
-impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::decode::Mouse
-pub const rustnative_tui::decode::ESCAPE_TIMEOUT: core::time::Duration
-pub const rustnative_tui::decode::MAX_PASTE_CHUNK: usize
-pub const rustnative_tui::decode::MAX_SEQUENCE: usize
-pub const rustnative_tui::decode::PASTE_TIMEOUT: core::time::Duration
-pub fn rustnative_tui::decode::base64_decode(&str) -> core::option::Option<alloc::vec::Vec<u8>>
-pub fn rustnative_tui::decode::base64_encode(&[u8]) -> alloc::string::String
-pub mod rustnative_tui::edit
-pub struct rustnative_tui::edit::Edit
-pub rustnative_tui::edit::Edit::anchor: usize
-pub rustnative_tui::edit::Edit::caret: usize
-pub rustnative_tui::edit::Edit::goal: core::option::Option<usize>
-pub rustnative_tui::edit::Edit::scroll: usize
-impl rustnative_tui::edit::Edit
-pub fn rustnative_tui::edit::Edit::at_end(&str) -> Self
-pub fn rustnative_tui::edit::Edit::clamp(&mut self, &str)
-pub fn rustnative_tui::edit::Edit::selection(&self) -> core::ops::range::Range<usize>
-impl core::clone::Clone for rustnative_tui::edit::Edit
-pub fn rustnative_tui::edit::Edit::clone(&self) -> Self
-impl core::cmp::Eq for rustnative_tui::edit::Edit
-impl core::cmp::PartialEq for rustnative_tui::edit::Edit
-pub fn rustnative_tui::edit::Edit::eq(&self, &Self) -> bool
-impl core::default::Default for rustnative_tui::edit::Edit
-pub fn rustnative_tui::edit::Edit::default() -> Self
-impl core::fmt::Debug for rustnative_tui::edit::Edit
-pub fn rustnative_tui::edit::Edit::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for rustnative_tui::edit::Edit
-impl core::marker::StructuralPartialEq for rustnative_tui::edit::Edit
-impl core::marker::Forget for rustnative_tui::edit::Edit
-impl core::marker::Freeze for rustnative_tui::edit::Edit
-impl core::marker::Move for rustnative_tui::edit::Edit
-impl core::marker::Send for rustnative_tui::edit::Edit
-impl core::marker::Sync for rustnative_tui::edit::Edit
-impl core::marker::Unpin for rustnative_tui::edit::Edit
-impl core::marker::UnsafeUnpin for rustnative_tui::edit::Edit
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::edit::Edit
-impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::edit::Edit
-pub struct rustnative_tui::edit::Line
-pub rustnative_tui::edit::Line::end: usize
-pub rustnative_tui::edit::Line::start: usize
-impl core::clone::Clone for rustnative_tui::edit::Line
-pub fn rustnative_tui::edit::Line::clone(&self) -> Self
-impl core::cmp::Eq for rustnative_tui::edit::Line
-impl core::cmp::PartialEq for rustnative_tui::edit::Line
-pub fn rustnative_tui::edit::Line::eq(&self, &Self) -> bool
-impl core::fmt::Debug for rustnative_tui::edit::Line
-pub fn rustnative_tui::edit::Line::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for rustnative_tui::edit::Line
-impl core::marker::StructuralPartialEq for rustnative_tui::edit::Line
-impl core::marker::Forget for rustnative_tui::edit::Line
-impl core::marker::Freeze for rustnative_tui::edit::Line
-impl core::marker::Move for rustnative_tui::edit::Line
-impl core::marker::Send for rustnative_tui::edit::Line
-impl core::marker::Sync for rustnative_tui::edit::Line
-impl core::marker::Unpin for rustnative_tui::edit::Line
-impl core::marker::UnsafeUnpin for rustnative_tui::edit::Line
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::edit::Line
-impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::edit::Line
-pub struct rustnative_tui::edit::Outcome
-pub rustnative_tui::edit::Outcome::copied: core::option::Option<alloc::string::String>
-pub rustnative_tui::edit::Outcome::handled: bool
-pub rustnative_tui::edit::Outcome::paste: bool
-pub rustnative_tui::edit::Outcome::value: core::option::Option<alloc::string::String>
-impl core::clone::Clone for rustnative_tui::edit::Outcome
-pub fn rustnative_tui::edit::Outcome::clone(&self) -> Self
-impl core::cmp::Eq for rustnative_tui::edit::Outcome
-impl core::cmp::PartialEq for rustnative_tui::edit::Outcome
-pub fn rustnative_tui::edit::Outcome::eq(&self, &Self) -> bool
-impl core::default::Default for rustnative_tui::edit::Outcome
-pub fn rustnative_tui::edit::Outcome::default() -> Self
-impl core::fmt::Debug for rustnative_tui::edit::Outcome
-pub fn rustnative_tui::edit::Outcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for rustnative_tui::edit::Outcome
-impl core::marker::Forget for rustnative_tui::edit::Outcome
-impl core::marker::Freeze for rustnative_tui::edit::Outcome
-impl core::marker::Move for rustnative_tui::edit::Outcome
-impl core::marker::Send for rustnative_tui::edit::Outcome
-impl core::marker::Sync for rustnative_tui::edit::Outcome
-impl core::marker::Unpin for rustnative_tui::edit::Outcome
-impl core::marker::UnsafeUnpin for rustnative_tui::edit::Outcome
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::edit::Outcome
-impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::edit::Outcome
-pub fn rustnative_tui::edit::insert(&str, &mut rustnative_tui::edit::Edit, &str, bool) -> alloc::string::String
-pub fn rustnative_tui::edit::key(&str, &mut rustnative_tui::edit::Edit, &rustnative_tui::decode::Key, bool, usize, rustnative_tui::width::Width) -> rustnative_tui::edit::Outcome
-pub fn rustnative_tui::edit::masked(&str, &rustnative_tui::edit::Edit) -> (alloc::string::String, rustnative_tui::edit::Edit)
-pub fn rustnative_tui::edit::masked_key(&str, &mut rustnative_tui::edit::Edit, &rustnative_tui::decode::Key, usize, rustnative_tui::width::Width) -> rustnative_tui::edit::Outcome
-pub fn rustnative_tui::edit::offset_at(&str, &[rustnative_tui::edit::Line], usize, usize, rustnative_tui::width::Width) -> usize
-pub fn rustnative_tui::edit::position(&str, usize, &[rustnative_tui::edit::Line], rustnative_tui::width::Width) -> (usize, usize)
-pub fn rustnative_tui::edit::reveal(&str, &mut rustnative_tui::edit::Edit, usize, usize, bool, rustnative_tui::width::Width) -> (usize, usize)
-pub fn rustnative_tui::edit::unmasked_offset(&str, usize) -> usize
-pub fn rustnative_tui::edit::visual_lines(&str, usize, rustnative_tui::width::Width, bool) -> alloc::vec::Vec<rustnative_tui::edit::Line>
 pub mod rustnative_tui::emulator
 pub struct rustnative_tui::emulator::Answers
 pub rustnative_tui::emulator::Answers::attributes: core::option::Option<alloc::vec::Vec<u16>>
@@ -633,7 +345,7 @@ pub fn rustnative_tui::harness::SyntheticTerminal::new(u16, u16, rustnative_tui:
 pub fn rustnative_tui::harness::SyntheticTerminal::report_focus(&self, bool)
 pub fn rustnative_tui::harness::SyntheticTerminal::resize(&self, u16, u16)
 pub fn rustnative_tui::harness::SyntheticTerminal::send(&self, &[u8])
-pub fn rustnative_tui::harness::SyntheticTerminal::signal(&self, rustnative_tui::term::Signal)
+pub fn rustnative_tui::harness::SyntheticTerminal::signal(&self, rustnative_tui::Signal)
 pub fn rustnative_tui::harness::SyntheticTerminal::stops(&self) -> usize
 pub fn rustnative_tui::harness::SyntheticTerminal::take_input(&self) -> alloc::vec::Vec<u8>
 pub fn rustnative_tui::harness::SyntheticTerminal::take_written(&self) -> alloc::vec::Vec<u8>
@@ -644,19 +356,6 @@ impl core::clone::Clone for rustnative_tui::harness::SyntheticTerminal
 pub fn rustnative_tui::harness::SyntheticTerminal::clone(&self) -> Self
 impl core::fmt::Debug for rustnative_tui::harness::SyntheticTerminal
 pub fn rustnative_tui::harness::SyntheticTerminal::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl rustnative_tui::term::Terminal for rustnative_tui::harness::SyntheticTerminal
-pub fn rustnative_tui::harness::SyntheticTerminal::is_held(&self) -> bool
-pub fn rustnative_tui::harness::SyntheticTerminal::is_windows_console(&self) -> bool
-pub fn rustnative_tui::harness::SyntheticTerminal::name(&self) -> alloc::string::String
-pub fn rustnative_tui::harness::SyntheticTerminal::pushes(&self) -> &rustnative_tui::term::Pushes
-pub fn rustnative_tui::harness::SyntheticTerminal::restore(&mut self)
-pub fn rustnative_tui::harness::SyntheticTerminal::retake(&mut self) -> core::io::error::Result<()>
-pub fn rustnative_tui::harness::SyntheticTerminal::size(&self) -> (u16, u16)
-pub fn rustnative_tui::harness::SyntheticTerminal::suspend(&mut self) -> core::io::error::Result<()>
-pub fn rustnative_tui::harness::SyntheticTerminal::wait(&mut self, core::option::Option<core::time::Duration>) -> core::io::error::Result<rustnative_tui::term::Readiness>
-pub fn rustnative_tui::harness::SyntheticTerminal::waker(&self) -> rustnative_tui::term::Waker
-pub fn rustnative_tui::harness::SyntheticTerminal::was_reported_on(&mut self) -> bool
-pub fn rustnative_tui::harness::SyntheticTerminal::write(&mut self, &[u8]) -> core::io::error::Result<()>
 impl core::marker::Forget for rustnative_tui::harness::SyntheticTerminal
 impl core::marker::Freeze for rustnative_tui::harness::SyntheticTerminal
 impl core::marker::Move for rustnative_tui::harness::SyntheticTerminal
@@ -693,7 +392,7 @@ pub fn rustnative_tui::harness::TuiHarness::send(&mut self, &[u8])
 pub const fn rustnative_tui::harness::TuiHarness::session(&self) -> &rustnative_tui::session::Session<rustnative_tui::harness::SyntheticTerminal>
 pub fn rustnative_tui::harness::TuiHarness::session_mut(&mut self) -> &mut rustnative_tui::session::Session<rustnative_tui::harness::SyntheticTerminal>
 pub fn rustnative_tui::harness::TuiHarness::settle(&mut self)
-pub fn rustnative_tui::harness::TuiHarness::signal(&mut self, rustnative_tui::term::Signal)
+pub fn rustnative_tui::harness::TuiHarness::signal(&mut self, rustnative_tui::Signal)
 pub fn rustnative_tui::harness::TuiHarness::state_store(&self) -> &rustnative_core::persistence::store::MemoryStateStore
 pub const fn rustnative_tui::harness::TuiHarness::stats(&self) -> rustnative_tui::session::SessionStats
 pub fn rustnative_tui::harness::TuiHarness::take_written(&mut self) -> alloc::vec::Vec<u8>
@@ -896,7 +595,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::model::TuiModel
 impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::model::TuiModel
 pub struct rustnative_tui::model::WidgetState
 pub rustnative_tui::model::WidgetState::cursor: core::option::Option<usize>
-pub rustnative_tui::model::WidgetState::edit: rustnative_tui::edit::Edit
+pub rustnative_tui::model::WidgetState::edit: crate::edit::Edit
 pub rustnative_tui::model::WidgetState::first: usize
 pub rustnative_tui::model::WidgetState::open: bool
 pub rustnative_tui::model::WidgetState::segment: u8
@@ -971,96 +670,8 @@ pub fn rustnative_tui::paint::slider_value_at(&rustnative_tui::model::RealizedNo
 pub fn rustnative_tui::paint::spinner_digits(i64, i64) -> usize
 pub fn rustnative_tui::paint::state_of(&rustnative_tui::model::TuiModel, &rustnative_tui::model::RealizedNode) -> rustnative_core::style::theme::ControlState
 pub fn rustnative_tui::paint::tab_spans(&[alloc::string::String], rustnative_tui::width::Width) -> alloc::vec::Vec<(i32, i32)>
-pub mod rustnative_tui::probe
-pub enum rustnative_tui::probe::ClipboardSupport
-pub rustnative_tui::probe::ClipboardSupport::None
-pub rustnative_tui::probe::ClipboardSupport::ReadWrite
-pub rustnative_tui::probe::ClipboardSupport::Write
-impl core::clone::Clone for rustnative_tui::probe::ClipboardSupport
-pub fn rustnative_tui::probe::ClipboardSupport::clone(&self) -> Self
-impl core::cmp::Eq for rustnative_tui::probe::ClipboardSupport
-impl core::cmp::PartialEq for rustnative_tui::probe::ClipboardSupport
-pub fn rustnative_tui::probe::ClipboardSupport::eq(&self, &Self) -> bool
-impl core::fmt::Debug for rustnative_tui::probe::ClipboardSupport
-pub fn rustnative_tui::probe::ClipboardSupport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for rustnative_tui::probe::ClipboardSupport
-pub fn rustnative_tui::probe::ClipboardSupport::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for rustnative_tui::probe::ClipboardSupport
-impl core::marker::StructuralPartialEq for rustnative_tui::probe::ClipboardSupport
-impl core::marker::Forget for rustnative_tui::probe::ClipboardSupport
-impl core::marker::Freeze for rustnative_tui::probe::ClipboardSupport
-impl core::marker::Move for rustnative_tui::probe::ClipboardSupport
-impl core::marker::Send for rustnative_tui::probe::ClipboardSupport
-impl core::marker::Sync for rustnative_tui::probe::ClipboardSupport
-impl core::marker::Unpin for rustnative_tui::probe::ClipboardSupport
-impl core::marker::UnsafeUnpin for rustnative_tui::probe::ClipboardSupport
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::probe::ClipboardSupport
-impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::probe::ClipboardSupport
-pub enum rustnative_tui::probe::NotificationProtocol
-pub rustnative_tui::probe::NotificationProtocol::Osc777
-pub rustnative_tui::probe::NotificationProtocol::Osc9
-pub rustnative_tui::probe::NotificationProtocol::Osc99
-impl core::clone::Clone for rustnative_tui::probe::NotificationProtocol
-pub fn rustnative_tui::probe::NotificationProtocol::clone(&self) -> Self
-impl core::cmp::Eq for rustnative_tui::probe::NotificationProtocol
-impl core::cmp::PartialEq for rustnative_tui::probe::NotificationProtocol
-pub fn rustnative_tui::probe::NotificationProtocol::eq(&self, &Self) -> bool
-impl core::fmt::Debug for rustnative_tui::probe::NotificationProtocol
-pub fn rustnative_tui::probe::NotificationProtocol::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for rustnative_tui::probe::NotificationProtocol
-pub fn rustnative_tui::probe::NotificationProtocol::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for rustnative_tui::probe::NotificationProtocol
-impl core::marker::StructuralPartialEq for rustnative_tui::probe::NotificationProtocol
-impl core::marker::Forget for rustnative_tui::probe::NotificationProtocol
-impl core::marker::Freeze for rustnative_tui::probe::NotificationProtocol
-impl core::marker::Move for rustnative_tui::probe::NotificationProtocol
-impl core::marker::Send for rustnative_tui::probe::NotificationProtocol
-impl core::marker::Sync for rustnative_tui::probe::NotificationProtocol
-impl core::marker::Unpin for rustnative_tui::probe::NotificationProtocol
-impl core::marker::UnsafeUnpin for rustnative_tui::probe::NotificationProtocol
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::probe::NotificationProtocol
-impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::probe::NotificationProtocol
-pub struct rustnative_tui::probe::TerminalProfile
-pub rustnative_tui::probe::TerminalProfile::attributes: core::option::Option<alloc::vec::Vec<u16>>
-pub rustnative_tui::probe::TerminalProfile::background: core::option::Option<rustnative_types::color::Color>
-pub rustnative_tui::probe::TerminalProfile::clipboard: rustnative_tui::probe::ClipboardSupport
-pub rustnative_tui::probe::TerminalProfile::color_depth: rustnative_tui::color::ColorDepth
-pub rustnative_tui::probe::TerminalProfile::kitty_keyboard: bool
-pub rustnative_tui::probe::TerminalProfile::modes: alloc::collections::btree::map::BTreeMap<u16, u8>
-pub rustnative_tui::probe::TerminalProfile::name: alloc::string::String
-pub rustnative_tui::probe::TerminalProfile::notifications: core::option::Option<rustnative_tui::probe::NotificationProtocol>
-pub rustnative_tui::probe::TerminalProfile::remote: bool
-pub rustnative_tui::probe::TerminalProfile::windows_console: bool
-impl rustnative_tui::probe::TerminalProfile
-pub fn rustnative_tui::probe::TerminalProfile::accept(&mut self, &rustnative_tui::decode::Reply)
-pub fn rustnative_tui::probe::TerminalProfile::dark_background(&self) -> core::option::Option<bool>
-pub fn rustnative_tui::probe::TerminalProfile::from_environment(&rustnative_tui::color::DetectInput, alloc::string::String) -> Self
-pub fn rustnative_tui::probe::TerminalProfile::recognizes(&self, u16) -> bool
-pub fn rustnative_tui::probe::TerminalProfile::reports_hover(&self) -> bool
-pub fn rustnative_tui::probe::TerminalProfile::synchronized_output(&self) -> bool
-impl core::clone::Clone for rustnative_tui::probe::TerminalProfile
-pub fn rustnative_tui::probe::TerminalProfile::clone(&self) -> Self
-impl core::cmp::Eq for rustnative_tui::probe::TerminalProfile
-impl core::cmp::PartialEq for rustnative_tui::probe::TerminalProfile
-pub fn rustnative_tui::probe::TerminalProfile::eq(&self, &Self) -> bool
-impl core::fmt::Debug for rustnative_tui::probe::TerminalProfile
-pub fn rustnative_tui::probe::TerminalProfile::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for rustnative_tui::probe::TerminalProfile
-impl core::marker::Forget for rustnative_tui::probe::TerminalProfile
-impl core::marker::Freeze for rustnative_tui::probe::TerminalProfile
-impl core::marker::Move for rustnative_tui::probe::TerminalProfile
-impl core::marker::Send for rustnative_tui::probe::TerminalProfile
-impl core::marker::Sync for rustnative_tui::probe::TerminalProfile
-impl core::marker::Unpin for rustnative_tui::probe::TerminalProfile
-impl core::marker::UnsafeUnpin for rustnative_tui::probe::TerminalProfile
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::probe::TerminalProfile
-impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::probe::TerminalProfile
-pub const rustnative_tui::probe::PROBED_MODES: [u16; 5]
-pub const rustnative_tui::probe::PROBE_DEADLINE: core::time::Duration
-pub fn rustnative_tui::probe::deadline() -> core::time::Duration
-pub fn rustnative_tui::probe::questions() -> alloc::string::String
 pub mod rustnative_tui::services
-pub enum rustnative_tui::services::UrlOpener
+#[non_exhaustive] pub enum rustnative_tui::services::UrlOpener
 pub rustnative_tui::services::UrlOpener::Program(&'static str)
 pub rustnative_tui::services::UrlOpener::ShellExecute
 impl core::clone::Clone for rustnative_tui::services::UrlOpener
@@ -1164,8 +775,8 @@ impl core::marker::Unpin for rustnative_tui::session::SessionError
 impl core::marker::UnsafeUnpin for rustnative_tui::session::SessionError
 impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::session::SessionError
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_tui::session::SessionError
-pub struct rustnative_tui::session::Session<T: rustnative_tui::term::Terminal>
-impl<T: rustnative_tui::term::Terminal> rustnative_tui::session::Session<T>
+pub struct rustnative_tui::session::Session<T: Terminal>
+impl<T: Terminal> rustnative_tui::session::Session<T>
 pub fn rustnative_tui::session::Session<T>::after_input(&mut self)
 pub const fn rustnative_tui::session::Session<T>::application(&self) -> &rustnative_core::application::Application
 pub fn rustnative_tui::session::Session<T>::application_mut(&mut self) -> &mut rustnative_core::application::Application
@@ -1174,7 +785,6 @@ pub fn rustnative_tui::session::Session<T>::channel(&self) -> &alloc::rcs::arc::
 pub fn rustnative_tui::session::Session<T>::finish(&mut self) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
 pub fn rustnative_tui::session::Session<T>::frame(&mut self)
 pub fn rustnative_tui::session::Session<T>::frame_if_dirty(&mut self)
-pub fn rustnative_tui::session::Session<T>::handle(&mut self, rustnative_tui::term::Readiness)
 pub const fn rustnative_tui::session::Session<T>::has_pending_input(&self) -> bool
 pub const fn rustnative_tui::session::Session<T>::is_dirty(&self) -> bool
 pub const fn rustnative_tui::session::Session<T>::is_finished(&self) -> bool
@@ -1184,7 +794,6 @@ pub fn rustnative_tui::session::Session<T>::model(&self, rustnative_core::identi
 pub const fn rustnative_tui::session::Session<T>::models(&self) -> &std::collections::hash::map::HashMap<rustnative_core::identity::WindowId, rustnative_tui::model::TuiModel>
 pub fn rustnative_tui::session::Session<T>::new(T, rustnative_core::application::Application, alloc::rcs::arc::Arc<dyn rustnative_core::clock::Clock>, rustnative_tui::session::TuiConfig, alloc::rcs::arc::Arc<rustnative_tui::services::Channel>) -> Self
 pub fn rustnative_tui::session::Session<T>::next_timeout(&self) -> core::option::Option<core::time::Duration>
-pub const fn rustnative_tui::session::Session<T>::profile(&self) -> &rustnative_tui::probe::TerminalProfile
 pub fn rustnative_tui::session::Session<T>::set_color_depth(&mut self, rustnative_tui::color::ColorDepth)
 pub fn rustnative_tui::session::Session<T>::set_motion_preference(&mut self, rustnative_core::motion::MotionPreference)
 pub const fn rustnative_tui::session::Session<T>::shown_grid(&self) -> &rustnative_tui::grid::Grid
@@ -1262,171 +871,6 @@ impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::session::TuiCon
 impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::session::TuiConfig
 pub const rustnative_tui::session::FRAME_INTERVAL: core::time::Duration
 pub const rustnative_tui::session::WHEEL_LINES: i32
-pub fn rustnative_tui::session::capabilities_for(&rustnative_tui::probe::TerminalProfile) -> rustnative_core::capability::PlatformCapabilities
-pub mod rustnative_tui::term
-pub enum rustnative_tui::term::Pushed
-pub rustnative_tui::term::Pushed::KittyKeys
-pub rustnative_tui::term::Pushed::Title
-impl core::clone::Clone for rustnative_tui::term::Pushed
-pub fn rustnative_tui::term::Pushed::clone(&self) -> Self
-impl core::cmp::Eq for rustnative_tui::term::Pushed
-impl core::cmp::PartialEq for rustnative_tui::term::Pushed
-pub fn rustnative_tui::term::Pushed::eq(&self, &Self) -> bool
-impl core::fmt::Debug for rustnative_tui::term::Pushed
-pub fn rustnative_tui::term::Pushed::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for rustnative_tui::term::Pushed
-pub fn rustnative_tui::term::Pushed::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for rustnative_tui::term::Pushed
-impl core::marker::StructuralPartialEq for rustnative_tui::term::Pushed
-impl core::marker::Forget for rustnative_tui::term::Pushed
-impl core::marker::Freeze for rustnative_tui::term::Pushed
-impl core::marker::Move for rustnative_tui::term::Pushed
-impl core::marker::Send for rustnative_tui::term::Pushed
-impl core::marker::Sync for rustnative_tui::term::Pushed
-impl core::marker::Unpin for rustnative_tui::term::Pushed
-impl core::marker::UnsafeUnpin for rustnative_tui::term::Pushed
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::term::Pushed
-impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::term::Pushed
-pub enum rustnative_tui::term::Signal
-pub rustnative_tui::term::Signal::Continue
-pub rustnative_tui::term::Signal::Hangup
-pub rustnative_tui::term::Signal::Suspend
-pub rustnative_tui::term::Signal::Terminate
-impl core::clone::Clone for rustnative_tui::term::Signal
-pub fn rustnative_tui::term::Signal::clone(&self) -> Self
-impl core::cmp::Eq for rustnative_tui::term::Signal
-impl core::cmp::PartialEq for rustnative_tui::term::Signal
-pub fn rustnative_tui::term::Signal::eq(&self, &Self) -> bool
-impl core::fmt::Debug for rustnative_tui::term::Signal
-pub fn rustnative_tui::term::Signal::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for rustnative_tui::term::Signal
-pub fn rustnative_tui::term::Signal::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for rustnative_tui::term::Signal
-impl core::marker::StructuralPartialEq for rustnative_tui::term::Signal
-impl core::marker::Forget for rustnative_tui::term::Signal
-impl core::marker::Freeze for rustnative_tui::term::Signal
-impl core::marker::Move for rustnative_tui::term::Signal
-impl core::marker::Send for rustnative_tui::term::Signal
-impl core::marker::Sync for rustnative_tui::term::Signal
-impl core::marker::Unpin for rustnative_tui::term::Signal
-impl core::marker::UnsafeUnpin for rustnative_tui::term::Signal
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::term::Signal
-impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::term::Signal
-pub struct rustnative_tui::term::ProcessTerminal
-impl rustnative_tui::term::ProcessTerminal
-pub fn rustnative_tui::term::ProcessTerminal::local_flags(&self) -> core::option::Option<libc::unix::linux_like::tcflag_t>
-impl core::fmt::Debug for rustnative_tui::term::ProcessTerminal
-pub fn rustnative_tui::term::ProcessTerminal::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::ops::drop::Drop for rustnative_tui::term::ProcessTerminal
-pub fn rustnative_tui::term::ProcessTerminal::drop(&mut self)
-impl rustnative_tui::term::Terminal for rustnative_tui::term::ProcessTerminal
-pub fn rustnative_tui::term::ProcessTerminal::is_held(&self) -> bool
-pub fn rustnative_tui::term::ProcessTerminal::is_windows_console(&self) -> bool
-pub fn rustnative_tui::term::ProcessTerminal::name(&self) -> alloc::string::String
-pub fn rustnative_tui::term::ProcessTerminal::pushes(&self) -> &rustnative_tui::term::Pushes
-pub fn rustnative_tui::term::ProcessTerminal::restore(&mut self)
-pub fn rustnative_tui::term::ProcessTerminal::retake(&mut self) -> core::io::error::Result<()>
-pub fn rustnative_tui::term::ProcessTerminal::size(&self) -> (u16, u16)
-pub fn rustnative_tui::term::ProcessTerminal::suspend(&mut self) -> core::io::error::Result<()>
-pub fn rustnative_tui::term::ProcessTerminal::wait(&mut self, core::option::Option<core::time::Duration>) -> core::io::error::Result<rustnative_tui::term::Readiness>
-pub fn rustnative_tui::term::ProcessTerminal::waker(&self) -> rustnative_tui::term::Waker
-pub fn rustnative_tui::term::ProcessTerminal::was_reported_on(&mut self) -> bool
-pub fn rustnative_tui::term::ProcessTerminal::write(&mut self, &[u8]) -> core::io::error::Result<()>
-impl core::marker::Forget for rustnative_tui::term::ProcessTerminal
-impl core::marker::Freeze for rustnative_tui::term::ProcessTerminal
-impl core::marker::Move for rustnative_tui::term::ProcessTerminal
-impl core::marker::Send for rustnative_tui::term::ProcessTerminal
-impl core::marker::Sync for rustnative_tui::term::ProcessTerminal
-impl core::marker::Unpin for rustnative_tui::term::ProcessTerminal
-impl core::marker::UnsafeUnpin for rustnative_tui::term::ProcessTerminal
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::term::ProcessTerminal
-impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::term::ProcessTerminal
-pub struct rustnative_tui::term::Pushes
-impl rustnative_tui::term::Pushes
-pub const fn rustnative_tui::term::Pushes::new() -> Self
-pub fn rustnative_tui::term::Pushes::record(&self, rustnative_tui::term::Pushed) -> core::option::Option<&'static str>
-pub fn rustnative_tui::term::Pushes::take_restore(&self) -> [&'static str; 3]
-impl core::default::Default for rustnative_tui::term::Pushes
-pub fn rustnative_tui::term::Pushes::default() -> Self
-impl core::fmt::Debug for rustnative_tui::term::Pushes
-pub fn rustnative_tui::term::Pushes::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Forget for rustnative_tui::term::Pushes
-impl !core::marker::Freeze for rustnative_tui::term::Pushes
-impl core::marker::Move for rustnative_tui::term::Pushes
-impl core::marker::Send for rustnative_tui::term::Pushes
-impl core::marker::Sync for rustnative_tui::term::Pushes
-impl core::marker::Unpin for rustnative_tui::term::Pushes
-impl core::marker::UnsafeUnpin for rustnative_tui::term::Pushes
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::term::Pushes
-impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::term::Pushes
-pub struct rustnative_tui::term::Readiness
-pub rustnative_tui::term::Readiness::focus: core::option::Option<bool>
-pub rustnative_tui::term::Readiness::input: alloc::vec::Vec<u8>
-pub rustnative_tui::term::Readiness::resized: bool
-pub rustnative_tui::term::Readiness::signals: alloc::vec::Vec<rustnative_tui::term::Signal>
-pub rustnative_tui::term::Readiness::woken: bool
-impl rustnative_tui::term::Readiness
-pub fn rustnative_tui::term::Readiness::is_empty(&self) -> bool
-impl core::clone::Clone for rustnative_tui::term::Readiness
-pub fn rustnative_tui::term::Readiness::clone(&self) -> Self
-impl core::cmp::Eq for rustnative_tui::term::Readiness
-impl core::cmp::PartialEq for rustnative_tui::term::Readiness
-pub fn rustnative_tui::term::Readiness::eq(&self, &Self) -> bool
-impl core::default::Default for rustnative_tui::term::Readiness
-pub fn rustnative_tui::term::Readiness::default() -> Self
-impl core::fmt::Debug for rustnative_tui::term::Readiness
-pub fn rustnative_tui::term::Readiness::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for rustnative_tui::term::Readiness
-impl core::marker::Forget for rustnative_tui::term::Readiness
-impl core::marker::Freeze for rustnative_tui::term::Readiness
-impl core::marker::Move for rustnative_tui::term::Readiness
-impl core::marker::Send for rustnative_tui::term::Readiness
-impl core::marker::Sync for rustnative_tui::term::Readiness
-impl core::marker::Unpin for rustnative_tui::term::Readiness
-impl core::marker::UnsafeUnpin for rustnative_tui::term::Readiness
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::term::Readiness
-impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::term::Readiness
-pub trait rustnative_tui::term::Terminal
-pub fn rustnative_tui::term::Terminal::is_held(&self) -> bool
-pub fn rustnative_tui::term::Terminal::is_windows_console(&self) -> bool
-pub fn rustnative_tui::term::Terminal::name(&self) -> alloc::string::String
-pub fn rustnative_tui::term::Terminal::pushes(&self) -> &rustnative_tui::term::Pushes
-pub fn rustnative_tui::term::Terminal::restore(&mut self)
-pub fn rustnative_tui::term::Terminal::retake(&mut self) -> core::io::error::Result<()>
-pub fn rustnative_tui::term::Terminal::size(&self) -> (u16, u16)
-pub fn rustnative_tui::term::Terminal::suspend(&mut self) -> core::io::error::Result<()>
-pub fn rustnative_tui::term::Terminal::wait(&mut self, core::option::Option<core::time::Duration>) -> core::io::error::Result<rustnative_tui::term::Readiness>
-pub fn rustnative_tui::term::Terminal::waker(&self) -> rustnative_tui::term::Waker
-pub fn rustnative_tui::term::Terminal::was_reported_on(&mut self) -> bool
-pub fn rustnative_tui::term::Terminal::write(&mut self, &[u8]) -> core::io::error::Result<()>
-impl rustnative_tui::term::Terminal for rustnative_tui::harness::SyntheticTerminal
-pub fn rustnative_tui::harness::SyntheticTerminal::is_held(&self) -> bool
-pub fn rustnative_tui::harness::SyntheticTerminal::is_windows_console(&self) -> bool
-pub fn rustnative_tui::harness::SyntheticTerminal::name(&self) -> alloc::string::String
-pub fn rustnative_tui::harness::SyntheticTerminal::pushes(&self) -> &rustnative_tui::term::Pushes
-pub fn rustnative_tui::harness::SyntheticTerminal::restore(&mut self)
-pub fn rustnative_tui::harness::SyntheticTerminal::retake(&mut self) -> core::io::error::Result<()>
-pub fn rustnative_tui::harness::SyntheticTerminal::size(&self) -> (u16, u16)
-pub fn rustnative_tui::harness::SyntheticTerminal::suspend(&mut self) -> core::io::error::Result<()>
-pub fn rustnative_tui::harness::SyntheticTerminal::wait(&mut self, core::option::Option<core::time::Duration>) -> core::io::error::Result<rustnative_tui::term::Readiness>
-pub fn rustnative_tui::harness::SyntheticTerminal::waker(&self) -> rustnative_tui::term::Waker
-pub fn rustnative_tui::harness::SyntheticTerminal::was_reported_on(&mut self) -> bool
-pub fn rustnative_tui::harness::SyntheticTerminal::write(&mut self, &[u8]) -> core::io::error::Result<()>
-impl rustnative_tui::term::Terminal for rustnative_tui::term::ProcessTerminal
-pub fn rustnative_tui::term::ProcessTerminal::is_held(&self) -> bool
-pub fn rustnative_tui::term::ProcessTerminal::is_windows_console(&self) -> bool
-pub fn rustnative_tui::term::ProcessTerminal::name(&self) -> alloc::string::String
-pub fn rustnative_tui::term::ProcessTerminal::pushes(&self) -> &rustnative_tui::term::Pushes
-pub fn rustnative_tui::term::ProcessTerminal::restore(&mut self)
-pub fn rustnative_tui::term::ProcessTerminal::retake(&mut self) -> core::io::error::Result<()>
-pub fn rustnative_tui::term::ProcessTerminal::size(&self) -> (u16, u16)
-pub fn rustnative_tui::term::ProcessTerminal::suspend(&mut self) -> core::io::error::Result<()>
-pub fn rustnative_tui::term::ProcessTerminal::wait(&mut self, core::option::Option<core::time::Duration>) -> core::io::error::Result<rustnative_tui::term::Readiness>
-pub fn rustnative_tui::term::ProcessTerminal::waker(&self) -> rustnative_tui::term::Waker
-pub fn rustnative_tui::term::ProcessTerminal::was_reported_on(&mut self) -> bool
-pub fn rustnative_tui::term::ProcessTerminal::write(&mut self, &[u8]) -> core::io::error::Result<()>
-pub fn rustnative_tui::term::open() -> core::io::error::Result<rustnative_tui::term::ProcessTerminal>
-pub type rustnative_tui::term::Waker = alloc::rcs::arc::Arc<(dyn core::ops::function::Fn() + core::marker::Send + core::marker::Sync)>
 pub mod rustnative_tui::width
 pub struct rustnative_tui::width::Width
 impl rustnative_tui::width::Width
@@ -1458,7 +902,7 @@ impl core::marker::UnsafeUnpin for rustnative_tui::width::Width
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::width::Width
 impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::width::Width
 pub fn rustnative_tui::width::graphemes(&str) -> impl core::iter::traits::iterator::Iterator<Item = &str>
-pub enum rustnative_tui::ColorDepth
+#[non_exhaustive] pub enum rustnative_tui::ColorDepth
 pub rustnative_tui::ColorDepth::Ansi16
 pub rustnative_tui::ColorDepth::Ansi256
 pub rustnative_tui::ColorDepth::None
@@ -1491,6 +935,31 @@ impl core::marker::Unpin for rustnative_tui::color::ColorDepth
 impl core::marker::UnsafeUnpin for rustnative_tui::color::ColorDepth
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::color::ColorDepth
 impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::color::ColorDepth
+#[non_exhaustive] pub enum rustnative_tui::Signal
+pub rustnative_tui::Signal::Continue
+pub rustnative_tui::Signal::Hangup
+pub rustnative_tui::Signal::Suspend
+pub rustnative_tui::Signal::Terminate
+impl core::clone::Clone for rustnative_tui::Signal
+pub fn rustnative_tui::Signal::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_tui::Signal
+impl core::cmp::PartialEq for rustnative_tui::Signal
+pub fn rustnative_tui::Signal::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_tui::Signal
+pub fn rustnative_tui::Signal::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_tui::Signal
+pub fn rustnative_tui::Signal::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_tui::Signal
+impl core::marker::StructuralPartialEq for rustnative_tui::Signal
+impl core::marker::Forget for rustnative_tui::Signal
+impl core::marker::Freeze for rustnative_tui::Signal
+impl core::marker::Move for rustnative_tui::Signal
+impl core::marker::Send for rustnative_tui::Signal
+impl core::marker::Sync for rustnative_tui::Signal
+impl core::marker::Unpin for rustnative_tui::Signal
+impl core::marker::UnsafeUnpin for rustnative_tui::Signal
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::Signal
+impl core::panic::unwind_safe::UnwindSafe for rustnative_tui::Signal
 #[non_exhaustive] pub enum rustnative_tui::TuiError
 pub rustnative_tui::TuiError::ComponentPanicked(alloc::string::String)
 pub rustnative_tui::TuiError::State(rustnative_core::contracts::ServiceError)
@@ -1550,8 +1019,8 @@ impl core::marker::Unpin for rustnative_tui::services::Osc52Clipboard
 impl core::marker::UnsafeUnpin for rustnative_tui::services::Osc52Clipboard
 impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_tui::services::Osc52Clipboard
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_tui::services::Osc52Clipboard
-pub struct rustnative_tui::Session<T: rustnative_tui::term::Terminal>
-impl<T: rustnative_tui::term::Terminal> rustnative_tui::session::Session<T>
+pub struct rustnative_tui::Session<T: Terminal>
+impl<T: Terminal> rustnative_tui::session::Session<T>
 pub fn rustnative_tui::session::Session<T>::after_input(&mut self)
 pub const fn rustnative_tui::session::Session<T>::application(&self) -> &rustnative_core::application::Application
 pub fn rustnative_tui::session::Session<T>::application_mut(&mut self) -> &mut rustnative_core::application::Application
@@ -1560,7 +1029,6 @@ pub fn rustnative_tui::session::Session<T>::channel(&self) -> &alloc::rcs::arc::
 pub fn rustnative_tui::session::Session<T>::finish(&mut self) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
 pub fn rustnative_tui::session::Session<T>::frame(&mut self)
 pub fn rustnative_tui::session::Session<T>::frame_if_dirty(&mut self)
-pub fn rustnative_tui::session::Session<T>::handle(&mut self, rustnative_tui::term::Readiness)
 pub const fn rustnative_tui::session::Session<T>::has_pending_input(&self) -> bool
 pub const fn rustnative_tui::session::Session<T>::is_dirty(&self) -> bool
 pub const fn rustnative_tui::session::Session<T>::is_finished(&self) -> bool
@@ -1570,7 +1038,6 @@ pub fn rustnative_tui::session::Session<T>::model(&self, rustnative_core::identi
 pub const fn rustnative_tui::session::Session<T>::models(&self) -> &std::collections::hash::map::HashMap<rustnative_core::identity::WindowId, rustnative_tui::model::TuiModel>
 pub fn rustnative_tui::session::Session<T>::new(T, rustnative_core::application::Application, alloc::rcs::arc::Arc<dyn rustnative_core::clock::Clock>, rustnative_tui::session::TuiConfig, alloc::rcs::arc::Arc<rustnative_tui::services::Channel>) -> Self
 pub fn rustnative_tui::session::Session<T>::next_timeout(&self) -> core::option::Option<core::time::Duration>
-pub const fn rustnative_tui::session::Session<T>::profile(&self) -> &rustnative_tui::probe::TerminalProfile
 pub fn rustnative_tui::session::Session<T>::set_color_depth(&mut self, rustnative_tui::color::ColorDepth)
 pub fn rustnative_tui::session::Session<T>::set_motion_preference(&mut self, rustnative_core::motion::MotionPreference)
 pub const fn rustnative_tui::session::Session<T>::shown_grid(&self) -> &rustnative_tui::grid::Grid
@@ -1624,7 +1091,7 @@ pub fn rustnative_tui::harness::SyntheticTerminal::new(u16, u16, rustnative_tui:
 pub fn rustnative_tui::harness::SyntheticTerminal::report_focus(&self, bool)
 pub fn rustnative_tui::harness::SyntheticTerminal::resize(&self, u16, u16)
 pub fn rustnative_tui::harness::SyntheticTerminal::send(&self, &[u8])
-pub fn rustnative_tui::harness::SyntheticTerminal::signal(&self, rustnative_tui::term::Signal)
+pub fn rustnative_tui::harness::SyntheticTerminal::signal(&self, rustnative_tui::Signal)
 pub fn rustnative_tui::harness::SyntheticTerminal::stops(&self) -> usize
 pub fn rustnative_tui::harness::SyntheticTerminal::take_input(&self) -> alloc::vec::Vec<u8>
 pub fn rustnative_tui::harness::SyntheticTerminal::take_written(&self) -> alloc::vec::Vec<u8>
@@ -1635,19 +1102,6 @@ impl core::clone::Clone for rustnative_tui::harness::SyntheticTerminal
 pub fn rustnative_tui::harness::SyntheticTerminal::clone(&self) -> Self
 impl core::fmt::Debug for rustnative_tui::harness::SyntheticTerminal
 pub fn rustnative_tui::harness::SyntheticTerminal::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl rustnative_tui::term::Terminal for rustnative_tui::harness::SyntheticTerminal
-pub fn rustnative_tui::harness::SyntheticTerminal::is_held(&self) -> bool
-pub fn rustnative_tui::harness::SyntheticTerminal::is_windows_console(&self) -> bool
-pub fn rustnative_tui::harness::SyntheticTerminal::name(&self) -> alloc::string::String
-pub fn rustnative_tui::harness::SyntheticTerminal::pushes(&self) -> &rustnative_tui::term::Pushes
-pub fn rustnative_tui::harness::SyntheticTerminal::restore(&mut self)
-pub fn rustnative_tui::harness::SyntheticTerminal::retake(&mut self) -> core::io::error::Result<()>
-pub fn rustnative_tui::harness::SyntheticTerminal::size(&self) -> (u16, u16)
-pub fn rustnative_tui::harness::SyntheticTerminal::suspend(&mut self) -> core::io::error::Result<()>
-pub fn rustnative_tui::harness::SyntheticTerminal::wait(&mut self, core::option::Option<core::time::Duration>) -> core::io::error::Result<rustnative_tui::term::Readiness>
-pub fn rustnative_tui::harness::SyntheticTerminal::waker(&self) -> rustnative_tui::term::Waker
-pub fn rustnative_tui::harness::SyntheticTerminal::was_reported_on(&mut self) -> bool
-pub fn rustnative_tui::harness::SyntheticTerminal::write(&mut self, &[u8]) -> core::io::error::Result<()>
 impl core::marker::Forget for rustnative_tui::harness::SyntheticTerminal
 impl core::marker::Freeze for rustnative_tui::harness::SyntheticTerminal
 impl core::marker::Move for rustnative_tui::harness::SyntheticTerminal
@@ -1733,7 +1187,7 @@ pub fn rustnative_tui::harness::TuiHarness::send(&mut self, &[u8])
 pub const fn rustnative_tui::harness::TuiHarness::session(&self) -> &rustnative_tui::session::Session<rustnative_tui::harness::SyntheticTerminal>
 pub fn rustnative_tui::harness::TuiHarness::session_mut(&mut self) -> &mut rustnative_tui::session::Session<rustnative_tui::harness::SyntheticTerminal>
 pub fn rustnative_tui::harness::TuiHarness::settle(&mut self)
-pub fn rustnative_tui::harness::TuiHarness::signal(&mut self, rustnative_tui::term::Signal)
+pub fn rustnative_tui::harness::TuiHarness::signal(&mut self, rustnative_tui::Signal)
 pub fn rustnative_tui::harness::TuiHarness::state_store(&self) -> &rustnative_core::persistence::store::MemoryStateStore
 pub const fn rustnative_tui::harness::TuiHarness::stats(&self) -> rustnative_tui::session::SessionStats
 pub fn rustnative_tui::harness::TuiHarness::take_written(&mut self) -> alloc::vec::Vec<u8>

@@ -1,6 +1,6 @@
 pub mod rustnative_headless
 pub macro rustnative_headless::assert_golden!
-pub enum rustnative_headless::QueryError
+#[non_exhaustive] pub enum rustnative_headless::QueryError
 pub rustnative_headless::QueryError::Ambiguous
 pub rustnative_headless::QueryError::Ambiguous::matches: alloc::vec::Vec<alloc::string::String>
 pub rustnative_headless::QueryError::Ambiguous::query: alloc::string::String

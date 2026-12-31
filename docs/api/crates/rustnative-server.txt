@@ -298,6 +298,30 @@ impl core::marker::UnsafeUnpin for rustnative_server::auth::oauth::Tokens
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_server::auth::oauth::Tokens
 impl core::panic::unwind_safe::UnwindSafe for rustnative_server::auth::oauth::Tokens
 pub mod rustnative_server::auth::passkey
+#[non_exhaustive] pub enum rustnative_server::auth::passkey::PasskeyError
+pub rustnative_server::auth::passkey::PasskeyError::Refused(&'static str)
+pub rustnative_server::auth::passkey::PasskeyError::Store(rustnative_server::response::ServerError)
+impl core::clone::Clone for rustnative_server::auth::passkey::PasskeyError
+pub fn rustnative_server::auth::passkey::PasskeyError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_server::auth::passkey::PasskeyError
+impl core::cmp::PartialEq for rustnative_server::auth::passkey::PasskeyError
+pub fn rustnative_server::auth::passkey::PasskeyError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_server::auth::passkey::PasskeyError
+pub fn rustnative_server::auth::passkey::PasskeyError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for rustnative_server::auth::passkey::PasskeyError
+pub fn rustnative_server::auth::passkey::PasskeyError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_server::auth::passkey::PasskeyError
+pub fn rustnative_server::auth::passkey::PasskeyError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_server::auth::passkey::PasskeyError
+impl core::marker::Forget for rustnative_server::auth::passkey::PasskeyError
+impl core::marker::Freeze for rustnative_server::auth::passkey::PasskeyError
+impl core::marker::Move for rustnative_server::auth::passkey::PasskeyError
+impl core::marker::Send for rustnative_server::auth::passkey::PasskeyError
+impl core::marker::Sync for rustnative_server::auth::passkey::PasskeyError
+impl core::marker::Unpin for rustnative_server::auth::passkey::PasskeyError
+impl core::marker::UnsafeUnpin for rustnative_server::auth::passkey::PasskeyError
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_server::auth::passkey::PasskeyError
+impl core::panic::unwind_safe::UnwindSafe for rustnative_server::auth::passkey::PasskeyError
 pub struct rustnative_server::auth::passkey::Assertion<'a>
 pub rustnative_server::auth::passkey::Assertion::auth_data: &'a [u8]
 pub rustnative_server::auth::passkey::Assertion::client_data: &'a [u8]
@@ -348,8 +372,8 @@ pub fn rustnative_server::auth::passkey::MemoryChallenges::default() -> Self
 impl core::fmt::Debug for rustnative_server::auth::passkey::MemoryChallenges
 pub fn rustnative_server::auth::passkey::MemoryChallenges::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl rustnative_server::auth::passkey::ChallengeStore for rustnative_server::auth::passkey::MemoryChallenges
-pub fn rustnative_server::auth::passkey::MemoryChallenges::issue(&self, &str, core::time::Duration)
-pub fn rustnative_server::auth::passkey::MemoryChallenges::take(&self, &str) -> bool
+pub fn rustnative_server::auth::passkey::MemoryChallenges::issue(&self, &str, core::time::Duration) -> core::result::Result<(), rustnative_server::response::ServerError>
+pub fn rustnative_server::auth::passkey::MemoryChallenges::take(&self, &str) -> core::result::Result<bool, rustnative_server::response::ServerError>
 impl core::marker::Forget for rustnative_server::auth::passkey::MemoryChallenges
 impl !core::marker::Freeze for rustnative_server::auth::passkey::MemoryChallenges
 impl core::marker::Move for rustnative_server::auth::passkey::MemoryChallenges
@@ -359,35 +383,14 @@ impl core::marker::Unpin for rustnative_server::auth::passkey::MemoryChallenges
 impl core::marker::UnsafeUnpin for rustnative_server::auth::passkey::MemoryChallenges
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_server::auth::passkey::MemoryChallenges
 impl core::panic::unwind_safe::UnwindSafe for rustnative_server::auth::passkey::MemoryChallenges
-pub struct rustnative_server::auth::passkey::PasskeyError(pub &'static str)
-impl core::clone::Clone for rustnative_server::auth::passkey::PasskeyError
-pub fn rustnative_server::auth::passkey::PasskeyError::clone(&self) -> Self
-impl core::cmp::Eq for rustnative_server::auth::passkey::PasskeyError
-impl core::cmp::PartialEq for rustnative_server::auth::passkey::PasskeyError
-pub fn rustnative_server::auth::passkey::PasskeyError::eq(&self, &Self) -> bool
-impl core::error::Error for rustnative_server::auth::passkey::PasskeyError
-impl core::fmt::Debug for rustnative_server::auth::passkey::PasskeyError
-pub fn rustnative_server::auth::passkey::PasskeyError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::fmt::Display for rustnative_server::auth::passkey::PasskeyError
-pub fn rustnative_server::auth::passkey::PasskeyError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for rustnative_server::auth::passkey::PasskeyError
-impl core::marker::Forget for rustnative_server::auth::passkey::PasskeyError
-impl core::marker::Freeze for rustnative_server::auth::passkey::PasskeyError
-impl core::marker::Move for rustnative_server::auth::passkey::PasskeyError
-impl core::marker::Send for rustnative_server::auth::passkey::PasskeyError
-impl core::marker::Sync for rustnative_server::auth::passkey::PasskeyError
-impl core::marker::Unpin for rustnative_server::auth::passkey::PasskeyError
-impl core::marker::UnsafeUnpin for rustnative_server::auth::passkey::PasskeyError
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_server::auth::passkey::PasskeyError
-impl core::panic::unwind_safe::UnwindSafe for rustnative_server::auth::passkey::PasskeyError
 pub struct rustnative_server::auth::passkey::Passkeys
 impl rustnative_server::auth::passkey::Passkeys
 pub fn rustnative_server::auth::passkey::Passkeys::decode(&str) -> core::result::Result<alloc::vec::Vec<u8>, rustnative_server::auth::passkey::PasskeyError>
 pub fn rustnative_server::auth::passkey::Passkeys::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn rustnative_server::auth::passkey::Passkeys::register(&self, &rustnative_server::auth::session::Session, &[u8], &[u8], &[u8]) -> core::result::Result<rustnative_server::auth::passkey::Credential, rustnative_server::auth::passkey::PasskeyError>
 pub const fn rustnative_server::auth::passkey::Passkeys::require_user_verification(self, bool) -> Self
-pub fn rustnative_server::auth::passkey::Passkeys::start_registration(&self, &rustnative_server::auth::session::Session, &[u8]) -> alloc::string::String
-pub fn rustnative_server::auth::passkey::Passkeys::start_sign_in(&self, &rustnative_server::auth::session::Session, core::option::Option<&[u8]>) -> alloc::string::String
+pub fn rustnative_server::auth::passkey::Passkeys::start_registration(&self, &rustnative_server::auth::session::Session, &[u8]) -> core::result::Result<alloc::string::String, rustnative_server::auth::passkey::PasskeyError>
+pub fn rustnative_server::auth::passkey::Passkeys::start_sign_in(&self, &rustnative_server::auth::session::Session, core::option::Option<&[u8]>) -> core::result::Result<alloc::string::String, rustnative_server::auth::passkey::PasskeyError>
 pub fn rustnative_server::auth::passkey::Passkeys::verify(&self, &rustnative_server::auth::session::Session, &[u8], &mut rustnative_server::auth::passkey::Credential, &rustnative_server::auth::passkey::Assertion<'_>) -> core::result::Result<(), rustnative_server::auth::passkey::PasskeyError>
 pub fn rustnative_server::auth::passkey::Passkeys::with_challenge_store(self, alloc::rcs::arc::Arc<dyn rustnative_server::auth::passkey::ChallengeStore>) -> Self
 impl core::clone::Clone for rustnative_server::auth::passkey::Passkeys
@@ -404,11 +407,11 @@ impl core::marker::UnsafeUnpin for rustnative_server::auth::passkey::Passkeys
 impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_server::auth::passkey::Passkeys
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_server::auth::passkey::Passkeys
 pub trait rustnative_server::auth::passkey::ChallengeStore: core::marker::Send + core::marker::Sync
-pub fn rustnative_server::auth::passkey::ChallengeStore::issue(&self, &str, core::time::Duration)
-pub fn rustnative_server::auth::passkey::ChallengeStore::take(&self, &str) -> bool
+pub fn rustnative_server::auth::passkey::ChallengeStore::issue(&self, &str, core::time::Duration) -> core::result::Result<(), rustnative_server::response::ServerError>
+pub fn rustnative_server::auth::passkey::ChallengeStore::take(&self, &str) -> core::result::Result<bool, rustnative_server::response::ServerError>
 impl rustnative_server::auth::passkey::ChallengeStore for rustnative_server::auth::passkey::MemoryChallenges
-pub fn rustnative_server::auth::passkey::MemoryChallenges::issue(&self, &str, core::time::Duration)
-pub fn rustnative_server::auth::passkey::MemoryChallenges::take(&self, &str) -> bool
+pub fn rustnative_server::auth::passkey::MemoryChallenges::issue(&self, &str, core::time::Duration) -> core::result::Result<(), rustnative_server::response::ServerError>
+pub fn rustnative_server::auth::passkey::MemoryChallenges::take(&self, &str) -> core::result::Result<bool, rustnative_server::response::ServerError>
 pub mod rustnative_server::auth::password
 #[non_exhaustive] pub enum rustnative_server::auth::password::PasswordError
 pub rustnative_server::auth::password::PasswordError::NoRandomness(rustnative_core::error::AppError)
@@ -570,7 +573,7 @@ pub fn rustnative_server::auth::session::DatabaseEnded::has_ended(&self, &str) -
 impl rustnative_server::auth::session::EndedSessions for rustnative_server::auth::session::MemoryEnded
 pub fn rustnative_server::auth::session::MemoryEnded::end<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str, u64) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_server::response::ServerError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn rustnative_server::auth::session::MemoryEnded::has_ended(&self, &str) -> core::result::Result<bool, rustnative_server::response::ServerError>
-pub type rustnative_server::auth::session::Revocation = alloc::rcs::arc::Arc<(dyn core::ops::function::Fn(&rustnative_server::auth::session::SessionInfo) -> bool + core::marker::Send + core::marker::Sync)>
+pub type rustnative_server::auth::session::Revocation = alloc::rcs::arc::Arc<(dyn core::ops::function::Fn(&rustnative_server::auth::session::SessionInfo) -> core::result::Result<bool, rustnative_server::response::ServerError> + core::marker::Send + core::marker::Sync)>
 pub mod rustnative_server::auth::token
 pub struct rustnative_server::auth::token::Claims
 pub rustnative_server::auth::token::Claims::expires: u64
@@ -649,9 +652,9 @@ impl<P> core::panic::unwind_safe::UnwindSafe for rustnative_server::auth::Princi
 pub const rustnative_server::auth::PRINCIPAL_KEY: &str
 pub trait rustnative_server::auth::Policy<P>: 'static
 pub const rustnative_server::auth::Policy::NAME: &'static str
-pub fn rustnative_server::auth::Policy::allows(&P, &rustnative_server::request::RequestContext) -> bool
+pub fn rustnative_server::auth::Policy::allows(&P, &rustnative_server::request::RequestContext) -> core::result::Result<bool, rustnative_server::response::ServerError>
 pub mod rustnative_server::body
-pub enum rustnative_server::body::Body
+#[non_exhaustive] pub enum rustnative_server::body::Body
 pub rustnative_server::body::Body::Full(core::option::Option<bytes::bytes::Bytes>)
 pub rustnative_server::body::Body::Stream(tokio::sync::mpsc::bounded::Receiver<bytes::bytes::Bytes>)
 impl core::convert::From<&'static str> for rustnative_server::body::Body
@@ -1058,7 +1061,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for rustnative_server::db::schema::
 impl core::panic::unwind_safe::UnwindSafe for rustnative_server::db::schema::Unalterable
 pub fn rustnative_server::db::schema::diff(&rustnative_server::db::schema::Schema, &rustnative_server::db::schema::Schema, &[rustnative_server::db::schema::PossibleRename]) -> core::result::Result<rustnative_server::db::schema::Plan, rustnative_server::db::schema::Unalterable>
 pub fn rustnative_server::db::schema::squash(&rustnative_server::db::migrate::Migrations, &str) -> core::result::Result<rustnative_server::db::migrate::Migration, rustnative_server::db::DbError>
-pub enum rustnative_server::db::DbError
+#[non_exhaustive] pub enum rustnative_server::db::DbError
 pub rustnative_server::db::DbError::Cancelled
 pub rustnative_server::db::DbError::Refused(alloc::string::String)
 pub rustnative_server::db::DbError::Sqlite(rusqlite::error::Error)
@@ -1180,7 +1183,7 @@ pub mod rustnative_server::deferred
 pub use rustnative_server::deferred::IDEMPOTENCY_KEY
 pub use rustnative_server::deferred::OWNER
 pub use rustnative_server::deferred::SIGNED_OUT
-pub enum rustnative_server::deferred::Claim
+#[non_exhaustive] pub enum rustnative_server::deferred::Claim
 pub rustnative_server::deferred::Claim::Answered(rustnative_server::deferred::Answer)
 pub rustnative_server::deferred::Claim::Interrupted
 pub rustnative_server::deferred::Claim::Mismatch
@@ -1265,8 +1268,8 @@ pub fn rustnative_server::deferred::MemoryStore::with_limits(rustnative_server::
 impl core::default::Default for rustnative_server::deferred::MemoryStore
 pub fn rustnative_server::deferred::MemoryStore::default() -> Self
 impl rustnative_server::deferred::DeferredStore for rustnative_server::deferred::MemoryStore
-pub fn rustnative_server::deferred::MemoryStore::claim(&self, &str, &str, &str, [u8; 32]) -> rustnative_server::deferred::Claim
-pub fn rustnative_server::deferred::MemoryStore::settle(&self, &str, &str, rustnative_server::deferred::Outcome)
+pub fn rustnative_server::deferred::MemoryStore::claim(&self, &str, &str, &str, [u8; 32]) -> core::result::Result<rustnative_server::deferred::Claim, rustnative_server::response::ServerError>
+pub fn rustnative_server::deferred::MemoryStore::settle(&self, &str, &str, rustnative_server::deferred::Outcome) -> core::result::Result<(), rustnative_server::response::ServerError>
 impl core::marker::Forget for rustnative_server::deferred::MemoryStore
 impl !core::marker::Freeze for rustnative_server::deferred::MemoryStore
 impl core::marker::Move for rustnative_server::deferred::MemoryStore
@@ -1306,11 +1309,11 @@ pub const rustnative_server::deferred::FORGOT: &str
 pub const rustnative_server::deferred::REPLAYED: &str
 pub const rustnative_server::deferred::WINDOW: core::time::Duration
 pub trait rustnative_server::deferred::DeferredStore: core::marker::Send + core::marker::Sync
-pub fn rustnative_server::deferred::DeferredStore::claim(&self, &str, &str, &str, [u8; 32]) -> rustnative_server::deferred::Claim
-pub fn rustnative_server::deferred::DeferredStore::settle(&self, &str, &str, rustnative_server::deferred::Outcome)
+pub fn rustnative_server::deferred::DeferredStore::claim(&self, &str, &str, &str, [u8; 32]) -> core::result::Result<rustnative_server::deferred::Claim, rustnative_server::response::ServerError>
+pub fn rustnative_server::deferred::DeferredStore::settle(&self, &str, &str, rustnative_server::deferred::Outcome) -> core::result::Result<(), rustnative_server::response::ServerError>
 impl rustnative_server::deferred::DeferredStore for rustnative_server::deferred::MemoryStore
-pub fn rustnative_server::deferred::MemoryStore::claim(&self, &str, &str, &str, [u8; 32]) -> rustnative_server::deferred::Claim
-pub fn rustnative_server::deferred::MemoryStore::settle(&self, &str, &str, rustnative_server::deferred::Outcome)
+pub fn rustnative_server::deferred::MemoryStore::claim(&self, &str, &str, &str, [u8; 32]) -> core::result::Result<rustnative_server::deferred::Claim, rustnative_server::response::ServerError>
+pub fn rustnative_server::deferred::MemoryStore::settle(&self, &str, &str, rustnative_server::deferred::Outcome) -> core::result::Result<(), rustnative_server::response::ServerError>
 pub fn rustnative_server::deferred::fingerprint(&str, &str, &str, &[u8]) -> [u8; 32]
 pub mod rustnative_server::deploy
 pub mod rustnative_server::deploy::container
@@ -1397,6 +1400,8 @@ pub rustnative_server::deploy::DeployError::NoOther(u8)
 pub rustnative_server::deploy::DeployError::NoPrevious
 pub rustnative_server::deploy::DeployError::NoRevision(alloc::string::String)
 pub rustnative_server::deploy::DeployError::Other(rustnative_core::error::AppError)
+pub rustnative_server::deploy::DeployError::PlainText
+pub rustnative_server::deploy::DeployError::PlainText::host: core::net::ip_addr::IpAddr
 impl core::clone::Clone for rustnative_server::deploy::DeployError
 pub fn rustnative_server::deploy::DeployError::clone(&self) -> Self
 impl core::cmp::Eq for rustnative_server::deploy::DeployError
@@ -1418,7 +1423,7 @@ impl core::marker::Unpin for rustnative_server::deploy::DeployError
 impl core::marker::UnsafeUnpin for rustnative_server::deploy::DeployError
 impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_server::deploy::DeployError
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_server::deploy::DeployError
-pub enum rustnative_server::deploy::Target
+#[non_exhaustive] pub enum rustnative_server::deploy::Target
 pub rustnative_server::deploy::Target::Edge
 pub rustnative_server::deploy::Target::Function
 pub rustnative_server::deploy::Target::Server
@@ -1505,13 +1510,14 @@ impl core::panic::unwind_safe::RefUnwindSafe for rustnative_server::deploy::Host
 impl core::panic::unwind_safe::UnwindSafe for rustnative_server::deploy::HostLimits
 pub struct rustnative_server::deploy::LocalAdapter
 impl rustnative_server::deploy::LocalAdapter
-pub fn rustnative_server::deploy::LocalAdapter::control(&self, u16, impl core::convert::Into<alloc::string::String>) -> rustnative_server::app::ServerApp
-pub fn rustnative_server::deploy::LocalAdapter::splitter(&self) -> rustnative_server::deploy::TrafficSplitter
-impl rustnative_server::deploy::LocalAdapter
+pub fn rustnative_server::deploy::LocalAdapter::allow_plain_http(self) -> Self
 pub fn rustnative_server::deploy::LocalAdapter::for_target(rustnative_server::deploy::Target) -> Self
 pub fn rustnative_server::deploy::LocalAdapter::new(rustnative_server::deploy::TrafficSplitter) -> Self
 pub const fn rustnative_server::deploy::LocalAdapter::target(&self) -> rustnative_server::deploy::Target
 pub fn rustnative_server::deploy::LocalAdapter::with_preview_token(self, impl core::convert::Into<alloc::string::String>) -> Self
+impl rustnative_server::deploy::LocalAdapter
+pub fn rustnative_server::deploy::LocalAdapter::control(&self, u16, impl core::convert::Into<alloc::string::String>) -> rustnative_server::app::ServerApp
+pub fn rustnative_server::deploy::LocalAdapter::splitter(&self) -> rustnative_server::deploy::TrafficSplitter
 impl core::clone::Clone for rustnative_server::deploy::LocalAdapter
 pub fn rustnative_server::deploy::LocalAdapter::clone(&self) -> Self
 impl core::default::Default for rustnative_server::deploy::LocalAdapter
@@ -1522,7 +1528,7 @@ pub fn rustnative_server::deploy::LocalAdapter::limits(&self) -> rustnative_serv
 pub fn rustnative_server::deploy::LocalAdapter::name(&self) -> &'static str
 pub fn rustnative_server::deploy::LocalAdapter::promote<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str, u8) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_server::deploy::DeployError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn rustnative_server::deploy::LocalAdapter::rollback<'life0, 'async_trait>(&'life0 self) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_server::deploy::DeployError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
-pub fn rustnative_server::deploy::LocalAdapter::status(&self) -> rustnative_server::deploy::DeploymentStatus
+pub fn rustnative_server::deploy::LocalAdapter::status(&self) -> core::result::Result<rustnative_server::deploy::DeploymentStatus, rustnative_server::deploy::DeployError>
 impl core::marker::Forget for rustnative_server::deploy::LocalAdapter
 impl core::marker::Freeze for rustnative_server::deploy::LocalAdapter
 impl core::marker::Move for rustnative_server::deploy::LocalAdapter
@@ -1558,6 +1564,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for rustnative_server::deploy::Revi
 impl core::panic::unwind_safe::UnwindSafe for rustnative_server::deploy::Revision
 pub struct rustnative_server::deploy::TrafficSplitter
 impl rustnative_server::deploy::TrafficSplitter
+pub const fn rustnative_server::deploy::TrafficSplitter::allow_plain_http(self) -> Self
 pub fn rustnative_server::deploy::TrafficSplitter::choose(&self, &str, core::option::Option<&str>) -> core::option::Option<rustnative_server::deploy::Revision>
 pub async fn rustnative_server::deploy::TrafficSplitter::forward(&self, http::request::Request<bytes::bytes::Bytes>, core::net::socket_addr::SocketAddr) -> rustnative_server::response::Response
 pub fn rustnative_server::deploy::TrafficSplitter::new() -> Self
@@ -1584,14 +1591,14 @@ pub fn rustnative_server::deploy::DeploymentAdapter::limits(&self) -> rustnative
 pub fn rustnative_server::deploy::DeploymentAdapter::name(&self) -> &str
 pub fn rustnative_server::deploy::DeploymentAdapter::promote<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str, u8) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_server::deploy::DeployError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn rustnative_server::deploy::DeploymentAdapter::rollback<'life0, 'async_trait>(&'life0 self) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_server::deploy::DeployError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
-pub fn rustnative_server::deploy::DeploymentAdapter::status(&self) -> rustnative_server::deploy::DeploymentStatus
+pub fn rustnative_server::deploy::DeploymentAdapter::status(&self) -> core::result::Result<rustnative_server::deploy::DeploymentStatus, rustnative_server::deploy::DeployError>
 impl rustnative_server::deploy::DeploymentAdapter for rustnative_server::deploy::LocalAdapter
 pub fn rustnative_server::deploy::LocalAdapter::deploy<'life0, 'async_trait>(&'life0 self, rustnative_server::deploy::Revision) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_server::deploy::DeployError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
 pub fn rustnative_server::deploy::LocalAdapter::limits(&self) -> rustnative_server::deploy::HostLimits
 pub fn rustnative_server::deploy::LocalAdapter::name(&self) -> &'static str
 pub fn rustnative_server::deploy::LocalAdapter::promote<'life0, 'life1, 'async_trait>(&'life0 self, &'life1 str, u8) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_server::deploy::DeployError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait
 pub fn rustnative_server::deploy::LocalAdapter::rollback<'life0, 'async_trait>(&'life0 self) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_server::deploy::DeployError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
-pub fn rustnative_server::deploy::LocalAdapter::status(&self) -> rustnative_server::deploy::DeploymentStatus
+pub fn rustnative_server::deploy::LocalAdapter::status(&self) -> core::result::Result<rustnative_server::deploy::DeploymentStatus, rustnative_server::deploy::DeployError>
 pub mod rustnative_server::functions
 pub fn rustnative_server::functions::server_fn<F, H, Fut>(H) -> rustnative_server::handler::MethodRouter where F: rustnative_core::server_fn::ServerFn, H: core::ops::function::Fn(<F as rustnative_core::server_fn::ServerFn>::Input) -> Fut + core::clone::Clone + core::marker::Send + core::marker::Sync + 'static, Fut: core::future::future::Future<Output = core::result::Result<<F as rustnative_core::server_fn::ServerFn>::Output, rustnative_server::response::ServerError>> + core::marker::Send + 'static
 pub fn rustnative_server::functions::server_fn_with<F, E, H, Fut>(H) -> rustnative_server::handler::MethodRouter where F: rustnative_core::server_fn::ServerFn, E: rustnative_server::request::FromRequest + core::marker::Send + 'static, H: core::ops::function::Fn(<F as rustnative_core::server_fn::ServerFn>::Input, E) -> Fut + core::clone::Clone + core::marker::Send + core::marker::Sync + 'static, Fut: core::future::future::Future<Output = core::result::Result<<F as rustnative_core::server_fn::ServerFn>::Output, rustnative_server::response::ServerError>> + core::marker::Send + 'static
@@ -1661,7 +1668,7 @@ impl core::marker::Unpin for rustnative_server::handler::Unguarded
 impl core::marker::UnsafeUnpin for rustnative_server::handler::Unguarded
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_server::handler::Unguarded
 impl core::panic::unwind_safe::UnwindSafe for rustnative_server::handler::Unguarded
-pub trait rustnative_server::handler::Handler<Args>: core::clone::Clone + core::marker::Send + core::marker::Sync + 'static
+pub trait rustnative_server::handler::Handler<Args>: rustnative_server::handler::sealed::Sealed<Args> + core::clone::Clone + core::marker::Send + core::marker::Sync + 'static
 pub fn rustnative_server::handler::Handler::call(&self, rustnative_server::request::RequestContext) -> rustnative_server::handler::BoxFuture
 impl<F, Fut, R, A1, A2, A3, A4, A5, A6> rustnative_server::handler::Handler<(A1, A2, A3, A4, A5, A6)> for F where F: core::ops::function::Fn(A1, A2, A3, A4, A5, A6) -> Fut + core::clone::Clone + core::marker::Send + core::marker::Sync + 'static, Fut: core::future::future::Future<Output = R> + core::marker::Send + 'static, R: rustnative_server::response::IntoResponse, A1: rustnative_server::request::FromRequest + core::marker::Send + 'static, A2: rustnative_server::request::FromRequest + core::marker::Send + 'static, A3: rustnative_server::request::FromRequest + core::marker::Send + 'static, A4: rustnative_server::request::FromRequest + core::marker::Send + 'static, A5: rustnative_server::request::FromRequest + core::marker::Send + 'static, A6: rustnative_server::request::FromRequest + core::marker::Send + 'static
 pub fn F::call(&self, rustnative_server::request::RequestContext) -> rustnative_server::handler::BoxFuture
@@ -1687,7 +1694,7 @@ pub mod rustnative_server::head
 pub use rustnative_server::head::Head
 pub use rustnative_server::head::Sitemap
 pub mod rustnative_server::jobs
-pub enum rustnative_server::jobs::ScheduleError
+#[non_exhaustive] pub enum rustnative_server::jobs::ScheduleError
 pub rustnative_server::jobs::ScheduleError::FieldCount(usize)
 pub rustnative_server::jobs::ScheduleError::Item
 pub rustnative_server::jobs::ScheduleError::Item::field: &'static str
@@ -2561,6 +2568,7 @@ pub fn rustnative_server::upgrade::Admission::describe(&self, &rustnative_server
 pub fn rustnative_server::upgrade::Admission::ends(&self) -> rustnative_server::upgrade::Ends
 pub fn rustnative_server::upgrade::Admission::is_public(&self) -> bool
 pub fn rustnative_server::upgrade::Admission::page(&self) -> (&str, &str)
+pub fn rustnative_server::upgrade::Admission::work(&self) -> impl core::ops::function::Fn() -> core::option::Option<rustnative_server::upgrade::Working> + core::marker::Send + core::marker::Sync + use<>
 impl core::clone::Clone for rustnative_server::upgrade::Admission
 pub fn rustnative_server::upgrade::Admission::clone(&self) -> Self
 impl core::fmt::Debug for rustnative_server::upgrade::Admission
@@ -2588,6 +2596,18 @@ impl core::marker::Unpin for rustnative_server::upgrade::Ends
 impl core::marker::UnsafeUnpin for rustnative_server::upgrade::Ends
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_server::upgrade::Ends
 impl core::panic::unwind_safe::UnwindSafe for rustnative_server::upgrade::Ends
+pub struct rustnative_server::upgrade::Working
+impl core::fmt::Debug for rustnative_server::upgrade::Working
+pub fn rustnative_server::upgrade::Working::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_server::upgrade::Working
+impl core::marker::Freeze for rustnative_server::upgrade::Working
+impl core::marker::Move for rustnative_server::upgrade::Working
+impl core::marker::Send for rustnative_server::upgrade::Working
+impl core::marker::Sync for rustnative_server::upgrade::Working
+impl core::marker::Unpin for rustnative_server::upgrade::Working
+impl core::marker::UnsafeUnpin for rustnative_server::upgrade::Working
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_server::upgrade::Working
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_server::upgrade::Working
 pub const rustnative_server::upgrade::UPGRADE_NAME: &str
 pub fn rustnative_server::upgrade::is_denial(&rustnative_server::response::ServerError) -> bool
 pub fn rustnative_server::upgrade::session_family(&rustnative_server::request::RequestContext) -> alloc::string::String
@@ -2596,7 +2616,7 @@ pub type rustnative_server::upgrade::GuardedUpgrade = alloc::rcs::arc::Arc<(dyn 
 pub mod rustnative_server::web
 pub fn rustnative_server::web::address(&str) -> alloc::string::String
 pub fn rustnative_server::web::pwa_config(&str) -> core::result::Result<core::option::Option<rustnative_web::pwa::Pwa>, rustnative_server::config::ConfigError>
-pub enum rustnative_server::Body
+#[non_exhaustive] pub enum rustnative_server::Body
 pub rustnative_server::Body::Full(core::option::Option<bytes::bytes::Bytes>)
 pub rustnative_server::Body::Stream(tokio::sync::mpsc::bounded::Receiver<bytes::bytes::Bytes>)
 impl core::convert::From<&'static str> for rustnative_server::body::Body
@@ -3188,7 +3208,7 @@ impl<T: serde_core::de::DeserializeOwned> rustnative_server::request::FromReques
 pub fn rustnative_server::request::Query<T>::from_request(&rustnative_server::request::RequestContext) -> core::result::Result<Self, rustnative_server::response::ServerError>
 impl<T: serde_core::de::DeserializeOwned> rustnative_server::request::FromRequest for rustnative_server::response::Json<T>
 pub fn rustnative_server::response::Json<T>::from_request(&rustnative_server::request::RequestContext) -> core::result::Result<Self, rustnative_server::response::ServerError>
-pub trait rustnative_server::Handler<Args>: core::clone::Clone + core::marker::Send + core::marker::Sync + 'static
+pub trait rustnative_server::Handler<Args>: rustnative_server::handler::sealed::Sealed<Args> + core::clone::Clone + core::marker::Send + core::marker::Sync + 'static
 pub fn rustnative_server::Handler::call(&self, rustnative_server::request::RequestContext) -> rustnative_server::handler::BoxFuture
 impl<F, Fut, R, A1, A2, A3, A4, A5, A6> rustnative_server::handler::Handler<(A1, A2, A3, A4, A5, A6)> for F where F: core::ops::function::Fn(A1, A2, A3, A4, A5, A6) -> Fut + core::clone::Clone + core::marker::Send + core::marker::Sync + 'static, Fut: core::future::future::Future<Output = R> + core::marker::Send + 'static, R: rustnative_server::response::IntoResponse, A1: rustnative_server::request::FromRequest + core::marker::Send + 'static, A2: rustnative_server::request::FromRequest + core::marker::Send + 'static, A3: rustnative_server::request::FromRequest + core::marker::Send + 'static, A4: rustnative_server::request::FromRequest + core::marker::Send + 'static, A5: rustnative_server::request::FromRequest + core::marker::Send + 'static, A6: rustnative_server::request::FromRequest + core::marker::Send + 'static
 pub fn F::call(&self, rustnative_server::request::RequestContext) -> rustnative_server::handler::BoxFuture

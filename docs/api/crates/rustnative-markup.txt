@@ -302,7 +302,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::rsx_file::So
 impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::rsx_file::SourceMap
 pub fn rustnative_markup::rsx_file::compile(&str, &rustnative_markup::rsx_file::CompileOptions) -> core::result::Result<rustnative_markup::rsx_file::RsxOutput, alloc::vec::Vec<rustnative_markup::rsx_file::RsxError>>
 pub mod rustnative_markup::table
-pub enum rustnative_markup::table::AttrKind
+#[non_exhaustive] pub enum rustnative_markup::table::AttrKind
 pub rustnative_markup::table::AttrKind::Argument
 pub rustnative_markup::table::AttrKind::Container
 pub rustnative_markup::table::AttrKind::Key
@@ -326,7 +326,7 @@ impl core::marker::Unpin for rustnative_markup::table::AttrKind
 impl core::marker::UnsafeUnpin for rustnative_markup::table::AttrKind
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::table::AttrKind
 impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::table::AttrKind
-pub enum rustnative_markup::table::Constructor
+#[non_exhaustive] pub enum rustnative_markup::table::Constructor
 pub rustnative_markup::table::Constructor::Button
 pub rustnative_markup::table::Constructor::Canvas
 pub rustnative_markup::table::Constructor::Checkbox
@@ -419,7 +419,7 @@ pub fn rustnative_markup::table::element_spec(&str) -> core::option::Option<rust
 pub fn rustnative_markup::table::element_table() -> alloc::vec::Vec<rustnative_markup::table::ElementSpec>
 pub fn rustnative_markup::table::is_builtin(&str) -> bool
 pub fn rustnative_markup::table::nearest<'a>(&str, impl core::iter::traits::collect::IntoIterator<Item = &'a str>) -> core::option::Option<&'a str>
-pub enum rustnative_markup::AttrKind
+#[non_exhaustive] pub enum rustnative_markup::AttrKind
 pub rustnative_markup::AttrKind::Argument
 pub rustnative_markup::AttrKind::Container
 pub rustnative_markup::AttrKind::Key
@@ -487,7 +487,7 @@ impl core::marker::Unpin for rustnative_markup::ast::Child
 impl core::marker::UnsafeUnpin for rustnative_markup::ast::Child
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_markup::ast::Child
 impl core::panic::unwind_safe::UnwindSafe for rustnative_markup::ast::Child
-pub enum rustnative_markup::Constructor
+#[non_exhaustive] pub enum rustnative_markup::Constructor
 pub rustnative_markup::Constructor::Button
 pub rustnative_markup::Constructor::Canvas
 pub rustnative_markup::Constructor::Checkbox

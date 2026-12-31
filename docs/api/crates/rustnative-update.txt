@@ -1,7 +1,7 @@
 pub mod rustnative_update
 pub mod rustnative_update::package
 pub fn rustnative_update::package::stored_entries(&[u8]) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::vec::Vec<u8>)>, rustnative_update::UpdateError>
-pub enum rustnative_update::Decision
+#[non_exhaustive] pub enum rustnative_update::Decision
 pub rustnative_update::Decision::Incompatible
 pub rustnative_update::Decision::NotYetRolledOut
 pub rustnative_update::Decision::Pinned
@@ -51,7 +51,7 @@ impl core::marker::Unpin for rustnative_update::PayloadKind
 impl core::marker::UnsafeUnpin for rustnative_update::PayloadKind
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_update::PayloadKind
 impl core::panic::unwind_safe::UnwindSafe for rustnative_update::PayloadKind
-pub enum rustnative_update::UpdateError
+#[non_exhaustive] pub enum rustnative_update::UpdateError
 pub rustnative_update::UpdateError::BadDigest
 pub rustnative_update::UpdateError::BadManifest(alloc::string::String)
 pub rustnative_update::UpdateError::BadPackage(alloc::string::String)

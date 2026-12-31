@@ -58,7 +58,7 @@ pub use rustnative_windows::update::UpdateManifest
 pub use rustnative_windows::update::VerifiedManifest
 pub use rustnative_windows::update::Version
 pub use rustnative_windows::update::public_key
-pub enum rustnative_windows::update::Launch
+#[non_exhaustive] pub enum rustnative_windows::update::Launch
 pub rustnative_windows::update::Launch::Ran
 pub rustnative_windows::update::Launch::Ran::healthy: bool
 pub rustnative_windows::update::Launch::Ran::version: rustnative_update::Version
@@ -187,7 +187,7 @@ impl core::marker::Unpin for rustnative_windows::MappedProperty
 impl core::marker::UnsafeUnpin for rustnative_windows::MappedProperty
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::MappedProperty
 impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::MappedProperty
-pub enum rustnative_windows::MapperMode
+#[non_exhaustive] pub enum rustnative_windows::MapperMode
 pub rustnative_windows::MapperMode::Extend
 pub rustnative_windows::MapperMode::Replace
 impl core::clone::Clone for rustnative_windows::MapperMode
@@ -210,7 +210,7 @@ impl core::marker::Unpin for rustnative_windows::MapperMode
 impl core::marker::UnsafeUnpin for rustnative_windows::MapperMode
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_windows::MapperMode
 impl core::panic::unwind_safe::UnwindSafe for rustnative_windows::MapperMode
-pub enum rustnative_windows::MapperTarget
+#[non_exhaustive] pub enum rustnative_windows::MapperTarget
 pub rustnative_windows::MapperTarget::Key(alloc::string::String)
 pub rustnative_windows::MapperTarget::Kind(rustnative_core::kind::NodeKind)
 impl core::clone::Clone for rustnative_windows::MapperTarget
@@ -518,8 +518,8 @@ impl core::fmt::Debug for rustnative_windows::WindowsConditions
 pub fn rustnative_windows::WindowsConditions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for rustnative_windows::WindowsConditions
 impl rustnative_data::work::Conditions for rustnative_windows::WindowsConditions
-pub fn rustnative_windows::WindowsConditions::charging(&self) -> bool
-pub fn rustnative_windows::WindowsConditions::network(&self) -> bool
+pub fn rustnative_windows::WindowsConditions::charging(&self) -> core::result::Result<bool, rustnative_core::contracts::ServiceError>
+pub fn rustnative_windows::WindowsConditions::network(&self) -> core::result::Result<bool, rustnative_core::contracts::ServiceError>
 impl core::marker::Forget for rustnative_windows::WindowsConditions
 impl core::marker::Freeze for rustnative_windows::WindowsConditions
 impl core::marker::Move for rustnative_windows::WindowsConditions
@@ -632,7 +632,7 @@ pub fn rustnative_windows::WindowsPrinting::fmt(&self, &mut core::fmt::Formatter
 impl core::marker::Copy for rustnative_windows::WindowsPrinting
 impl rustnative_core::industrial::PrintService for rustnative_windows::WindowsPrinting
 pub fn rustnative_windows::WindowsPrinting::print(&self, &rustnative_core::industrial::PrintJob) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
-pub fn rustnative_windows::WindowsPrinting::printers(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn rustnative_windows::WindowsPrinting::printers(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, rustnative_core::contracts::ServiceError>
 impl core::marker::Forget for rustnative_windows::WindowsPrinting
 impl core::marker::Freeze for rustnative_windows::WindowsPrinting
 impl core::marker::Move for rustnative_windows::WindowsPrinting
@@ -692,7 +692,7 @@ pub fn rustnative_windows::WindowsSerial::fmt(&self, &mut core::fmt::Formatter<'
 impl core::marker::Copy for rustnative_windows::WindowsSerial
 impl rustnative_core::industrial::SerialService for rustnative_windows::WindowsSerial
 pub fn rustnative_windows::WindowsSerial::open(&self, &str, rustnative_core::industrial::SerialSettings) -> core::result::Result<alloc::boxed::Box<dyn rustnative_core::industrial::SerialPort>, rustnative_core::contracts::ServiceError>
-pub fn rustnative_windows::WindowsSerial::ports(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn rustnative_windows::WindowsSerial::ports(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, rustnative_core::contracts::ServiceError>
 impl core::marker::Forget for rustnative_windows::WindowsSerial
 impl core::marker::Freeze for rustnative_windows::WindowsSerial
 impl core::marker::Move for rustnative_windows::WindowsSerial

@@ -87,7 +87,7 @@ pub const rustnative_style::capability::WEB_UNITS: rustnative_style::capability:
 pub const rustnative_style::capability::WINDOWS: rustnative_style::capability::StyleCapabilities
 pub const rustnative_style::capability::WINDOWS_UNITS: rustnative_style::capability::UnitMapping
 pub mod rustnative_style::color
-pub enum rustnative_style::color::ParsedColor
+#[non_exhaustive] pub enum rustnative_style::color::ParsedColor
 pub rustnative_style::color::ParsedColor::Faded(alloc::string::String, u8)
 pub rustnative_style::color::ParsedColor::Literal(rustnative_types::color::Color)
 pub rustnative_style::color::ParsedColor::Token(alloc::string::String)
@@ -219,7 +219,7 @@ impl core::marker::Unpin for rustnative_style::model::Direction
 impl core::marker::UnsafeUnpin for rustnative_style::model::Direction
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::Direction
 impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::Direction
-pub enum rustnative_style::model::Keyword
+#[non_exhaustive] pub enum rustnative_style::model::Keyword
 pub rustnative_style::model::Keyword::Auto
 pub rustnative_style::model::Keyword::Center
 pub rustnative_style::model::Keyword::Clip
@@ -253,7 +253,7 @@ impl core::marker::Unpin for rustnative_style::model::Keyword
 impl core::marker::UnsafeUnpin for rustnative_style::model::Keyword
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::Keyword
 impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::Keyword
-pub enum rustnative_style::model::Length
+#[non_exhaustive] pub enum rustnative_style::model::Length
 pub rustnative_style::model::Length::Em(rustnative_style::model::Fixed)
 pub rustnative_style::model::Length::Px(rustnative_style::model::Fixed)
 pub rustnative_style::model::Length::Rem(rustnative_style::model::Fixed)
@@ -388,7 +388,7 @@ impl core::marker::Unpin for rustnative_style::model::State
 impl core::marker::UnsafeUnpin for rustnative_style::model::State
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::State
 impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::State
-pub enum rustnative_style::model::StyleProperty
+#[non_exhaustive] pub enum rustnative_style::model::StyleProperty
 pub rustnative_style::model::StyleProperty::AlignItems
 pub rustnative_style::model::StyleProperty::AlignSelf
 pub rustnative_style::model::StyleProperty::Background
@@ -753,81 +753,6 @@ impl core::panic::unwind_safe::UnwindSafe for rustnative_style::schema::OtherSch
 pub const rustnative_style::schema::SCHEMA: u32
 pub fn rustnative_style::schema::check(&'static str, core::option::Option<impl core::fmt::Display>) -> core::result::Result<(), rustnative_style::schema::OtherSchema>
 pub mod rustnative_style::sheet
-pub enum rustnative_style::sheet::Item
-pub rustnative_style::sheet::Item::CustomVariant
-pub rustnative_style::sheet::Item::CustomVariant::condition: alloc::string::String
-pub rustnative_style::sheet::Item::CustomVariant::name: alloc::string::String
-pub rustnative_style::sheet::Item::CustomVariant::range: core::ops::range::Range<usize>
-pub rustnative_style::sheet::Item::Theme
-pub rustnative_style::sheet::Item::Theme::inline: bool
-pub rustnative_style::sheet::Item::Theme::tokens: alloc::vec::Vec<rustnative_style::sheet::TokenDecl>
-pub rustnative_style::sheet::Item::Utility
-pub rustnative_style::sheet::Item::Utility::items: alloc::vec::Vec<rustnative_style::sheet::UtilityItem>
-pub rustnative_style::sheet::Item::Utility::name: alloc::string::String
-pub rustnative_style::sheet::Item::Utility::range: core::ops::range::Range<usize>
-impl core::clone::Clone for rustnative_style::sheet::Item
-pub fn rustnative_style::sheet::Item::clone(&self) -> Self
-impl core::cmp::Eq for rustnative_style::sheet::Item
-impl core::cmp::PartialEq for rustnative_style::sheet::Item
-pub fn rustnative_style::sheet::Item::eq(&self, &Self) -> bool
-impl core::fmt::Debug for rustnative_style::sheet::Item
-pub fn rustnative_style::sheet::Item::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for rustnative_style::sheet::Item
-impl core::marker::Forget for rustnative_style::sheet::Item
-impl core::marker::Freeze for rustnative_style::sheet::Item
-impl core::marker::Move for rustnative_style::sheet::Item
-impl core::marker::Send for rustnative_style::sheet::Item
-impl core::marker::Sync for rustnative_style::sheet::Item
-impl core::marker::Unpin for rustnative_style::sheet::Item
-impl core::marker::UnsafeUnpin for rustnative_style::sheet::Item
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::sheet::Item
-impl core::panic::unwind_safe::UnwindSafe for rustnative_style::sheet::Item
-pub enum rustnative_style::sheet::UtilityItem
-pub rustnative_style::sheet::UtilityItem::Apply
-pub rustnative_style::sheet::UtilityItem::Apply::classes: alloc::string::String
-pub rustnative_style::sheet::UtilityItem::Apply::range: core::ops::range::Range<usize>
-pub rustnative_style::sheet::UtilityItem::Declaration
-pub rustnative_style::sheet::UtilityItem::Declaration::name: alloc::string::String
-pub rustnative_style::sheet::UtilityItem::Declaration::range: core::ops::range::Range<usize>
-pub rustnative_style::sheet::UtilityItem::Declaration::value: alloc::string::String
-impl core::clone::Clone for rustnative_style::sheet::UtilityItem
-pub fn rustnative_style::sheet::UtilityItem::clone(&self) -> Self
-impl core::cmp::Eq for rustnative_style::sheet::UtilityItem
-impl core::cmp::PartialEq for rustnative_style::sheet::UtilityItem
-pub fn rustnative_style::sheet::UtilityItem::eq(&self, &Self) -> bool
-impl core::fmt::Debug for rustnative_style::sheet::UtilityItem
-pub fn rustnative_style::sheet::UtilityItem::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for rustnative_style::sheet::UtilityItem
-impl core::marker::Forget for rustnative_style::sheet::UtilityItem
-impl core::marker::Freeze for rustnative_style::sheet::UtilityItem
-impl core::marker::Move for rustnative_style::sheet::UtilityItem
-impl core::marker::Send for rustnative_style::sheet::UtilityItem
-impl core::marker::Sync for rustnative_style::sheet::UtilityItem
-impl core::marker::Unpin for rustnative_style::sheet::UtilityItem
-impl core::marker::UnsafeUnpin for rustnative_style::sheet::UtilityItem
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::sheet::UtilityItem
-impl core::panic::unwind_safe::UnwindSafe for rustnative_style::sheet::UtilityItem
-pub struct rustnative_style::sheet::Sheet
-pub rustnative_style::sheet::Sheet::items: alloc::vec::Vec<rustnative_style::sheet::Item>
-impl core::clone::Clone for rustnative_style::sheet::Sheet
-pub fn rustnative_style::sheet::Sheet::clone(&self) -> Self
-impl core::cmp::Eq for rustnative_style::sheet::Sheet
-impl core::cmp::PartialEq for rustnative_style::sheet::Sheet
-pub fn rustnative_style::sheet::Sheet::eq(&self, &Self) -> bool
-impl core::default::Default for rustnative_style::sheet::Sheet
-pub fn rustnative_style::sheet::Sheet::default() -> Self
-impl core::fmt::Debug for rustnative_style::sheet::Sheet
-pub fn rustnative_style::sheet::Sheet::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for rustnative_style::sheet::Sheet
-impl core::marker::Forget for rustnative_style::sheet::Sheet
-impl core::marker::Freeze for rustnative_style::sheet::Sheet
-impl core::marker::Move for rustnative_style::sheet::Sheet
-impl core::marker::Send for rustnative_style::sheet::Sheet
-impl core::marker::Sync for rustnative_style::sheet::Sheet
-impl core::marker::Unpin for rustnative_style::sheet::Sheet
-impl core::marker::UnsafeUnpin for rustnative_style::sheet::Sheet
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::sheet::Sheet
-impl core::panic::unwind_safe::UnwindSafe for rustnative_style::sheet::Sheet
 pub struct rustnative_style::sheet::StyleError
 pub rustnative_style::sheet::StyleError::message: alloc::string::String
 pub rustnative_style::sheet::StyleError::range: core::ops::range::Range<usize>
@@ -878,28 +803,6 @@ impl core::marker::Unpin for rustnative_style::sheet::StyleErrors
 impl core::marker::UnsafeUnpin for rustnative_style::sheet::StyleErrors
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::sheet::StyleErrors
 impl core::panic::unwind_safe::UnwindSafe for rustnative_style::sheet::StyleErrors
-pub struct rustnative_style::sheet::TokenDecl
-pub rustnative_style::sheet::TokenDecl::name: alloc::string::String
-pub rustnative_style::sheet::TokenDecl::range: core::ops::range::Range<usize>
-pub rustnative_style::sheet::TokenDecl::value: alloc::string::String
-impl core::clone::Clone for rustnative_style::sheet::TokenDecl
-pub fn rustnative_style::sheet::TokenDecl::clone(&self) -> Self
-impl core::cmp::Eq for rustnative_style::sheet::TokenDecl
-impl core::cmp::PartialEq for rustnative_style::sheet::TokenDecl
-pub fn rustnative_style::sheet::TokenDecl::eq(&self, &Self) -> bool
-impl core::fmt::Debug for rustnative_style::sheet::TokenDecl
-pub fn rustnative_style::sheet::TokenDecl::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for rustnative_style::sheet::TokenDecl
-impl core::marker::Forget for rustnative_style::sheet::TokenDecl
-impl core::marker::Freeze for rustnative_style::sheet::TokenDecl
-impl core::marker::Move for rustnative_style::sheet::TokenDecl
-impl core::marker::Send for rustnative_style::sheet::TokenDecl
-impl core::marker::Sync for rustnative_style::sheet::TokenDecl
-impl core::marker::Unpin for rustnative_style::sheet::TokenDecl
-impl core::marker::UnsafeUnpin for rustnative_style::sheet::TokenDecl
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::sheet::TokenDecl
-impl core::panic::unwind_safe::UnwindSafe for rustnative_style::sheet::TokenDecl
-pub fn rustnative_style::sheet::parse(&str) -> core::result::Result<rustnative_style::sheet::Sheet, alloc::vec::Vec<rustnative_style::sheet::StyleError>>
 pub mod rustnative_style::value
 pub const rustnative_style::value::MAX_NESTING: usize
 pub fn rustnative_style::value::function(&str) -> core::option::Option<(&str, &str)>
@@ -1034,7 +937,7 @@ impl core::marker::Unpin for rustnative_style::model::Direction
 impl core::marker::UnsafeUnpin for rustnative_style::model::Direction
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::Direction
 impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::Direction
-pub enum rustnative_style::Keyword
+#[non_exhaustive] pub enum rustnative_style::Keyword
 pub rustnative_style::Keyword::Auto
 pub rustnative_style::Keyword::Center
 pub rustnative_style::Keyword::Clip
@@ -1068,7 +971,7 @@ impl core::marker::Unpin for rustnative_style::model::Keyword
 impl core::marker::UnsafeUnpin for rustnative_style::model::Keyword
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::Keyword
 impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::Keyword
-pub enum rustnative_style::Length
+#[non_exhaustive] pub enum rustnative_style::Length
 pub rustnative_style::Length::Em(rustnative_style::model::Fixed)
 pub rustnative_style::Length::Px(rustnative_style::model::Fixed)
 pub rustnative_style::Length::Rem(rustnative_style::model::Fixed)
@@ -1203,7 +1106,7 @@ impl core::marker::Unpin for rustnative_style::model::State
 impl core::marker::UnsafeUnpin for rustnative_style::model::State
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_style::model::State
 impl core::panic::unwind_safe::UnwindSafe for rustnative_style::model::State
-pub enum rustnative_style::StyleProperty
+#[non_exhaustive] pub enum rustnative_style::StyleProperty
 pub rustnative_style::StyleProperty::AlignItems
 pub rustnative_style::StyleProperty::AlignSelf
 pub rustnative_style::StyleProperty::Background

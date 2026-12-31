@@ -5,7 +5,7 @@ pub fn rustnative_linux::desktop::locale::bcp47(&str) -> core::option::Option<al
 pub fn rustnative_linux::desktop::locale::current() -> rustnative_core::environment::Locale
 pub fn rustnative_linux::desktop::locale::from_environment(impl core::ops::function::Fn(&str) -> core::option::Option<alloc::string::String>) -> core::option::Option<rustnative_core::environment::Locale>
 pub mod rustnative_linux::desktop::notifications
-pub enum rustnative_linux::desktop::notifications::Delivered
+#[non_exhaustive] pub enum rustnative_linux::desktop::notifications::Delivered
 pub rustnative_linux::desktop::notifications::Delivered::Portal(alloc::string::String)
 pub rustnative_linux::desktop::notifications::Delivered::Server(u32)
 impl core::clone::Clone for rustnative_linux::desktop::notifications::Delivered
@@ -27,7 +27,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::desktop::noti
 impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::desktop::notifications::Delivered
 pub async fn rustnative_linux::desktop::notifications::notify(&str, &str, &str, core::option::Option<alloc::boxed::Box<dyn core::ops::function::Fn()>>) -> core::result::Result<rustnative_linux::desktop::notifications::Delivered, rustnative_linux::desktop::DesktopError>
 pub mod rustnative_linux::desktop::open_uri
-pub enum rustnative_linux::desktop::open_uri::Opened
+#[non_exhaustive] pub enum rustnative_linux::desktop::open_uri::Opened
 pub rustnative_linux::desktop::open_uri::Opened::DefaultHandler
 pub rustnative_linux::desktop::open_uri::Opened::Portal
 impl core::clone::Clone for rustnative_linux::desktop::open_uri::Opened
@@ -120,7 +120,7 @@ impl core::marker::UnsafeUnpin for rustnative_linux::desktop::settings::Settings
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::desktop::settings::SettingsPortal
 impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::desktop::settings::SettingsPortal
 pub mod rustnative_linux::desktop::single_instance
-pub enum rustnative_linux::desktop::single_instance::Claim
+#[non_exhaustive] pub enum rustnative_linux::desktop::single_instance::Claim
 pub rustnative_linux::desktop::single_instance::Claim::AlreadyRunning
 pub rustnative_linux::desktop::single_instance::Claim::First(rustnative_linux::desktop::single_instance::Instance)
 pub rustnative_linux::desktop::single_instance::Claim::Unavailable
@@ -265,7 +265,7 @@ impl core::marker::Unpin for rustnative_linux::desktop::DesktopError
 impl core::marker::UnsafeUnpin for rustnative_linux::desktop::DesktopError
 impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::desktop::DesktopError
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_linux::desktop::DesktopError
-pub enum rustnative_linux::desktop::DisplayServer
+#[non_exhaustive] pub enum rustnative_linux::desktop::DisplayServer
 pub rustnative_linux::desktop::DisplayServer::Wayland
 pub rustnative_linux::desktop::DisplayServer::X11
 impl core::clone::Clone for rustnative_linux::DisplayServer
@@ -350,7 +350,7 @@ impl core::marker::Unpin for rustnative_linux::DesktopEnvironment
 impl core::marker::UnsafeUnpin for rustnative_linux::DesktopEnvironment
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::DesktopEnvironment
 impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::DesktopEnvironment
-pub enum rustnative_linux::DisplayServer
+#[non_exhaustive] pub enum rustnative_linux::DisplayServer
 pub rustnative_linux::DisplayServer::Wayland
 pub rustnative_linux::DisplayServer::X11
 impl core::clone::Clone for rustnative_linux::DisplayServer
@@ -439,7 +439,7 @@ impl core::marker::Unpin for rustnative_linux::MappedProperty
 impl core::marker::UnsafeUnpin for rustnative_linux::MappedProperty
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::MappedProperty
 impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::MappedProperty
-pub enum rustnative_linux::MapperMode
+#[non_exhaustive] pub enum rustnative_linux::MapperMode
 pub rustnative_linux::MapperMode::Extend
 pub rustnative_linux::MapperMode::Replace
 impl core::clone::Clone for rustnative_linux::MapperMode
@@ -462,7 +462,7 @@ impl core::marker::Unpin for rustnative_linux::MapperMode
 impl core::marker::UnsafeUnpin for rustnative_linux::MapperMode
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_linux::MapperMode
 impl core::panic::unwind_safe::UnwindSafe for rustnative_linux::MapperMode
-pub enum rustnative_linux::MapperTarget
+#[non_exhaustive] pub enum rustnative_linux::MapperTarget
 pub rustnative_linux::MapperTarget::Key(alloc::string::String)
 pub rustnative_linux::MapperTarget::Kind(rustnative_core::kind::NodeKind)
 impl core::clone::Clone for rustnative_linux::MapperTarget
@@ -638,8 +638,8 @@ impl core::fmt::Debug for rustnative_linux::LinuxConditions
 pub fn rustnative_linux::LinuxConditions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for rustnative_linux::LinuxConditions
 impl rustnative_data::work::Conditions for rustnative_linux::LinuxConditions
-pub fn rustnative_linux::LinuxConditions::charging(&self) -> bool
-pub fn rustnative_linux::LinuxConditions::network(&self) -> bool
+pub fn rustnative_linux::LinuxConditions::charging(&self) -> core::result::Result<bool, rustnative_core::contracts::ServiceError>
+pub fn rustnative_linux::LinuxConditions::network(&self) -> core::result::Result<bool, rustnative_core::contracts::ServiceError>
 impl core::marker::Forget for rustnative_linux::LinuxConditions
 impl core::marker::Freeze for rustnative_linux::LinuxConditions
 impl core::marker::Move for rustnative_linux::LinuxConditions
@@ -758,7 +758,7 @@ pub fn rustnative_linux::LinuxPrinting::fmt(&self, &mut core::fmt::Formatter<'_>
 impl core::marker::Copy for rustnative_linux::LinuxPrinting
 impl rustnative_core::industrial::PrintService for rustnative_linux::LinuxPrinting
 pub fn rustnative_linux::LinuxPrinting::print(&self, &rustnative_core::industrial::PrintJob) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
-pub fn rustnative_linux::LinuxPrinting::printers(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn rustnative_linux::LinuxPrinting::printers(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, rustnative_core::contracts::ServiceError>
 impl core::marker::Forget for rustnative_linux::LinuxPrinting
 impl core::marker::Freeze for rustnative_linux::LinuxPrinting
 impl core::marker::Move for rustnative_linux::LinuxPrinting
@@ -818,7 +818,7 @@ pub fn rustnative_linux::LinuxSerial::fmt(&self, &mut core::fmt::Formatter<'_>) 
 impl core::marker::Copy for rustnative_linux::LinuxSerial
 impl rustnative_core::industrial::SerialService for rustnative_linux::LinuxSerial
 pub fn rustnative_linux::LinuxSerial::open(&self, &str, rustnative_core::industrial::SerialSettings) -> core::result::Result<alloc::boxed::Box<dyn rustnative_core::industrial::SerialPort>, rustnative_core::contracts::ServiceError>
-pub fn rustnative_linux::LinuxSerial::ports(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn rustnative_linux::LinuxSerial::ports(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, rustnative_core::contracts::ServiceError>
 impl core::marker::Forget for rustnative_linux::LinuxSerial
 impl core::marker::Freeze for rustnative_linux::LinuxSerial
 impl core::marker::Move for rustnative_linux::LinuxSerial

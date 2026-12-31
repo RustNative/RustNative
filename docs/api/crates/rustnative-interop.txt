@@ -4,7 +4,7 @@ pub fn rustnative_interop::generate::c(&rustnative_interop::idl::Idl) -> alloc::
 pub fn rustnative_interop::generate::csharp(&rustnative_interop::idl::Idl) -> alloc::string::String
 pub fn rustnative_interop::generate::rust(&rustnative_interop::idl::Idl) -> alloc::string::String
 pub mod rustnative_interop::idl
-pub enum rustnative_interop::idl::Receiver
+#[non_exhaustive] pub enum rustnative_interop::idl::Receiver
 pub rustnative_interop::idl::Receiver::Exclusive
 pub rustnative_interop::idl::Receiver::Shared
 impl core::clone::Clone for rustnative_interop::idl::Receiver
@@ -25,7 +25,7 @@ impl core::marker::Unpin for rustnative_interop::idl::Receiver
 impl core::marker::UnsafeUnpin for rustnative_interop::idl::Receiver
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_interop::idl::Receiver
 impl core::panic::unwind_safe::UnwindSafe for rustnative_interop::idl::Receiver
-pub enum rustnative_interop::idl::Threading
+#[non_exhaustive] pub enum rustnative_interop::idl::Threading
 pub rustnative_interop::idl::Threading::Any
 pub rustnative_interop::idl::Threading::Owner
 impl core::clone::Clone for rustnative_interop::idl::Threading
@@ -50,7 +50,7 @@ impl core::marker::Unpin for rustnative_interop::idl::Threading
 impl core::marker::UnsafeUnpin for rustnative_interop::idl::Threading
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_interop::idl::Threading
 impl core::panic::unwind_safe::UnwindSafe for rustnative_interop::idl::Threading
-pub enum rustnative_interop::idl::Type
+#[non_exhaustive] pub enum rustnative_interop::idl::Type
 pub rustnative_interop::idl::Type::Bool
 pub rustnative_interop::idl::Type::F64
 pub rustnative_interop::idl::Type::I32
@@ -226,7 +226,7 @@ pub const rustnative_interop::runtime::status::PANICKED: i32
 pub const rustnative_interop::runtime::status::POISONED: i32
 pub const rustnative_interop::runtime::status::TIMED_OUT: i32
 pub const rustnative_interop::runtime::status::WRONG_THREAD: i32
-pub enum rustnative_interop::runtime::Affinity
+#[non_exhaustive] pub enum rustnative_interop::runtime::Affinity
 pub rustnative_interop::runtime::Affinity::Any
 pub rustnative_interop::runtime::Affinity::Owner
 impl core::clone::Clone for rustnative_interop::runtime::Affinity

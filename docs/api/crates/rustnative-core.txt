@@ -80,7 +80,7 @@ impl core::marker::Unpin for rustnative_core::AccessibilityRole
 impl core::marker::UnsafeUnpin for rustnative_core::AccessibilityRole
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::AccessibilityRole
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::AccessibilityRole
-pub enum rustnative_core::accessibility::AccessibleAction
+#[non_exhaustive] pub enum rustnative_core::accessibility::AccessibleAction
 pub rustnative_core::accessibility::AccessibleAction::Collapse
 pub rustnative_core::accessibility::AccessibleAction::Decrement
 pub rustnative_core::accessibility::AccessibleAction::Expand
@@ -111,7 +111,7 @@ impl core::marker::Unpin for rustnative_core::AccessibleAction
 impl core::marker::UnsafeUnpin for rustnative_core::AccessibleAction
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::AccessibleAction
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::AccessibleAction
-pub enum rustnative_core::accessibility::AccessibleActionKind
+#[non_exhaustive] pub enum rustnative_core::accessibility::AccessibleActionKind
 pub rustnative_core::accessibility::AccessibleActionKind::Collapse
 pub rustnative_core::accessibility::AccessibleActionKind::Decrement
 pub rustnative_core::accessibility::AccessibleActionKind::Expand
@@ -225,7 +225,7 @@ impl core::marker::Unpin for rustnative_core::LiveRegion
 impl core::marker::UnsafeUnpin for rustnative_core::LiveRegion
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::LiveRegion
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::LiveRegion
-pub enum rustnative_core::accessibility::Relation
+#[non_exhaustive] pub enum rustnative_core::accessibility::Relation
 pub rustnative_core::accessibility::Relation::Controls
 pub rustnative_core::accessibility::Relation::DescribedBy
 pub rustnative_core::accessibility::Relation::LabelledBy
@@ -506,9 +506,6 @@ impl core::marker::Unpin for rustnative_core::affinity::UiThread
 impl core::marker::UnsafeUnpin for rustnative_core::affinity::UiThread
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::affinity::UiThread
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::affinity::UiThread
-pub trait rustnative_core::affinity::NotSend<Marker>
-impl<T: ?core::marker::Sized + core::marker::Send> rustnative_core::affinity::NotSend<u8> for T
-impl<T: ?core::marker::Sized> rustnative_core::affinity::NotSend<()> for T
 pub mod rustnative_core::animation
 #[non_exhaustive] pub enum rustnative_core::animation::AnimatedProperty
 pub rustnative_core::animation::AnimatedProperty::Background
@@ -569,7 +566,7 @@ impl core::marker::Unpin for rustnative_core::AnimatedValue
 impl core::marker::UnsafeUnpin for rustnative_core::AnimatedValue
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::AnimatedValue
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::AnimatedValue
-pub enum rustnative_core::animation::AnimationOwner
+#[non_exhaustive] pub enum rustnative_core::animation::AnimationOwner
 pub rustnative_core::animation::AnimationOwner::Component(rustnative_core::identity::ComponentId)
 pub rustnative_core::animation::AnimationOwner::Transition(rustnative_core::identity::NodeId)
 impl core::clone::Clone for rustnative_core::AnimationOwner
@@ -592,7 +589,7 @@ impl core::marker::Unpin for rustnative_core::AnimationOwner
 impl core::marker::UnsafeUnpin for rustnative_core::AnimationOwner
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::AnimationOwner
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::AnimationOwner
-pub enum rustnative_core::animation::Easing
+#[non_exhaustive] pub enum rustnative_core::animation::Easing
 pub rustnative_core::animation::Easing::CubicBezier
 pub rustnative_core::animation::Easing::CubicBezier::x1: rustnative_types::scalar::Scalar
 pub rustnative_core::animation::Easing::CubicBezier::x2: rustnative_types::scalar::Scalar
@@ -631,7 +628,7 @@ impl core::marker::Unpin for rustnative_core::Easing
 impl core::marker::UnsafeUnpin for rustnative_core::Easing
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::Easing
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::Easing
-pub enum rustnative_core::animation::Fill
+#[non_exhaustive] pub enum rustnative_core::animation::Fill
 pub rustnative_core::animation::Fill::Forwards
 pub rustnative_core::animation::Fill::None
 impl core::clone::Clone for rustnative_core::Fill
@@ -681,7 +678,7 @@ impl core::marker::Unpin for rustnative_core::MotionPreference
 impl core::marker::UnsafeUnpin for rustnative_core::MotionPreference
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::MotionPreference
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::MotionPreference
-pub enum rustnative_core::animation::ReducedMotion
+#[non_exhaustive] pub enum rustnative_core::animation::ReducedMotion
 pub rustnative_core::animation::ReducedMotion::Run
 pub rustnative_core::animation::ReducedMotion::Skip
 impl core::clone::Clone for rustnative_core::ReducedMotion
@@ -1467,7 +1464,7 @@ pub const rustnative_core::command::standard::REDO: rustnative_core::command::Co
 pub const rustnative_core::command::standard::SAVE: rustnative_core::command::CommandId
 pub const rustnative_core::command::standard::SELECT_ALL: rustnative_core::command::CommandId
 pub const rustnative_core::command::standard::UNDO: rustnative_core::command::CommandId
-pub enum rustnative_core::command::KeyNames
+#[non_exhaustive] pub enum rustnative_core::command::KeyNames
 pub rustnative_core::command::KeyNames::Apple
 pub rustnative_core::command::KeyNames::Linux
 pub rustnative_core::command::KeyNames::Other
@@ -1816,7 +1813,7 @@ impl core::marker::Unpin for rustnative_core::InputRequest
 impl core::marker::UnsafeUnpin for rustnative_core::InputRequest
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::InputRequest
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::InputRequest
-pub enum rustnative_core::component::RenderCause
+#[non_exhaustive] pub enum rustnative_core::component::RenderCause
 pub rustnative_core::component::RenderCause::Child
 pub rustnative_core::component::RenderCause::Environment(&'static str)
 pub rustnative_core::component::RenderCause::Event
@@ -2066,10 +2063,12 @@ pub fn rustnative_core::ComponentTree::could_send(&self, &rustnative_core::event
 impl rustnative_core::ComponentTree
 pub fn rustnative_core::ComponentTree::has_deferred_work(&self) -> bool
 pub fn rustnative_core::ComponentTree::has_ready_tasks(&self) -> bool
+pub fn rustnative_core::ComponentTree::has_tracked_work(&self) -> bool
 pub fn rustnative_core::ComponentTree::pump_deferred(&mut self) -> bool
 pub fn rustnative_core::ComponentTree::set_backgrounded(&mut self, bool)
 pub fn rustnative_core::ComponentTree::set_render_budget(&mut self, core::time::Duration)
 pub fn rustnative_core::ComponentTree::suspended_components(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn rustnative_core::ComponentTree::tracking_work<R>(&mut self, impl core::ops::function::FnOnce(&mut Self) -> R) -> R
 pub fn rustnative_core::ComponentTree::unskippable_components(&self) -> alloc::vec::Vec<&'static str>
 impl rustnative_core::ComponentTree
 pub fn rustnative_core::ComponentTree::take_failures(&mut self) -> alloc::vec::Vec<rustnative_core::component::boundary::Failure>
@@ -2515,7 +2514,7 @@ pub const rustnative_core::environment::keys::SIZE_CLASS: rustnative_core::envir
 pub const rustnative_core::environment::keys::TEXT_SCALE: rustnative_core::environment::EnvKey<rustnative_types::scalar::Scalar>
 pub const rustnative_core::environment::keys::WINDOW_MODE: rustnative_core::environment::EnvKey<rustnative_core::environment::WindowMode>
 pub const rustnative_core::environment::keys::WINDOW_WIDTH: rustnative_core::environment::EnvKey<u32>
-pub enum rustnative_core::environment::Breakpoint
+#[non_exhaustive] pub enum rustnative_core::environment::Breakpoint
 pub rustnative_core::environment::Breakpoint::Lg
 pub rustnative_core::environment::Breakpoint::Md
 pub rustnative_core::environment::Breakpoint::Sm
@@ -2574,7 +2573,7 @@ impl core::marker::Unpin for rustnative_core::environment::ColorScheme
 impl core::marker::UnsafeUnpin for rustnative_core::environment::ColorScheme
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::environment::ColorScheme
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::environment::ColorScheme
-pub enum rustnative_core::environment::Contrast
+#[non_exhaustive] pub enum rustnative_core::environment::Contrast
 pub rustnative_core::environment::Contrast::High
 pub rustnative_core::environment::Contrast::Standard
 impl core::clone::Clone for rustnative_core::environment::Contrast
@@ -2599,7 +2598,7 @@ impl core::marker::Unpin for rustnative_core::environment::Contrast
 impl core::marker::UnsafeUnpin for rustnative_core::environment::Contrast
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::environment::Contrast
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::environment::Contrast
-pub enum rustnative_core::environment::PointerPrecision
+#[non_exhaustive] pub enum rustnative_core::environment::PointerPrecision
 pub rustnative_core::environment::PointerPrecision::Coarse
 pub rustnative_core::environment::PointerPrecision::Fine
 impl core::clone::Clone for rustnative_core::environment::PointerPrecision
@@ -2624,7 +2623,7 @@ impl core::marker::Unpin for rustnative_core::environment::PointerPrecision
 impl core::marker::UnsafeUnpin for rustnative_core::environment::PointerPrecision
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::environment::PointerPrecision
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::environment::PointerPrecision
-pub enum rustnative_core::environment::Posture
+#[non_exhaustive] pub enum rustnative_core::environment::Posture
 pub rustnative_core::environment::Posture::Flat
 pub rustnative_core::environment::Posture::HalfOpened
 pub rustnative_core::environment::Posture::HalfOpened::hinge: rustnative_types::geometry::Rect
@@ -2650,7 +2649,7 @@ impl core::marker::Unpin for rustnative_core::environment::Posture
 impl core::marker::UnsafeUnpin for rustnative_core::environment::Posture
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::environment::Posture
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::environment::Posture
-pub enum rustnative_core::environment::SizeClass
+#[non_exhaustive] pub enum rustnative_core::environment::SizeClass
 pub rustnative_core::environment::SizeClass::Compact
 pub rustnative_core::environment::SizeClass::Expanded
 pub rustnative_core::environment::SizeClass::Medium
@@ -2682,7 +2681,7 @@ impl core::marker::Unpin for rustnative_core::environment::SizeClass
 impl core::marker::UnsafeUnpin for rustnative_core::environment::SizeClass
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::environment::SizeClass
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::environment::SizeClass
-pub enum rustnative_core::environment::WindowMode
+#[non_exhaustive] pub enum rustnative_core::environment::WindowMode
 pub rustnative_core::environment::WindowMode::Full
 pub rustnative_core::environment::WindowMode::Overlay
 pub rustnative_core::environment::WindowMode::Split
@@ -2912,7 +2911,7 @@ impl core::marker::Unpin for rustnative_core::AccessibilityRole
 impl core::marker::UnsafeUnpin for rustnative_core::AccessibilityRole
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::AccessibilityRole
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::AccessibilityRole
-pub enum rustnative_core::event::BackEdge
+#[non_exhaustive] pub enum rustnative_core::event::BackEdge
 pub rustnative_core::event::BackEdge::Left
 pub rustnative_core::event::BackEdge::None
 pub rustnative_core::event::BackEdge::Right
@@ -3429,7 +3428,7 @@ impl core::marker::Unpin for rustnative_core::DrawCommand
 impl core::marker::UnsafeUnpin for rustnative_core::DrawCommand
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::DrawCommand
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::DrawCommand
-pub enum rustnative_core::graphics::ImageError
+#[non_exhaustive] pub enum rustnative_core::graphics::ImageError
 pub rustnative_core::graphics::ImageError::InvalidSize
 pub rustnative_core::graphics::ImageError::WrongLength
 pub rustnative_core::graphics::ImageError::WrongLength::actual: usize
@@ -4183,13 +4182,13 @@ impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::industrial::Se
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::industrial::SerialSettings
 pub trait rustnative_core::industrial::PrintService: core::marker::Send + core::marker::Sync
 pub fn rustnative_core::industrial::PrintService::print(&self, &rustnative_core::industrial::PrintJob) -> core::result::Result<(), rustnative_core::ServiceError>
-pub fn rustnative_core::industrial::PrintService::printers(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn rustnative_core::industrial::PrintService::printers(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, rustnative_core::ServiceError>
 pub trait rustnative_core::industrial::SerialPort: core::marker::Send
 pub fn rustnative_core::industrial::SerialPort::read(&mut self, &mut [u8]) -> core::result::Result<usize, rustnative_core::ServiceError>
 pub fn rustnative_core::industrial::SerialPort::write(&mut self, &[u8]) -> core::result::Result<usize, rustnative_core::ServiceError>
 pub trait rustnative_core::industrial::SerialService: core::marker::Send + core::marker::Sync
 pub fn rustnative_core::industrial::SerialService::open(&self, &str, rustnative_core::industrial::SerialSettings) -> core::result::Result<alloc::boxed::Box<dyn rustnative_core::industrial::SerialPort>, rustnative_core::ServiceError>
-pub fn rustnative_core::industrial::SerialService::ports(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn rustnative_core::industrial::SerialService::ports(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, rustnative_core::ServiceError>
 pub mod rustnative_core::input
 pub use rustnative_core::input::Scalar
 pub enum rustnative_core::input::ClipboardAction
@@ -4305,7 +4304,7 @@ impl core::marker::Unpin for rustnative_core::DropEffect
 impl core::marker::UnsafeUnpin for rustnative_core::DropEffect
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::DropEffect
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::DropEffect
-pub enum rustnative_core::input::GamepadAxis
+#[non_exhaustive] pub enum rustnative_core::input::GamepadAxis
 pub rustnative_core::input::GamepadAxis::LeftTrigger
 pub rustnative_core::input::GamepadAxis::LeftX
 pub rustnative_core::input::GamepadAxis::LeftY
@@ -4336,7 +4335,7 @@ impl core::marker::Unpin for rustnative_core::GamepadAxis
 impl core::marker::UnsafeUnpin for rustnative_core::GamepadAxis
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::GamepadAxis
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::GamepadAxis
-pub enum rustnative_core::input::GamepadButton
+#[non_exhaustive] pub enum rustnative_core::input::GamepadButton
 pub rustnative_core::input::GamepadButton::Back
 pub rustnative_core::input::GamepadButton::DPadDown
 pub rustnative_core::input::GamepadButton::DPadLeft
@@ -4402,7 +4401,7 @@ impl core::marker::Unpin for rustnative_core::GamepadInput
 impl core::marker::UnsafeUnpin for rustnative_core::GamepadInput
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::GamepadInput
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::GamepadInput
-pub enum rustnative_core::input::Gesture
+#[non_exhaustive] pub enum rustnative_core::input::Gesture
 pub rustnative_core::input::Gesture::LongPress
 pub rustnative_core::input::Gesture::LongPress::position: rustnative_types::geometry::Point
 pub rustnative_core::input::Gesture::Pan
@@ -4432,7 +4431,7 @@ impl core::marker::Unpin for rustnative_core::Gesture
 impl core::marker::UnsafeUnpin for rustnative_core::Gesture
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::Gesture
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::Gesture
-pub enum rustnative_core::input::GestureConflict
+#[non_exhaustive] pub enum rustnative_core::input::GestureConflict
 pub rustnative_core::input::GestureConflict::LongPressVsContextMenu
 pub rustnative_core::input::GestureConflict::ScrollVsPan
 pub rustnative_core::input::GestureConflict::SystemEdgeVsPan
@@ -4974,7 +4973,7 @@ pub fn alloc::boxed::Box<S>::slots(&self) -> u32
 pub const fn rustnative_core::input::arbitrate(rustnative_core::GestureConflict, rustnative_core::GesturePolicy) -> rustnative_core::Winner
 pub mod rustnative_core::inspect
 pub mod rustnative_core::inspect::compact
-pub enum rustnative_core::inspect::compact::Arg
+#[non_exhaustive] pub enum rustnative_core::inspect::compact::Arg
 pub rustnative_core::inspect::compact::Arg::Int(u64)
 pub rustnative_core::inspect::compact::Arg::Text(alloc::string::String)
 impl core::clone::Clone for rustnative_core::inspect::compact::Arg
@@ -4996,7 +4995,7 @@ impl core::marker::Unpin for rustnative_core::inspect::compact::Arg
 impl core::marker::UnsafeUnpin for rustnative_core::inspect::compact::Arg
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::inspect::compact::Arg
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::inspect::compact::Arg
-pub enum rustnative_core::inspect::compact::CompactError
+#[non_exhaustive] pub enum rustnative_core::inspect::compact::CompactError
 pub rustnative_core::inspect::compact::CompactError::BadTag(u8)
 pub rustnative_core::inspect::compact::CompactError::BadText
 pub rustnative_core::inspect::compact::CompactError::OtherTable
@@ -5050,7 +5049,7 @@ pub fn rustnative_core::inspect::compact::decode(&[u8], &rustnative_core::inspec
 pub fn rustnative_core::inspect::compact::encode(&mut alloc::vec::Vec<u8>, &rustnative_core::inspect::compact::FormatTable, u16, &[rustnative_core::inspect::compact::Arg])
 pub fn rustnative_core::inspect::compact::encode_trace(&rustnative_core::inspect::TraceEntry) -> alloc::vec::Vec<u8>
 pub fn rustnative_core::inspect::compact::format_trace(&rustnative_core::inspect::TraceEntry) -> alloc::vec::Vec<alloc::string::String>
-pub enum rustnative_core::inspect::Origin
+#[non_exhaustive] pub enum rustnative_core::inspect::Origin
 pub rustnative_core::inspect::Origin::Class
 pub rustnative_core::inspect::Origin::Class::class: alloc::string::String
 pub rustnative_core::inspect::Origin::ComponentDefault
@@ -5079,7 +5078,7 @@ impl core::marker::Unpin for rustnative_core::inspect::Origin
 impl core::marker::UnsafeUnpin for rustnative_core::inspect::Origin
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::inspect::Origin
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::inspect::Origin
-pub enum rustnative_core::inspect::OverlayMode
+#[non_exhaustive] pub enum rustnative_core::inspect::OverlayMode
 pub rustnative_core::inspect::OverlayMode::Events
 pub rustnative_core::inspect::OverlayMode::FrameCost
 pub rustnative_core::inspect::OverlayMode::Layout
@@ -5271,7 +5270,7 @@ impl core::marker::Unpin for rustnative_core::inspect::Request
 impl core::marker::UnsafeUnpin for rustnative_core::inspect::Request
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::inspect::Request
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::inspect::Request
-pub enum rustnative_core::inspect::TraceKind
+#[non_exhaustive] pub enum rustnative_core::inspect::TraceKind
 pub rustnative_core::inspect::TraceKind::Edit
 pub rustnative_core::inspect::TraceKind::Edit::component: alloc::string::String
 pub rustnative_core::inspect::TraceKind::Edit::field: alloc::string::String
@@ -6011,6 +6010,7 @@ pub const rustnative_core::inspect::MAX_LINE: usize
 pub const rustnative_core::inspect::MAX_RECORDED_EXCHANGES: usize
 pub const rustnative_core::inspect::MAX_RECORDED_INPUTS: usize
 pub const rustnative_core::inspect::PROTOCOL_VERSION: u32
+pub const rustnative_core::inspect::STARTS_WHEN_ASKED: bool
 pub trait rustnative_core::inspect::InspectBackend
 pub fn rustnative_core::inspect::InspectBackend::capabilities(&self) -> rustnative_core::capability::PlatformCapabilities
 pub fn rustnative_core::inspect::InspectBackend::lifetimes(&self) -> rustnative_core::inspect::Lifetimes
@@ -6629,7 +6629,7 @@ impl core::marker::Unpin for rustnative_core::lifecycle::WindowLifecycle
 impl core::marker::UnsafeUnpin for rustnative_core::lifecycle::WindowLifecycle
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::lifecycle::WindowLifecycle
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::lifecycle::WindowLifecycle
-pub enum rustnative_core::lifecycle::WindowPresentation
+#[non_exhaustive] pub enum rustnative_core::lifecycle::WindowPresentation
 pub rustnative_core::lifecycle::WindowPresentation::Fullscreen
 pub rustnative_core::lifecycle::WindowPresentation::Maximized
 pub rustnative_core::lifecycle::WindowPresentation::Minimized
@@ -6724,7 +6724,7 @@ impl core::marker::UnsafeUnpin for rustnative_core::menu::MenuItem
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::menu::MenuItem
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::menu::MenuItem
 pub mod rustnative_core::navigation
-pub enum rustnative_core::navigation::NavigationCommand<R>
+#[non_exhaustive] pub enum rustnative_core::navigation::NavigationCommand<R>
 pub rustnative_core::navigation::NavigationCommand::Pop
 pub rustnative_core::navigation::NavigationCommand::Push(R)
 pub rustnative_core::navigation::NavigationCommand::Replace(R)
@@ -6746,7 +6746,7 @@ impl<R> core::marker::Unpin for rustnative_core::NavigationCommand<R> where R: c
 impl<R> core::marker::UnsafeUnpin for rustnative_core::NavigationCommand<R> where R: core::marker::UnsafeUnpin
 impl<R> core::panic::unwind_safe::RefUnwindSafe for rustnative_core::NavigationCommand<R> where R: core::panic::unwind_safe::RefUnwindSafe
 impl<R> core::panic::unwind_safe::UnwindSafe for rustnative_core::NavigationCommand<R> where R: core::panic::unwind_safe::UnwindSafe
-pub enum rustnative_core::navigation::RouteError
+#[non_exhaustive] pub enum rustnative_core::navigation::RouteError
 pub rustnative_core::navigation::RouteError::DuplicateParameter(alloc::string::String)
 pub rustnative_core::navigation::RouteError::RestNotLast(alloc::string::String)
 pub rustnative_core::navigation::RouteError::UnnamedParameter
@@ -7126,7 +7126,7 @@ impl core::marker::Unpin for rustnative_core::NodeKind
 impl core::marker::UnsafeUnpin for rustnative_core::NodeKind
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::NodeKind
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::NodeKind
-pub enum rustnative_core::node::SurfaceContent
+#[non_exhaustive] pub enum rustnative_core::node::SurfaceContent
 pub rustnative_core::node::SurfaceContent::Foreign(alloc::string::String)
 pub rustnative_core::node::SurfaceContent::Rendered
 impl core::clone::Clone for rustnative_core::node::SurfaceContent
@@ -7531,7 +7531,7 @@ impl core::marker::Unpin for rustnative_core::node::TextInput
 impl core::marker::UnsafeUnpin for rustnative_core::node::TextInput
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::node::TextInput
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::node::TextInput
-pub trait rustnative_core::node::IntoChildren
+pub trait rustnative_core::node::IntoChildren: rustnative_core::node::sealed::Sealed
 pub fn rustnative_core::node::IntoChildren::extend_into(self, &mut alloc::vec::Vec<rustnative_core::node::Node>)
 impl rustnative_core::node::IntoChildren for rustnative_core::node::Node
 pub fn rustnative_core::node::Node::extend_into(self, &mut alloc::vec::Vec<rustnative_core::node::Node>)
@@ -7572,7 +7572,7 @@ impl core::panic::unwind_safe::UnwindSafe for rustnative_core::pace::PacedStream
 pub const rustnative_core::pace::MIN_SEND_RATE: u64
 pub const rustnative_core::pace::WRITE_WINDOW: core::time::Duration
 pub mod rustnative_core::package
-pub enum rustnative_core::package::PackageError
+#[non_exhaustive] pub enum rustnative_core::package::PackageError
 pub rustnative_core::package::PackageError::Backend
 pub rustnative_core::package::PackageError::Backend::backend: alloc::string::String
 pub rustnative_core::package::PackageError::Backend::package: alloc::string::String
@@ -7768,7 +7768,7 @@ pub fn rustnative_core::panic::is_cancelling() -> bool
 pub fn rustnative_core::panic::is_contained() -> bool
 pub fn rustnative_core::panic::panic_message(&(dyn core::any::Any + core::marker::Send)) -> alloc::string::String
 pub mod rustnative_core::perf
-pub enum rustnative_core::perf::StartupPhase
+#[non_exhaustive] pub enum rustnative_core::perf::StartupPhase
 pub rustnative_core::perf::StartupPhase::FirstContent
 pub rustnative_core::perf::StartupPhase::FirstFrame
 pub rustnative_core::perf::StartupPhase::Interactive
@@ -7880,7 +7880,7 @@ impl core::marker::Unpin for rustnative_core::permission::Permission
 impl core::marker::UnsafeUnpin for rustnative_core::permission::Permission
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::permission::Permission
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::permission::Permission
-pub enum rustnative_core::permission::PermissionState
+#[non_exhaustive] pub enum rustnative_core::permission::PermissionState
 pub rustnative_core::permission::PermissionState::Denied
 pub rustnative_core::permission::PermissionState::Granted
 pub rustnative_core::permission::PermissionState::Limited
@@ -8034,7 +8034,7 @@ pub fn rustnative_core::services::FileStateStore::remove(&self, &str) -> core::r
 pub fn rustnative_core::services::FileStateStore::save(&self, &str, &[u8]) -> core::result::Result<(), rustnative_core::ServiceError>
 pub fn rustnative_core::services::FileStateStore::update(&self, &str, &mut dyn core::ops::function::FnMut(core::option::Option<&[u8]>) -> rustnative_core::StateChange) -> core::result::Result<(), rustnative_core::ServiceError>
 pub mod rustnative_core::platform
-pub enum rustnative_core::platform::RunError<E>
+#[non_exhaustive] pub enum rustnative_core::platform::RunError<E>
 pub rustnative_core::platform::RunError::Failed(E)
 pub rustnative_core::platform::RunError::Refused
 pub rustnative_core::platform::RunError::Refused::application: alloc::boxed::Box<rustnative_core::application::Application>
@@ -8645,7 +8645,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::reconcile::Typ
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::reconcile::Typing
 pub mod rustnative_core::scheduler
 pub mod rustnative_core::scheduler::supervise
-pub enum rustnative_core::scheduler::supervise::SupervisionPolicy
+#[non_exhaustive] pub enum rustnative_core::scheduler::supervise::SupervisionPolicy
 pub rustnative_core::scheduler::supervise::SupervisionPolicy::Escalate
 pub rustnative_core::scheduler::supervise::SupervisionPolicy::Isolate
 pub rustnative_core::scheduler::supervise::SupervisionPolicy::RestartWithBackoff
@@ -8683,6 +8683,7 @@ pub fn rustnative_core::scheduler::supervise::Background::now(&self) -> core::ti
 pub fn rustnative_core::scheduler::supervise::Background::offload<T: core::marker::Send + 'static>(&self, impl core::future::future::Future<Output = T> + core::marker::Send + 'static) -> rustnative_core::scheduler::supervise::Offloaded<T>
 pub fn rustnative_core::scheduler::supervise::Background::sleep(&self, core::time::Duration) -> rustnative_core::SleepFuture
 pub fn rustnative_core::scheduler::supervise::Background::spawn_local(&self, impl core::future::future::Future<Output = ()> + 'static) -> rustnative_core::scheduler::TaskHandle
+pub fn rustnative_core::scheduler::supervise::Background::spawn_upkeep(&self, impl core::future::future::Future<Output = ()> + 'static) -> rustnative_core::scheduler::TaskHandle
 impl core::clone::Clone for rustnative_core::scheduler::supervise::Background
 pub fn rustnative_core::scheduler::supervise::Background::clone(&self) -> Self
 impl core::cmp::Eq for rustnative_core::scheduler::supervise::Background
@@ -8738,7 +8739,7 @@ pub const rustnative_core::scheduler::supervise::COLLECT_WINDOW: usize
 pub fn rustnative_core::scheduler::supervise::panic_message(&(dyn core::any::Any + core::marker::Send)) -> alloc::string::String
 pub type rustnative_core::scheduler::supervise::Supervised<M> = core::result::Result<M, rustnative_core::scheduler::supervise::TaskFailure>
 pub mod rustnative_core::scheduler::suspend
-pub enum rustnative_core::scheduler::suspend::Priority
+#[non_exhaustive] pub enum rustnative_core::scheduler::suspend::Priority
 pub rustnative_core::scheduler::suspend::Priority::Deferrable
 pub rustnative_core::scheduler::suspend::Priority::Immediate
 pub rustnative_core::scheduler::suspend::Priority::Normal
@@ -8768,7 +8769,7 @@ impl core::marker::Unpin for rustnative_core::scheduler::suspend::Priority
 impl core::marker::UnsafeUnpin for rustnative_core::scheduler::suspend::Priority
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::scheduler::suspend::Priority
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::scheduler::suspend::Priority
-pub enum rustnative_core::scheduler::suspend::SuspendRule
+#[non_exhaustive] pub enum rustnative_core::scheduler::suspend::SuspendRule
 pub rustnative_core::scheduler::suspend::SuspendRule::Cancel
 pub rustnative_core::scheduler::suspend::SuspendRule::Complete
 pub rustnative_core::scheduler::suspend::SuspendRule::Defer
@@ -8792,7 +8793,7 @@ impl core::marker::Unpin for rustnative_core::scheduler::suspend::SuspendRule
 impl core::marker::UnsafeUnpin for rustnative_core::scheduler::suspend::SuspendRule
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::scheduler::suspend::SuspendRule
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::scheduler::suspend::SuspendRule
-pub enum rustnative_core::scheduler::Priority
+#[non_exhaustive] pub enum rustnative_core::scheduler::Priority
 pub rustnative_core::scheduler::Priority::Deferrable
 pub rustnative_core::scheduler::Priority::Immediate
 pub rustnative_core::scheduler::Priority::Normal
@@ -8843,7 +8844,7 @@ impl core::marker::Unpin for rustnative_core::scheduler::Resumed
 impl core::marker::UnsafeUnpin for rustnative_core::scheduler::Resumed
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::scheduler::Resumed
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::scheduler::Resumed
-pub enum rustnative_core::scheduler::SupervisionPolicy
+#[non_exhaustive] pub enum rustnative_core::scheduler::SupervisionPolicy
 pub rustnative_core::scheduler::SupervisionPolicy::Escalate
 pub rustnative_core::scheduler::SupervisionPolicy::Isolate
 pub rustnative_core::scheduler::SupervisionPolicy::RestartWithBackoff
@@ -8873,7 +8874,7 @@ impl core::marker::Unpin for rustnative_core::scheduler::supervise::SupervisionP
 impl core::marker::UnsafeUnpin for rustnative_core::scheduler::supervise::SupervisionPolicy
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::scheduler::supervise::SupervisionPolicy
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::scheduler::supervise::SupervisionPolicy
-pub enum rustnative_core::scheduler::SuspendRule
+#[non_exhaustive] pub enum rustnative_core::scheduler::SuspendRule
 pub rustnative_core::scheduler::SuspendRule::Cancel
 pub rustnative_core::scheduler::SuspendRule::Complete
 pub rustnative_core::scheduler::SuspendRule::Defer
@@ -8905,6 +8906,7 @@ pub fn rustnative_core::scheduler::supervise::Background::now(&self) -> core::ti
 pub fn rustnative_core::scheduler::supervise::Background::offload<T: core::marker::Send + 'static>(&self, impl core::future::future::Future<Output = T> + core::marker::Send + 'static) -> rustnative_core::scheduler::supervise::Offloaded<T>
 pub fn rustnative_core::scheduler::supervise::Background::sleep(&self, core::time::Duration) -> rustnative_core::SleepFuture
 pub fn rustnative_core::scheduler::supervise::Background::spawn_local(&self, impl core::future::future::Future<Output = ()> + 'static) -> rustnative_core::scheduler::TaskHandle
+pub fn rustnative_core::scheduler::supervise::Background::spawn_upkeep(&self, impl core::future::future::Future<Output = ()> + 'static) -> rustnative_core::scheduler::TaskHandle
 impl core::clone::Clone for rustnative_core::scheduler::supervise::Background
 pub fn rustnative_core::scheduler::supervise::Background::clone(&self) -> Self
 impl core::cmp::Eq for rustnative_core::scheduler::supervise::Background
@@ -9225,7 +9227,7 @@ pub fn rustnative_core::TokioExecutor::spawn_blocking(&self, alloc::boxed::Box<(
 pub trait rustnative_core::scheduler::ExecutorHandle: core::marker::Send + core::marker::Sync
 pub fn rustnative_core::scheduler::ExecutorHandle::abort(&self)
 pub fn rustnative_core::scheduler::ExecutorHandle::is_finished(&self) -> bool
-pub trait rustnative_core::scheduler::LocalExecutor
+pub trait rustnative_core::scheduler::LocalExecutor: rustnative_core::scheduler::local::sealed::Sealed
 pub fn rustnative_core::scheduler::LocalExecutor::has_ready_work(&self) -> bool
 pub fn rustnative_core::scheduler::LocalExecutor::pending_task_count(&self) -> usize
 pub fn rustnative_core::scheduler::LocalExecutor::run_ready(&self)
@@ -9278,7 +9280,7 @@ pub fn rustnative_core::secret::create_private_file(&std::path::Path) -> core::i
 pub fn rustnative_core::secret::private_directory(&std::path::Path) -> core::io::error::Result<()>
 pub fn rustnative_core::secret::user_directory(&str) -> std::path::PathBuf
 pub mod rustnative_core::server_fn
-pub enum rustnative_core::server_fn::ServerFnError
+#[non_exhaustive] pub enum rustnative_core::server_fn::ServerFnError
 pub rustnative_core::server_fn::ServerFnError::Decode(alloc::string::String)
 pub rustnative_core::server_fn::ServerFnError::Server
 pub rustnative_core::server_fn::ServerFnError::Server::message: alloc::string::String
@@ -9319,8 +9321,8 @@ pub type rustnative_core::server_fn::ServerFn::Input: serde_core::ser::Serialize
 pub type rustnative_core::server_fn::ServerFn::Output: serde_core::ser::Serialize + serde_core::de::DeserializeOwned + rustnative_core::api_schema::ApiSchema + core::marker::Send + 'static
 pub const rustnative_core::server_fn::ServerFn::PATH: &'static str
 pub fn rustnative_core::server_fn::ServerFn::url(&str) -> alloc::string::String
-pub async fn rustnative_core::server_fn::call<F: rustnative_core::server_fn::ServerFn>(&dyn rustnative_core::HttpService, &str, &<F as rustnative_core::server_fn::ServerFn>::Input, &[(&str, &str)]) -> core::result::Result<<F as rustnative_core::server_fn::ServerFn>::Output, rustnative_core::server_fn::ServerFnError>
-pub async fn rustnative_core::server_fn::fetch_component<C: rustnative_core::server_fn::ServerComponentDef>(&dyn rustnative_core::HttpService, &str, &<C as rustnative_core::server_fn::ServerComponentDef>::Props, &[(&str, &str)]) -> core::result::Result<rustnative_core::node::Node, rustnative_core::server_fn::ServerFnError>
+pub async fn rustnative_core::server_fn::call<F: rustnative_core::server_fn::ServerFn>(&dyn rustnative_core::HttpService, &str, &<F as rustnative_core::server_fn::ServerFn>::Input, impl core::convert::Into<rustnative_core::services::CallerHeaders>) -> core::result::Result<<F as rustnative_core::server_fn::ServerFn>::Output, rustnative_core::server_fn::ServerFnError>
+pub async fn rustnative_core::server_fn::fetch_component<C: rustnative_core::server_fn::ServerComponentDef>(&dyn rustnative_core::HttpService, &str, &<C as rustnative_core::server_fn::ServerComponentDef>::Props, impl core::convert::Into<rustnative_core::services::CallerHeaders>) -> core::result::Result<rustnative_core::node::Node, rustnative_core::server_fn::ServerFnError>
 pub mod rustnative_core::services
 pub enum rustnative_core::services::FileDialogKind
 pub rustnative_core::services::FileDialogKind::OpenFile
@@ -9441,6 +9443,31 @@ impl core::marker::Unpin for rustnative_core::ServiceErrorKind
 impl core::marker::UnsafeUnpin for rustnative_core::ServiceErrorKind
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::ServiceErrorKind
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::ServiceErrorKind
+pub struct rustnative_core::services::CallerHeaders
+impl rustnative_core::services::CallerHeaders
+pub const fn rustnative_core::services::CallerHeaders::allow_plain_http(self) -> Self
+pub fn rustnative_core::services::CallerHeaders::on(&self, rustnative_core::HttpRequest) -> core::result::Result<rustnative_core::HttpRequest, rustnative_core::ServiceError>
+impl core::clone::Clone for rustnative_core::services::CallerHeaders
+pub fn rustnative_core::services::CallerHeaders::clone(&self) -> Self
+impl core::convert::From<&[(&str, &str)]> for rustnative_core::services::CallerHeaders
+pub fn rustnative_core::services::CallerHeaders::from(&[(&str, &str)]) -> Self
+impl core::convert::From<alloc::vec::Vec<(alloc::string::String, alloc::string::String)>> for rustnative_core::services::CallerHeaders
+pub fn rustnative_core::services::CallerHeaders::from(alloc::vec::Vec<(alloc::string::String, alloc::string::String)>) -> Self
+impl core::default::Default for rustnative_core::services::CallerHeaders
+pub fn rustnative_core::services::CallerHeaders::default() -> Self
+impl core::fmt::Debug for rustnative_core::services::CallerHeaders
+pub fn rustnative_core::services::CallerHeaders::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<const N: usize> core::convert::From<&[(&str, &str); N]> for rustnative_core::services::CallerHeaders
+pub fn rustnative_core::services::CallerHeaders::from(&[(&str, &str); N]) -> Self
+impl core::marker::Forget for rustnative_core::services::CallerHeaders
+impl core::marker::Freeze for rustnative_core::services::CallerHeaders
+impl core::marker::Move for rustnative_core::services::CallerHeaders
+impl core::marker::Send for rustnative_core::services::CallerHeaders
+impl core::marker::Sync for rustnative_core::services::CallerHeaders
+impl core::marker::Unpin for rustnative_core::services::CallerHeaders
+impl core::marker::UnsafeUnpin for rustnative_core::services::CallerHeaders
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::services::CallerHeaders
+impl core::panic::unwind_safe::UnwindSafe for rustnative_core::services::CallerHeaders
 pub struct rustnative_core::services::CertificatePins
 impl rustnative_core::CertificatePins
 pub fn rustnative_core::CertificatePins::hosts(&self) -> impl core::iter::traits::iterator::Iterator<Item = &str>
@@ -9857,9 +9884,10 @@ pub fn rustnative_core::services::SystemService::notify<'life0, 'async_trait>(&'
 pub fn rustnative_core::services::SystemService::open_url<'life0, 'async_trait>(&'life0 self, alloc::string::String) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_core::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
 pub trait rustnative_core::services::WorkScheduler: core::marker::Send + core::marker::Sync
 pub fn rustnative_core::services::WorkScheduler::cancel(&self, &str) -> core::result::Result<(), rustnative_core::ServiceError>
-pub fn rustnative_core::services::WorkScheduler::is_pending(&self, &str) -> bool
+pub fn rustnative_core::services::WorkScheduler::is_pending(&self, &str) -> core::result::Result<bool, rustnative_core::ServiceError>
 pub fn rustnative_core::services::WorkScheduler::schedule(&self, &str, rustnative_core::services::WorkConstraints) -> core::result::Result<(), rustnative_core::ServiceError>
 pub fn rustnative_core::services::check_header(&str, &str) -> core::result::Result<(), rustnative_core::ServiceError>
+pub fn rustnative_core::services::in_the_clear(&str) -> bool
 pub fn rustnative_core::services::is_credential_header(&str) -> bool
 pub fn rustnative_core::services::is_origin_header(&str) -> bool
 pub fn rustnative_core::services::origin(&str) -> core::option::Option<(alloc::string::String, alloc::string::String, alloc::string::String)>
@@ -9993,7 +10021,7 @@ impl core::marker::Unpin for rustnative_core::ControlState
 impl core::marker::UnsafeUnpin for rustnative_core::ControlState
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::ControlState
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::ControlState
-pub enum rustnative_core::style::HostRole
+#[non_exhaustive] pub enum rustnative_core::style::HostRole
 pub rustnative_core::style::HostRole::Accent
 pub rustnative_core::style::HostRole::Border
 pub rustnative_core::style::HostRole::Highlight
@@ -10714,7 +10742,7 @@ impl core::panic::unwind_safe::UnwindSafe for rustnative_core::VirtualRange
 pub fn rustnative_core::virtualization::index_of(&rustnative_core::TreeSnapshot, rustnative_core::identity::NodeId) -> core::option::Option<usize>
 pub fn rustnative_core::virtualization::item_at(&rustnative_core::TreeSnapshot, rustnative_core::identity::NodeId, usize) -> core::option::Option<rustnative_core::identity::NodeId>
 pub mod rustnative_core::window
-pub enum rustnative_core::window::WindowPresentation
+#[non_exhaustive] pub enum rustnative_core::window::WindowPresentation
 pub rustnative_core::window::WindowPresentation::Fullscreen
 pub rustnative_core::window::WindowPresentation::Maximized
 pub rustnative_core::window::WindowPresentation::Minimized
@@ -11140,7 +11168,7 @@ impl core::marker::Unpin for rustnative_core::AccessibilityRole
 impl core::marker::UnsafeUnpin for rustnative_core::AccessibilityRole
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::AccessibilityRole
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::AccessibilityRole
-pub enum rustnative_core::AccessibleAction
+#[non_exhaustive] pub enum rustnative_core::AccessibleAction
 pub rustnative_core::AccessibleAction::Collapse
 pub rustnative_core::AccessibleAction::Decrement
 pub rustnative_core::AccessibleAction::Expand
@@ -11171,7 +11199,7 @@ impl core::marker::Unpin for rustnative_core::AccessibleAction
 impl core::marker::UnsafeUnpin for rustnative_core::AccessibleAction
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::AccessibleAction
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::AccessibleAction
-pub enum rustnative_core::AccessibleActionKind
+#[non_exhaustive] pub enum rustnative_core::AccessibleActionKind
 pub rustnative_core::AccessibleActionKind::Collapse
 pub rustnative_core::AccessibleActionKind::Decrement
 pub rustnative_core::AccessibleActionKind::Expand
@@ -11294,7 +11322,7 @@ impl core::marker::Unpin for rustnative_core::AnimatedValue
 impl core::marker::UnsafeUnpin for rustnative_core::AnimatedValue
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::AnimatedValue
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::AnimatedValue
-pub enum rustnative_core::AnimationOwner
+#[non_exhaustive] pub enum rustnative_core::AnimationOwner
 pub rustnative_core::AnimationOwner::Component(rustnative_core::identity::ComponentId)
 pub rustnative_core::AnimationOwner::Transition(rustnative_core::identity::NodeId)
 impl core::clone::Clone for rustnative_core::AnimationOwner
@@ -11372,7 +11400,7 @@ impl core::marker::Unpin for rustnative_core::Axis
 impl core::marker::UnsafeUnpin for rustnative_core::Axis
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::Axis
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::Axis
-pub enum rustnative_core::BackEdge
+#[non_exhaustive] pub enum rustnative_core::BackEdge
 pub rustnative_core::BackEdge::Left
 pub rustnative_core::BackEdge::None
 pub rustnative_core::BackEdge::Right
@@ -11418,7 +11446,7 @@ impl core::marker::Unpin for rustnative_core::event::BackPhase
 impl core::marker::UnsafeUnpin for rustnative_core::event::BackPhase
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::event::BackPhase
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::event::BackPhase
-pub enum rustnative_core::Breakpoint
+#[non_exhaustive] pub enum rustnative_core::Breakpoint
 pub rustnative_core::Breakpoint::Lg
 pub rustnative_core::Breakpoint::Md
 pub rustnative_core::Breakpoint::Sm
@@ -11630,7 +11658,7 @@ impl core::marker::Unpin for rustnative_core::Composition
 impl core::marker::UnsafeUnpin for rustnative_core::Composition
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::Composition
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::Composition
-pub enum rustnative_core::Contrast
+#[non_exhaustive] pub enum rustnative_core::Contrast
 pub rustnative_core::Contrast::High
 pub rustnative_core::Contrast::Standard
 impl core::clone::Clone for rustnative_core::environment::Contrast
@@ -11846,7 +11874,7 @@ impl core::marker::Unpin for rustnative_core::DropEffect
 impl core::marker::UnsafeUnpin for rustnative_core::DropEffect
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::DropEffect
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::DropEffect
-pub enum rustnative_core::Easing
+#[non_exhaustive] pub enum rustnative_core::Easing
 pub rustnative_core::Easing::CubicBezier
 pub rustnative_core::Easing::CubicBezier::x1: rustnative_types::scalar::Scalar
 pub rustnative_core::Easing::CubicBezier::x2: rustnative_types::scalar::Scalar
@@ -12086,7 +12114,7 @@ impl core::marker::Unpin for rustnative_core::services::FileDialogKind
 impl core::marker::UnsafeUnpin for rustnative_core::services::FileDialogKind
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::services::FileDialogKind
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::services::FileDialogKind
-pub enum rustnative_core::Fill
+#[non_exhaustive] pub enum rustnative_core::Fill
 pub rustnative_core::Fill::Forwards
 pub rustnative_core::Fill::None
 impl core::clone::Clone for rustnative_core::Fill
@@ -12111,7 +12139,7 @@ impl core::marker::Unpin for rustnative_core::Fill
 impl core::marker::UnsafeUnpin for rustnative_core::Fill
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::Fill
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::Fill
-pub enum rustnative_core::GamepadAxis
+#[non_exhaustive] pub enum rustnative_core::GamepadAxis
 pub rustnative_core::GamepadAxis::LeftTrigger
 pub rustnative_core::GamepadAxis::LeftX
 pub rustnative_core::GamepadAxis::LeftY
@@ -12142,7 +12170,7 @@ impl core::marker::Unpin for rustnative_core::GamepadAxis
 impl core::marker::UnsafeUnpin for rustnative_core::GamepadAxis
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::GamepadAxis
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::GamepadAxis
-pub enum rustnative_core::GamepadButton
+#[non_exhaustive] pub enum rustnative_core::GamepadButton
 pub rustnative_core::GamepadButton::Back
 pub rustnative_core::GamepadButton::DPadDown
 pub rustnative_core::GamepadButton::DPadLeft
@@ -12208,7 +12236,7 @@ impl core::marker::Unpin for rustnative_core::GamepadInput
 impl core::marker::UnsafeUnpin for rustnative_core::GamepadInput
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::GamepadInput
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::GamepadInput
-pub enum rustnative_core::Gesture
+#[non_exhaustive] pub enum rustnative_core::Gesture
 pub rustnative_core::Gesture::LongPress
 pub rustnative_core::Gesture::LongPress::position: rustnative_types::geometry::Point
 pub rustnative_core::Gesture::Pan
@@ -12238,7 +12266,7 @@ impl core::marker::Unpin for rustnative_core::Gesture
 impl core::marker::UnsafeUnpin for rustnative_core::Gesture
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::Gesture
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::Gesture
-pub enum rustnative_core::GestureConflict
+#[non_exhaustive] pub enum rustnative_core::GestureConflict
 pub rustnative_core::GestureConflict::LongPressVsContextMenu
 pub rustnative_core::GestureConflict::ScrollVsPan
 pub rustnative_core::GestureConflict::SystemEdgeVsPan
@@ -12390,7 +12418,7 @@ impl core::marker::Unpin for rustnative_core::HostPins
 impl core::marker::UnsafeUnpin for rustnative_core::HostPins
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::HostPins
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::HostPins
-pub enum rustnative_core::HostRole
+#[non_exhaustive] pub enum rustnative_core::HostRole
 pub rustnative_core::HostRole::Accent
 pub rustnative_core::HostRole::Border
 pub rustnative_core::HostRole::Highlight
@@ -12422,7 +12450,7 @@ impl core::marker::Unpin for rustnative_core::HostRole
 impl core::marker::UnsafeUnpin for rustnative_core::HostRole
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::HostRole
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::HostRole
-pub enum rustnative_core::ImageError
+#[non_exhaustive] pub enum rustnative_core::ImageError
 pub rustnative_core::ImageError::InvalidSize
 pub rustnative_core::ImageError::WrongLength
 pub rustnative_core::ImageError::WrongLength::actual: usize
@@ -12557,7 +12585,7 @@ impl core::marker::Unpin for rustnative_core::KeyCode
 impl core::marker::UnsafeUnpin for rustnative_core::KeyCode
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::KeyCode
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::KeyCode
-pub enum rustnative_core::KeyNames
+#[non_exhaustive] pub enum rustnative_core::KeyNames
 pub rustnative_core::KeyNames::Apple
 pub rustnative_core::KeyNames::Linux
 pub rustnative_core::KeyNames::Other
@@ -12696,7 +12724,7 @@ impl core::marker::Unpin for rustnative_core::MotionPreference
 impl core::marker::UnsafeUnpin for rustnative_core::MotionPreference
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::MotionPreference
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::MotionPreference
-pub enum rustnative_core::NavigationCommand<R>
+#[non_exhaustive] pub enum rustnative_core::NavigationCommand<R>
 pub rustnative_core::NavigationCommand::Pop
 pub rustnative_core::NavigationCommand::Push(R)
 pub rustnative_core::NavigationCommand::Replace(R)
@@ -12968,7 +12996,7 @@ impl core::marker::Unpin for rustnative_core::permission::Permission
 impl core::marker::UnsafeUnpin for rustnative_core::permission::Permission
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::permission::Permission
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::permission::Permission
-pub enum rustnative_core::PermissionState
+#[non_exhaustive] pub enum rustnative_core::PermissionState
 pub rustnative_core::PermissionState::Denied
 pub rustnative_core::PermissionState::Granted
 pub rustnative_core::PermissionState::Limited
@@ -13072,7 +13100,7 @@ impl core::marker::Unpin for rustnative_core::PointerPhase
 impl core::marker::UnsafeUnpin for rustnative_core::PointerPhase
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::PointerPhase
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::PointerPhase
-pub enum rustnative_core::PointerPrecision
+#[non_exhaustive] pub enum rustnative_core::PointerPrecision
 pub rustnative_core::PointerPrecision::Coarse
 pub rustnative_core::PointerPrecision::Fine
 impl core::clone::Clone for rustnative_core::environment::PointerPrecision
@@ -13097,7 +13125,7 @@ impl core::marker::Unpin for rustnative_core::environment::PointerPrecision
 impl core::marker::UnsafeUnpin for rustnative_core::environment::PointerPrecision
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::environment::PointerPrecision
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::environment::PointerPrecision
-pub enum rustnative_core::Posture
+#[non_exhaustive] pub enum rustnative_core::Posture
 pub rustnative_core::Posture::Flat
 pub rustnative_core::Posture::HalfOpened
 pub rustnative_core::Posture::HalfOpened::hinge: rustnative_types::geometry::Rect
@@ -13123,7 +13151,7 @@ impl core::marker::Unpin for rustnative_core::environment::Posture
 impl core::marker::UnsafeUnpin for rustnative_core::environment::Posture
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::environment::Posture
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::environment::Posture
-pub enum rustnative_core::Priority
+#[non_exhaustive] pub enum rustnative_core::Priority
 pub rustnative_core::Priority::Deferrable
 pub rustnative_core::Priority::Immediate
 pub rustnative_core::Priority::Normal
@@ -13176,7 +13204,7 @@ impl core::marker::Unpin for rustnative_core::Redirects
 impl core::marker::UnsafeUnpin for rustnative_core::Redirects
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::Redirects
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::Redirects
-pub enum rustnative_core::ReducedMotion
+#[non_exhaustive] pub enum rustnative_core::ReducedMotion
 pub rustnative_core::ReducedMotion::Run
 pub rustnative_core::ReducedMotion::Skip
 impl core::clone::Clone for rustnative_core::ReducedMotion
@@ -13201,7 +13229,7 @@ impl core::marker::Unpin for rustnative_core::ReducedMotion
 impl core::marker::UnsafeUnpin for rustnative_core::ReducedMotion
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::ReducedMotion
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::ReducedMotion
-pub enum rustnative_core::Relation
+#[non_exhaustive] pub enum rustnative_core::Relation
 pub rustnative_core::Relation::Controls
 pub rustnative_core::Relation::DescribedBy
 pub rustnative_core::Relation::LabelledBy
@@ -13225,7 +13253,7 @@ impl core::marker::Unpin for rustnative_core::Relation
 impl core::marker::UnsafeUnpin for rustnative_core::Relation
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::Relation
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::Relation
-pub enum rustnative_core::RenderCause
+#[non_exhaustive] pub enum rustnative_core::RenderCause
 pub rustnative_core::RenderCause::Child
 pub rustnative_core::RenderCause::Environment(&'static str)
 pub rustnative_core::RenderCause::Event
@@ -13381,7 +13409,7 @@ impl core::marker::Unpin for rustnative_core::scheduler::Resumed
 impl core::marker::UnsafeUnpin for rustnative_core::scheduler::Resumed
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::scheduler::Resumed
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::scheduler::Resumed
-pub enum rustnative_core::RouteError
+#[non_exhaustive] pub enum rustnative_core::RouteError
 pub rustnative_core::RouteError::DuplicateParameter(alloc::string::String)
 pub rustnative_core::RouteError::RestNotLast(alloc::string::String)
 pub rustnative_core::RouteError::UnnamedParameter
@@ -13405,7 +13433,7 @@ impl core::marker::Unpin for rustnative_core::RouteError
 impl core::marker::UnsafeUnpin for rustnative_core::RouteError
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::RouteError
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::RouteError
-pub enum rustnative_core::RunError<E>
+#[non_exhaustive] pub enum rustnative_core::RunError<E>
 pub rustnative_core::RunError::Failed(E)
 pub rustnative_core::RunError::Refused
 pub rustnative_core::RunError::Refused::application: alloc::boxed::Box<rustnative_core::application::Application>
@@ -13495,7 +13523,7 @@ impl core::marker::Unpin for rustnative_core::ServiceErrorKind
 impl core::marker::UnsafeUnpin for rustnative_core::ServiceErrorKind
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::ServiceErrorKind
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::ServiceErrorKind
-pub enum rustnative_core::SizeClass
+#[non_exhaustive] pub enum rustnative_core::SizeClass
 pub rustnative_core::SizeClass::Compact
 pub rustnative_core::SizeClass::Expanded
 pub rustnative_core::SizeClass::Medium
@@ -13549,7 +13577,7 @@ impl core::marker::Unpin for rustnative_core::StateChange
 impl core::marker::UnsafeUnpin for rustnative_core::StateChange
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::StateChange
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::StateChange
-pub enum rustnative_core::SupervisionPolicy
+#[non_exhaustive] pub enum rustnative_core::SupervisionPolicy
 pub rustnative_core::SupervisionPolicy::Escalate
 pub rustnative_core::SupervisionPolicy::Isolate
 pub rustnative_core::SupervisionPolicy::RestartWithBackoff
@@ -13579,7 +13607,7 @@ impl core::marker::Unpin for rustnative_core::scheduler::supervise::SupervisionP
 impl core::marker::UnsafeUnpin for rustnative_core::scheduler::supervise::SupervisionPolicy
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::scheduler::supervise::SupervisionPolicy
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::scheduler::supervise::SupervisionPolicy
-pub enum rustnative_core::SurfaceContent
+#[non_exhaustive] pub enum rustnative_core::SurfaceContent
 pub rustnative_core::SurfaceContent::Foreign(alloc::string::String)
 pub rustnative_core::SurfaceContent::Rendered
 impl core::clone::Clone for rustnative_core::node::SurfaceContent
@@ -13637,7 +13665,7 @@ impl core::marker::Unpin for rustnative_core::capability::SurfaceKind
 impl core::marker::UnsafeUnpin for rustnative_core::capability::SurfaceKind
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::capability::SurfaceKind
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::capability::SurfaceKind
-pub enum rustnative_core::SuspendRule
+#[non_exhaustive] pub enum rustnative_core::SuspendRule
 pub rustnative_core::SuspendRule::Cancel
 pub rustnative_core::SuspendRule::Complete
 pub rustnative_core::SuspendRule::Defer
@@ -13794,7 +13822,7 @@ impl core::marker::Unpin for rustnative_core::lifecycle::WindowLifecycle
 impl core::marker::UnsafeUnpin for rustnative_core::lifecycle::WindowLifecycle
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::lifecycle::WindowLifecycle
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::lifecycle::WindowLifecycle
-pub enum rustnative_core::WindowMode
+#[non_exhaustive] pub enum rustnative_core::WindowMode
 pub rustnative_core::WindowMode::Full
 pub rustnative_core::WindowMode::Overlay
 pub rustnative_core::WindowMode::Split
@@ -13818,7 +13846,7 @@ impl core::marker::Unpin for rustnative_core::environment::WindowMode
 impl core::marker::UnsafeUnpin for rustnative_core::environment::WindowMode
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::environment::WindowMode
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::environment::WindowMode
-pub enum rustnative_core::WindowPresentation
+#[non_exhaustive] pub enum rustnative_core::WindowPresentation
 pub rustnative_core::WindowPresentation::Fullscreen
 pub rustnative_core::WindowPresentation::Maximized
 pub rustnative_core::WindowPresentation::Minimized
@@ -14240,6 +14268,7 @@ pub fn rustnative_core::scheduler::supervise::Background::now(&self) -> core::ti
 pub fn rustnative_core::scheduler::supervise::Background::offload<T: core::marker::Send + 'static>(&self, impl core::future::future::Future<Output = T> + core::marker::Send + 'static) -> rustnative_core::scheduler::supervise::Offloaded<T>
 pub fn rustnative_core::scheduler::supervise::Background::sleep(&self, core::time::Duration) -> rustnative_core::SleepFuture
 pub fn rustnative_core::scheduler::supervise::Background::spawn_local(&self, impl core::future::future::Future<Output = ()> + 'static) -> rustnative_core::scheduler::TaskHandle
+pub fn rustnative_core::scheduler::supervise::Background::spawn_upkeep(&self, impl core::future::future::Future<Output = ()> + 'static) -> rustnative_core::scheduler::TaskHandle
 impl core::clone::Clone for rustnative_core::scheduler::supervise::Background
 pub fn rustnative_core::scheduler::supervise::Background::clone(&self) -> Self
 impl core::cmp::Eq for rustnative_core::scheduler::supervise::Background
@@ -14786,10 +14815,12 @@ pub fn rustnative_core::ComponentTree::could_send(&self, &rustnative_core::event
 impl rustnative_core::ComponentTree
 pub fn rustnative_core::ComponentTree::has_deferred_work(&self) -> bool
 pub fn rustnative_core::ComponentTree::has_ready_tasks(&self) -> bool
+pub fn rustnative_core::ComponentTree::has_tracked_work(&self) -> bool
 pub fn rustnative_core::ComponentTree::pump_deferred(&mut self) -> bool
 pub fn rustnative_core::ComponentTree::set_backgrounded(&mut self, bool)
 pub fn rustnative_core::ComponentTree::set_render_budget(&mut self, core::time::Duration)
 pub fn rustnative_core::ComponentTree::suspended_components(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn rustnative_core::ComponentTree::tracking_work<R>(&mut self, impl core::ops::function::FnOnce(&mut Self) -> R) -> R
 pub fn rustnative_core::ComponentTree::unskippable_components(&self) -> alloc::vec::Vec<&'static str>
 impl rustnative_core::ComponentTree
 pub fn rustnative_core::ComponentTree::take_failures(&mut self) -> alloc::vec::Vec<rustnative_core::component::boundary::Failure>
@@ -18619,7 +18650,7 @@ pub trait rustnative_core::HttpService: core::marker::Send + core::marker::Sync
 pub fn rustnative_core::HttpService::execute<'life0, 'async_trait>(&'life0 self, rustnative_core::HttpRequest) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_core::HttpResponse, rustnative_core::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
 impl rustnative_core::HttpService for rustnative_core::inspect::RecordingHttp
 pub fn rustnative_core::inspect::RecordingHttp::execute<'life0, 'async_trait>(&'life0 self, rustnative_core::HttpRequest) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_core::HttpResponse, rustnative_core::ServiceError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
-pub trait rustnative_core::IntoChildren
+pub trait rustnative_core::IntoChildren: rustnative_core::node::sealed::Sealed
 pub fn rustnative_core::IntoChildren::extend_into(self, &mut alloc::vec::Vec<rustnative_core::node::Node>)
 impl rustnative_core::node::IntoChildren for rustnative_core::node::Node
 pub fn rustnative_core::node::Node::extend_into(self, &mut alloc::vec::Vec<rustnative_core::node::Node>)
@@ -18643,7 +18674,7 @@ pub fn rustnative_core::DefaultIntrinsicMeasurer::measure_styled(&self, rustnati
 pub fn rustnative_core::DefaultIntrinsicMeasurer::measure_tabs(&self, &[alloc::string::String], core::option::Option<i32>, core::option::Option<&rustnative_core::Typography>) -> rustnative_types::geometry::Size
 pub fn rustnative_core::DefaultIntrinsicMeasurer::revision(&self) -> u64
 pub fn rustnative_core::DefaultIntrinsicMeasurer::scroll_gutter(&self) -> u32
-pub trait rustnative_core::LocalExecutor
+pub trait rustnative_core::LocalExecutor: rustnative_core::scheduler::local::sealed::Sealed
 pub fn rustnative_core::LocalExecutor::has_ready_work(&self) -> bool
 pub fn rustnative_core::LocalExecutor::pending_task_count(&self) -> usize
 pub fn rustnative_core::LocalExecutor::run_ready(&self)

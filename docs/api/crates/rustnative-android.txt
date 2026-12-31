@@ -97,7 +97,7 @@ impl core::marker::Unpin for rustnative_android::MappedProperty
 impl core::marker::UnsafeUnpin for rustnative_android::MappedProperty
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::MappedProperty
 impl core::panic::unwind_safe::UnwindSafe for rustnative_android::MappedProperty
-pub enum rustnative_android::MapperMode
+#[non_exhaustive] pub enum rustnative_android::MapperMode
 pub rustnative_android::MapperMode::Extend
 pub rustnative_android::MapperMode::Replace
 impl core::clone::Clone for rustnative_android::MapperMode
@@ -120,7 +120,7 @@ impl core::marker::Unpin for rustnative_android::MapperMode
 impl core::marker::UnsafeUnpin for rustnative_android::MapperMode
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_android::MapperMode
 impl core::panic::unwind_safe::UnwindSafe for rustnative_android::MapperMode
-pub enum rustnative_android::MapperTarget
+#[non_exhaustive] pub enum rustnative_android::MapperTarget
 pub rustnative_android::MapperTarget::Key(alloc::string::String)
 pub rustnative_android::MapperTarget::Kind(rustnative_core::kind::NodeKind)
 impl core::clone::Clone for rustnative_android::MapperTarget
@@ -192,8 +192,8 @@ impl core::fmt::Debug for rustnative_android::AndroidConditions
 pub fn rustnative_android::AndroidConditions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for rustnative_android::AndroidConditions
 impl rustnative_data::work::Conditions for rustnative_android::AndroidConditions
-pub fn rustnative_android::AndroidConditions::charging(&self) -> bool
-pub fn rustnative_android::AndroidConditions::network(&self) -> bool
+pub fn rustnative_android::AndroidConditions::charging(&self) -> core::result::Result<bool, rustnative_core::contracts::ServiceError>
+pub fn rustnative_android::AndroidConditions::network(&self) -> core::result::Result<bool, rustnative_core::contracts::ServiceError>
 impl core::marker::Forget for rustnative_android::AndroidConditions
 impl core::marker::Freeze for rustnative_android::AndroidConditions
 impl core::marker::Move for rustnative_android::AndroidConditions
@@ -346,7 +346,7 @@ pub fn rustnative_android::AndroidPrinting::fmt(&self, &mut core::fmt::Formatter
 impl core::marker::Copy for rustnative_android::AndroidPrinting
 impl rustnative_core::industrial::PrintService for rustnative_android::AndroidPrinting
 pub fn rustnative_android::AndroidPrinting::print(&self, &rustnative_core::industrial::PrintJob) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
-pub fn rustnative_android::AndroidPrinting::printers(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn rustnative_android::AndroidPrinting::printers(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, rustnative_core::contracts::ServiceError>
 impl core::marker::Forget for rustnative_android::AndroidPrinting
 impl core::marker::Freeze for rustnative_android::AndroidPrinting
 impl core::marker::Move for rustnative_android::AndroidPrinting
@@ -407,7 +407,7 @@ pub fn rustnative_android::AndroidSerial::fmt(&self, &mut core::fmt::Formatter<'
 impl core::marker::Copy for rustnative_android::AndroidSerial
 impl rustnative_core::industrial::SerialService for rustnative_android::AndroidSerial
 pub fn rustnative_android::AndroidSerial::open(&self, &str, rustnative_core::industrial::SerialSettings) -> core::result::Result<alloc::boxed::Box<dyn rustnative_core::industrial::SerialPort>, rustnative_core::contracts::ServiceError>
-pub fn rustnative_android::AndroidSerial::ports(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn rustnative_android::AndroidSerial::ports(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, rustnative_core::contracts::ServiceError>
 impl core::marker::Forget for rustnative_android::AndroidSerial
 impl core::marker::Freeze for rustnative_android::AndroidSerial
 impl core::marker::Move for rustnative_android::AndroidSerial
@@ -465,7 +465,7 @@ impl core::panic::unwind_safe::UnwindSafe for rustnative_android::AndroidSystem
 pub struct rustnative_android::AndroidWork
 impl rustnative_android::AndroidWork
 pub fn rustnative_android::AndroidWork::cancel(&str) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
-pub fn rustnative_android::AndroidWork::is_pending(&str) -> bool
+pub fn rustnative_android::AndroidWork::is_pending(&str) -> core::result::Result<bool, rustnative_core::contracts::ServiceError>
 pub fn rustnative_android::AndroidWork::is_stopped() -> bool
 pub fn rustnative_android::AndroidWork::register(&str, rustnative_android::JobHandler)
 pub fn rustnative_android::AndroidWork::schedule(&str, rustnative_core::services::hosted::WorkConstraints) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
@@ -478,7 +478,7 @@ pub fn rustnative_android::AndroidWork::fmt(&self, &mut core::fmt::Formatter<'_>
 impl core::marker::Copy for rustnative_android::AndroidWork
 impl rustnative_core::services::hosted::WorkScheduler for rustnative_android::AndroidWork
 pub fn rustnative_android::AndroidWork::cancel(&self, &str) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
-pub fn rustnative_android::AndroidWork::is_pending(&self, &str) -> bool
+pub fn rustnative_android::AndroidWork::is_pending(&self, &str) -> core::result::Result<bool, rustnative_core::contracts::ServiceError>
 pub fn rustnative_android::AndroidWork::schedule(&self, &str, rustnative_core::services::hosted::WorkConstraints) -> core::result::Result<(), rustnative_core::contracts::ServiceError>
 impl core::marker::Forget for rustnative_android::AndroidWork
 impl core::marker::Freeze for rustnative_android::AndroidWork

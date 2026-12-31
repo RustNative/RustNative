@@ -217,7 +217,7 @@ pub fn rustnative_durable::edge::KvBackend::finish_alarm<'life0, 'life1, 'async_
 pub fn rustnative_durable::edge::KvBackend::note<'life0, 'life1, 'life2, 'life3, 'async_trait>(&'life0 self, &'life1 str, &'life2 str, core::option::Option<&'life3 str>) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, 'life3: 'async_trait
 pub fn rustnative_durable::edge::KvBackend::noted<'life0, 'life1, 'life2, 'async_trait>(&'life0 self, &'life1 str, &'life2 str) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<core::option::Option<alloc::string::String>, rustnative_durable::actor::StorageError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait
 pub fn rustnative_durable::edge::answer<A>(&alloc::rcs::arc::Arc<dyn rustnative_durable::edge::AlarmClock>, &str, &rustnative_durable::edge::EdgeRequest<'_>, &rustnative_durable::edge::Authorize) -> rustnative_durable::edge::EdgeAnswer where A: rustnative_durable::actor::Actor, <A as rustnative_durable::actor::Actor>::Message: serde_core::de::DeserializeOwned, <A as rustnative_durable::actor::Actor>::Reply: serde_core::ser::Serialize
-pub type rustnative_durable::edge::Authorize = dyn core::ops::function::Fn(&str, core::option::Option<&str>) -> bool
+pub type rustnative_durable::edge::Authorize = dyn core::ops::function::Fn(&str, core::option::Option<&str>) -> core::result::Result<bool, rustnative_core::error::AppError>
 pub mod rustnative_durable::events
 pub struct rustnative_durable::events::BatchResult
 pub rustnative_durable::events::BatchResult::failed: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
@@ -329,7 +329,7 @@ impl core::marker::Unpin for rustnative_durable::operations::RemoteError
 impl core::marker::UnsafeUnpin for rustnative_durable::operations::RemoteError
 impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::operations::RemoteError
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::operations::RemoteError
-pub enum rustnative_durable::operations::RemoteState
+#[non_exhaustive] pub enum rustnative_durable::operations::RemoteState
 pub rustnative_durable::operations::RemoteState::Cancelled
 pub rustnative_durable::operations::RemoteState::Failed
 pub rustnative_durable::operations::RemoteState::Failed::error: alloc::string::String
@@ -398,10 +398,10 @@ impl core::marker::Unpin for rustnative_durable::operations::Reporter
 impl core::marker::UnsafeUnpin for rustnative_durable::operations::Reporter
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::operations::Reporter
 impl core::panic::unwind_safe::UnwindSafe for rustnative_durable::operations::Reporter
-pub async fn rustnative_durable::operations::cancel(&dyn rustnative_core::contracts::HttpService, &str, &str, &[(&str, &str)]) -> core::result::Result<(), rustnative_durable::operations::RemoteError>
-pub async fn rustnative_durable::operations::follow(&dyn rustnative_core::contracts::HttpService, &str, &str, &[(&str, &str)], core::time::Duration, impl core::ops::function::FnMut(&rustnative_durable::operations::RemoteState)) -> core::result::Result<rustnative_durable::operations::RemoteState, rustnative_durable::operations::RemoteError>
+pub async fn rustnative_durable::operations::cancel(&dyn rustnative_core::contracts::HttpService, &str, &str, impl core::convert::Into<rustnative_core::contracts::caller::CallerHeaders>) -> core::result::Result<(), rustnative_durable::operations::RemoteError>
+pub async fn rustnative_durable::operations::follow(&dyn rustnative_core::contracts::HttpService, &str, &str, impl core::convert::Into<rustnative_core::contracts::caller::CallerHeaders>, core::time::Duration, impl core::ops::function::FnMut(&rustnative_durable::operations::RemoteState)) -> core::result::Result<rustnative_durable::operations::RemoteState, rustnative_durable::operations::RemoteError>
 pub mod rustnative_durable::supervise
-pub enum rustnative_durable::supervise::WorkerEvent
+#[non_exhaustive] pub enum rustnative_durable::supervise::WorkerEvent
 pub rustnative_durable::supervise::WorkerEvent::Failed(rustnative_core::error::AppError)
 pub rustnative_durable::supervise::WorkerEvent::Finished
 pub rustnative_durable::supervise::WorkerEvent::GaveUp
@@ -446,7 +446,7 @@ impl core::marker::Unpin for rustnative_durable::workflow::Signalled
 impl core::marker::UnsafeUnpin for rustnative_durable::workflow::Signalled
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::workflow::Signalled
 impl core::panic::unwind_safe::UnwindSafe for rustnative_durable::workflow::Signalled
-pub enum rustnative_durable::workflow::Status
+#[non_exhaustive] pub enum rustnative_durable::workflow::Status
 pub rustnative_durable::workflow::Status::Compensating(alloc::string::String)
 pub rustnative_durable::workflow::Status::Completed(alloc::string::String)
 pub rustnative_durable::workflow::Status::Failed(alloc::string::String)
@@ -469,7 +469,7 @@ impl core::marker::Unpin for rustnative_durable::workflow::Status
 impl core::marker::UnsafeUnpin for rustnative_durable::workflow::Status
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::workflow::Status
 impl core::panic::unwind_safe::UnwindSafe for rustnative_durable::workflow::Status
-pub enum rustnative_durable::workflow::WorkflowError
+#[non_exhaustive] pub enum rustnative_durable::workflow::WorkflowError
 pub rustnative_durable::workflow::WorkflowError::Divergence
 pub rustnative_durable::workflow::WorkflowError::Divergence::position: u64
 pub rustnative_durable::workflow::WorkflowError::Divergence::recorded: alloc::string::String
@@ -622,7 +622,7 @@ impl core::marker::Unpin for rustnative_durable::operations::RemoteError
 impl core::marker::UnsafeUnpin for rustnative_durable::operations::RemoteError
 impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::operations::RemoteError
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::operations::RemoteError
-pub enum rustnative_durable::RemoteState
+#[non_exhaustive] pub enum rustnative_durable::RemoteState
 pub rustnative_durable::RemoteState::Cancelled
 pub rustnative_durable::RemoteState::Failed
 pub rustnative_durable::RemoteState::Failed::error: alloc::string::String
@@ -675,7 +675,7 @@ impl core::marker::Unpin for rustnative_durable::workflow::Signalled
 impl core::marker::UnsafeUnpin for rustnative_durable::workflow::Signalled
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::workflow::Signalled
 impl core::panic::unwind_safe::UnwindSafe for rustnative_durable::workflow::Signalled
-pub enum rustnative_durable::Status
+#[non_exhaustive] pub enum rustnative_durable::Status
 pub rustnative_durable::Status::Compensating(alloc::string::String)
 pub rustnative_durable::Status::Completed(alloc::string::String)
 pub rustnative_durable::Status::Failed(alloc::string::String)
@@ -698,7 +698,7 @@ impl core::marker::Unpin for rustnative_durable::workflow::Status
 impl core::marker::UnsafeUnpin for rustnative_durable::workflow::Status
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::workflow::Status
 impl core::panic::unwind_safe::UnwindSafe for rustnative_durable::workflow::Status
-pub enum rustnative_durable::WorkerEvent
+#[non_exhaustive] pub enum rustnative_durable::WorkerEvent
 pub rustnative_durable::WorkerEvent::Failed(rustnative_core::error::AppError)
 pub rustnative_durable::WorkerEvent::Finished
 pub rustnative_durable::WorkerEvent::GaveUp
@@ -720,7 +720,7 @@ impl core::marker::Unpin for rustnative_durable::supervise::WorkerEvent
 impl core::marker::UnsafeUnpin for rustnative_durable::supervise::WorkerEvent
 impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_durable::supervise::WorkerEvent
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_durable::supervise::WorkerEvent
-pub enum rustnative_durable::WorkflowError
+#[non_exhaustive] pub enum rustnative_durable::WorkflowError
 pub rustnative_durable::WorkflowError::Divergence
 pub rustnative_durable::WorkflowError::Divergence::position: u64
 pub rustnative_durable::WorkflowError::Divergence::recorded: alloc::string::String

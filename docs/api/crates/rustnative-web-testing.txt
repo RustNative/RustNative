@@ -1,5 +1,5 @@
 pub mod rustnative_web_testing
-pub enum rustnative_web_testing::Error
+#[non_exhaustive] pub enum rustnative_web_testing::Error
 pub rustnative_web_testing::Error::Io(core::io::error::Error)
 pub rustnative_web_testing::Error::Protocol(alloc::string::String)
 pub rustnative_web_testing::Error::Script(alloc::string::String)

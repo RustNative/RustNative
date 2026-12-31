@@ -224,7 +224,7 @@ pub const rustnative_observe::metrics::MAX_SERIES: usize
 pub const rustnative_observe::metrics::OVERFLOW: rustnative_observe::metrics::Label
 pub type rustnative_observe::metrics::Label = (&'static str, &'static str)
 pub mod rustnative_observe::trace
-pub enum rustnative_observe::trace::Level
+#[non_exhaustive] pub enum rustnative_observe::trace::Level
 pub rustnative_observe::trace::Level::Debug
 pub rustnative_observe::trace::Level::Error
 pub rustnative_observe::trace::Level::Info
@@ -255,7 +255,7 @@ impl core::marker::Unpin for rustnative_observe::trace::Level
 impl core::marker::UnsafeUnpin for rustnative_observe::trace::Level
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::Level
 impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::Level
-pub enum rustnative_observe::trace::SpanKind
+#[non_exhaustive] pub enum rustnative_observe::trace::SpanKind
 pub rustnative_observe::trace::SpanKind::Client
 pub rustnative_observe::trace::SpanKind::Internal
 pub rustnative_observe::trace::SpanKind::Server
@@ -492,7 +492,7 @@ impl core::marker::UnsafeUnpin for rustnative_observe::trace::Tracer
 impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::Tracer
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::Tracer
 pub const rustnative_observe::trace::MAX_TEXT: usize
-pub enum rustnative_observe::Level
+#[non_exhaustive] pub enum rustnative_observe::Level
 pub rustnative_observe::Level::Debug
 pub rustnative_observe::Level::Error
 pub rustnative_observe::Level::Info
@@ -523,7 +523,7 @@ impl core::marker::Unpin for rustnative_observe::trace::Level
 impl core::marker::UnsafeUnpin for rustnative_observe::trace::Level
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_observe::trace::Level
 impl core::panic::unwind_safe::UnwindSafe for rustnative_observe::trace::Level
-pub enum rustnative_observe::SpanKind
+#[non_exhaustive] pub enum rustnative_observe::SpanKind
 pub rustnative_observe::SpanKind::Client
 pub rustnative_observe::SpanKind::Internal
 pub rustnative_observe::SpanKind::Server

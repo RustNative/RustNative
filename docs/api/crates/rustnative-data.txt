@@ -58,7 +58,7 @@ impl core::marker::Unpin for rustnative_data::document::DocumentError
 impl core::marker::UnsafeUnpin for rustnative_data::document::DocumentError
 impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_data::document::DocumentError
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_data::document::DocumentError
-pub enum rustnative_data::document::ExternalChange
+#[non_exhaustive] pub enum rustnative_data::document::ExternalChange
 pub rustnative_data::document::ExternalChange::Deleted
 pub rustnative_data::document::ExternalChange::Modified
 pub rustnative_data::document::ExternalChange::None
@@ -174,7 +174,7 @@ pub const rustnative_data::document::TextDocument::FILE_TYPES: &'static [(&'stat
 pub fn rustnative_data::document::TextDocument::read(&[u8]) -> core::result::Result<Self, rustnative_core::error::AppError>
 pub fn rustnative_data::document::TextDocument::write(&self) -> alloc::vec::Vec<u8>
 pub mod rustnative_data::forms
-pub enum rustnative_data::forms::Kind
+#[non_exhaustive] pub enum rustnative_data::forms::Kind
 pub rustnative_data::forms::Kind::Boolean
 pub rustnative_data::forms::Kind::Integer
 pub rustnative_data::forms::Kind::Text
@@ -196,7 +196,7 @@ impl core::marker::Unpin for rustnative_data::forms::Kind
 impl core::marker::UnsafeUnpin for rustnative_data::forms::Kind
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_data::forms::Kind
 impl core::panic::unwind_safe::UnwindSafe for rustnative_data::forms::Kind
-pub enum rustnative_data::forms::NoValue
+#[non_exhaustive] pub enum rustnative_data::forms::NoValue
 pub rustnative_data::forms::NoValue::Blank(&'static str)
 pub rustnative_data::forms::NoValue::NotInSchema(&'static str)
 pub rustnative_data::forms::NoValue::OtherType(&'static str)
@@ -221,7 +221,7 @@ impl core::marker::Unpin for rustnative_data::forms::NoValue
 impl core::marker::UnsafeUnpin for rustnative_data::forms::NoValue
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_data::forms::NoValue
 impl core::panic::unwind_safe::UnwindSafe for rustnative_data::forms::NoValue
-pub enum rustnative_data::forms::Rule
+#[non_exhaustive] pub enum rustnative_data::forms::Rule
 pub rustnative_data::forms::Rule::Custom(fn(&str) -> bool, &'static str)
 pub rustnative_data::forms::Rule::Email
 pub rustnative_data::forms::Rule::MaxLength(usize)
@@ -265,7 +265,7 @@ impl core::marker::Unpin for rustnative_data::forms::Submission
 impl core::marker::UnsafeUnpin for rustnative_data::forms::Submission
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_data::forms::Submission
 impl core::panic::unwind_safe::UnwindSafe for rustnative_data::forms::Submission
-pub enum rustnative_data::forms::SubmitError
+#[non_exhaustive] pub enum rustnative_data::forms::SubmitError
 pub rustnative_data::forms::SubmitError::Constraint(alloc::string::String)
 pub rustnative_data::forms::SubmitError::Fields(rustnative_data::forms::FieldErrors)
 pub rustnative_data::forms::SubmitError::Other(alloc::string::String)
@@ -454,7 +454,7 @@ impl core::marker::Unpin for rustnative_data::forms::Valid
 impl core::marker::UnsafeUnpin for rustnative_data::forms::Valid
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_data::forms::Valid
 impl core::panic::unwind_safe::UnwindSafe for rustnative_data::forms::Valid
-pub trait rustnative_data::forms::FieldValue: core::marker::Sized
+pub trait rustnative_data::forms::FieldValue: rustnative_data::forms::sealed::Sealed + core::marker::Sized
 pub const rustnative_data::forms::FieldValue::KIND: rustnative_data::forms::Kind
 pub fn rustnative_data::forms::FieldValue::cast(&str) -> core::option::Option<Self>
 impl rustnative_data::forms::FieldValue for alloc::string::String
@@ -786,7 +786,7 @@ impl<'a, T, K> core::panic::unwind_safe::RefUnwindSafe for rustnative_data::list
 impl<'a, T, K> core::panic::unwind_safe::UnwindSafe for rustnative_data::list::Section<'a, T, K> where K: core::panic::unwind_safe::UnwindSafe, T: core::panic::unwind_safe::RefUnwindSafe
 pub fn rustnative_data::list::diff_keys<K: core::cmp::Eq + core::hash::Hash>(&[K], &[K]) -> alloc::vec::Vec<rustnative_data::list::ListChange>
 pub mod rustnative_data::machine
-pub enum rustnative_data::machine::MachineProblem
+#[non_exhaustive] pub enum rustnative_data::machine::MachineProblem
 pub rustnative_data::machine::MachineProblem::Dead
 pub rustnative_data::machine::MachineProblem::Dead::event: &'static str
 pub rustnative_data::machine::MachineProblem::Dead::from: &'static str
@@ -944,7 +944,7 @@ impl core::marker::UnsafeUnpin for rustnative_data::migrate::VersionedStore
 impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_data::migrate::VersionedStore
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_data::migrate::VersionedStore
 pub mod rustnative_data::mutation
-pub enum rustnative_data::mutation::ConflictPolicy
+#[non_exhaustive] pub enum rustnative_data::mutation::ConflictPolicy
 pub rustnative_data::mutation::ConflictPolicy::ClientWins
 pub rustnative_data::mutation::ConflictPolicy::Merge(fn(&serde_json::value::Value, core::option::Option<&serde_json::value::Value>) -> core::option::Option<serde_json::value::Value>)
 pub rustnative_data::mutation::ConflictPolicy::ServerWins
@@ -962,7 +962,7 @@ impl core::marker::Unpin for rustnative_data::mutation::ConflictPolicy
 impl core::marker::UnsafeUnpin for rustnative_data::mutation::ConflictPolicy
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_data::mutation::ConflictPolicy
 impl core::panic::unwind_safe::UnwindSafe for rustnative_data::mutation::ConflictPolicy
-pub enum rustnative_data::mutation::MutationError
+#[non_exhaustive] pub enum rustnative_data::mutation::MutationError
 pub rustnative_data::mutation::MutationError::Conflict
 pub rustnative_data::mutation::MutationError::Conflict::server: core::option::Option<serde_json::value::Value>
 pub rustnative_data::mutation::MutationError::NotSent(alloc::string::String)
@@ -1553,8 +1553,8 @@ pub fn rustnative_data::work::FixedConditions::default() -> Self
 impl core::fmt::Debug for rustnative_data::work::FixedConditions
 pub fn rustnative_data::work::FixedConditions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl rustnative_data::work::Conditions for rustnative_data::work::FixedConditions
-pub fn rustnative_data::work::FixedConditions::charging(&self) -> bool
-pub fn rustnative_data::work::FixedConditions::network(&self) -> bool
+pub fn rustnative_data::work::FixedConditions::charging(&self) -> core::result::Result<bool, rustnative_core::contracts::ServiceError>
+pub fn rustnative_data::work::FixedConditions::network(&self) -> core::result::Result<bool, rustnative_core::contracts::ServiceError>
 impl core::marker::Forget for rustnative_data::work::FixedConditions
 impl !core::marker::Freeze for rustnative_data::work::FixedConditions
 impl core::marker::Move for rustnative_data::work::FixedConditions
@@ -1565,12 +1565,12 @@ impl core::marker::UnsafeUnpin for rustnative_data::work::FixedConditions
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_data::work::FixedConditions
 impl core::panic::unwind_safe::UnwindSafe for rustnative_data::work::FixedConditions
 pub trait rustnative_data::work::Conditions: core::marker::Send + core::marker::Sync
-pub fn rustnative_data::work::Conditions::charging(&self) -> bool
-pub fn rustnative_data::work::Conditions::network(&self) -> bool
+pub fn rustnative_data::work::Conditions::charging(&self) -> core::result::Result<bool, rustnative_core::contracts::ServiceError>
+pub fn rustnative_data::work::Conditions::network(&self) -> core::result::Result<bool, rustnative_core::contracts::ServiceError>
 impl rustnative_data::work::Conditions for rustnative_data::work::FixedConditions
-pub fn rustnative_data::work::FixedConditions::charging(&self) -> bool
-pub fn rustnative_data::work::FixedConditions::network(&self) -> bool
-pub enum rustnative_data::ConflictPolicy
+pub fn rustnative_data::work::FixedConditions::charging(&self) -> core::result::Result<bool, rustnative_core::contracts::ServiceError>
+pub fn rustnative_data::work::FixedConditions::network(&self) -> core::result::Result<bool, rustnative_core::contracts::ServiceError>
+#[non_exhaustive] pub enum rustnative_data::ConflictPolicy
 pub rustnative_data::ConflictPolicy::ClientWins
 pub rustnative_data::ConflictPolicy::Merge(fn(&serde_json::value::Value, core::option::Option<&serde_json::value::Value>) -> core::option::Option<serde_json::value::Value>)
 pub rustnative_data::ConflictPolicy::ServerWins
@@ -1588,7 +1588,7 @@ impl core::marker::Unpin for rustnative_data::mutation::ConflictPolicy
 impl core::marker::UnsafeUnpin for rustnative_data::mutation::ConflictPolicy
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_data::mutation::ConflictPolicy
 impl core::panic::unwind_safe::UnwindSafe for rustnative_data::mutation::ConflictPolicy
-pub enum rustnative_data::Kind
+#[non_exhaustive] pub enum rustnative_data::Kind
 pub rustnative_data::Kind::Boolean
 pub rustnative_data::Kind::Integer
 pub rustnative_data::Kind::Text
@@ -1610,7 +1610,7 @@ impl core::marker::Unpin for rustnative_data::forms::Kind
 impl core::marker::UnsafeUnpin for rustnative_data::forms::Kind
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_data::forms::Kind
 impl core::panic::unwind_safe::UnwindSafe for rustnative_data::forms::Kind
-pub enum rustnative_data::MachineProblem
+#[non_exhaustive] pub enum rustnative_data::MachineProblem
 pub rustnative_data::MachineProblem::Dead
 pub rustnative_data::MachineProblem::Dead::event: &'static str
 pub rustnative_data::MachineProblem::Dead::from: &'static str
@@ -1637,7 +1637,7 @@ impl core::marker::Unpin for rustnative_data::machine::MachineProblem
 impl core::marker::UnsafeUnpin for rustnative_data::machine::MachineProblem
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_data::machine::MachineProblem
 impl core::panic::unwind_safe::UnwindSafe for rustnative_data::machine::MachineProblem
-pub enum rustnative_data::MutationError
+#[non_exhaustive] pub enum rustnative_data::MutationError
 pub rustnative_data::MutationError::Conflict
 pub rustnative_data::MutationError::Conflict::server: core::option::Option<serde_json::value::Value>
 pub rustnative_data::MutationError::NotSent(alloc::string::String)
@@ -1661,7 +1661,7 @@ impl core::marker::Unpin for rustnative_data::mutation::MutationError
 impl core::marker::UnsafeUnpin for rustnative_data::mutation::MutationError
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_data::mutation::MutationError
 impl core::panic::unwind_safe::UnwindSafe for rustnative_data::mutation::MutationError
-pub enum rustnative_data::NoValue
+#[non_exhaustive] pub enum rustnative_data::NoValue
 pub rustnative_data::NoValue::Blank(&'static str)
 pub rustnative_data::NoValue::NotInSchema(&'static str)
 pub rustnative_data::NoValue::OtherType(&'static str)
@@ -1761,7 +1761,7 @@ impl<T> core::marker::Unpin for rustnative_data::query::QueryState<T> where T: c
 impl<T> core::marker::UnsafeUnpin for rustnative_data::query::QueryState<T> where T: core::marker::UnsafeUnpin
 impl<T> core::panic::unwind_safe::RefUnwindSafe for rustnative_data::query::QueryState<T> where T: core::panic::unwind_safe::RefUnwindSafe
 impl<T> core::panic::unwind_safe::UnwindSafe for rustnative_data::query::QueryState<T> where T: core::panic::unwind_safe::UnwindSafe
-pub enum rustnative_data::Rule
+#[non_exhaustive] pub enum rustnative_data::Rule
 pub rustnative_data::Rule::Custom(fn(&str) -> bool, &'static str)
 pub rustnative_data::Rule::Email
 pub rustnative_data::Rule::MaxLength(usize)
@@ -1805,7 +1805,7 @@ impl core::marker::Unpin for rustnative_data::forms::Submission
 impl core::marker::UnsafeUnpin for rustnative_data::forms::Submission
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_data::forms::Submission
 impl core::panic::unwind_safe::UnwindSafe for rustnative_data::forms::Submission
-pub enum rustnative_data::SubmitError
+#[non_exhaustive] pub enum rustnative_data::SubmitError
 pub rustnative_data::SubmitError::Constraint(alloc::string::String)
 pub rustnative_data::SubmitError::Fields(rustnative_data::forms::FieldErrors)
 pub rustnative_data::SubmitError::Other(alloc::string::String)
@@ -2040,8 +2040,8 @@ pub fn rustnative_data::work::FixedConditions::default() -> Self
 impl core::fmt::Debug for rustnative_data::work::FixedConditions
 pub fn rustnative_data::work::FixedConditions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl rustnative_data::work::Conditions for rustnative_data::work::FixedConditions
-pub fn rustnative_data::work::FixedConditions::charging(&self) -> bool
-pub fn rustnative_data::work::FixedConditions::network(&self) -> bool
+pub fn rustnative_data::work::FixedConditions::charging(&self) -> core::result::Result<bool, rustnative_core::contracts::ServiceError>
+pub fn rustnative_data::work::FixedConditions::network(&self) -> core::result::Result<bool, rustnative_core::contracts::ServiceError>
 impl core::marker::Forget for rustnative_data::work::FixedConditions
 impl !core::marker::Freeze for rustnative_data::work::FixedConditions
 impl core::marker::Move for rustnative_data::work::FixedConditions
@@ -2851,12 +2851,12 @@ impl core::marker::UnsafeUnpin for rustnative_data::mutation::Waiting
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_data::mutation::Waiting
 impl core::panic::unwind_safe::UnwindSafe for rustnative_data::mutation::Waiting
 pub trait rustnative_data::Conditions: core::marker::Send + core::marker::Sync
-pub fn rustnative_data::Conditions::charging(&self) -> bool
-pub fn rustnative_data::Conditions::network(&self) -> bool
+pub fn rustnative_data::Conditions::charging(&self) -> core::result::Result<bool, rustnative_core::contracts::ServiceError>
+pub fn rustnative_data::Conditions::network(&self) -> core::result::Result<bool, rustnative_core::contracts::ServiceError>
 impl rustnative_data::work::Conditions for rustnative_data::work::FixedConditions
-pub fn rustnative_data::work::FixedConditions::charging(&self) -> bool
-pub fn rustnative_data::work::FixedConditions::network(&self) -> bool
-pub trait rustnative_data::FieldValue: core::marker::Sized
+pub fn rustnative_data::work::FixedConditions::charging(&self) -> core::result::Result<bool, rustnative_core::contracts::ServiceError>
+pub fn rustnative_data::work::FixedConditions::network(&self) -> core::result::Result<bool, rustnative_core::contracts::ServiceError>
+pub trait rustnative_data::FieldValue: rustnative_data::forms::sealed::Sealed + core::marker::Sized
 pub const rustnative_data::FieldValue::KIND: rustnative_data::forms::Kind
 pub fn rustnative_data::FieldValue::cast(&str) -> core::option::Option<Self>
 impl rustnative_data::forms::FieldValue for alloc::string::String

@@ -31,7 +31,7 @@ impl core::marker::Unpin for rustnative_sync::bus::QoS
 impl core::marker::UnsafeUnpin for rustnative_sync::bus::QoS
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::bus::QoS
 impl core::panic::unwind_safe::UnwindSafe for rustnative_sync::bus::QoS
-pub enum rustnative_sync::bus::Refused
+#[non_exhaustive] pub enum rustnative_sync::bus::Refused
 pub rustnative_sync::bus::Refused::EmptyClientId
 pub rustnative_sync::bus::Refused::TakenByAnother
 pub rustnative_sync::bus::Refused::TooManySessions
@@ -237,13 +237,13 @@ impl core::marker::Unpin for rustnative_sync::channel::LocalHub
 impl core::marker::UnsafeUnpin for rustnative_sync::channel::LocalHub
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::channel::LocalHub
 impl core::panic::unwind_safe::UnwindSafe for rustnative_sync::channel::LocalHub
-pub trait rustnative_sync::channel::Channel: core::marker::Send + core::marker::Sync
+pub trait rustnative_sync::channel::Channel: rustnative_sync::channel::sealed::Sealed + core::marker::Send + core::marker::Sync
 pub fn rustnative_sync::channel::Channel::publish(&self, &str, serde_json::value::Value) -> usize
 pub fn rustnative_sync::channel::Channel::subscribe(&self, &str) -> tokio::sync::broadcast::Receiver<serde_json::value::Value>
 impl rustnative_sync::channel::Channel for rustnative_sync::channel::LocalHub
 pub fn rustnative_sync::channel::LocalHub::publish(&self, &str, serde_json::value::Value) -> usize
 pub fn rustnative_sync::channel::LocalHub::subscribe(&self, &str) -> tokio::sync::broadcast::Receiver<serde_json::value::Value>
-pub trait rustnative_sync::channel::Presence: core::marker::Send + core::marker::Sync
+pub trait rustnative_sync::channel::Presence: rustnative_sync::channel::sealed::Sealed + core::marker::Send + core::marker::Sync
 pub fn rustnative_sync::channel::Presence::heartbeat(&self, &str, &str)
 pub fn rustnative_sync::channel::Presence::join(&self, &str, &str, serde_json::value::Value)
 pub fn rustnative_sync::channel::Presence::leave(&self, &str, &str)
@@ -590,7 +590,7 @@ impl core::marker::Unpin for rustnative_sync::device::DeviceError
 impl core::marker::UnsafeUnpin for rustnative_sync::device::DeviceError
 impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::device::DeviceError
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_sync::device::DeviceError
-pub enum rustnative_sync::device::DevicePolicy
+#[non_exhaustive] pub enum rustnative_sync::device::DevicePolicy
 pub rustnative_sync::device::DevicePolicy::DesiredWins
 pub rustnative_sync::device::DevicePolicy::LastWriterWins
 impl core::clone::Clone for rustnative_sync::device::DevicePolicy
@@ -720,7 +720,7 @@ pub fn rustnative_sync::device::encode<T: serde_core::ser::Serialize>(&rustnativ
 pub mod rustnative_sync::http
 pub struct rustnative_sync::http::HttpSync
 impl rustnative_sync::http::HttpSync
-pub fn rustnative_sync::http::HttpSync::new(alloc::rcs::arc::Arc<dyn rustnative_core::contracts::HttpService>, &str, alloc::vec::Vec<(alloc::string::String, alloc::string::String)>) -> Self
+pub fn rustnative_sync::http::HttpSync::new(alloc::rcs::arc::Arc<dyn rustnative_core::contracts::HttpService>, &str, impl core::convert::Into<rustnative_core::contracts::caller::CallerHeaders>) -> Self
 pub async fn rustnative_sync::http::HttpSync::wait(&self, &str, u64, u64) -> core::result::Result<rustnative_sync::replica::Waited, rustnative_sync::replica::SyncError>
 impl rustnative_sync::replica::SyncTransport for rustnative_sync::http::HttpSync
 pub fn rustnative_sync::http::HttpSync::pull<'life0, 'async_trait>(&'life0 self, rustnative_sync::replica::Pull) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_sync::replica::PullReply, rustnative_sync::replica::SyncError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
@@ -768,6 +768,60 @@ impl core::marker::Unpin for rustnative_sync::live::ClientFrame
 impl core::marker::UnsafeUnpin for rustnative_sync::live::ClientFrame
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::live::ClientFrame
 impl core::panic::unwind_safe::UnwindSafe for rustnative_sync::live::ClientFrame
+#[non_exhaustive] pub enum rustnative_sync::live::DrainError
+pub rustnative_sync::live::DrainError::Address
+pub rustnative_sync::live::DrainError::Unnamed
+pub rustnative_sync::live::DrainError::Unnamed::origin: alloc::string::String
+impl core::clone::Clone for rustnative_sync::live::DrainError
+pub fn rustnative_sync::live::DrainError::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_sync::live::DrainError
+impl core::cmp::PartialEq for rustnative_sync::live::DrainError
+pub fn rustnative_sync::live::DrainError::eq(&self, &Self) -> bool
+impl core::error::Error for rustnative_sync::live::DrainError
+impl core::fmt::Debug for rustnative_sync::live::DrainError
+pub fn rustnative_sync::live::DrainError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_sync::live::DrainError
+pub fn rustnative_sync::live::DrainError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rustnative_sync::live::DrainError
+impl core::marker::Forget for rustnative_sync::live::DrainError
+impl core::marker::Freeze for rustnative_sync::live::DrainError
+impl core::marker::Move for rustnative_sync::live::DrainError
+impl core::marker::Send for rustnative_sync::live::DrainError
+impl core::marker::Sync for rustnative_sync::live::DrainError
+impl core::marker::Unpin for rustnative_sync::live::DrainError
+impl core::marker::UnsafeUnpin for rustnative_sync::live::DrainError
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::live::DrainError
+impl core::panic::unwind_safe::UnwindSafe for rustnative_sync::live::DrainError
+#[non_exhaustive] pub enum rustnative_sync::live::LiveError
+pub rustnative_sync::live::LiveError::Address
+pub rustnative_sync::live::LiveError::Downgraded
+pub rustnative_sync::live::LiveError::Downgraded::host: alloc::string::String
+pub rustnative_sync::live::LiveError::NoEncryption
+pub rustnative_sync::live::LiveError::NoEncryption::host: alloc::string::String
+pub rustnative_sync::live::LiveError::PlainText
+pub rustnative_sync::live::LiveError::PlainText::host: alloc::string::String
+pub rustnative_sync::live::LiveError::Stream
+pub rustnative_sync::live::LiveError::Stream::error: alloc::rcs::arc::Arc<core::io::error::Error>
+pub rustnative_sync::live::LiveError::Stream::host: alloc::string::String
+pub rustnative_sync::live::LiveError::Unnamed
+pub rustnative_sync::live::LiveError::Unnamed::origin: alloc::string::String
+impl core::clone::Clone for rustnative_sync::live::LiveError
+pub fn rustnative_sync::live::LiveError::clone(&self) -> Self
+impl core::error::Error for rustnative_sync::live::LiveError
+pub fn rustnative_sync::live::LiveError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for rustnative_sync::live::LiveError
+pub fn rustnative_sync::live::LiveError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rustnative_sync::live::LiveError
+pub fn rustnative_sync::live::LiveError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_sync::live::LiveError
+impl core::marker::Freeze for rustnative_sync::live::LiveError
+impl core::marker::Move for rustnative_sync::live::LiveError
+impl core::marker::Send for rustnative_sync::live::LiveError
+impl core::marker::Sync for rustnative_sync::live::LiveError
+impl core::marker::Unpin for rustnative_sync::live::LiveError
+impl core::marker::UnsafeUnpin for rustnative_sync::live::LiveError
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::live::LiveError
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_sync::live::LiveError
 pub enum rustnative_sync::live::LiveImages
 impl core::fmt::Debug for rustnative_sync::live::LiveImages
 pub fn rustnative_sync::live::LiveImages::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -780,7 +834,7 @@ impl core::marker::Unpin for rustnative_sync::live::LiveImages
 impl core::marker::UnsafeUnpin for rustnative_sync::live::LiveImages
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::live::LiveImages
 impl core::panic::unwind_safe::UnwindSafe for rustnative_sync::live::LiveImages
-pub enum rustnative_sync::live::RenderMode
+#[non_exhaustive] pub enum rustnative_sync::live::RenderMode
 pub rustnative_sync::live::RenderMode::Auto
 pub rustnative_sync::live::RenderMode::ClientInteractive
 pub rustnative_sync::live::RenderMode::ServerInteractive
@@ -867,6 +921,22 @@ impl core::marker::Unpin for rustnative_sync::live::ServerFrame
 impl core::marker::UnsafeUnpin for rustnative_sync::live::ServerFrame
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::live::ServerFrame
 impl core::panic::unwind_safe::UnwindSafe for rustnative_sync::live::ServerFrame
+#[non_exhaustive] pub enum rustnative_sync::live::WhyEnded
+pub rustnative_sync::live::WhyEnded::Denied(u16)
+pub rustnative_sync::live::WhyEnded::Failed(rustnative_sync::live::LiveError)
+impl core::clone::Clone for rustnative_sync::live::WhyEnded
+pub fn rustnative_sync::live::WhyEnded::clone(&self) -> Self
+impl core::fmt::Debug for rustnative_sync::live::WhyEnded
+pub fn rustnative_sync::live::WhyEnded::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_sync::live::WhyEnded
+impl core::marker::Freeze for rustnative_sync::live::WhyEnded
+impl core::marker::Move for rustnative_sync::live::WhyEnded
+impl core::marker::Send for rustnative_sync::live::WhyEnded
+impl core::marker::Sync for rustnative_sync::live::WhyEnded
+impl core::marker::Unpin for rustnative_sync::live::WhyEnded
+impl core::marker::UnsafeUnpin for rustnative_sync::live::WhyEnded
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::live::WhyEnded
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_sync::live::WhyEnded
 pub enum rustnative_sync::live::WireComposition
 pub rustnative_sync::live::WireComposition::Cancelled
 pub rustnative_sync::live::WireComposition::Committed
@@ -1017,9 +1087,10 @@ impl core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::live::HostFact
 impl core::panic::unwind_safe::UnwindSafe for rustnative_sync::live::HostFacts
 pub struct rustnative_sync::live::LiveClient
 impl rustnative_sync::live::LiveClient
-pub fn rustnative_sync::live::LiveClient::connect(&str) -> Self
-pub fn rustnative_sync::live::LiveClient::connect_as(&str, impl core::ops::function::Fn() -> alloc::vec::Vec<(alloc::string::String, alloc::string::String)> + core::marker::Send + core::marker::Sync + 'static) -> Self
+pub fn rustnative_sync::live::LiveClient::connect(&str) -> core::result::Result<Self, rustnative_sync::live::LiveError>
+pub fn rustnative_sync::live::LiveClient::connect_as(&str, impl core::ops::function::Fn() -> alloc::vec::Vec<(alloc::string::String, alloc::string::String)> + core::marker::Send + core::marker::Sync + 'static) -> core::result::Result<Self, rustnative_sync::live::LiveError>
 pub fn rustnative_sync::live::LiveClient::denied(&self) -> core::option::Option<u16>
+pub fn rustnative_sync::live::LiveClient::failed(&self) -> core::option::Option<rustnative_sync::live::LiveError>
 pub fn rustnative_sync::live::LiveClient::is_connected(&self) -> bool
 pub fn rustnative_sync::live::LiveClient::is_outdated(&self) -> bool
 pub fn rustnative_sync::live::LiveClient::now(&self) -> (rustnative_sync::live::Seen, impl core::future::future::Future<Output = ()> + core::marker::Send + use<>)
@@ -1045,12 +1116,32 @@ impl core::marker::Unpin for rustnative_sync::live::LiveClient
 impl core::marker::UnsafeUnpin for rustnative_sync::live::LiveClient
 impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::live::LiveClient
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_sync::live::LiveClient
+pub struct rustnative_sync::live::LiveConnect
+impl rustnative_sync::live::LiveConnect
+pub fn rustnative_sync::live::LiveConnect::allow_plain_http(self) -> Self
+pub fn rustnative_sync::live::LiveConnect::connect(self) -> core::result::Result<rustnative_sync::live::LiveClient, rustnative_sync::live::LiveError>
+pub fn rustnative_sync::live::LiveConnect::instances<I: core::convert::Into<alloc::string::String>>(self, impl core::iter::traits::collect::IntoIterator<Item = I>) -> Self
+pub fn rustnative_sync::live::LiveConnect::over<S, F>(self, impl core::ops::function::Fn(alloc::string::String, u16) -> F + core::marker::Send + core::marker::Sync + 'static) -> Self where S: tokio::io::async_read::AsyncRead + tokio::io::async_write::AsyncWrite + core::marker::Send + core::marker::Unpin + 'static, F: core::future::future::Future<Output = core::io::error::Result<S>> + core::marker::Send + 'static
+pub fn rustnative_sync::live::LiveConnect::signed_in(self, impl core::ops::function::Fn() -> alloc::vec::Vec<(alloc::string::String, alloc::string::String)> + core::marker::Send + core::marker::Sync + 'static) -> Self
+pub fn rustnative_sync::live::LiveConnect::to(&str) -> Self
+impl core::fmt::Debug for rustnative_sync::live::LiveConnect
+pub fn rustnative_sync::live::LiveConnect::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for rustnative_sync::live::LiveConnect
+impl core::marker::Freeze for rustnative_sync::live::LiveConnect
+impl core::marker::Move for rustnative_sync::live::LiveConnect
+impl core::marker::Send for rustnative_sync::live::LiveConnect
+impl core::marker::Sync for rustnative_sync::live::LiveConnect
+impl core::marker::Unpin for rustnative_sync::live::LiveConnect
+impl core::marker::UnsafeUnpin for rustnative_sync::live::LiveConnect
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::live::LiveConnect
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_sync::live::LiveConnect
 pub struct rustnative_sync::live::LiveServer<A: rustnative_sync::live::LiveApp>
 impl<A: rustnative_sync::live::LiveApp> rustnative_sync::live::LiveServer<A>
 pub async fn rustnative_sync::live::LiveServer<A>::accept<S>(&self, S) where S: tokio::io::async_read::AsyncRead + tokio::io::async_write::AsyncWrite + core::marker::Unpin
 pub async fn rustnative_sync::live::LiveServer<A>::accept_from<S>(&self, S, core::net::ip_addr::IpAddr) where S: tokio::io::async_read::AsyncRead + tokio::io::async_write::AsyncWrite + core::marker::Unpin
-pub fn rustnative_sync::live::LiveServer<A>::drain(&self, &str, core::time::Duration)
+pub fn rustnative_sync::live::LiveServer<A>::drain(&self, &str, core::time::Duration) -> core::result::Result<(), rustnative_sync::live::DrainError>
 pub fn rustnative_sync::live::LiveServer<A>::drop_connections(&self)
+pub fn rustnative_sync::live::LiveServer<A>::instances<I: core::convert::Into<alloc::string::String>>(&self, impl core::iter::traits::collect::IntoIterator<Item = I>) -> core::result::Result<(), rustnative_sync::live::DrainError>
 pub fn rustnative_sync::live::LiveServer<A>::new(A, core::time::Duration) -> alloc::rcs::arc::Arc<Self>
 pub async fn rustnative_sync::live::LiveServer<A>::serve(alloc::rcs::arc::Arc<Self>, tokio::net::tcp::listener::TcpListener)
 pub fn rustnative_sync::live::LiveServer<A>::sessions(&self) -> usize
@@ -1092,6 +1183,7 @@ impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::live::RemoteV
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_sync::live::RemoteView
 #[non_exhaustive] pub struct rustnative_sync::live::Seen
 pub rustnative_sync::live::Seen::carets: alloc::rcs::arc::Arc<alloc::collections::btree::map::BTreeMap<alloc::string::String, rustnative_types::geometry::Rect>>
+pub rustnative_sync::live::Seen::ended: core::option::Option<rustnative_sync::live::WhyEnded>
 pub rustnative_sync::live::Seen::focus: (u64, core::option::Option<alloc::string::String>)
 pub rustnative_sync::live::Seen::settled: bool
 pub rustnative_sync::live::Seen::snapshot: core::option::Option<alloc::rcs::arc::Arc<serde_json::value::Value>>
@@ -1107,8 +1199,8 @@ impl core::marker::Send for rustnative_sync::live::Seen
 impl core::marker::Sync for rustnative_sync::live::Seen
 impl core::marker::Unpin for rustnative_sync::live::Seen
 impl core::marker::UnsafeUnpin for rustnative_sync::live::Seen
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::live::Seen
-impl core::panic::unwind_safe::UnwindSafe for rustnative_sync::live::Seen
+impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::live::Seen
+impl !core::panic::unwind_safe::UnwindSafe for rustnative_sync::live::Seen
 pub struct rustnative_sync::live::Subtree
 impl rustnative_core::component::Component for rustnative_sync::live::Subtree
 pub type rustnative_sync::live::Subtree::Message = rustnative_sync::live::Changed
@@ -1173,6 +1265,8 @@ pub rustnative_sync::mqtt::MqttError::LengthTooLong
 pub rustnative_sync::mqtt::MqttError::Malformed
 pub rustnative_sync::mqtt::MqttError::Malformed::offset: usize
 pub rustnative_sync::mqtt::MqttError::Malformed::what: &'static str
+pub rustnative_sync::mqtt::MqttError::PlainText
+pub rustnative_sync::mqtt::MqttError::PlainText::host: alloc::string::String
 pub rustnative_sync::mqtt::MqttError::Refused
 pub rustnative_sync::mqtt::MqttError::Refused::code: u8
 pub rustnative_sync::mqtt::MqttError::SubscriptionRefused
@@ -1200,59 +1294,6 @@ impl core::marker::Unpin for rustnative_sync::mqtt::MqttError
 impl core::marker::UnsafeUnpin for rustnative_sync::mqtt::MqttError
 impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::mqtt::MqttError
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_sync::mqtt::MqttError
-pub enum rustnative_sync::mqtt::Packet
-pub rustnative_sync::mqtt::Packet::ConnAck
-pub rustnative_sync::mqtt::Packet::ConnAck::code: u8
-pub rustnative_sync::mqtt::Packet::ConnAck::session_present: bool
-pub rustnative_sync::mqtt::Packet::Connect
-pub rustnative_sync::mqtt::Packet::Connect::clean_session: bool
-pub rustnative_sync::mqtt::Packet::Connect::client_id: alloc::string::String
-pub rustnative_sync::mqtt::Packet::Connect::keep_alive: u16
-pub rustnative_sync::mqtt::Packet::Connect::login: core::option::Option<rustnative_sync::mqtt::Login>
-pub rustnative_sync::mqtt::Packet::Connect::will: core::option::Option<rustnative_sync::bus::BusMessage>
-pub rustnative_sync::mqtt::Packet::Disconnect
-pub rustnative_sync::mqtt::Packet::PingReq
-pub rustnative_sync::mqtt::Packet::PingResp
-pub rustnative_sync::mqtt::Packet::PubAck(u16)
-pub rustnative_sync::mqtt::Packet::PubComp(u16)
-pub rustnative_sync::mqtt::Packet::PubRec(u16)
-pub rustnative_sync::mqtt::Packet::PubRel(u16)
-pub rustnative_sync::mqtt::Packet::Publish
-pub rustnative_sync::mqtt::Packet::Publish::duplicate: bool
-pub rustnative_sync::mqtt::Packet::Publish::id: core::option::Option<u16>
-pub rustnative_sync::mqtt::Packet::Publish::message: rustnative_sync::bus::BusMessage
-pub rustnative_sync::mqtt::Packet::SubAck
-pub rustnative_sync::mqtt::Packet::SubAck::granted: alloc::vec::Vec<u8>
-pub rustnative_sync::mqtt::Packet::SubAck::id: u16
-pub rustnative_sync::mqtt::Packet::Subscribe
-pub rustnative_sync::mqtt::Packet::Subscribe::filters: alloc::vec::Vec<(alloc::string::String, rustnative_sync::bus::QoS)>
-pub rustnative_sync::mqtt::Packet::Subscribe::id: u16
-pub rustnative_sync::mqtt::Packet::UnsubAck(u16)
-pub rustnative_sync::mqtt::Packet::Unsubscribe
-pub rustnative_sync::mqtt::Packet::Unsubscribe::filters: alloc::vec::Vec<alloc::string::String>
-pub rustnative_sync::mqtt::Packet::Unsubscribe::id: u16
-impl rustnative_sync::mqtt::Packet
-pub fn rustnative_sync::mqtt::Packet::decode(u8, &[u8]) -> core::result::Result<Self, rustnative_sync::mqtt::MqttError>
-pub fn rustnative_sync::mqtt::Packet::encode(&self) -> core::result::Result<alloc::vec::Vec<u8>, rustnative_sync::mqtt::MqttError>
-pub async fn rustnative_sync::mqtt::Packet::read(&mut impl tokio::io::async_read::AsyncRead + core::marker::Unpin) -> core::result::Result<Self, rustnative_sync::mqtt::MqttError>
-pub async fn rustnative_sync::mqtt::Packet::read_limited(&mut impl tokio::io::async_read::AsyncRead + core::marker::Unpin, usize) -> core::result::Result<Self, rustnative_sync::mqtt::MqttError>
-impl core::clone::Clone for rustnative_sync::mqtt::Packet
-pub fn rustnative_sync::mqtt::Packet::clone(&self) -> Self
-impl core::cmp::Eq for rustnative_sync::mqtt::Packet
-impl core::cmp::PartialEq for rustnative_sync::mqtt::Packet
-pub fn rustnative_sync::mqtt::Packet::eq(&self, &Self) -> bool
-impl core::fmt::Debug for rustnative_sync::mqtt::Packet
-pub fn rustnative_sync::mqtt::Packet::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for rustnative_sync::mqtt::Packet
-impl core::marker::Forget for rustnative_sync::mqtt::Packet
-impl core::marker::Freeze for rustnative_sync::mqtt::Packet
-impl core::marker::Move for rustnative_sync::mqtt::Packet
-impl core::marker::Send for rustnative_sync::mqtt::Packet
-impl core::marker::Sync for rustnative_sync::mqtt::Packet
-impl core::marker::Unpin for rustnative_sync::mqtt::Packet
-impl core::marker::UnsafeUnpin for rustnative_sync::mqtt::Packet
-impl core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::mqtt::Packet
-impl core::panic::unwind_safe::UnwindSafe for rustnative_sync::mqtt::Packet
 pub struct rustnative_sync::mqtt::Acl
 impl rustnative_sync::mqtt::Acl
 pub fn rustnative_sync::mqtt::Acl::new() -> Self
@@ -1260,9 +1301,9 @@ pub fn rustnative_sync::mqtt::Acl::user(self, &str, &[u8], &[&str], &[&str]) -> 
 impl core::default::Default for rustnative_sync::mqtt::Acl
 pub fn rustnative_sync::mqtt::Acl::default() -> Self
 impl rustnative_sync::mqtt::Authority for rustnative_sync::mqtt::Acl
-pub fn rustnative_sync::mqtt::Acl::authenticate(&self, &str, core::option::Option<&rustnative_sync::mqtt::Login>) -> core::option::Option<rustnative_sync::bus::Principal>
-pub fn rustnative_sync::mqtt::Acl::may_publish(&self, &rustnative_sync::bus::Principal, &str) -> bool
-pub fn rustnative_sync::mqtt::Acl::may_subscribe(&self, &rustnative_sync::bus::Principal, &str) -> bool
+pub fn rustnative_sync::mqtt::Acl::authenticate(&self, &str, core::option::Option<&rustnative_sync::mqtt::Login>) -> core::result::Result<core::option::Option<rustnative_sync::bus::Principal>, rustnative_core::error::AppError>
+pub fn rustnative_sync::mqtt::Acl::may_publish(&self, &rustnative_sync::bus::Principal, &str) -> core::result::Result<bool, rustnative_core::error::AppError>
+pub fn rustnative_sync::mqtt::Acl::may_subscribe(&self, &rustnative_sync::bus::Principal, &str) -> core::result::Result<bool, rustnative_core::error::AppError>
 impl core::marker::Forget for rustnative_sync::mqtt::Acl
 impl core::marker::Freeze for rustnative_sync::mqtt::Acl
 impl core::marker::Move for rustnative_sync::mqtt::Acl
@@ -1281,9 +1322,9 @@ impl core::fmt::Debug for rustnative_sync::mqtt::Anonymous
 pub fn rustnative_sync::mqtt::Anonymous::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for rustnative_sync::mqtt::Anonymous
 impl rustnative_sync::mqtt::Authority for rustnative_sync::mqtt::Anonymous
-pub fn rustnative_sync::mqtt::Anonymous::authenticate(&self, &str, core::option::Option<&rustnative_sync::mqtt::Login>) -> core::option::Option<rustnative_sync::bus::Principal>
-pub fn rustnative_sync::mqtt::Anonymous::may_publish(&self, &rustnative_sync::bus::Principal, &str) -> bool
-pub fn rustnative_sync::mqtt::Anonymous::may_subscribe(&self, &rustnative_sync::bus::Principal, &str) -> bool
+pub fn rustnative_sync::mqtt::Anonymous::authenticate(&self, &str, core::option::Option<&rustnative_sync::mqtt::Login>) -> core::result::Result<core::option::Option<rustnative_sync::bus::Principal>, rustnative_core::error::AppError>
+pub fn rustnative_sync::mqtt::Anonymous::may_publish(&self, &rustnative_sync::bus::Principal, &str) -> core::result::Result<bool, rustnative_core::error::AppError>
+pub fn rustnative_sync::mqtt::Anonymous::may_subscribe(&self, &rustnative_sync::bus::Principal, &str) -> core::result::Result<bool, rustnative_core::error::AppError>
 impl core::marker::Forget for rustnative_sync::mqtt::Anonymous
 impl core::marker::Freeze for rustnative_sync::mqtt::Anonymous
 impl core::marker::Move for rustnative_sync::mqtt::Anonymous
@@ -1352,6 +1393,7 @@ impl core::marker::UnsafeUnpin for rustnative_sync::mqtt::MqttClient
 impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::mqtt::MqttClient
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_sync::mqtt::MqttClient
 pub struct rustnative_sync::mqtt::MqttClientOptions
+pub rustnative_sync::mqtt::MqttClientOptions::allow_plain_http: bool
 pub rustnative_sync::mqtt::MqttClientOptions::login: core::option::Option<rustnative_sync::mqtt::Login>
 pub rustnative_sync::mqtt::MqttClientOptions::max_packet_size: usize
 impl core::clone::Clone for rustnative_sync::mqtt::MqttClientOptions
@@ -1422,19 +1464,19 @@ impl !core::panic::unwind_safe::UnwindSafe for rustnative_sync::mqtt::MqttServer
 pub const rustnative_sync::mqtt::DEFAULT_MAX_PACKET_SIZE: usize
 pub const rustnative_sync::mqtt::MAX_REMAINING_LENGTH: usize
 pub trait rustnative_sync::mqtt::Authority: core::marker::Send + core::marker::Sync + 'static
-pub fn rustnative_sync::mqtt::Authority::authenticate(&self, &str, core::option::Option<&rustnative_sync::mqtt::Login>) -> core::option::Option<rustnative_sync::bus::Principal>
-pub fn rustnative_sync::mqtt::Authority::may_publish(&self, &rustnative_sync::bus::Principal, &str) -> bool
-pub fn rustnative_sync::mqtt::Authority::may_subscribe(&self, &rustnative_sync::bus::Principal, &str) -> bool
+pub fn rustnative_sync::mqtt::Authority::authenticate(&self, &str, core::option::Option<&rustnative_sync::mqtt::Login>) -> core::result::Result<core::option::Option<rustnative_sync::bus::Principal>, rustnative_core::error::AppError>
+pub fn rustnative_sync::mqtt::Authority::may_publish(&self, &rustnative_sync::bus::Principal, &str) -> core::result::Result<bool, rustnative_core::error::AppError>
+pub fn rustnative_sync::mqtt::Authority::may_subscribe(&self, &rustnative_sync::bus::Principal, &str) -> core::result::Result<bool, rustnative_core::error::AppError>
 impl rustnative_sync::mqtt::Authority for rustnative_sync::mqtt::Acl
-pub fn rustnative_sync::mqtt::Acl::authenticate(&self, &str, core::option::Option<&rustnative_sync::mqtt::Login>) -> core::option::Option<rustnative_sync::bus::Principal>
-pub fn rustnative_sync::mqtt::Acl::may_publish(&self, &rustnative_sync::bus::Principal, &str) -> bool
-pub fn rustnative_sync::mqtt::Acl::may_subscribe(&self, &rustnative_sync::bus::Principal, &str) -> bool
+pub fn rustnative_sync::mqtt::Acl::authenticate(&self, &str, core::option::Option<&rustnative_sync::mqtt::Login>) -> core::result::Result<core::option::Option<rustnative_sync::bus::Principal>, rustnative_core::error::AppError>
+pub fn rustnative_sync::mqtt::Acl::may_publish(&self, &rustnative_sync::bus::Principal, &str) -> core::result::Result<bool, rustnative_core::error::AppError>
+pub fn rustnative_sync::mqtt::Acl::may_subscribe(&self, &rustnative_sync::bus::Principal, &str) -> core::result::Result<bool, rustnative_core::error::AppError>
 impl rustnative_sync::mqtt::Authority for rustnative_sync::mqtt::Anonymous
-pub fn rustnative_sync::mqtt::Anonymous::authenticate(&self, &str, core::option::Option<&rustnative_sync::mqtt::Login>) -> core::option::Option<rustnative_sync::bus::Principal>
-pub fn rustnative_sync::mqtt::Anonymous::may_publish(&self, &rustnative_sync::bus::Principal, &str) -> bool
-pub fn rustnative_sync::mqtt::Anonymous::may_subscribe(&self, &rustnative_sync::bus::Principal, &str) -> bool
+pub fn rustnative_sync::mqtt::Anonymous::authenticate(&self, &str, core::option::Option<&rustnative_sync::mqtt::Login>) -> core::result::Result<core::option::Option<rustnative_sync::bus::Principal>, rustnative_core::error::AppError>
+pub fn rustnative_sync::mqtt::Anonymous::may_publish(&self, &rustnative_sync::bus::Principal, &str) -> core::result::Result<bool, rustnative_core::error::AppError>
+pub fn rustnative_sync::mqtt::Anonymous::may_subscribe(&self, &rustnative_sync::bus::Principal, &str) -> core::result::Result<bool, rustnative_core::error::AppError>
 pub mod rustnative_sync::replica
-pub enum rustnative_sync::replica::Access
+#[non_exhaustive] pub enum rustnative_sync::replica::Access
 pub rustnative_sync::replica::Access::Everyone
 pub rustnative_sync::replica::Access::Owner
 pub rustnative_sync::replica::Access::Rule(rustnative_sync::replica::AccessRule)
@@ -1451,7 +1493,7 @@ impl core::marker::Unpin for rustnative_sync::replica::Access
 impl core::marker::UnsafeUnpin for rustnative_sync::replica::Access
 impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::replica::Access
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_sync::replica::Access
-pub enum rustnative_sync::replica::ConflictPolicy
+#[non_exhaustive] pub enum rustnative_sync::replica::ConflictPolicy
 pub rustnative_sync::replica::ConflictPolicy::LastWriterWins
 pub rustnative_sync::replica::ConflictPolicy::Merge(rustnative_sync::replica::MergeFn)
 pub rustnative_sync::replica::ConflictPolicy::ServerAuthority
@@ -1489,7 +1531,7 @@ impl core::marker::Unpin for rustnative_sync::replica::Operation
 impl core::marker::UnsafeUnpin for rustnative_sync::replica::Operation
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::replica::Operation
 impl core::panic::unwind_safe::UnwindSafe for rustnative_sync::replica::Operation
-pub enum rustnative_sync::replica::PullReply
+#[non_exhaustive] pub enum rustnative_sync::replica::PullReply
 pub rustnative_sync::replica::PullReply::Changes
 pub rustnative_sync::replica::PullReply::Changes::changes: alloc::vec::Vec<rustnative_sync::replica::Change>
 pub rustnative_sync::replica::PullReply::Changes::cursor: u64
@@ -1518,7 +1560,7 @@ impl core::marker::Unpin for rustnative_sync::replica::PullReply
 impl core::marker::UnsafeUnpin for rustnative_sync::replica::PullReply
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::replica::PullReply
 impl core::panic::unwind_safe::UnwindSafe for rustnative_sync::replica::PullReply
-pub enum rustnative_sync::replica::SyncError
+#[non_exhaustive] pub enum rustnative_sync::replica::SyncError
 pub rustnative_sync::replica::SyncError::AnotherOwner
 pub rustnative_sync::replica::SyncError::Decode(alloc::string::String)
 pub rustnative_sync::replica::SyncError::NeedsUpgrade(u32)
@@ -1546,7 +1588,7 @@ impl core::marker::Unpin for rustnative_sync::replica::SyncError
 impl core::marker::UnsafeUnpin for rustnative_sync::replica::SyncError
 impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::replica::SyncError
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_sync::replica::SyncError
-pub enum rustnative_sync::replica::Wrote<T>
+#[non_exhaustive] pub enum rustnative_sync::replica::Wrote<T>
 pub rustnative_sync::replica::Wrote::Deletion
 pub rustnative_sync::replica::Wrote::Record(T)
 pub rustnative_sync::replica::Wrote::Unreadable
@@ -1876,7 +1918,7 @@ pub fn rustnative_sync::replica::InMemory::pull<'life0, 'async_trait>(&'life0 se
 pub fn rustnative_sync::replica::InMemory::push<'life0, 'async_trait>(&'life0 self, rustnative_sync::replica::Push) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<rustnative_sync::replica::PushReply, rustnative_sync::replica::SyncError>> + core::marker::Send + 'async_trait)>> where Self: 'async_trait, 'life0: 'async_trait
 pub type rustnative_sync::replica::AccessRule = alloc::rcs::arc::Arc<(dyn core::ops::function::Fn(&str, &str, rustnative_sync::replica::Operation) -> bool + core::marker::Send + core::marker::Sync)>
 pub type rustnative_sync::replica::MergeFn = alloc::rcs::arc::Arc<(dyn core::ops::function::Fn(&serde_json::value::Value, &serde_json::value::Value) -> serde_json::value::Value + core::marker::Send + core::marker::Sync)>
-pub enum rustnative_sync::Access
+#[non_exhaustive] pub enum rustnative_sync::Access
 pub rustnative_sync::Access::Everyone
 pub rustnative_sync::Access::Owner
 pub rustnative_sync::Access::Rule(rustnative_sync::replica::AccessRule)
@@ -1893,7 +1935,7 @@ impl core::marker::Unpin for rustnative_sync::replica::Access
 impl core::marker::UnsafeUnpin for rustnative_sync::replica::Access
 impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::replica::Access
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_sync::replica::Access
-pub enum rustnative_sync::ConflictPolicy
+#[non_exhaustive] pub enum rustnative_sync::ConflictPolicy
 pub rustnative_sync::ConflictPolicy::LastWriterWins
 pub rustnative_sync::ConflictPolicy::Merge(rustnative_sync::replica::MergeFn)
 pub rustnative_sync::ConflictPolicy::ServerAuthority
@@ -1931,7 +1973,7 @@ impl core::marker::Unpin for rustnative_sync::replica::Operation
 impl core::marker::UnsafeUnpin for rustnative_sync::replica::Operation
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::replica::Operation
 impl core::panic::unwind_safe::UnwindSafe for rustnative_sync::replica::Operation
-pub enum rustnative_sync::PullReply
+#[non_exhaustive] pub enum rustnative_sync::PullReply
 pub rustnative_sync::PullReply::Changes
 pub rustnative_sync::PullReply::Changes::changes: alloc::vec::Vec<rustnative_sync::replica::Change>
 pub rustnative_sync::PullReply::Changes::cursor: u64
@@ -1960,7 +2002,7 @@ impl core::marker::Unpin for rustnative_sync::replica::PullReply
 impl core::marker::UnsafeUnpin for rustnative_sync::replica::PullReply
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::replica::PullReply
 impl core::panic::unwind_safe::UnwindSafe for rustnative_sync::replica::PullReply
-pub enum rustnative_sync::SyncError
+#[non_exhaustive] pub enum rustnative_sync::SyncError
 pub rustnative_sync::SyncError::AnotherOwner
 pub rustnative_sync::SyncError::Decode(alloc::string::String)
 pub rustnative_sync::SyncError::NeedsUpgrade(u32)
@@ -1988,7 +2030,7 @@ impl core::marker::Unpin for rustnative_sync::replica::SyncError
 impl core::marker::UnsafeUnpin for rustnative_sync::replica::SyncError
 impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::replica::SyncError
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_sync::replica::SyncError
-pub enum rustnative_sync::Wrote<T>
+#[non_exhaustive] pub enum rustnative_sync::Wrote<T>
 pub rustnative_sync::Wrote::Deletion
 pub rustnative_sync::Wrote::Record(T)
 pub rustnative_sync::Wrote::Unreadable
@@ -2589,7 +2631,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for rustnative_sync::replica::Waite
 impl core::panic::unwind_safe::UnwindSafe for rustnative_sync::replica::Waited
 pub const rustnative_sync::PAGE: usize
 pub const rustnative_sync::PAGE_BYTES: usize
-pub trait rustnative_sync::Channel: core::marker::Send + core::marker::Sync
+pub trait rustnative_sync::Channel: rustnative_sync::channel::sealed::Sealed + core::marker::Send + core::marker::Sync
 pub fn rustnative_sync::Channel::publish(&self, &str, serde_json::value::Value) -> usize
 pub fn rustnative_sync::Channel::subscribe(&self, &str) -> tokio::sync::broadcast::Receiver<serde_json::value::Value>
 impl rustnative_sync::channel::Channel for rustnative_sync::channel::LocalHub
@@ -2609,7 +2651,7 @@ impl<T: core::clone::Clone> rustnative_sync::crdt::Crdt for rustnative_sync::crd
 pub fn rustnative_sync::crdt::Rga<T>::merge(&mut self, &Self)
 impl<T: core::cmp::Ord + core::clone::Clone> rustnative_sync::crdt::Crdt for rustnative_sync::crdt::OrSet<T>
 pub fn rustnative_sync::crdt::OrSet<T>::merge(&mut self, &Self)
-pub trait rustnative_sync::Presence: core::marker::Send + core::marker::Sync
+pub trait rustnative_sync::Presence: rustnative_sync::channel::sealed::Sealed + core::marker::Send + core::marker::Sync
 pub fn rustnative_sync::Presence::heartbeat(&self, &str, &str)
 pub fn rustnative_sync::Presence::join(&self, &str, &str, serde_json::value::Value)
 pub fn rustnative_sync::Presence::leave(&self, &str, &str)
