@@ -339,6 +339,9 @@ struct Images {
 impl HttpService for Images {
     async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ServiceError> {
         self.fetched.lock().push(request.url().to_owned());
+        if request.url().contains("/refused/") {
+            return Ok(HttpResponse::new(403, vec![], vec![]));
+        }
         let name = request.url().rsplit('/').next().unwrap();
         let body = if name == "wide" { ppm(8193, 1, 9) } else { ppm(2, 2, name.parse().unwrap()) };
         // `https://img/no-store/7`, say.
@@ -464,6 +467,14 @@ fn cache_files(directory: &Path) -> Vec<PathBuf> {
         .collect::<Vec<_>>();
     files.sort();
     files
+}
+
+#[test]
+fn a_refused_image_is_named_by_its_host_alone() {
+    // A signed URL carries its token, in the query or in the path.
+    let mut screen = Screen::new(|loader| loader);
+    let shown = screen.show(&[("https://img/refused/zq-1?token=zq-2#zq-3", None)]);
+    assert_eq!(shown, ["failed: img answered 403 for an image"]);
 }
 
 #[test]

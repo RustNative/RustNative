@@ -50,6 +50,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
+use rustnative_core::services::origin;
 use rustnative_core::{AppError, ComponentContext, HttpRequest, HttpService, ImageData};
 
 use crate::http::no_store;
@@ -571,7 +572,10 @@ impl ImageLoader {
                 }
                 let response = http.execute(HttpRequest::get(url.clone())).await?;
                 if response.status() != 200 {
-                    return Err(QueryError::fatal(format!("{url} answered {}", response.status())));
+                    // Not the whole URL, which may be signed: the error is shown.
+                    let server = origin(&url).map_or_else(|| "a server".to_owned(), |(_, host, _)| host);
+                    let status = response.status();
+                    return Err(QueryError::fatal(format!("{server} answered {status} for an image")));
                 }
                 let bytes = response.body_bytes();
                 let image = decode(bytes).map_err(|error| QueryError::fatal(error.to_string()))?;
