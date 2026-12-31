@@ -245,8 +245,8 @@ async fn an_edit_after_a_restart_is_later_than_what_the_replica_holds() {
     let report = again.sync(&link).await.unwrap();
     assert_eq!((report.sent, report.refused), (1, 0), "{report:?}");
 
-    // A write that waits counts as well: here the device's own clock was set
-    // back by 30 s between two runs, and the other device has read the first.
+    // Its own write counts as well (it is among the records while it waits):
+    // here the device's clock was set back by 30 s between two runs.
     let mut before = SyncedCollection::<Note>::new(clock(3, 30));
     before.put(&note("n2", "first")).unwrap();
     let held = before.snapshot().unwrap();

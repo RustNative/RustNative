@@ -363,6 +363,47 @@ async fn a_reading_that_is_cut_off_goes_on_from_there_and_leaves_no_mix() {
     }
 }
 
+// Second pass 3: after a restart in the middle of a reading, the clock never
+// heard of the pages read before it, and an edit of what was on them lost.
+#[tokio::test]
+async fn an_edit_after_a_restart_is_later_than_what_a_cut_off_reading_had() {
+    let time = rustnative_core::ManualClock::new();
+    let now = std::time::Duration::from_secs(1_700_000_000);
+    let clock = |id, ahead| {
+        let zero = now + std::time::Duration::from_secs(ahead);
+        Arc::new(HlcClock::with_clock(id, Arc::new(time.clone()), zero))
+    };
+    let new_server = || {
+        let server =
+            SyncServer::new().with_clock(HlcClock::with_clock(0, Arc::new(time.clone()), now));
+        let server = server.collection::<Note>(ConflictPolicy::LastWriterWins, 1, Access::Owner);
+        InMemory::new(Arc::new(Mutex::new(server)), "ada")
+    };
+    let mut phone = SyncedCollection::<Note>::new(clock(1, 0));
+    phone.sync(&new_server()).await.unwrap();
+
+    // Another server: its first page is of a tablet 40 s ahead, and its last
+    // one, which arrives after the restart, of a device that is not.
+    let link = new_server();
+    let mut tablet = SyncedCollection::<Note>::new(clock(2, 40));
+    for index in 0..PAGE {
+        tablet.put(&note(&format!("n{index:04}"), "on the tablet")).unwrap();
+    }
+    assert_eq!(tablet.sync(&link).await.unwrap().sent, PAGE);
+    let mut laptop = SyncedCollection::<Note>::new(clock(3, 0));
+    laptop.put(&note("z", "on the laptop")).unwrap();
+    assert_eq!(laptop.sync(&link).await.unwrap().sent, 1);
+
+    let breaking = Breaking::after(link, 1);
+    assert!(phone.sync(&breaking).await.is_err(), "the second page does not come");
+    let mut again = SyncedCollection::<Note>::new(clock(1, 0));
+    again.restore_unowned(phone.snapshot().unwrap()).unwrap();
+    again.sync(&breaking.link).await.unwrap();
+    again.put(&note("n0000", "on the phone, after it")).unwrap();
+    let report = again.sync(&breaking.link).await.unwrap();
+    assert_eq!((report.sent, report.refused), (1, 0), "{report:?}");
+}
+
 // L9-F28: a first sync has nothing to mix the pages with.
 #[tokio::test]
 async fn a_first_sync_shows_each_page_as_it_arrives_and_says_that_more_are_missing() {
