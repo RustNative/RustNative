@@ -301,6 +301,7 @@ pub const PARTS: &[Part] = &[
                 &[Code("KeyCode::Tab")],
                 "Tab arrives at no component on Android, and leaves a field of several lines on GTK",
             ),
+            ask("on Android Tab passes by a control that is not `focusable`, as it does elsewhere"),
             ask("on Android a key that a shortcut or a dialog took is taken until it is up"),
             ask("on Windows a field of several lines gives and takes `\\n`"),
         ],

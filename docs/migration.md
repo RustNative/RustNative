@@ -369,6 +369,9 @@ The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
   wrote a tab. A shortcut on Tab works as before.
 - **A tab bar on Android** tells `FocusGained` and `FocusLost`, and Tab stops there
   once instead of at each tab.
+- **A button or another control that is not `focusable`** is no stop of Tab on
+  Android any more, as on the other hosts. `AccessibilityInfo::new` starts as not
+  focusable: add `.focusable(true)` where a keyboard is to reach it.
 - **On Android, a key that a shortcut or a dialog took** is taken until it is up:
   no view hears its repeats or its release.
 - **On Windows, a field of several lines** gives and takes `\n`, where what was

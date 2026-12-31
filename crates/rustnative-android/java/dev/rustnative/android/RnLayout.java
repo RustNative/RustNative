@@ -230,7 +230,7 @@ public class RnLayout extends ViewGroup {
     public View focusSearch(View focused, int direction) {
         if (root && (direction == FOCUS_FORWARD || direction == FOCUS_BACKWARD)) {
             List<View> stops = new ArrayList<>();
-            addStops(this, stops);
+            addStops(this, focused, stops);
             int count = stops.size();
             int at = focused == null ? -1 : stops.indexOf(focused);
             boolean forward = direction == FOCUS_FORWARD;
@@ -279,15 +279,39 @@ public class RnLayout extends ViewGroup {
         return scrolled;
     }
 
-    /** Adds what can take focus at or under {@code view}, in tree order. */
-    private static void addStops(View view, List<View> stops) {
+    /** Whether Tab passes {@code view} by, for its node takes no focus. */
+    private static boolean isPassed(View view, View focused) {
+        return view != focused && !(view instanceof ViewGroup) && !RnAccess.isStop(view);
+    }
+
+    /** What a host's screen asks for as Tab goes on from here, or comes here. */
+    @Override
+    public void addFocusables(ArrayList<View> views, int direction, int mode) {
+        int from = views.size();
+        super.addFocusables(views, direction, mode);
+        if (root && (direction == FOCUS_FORWARD || direction == FOCUS_BACKWARD)) {
+            View focused = findFocus();
+            for (int i = views.size() - 1; i >= from; i--) {
+                if (isPassed(views.get(i), focused)) {
+                    views.remove(i);
+                }
+            }
+        }
+    }
+
+    /**
+     * Adds what Tab stops at, at or under {@code view}, in tree order. What
+     * has the focus is one, to go on from, though its node takes none: a row
+     * that is no longer its list's current one, say.
+     */
+    private static void addStops(View view, View focused, List<View> stops) {
         if (view.getVisibility() != VISIBLE) {
             return;
         }
         if (view instanceof RnTabs) {
             View tab = ((RnTabs) view).stop();
             if (tab != null) {
-                addStops(tab, stops);
+                addStops(tab, focused, stops);
             }
             return;
         }
@@ -295,6 +319,7 @@ public class RnLayout extends ViewGroup {
             && view.getHeight() > 0;
         int descendants = view instanceof ViewGroup
             ? ((ViewGroup) view).getDescendantFocusability() : FOCUS_BLOCK_DESCENDANTS;
+        stop &= !isPassed(view, focused);
         if (stop && descendants != FOCUS_AFTER_DESCENDANTS) {
             stops.add(view);
         }
@@ -304,7 +329,7 @@ public class RnLayout extends ViewGroup {
         int before = stops.size();
         ViewGroup group = (ViewGroup) view;
         for (int i = 0; i < group.getChildCount(); i++) {
-            addStops(group.getChildAt(i), stops);
+            addStops(group.getChildAt(i), focused, stops);
         }
         if (stop && descendants == FOCUS_AFTER_DESCENDANTS && stops.size() == before) {
             stops.add(view);

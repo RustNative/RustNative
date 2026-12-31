@@ -470,6 +470,10 @@ const TESTS: &[(&str, Test)] = &[
     ("realization::a_list_of_ten_thousand_items_is_handed_over", realization::a_list_of_ten_thousand_items_is_handed_over),
     ("input::tab_follows_the_tree_and_not_the_screen", input::tab_follows_the_tree_and_not_the_screen),
     (
+        "input::tab_stops_at_the_current_row_and_all_can_be_pressed",
+        input::tab_stops_at_the_current_row_and_all_can_be_pressed,
+    ),
+    (
         "input::a_tab_bar_is_one_stop_and_the_arrows_go_along_it",
         input::a_tab_bar_is_one_stop_and_the_arrows_go_along_it,
     ),

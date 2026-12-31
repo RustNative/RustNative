@@ -392,6 +392,103 @@ pub(super) fn tab_follows_the_tree_and_not_the_screen(instrumentation: &Instrume
     assert_eq!(order, ["a1", "a2", "b1", "b2", "a1"].map(Some));
 }
 
+/// Rows between two buttons of which only the current one takes the focus, and
+/// what its component hears. A click makes a row the current one.
+struct Rows {
+    current: usize,
+    seen: Vec<String>,
+}
+
+impl Component for Rows {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { current: 0, seen: Vec::new() }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let row = |at: usize| {
+            let key = format!("row-{at}");
+            let info = AccessibilityInfo::new(AccessibilityRole::ListItem).name(&key);
+            Node::button(&key, &key).with_accessibility(info.focusable(at == self.current))
+        };
+        let list = AccessibilityInfo::new(AccessibilityRole::List).name("Rows");
+        Node::column(
+            "root",
+            [
+                Node::button("before", "Before"),
+                Node::column("list", (0..3).map(row)).with_accessibility(list),
+                Node::button("after", "After"),
+                Node::label("seen", self.seen.join(" ")),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        let (sign, target) = match event {
+            Event::FocusGained { target } => ("+", target),
+            Event::Click { target } => ("!", target),
+            _ => return,
+        };
+        let key = target.local_key().unwrap_or_default();
+        if let Some(at) = key.strip_prefix("row-").filter(|_| sign == "!") {
+            self.current = at.parse().expect("a row's number");
+        }
+        self.seen.push(format!("{sign}{key}"));
+    }
+}
+
+// Android has every button take the focus, so Tab went from row to row. A row
+// that Tab passes by is still a button to a finger and to a screen reader.
+pub(super) fn tab_stops_at_the_current_row_and_all_can_be_pressed(
+    instrumentation: &Instrumentation,
+) {
+    /// `AccessibilityNodeInfo.ACTION_CLICK`.
+    const CLICK: i32 = 16;
+    const SHIFT: i32 = 1;
+    let launch = || {
+        on_main(|| {
+            let window = Window::new("Rows", Size::new(360, 400));
+            keep(Harness::launch(Application::new(Rows::new(()), window)));
+        });
+        instrumentation.wait_idle();
+    };
+    let seen_is = |wanted: &'static str| {
+        instrumentation.wait_for(wanted, Duration::from_secs(5), move || {
+            with_kept(|harness| {
+                harness.pump();
+                harness.text("seen").as_deref() == Some(wanted)
+            })
+        });
+    };
+    let keys = (instrumentation.touch_mode(false), instrumentation.past_keyboard());
+    launch();
+    for _ in 0..4 {
+        instrumentation.tab(0);
+    }
+    seen_is("+before +row-0 +after +before");
+    for _ in 0..2 {
+        instrumentation.tab(SHIFT);
+    }
+    seen_is("+before +row-0 +after +before +after +row-0");
+    // From a row that is current no more, it goes on from where that is.
+    on_main(|| with_kept(|harness| harness.click("row-1")));
+    instrumentation.tab(0);
+    seen_is("+before +row-0 +after +before +after +row-0 !row-1 +row-1");
+    instrumentation.tab(0);
+    seen_is("+before +row-0 +after +before +after +row-0 !row-1 +row-1 +after");
+    drop(keys);
+
+    launch();
+    let row = on_main(|| with_kept(|harness| harness.expect("row-2")));
+    instrumentation.tap(&row);
+    seen_is("!row-2");
+    assert!(instrumentation.perform_accessibility_action("row-1", CLICK, 0.0), "a service has it");
+    seen_is("!row-2 !row-1");
+}
+
 /// A tab bar between two buttons, and what its component hears of the focus
 /// and of a chosen tab. Keys change it: `r` its last label, `n` adds a tab
 /// at the end and `x` takes that away, `f` takes the first, and `d` disables it

@@ -319,6 +319,17 @@ final class RnAccess {
         return text == null || text.isEmpty() ? null : text;
     }
 
+    /**
+     * Whether the node of {@code view} takes the focus, so that Tab stops
+     * there. Android's own view does in any case: a component can still give
+     * it the focus, and a finger and a screen reader press it.
+     */
+    static boolean isStop(View view) {
+        RnViews.Tag held = RnViews.tagOf(view);
+        return held == null || held.access == null
+            || (held.access.spec.flags & FOCUSABLE) != 0;
+    }
+
     static Delegate delegate(View view, long window, int tag) {
         // Kept in the view's tag: a view tells its delegate only from API 29.
         RnViews.Tag held = RnViews.tagOf(view);

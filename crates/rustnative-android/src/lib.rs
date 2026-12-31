@@ -125,7 +125,8 @@
 //!   `register_mapper(application.ui_thread(), …)`, once the application is
 //!   built. A mapper registered on another thread used to be kept and never
 //!   run; it no longer compiles.
-//! - **Tab** follows the tree's order, not the positions on screen.
+//! - **Tab** follows the tree's order, not the positions on screen, and
+//!   passes by a control whose node is not focusable.
 //! - **Focus events** say where the focus went, once for each move: also
 //!   when a render hid or replaced what had it, which was silent. A
 //!   container that is focusable hears them too. A focus that leaves and

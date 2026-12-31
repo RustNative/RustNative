@@ -184,7 +184,8 @@ composes every word it types. This is a declared gap
 Drag and drop is `View.OnDragListener` on nodes that accept drops; dropped
 files arrive as `content://` URIs. Tab goes through the controls in the
 tree's order, down one column and then the next, not in the order of their
-places on screen.
+places on screen, and passes by one whose node is not `focusable`, such as a
+row of a list that is not the current one: a finger and TalkBack still press it.
 
 **Back.** System back — the button, the gesture, a keyboard's `Escape` —
 invokes the standard `BACK` command while a component declares it enabled,
