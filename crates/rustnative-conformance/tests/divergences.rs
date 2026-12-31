@@ -176,6 +176,8 @@ fn the_differences_are_exactly_these() {
     let declared: Vec<(&str, &str)> =
         DIFFERENCES.iter().map(|row| (row.backend, row.step)).collect();
     let pinned = [
+        ("android", "cancel"),
+        ("android", "save"),
         ("linux", "tab to the name"),
         ("linux", "type the name"),
         ("terminal", "type the name"),

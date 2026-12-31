@@ -71,6 +71,8 @@ their loop ends, after the session.
 
 | Backend | Step | Heard there | Why |
 | --- | --- | --- | --- |
+| android | cancel | `Click cancel`; renders: 1 | a tap or a mouse click gives a button no focus on Android, so what had it keeps it and the component hears the click alone |
+| android | save | `Click save`; renders: 1 | a tap or a mouse click gives a button no focus on Android, so what had it keeps it and the component hears the click alone |
 | linux | tab to the name | nothing; renders: 0 | every tab of the strip is a button of its own and a stop of Tab; on the other hosts the strip is one stop (owed: OWED.md) |
 | linux | type the name | `FocusLost sections`, `FocusGained name-input`, `TextChanged name-input A`, `TextChanged name-input Al`; renders: 4 | the field gets the keyboard only now, as Tab was still among the tabs before (owed: OWED.md) |
 | terminal | type the name | `KeyDown name-input Character('A')`, `TextChanged name-input A`, `KeyUp name-input Character('A')`, `KeyDown name-input Character('l')`, `TextChanged name-input Al`, `KeyUp name-input Character('l')`; renders: 6 | the terminal's driver types with keys, which are told beside the text; the other drivers put the text into the field without its keys |

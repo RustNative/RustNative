@@ -151,6 +151,20 @@ pub struct Difference {
 /// pinned by `tests/divergences.rs`, as [`GAPS`] is.
 pub const DIFFERENCES: &[Difference] = &[
     Difference {
+        backend: "android",
+        step: "cancel",
+        heard: &["Click cancel"],
+        renders: 1,
+        reason: "a tap or a mouse click gives a button no focus on Android, so what had it keeps it and the component hears the click alone",
+    },
+    Difference {
+        backend: "android",
+        step: "save",
+        heard: &["Click save"],
+        renders: 1,
+        reason: "a tap or a mouse click gives a button no focus on Android, so what had it keeps it and the component hears the click alone",
+    },
+    Difference {
         backend: "linux",
         step: "tab to the name",
         heard: &[],
