@@ -422,6 +422,51 @@ fn native_a_press_has_no_hover_under_another_programs_window() {
     harness.post(top, WM_LBUTTONUP, 0, client_point(1, 1));
 }
 
+/// Catches: a stand-in for `WindowFromPoint` that answers otherwise than
+/// Windows does, disabled windows and labels included. Where another
+/// program's window covers this one, there is nothing to compare, and a run
+/// that is green says so.
+#[test]
+fn native_what_a_test_is_told_is_seen_is_what_windows_says() {
+    use std::io::Write;
+
+    use super::context::root_window;
+    use super::test_sight::{COVERS_COUNT, met_at, unless_covered};
+
+    let fixture = Fixture::new();
+    let mut application = fixture.application(false);
+    // SAFETY: `application` outlives `harness`.
+    let harness = unsafe { NativeHarness::attach(&mut application) };
+    let top = harness.hwnd(WindowId::PRIMARY);
+    let mut covered = None;
+    for key in ["pad", "plain", "scroller", "editor"] {
+        let control = harness.expect_control(WindowId::PRIMARY, key);
+        let middle = screen_center(control);
+        for (whole, one) in [(true, true), (true, false), (false, true), (false, false)] {
+            super::util::enable_window(top, whole);
+            super::util::enable_window(control, one);
+            COVERS_COUNT.set(true);
+            let seen = super::util::window_seen_at(middle);
+            COVERS_COUNT.set(false);
+            if root_window(seen) == top {
+                let told = unless_covered(std::ptr::null_mut(), middle);
+                assert_eq!(told, seen, "{key}; enabled: the window {whole}, itself {one}");
+            } else {
+                covered = Some((key, met_at(middle)));
+            }
+        }
+        super::util::enable_window(top, true);
+        super::util::enable_window(control, true);
+    }
+    if let Some((key, met)) = covered {
+        // Past what the test harness keeps of a test that passes.
+        let test = "native_what_a_test_is_told_is_seen_is_what_windows_says";
+        let said =
+            writeln!(std::io::stderr(), "\nskipped {test}: at least {key} is covered; {met}");
+        said.expect("a place for errors");
+    }
+}
+
 /// Catches: a hover that stays for good, as the mouse left during a press
 /// and no move followed it: another window took the mouse and covers this
 /// one, or the button was let go in the same step as the mouse left.

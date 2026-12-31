@@ -9,10 +9,16 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::System::StationsAndDesktops::GetThreadDesktop;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, EnumThreadWindows, GetClassNameW, GetForegroundWindow,
-    GetWindowThreadProcessId, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
-    WindowFromPoint,
+    CreateWindowExW, EnumThreadWindows, GA_PARENT, GetClassNameW, GetForegroundWindow,
+    GetWindowThreadProcessId, HTTRANSPARENT, SendMessageW, WM_NCHITTEST, WS_EX_NOACTIVATE,
+    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WindowFromPoint,
 };
+
+use super::context::{ancestor, window_state};
+use super::input::pointer::deepest_child_at;
+
+/// What a window answers that lets the mouse through.
+const LETS_THROUGH: isize = HTTRANSPARENT as isize;
 
 thread_local! {
     /// Whether what covers this thread's windows counts, as for a person.
@@ -65,10 +71,30 @@ impl Drop for Cover {
     }
 }
 
+/// What `WindowFromPoint` answers where `deepest` is the innermost window of
+/// `top` there: not what is in a disabled window, nor a disabled control or
+/// one that lets the mouse through, as a label does, but what that is in.
+/// (Windows answers a sibling behind such a one first, if one is there. No
+/// test needs that.)
+fn as_windows_answers(top: HWND, deepest: HWND) -> HWND {
+    if !window_state(top).0 {
+        return top;
+    }
+    let outward = |hwnd: &HWND| (*hwnd != top).then(|| ancestor(*hwnd, GA_PARENT));
+    let disabled =
+        std::iter::successors(Some(deepest), outward).filter(|hwnd| !window_state(*hwnd).0).last();
+    let mut answer = disabled.map_or(deepest, |hwnd| ancestor(hwnd, GA_PARENT));
+    // SAFETY: a window of this thread, and plain values.
+    while answer != top && unsafe { SendMessageW(answer, WM_NCHITTEST, 0, 0) } == LETS_THROUGH {
+        answer = ancestor(answer, GA_PARENT);
+    }
+    answer
+}
+
 /// `seen`, which Windows says is seen at `point` of the screen; but where that
 /// is not this thread's, what this thread has there under it, if anything.
 /// Windows opens a test's window behind those of the program that is in use,
-/// as one is on CI's runner. A test that sets [`COVERS_COUNT`] gets `seen`.
+/// as one may be on CI's runner. A test that sets [`COVERS_COUNT`] gets `seen`.
 pub(crate) fn unless_covered(seen: HWND, point: POINT) -> HWND {
     unsafe extern "system" fn first(hwnd: HWND, search: LPARAM) -> windows_sys::core::BOOL {
         // SAFETY: the pointer handed to `EnumThreadWindows` below, which
@@ -77,8 +103,8 @@ pub(crate) fn unless_covered(seen: HWND, point: POINT) -> HWND {
         let inside = super::util::window_rect(hwnd).is_some_and(|rect| {
             (rect.left..rect.right).contains(&point.x) && (rect.top..rect.bottom).contains(&point.y)
         });
-        if inside && super::context::window_state(hwnd).1 {
-            *found = super::input::pointer::deepest_child_at(hwnd, *point);
+        if inside && window_state(hwnd).1 {
+            *found = as_windows_answers(hwnd, deepest_child_at(hwnd, *point));
         }
         i32::from(found.is_null())
     }
