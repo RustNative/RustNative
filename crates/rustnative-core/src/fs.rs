@@ -449,30 +449,6 @@ fn discard(_: &std::fs::File, temporary: &Path) {
     std::fs::remove_file(temporary).ok();
 }
 
-/// The process's umask, read once from the mode a probe file is created
-/// with (setting the umask to read it would race other threads).
-#[cfg(unix)]
-fn umask() -> u32 {
-    use std::os::unix::fs::PermissionsExt as _;
-    static UMASK: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *UMASK.get_or_init(|| {
-        let probe = std::env::temp_dir().join(format!(".rustnative-umask-{}", process_id()));
-        let mode = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&probe)
-            .and_then(|file| file.metadata())
-            .map(|metadata| metadata.permissions().mode() & 0o777);
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "the probe may not have been made; one left behind is an empty file in the temporary folder, not a loss"
-        )]
-        let _ = std::fs::remove_file(&probe);
-        // The usual umask when the probe cannot be made.
-        mode.map_or(0o022, |mode| !mode & 0o777)
-    })
-}
-
 /// `path`, or the file it links to when it is a symbolic link.
 fn destination(path: &Path) -> io::Result<PathBuf> {
     match std::fs::symlink_metadata(path) {
@@ -982,6 +958,38 @@ mod tests {
         assert_eq!(mode(&shared), 0o644, "a replaced file keeps its mode");
         write_atomic_private(&shared, b"secret").unwrap();
         assert_eq!(mode(&shared), 0o600, "a secret is owner-only whatever the old file allowed");
+    }
+
+    // The umask was read from a file in the shared temporary folder whose name
+    // anybody could guess. With one there already it was taken for `022`.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_file_follows_a_strict_umask_whatever_the_temporary_folder_has() {
+        use std::os::unix::fs::PermissionsExt as _;
+        const NEW: &str = "RUSTNATIVE_TEST_UMASK_FILE";
+        if let Some(new) = std::env::var_os(NEW) {
+            write_atomic(new, b"x").unwrap();
+            return;
+        }
+        let directory = scratch("umask");
+        let temporary = directory.join("tmp");
+        std::fs::create_dir(&temporary).unwrap();
+        let new = directory.join("new.txt");
+        // `exec` keeps the process id.
+        let script = "umask 077; : > \"$TMPDIR/.rustnative-umask-$$\"; exec \"$0\" \"$@\"";
+        let name = "a_new_file_follows_a_strict_umask_whatever_the_temporary_folder_has";
+        let child = std::process::Command::new("/bin/sh")
+            .args(["-c", script])
+            .arg(std::env::current_exe().unwrap())
+            .arg(name)
+            .env("TMPDIR", &temporary)
+            .env(NEW, &new)
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stdout));
+        let mode = std::fs::metadata(&new).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{mode:o}");
+        assert_eq!(std::fs::read_dir(&temporary).unwrap().count(), 1, "nothing is put there");
     }
 
     #[cfg(windows)]

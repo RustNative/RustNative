@@ -60,7 +60,9 @@ mod system {
     use super::list::List;
 
     pub(super) struct Access {
-        mode: u32,
+        /// None for a new file that no list is handed down to: the system
+        /// gives it what the umask leaves, as it does for `std::fs::write`.
+        mode: Option<u32>,
         list: Option<List>,
         /// The old file's owner and group; none for a new or a private file.
         owner: Option<(u32, u32)>,
@@ -73,15 +75,13 @@ mod system {
             private: bool,
         ) -> io::Result<Self> {
             if private {
-                return Ok(Self { mode: 0o600, list: None, owner: None });
+                return Ok(Self { mode: Some(0o600), list: None, owner: None });
             }
             match Self::look(|| std::fs::metadata(path), || List::of(path)) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     // A folder's default list takes the umask's place.
                     let list = List::handed_down_by(directory)?;
-                    let mode =
-                        list.as_ref().map_or_else(|| 0o666 & !super::super::umask(), List::mode);
-                    Ok(Self { mode, list, owner: None })
+                    Ok(Self { mode: list.as_ref().map(List::mode), list, owner: None })
                 }
                 old => old,
             }
@@ -104,12 +104,12 @@ mod system {
             let list = list()?;
             let old = mode()?;
             let mode = before & old.mode() & 0o7777;
-            Ok(Self { mode, list, owner: Some((old.uid(), old.gid())) })
+            Ok(Self { mode: Some(mode), list, owner: Some((old.uid(), old.gid())) })
         }
 
-        #[expect(clippy::unused_self, reason = "Windows creates the file with its final access")]
         pub(super) fn create(&self, path: &Path) -> io::Result<File> {
-            OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
+            let mode = if self.mode.is_some() { 0o600 } else { 0o666 };
+            OpenOptions::new().write(true).create_new(true).mode(mode).open(path)
         }
 
         pub(super) fn create_log(&self, path: &Path) -> io::Result<File> {
@@ -126,7 +126,9 @@ mod system {
         pub(super) fn give(&self, file: &File) -> io::Result<()> {
             // Only for the owner and the group they were set for.
             const SET_ID: u32 = 0o6000;
-            let mut mode = self.mode & !SET_ID;
+            // The system gave it its mode as it made it.
+            let Some(own) = self.mode else { return List::take_from(file) };
+            let mut mode = own & !SET_ID;
             let mut list = self.list.clone();
             let new = file.metadata()?;
             let same_group = self.owner.is_none_or(|(_, group)| {
@@ -149,10 +151,10 @@ mod system {
             let same_owner = self.owner.is_none_or(|(owner, _)| {
                 owner == new.uid() || fchown(file, Some(Uid::from_raw(owner)), None).is_ok()
             });
-            if same_owner && same_group && self.mode & SET_ID != 0 {
+            if same_owner && same_group && own & SET_ID != 0 {
                 // Who may give a file away may still not change another
                 // person's. Without these bits it allows nobody more.
-                file.set_permissions(Permissions::from_mode(self.mode)).ok();
+                file.set_permissions(Permissions::from_mode(own)).ok();
             }
             Ok(())
         }
@@ -196,7 +198,7 @@ mod system {
                 set(before).unwrap();
                 let look = || std::fs::metadata(&path);
                 let access = Access::look(look, || set(after).map(|()| None)).unwrap();
-                assert_eq!(access.mode, 0o600, "{before:o}, then {after:o}");
+                assert_eq!(access.mode, Some(0o600), "{before:o}, then {after:o}");
             }
             std::fs::remove_file(path).unwrap();
         }
@@ -208,7 +210,7 @@ mod system {
             let name = format!("rustnative-access-{}", std::process::id());
             let path = std::env::temp_dir().join(name);
             std::fs::remove_file(&path).ok();
-            let access = Access { mode: 0o6664, list: None, owner: Some((0, 0)) };
+            let access = Access { mode: Some(0o6664), list: None, owner: Some((0, 0)) };
             let file = access.create(&path).unwrap();
             assert_eq!(file.metadata().unwrap().mode() & 0o7777, 0o600, "until it is written");
             access.give(&file).unwrap();
