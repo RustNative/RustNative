@@ -334,6 +334,8 @@ const TESTS: &[(&str, Test)] = &[
     ("input::a_key_reaches_the_application", input::a_key_reaches_the_application),
     ("input::a_shortcut_that_is_held_down_runs_once", input::a_shortcut_that_is_held_down_runs_once),
     ("input::enter_in_a_dialog_is_one_press_and_leaves_the_focus", input::enter_in_a_dialog_is_one_press_and_leaves_the_focus),
+    ("input::a_held_enter_or_space_acts_once", input::a_held_enter_or_space_acts_once),
+    ("input::a_list_open_over_a_dialog_has_the_keys", input::a_list_open_over_a_dialog_has_the_keys),
     (
         "input::system_back_is_the_back_command_while_it_is_enabled",
         input::system_back_is_the_back_command_while_it_is_enabled,

@@ -327,6 +327,216 @@ pub(super) fn enter_in_a_dialog_is_one_press_and_leaves_the_focus(
     assert_eq!(answers, "yes no", "a button answers Enter itself");
 }
 
+/// A choice in a dialog that Enter confirms and Escape cancels, and what was
+/// answered.
+struct Choosing {
+    chosen: usize,
+    answers: Vec<&'static str>,
+}
+
+impl Component for Choosing {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { chosen: 0, answers: Vec::new() }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let info = AccessibilityInfo::new(AccessibilityRole::Dialog).name("Choose one");
+        let options = ["One", "Two", "Three"];
+        let choice = Node::select("choice", options, Some(self.chosen));
+        let answers = format!("{} {}", options[self.chosen], self.answers.join(" "));
+        let dialog = Node::column("choosing", [choice]).with_accessibility(info);
+        Node::column("root", [dialog, Node::label("answers", answers)])
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        use rustnative_core::{KeyCode, KeyModifiers, Shortcut};
+        for command in ASKED {
+            context.command(Command::new(command, "Answer"));
+        }
+        context.bind_shortcut(ASKED[0], Shortcut::ENTER);
+        context.bind_shortcut(ASKED[1], Shortcut::new(KeyCode::Escape, KeyModifiers::default()));
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::Command { id } => self.answers.push(if id == ASKED[0] { "yes" } else { "no" }),
+            Event::SelectionChanged { index, .. } => self.chosen = index.unwrap_or_default(),
+            _ => {}
+        }
+    }
+}
+
+// The list is a window of its own over the dialog, and its keys are its own.
+pub(super) fn a_list_open_over_a_dialog_has_the_keys(instrumentation: &Instrumentation) {
+    let _keys = (instrumentation.touch_mode(false), instrumentation.past_keyboard());
+    on_main(|| {
+        let window = Window::new("Choosing", Size::new(360, 400));
+        keep(Harness::launch(Application::new(Choosing::new(()), window)));
+        with_kept(|harness| {
+            let choice = harness.expect("choice");
+            java(Class::Views, "focus", "(Landroid/view/View;)V", &[Arg::Obj(&choice)]);
+            harness.pump();
+        });
+    });
+    // As a keyboard gives them, with what Android makes of one nobody takes.
+    let press = |key: &str| {
+        instrumentation.shell(&format!("input keyevent KEYCODE_{key}"));
+        instrumentation.wait_idle();
+    };
+    let list_is = |open: bool| {
+        instrumentation.wait_for("the list", Duration::from_secs(10), move || {
+            let activity = super::harness::test_activity();
+            let focused = call(&activity, "hasWindowFocus", "()Z", &[]);
+            focused.is_ok_and(Ret::bool) != open
+        });
+    };
+    let answers_are = |wanted: &'static str| {
+        instrumentation.wait_for(wanted, Duration::from_secs(10), move || {
+            with_kept(|harness| {
+                harness.pump();
+                harness.text("answers").as_deref() == Some(wanted)
+            })
+        });
+    };
+    list_is(false);
+    press("DPAD_CENTER");
+    list_is(true);
+    press("ESCAPE");
+    list_is(false);
+    answers_are("One ");
+    press("ESCAPE");
+    answers_are("One no");
+    press("DPAD_CENTER");
+    list_is(true);
+    press("DPAD_DOWN");
+    press("ENTER");
+    list_is(false);
+    answers_are("Two no");
+    // Nor does the dialog hear the rest of a key that is held on.
+    for key in ["ESCAPE", "ENTER"] {
+        press("DPAD_CENTER");
+        list_is(true);
+        instrumentation.shell(&format!("input keyevent --longpress KEYCODE_{key}"));
+        instrumentation.wait_idle();
+        list_is(false);
+        answers_are("Two no");
+    }
+}
+
+/// One of each control that Enter or Space acts on, and what was done.
+struct Acting {
+    on: [bool; 3],
+    done: Vec<&'static str>,
+}
+
+/// The controls of [`Acting`], except the choice, which opens a list.
+const ACTING: [&str; 5] = ["button", "check", "radio", "switch", "link"];
+
+impl Component for Acting {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { on: [false; 3], done: Vec::new() }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column(
+            "root",
+            [
+                Node::button("button", "Send"),
+                Node::checkbox("check", "Check", self.on[0]),
+                Node::radio("radio", "Radio", self.on[1]),
+                Node::toggle("switch", "Switch", self.on[2]),
+                Node::link("link", "Link"),
+                Node::select("choice", ["One", "Two", "Three"], Some(0)),
+                Node::label("done", self.done.join(" ")),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        let (Event::Click { target }
+        | Event::Toggled { target, .. }
+        | Event::SelectionChanged { target, .. }) = event
+        else {
+            return;
+        };
+        let known = ACTING.into_iter().chain(["choice"]);
+        let key = known.into_iter().find(|key| target == rustnative_core::NodeId::from_key(key));
+        self.done.push(key.expect("one of the controls"));
+        for (index, key) in ["check", "radio", "switch"].iter().enumerate() {
+            self.on[index] ^= target == rustnative_core::NodeId::from_key(key);
+        }
+    }
+}
+
+// A repeated press could send or delete twice, so it is one on every host.
+pub(super) fn a_held_enter_or_space_acts_once(instrumentation: &Instrumentation) {
+    /// `KEYCODE_SPACE`.
+    const SPACE: i32 = 62;
+    let _keys = (instrumentation.touch_mode(false), instrumentation.past_keyboard());
+    on_main(|| {
+        let window = Window::new("Acting", Size::new(360, 600));
+        keep(Harness::launch(Application::new(Acting::new(()), window)));
+    });
+    // The key goes to the control that has the focus, as a keyboard's does.
+    let hold = |control: &'static str, code: i32| {
+        on_main(move || {
+            with_kept(|harness| {
+                let view = harness.expect(control);
+                java(Class::Views, "focus", "(Landroid/view/View;)V", &[Arg::Obj(&view)]);
+                harness.pump();
+                assert!(
+                    call(&view, "isFocused", "()Z", &[]).is_ok_and(Ret::bool),
+                    "{control} has the focus"
+                );
+                for repeat in 0..5 {
+                    strike(harness, 0, code, repeat, 0);
+                }
+                strike(harness, 1, code, 0, 0);
+            });
+        });
+        instrumentation.wait_idle();
+    };
+    let done = || {
+        on_main(|| {
+            with_kept(|harness| {
+                harness.pump();
+                harness.text("done").unwrap_or_default()
+            })
+        })
+    };
+    let mut wanted: Vec<&str> = Vec::new();
+    for control in ACTING {
+        for code in [ENTER, SPACE] {
+            hold(control, code);
+            wanted.push(control);
+            assert_eq!(done(), wanted.join(" "), "{control}, key {code}");
+        }
+    }
+    // It opens its list once, and the key that did chooses nothing in it.
+    for code in [ENTER, SPACE] {
+        hold("choice", code);
+        let list_is = |open: bool| {
+            instrumentation.wait_for("the list", Duration::from_secs(10), move || {
+                let activity = super::harness::test_activity();
+                let focused = call(&activity, "hasWindowFocus", "()Z", &[]);
+                focused.is_ok_and(Ret::bool) != open
+            });
+        };
+        list_is(true);
+        assert_eq!(done(), wanted.join(" "), "the choice, key {code}");
+        instrumentation.shell("input keyevent KEYCODE_BACK");
+        list_is(false);
+    }
+}
+
 /// Two columns of two buttons, side by side in one container.
 struct Columns;
 

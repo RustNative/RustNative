@@ -259,7 +259,9 @@ fn names(text: &str, known: &BTreeSet<&str>) -> BTreeSet<String> {
 
 /// Literals with the shape of a variable's name that are something else:
 /// the file, and what the name is or starts with.
-const OTHER_NAMES: [(&str, &str); 19] = [
+const OTHER_NAMES: [(&str, &str); 20] = [
+    // The names of keys, as a shell takes them.
+    ("rustnative-android/src/device_tests/input.rs", "DPAD_"),
     // Android's permissions.
     ("rustnative-android/src/device_tests/services.rs", "BLUETOOTH_CONNECT"),
     ("rustnative-android/src/device_tests/services.rs", "READ_MEDIA_"),
