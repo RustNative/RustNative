@@ -6,15 +6,16 @@ use std::rc::Rc;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rustnative_core::{
-    Application, Color, Component, ComponentContext, DrawList, Event, ImageData, InputInterest,
-    ItemExtent, LayoutStyle, Node, NodeId, Paint, RectF, Size, SizeMode, SurfaceId,
-    VirtualListStyle, Window, WindowId,
+    Application, Color, ColumnStyle, Component, ComponentContext, DrawList, EdgeInsets, Event,
+    ImageData, InputInterest, ItemExtent, LayoutStyle, Node, NodeId, Paint, RectF, Size, SizeMode,
+    SurfaceId, VirtualListStyle, Window, WindowId,
 };
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::UpdateWindow;
 use windows_sys::Win32::System::SystemServices::MK_LBUTTON;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, IsWindow, IsWindowVisible, WM_DPICHANGED, WM_LBUTTONDOWN,
+    GetWindowRect, IsWindow, IsWindowVisible, SendMessageW, WM_DPICHANGED,
+    WM_DPICHANGED_AFTERPARENT, WM_LBUTTONDOWN,
 };
 
 use super::graphics::canvas;
@@ -395,6 +396,7 @@ fn a_dpi_change_moves_the_window_and_re_reports_every_surface() {
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
     let window = harness.hwnd(WindowId::PRIMARY);
     let before = log.surfaces.borrow().len();
+    let _now = super::dpi::force_dpi(144);
     let suggested = RECT { left: 40, top: 50, right: 40 + 540, bottom: 50 + 630 };
     harness.send(window, WM_DPICHANGED, 0x0090_0090, (&raw const suggested) as isize);
     harness.pump();
@@ -412,4 +414,67 @@ fn a_dpi_change_moves_the_window_and_re_reports_every_surface() {
         "its layout size is unchanged"
     );
     assert_eq!(log.scales.borrow().last().copied(), Some(1.5), "and its scale is the new DPI's");
+}
+
+/// A surface as large as its window, and what it was told.
+struct Whole(Rc<RefCell<Vec<(Size, f32)>>>);
+
+impl Component for Whole {
+    type Props = Rc<RefCell<Vec<(Size, f32)>>>;
+    type Message = ();
+
+    fn new(told: Self::Props) -> Self {
+        Self(told)
+    }
+    fn props(&self) -> &Self::Props {
+        &self.0
+    }
+    fn set_props(&mut self, told: Self::Props) {
+        self.0 = told;
+    }
+    fn view(&self) -> Node {
+        let whole = LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fill);
+        let plain = ColumnStyle::new().padding(EdgeInsets::all(0));
+        Node::column_with_layout("root", [Node::native_surface("surface", whole)], whole, plain)
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::SurfaceResized { size, scale_factor, .. } = event {
+            self.0.borrow_mut().push((size, scale_factor.get()));
+        }
+    }
+}
+
+/// Catches: a swapchain made anew for the scale of the monitor before, with
+/// the size it has on this one, each time a host's window moves to another
+/// but the first: whether the host leaves the root as it is, or lays it out
+/// before Windows tells the root.
+// The first was found by 4aa50470, by reading.
+#[test]
+fn a_surface_in_a_hosts_window_is_told_one_size_and_scale_a_monitor() {
+    let host = super::test_support::TestWindow::top_level_class();
+    let told: Rc<RefCell<Vec<(Size, f32)>>> = Rc::default();
+    let window = Window::new("whole", Size::new(288, 144));
+    let mut application = Application::new(Whole::new(Rc::clone(&told)), window);
+    crate::WindowsPlatform::new()
+        .embed(host.hwnd, &mut application, |root| {
+            root.set_bounds(0, 0, 288, 144);
+            // The monitor's DPI, how wide its host makes the root there, and
+            // what the surface then is.
+            for (dpi, width, now) in [
+                (144, 288, (Size::new(192, 96), 1.5)),
+                (192, 288, (Size::new(144, 72), 2.0)),
+                (96, 288, (Size::new(288, 144), 1.0)),
+                (192, 576, (Size::new(288, 72), 2.0)),
+                (144, 432, (Size::new(288, 96), 1.5)),
+            ] {
+                let _monitor = super::dpi::force_dpi(dpi);
+                told.borrow_mut().clear();
+                root.set_bounds(0, 0, width, 144);
+                // SAFETY: the root, and a message without parameters: what
+                // Windows sends it once its host was told.
+                unsafe { SendMessageW(root.hwnd(), WM_DPICHANGED_AFTERPARENT, 0, 0) };
+                assert_eq!(*told.borrow(), [now], "{dpi} DPI, {width} wide");
+            }
+        })
+        .unwrap();
 }

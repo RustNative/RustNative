@@ -39,7 +39,6 @@ use rustnative_core::{
 };
 use windows_sys::Win32::Foundation::{HWND, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::HFONT;
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GA_PARENT, GW_HWNDPREV, GWL_STYLE, GetAncestor, GetParent, GetWindow, GetWindowLongPtrW,
     HWND_TOP, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
@@ -114,9 +113,6 @@ pub(crate) struct Renderer {
     /// change it does not tell the application to rebuild its swapchain.
     /// The size and DPI each surface was last reported at.
     surface_sizes: HashMap<NodeId, (Size, u32)>,
-    /// The window's DPI as `WM_DPICHANGED` last announced it, which is what
-    /// a surface's scale factor follows once the window has moved.
-    dpi: Option<u32>,
     /// The DPI the current layout was applied at (`crate::native::dpi`):
     /// layout is logical, native geometry is this many dots per 96.
     scale_dpi: u32,
@@ -180,7 +176,6 @@ impl Renderer {
             pool: ControlPool::default(),
             mapped: HashMap::new(),
             surface_sizes: HashMap::new(),
-            dpi: None,
             scale_dpi: crate::native::dpi::BASELINE_DPI,
             client: (0, 0),
             restyle_all: false,
@@ -327,8 +322,8 @@ impl Renderer {
         // registry destroys containers, and with them anything still
         // parented inside.
         self.registry.release_what_outlives_the_window();
-        let (dpi, scale_dpi, client) = (self.dpi, self.scale_dpi, self.client);
-        let fresh = Self { dpi, scale_dpi, client, ..Self::new() };
+        let (scale_dpi, client) = (self.scale_dpi, self.client);
+        let fresh = Self { scale_dpi, client, ..Self::new() };
         // Dropping the old renderer's registry destroys its windows.
         *self = fresh;
     }
@@ -445,9 +440,8 @@ impl Renderer {
                 continue;
             };
             let size = rect.size();
-            // SAFETY: `hwnd` is a live window owned by this renderer's
-            // registry; the call takes no pointers.
-            let dpi = self.dpi.unwrap_or_else(|| unsafe { GetDpiForWindow(*hwnd) });
+            // What layout asks too: the size and the scale are of one DPI.
+            let dpi = crate::native::dpi::dpi_of(*hwnd);
             // Reported again when either changes: a DPI change without a
             // size change still changes what a swapchain must render at.
             if self.surface_sizes.insert(id, (size, dpi)) == Some((size, dpi)) {
@@ -457,7 +451,7 @@ impl Renderer {
                 clippy::cast_precision_loss,
                 reason = "a DPI value, far below f32's exact range"
             )]
-            let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
+            let scale = dpi as f32 / 96.0;
             self.surface_changes.push(SurfaceChange {
                 node: id,
                 surface: *surface,
@@ -465,11 +459,6 @@ impl Renderer {
                 scale_factor: Scalar::new(scale),
             });
         }
-    }
-
-    /// Records the DPI `WM_DPICHANGED` announced for this window.
-    pub(crate) fn set_dpi(&mut self, dpi: u32) {
-        self.dpi = Some(dpi);
     }
 
     /// The DPI native geometry is placed at; a change restyles every node,

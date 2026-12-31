@@ -774,9 +774,8 @@ fn discard_if_ending() {
 /// DPI changed under it). It takes the size Windows suggests, and every
 /// surface is told its new scale — the surface hand-off contract
 /// (`docs/interop/surface-handoff.md`).
-fn dpi_changed(hwnd: HWND, dpi: u32, suggested: Option<RECT>) {
+fn dpi_changed(hwnd: HWND, suggested: Option<RECT>) {
     if let Some(rect) = suggested {
-        with_runtime(hwnd, |runtime| runtime.renderer.set_dpi(dpi));
         // SAFETY: `hwnd` is this procedure's live window; no pointers.
         // Called with nothing borrowed: the move sends `WM_SIZE`.
         let moved = unsafe {
@@ -800,7 +799,6 @@ fn dpi_changed(hwnd: HWND, dpi: u32, suggested: Option<RECT>) {
         super::rendering::native_controls::send(hwnd, WM_SIZE, restored, size as isize);
     }
     with_runtime(hwnd, |runtime| {
-        runtime.renderer.set_dpi(dpi);
         runtime.renderer.collect_surface_changes();
         runtime.report_surface_changes();
     });
@@ -860,20 +858,17 @@ fn window_proc_impl(delivered: &Delivered) -> LRESULT {
         // surface its new scale — the surface hand-off contract
         // (`docs/interop/surface-handoff.md`).
         WM_DPICHANGED => {
-            let dpi = u32::try_from(wparam & 0xFFFF).unwrap_or(96);
             let suggested = lparam as *const RECT;
             // SAFETY: for `WM_DPICHANGED`, a non-null `lParam` points at the
             // suggested window rectangle, valid for this message; it is
             // copied before anything is postponed.
             let suggested = (!suggested.is_null()).then(|| unsafe { *suggested });
-            when_free("WM_DPICHANGED", hwnd, move || dpi_changed(hwnd, dpi, suggested));
+            when_free("WM_DPICHANGED", hwnd, move || dpi_changed(hwnd, suggested));
             0
         }
         // The same for a root in a host's window, once the host was told.
         WM_DPICHANGED_AFTERPARENT => {
-            when_free("WM_DPICHANGED_AFTERPARENT", hwnd, move || {
-                dpi_changed(hwnd, super::dpi::dpi_of(hwnd), None);
-            });
+            when_free("WM_DPICHANGED_AFTERPARENT", hwnd, move || dpi_changed(hwnd, None));
             0
         }
         // The one place that hears of every dialog, whoever opened it and
