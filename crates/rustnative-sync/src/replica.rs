@@ -43,10 +43,10 @@
 //! What stays with the application under last writer wins: an edit loses to
 //! any edit with a later stamp, so a device whose clock is behind loses to
 //! edits made before its own, for as far as it is behind. A device moves its
-//! clock past every stamp it is sent, but only within its drift bound
-//! (60 s): one further behind than that adopts none, and keeps losing until
-//! its clock is set. [`SyncReport::skewed`] counts them: tell the person to
-//! check the clock.
+//! clock past every stamp it is sent, and after a restart past those it holds,
+//! but only within its drift bound (60 s): one further behind than that adopts
+//! none, and keeps losing until its clock is set. [`SyncReport::skewed`] counts
+//! them: tell the person to check the clock.
 //!
 //! Migrating from the earlier protocol: [`SyncServer::collection`] takes an
 //! [`Access`]; [`SyncServer::push`] and [`SyncServer::pull`] take the
@@ -1385,8 +1385,9 @@ impl<T: Record> SyncedCollection<T> {
     }
 
     /// Restores a [`Self::snapshot`] of this collection's owner
-    /// ([`Self::set_owner`]). An application that nobody signs in to calls
-    /// [`Self::restore_unowned`] instead.
+    /// ([`Self::set_owner`]), and moves the clock past the stamps in it, within
+    /// its drift bound: an edit made now is later than those. An application
+    /// that nobody signs in to calls [`Self::restore_unowned`] instead.
     ///
     /// # Errors
     ///
@@ -1438,6 +1439,18 @@ impl<T: Record> SyncedCollection<T> {
         let local = serde_json::from_value(snapshot)
             .map_err(|error| SyncError::Decode(rustnative_core::log::json_error(&error)))?;
         self.put_in_place(local);
+        // The next edit is later than what the person sees, as before the
+        // restart: the clock is new, and knows of none of it.
+        let read_again = self.local.rebuild.iter().flat_map(|rebuild| rebuild.records.values());
+        for change in
+            self.local.records.values().chain(self.local.pending.values()).chain(read_again)
+        {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a stamp past the drift bound is not adopted, as when it arrived"
+            )]
+            let _ = self.clock.observe(change.stamp);
+        }
         Ok(())
     }
 

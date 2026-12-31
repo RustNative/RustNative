@@ -217,6 +217,64 @@ async fn a_device_far_behind_loses_until_its_clock_is_set_and_hears_that_it_is()
     }
 }
 
+// Second pass 3: a program that was started again forgot the stamps it holds,
+// so an edit made after one that it had read was the earlier of the two.
+#[tokio::test]
+async fn an_edit_after_a_restart_is_later_than_what_the_replica_holds() {
+    let time = rustnative_core::ManualClock::new();
+    let now = std::time::Duration::from_secs(1_700_000_000);
+    let clock = |id, ahead| {
+        let zero = now + std::time::Duration::from_secs(ahead);
+        Arc::new(HlcClock::with_clock(id, Arc::new(time.clone()), zero))
+    };
+    let server = SyncServer::new().with_clock(HlcClock::with_clock(0, Arc::new(time.clone()), now));
+    let server = server.collection::<Note>(ConflictPolicy::LastWriterWins, 1, Access::Owner);
+    let link = InMemory::new(Arc::new(Mutex::new(server)), "ada");
+
+    let mut tablet = SyncedCollection::<Note>::new(clock(1, 40));
+    tablet.put(&note("n1", "on the tablet")).unwrap();
+    tablet.sync(&link).await.unwrap();
+    let mut phone = SyncedCollection::<Note>::new(clock(2, 0));
+    phone.sync(&link).await.unwrap();
+
+    phone.set_owner("ada");
+    let mut again = SyncedCollection::<Note>::new(clock(2, 0));
+    again.set_owner("ada");
+    again.restore(phone.snapshot().unwrap()).unwrap();
+    again.put(&note("n1", "on the phone, after it")).unwrap();
+    let report = again.sync(&link).await.unwrap();
+    assert_eq!((report.sent, report.refused), (1, 0), "{report:?}");
+
+    // A write that waits counts as well: here the device's own clock was set
+    // back by 30 s between two runs, and the other device has read the first.
+    let mut before = SyncedCollection::<Note>::new(clock(3, 30));
+    before.put(&note("n2", "first")).unwrap();
+    let held = before.snapshot().unwrap();
+    before.sync(&link).await.unwrap();
+    let mut after = SyncedCollection::<Note>::new(clock(3, 0));
+    after.restore_unowned(held).unwrap();
+    after.put(&note("n2", "second")).unwrap();
+    after.sync(&link).await.unwrap();
+    assert_eq!(after.get("n2").unwrap().text, "second");
+
+    // One further ahead than the bound moves no clock, as when it arrives.
+    let mut far = SyncedCollection::<Note>::new(clock(4, 3_600));
+    far.put(&note("n3", "an hour ahead")).unwrap();
+    let mut set_right = SyncedCollection::<Note>::new(clock(4, 0));
+    set_right.restore_unowned(far.snapshot().unwrap()).unwrap();
+    set_right.put(&note("n4", "now")).unwrap();
+    let stamp = &set_right.snapshot().unwrap()["pending"]["n4"]["stamp"];
+    assert_eq!(stamp["wall"], 1_700_000_000_000_u64);
+
+    // Nor does a snapshot that is refused: what is in it is not held here.
+    let mut other = SyncedCollection::<Note>::new(clock(5, 0));
+    other.set_owner("bob");
+    assert_eq!(other.restore(phone.snapshot().unwrap()), Err(SyncError::AnotherOwner));
+    other.put(&note("n5", "bob's")).unwrap();
+    let stamp = &other.snapshot().unwrap()["pending"]["n5"]["stamp"];
+    assert_eq!(stamp["wall"], 1_700_000_000_000_u64);
+}
+
 // L9-F27, the rest: neither what wakes a waiter, nor what it is answered,
 // nor a cursor or a sequence tells of a write the principal may not read.
 #[test]

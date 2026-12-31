@@ -151,9 +151,10 @@ notes.sync(&transport).await?; // push what changed, pull what others changed
   and says which of the two is older (`docs/formats.md`).
 - **A clock that is behind.** Under `LastWriterWins` an edit loses to any
   with a later stamp. A device moves its clock past every stamp it is sent,
-  within its drift bound (60 s); one further behind adopts none, and its
-  edits lose until its clock is set. `SyncReport::skewed` counts the stamps
-  it refused: tell the person to check the clock.
+  and `restore` past those the replica holds, within its drift bound (60 s);
+  one further behind adopts none, and its edits lose until its clock is set.
+  `SyncReport::skewed` counts the stamps it refused: tell the person to check
+  the clock.
 - **Migration (layer-solidity U51).** `SyncServer::push` and `pull` return
   a `Result` (a database can fail; nothing was stored then).
   `SyncServer::sequence` is gone. `subscribe` takes the principal and the
