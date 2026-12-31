@@ -7,7 +7,10 @@
 //! disk: `<name>.new`, `<name>.old`, and `<name>.json`, which says whose they
 //! are. They go once the provider took the new bytes, or the old ones again.
 //! What a crash cut off is settled at the next start, or when the document
-//! is next read or written.
+//! is next read or written. What cannot be, or is somebody else's by now, is
+//! set aside: copied to `aside-<time>-<n>-<name>`, out of the way of the next
+//! write. Android lets no application make a hard link, so for that moment
+//! both versions take their room twice.
 //!
 //! They are a person's text: they are in a directory no backup and no
 //! transfer to another device takes along, and neither they nor a document's
@@ -22,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rustnative_core::ServiceError;
-use rustnative_core::fs::write_atomic_private;
+use rustnative_core::fs::{create_private_file, note, write_atomic_private};
 
 #[cfg(target_os = "android")]
 use crate::looper::lock_file;
@@ -143,8 +146,8 @@ impl Entry {
 /// Removes `path`; one that is not there is not an error.
 fn remove(path: &Path) -> std::io::Result<()> {
     match std::fs::remove_file(path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        removed => removed.inspect(|()| note("remove", path)),
     }
 }
 
@@ -175,10 +178,13 @@ impl<P: Provider> Documents<P> {
         std::fs::create_dir_all(&self.directory).map_err(kept_failed)?;
         let _lock = Lock::wait(&self.directory, &name(uri)).map_err(kept_failed)?;
         let entry = self.entry(uri);
-        if entry.record.exists() && self.settle(&entry).is_err() {
-            // This write is what the document is to hold now; what an
-            // earlier one kept is out of its way.
-            self.set_aside(&entry).map_err(kept_failed)?;
+        if entry.record.exists() {
+            drop(self.settle(&entry));
+            if entry.record.exists() {
+                // This write is what the document is to hold now; what an
+                // earlier one kept is out of its way.
+                self.set_aside(&entry).map_err(kept_failed)?;
+            }
         }
         let record = match self.keep(&entry, uri, bytes) {
             Ok(record) => record,
@@ -240,14 +246,13 @@ impl<P: Provider> Documents<P> {
     }
 
     /// Settles everything a process left that is gone, and removes copies
-    /// that were never used.
+    /// that no record names: they were never used, or are cut off themselves.
     pub(crate) fn settle_all(&self) {
         let mut stems: Vec<String> = files(&self.directory)
             .iter()
             .filter_map(|file| {
                 // A temporary file is `.<name>.new.<process>-<n>.tmp`.
-                let stem = file.file_name()?.to_str()?.trim_start_matches('.').split('.').next()?;
-                (!stem.starts_with(ASIDE)).then(|| stem.to_owned())
+                Some(document_of(stem_of(file)?).to_owned())
             })
             .collect();
         stems.sort();
@@ -255,21 +260,19 @@ impl<P: Provider> Documents<P> {
         for stem in stems {
             let Ok(Some(_lock)) = Lock::try_now(&self.directory, &stem) else { continue };
             let entry = Entry::of(&self.directory.join(&stem));
-            if entry.record.exists() {
-                if self.settle(&entry).is_err() {
-                    rustnative_core::log::error(
-                        "rustnative: a write to a document was cut off and could not be \
-                         settled; it is kept (`unsettled_documents`)",
-                    );
-                }
-                continue;
+            if entry.record.exists() && self.settle(&entry).is_err() {
+                rustnative_core::log::error(
+                    "rustnative: a write to a document was cut off and could not be settled; it \
+                     is kept (`unsettled_documents`)",
+                );
             }
             for file in files(&self.directory) {
-                let its = file.file_name().and_then(|file| file.to_str()).is_some_and(|name| {
-                    name.trim_start_matches('.').starts_with(&stem)
+                let nobodys = stem_of(&file).is_some_and(|its| {
+                    document_of(its) == stem
+                        && !Entry::of(&self.directory.join(its)).record.exists()
                         && file.extension().is_none_or(|extension| extension != "lock")
                 });
-                if its {
+                if nobodys {
                     log_failure(remove(&file));
                 }
             }
@@ -305,8 +308,10 @@ impl<P: Provider> Documents<P> {
             cut_off(&entry.now, &entry.new, None)
         };
         if !ours.map_err(kept_failed)? {
-            // Somebody has written it since. It is theirs.
-            self.set_aside(entry).map_err(kept_failed)?;
+            // Somebody has written it since. It is theirs, and whole: where
+            // there is no room to set the copies aside, they stay where they
+            // are, and the document can be read all the same.
+            log_failure(self.set_aside(entry));
             rustnative_core::log::error(
                 "rustnative: a document has changed since a write to it was cut off; it stays as \
                  it is, and both earlier versions are kept (`unsettled_documents`)",
@@ -327,21 +332,30 @@ impl<P: Provider> Documents<P> {
         written.and_then(|()| entry.remove().map_err(kept_failed))
     }
 
-    /// Keeps `entry` under a name that no write uses or settles again.
+    /// Keeps `entry` under a name that no write uses or settles again. Until
+    /// its record has that name, on the disk, everything is where it was; a
+    /// copy without a record counts for nothing. After an error it is the one
+    /// or the other.
     fn set_aside(&self, entry: &Entry) -> std::io::Result<()> {
         let stem = entry.record.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let aside = (0..u32::MAX)
             .map(|n| self.directory.join(format!("{ASIDE}{:010}-{n}-{stem}", seconds())))
             .find(|aside| !aside.with_extension("json").exists());
         let Some(aside) = aside.as_deref().map(Entry::of) else { return Ok(()) };
-        // The record last: until then it is where it was.
-        for (from, to) in [(&entry.new, &aside.new), (&entry.old, &aside.old)] {
-            match std::fs::hard_link(from, to) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                linked => linked?,
-            }
+        // What the document holds takes room too, and is no longer needed.
+        remove(&entry.now)?;
+        let moved = copy(&entry.new, &aside.new)
+            .and_then(|()| copy(&entry.old, &aside.old))
+            .and_then(|()| flush_names(&self.directory))
+            .and_then(|()| std::fs::rename(&entry.record, &aside.record));
+        if let Err(error) = moved {
+            // Most likely there is no room, and half a copy takes some.
+            log_failure(remove(&aside.new));
+            log_failure(remove(&aside.old));
+            return Err(error);
         }
-        std::fs::rename(&entry.record, &aside.record)?;
+        note("rename to", &aside.record);
+        flush_names(&self.directory)?;
         entry.remove()?;
         self.bound();
         Ok(())
@@ -394,6 +408,43 @@ impl<P: Provider> Documents<P> {
 
 /// What the name of an entry that is set aside starts with.
 const ASIDE: &str = "aside-";
+
+/// The entry `file` is of: a temporary one is `.<name>.new.<process>-<n>.tmp`.
+fn stem_of(file: &Path) -> Option<&str> {
+    file.file_name()?.to_str()?.trim_start_matches('.').split('.').next()
+}
+
+/// The document's `<name>`, by which it is locked, of an entry's stem.
+fn document_of(stem: &str) -> &str {
+    let aside = stem.strip_prefix(ASIDE).and_then(|rest| rest.rsplit('-').next());
+    aside.unwrap_or(stem)
+}
+
+/// Copies `from` to `to`, over what a process that died may have left there,
+/// and flushes it. One that is not there has no copy.
+fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut from = match std::fs::File::open(from) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        opened => opened?,
+    };
+    remove(to)?;
+    let mut copy = create_private_file(to)?;
+    std::io::copy(&mut from, &mut copy)?;
+    copy.sync_all()?;
+    note("flush", to);
+    Ok(())
+}
+
+/// Flushes which names `directory` has.
+fn flush_names(directory: &Path) -> std::io::Result<()> {
+    // Windows opens no directory as a file, and only this module's tests run
+    // there.
+    if cfg!(unix) {
+        std::fs::File::open(directory)?.sync_all()?;
+    }
+    note("flush", directory);
+    Ok(())
+}
 
 fn files(directory: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(directory)
@@ -520,7 +571,7 @@ mod tests {
 
     use rustnative_core::ServiceError;
 
-    use super::{Documents, KEPT, Provider, Unread};
+    use super::{ASIDE, Documents, KEPT, Provider, Unread};
 
     const URI: &str = "content://notes/1";
     const OLD: &[u8] = b"what the person wrote";
@@ -680,6 +731,96 @@ mod tests {
             document.discard().expect("discarded");
         }
         assert_eq!(scratch.files(), 0);
+    }
+
+    /// Puts `make` where the next minute's copies of [`URI`]'s go.
+    fn in_the_way(scratch: &Scratch, kind: &str, make: impl Fn(&Path)) {
+        for second in 0..60 {
+            let time = super::seconds() + second;
+            let stem = format!("{ASIDE}{time:010}-0-{}", super::name(URI));
+            make(&scratch.0.join(stem).with_extension(kind));
+        }
+    }
+
+    // A process that dies shows no order: what a power cut leaves does.
+    #[test]
+    fn what_is_set_aside_is_on_the_disk_before_the_first_copies_go() {
+        let scratch = Scratch::new("order");
+        let fake = Fake::holding(OLD);
+        let documents = Documents::new(scratch.0.clone(), &fake);
+        die(&documents, 5);
+        *fake.document.borrow_mut() = Some(b"theirs".to_vec());
+        let steps = rustnative_core::fs::recorded(&scratch.0, || {
+            documents.before_reading(URI).expect("theirs");
+        });
+        let name = super::name(URI);
+        let steps: Vec<String> = steps
+            .iter()
+            .map(|step| match step.split_once(ASIDE) {
+                Some((what, aside)) => {
+                    format!("{what}aside{}", aside.split_once(&name).expect("the document's").1)
+                }
+                None => step.replace(&name, "first"),
+            })
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                "remove first.now",
+                "flush aside.new",
+                "flush aside.old",
+                "flush the folder",
+                "rename to aside.json",
+                "flush the folder",
+                "remove first.new",
+                "remove first.old",
+                "remove first.lock",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_copy_cut_off_half_way_counts_for_nothing() {
+        let scratch = Scratch::new("half-copy");
+        let fake = Fake::holding(OLD);
+        let documents = Documents::new(scratch.0.clone(), &fake);
+        die(&documents, 5);
+        in_the_way(&scratch, "new", |half| std::fs::write(half, b"wh").expect("half a copy"));
+        assert_eq!(documents.unsettled().len(), 1, "a copy without a record is none");
+        *fake.document.borrow_mut() = Some(b"theirs".to_vec());
+        documents.before_reading(URI).expect("theirs");
+        let kept = documents.unsettled();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read(&kept[0].new).expect("kept"), NEW, "whole, over the half");
+        assert_eq!(std::fs::read(kept[0].old.as_ref().expect("kept")).expect("kept"), OLD);
+        documents.settle_all();
+        assert_eq!(scratch.files(), 3, "the next start removes the others, and only them");
+        assert_eq!(documents.unsettled(), kept);
+    }
+
+    #[test]
+    fn without_room_to_set_it_aside_a_document_is_read_and_nothing_is_lost() {
+        let scratch = Scratch::new("no-room");
+        let fake = Fake::holding(OLD);
+        let documents = Documents::new(scratch.0.clone(), &fake);
+        die(&documents, 5);
+        // The second copy fails, after the first is made.
+        in_the_way(&scratch, "old", |full| std::fs::create_dir(full).expect("in the way"));
+        *fake.document.borrow_mut() = Some(b"theirs".to_vec());
+        documents.before_reading(URI).expect("theirs, and whole");
+        documents.write(URI, b"next").expect_err("no room for its copies either");
+        assert!(fake.holds(b"theirs"), "the document was not touched");
+        assert_eq!(scratch.files(), 60 + 3, "no half of a copy is left");
+        let kept = documents.unsettled();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read(&kept[0].new).expect("kept"), NEW);
+        assert_eq!(std::fs::read(kept[0].old.as_ref().expect("kept")).expect("kept"), OLD);
+        for full in super::files(&scratch.0).iter().filter(|file| file.is_dir()) {
+            std::fs::remove_dir(full).expect("room again");
+        }
+        documents.write(URI, b"next").expect("written");
+        assert!(fake.holds(b"next"));
+        assert_eq!(documents.unsettled().len(), 1, "and what was kept still is");
     }
 
     #[test]

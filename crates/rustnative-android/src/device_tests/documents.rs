@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use super::harness::{Instrumentation, java};
 use super::services::package;
 use crate::jni_host::{Arg, Class};
-use crate::services::{Documents, JavaDocuments, cache_dir, files_dir};
+use crate::services::{Documents, JavaDocuments, UnsettledDocument, cache_dir, files_dir};
 
 /// More than a pipe holds, so that the writer is still at it when the
 /// provider stops.
@@ -59,9 +59,15 @@ fn begin() -> Documents<JavaDocuments> {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => panic!("{error}"),
         _ => {}
     }
-    let document = cache_dir().expect("a cache directory").join("suite-document");
-    std::fs::write(document, text(b'o')).expect("the old document");
+    somebody_writes(&text(b'o'));
     documents()
+}
+
+/// Another application writes the document: past this one, which keeps
+/// nothing of it.
+fn somebody_writes(bytes: &[u8]) {
+    let document = cache_dir().expect("a cache directory").join("suite-document");
+    std::fs::write(document, bytes).expect("the document");
 }
 
 fn kept() -> usize {
@@ -117,5 +123,46 @@ pub(super) fn a_write_cut_off_without_a_grant_is_kept_until_there_is_one(_: &Ins
     assert!(std::fs::read(old).expect("the old text") == text(b'o'), "and the old one");
     documents.before_reading(&uri()).expect("there is a grant again");
     assert!(held() == text(b'n'), "and the new text, all of it");
+    assert_eq!(kept(), 0, "and nothing is kept");
+}
+
+/// The one write that is set aside, with both of its versions.
+fn one_is_kept(documents: &Documents<JavaDocuments>) -> UnsettledDocument {
+    let mut unsettled = documents.unsettled();
+    assert_eq!(unsettled.len(), 1, "one is kept");
+    let left = unsettled.remove(0);
+    assert_eq!(left.uri, uri());
+    assert!(std::fs::read(&left.new).expect("the new text") == text(b'n'), "the new text is kept");
+    let old = left.old.as_ref().expect("the old text");
+    assert!(std::fs::read(old).expect("the old text") == text(b'o'), "and the old one");
+    left
+}
+
+/// Android lets no application make a hard link, which a host's folder
+/// allows: what is kept has to get out of the way without one.
+pub(super) fn a_document_somebody_changed_after_a_cut_off_write_is_read_and_written(
+    _: &Instrumentation,
+) {
+    let documents = begin();
+    writer_dies();
+    somebody_writes(&text(b's'));
+    documents.before_reading(&uri()).expect("it is theirs, and can be read");
+    assert!(held() == text(b's'), "as they wrote it");
+    one_is_kept(&documents);
+    documents.write(&uri(), &text(b'x')).expect("and it can be written");
+    assert!(held() == text(b'x'), "the next text is there, all of it");
+    one_is_kept(&documents).discard().expect("discarded");
+    assert_eq!(kept(), 0, "and nothing is kept");
+}
+
+pub(super) fn a_cut_off_write_nobody_may_read_does_not_stop_the_next(_: &Instrumentation) {
+    let documents = begin();
+    writer_dies();
+    fault("unreadable", 99);
+    let written = documents.write(&uri(), &text(b'x'));
+    fault("", 0);
+    written.expect("a grant to write alone is enough");
+    assert!(held() == text(b'x'), "the next text is there, all of it");
+    one_is_kept(&documents).discard().expect("discarded");
     assert_eq!(kept(), 0, "and nothing is kept");
 }

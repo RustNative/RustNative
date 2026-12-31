@@ -513,6 +513,8 @@ const TESTS: &[(&str, Test)] = &[
     ("documents::a_write_that_fails_half_way_leaves_the_old_document", documents::a_write_that_fails_half_way_leaves_the_old_document),
     ("documents::a_write_cut_off_with_its_process_is_finished_at_the_next_start", documents::a_write_cut_off_with_its_process_is_finished_at_the_next_start),
     ("documents::a_write_cut_off_without_a_grant_is_kept_until_there_is_one", documents::a_write_cut_off_without_a_grant_is_kept_until_there_is_one),
+    ("documents::a_document_somebody_changed_after_a_cut_off_write_is_read_and_written", documents::a_document_somebody_changed_after_a_cut_off_write_is_read_and_written),
+    ("documents::a_cut_off_write_nobody_may_read_does_not_stop_the_next", documents::a_cut_off_write_nobody_may_read_does_not_stop_the_next),
     ("services::a_slow_server_does_not_outlast_the_time_limit", services::a_slow_server_does_not_outlast_the_time_limit),
     // Last: crash capture, once on, stays on and slows every render.
     ("conformance::a_panic_in_a_callback_leaves_one_bounded_report", conformance::a_panic_in_a_callback_leaves_one_bounded_report),

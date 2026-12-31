@@ -20,7 +20,7 @@ import java.io.IOException;
  * {@code --instrumentation}, as {@code <package>.rn.test}.
  */
 public final class RnTestProvider extends ContentProvider {
-    /** What becomes of a write: {@code cut}, {@code die}, or {@code refuse}. */
+    /** What becomes of a write: {@code cut}, {@code die}, {@code refuse}, or {@code unreadable}. */
     private static String fault = "";
     private static int times;
     private static int after;
@@ -30,6 +30,7 @@ public final class RnTestProvider extends ContentProvider {
      * The next {@code times} writes to the document take {@code after} bytes.
      * Then the provider fails ({@code cut}), or the process that writes is
      * ended ({@code die}). {@code refuse}: neither read nor written.
+     * {@code unreadable}: written as ever, and not read.
      */
     static synchronized void fault(String fault, int times, int after) {
         RnTestProvider.fault = fault;
@@ -38,7 +39,7 @@ public final class RnTestProvider extends ContentProvider {
     }
 
     private static synchronized String nextFault() {
-        return times-- > 0 ? fault : "";
+        return times-- > 0 && !fault.equals("unreadable") ? fault : "";
     }
 
     /** The suite's one document, a file it reads itself. */
@@ -49,7 +50,9 @@ public final class RnTestProvider extends ContentProvider {
         final Thread before;
         synchronized (RnTestProvider.class) {
             before = taking;
-            if (times > 0 && fault.equals("refuse")) {
+            boolean closed = fault.equals("refuse")
+                || fault.equals("unreadable") && !mode.contains("w");
+            if (times > 0 && closed) {
                 throw new SecurityException("the grant is gone");
             }
         }

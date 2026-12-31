@@ -707,6 +707,49 @@ fn the_core_reads_the_systems_clock_only_where_a_browser_does_not_come() {
     assert_eq!(seen.len(), CLOCK_FILES.len(), "a file that reads it no more leaves the list");
 }
 
+// ---- Nothing makes a hard link --------------------------------------------
+
+/// Android's policy lets no application make a hard link, wherever the file
+/// is (`neverallow all_untrusted_apps file_type:file link`), and no test on a
+/// host shows it. A crate that never comes to Android could be let off here.
+const HARD_LINKS: [&str; 2] = ["hard_link", "linkat"];
+
+fn hard_links(stream: &TokenStream) -> Vec<usize> {
+    let mut lines = Vec::new();
+    each_token(stream.clone(), &mut |tokens, at| {
+        if let TokenTree::Ident(ident) = &tokens[at]
+            && HARD_LINKS.iter().any(|name| ident == name)
+        {
+            lines.push(ident.span().start().line);
+        }
+    });
+    lines
+}
+
+// L3-F37 on Android: what a cut-off write left could not be set aside.
+#[test]
+fn no_crate_makes_a_hard_link() {
+    let probe: TokenStream = "std::fs::hard_link(from, to)".parse().unwrap();
+    assert_eq!(hard_links(&probe), [1], "the check sees a link");
+    let root = repository();
+    let (mut bad, mut crates) = (Vec::new(), 0);
+    for krate in std::fs::read_dir(root.join("crates")).unwrap() {
+        let src = krate.unwrap().path().join("src");
+        if !src.is_dir() {
+            continue;
+        }
+        crates += 1;
+        for source in sources(&src) {
+            for line in hard_links(&source.tokens) {
+                let at = located(&root, &source.path, line);
+                bad.push(format!("copy or rename the file at {at}: {}", source.line(line)));
+            }
+        }
+    }
+    assert!(crates > 10, "the crates are found: {crates}");
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
 // ---- The core's module map is its layering --------------------------------
 
 /// The module map in `lib.rs`'s docs, top to bottom: each row's modules
