@@ -886,6 +886,53 @@ impl<M: Send + 'static> ComponentContext<'_, M> {
     /// Compose a child component with typed parent-provided inputs. The
     /// child instance is reused by key; changed props update the existing
     /// instance instead of remounting it.
+    ///
+    /// The node returned is the child's output, and what is set on it is
+    /// this component's to say: it lasts until this component renders again,
+    /// however often the child renders alone in between, and whatever the
+    /// child sets there itself. When the child gives another root, this
+    /// component renders too ([`crate::RenderCause::Child`]) and sets it on
+    /// that one.
+    ///
+    /// ```
+    /// use rustnative_core::{Component, ComponentContext, ComponentTree, EnvKey, Event, Node};
+    ///
+    /// const RATE: EnvKey<u32> = EnvKey::new("shop.rate", || 1);
+    ///
+    /// #[derive(Default)]
+    /// struct Pay;
+    /// impl Component for Pay {
+    ///     type Props = ();
+    ///     type Message = ();
+    ///     fn new((): ()) -> Self { Self }
+    ///     fn props(&self) -> &() { &() }
+    ///     fn set_props(&mut self, (): ()) {}
+    ///     fn view(&self) -> Node { Node::button("pay", "Pay") }
+    ///     fn update(&mut self, _: Event) {}
+    ///     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+    ///         Node::button("pay", format!("Pay {}", 20 * context.env(&RATE)))
+    ///     }
+    /// }
+    ///
+    /// struct Checkout { sending: bool }
+    /// impl Component for Checkout {
+    ///     type Props = ();
+    ///     type Message = ();
+    ///     fn new((): ()) -> Self { Self { sending: true } }
+    ///     fn props(&self) -> &() { &() }
+    ///     fn set_props(&mut self, (): ()) {}
+    ///     fn view(&self) -> Node { Node::column("checkout", []) }
+    ///     fn update(&mut self, _: Event) {}
+    ///     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+    ///         context.child_with_props("pay", (), Pay::new).disabled(self.sending)
+    ///     }
+    /// }
+    ///
+    /// let mut tree = ComponentTree::new(Checkout::new(()));
+    /// tree.set_environment(&RATE, 2); // `Pay` alone reads it.
+    /// assert!(tree.view().is_disabled(), "it cannot be pressed twice");
+    /// assert_eq!(rustnative_core::rsx! { <Button key="pay" text="Pay" /> }, Pay.view());
+    /// ```
     pub fn child_with_props<C, F>(
         &mut self,
         key: impl Into<String>,

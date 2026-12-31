@@ -699,6 +699,17 @@
 //!   shown as `pl.ftl:3: …`, as the other problems were, not `pl.ftl line 3: …`,
 //!   and two catalogues for one locale as `pl.ftl: two catalogues …`.
 //!
+//! # Migration note (2026-12, what a parent sets on a child)
+//!
+//! - **What a component sets on the output of a child it composes lasts**
+//!   (`context.child::<PayForm>("pay").disabled(self.sending)`) until it
+//!   renders again, however often the child renders alone. Before, the
+//!   child's next render took it away. A component that set something only
+//!   until then has to render again and set something else.
+//! - **[`RenderCause::Child`]** is a new variant: the component renders because
+//!   such a child gave another root. A `match` on every cause needs an arm for
+//!   it.
+//!
 //! # Documentation coverage
 //!
 //! Every public item — including individual struct fields and enum

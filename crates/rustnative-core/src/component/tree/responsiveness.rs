@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::{Above, Bound, ComponentTree, RenderError, node_at};
+use super::{Above, Bound, ComponentTree, RenderError};
 use crate::identity::ComponentId;
 use crate::node::Node;
 use crate::panic::Kept;
@@ -134,34 +134,23 @@ impl ComponentTree {
         };
         let tops = set.iter().copied().filter(|id| top(*id)).collect::<Vec<_>>();
         for id in tops {
-            let Some(own) =
-                self.components.get(&id).and_then(|entry| entry.view.as_deref().cloned())
-            else {
-                continue;
-            };
-            // Walked as it sits in the assembled view: its own output holds
-            // content handed to it as it was handed, which the assembled
-            // view has since replaced with the giver's current output.
-            let view = self
-                .above
-                .get(&id)
-                .and_then(|above| {
-                    let root = self.components.get(&ComponentId::ROOT)?.view.as_deref()?;
-                    node_at(root, &above.path)
-                })
-                .filter(|placed| placed.id() == own.id())
-                .cloned()
-                .unwrap_or(own);
             // A component its parent leaves out of the assembled view (a
             // parent rendering another child's output as its own) is placed
             // nowhere: nothing of it is walked, and it shares the visibility
             // of its nearest placed ancestor.
-            let above = self.above.get(&id).cloned();
+            let recorded = self.above.get(&id).cloned();
+            let above = recorded.or_else(|| self.above_where_spliced(id));
+            // Walked as it sits in the assembled view: its own output holds
+            // content handed to it as it was handed, which the assembled
+            // view has since replaced with the giver's current output.
+            let Some(view) = self.output_at(id, above.as_ref()).cloned() else { continue };
             // With the children its parent handed it (content given to a
-            // container), whose place is in its output, not their parent's.
+            // container), whose place is in its output, not their parent's,
+            // and what one further up handed to that one, and so on.
             let mut scope = vec![id];
             // Each one placed inside it last time, or placed nowhere.
-            if let Some(handed) = self.parents.get(&id).and_then(|parent| self.handed.get(parent)) {
+            let from = std::iter::successors(self.parents.get(&id), |id| self.parents.get(id));
+            for handed in from.filter_map(|from| self.handed.get(from)) {
                 let inside = |child: &ComponentId| match (self.above.get(child), &above) {
                     (None, _) => true,
                     (Some(placed), Some(here)) => placed.path.starts_with(&here.path),
@@ -189,8 +178,7 @@ impl ComponentTree {
     }
 
     /// Walks `view`, which sits under nodes that hide it and make it inert
-    /// as `above` says (with whether its root is hidden by its parent's
-    /// placement), recording where each component found in it sits, and
+    /// as `above` says, recording where each component found in it sits, and
     /// suspends or resumes the components of `scope` by what it finds.
     fn walk_visibility(&mut self, view: Option<&Node>, above: &Above, scope: &[ComponentId]) {
         let mut shown: HashSet<ComponentId> = HashSet::new();
@@ -211,12 +199,12 @@ impl ComponentTree {
             self.dialogs.remove(id);
         }
         let mut pending = view
-            .map(|view| (view, above.hidden, above.inert, above.imposed, top, None))
+            .map(|view| (view, above.hidden, above.inert, top, None))
             .into_iter()
             .collect::<Vec<_>>();
-        while let Some((node, parent_hidden, parent_inert, imposed, chain, step)) = pending.pop() {
+        while let Some((node, parent_hidden, parent_inert, chain, step)) = pending.pop() {
             crate::perf::visit(1);
-            let hidden = parent_hidden || imposed || node.is_hidden();
+            let hidden = parent_hidden || node.is_hidden();
             let inert = parent_inert || hidden || node.is_disabled();
             let owned = self.node_owners.get(&node.id());
             if let Some((owner, _)) = owned {
@@ -233,11 +221,9 @@ impl ComponentTree {
                     shown.insert(*owner);
                 }
                 // A component's root as its parent placed it: what sits
-                // above it, and whether the placement hides it.
+                // above it.
                 let own_root = self.components.get(owner).and_then(|entry| entry.view.as_deref());
                 if own_root.is_some_and(|root| root.id() == node.id()) {
-                    let own_hidden = own_root.is_some_and(Node::is_hidden);
-                    let imposed_here = imposed || (node.is_hidden() && !own_hidden);
                     let mut commands = Vec::new();
                     let mut link = chain;
                     while let Some(index) = link {
@@ -247,13 +233,8 @@ impl ComponentTree {
                     }
                     commands.reverse();
                     let path = path_of(step, &steps, &above.path);
-                    let place = Above {
-                        hidden: parent_hidden,
-                        inert: parent_inert,
-                        imposed: imposed_here,
-                        commands,
-                        path,
-                    };
+                    let place =
+                        Above { hidden: parent_hidden, inert: parent_inert, commands, path };
                     // A parent that renders this component's output as its
                     // own, authoring no node, sits where it does: its next
                     // render is walked from here.
@@ -279,7 +260,7 @@ impl ComponentTree {
             };
             for (index, child) in node.child_nodes().iter().enumerate().rev() {
                 steps.push((step, index));
-                pending.push((child, hidden, inert, false, chain, Some(steps.len() - 1)));
+                pending.push((child, hidden, inert, chain, Some(steps.len() - 1)));
             }
         }
         // What the walk did not place is placed nowhere now.

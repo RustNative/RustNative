@@ -33,6 +33,10 @@ pub enum RenderCause {
     Store,
     /// A failure in its subtree was contained at it, an error boundary.
     Failure,
+    /// A child it had set something on (`context.child::<C>("c")
+    /// .disabled(true)`) rendered alone and gave another root, on which it
+    /// has to be set again.
+    Child,
 }
 
 impl std::fmt::Display for RenderCause {
@@ -48,6 +52,7 @@ impl std::fmt::Display for RenderCause {
             Self::Forced => f.write_str("forced"),
             Self::Store => f.write_str("store"),
             Self::Failure => f.write_str("failure"),
+            Self::Child => f.write_str("child"),
         }
     }
 }

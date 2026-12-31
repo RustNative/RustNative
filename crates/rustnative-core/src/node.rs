@@ -6,6 +6,7 @@
 //! single source of truth to diff against on every render (see
 //! `crate::reconcile` for the next stage of the pipeline).
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use crate::command::CommandId;
@@ -83,6 +84,71 @@ pub enum Node {
     Column(Column),
     /// A container that lays its children out horizontally.
     Row(Row),
+}
+
+/// What was set on a node since a component gave it as the root of its
+/// output. The runtime asks this of a child's root in its parent's output: a
+/// child that renders alone gives a new one, on which the parent's settings
+/// have to be again. By the call, not the value: a parent's
+/// `.disabled(true)` counts on a child that is disabled itself.
+///
+/// It is no part of what the node is, so nodes that differ in it alone are
+/// equal and print alike. Only as content that is handed on they differ
+/// ([`with_what_was_set`]).
+///
+/// One byte of flags: three `bool`s made every node 16 bytes larger.
+#[derive(Clone, Copy, Default)]
+struct SinceGiven(u8);
+
+impl SinceGiven {
+    const HIDDEN: Self = Self(1);
+    const ITEM_INDEX: Self = Self(1 << 1);
+    /// Anything else.
+    const OTHER: Self = Self(1 << 2);
+
+    /// Notes all that `what` has, too.
+    fn add(&mut self, what: Self) {
+        self.0 |= what.0;
+    }
+
+    fn has(self, what: Self) -> bool {
+        self.0 & what.0 != 0
+    }
+}
+
+impl PartialEq for SinceGiven {
+    fn eq(&self, other: &Self) -> bool {
+        !COMPARES_WHAT_WAS_SET.get() || self.0 == other.0
+    }
+}
+
+impl Eq for SinceGiven {}
+
+thread_local! {
+    /// Whether nodes that differ in what was set on them alone are different.
+    static COMPARES_WHAT_WAS_SET: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `compare`, with nodes that differ in what was set on them alone told apart:
+/// a component that was handed content has to be handed it again when its
+/// parent sets something on it that it says already. The content's component
+/// may say something else later, and the parent's setting has to last.
+pub(crate) fn with_what_was_set<T>(compare: impl FnOnce() -> T) -> T {
+    /// Puts back what it was, also when an application's `eq` panics.
+    struct Before(bool);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            COMPARES_WHAT_WAS_SET.set(self.0);
+        }
+    }
+    let _before = Before(COMPARES_WHAT_WAS_SET.replace(true));
+    compare()
+}
+
+impl std::fmt::Debug for SinceGiven {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("_")
+    }
 }
 
 impl Node {
@@ -579,7 +645,8 @@ impl Node {
 
     /// Returns `self` with its accessibility metadata replaced.
     #[must_use]
-    pub fn with_accessibility(self, accessibility: AccessibilityInfo) -> Self {
+    pub fn with_accessibility(mut self, accessibility: AccessibilityInfo) -> Self {
+        self.since_given_mut().add(SinceGiven::OTHER);
         let accessibility =
             if self.is_masked() { accessibility.without_text_value() } else { accessibility };
         match self {
@@ -625,7 +692,8 @@ impl Node {
     /// Applies a node-level visual override. The active theme supplies any
     /// unspecified values when the backend resolves the style.
     #[must_use]
-    pub fn with_style(self, style: VisualStyle) -> Self {
+    pub fn with_style(mut self, style: VisualStyle) -> Self {
+        self.since_given_mut().add(SinceGiven::OTHER);
         match self {
             Self::Label(mut node) => {
                 node.visual_style = style;
@@ -687,7 +755,8 @@ impl Node {
     /// input events, is skipped by Tab/Shift+Tab traversal, and is styled
     /// using the theme's `ControlState::Disabled` variant.
     #[must_use]
-    pub fn disabled(self, disabled: bool) -> Self {
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.since_given_mut().add(SinceGiven::OTHER);
         match self {
             Self::Label(mut node) => {
                 node.disabled = disabled;
@@ -733,6 +802,7 @@ impl Node {
     /// why that is opt-in.
     #[must_use]
     pub fn with_input(mut self, input: InputInterest) -> Self {
+        self.since_given_mut().add(SinceGiven::OTHER);
         match &mut self {
             Self::Label(node) => node.input = input,
             Self::Button(node) => node.input = input,
@@ -791,6 +861,7 @@ impl Node {
     /// ```
     #[must_use]
     pub fn with_transition(mut self, property: AnimatedProperty, transition: Transition) -> Self {
+        self.since_given_mut().add(SinceGiven::OTHER);
         let transitions = self.transitions_mut();
         transitions.retain(|declared| declared.property != property);
         transitions.push(NodeTransition { property, transition });
@@ -833,7 +904,8 @@ impl Node {
     /// node's own object translucent, so its content — including native
     /// controls it contains — fades as one.
     #[must_use]
-    pub fn with_opacity(self, opacity: f32) -> Self {
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.since_given_mut().add(SinceGiven::OTHER);
         let opacity = Scalar::new(opacity.clamp(0.0, 1.0));
         match self {
             Self::Label(mut node) => {
@@ -1149,6 +1221,7 @@ impl Node {
     /// ```
     #[must_use]
     pub fn masked(mut self, masked: bool) -> Self {
+        self.since_given_mut().add(SinceGiven::OTHER);
         match &mut self {
             Self::TextInput(node) => node.field.masked = masked,
             Self::Canvas(node) => node.masked = masked,
@@ -1183,6 +1256,7 @@ impl Node {
     /// the top one alive, and how tabs keep every tab's content mounted.
     #[must_use]
     pub fn hidden(mut self, hidden: bool) -> Self {
+        self.since_given_mut().add(SinceGiven::HIDDEN);
         *self.hidden_mut() = hidden;
         self
     }
@@ -1237,7 +1311,8 @@ impl Node {
     /// assert_eq!(markup, thumbnail);
     /// ```
     #[must_use]
-    pub fn with_shared_id(self, shared: impl AsRef<str>) -> Self {
+    pub fn with_shared_id(mut self, shared: impl AsRef<str>) -> Self {
+        self.since_given_mut().add(SinceGiven::OTHER);
         self.with_shared_node(NodeId::from_key(shared.as_ref()))
     }
 
@@ -1279,6 +1354,7 @@ impl Node {
     /// Sets the pointer cursor shown over this node (see [`Cursor`]).
     #[must_use]
     pub fn with_cursor(mut self, cursor: Cursor) -> Self {
+        self.since_given_mut().add(SinceGiven::OTHER);
         match &mut self {
             Self::Label(node) => node.cursor = Some(cursor),
             Self::Button(node) => node.cursor = Some(cursor),
@@ -1313,6 +1389,7 @@ impl Node {
     /// it invokes the command, and it is disabled whenever the command is.
     #[must_use]
     pub fn with_command(mut self, id: CommandId) -> Self {
+        self.since_given_mut().add(SinceGiven::OTHER);
         *self.command_mut() = Some(id);
         self
     }
@@ -1374,6 +1451,7 @@ impl Node {
     /// after the data under it changed.
     #[must_use]
     pub fn with_item_index(mut self, index: usize) -> Self {
+        self.since_given_mut().add(SinceGiven::ITEM_INDEX);
         match &mut self {
             Self::Label(node) => node.item_index = Some(index),
             Self::Button(node) => node.item_index = Some(index),
@@ -1598,8 +1676,11 @@ impl Node {
     /// node's typed properties after each render, against the theme's
     /// tokens and the environment, and again whenever either changes. Later
     /// calls add to earlier ones; a later declaration of a property wins.
+    /// They are read in the environment of the component whose node this is,
+    /// also those a parent adds to a child's output.
     #[must_use]
     pub fn with_class(mut self, classes: DeclarationSet) -> Self {
+        self.since_given_mut().add(SinceGiven::OTHER);
         node_field!(mut &mut self, declarations).push(classes);
         self
     }
@@ -1624,6 +1705,7 @@ impl Node {
     /// [`Self::with_style`]'s.
     #[must_use]
     pub fn with_state_style(mut self, state: ControlState, style: VisualStyle) -> Self {
+        self.since_given_mut().add(SinceGiven::OTHER);
         if let Some(slot) = node_field!(mut &mut self, state_styles).get_or_insert(state) {
             *slot = style;
             return self;
@@ -1680,6 +1762,86 @@ impl Node {
                 );
             }
             _ => {}
+        }
+    }
+
+    /// Whether this node and `other` are alike in all their own fields but
+    /// whether they are hidden and their place in a list; their children
+    /// are not looked at.
+    pub(crate) fn same_root(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Label(one), Self::Label(other)) => one.same_root(other),
+            (Self::Button(one), Self::Button(other)) => one.same_root(other),
+            (Self::TextInput(one), Self::TextInput(other)) => one.same_root(other),
+            (Self::TabBar(one), Self::TabBar(other)) => one.same_root(other),
+            (Self::Control(one), Self::Control(other)) => one.same_root(other),
+            (Self::Canvas(one), Self::Canvas(other)) => one.same_root(other),
+            (Self::Surface(one), Self::Surface(other)) => one.same_root(other),
+            (Self::Column(one), Self::Column(other)) => one.same_root(other),
+            (Self::Row(one), Self::Row(other)) => one.same_root(other),
+            _ => false,
+        }
+    }
+
+    fn since_given_mut(&mut self) -> &mut SinceGiven {
+        node_field!(mut self, since_given)
+    }
+
+    /// Whether anything but [`Node::hidden`] and [`Node::with_item_index`]
+    /// was set on this node, the root of a component's output, since that
+    /// component gave it ([`Self::give`]).
+    pub(crate) fn is_set_since_given(&self) -> bool {
+        node_field!(self, since_given).has(SinceGiven::OTHER)
+    }
+
+    /// Makes this node, the root of a component's output, one its parent
+    /// has set nothing on yet. It may be content that was handed to the
+    /// component (not `own`), on which somebody set something before: who
+    /// did and what is not told apart then, only that it was set.
+    pub(crate) fn give(&mut self, own: bool) {
+        let since = self.since_given_mut();
+        let set = since.0 != 0;
+        *since = if set && !own { SinceGiven::OTHER } else { SinceGiven::default() };
+    }
+
+    /// This node in the place of `before`, which was the root of the same
+    /// component's output: hidden, and at a place in a list, as was set on
+    /// that since it was given.
+    #[must_use]
+    pub(crate) fn placed_as(mut self, before: &Self) -> Self {
+        let was = *node_field!(before, since_given);
+        if was.has(SinceGiven::HIDDEN) {
+            *node_field!(mut &mut self, hidden) = before.is_hidden();
+        }
+        if was.has(SinceGiven::ITEM_INDEX) {
+            *node_field!(mut &mut self, item_index) = before.item_index();
+        }
+        self.since_given_mut().add(was);
+        self
+    }
+
+    /// Whether a component gave the same root both times, whatever is in it:
+    /// what its parent did with this one is what it would do with `fresh`.
+    pub(crate) fn is_same_root(&self, fresh: &Self) -> bool {
+        self.same_root(fresh)
+            && self.is_hidden() == fresh.is_hidden()
+            && self.item_index() == fresh.item_index()
+    }
+
+    /// This node with no children.
+    pub(crate) fn root_alone(&self) -> Self {
+        match self {
+            Self::Column(node) => Self::Column(node.shallow()),
+            Self::Row(node) => Self::Row(node.shallow()),
+            leaf => leaf.clone(),
+        }
+    }
+
+    /// Takes the children of `other`, a container if this is one, in place
+    /// of its own.
+    pub(crate) fn take_children_of(&mut self, mut other: Self) {
+        if let (Some(own), Some(theirs)) = (self.child_list_mut(), other.child_list_mut()) {
+            *own = std::mem::take(theirs);
         }
     }
 
@@ -1770,6 +1932,7 @@ macro_rules! leaf_node {
             shared_id: Option<NodeId>,
             declarations: Vec<DeclarationSet>,
             state_styles: StateStyles,
+            since_given: SinceGiven,
         }
 
         impl $name {
@@ -1815,7 +1978,48 @@ macro_rules! leaf_node {
                     shared_id: None,
                     declarations: Vec::new(),
                     state_styles: StateStyles::new(),
+                    since_given: SinceGiven::default(),
                 }
+            }
+
+            /// See [`Node::same_root`].
+            fn same_root(&self, other: &Self) -> bool {
+                // Named one by one, so a new field is not forgotten here.
+                let Self {
+                    id,
+                    $payload_field,
+                    layout,
+                    accessibility,
+                    visual_style,
+                    disabled,
+                    input,
+                    opacity,
+                    transitions,
+                    item_index: _,
+                    hidden: _,
+                    masked,
+                    command,
+                    cursor,
+                    shared_id,
+                    declarations,
+                    state_styles,
+                    since_given: _,
+                } = self;
+                *id == other.id
+                    && *disabled == other.disabled
+                    && *opacity == other.opacity
+                    && *masked == other.masked
+                    && *command == other.command
+                    && *cursor == other.cursor
+                    && *shared_id == other.shared_id
+                    && *input == other.input
+                    && *layout == other.layout
+                    && *visual_style == other.visual_style
+                    && *accessibility == other.accessibility
+                    && *transitions == other.transitions
+                    && *declarations == other.declarations
+                    && *state_styles == other.state_styles
+                    && *$payload_field == other.$payload_field
             }
 
             /// Returns this node's identity.
@@ -2031,6 +2235,7 @@ macro_rules! container_node {
             shared_id: Option<NodeId>,
             declarations: Vec<DeclarationSet>,
             state_styles: StateStyles,
+            since_given: SinceGiven,
         }
 
         impl $name {
@@ -2058,6 +2263,7 @@ macro_rules! container_node {
                     shared_id: None,
                     declarations: Vec::new(),
                     state_styles: StateStyles::new(),
+                    since_given: SinceGiven::default(),
                 }
             }
 
@@ -2110,6 +2316,51 @@ macro_rules! container_node {
         }
 
         impl $name {
+            /// See [`Node::same_root`].
+            fn same_root(&self, other: &Self) -> bool {
+                // Named one by one, so a new field is not forgotten here.
+                let Self {
+                    id,
+                    children: _,
+                    style,
+                    layout,
+                    accessibility,
+                    visual_style,
+                    disabled,
+                    input,
+                    opacity,
+                    transitions,
+                    item_index: _,
+                    virtualization,
+                    grid,
+                    hidden: _,
+                    masked,
+                    command,
+                    cursor,
+                    shared_id,
+                    declarations,
+                    state_styles,
+                    since_given: _,
+                } = self;
+                *id == other.id
+                    && *disabled == other.disabled
+                    && *opacity == other.opacity
+                    && *masked == other.masked
+                    && *command == other.command
+                    && *cursor == other.cursor
+                    && *shared_id == other.shared_id
+                    && *input == other.input
+                    && *style == other.style
+                    && *layout == other.layout
+                    && *virtualization == other.virtualization
+                    && *grid == other.grid
+                    && *visual_style == other.visual_style
+                    && *accessibility == other.accessibility
+                    && *transitions == other.transitions
+                    && *declarations == other.declarations
+                    && *state_styles == other.state_styles
+            }
+
             /// This node with no children.
             fn shallow(&self) -> Self {
                 Self {
@@ -2133,6 +2384,7 @@ macro_rules! container_node {
                     shared_id: self.shared_id,
                     declarations: self.declarations.clone(),
                     state_styles: self.state_styles.clone(),
+                    since_given: self.since_given,
                 }
             }
         }

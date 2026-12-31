@@ -28,6 +28,33 @@ struct Slot {
     hidden: bool,
     disabled: bool,
     command: Option<usize>,
+    /// What the parent sets on the child's own output, with no column round
+    /// it: [`ITSELF`] the slot's three, [`FADED`] an opacity, [`CLASSED`] a
+    /// class. None of them: the slot's three are the column's.
+    sets: u8,
+}
+
+const ITSELF: u8 = 1;
+const FADED: u8 = 2;
+const CLASSED: u8 = 4;
+
+impl Slot {
+    /// `child` with what this slot sets on it itself.
+    fn on(&self, mut child: Node) -> Node {
+        if self.sets & ITSELF != 0 {
+            child = child.hidden(self.hidden).disabled(self.disabled);
+            if let Some(command) = self.command {
+                child = child.with_command(COMMANDS[command]);
+            }
+        }
+        if self.sets & FADED != 0 {
+            child = child.with_opacity(0.25);
+        }
+        if self.sets & CLASSED != 0 {
+            child = child.with_class(rustnative_style::DeclarationSet::from_static(&CLASS));
+        }
+        child
+    }
 }
 
 /// What one component renders.
@@ -52,6 +79,18 @@ struct Spec {
     /// Whether it hands its first child component's output to its second
     /// child, which shows it inside its own (content given to a container).
     hands: bool,
+    /// Whether what it hands on stands in a column of its own making.
+    wraps: bool,
+    /// How many children more hand on what they are, with what they were
+    /// given in it: the second to the third, and so on.
+    further: usize,
+    /// Whether it leaves out what it is handed.
+    leaves_out: bool,
+    /// Whether it hands what it is handed on to its first child.
+    forwards: bool,
+    /// Whether it gives what it is handed as its own output, with its three
+    /// set on that if it has any.
+    passes: bool,
 }
 
 /// A style its root declares when `styled`.
@@ -61,6 +100,16 @@ static STYLE: [rustnative_style::ConditionalDeclaration; 1] =
         declaration: rustnative_style::Declaration {
             property: rustnative_style::StyleProperty::Opacity,
             value: rustnative_style::StyleValue::Number(rustnative_style::Fixed::from_milli(500)),
+        },
+    }];
+
+/// A style a parent declares on a child's output, by [`CLASSED`].
+static CLASS: [rustnative_style::ConditionalDeclaration; 1] =
+    [rustnative_style::ConditionalDeclaration {
+        condition: rustnative_style::Condition::ALWAYS,
+        declaration: rustnative_style::Declaration {
+            property: rustnative_style::StyleProperty::Opacity,
+            value: rustnative_style::StyleValue::Number(rustnative_style::Fixed::from_milli(750)),
         },
     }];
 
@@ -103,28 +152,43 @@ impl Component for Part {
         let mut children = (0..spec.buttons)
             .map(|index| Node::button(format!("b{index}"), "button"))
             .collect::<Vec<_>>();
-        children.extend(handed_in.iter().cloned());
+        let forwards = spec.forwards && !spec.children.is_empty();
+        if !spec.leaves_out && !forwards {
+            children.extend(handed_in.iter().cloned());
+        }
         let hands = spec.hands && !spec.bare && spec.children.len() > 1;
+        // The child that shows what those before it hand on.
+        let shows = if hands { (1 + spec.further).min(spec.children.len() - 1) } else { 0 };
         let mut handed = Vec::new();
         for (index, slot) in spec.children.iter().enumerate() {
             let path = format!("{own_path}/{}", slot.key);
-            let given = if hands && index == 1 { std::mem::take(&mut handed) } else { Vec::new() };
+            let mut given = if index <= shows { std::mem::take(&mut handed) } else { Vec::new() };
+            if index == 0 && forwards {
+                given.clone_from(handed_in);
+            }
             let child = context.child_with_props(slot.key.clone(), (path, given), Part::new);
+            let child = slot.on(child);
             if spec.bare && bare.is_none() {
                 bare = Some(child);
                 continue;
             }
-            if hands && index == 0 {
+            if index < shows && !spec.wraps {
                 handed.push(child);
                 continue;
             }
-            let mut wrap = Node::column(format!("w{}", slot.key), [child])
+            if index >= shows && slot.sets != 0 {
+                children.push(child);
+                continue;
+            }
+            // One that is handed on has a name that its receiver has none of.
+            let of = if index < shows { own_path.as_str() } else { "" };
+            let mut wrap = Node::column(format!("{of}w{}", slot.key), [child])
                 .hidden(slot.hidden)
                 .disabled(slot.disabled);
             if let Some(command) = slot.command {
                 wrap = wrap.with_command(COMMANDS[command]);
             }
-            children.push(wrap);
+            if index < shows { &mut handed } else { &mut children }.push(wrap);
         }
         let fails = FAILS.with(|fails| fails.borrow_mut().take_if(|path| path == own_path));
         if fails.is_some() {
@@ -133,6 +197,14 @@ impl Component for Part {
         }
         if let Some(child) = bare {
             return child;
+        }
+        if let Some(given) = handed_in.first().filter(|_| spec.passes) {
+            let Spec { hidden, disabled, command, .. } = spec;
+            if !hidden && !disabled && command.is_none() {
+                return given.clone();
+            }
+            let sets = Slot { hidden, disabled, command, sets: ITSELF, ..Slot::default() };
+            return sets.on(given.clone());
         }
         let mut root = Node::column("c", children).hidden(spec.hidden).disabled(spec.disabled);
         if let Some(command) = spec.command {
@@ -297,10 +369,11 @@ fn check(tree: &ComponentTree, backgrounded: bool) -> Result<(), TestCaseError> 
     Ok(())
 }
 
-/// A component tree of at most `depth` levels, with paths from `path`.
-fn specs(path: String, depth: u32) -> BoxedStrategy<Vec<(String, Spec)>> {
+/// A component tree of at most `depth` levels, each component with fewer than
+/// `most` children, with paths from `path`.
+fn specs(path: String, depth: u32, most: usize) -> BoxedStrategy<Vec<(String, Spec)>> {
     let leaf = (any::<bool>(), any::<bool>(), proptest::option::of(0..3usize), 0..3usize);
-    let children = if depth == 0 { 0..1usize } else { 0..3usize };
+    let children = if depth == 0 { 0..1usize } else { 0..most };
     (
         leaf,
         proptest::collection::vec(
@@ -313,7 +386,7 @@ fn specs(path: String, depth: u32) -> BoxedStrategy<Vec<(String, Spec)>> {
             let below = slots
                 .iter()
                 .enumerate()
-                .map(|(index, _)| specs(format!("{path}/k{index}"), depth.saturating_sub(1)))
+                .map(|(index, _)| specs(format!("{path}/k{index}"), depth.saturating_sub(1), most))
                 .collect::<Vec<_>>();
             let spec = Spec {
                 hidden,
@@ -323,6 +396,11 @@ fn specs(path: String, depth: u32) -> BoxedStrategy<Vec<(String, Spec)>> {
                 styled: hidden && buttons == 0,
                 bare: disabled && buttons == 2,
                 hands: !disabled && buttons == 1,
+                wraps: false,
+                further: 0,
+                leaves_out: false,
+                forwards: false,
+                passes: false,
                 buttons,
                 children: slots
                     .iter()
@@ -332,6 +410,7 @@ fn specs(path: String, depth: u32) -> BoxedStrategy<Vec<(String, Spec)>> {
                         hidden: *hidden,
                         disabled: *disabled,
                         command: *command,
+                        sets: 0,
                     })
                     .collect(),
             };
@@ -428,68 +507,173 @@ fn apply(
     vec![path]
 }
 
+/// What a parent sets on its children's own outputs, or how it hands them on:
+/// from the start, or with the edit of that index; which component, and the bits
+/// ([`set_on_children`], [`hand_on`]).
+type Sets = (Option<usize>, usize, usize);
+
+/// Gives the component at `at` what it sets on its children, each three bits
+/// further on in `sets`, and returns its path.
+fn set_on_children(
+    specs: &mut HashMap<String, Spec>,
+    paths: &[String],
+    at: usize,
+    sets: usize,
+) -> Option<String> {
+    let path = &paths[at % paths.len()];
+    let spec = specs.get_mut(path)?;
+    for (index, slot) in spec.children.iter_mut().enumerate() {
+        slot.sets = u8::try_from((sets >> (index % 8 * 3)) & 7).unwrap_or_default();
+    }
+    Some(path.clone())
+}
+
+/// Gives the component at `at` how it hands on and shows what it is handed,
+/// from the bits of `hands`, and returns its path.
+fn hand_on(
+    specs: &mut HashMap<String, Spec>,
+    paths: &[String],
+    at: usize,
+    hands: usize,
+) -> Option<String> {
+    let path = &paths[at % paths.len()];
+    let spec = specs.get_mut(path)?;
+    spec.hands = hands & 1 == 0;
+    spec.bare &= !spec.hands;
+    spec.leaves_out = hands & 6 == 6;
+    spec.further = hands >> 3 & 3;
+    // Which moves what comes after them.
+    spec.buttons = hands >> 5 & 3;
+    spec.passes = hands >> 7 & 3 == 3;
+    spec.forwards = hands >> 9 & 3 == 3;
+    spec.wraps = hands >> 11 & 3 == 3;
+    Some(path.clone())
+}
+
+/// Makes the tree, then each edit, and checks the live tree after each.
+fn walks_equal_a_full_render(
+    tree: Vec<(String, Spec)>,
+    declarers: Vec<(usize, bool)>,
+    edits: Vec<Edit>,
+    fails: Vec<Option<usize>>,
+    (sets, hands): (&[Sets], &[Sets]),
+) -> Result<(), TestCaseError> {
+    let mut specs: HashMap<String, Spec> = tree.into_iter().collect();
+    let mut paths = specs.keys().cloned().collect::<Vec<_>>();
+    paths.sort();
+    for (command, (at, enabled)) in declarers.into_iter().enumerate() {
+        let path = &paths[at % paths.len()];
+        if let Some(spec) = specs.get_mut(path) {
+            if spec.declares.is_none() {
+                spec.declares = Some((command, enabled));
+            }
+        }
+    }
+    for &(_, at, sets) in sets.iter().filter(|(edit, ..)| edit.is_none()) {
+        set_on_children(&mut specs, &paths, at, sets);
+    }
+    for &(_, at, hands) in hands.iter().filter(|(edit, ..)| edit.is_none()) {
+        hand_on(&mut specs, &paths, at, hands);
+    }
+    install(specs.clone());
+    let mut live = ComponentTree::new(Part::new(("r".to_owned(), Vec::new())));
+    prop_assert!(live.last_render_error().is_none());
+    check(&live, false)?;
+    let mut next = 0;
+    let mut backgrounded = false;
+    for (index, (edit, fails)) in edits.into_iter().zip(fails).enumerate() {
+        // The window goes to the background or comes back.
+        if edit.0 % 12 == 11 {
+            backgrounded = edit.3;
+            live.set_backgrounded(backgrounded);
+            check(&live, backgrounded)?;
+            continue;
+        }
+        let mut paths = specs.keys().cloned().collect::<Vec<_>>();
+        paths.sort();
+        let mut changed = apply(&mut specs, &paths, edit, &mut next);
+        if let Some(&(_, at, sets)) = sets.iter().find(|(edit, ..)| *edit == Some(index)) {
+            changed.extend(set_on_children(&mut specs, &paths, at, sets));
+        }
+        for &(_, at, hands) in hands.iter().filter(|(edit, ..)| *edit == Some(index)) {
+            changed.extend(hand_on(&mut specs, &paths, at, hands));
+        }
+        // A removed child's spec stays, harmlessly: nothing renders it.
+        install(specs.clone());
+        for path in changed {
+            if let Some(id) = component_of(&live, &path) {
+                live.mark_dirty(id, RenderCause::Event);
+            }
+        }
+        if let Some(fails) = fails {
+            let path = &paths[fails % paths.len()];
+            if let Some(id) = component_of(&live, path) {
+                live.mark_dirty(id, RenderCause::Event);
+                FAILS.with(|cell| *cell.borrow_mut() = Some(path.clone()));
+                let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    live.render_pass(false)
+                }));
+                // It may have gone with this very edit, unrendered.
+                let unused = FAILS.with(|cell| cell.borrow_mut().take());
+                prop_assert_eq!(rendered.is_err(), unused.is_none());
+            }
+        }
+        prop_assert!(live.render_pass(false).is_ok());
+        check(&live, backgrounded)?;
+    }
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 128, ..ProptestConfig::default() })]
 
     #[test]
     fn incremental_runtime_walks_equal_a_full_render(
-        tree in specs("r".to_owned(), 3),
+        tree in specs("r".to_owned(), 3, 3),
         declarers in proptest::collection::vec((any::<usize>(), any::<bool>()), 3),
         edits in proptest::collection::vec((any::<u8>(), any::<usize>(), any::<usize>(), any::<bool>()), 1..12),
         // Of each edit: the component that panics in the render after it.
         fails in proptest::collection::vec(proptest::option::of(any::<usize>()), 12),
     ) {
-        let mut specs: HashMap<String, Spec> = tree.into_iter().collect();
-        let mut paths = specs.keys().cloned().collect::<Vec<_>>();
-        paths.sort();
-        for (command, (at, enabled)) in declarers.into_iter().enumerate() {
-            let path = &paths[at % paths.len()];
-            if let Some(spec) = specs.get_mut(path) {
-                if spec.declares.is_none() {
-                    spec.declares = Some((command, enabled));
-                }
-            }
-        }
-        install(specs.clone());
-        let mut live = ComponentTree::new(Part::new(("r".to_owned(), Vec::new())));
-        prop_assert!(live.last_render_error().is_none());
-        check(&live, false)?;
-        let mut next = 0;
-        let mut backgrounded = false;
-        for (edit, fails) in edits.into_iter().zip(fails) {
-            // The window goes to the background or comes back.
-            if edit.0 % 12 == 11 {
-                backgrounded = edit.3;
-                live.set_backgrounded(backgrounded);
-                check(&live, backgrounded)?;
-                continue;
-            }
-            let mut paths = specs.keys().cloned().collect::<Vec<_>>();
-            paths.sort();
-            let changed = apply(&mut specs, &paths, edit, &mut next);
-            // A removed child's spec stays, harmlessly: nothing renders it.
-            install(specs.clone());
-            for path in changed {
-                if let Some(id) = component_of(&live, &path) {
-                    live.mark_dirty(id, RenderCause::Event);
-                }
-            }
-            if let Some(fails) = fails {
-                let path = &paths[fails % paths.len()];
-                if let Some(id) = component_of(&live, path) {
-                    live.mark_dirty(id, RenderCause::Event);
-                    FAILS.with(|cell| *cell.borrow_mut() = Some(path.clone()));
-                    let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        live.render_pass(false)
-                    }));
-                    // It may have gone with this very edit, unrendered.
-                    let unused = FAILS.with(|cell| cell.borrow_mut().take());
-                    prop_assert_eq!(rendered.is_err(), unused.is_none());
-                }
-            }
-            prop_assert!(live.render_pass(false).is_ok());
-            check(&live, backgrounded)?;
-        }
+        walks_equal_a_full_render(tree, declarers, edits, fails, (&[], &[]))?;
+    }
+
+    /// The same where parents set things on their children's own outputs. A
+    /// test of its own, so the seeds of the first still make the trees they
+    /// were kept for.
+    #[test]
+    fn what_parents_set_on_their_children_equals_a_full_render(
+        tree in specs("r".to_owned(), 3, 3),
+        declarers in proptest::collection::vec((any::<usize>(), any::<bool>()), 3),
+        edits in proptest::collection::vec((any::<u8>(), any::<usize>(), any::<usize>(), any::<bool>()), 1..12),
+        // Of each edit: the component that panics in the render after it.
+        fails in proptest::collection::vec(proptest::option::of(any::<usize>()), 12),
+        sets in proptest::collection::vec(
+            (proptest::option::of(0..12usize), any::<usize>(), any::<usize>()),
+            1..6,
+        ),
+    ) {
+        walks_equal_a_full_render(tree, declarers, edits, fails, (&sets, &[]))?;
+    }
+
+    /// The same where content goes through several hands, and one that is
+    /// given it leaves it out for a while or shows it in another place.
+    #[test]
+    fn what_goes_through_several_hands_equals_a_full_render(
+        tree in specs("r".to_owned(), 2, 5),
+        declarers in proptest::collection::vec((any::<usize>(), any::<bool>()), 3),
+        edits in proptest::collection::vec((any::<u8>(), any::<usize>(), any::<usize>(), any::<bool>()), 1..12),
+        fails in proptest::collection::vec(proptest::option::of(any::<usize>()), 12),
+        sets in proptest::collection::vec(
+            (proptest::option::of(0..12usize), any::<usize>(), any::<usize>()),
+            0..3,
+        ),
+        hands in proptest::collection::vec(
+            (proptest::option::of(0..12usize), any::<usize>(), any::<usize>()),
+            4..16,
+        ),
+    ) {
+        walks_equal_a_full_render(tree, declarers, edits, fails, (&sets, &hands))?;
     }
 }
 
@@ -569,4 +753,357 @@ fn what_a_panicking_render_showed_is_seen_after_the_next_one() {
     tree.view().visit(&mut |node, _, _| hidden.push(node.is_hidden()));
     assert_eq!(hidden, [false; 4], "the root, a's place, a's column and its button");
     check(&tree, false).expect("as a fresh tree has it");
+}
+
+/// The smallest case of seed `b537bb22`: a component renders for itself,
+/// lets a child go that was to render too, and gives another root, so its
+/// parent has to render after it and comes to it a second time in the pass.
+/// It was taken for the way to the child that had gone.
+#[test]
+fn a_component_asked_twice_in_a_pass_does_not_look_for_a_child_it_let_go() {
+    let child = |key: &str| Slot { key: key.to_owned(), ..Slot::default() };
+    let mut specs = HashMap::new();
+    let set = Slot { disabled: true, sets: ITSELF, ..child("a") };
+    specs.insert("r".to_owned(), Spec { children: vec![set], ..Spec::default() });
+    specs.insert("r/a".to_owned(), Spec { children: vec![child("c")], ..Spec::default() });
+    install(specs.clone());
+    let mut tree = ComponentTree::new(Part::new(("r".to_owned(), Vec::new())));
+    let [a, c] = ["r/a", "r/a/c"].map(|path| component_of(&tree, path).expect("it is mounted"));
+
+    specs.insert("r/a".to_owned(), Spec { styled: true, ..Spec::default() });
+    install(specs);
+    tree.mark_dirty(a, RenderCause::Event);
+    tree.mark_dirty(c, RenderCause::Event);
+    tree.render_pass(false).expect("renders");
+    check(&tree, false).expect("as a fresh tree has it");
+}
+
+/// The smallest case of seed `8ffa6593`: a component shows
+/// a child's output as its own and hid it there, and then does not hide it.
+/// It was counted as hidden by its own parent, and stayed so.
+#[test]
+fn a_component_that_hid_what_it_shows_is_seen_when_it_hides_it_no_longer() {
+    let slot = |hidden| Slot { key: "a".to_owned(), hidden, sets: ITSELF, ..Slot::default() };
+    let shows = |hidden| Spec { bare: true, children: vec![slot(hidden)], ..Spec::default() };
+    let mut specs = HashMap::new();
+    let place = Slot { key: "p".to_owned(), ..Slot::default() };
+    specs.insert("r".to_owned(), Spec { children: vec![place], ..Spec::default() });
+    specs.insert("r/p".to_owned(), shows(true));
+    install(specs.clone());
+    let mut tree = ComponentTree::new(Part::new(("r".to_owned(), Vec::new())));
+    let p = component_of(&tree, "r/p").expect("p is mounted");
+    check(&tree, false).expect("hidden, as a fresh tree has it");
+
+    specs.insert("r/p".to_owned(), shows(false));
+    install(specs);
+    tree.mark_dirty(p, RenderCause::Event);
+    tree.render_pass(false).expect("renders");
+    check(&tree, false).expect("seen, as a fresh tree has it");
+}
+
+/// The second child is handed to the third with the first in it. The first
+/// renders alone, and then the third: what it holds of the second is from
+/// before that, and so was what the second holds of the first. Which of them
+/// was put back first was chance, so several trees are asked.
+#[test]
+fn what_went_through_two_hands_is_as_new_as_it_is_when_the_outer_renders() {
+    let child = |key: &str| Slot { key: key.to_owned(), ..Slot::default() };
+    for _ in 0..32 {
+        let mut specs = HashMap::new();
+        let children = vec![child("leaf"), child("inner"), child("outer")];
+        let root = Spec { hands: true, further: 1, children, ..Spec::default() };
+        specs.insert("r".to_owned(), root);
+        install(specs.clone());
+        let mut tree = ComponentTree::new(Part::new(("r".to_owned(), Vec::new())));
+        for (path, buttons) in [("r/leaf", 1), ("r/outer", 1), ("r/leaf", 2), ("r/outer", 2)] {
+            specs.insert(path.to_owned(), Spec { buttons, ..Spec::default() });
+            install(specs.clone());
+            let id = component_of(&tree, path).expect("it is mounted");
+            tree.mark_dirty(id, RenderCause::Event);
+            tree.render_pass(false).expect("renders");
+            check(&tree, false).expect("as a fresh tree has it");
+        }
+    }
+}
+
+/// What it is handed is left out by the outer one, or by the inner, while the
+/// leaf renders, and comes back in another place than it was at.
+#[test]
+fn what_was_left_out_for_a_while_is_as_new_as_it_is_when_it_is_shown_again() {
+    let child = |key: &str| Slot { key: key.to_owned(), ..Slot::default() };
+    let leaves = |leaves_out| Spec { leaves_out, ..Spec::default() };
+    let buttons = |buttons| Spec { buttons, ..Spec::default() };
+    let root = |buttons| {
+        let children = vec![child("leaf"), child("inner"), child("outer")];
+        Spec { hands: true, further: 1, buttons, children, ..Spec::default() }
+    };
+    for by in ["r/outer", "r/inner"] {
+        for _ in 0..32 {
+            let mut specs = HashMap::new();
+            specs.insert("r".to_owned(), root(0));
+            install(specs.clone());
+            let mut tree = ComponentTree::new(Part::new(("r".to_owned(), Vec::new())));
+            for (path, spec) in [
+                ("r/leaf", buttons(1)),
+                // Everything has another place now.
+                ("r", root(2)),
+                (by, leaves(true)),
+                ("r/leaf", buttons(2)),
+                (by, leaves(false)),
+            ] {
+                specs.insert(path.to_owned(), spec);
+                install(specs.clone());
+                let id = component_of(&tree, path).expect("it is mounted");
+                tree.mark_dirty(id, RenderCause::Event);
+                tree.render_pass(false).expect("renders");
+                check(&tree, false).expect("as a fresh tree has it");
+            }
+        }
+    }
+}
+
+/// The leaf goes through two that give it as their own output and set
+/// something on it each. The inner one sets something else, and then the outer
+/// one renders, whose output is from before that.
+#[test]
+fn what_two_pass_on_has_what_each_set_when_the_outer_renders() {
+    let child = |key: &str| Slot { key: key.to_owned(), ..Slot::default() };
+    let passes = |disabled| Spec { passes: true, disabled, ..Spec::default() };
+    let mut specs = HashMap::new();
+    let children = vec![child("leaf"), child("inner"), child("outer")];
+    specs.insert("r".to_owned(), Spec { hands: true, further: 1, children, ..Spec::default() });
+    specs.insert("r/inner".to_owned(), passes(true));
+    specs.insert("r/outer".to_owned(), passes(false));
+    install(specs.clone());
+    let mut tree = ComponentTree::new(Part::new(("r".to_owned(), Vec::new())));
+    let command = Some(0);
+    for (path, spec) in [
+        ("r/inner", Spec { command, ..passes(false) }),
+        ("r/outer", Spec { buttons: 1, ..passes(false) }),
+        ("r/leaf", Spec { buttons: 1, ..Spec::default() }),
+        ("r/outer", Spec { hidden: true, ..passes(false) }),
+    ] {
+        specs.insert(path.to_owned(), spec);
+        install(specs.clone());
+        let id = component_of(&tree, path).expect("it is mounted");
+        tree.mark_dirty(id, RenderCause::Event);
+        tree.render_pass(false).expect("renders");
+        check(&tree, false).expect("as a fresh tree has it");
+    }
+}
+
+/// While the middle one leaves out what it is handed, the inner one gives the
+/// leaf as its own output, or something of its own again: it has another root
+/// then than the middle one was handed. The styled copy of it is as new, too.
+#[test]
+fn what_got_another_root_while_it_was_left_out_is_as_new_when_it_is_shown() {
+    let child = |key: &str| Slot { key: key.to_owned(), ..Slot::default() };
+    let leaves = |leaves_out| Spec { leaves_out, ..Spec::default() };
+    let passes = |passes| Spec { passes, disabled: passes, styled: true, ..Spec::default() };
+    let buttons = |buttons| Spec { buttons, ..Spec::default() };
+    for first in [false, true] {
+        for _ in 0..32 {
+            let children = vec![child("leaf"), child("inner"), child("middle"), child("outer")];
+            let root = Spec { hands: true, further: 2, children, ..Spec::default() };
+            let mut specs = HashMap::new();
+            specs.insert("r".to_owned(), root);
+            specs.insert("r/inner".to_owned(), passes(first));
+            specs.insert("r/middle".to_owned(), leaves(true));
+            install(specs.clone());
+            let mut tree = ComponentTree::new(Part::new(("r".to_owned(), Vec::new())));
+            for step in [
+                vec![("r/inner", passes(!first))],
+                vec![("r/leaf", buttons(1)), ("r/middle", leaves(false))],
+                vec![("r/leaf", buttons(2))],
+                vec![("r/inner", passes(first))],
+            ] {
+                specs.extend(step.iter().map(|(path, spec)| ((*path).to_owned(), spec.clone())));
+                install(specs.clone());
+                for (path, _) in step {
+                    let id = component_of(&tree, path).expect("it is mounted");
+                    tree.mark_dirty(id, RenderCause::Event);
+                }
+                tree.render_pass(false).expect("renders");
+                check(&tree, false).expect("as a fresh tree has it");
+            }
+        }
+    }
+}
+
+/// The outer one passes on what the inner one passed on, and sets nothing on
+/// it, so the inner one's new setting is put there without the outer one. That
+/// renders then, from what it was given before.
+#[test]
+fn what_the_inner_of_two_set_lasts_when_the_outer_renders_alone() {
+    let child = |key: &str| Slot { key: key.to_owned(), ..Slot::default() };
+    let passes = |disabled| Spec { passes: true, disabled, ..Spec::default() };
+    for outer in [passes(false), Spec { hidden: true, ..passes(false) }] {
+        let mut specs = HashMap::new();
+        let children = vec![child("leaf"), child("inner"), child("outer")];
+        specs.insert("r".to_owned(), Spec { hands: true, further: 1, children, ..Spec::default() });
+        specs.insert("r/inner".to_owned(), passes(false));
+        specs.insert("r/outer".to_owned(), passes(false));
+        install(specs.clone());
+        let mut tree = ComponentTree::new(Part::new(("r".to_owned(), Vec::new())));
+        for (path, spec) in [("r/inner", passes(true)), ("r/outer", outer)] {
+            specs.insert(path.to_owned(), spec);
+            install(specs.clone());
+            let id = component_of(&tree, path).expect("it is mounted");
+            tree.mark_dirty(id, RenderCause::Event);
+            tree.render_pass(false).expect("renders");
+            check(&tree, false).expect("as a fresh tree has it");
+        }
+    }
+}
+
+/// Renders `specs`, then each of `steps`: the components named, with what they
+/// are now, and nobody else unless the tree says so. Checks it each time.
+fn each_step_is_as_a_fresh_tree_has_it(
+    specs: &[(&str, Spec)],
+    steps: impl IntoIterator<Item = (&'static str, Spec)>,
+) {
+    let mut specs: HashMap<String, Spec> =
+        specs.iter().map(|(path, spec)| ((*path).to_owned(), spec.clone())).collect();
+    install(specs.clone());
+    let mut tree = ComponentTree::new(Part::new(("r".to_owned(), Vec::new())));
+    for (path, spec) in steps {
+        specs.insert(path.to_owned(), spec);
+        install(specs.clone());
+        let id = component_of(&tree, path).expect("it is mounted");
+        tree.mark_dirty(id, RenderCause::Event);
+        tree.render_pass(false).expect("renders");
+        check(&tree, false).expect("as a fresh tree has it");
+    }
+}
+
+/// The smallest case of seed `a1d4b437`: a parent hides a hidden child that it
+/// hands to another one, which has the same to show as before. The child says
+/// later that it is not hidden, and the parent's word counts.
+#[test]
+fn what_a_parent_sets_on_content_that_says_it_already_is_told_to_who_has_it() {
+    let child = |key: &str, sets| Slot { key: key.to_owned(), sets, ..Slot::default() };
+    let hands = |hidden, sets| {
+        let children = vec![Slot { hidden, ..child("leaf", sets) }, child("card", 0)];
+        Spec { hands: true, children, ..Spec::default() }
+    };
+    let hidden = |hidden| Spec { hidden, ..Spec::default() };
+    each_step_is_as_a_fresh_tree_has_it(
+        &[("r", hands(true, 0)), ("r/leaf", hidden(true))],
+        [("r", hands(true, ITSELF)), ("r/leaf", hidden(false))],
+    );
+}
+
+/// The smallest case of seed `6fe16e27`: a card gives a hidden child of its
+/// parent as its own output, and shows it then.
+#[test]
+fn what_a_card_gives_as_its_own_is_seen_when_the_card_shows_it() {
+    let child = |key: &str| Slot { key: key.to_owned(), ..Slot::default() };
+    let passes = |hidden, disabled| Spec { passes: true, hidden, disabled, ..Spec::default() };
+    let children = vec![child("leaf"), child("card")];
+    each_step_is_as_a_fresh_tree_has_it(
+        &[
+            ("r", Spec { hands: true, children, ..Spec::default() }),
+            ("r/leaf", Spec { hidden: true, ..Spec::default() }),
+            ("r/card", passes(false, false)),
+        ],
+        [("r/card", passes(false, true)), ("r/card", passes(true, false))],
+    );
+}
+
+/// A card in a hidden column gives the leaf as its own output, and then
+/// something of its own: what it shows is hidden where it stands.
+#[test]
+fn what_a_card_shows_in_place_of_what_it_gave_as_its_own_is_seen_where_it_stands() {
+    let child = |key: &str, hidden| Slot { key: key.to_owned(), hidden, ..Slot::default() };
+    let children = vec![child("leaf", false), child("card", true)];
+    let passes = Spec { passes: true, ..Spec::default() };
+    let own = Spec { buttons: 1, ..Spec::default() };
+    // Also where it began to give the leaf in a render of its own.
+    for [first, then] in [[&passes, &own], [&own, &passes]] {
+        each_step_is_as_a_fresh_tree_has_it(
+            &[
+                ("r", Spec { hands: true, children: children.clone(), ..Spec::default() }),
+                ("r/card", first.clone()),
+            ],
+            [("r/card", then.clone()), ("r/card", first.clone()), ("r/card", then.clone())],
+        );
+    }
+}
+
+/// The card is all that its parent shows, or its parent's parent: none of them
+/// has a place of its own noted while the card gives the leaf.
+#[test]
+fn what_a_card_shows_is_as_dead_as_what_its_parent_stands_in_that_shows_nothing_else() {
+    let child = |key: &str| Slot { key: key.to_owned(), ..Slot::default() };
+    let shows = |key: &str| Spec {
+        bare: true,
+        forwards: true,
+        children: vec![child(key)],
+        ..Spec::default()
+    };
+    let passes = Spec { passes: true, ..Spec::default() };
+    let own = Spec { buttons: 1, ..Spec::default() };
+    for (hidden, disabled) in [(false, false), (false, true), (true, false)] {
+        for [first, then] in [[&passes, &own], [&own, &passes]] {
+            let children = vec![child("leaf"), Slot { hidden, disabled, ..child("p") }];
+            let screen = Spec { hands: true, children, ..Spec::default() };
+            each_step_is_as_a_fresh_tree_has_it(
+                &[("r", screen.clone()), ("r/p", shows("c")), ("r/p/c", first.clone())],
+                [("r/p/c", then.clone()), ("r/p/c", first.clone()), ("r/p/c", then.clone())],
+            );
+            each_step_is_as_a_fresh_tree_has_it(
+                &[
+                    ("r", screen),
+                    ("r/p", shows("q")),
+                    ("r/p/q", shows("c")),
+                    ("r/p/q/c", first.clone()),
+                ],
+                [("r/p/q/c", then.clone()), ("r/p/q/c", first.clone()), ("r/p/q/c", then.clone())],
+            );
+        }
+    }
+}
+
+/// The parent puts the leaf into a column and hands that to a card, which gives
+/// it as its own output: the column is the card's then. It stands in a disabled
+/// container, and the card renders alone, hides it, and shows it.
+#[test]
+fn a_column_that_a_card_gives_as_its_own_is_as_dead_as_what_it_stands_in() {
+    let child = |key: &str| Slot { key: key.to_owned(), ..Slot::default() };
+    let children = vec![child("leaf"), Slot { disabled: true, ..child("card") }];
+    let root = Spec { hands: true, wraps: true, children, ..Spec::default() };
+    let passes = |hidden, buttons| Spec { passes: true, hidden, buttons, ..Spec::default() };
+    each_step_is_as_a_fresh_tree_has_it(
+        &[
+            ("r", root),
+            ("r/leaf", Spec { buttons: 1, ..Spec::default() }),
+            ("r/card", passes(false, 0)),
+        ],
+        [("r/card", passes(false, 1)), ("r/card", passes(true, 0)), ("r/card", passes(false, 0))],
+    );
+}
+
+/// A card hands its content on to a child of its own, which leaves it out,
+/// hides it and shows it. The leaf renders meanwhile.
+#[test]
+fn what_a_card_hands_to_its_own_child_is_as_new_as_a_fresh_tree_has_it() {
+    let child = |key: &str| Slot { key: key.to_owned(), ..Slot::default() };
+    let buttons = |buttons| Spec { buttons, ..Spec::default() };
+    let children = vec![child("leaf"), child("card")];
+    each_step_is_as_a_fresh_tree_has_it(
+        &[
+            ("r", Spec { hands: true, children, ..Spec::default() }),
+            ("r/card", Spec { forwards: true, children: vec![child("shelf")], ..buttons(1) }),
+        ],
+        [
+            ("r/leaf", buttons(1)),
+            ("r/card/shelf", Spec { hidden: true, ..buttons(1) }),
+            ("r/card/shelf", Spec { leaves_out: true, ..Spec::default() }),
+            ("r/leaf", buttons(2)),
+            ("r/card/shelf", buttons(2)),
+            ("r/leaf", buttons(1)),
+            ("r/card/shelf", Spec { passes: true, disabled: true, ..Spec::default() }),
+            ("r/leaf", buttons(2)),
+        ],
+    );
 }
