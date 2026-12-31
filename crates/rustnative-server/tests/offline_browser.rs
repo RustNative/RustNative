@@ -1157,6 +1157,12 @@ async fn sign_in(Path(name): Path<String>, session: Session) -> &'static str {
     "signed in"
 }
 
+/// Is not there before a page has given up its load.
+async fn late() -> &'static str {
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    "late"
+}
+
 async fn sign_out(session: Session) -> &'static str {
     session.clear();
     "signed out"
@@ -1185,6 +1191,7 @@ fn serve_signed(seen: Arc<Seen>, hold: Duration) -> (String, AppService) {
         .route("/kept", get(kept).public())
         .route("/tinted", get(tinted).public())
         .route("/sign-out", get(sign_out).public())
+        .route("/late", get(late).public())
         .route("/moved", get(|| async { Redirect::see_other("/") }).public())
         .route("/visited", get(home).public())
         .function::<sender::Record>(
@@ -2001,12 +2008,15 @@ fn a_page_shown_again_from_memory_is_covered_until_it_is_its_persons() {
     page.wait_until(SHOWN, WAIT).unwrap();
 
     // Left again while it was loaded anew, which the browser gave up for that:
-    // it is not covered for good.
+    // it is not covered for good. The address is one that takes its time: a load
+    // that is over before it is given up was none that the page was left in.
     begin("() => Promise.reject(new TypeError('no network'))");
     page.eval(LEFT).unwrap();
     page.eval(
-        "(dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })), \
-          new Promise((done) => setTimeout(() => { stop(); done(true); })))",
+        "(history.replaceState(history.state, '', '/late'), \
+          dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })), \
+          new Promise((done) => setTimeout(() => { \
+            stop(); history.replaceState(history.state, '', '/'); done(true); })))",
     )
     .unwrap();
     assert_eq!(page.eval(&format!("[old, {SHOWN}]")).unwrap(), serde_json::json!([true, false]));
