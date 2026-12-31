@@ -151,6 +151,7 @@ impl SpanContext {
 /// A span's kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum SpanKind {
     /// Work inside the process.
     Internal,
@@ -186,6 +187,7 @@ pub struct SpanRecord {
 /// A log's severity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Level {
     /// Detail.
     Debug,

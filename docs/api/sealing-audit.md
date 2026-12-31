@@ -213,11 +213,7 @@ supertrait, then remove its row (`--update`).
 | `rustnative_markup::ast::Child` | enum | exhaustive | matched in full by our own crates: the command line walks the markup, and one left out would silently be skipped |
 | `rustnative_markup::ast::ElseBranch` | enum | exhaustive | matched in full by our own crates: the command line walks the markup, and one left out would silently be skipped |
 | `rustnative_observe::Exporter` | trait | pending |  |
-| `rustnative_observe::Level` | enum | pending |  |
-| `rustnative_observe::SpanKind` | enum | pending |  |
 | `rustnative_observe::export::Exporter` | trait | pending |  |
-| `rustnative_observe::trace::Level` | enum | pending |  |
-| `rustnative_observe::trace::SpanKind` | enum | pending |  |
 | `rustnative_server::FromRequest` | trait | pending |  |
 | `rustnative_server::Handler` | trait | pending |  |
 | `rustnative_server::IntoResponse` | trait | pending |  |
