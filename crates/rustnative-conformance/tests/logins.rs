@@ -188,8 +188,10 @@ async fn dial(name: &str, address: &str, allowed: bool) -> Result<(), String> {
     }
 }
 
-// `127.1` is this machine to the system and another one to the rule, so what
-// would go out is heard here.
+// A name that is this machine to the system and another one to the rule, so
+// what would go out is heard here. Windows takes no short form of an address.
+const ANOTHER: &str = if cfg!(windows) { "localhost." } else { "127.1" };
+
 #[tokio::test]
 async fn no_client_opens_a_connection_in_plain_text_to_another_machine() {
     let names = named();
@@ -197,7 +199,7 @@ async fn no_client_opens_a_connection_in_plain_text_to_another_machine() {
         assert!(names.contains(name), "{name} is in places.rs");
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
-        let address = format!("127.1:{}", listener.local_addr().unwrap().port());
+        let address = format!("{ANOTHER}:{}", listener.local_addr().unwrap().port());
         let said = tokio::time::timeout(Duration::from_secs(10), dial(name, &address, false)).await;
         let said = said.expect("it is refused at once").unwrap_err();
         assert!(said.contains("allow_plain_http"), "{name} says the way out: {said}");
