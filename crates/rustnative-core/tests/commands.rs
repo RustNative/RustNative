@@ -1182,7 +1182,7 @@ fn what_a_dialog_was_given_to_show_takes_a_key_before_it() {
 #[derive(Clone, PartialEq)]
 enum Wrap {
     /// Gives [`UPPER`] Escape, around a dialog it was handed.
-    Handed(Node),
+    Handed(Box<Node>),
     /// The same, around a dialog that it makes.
     Makes,
     /// Takes Escape itself, around the next that it makes.
@@ -1220,7 +1220,7 @@ impl Component for Wrapper {
         match &self.0 {
             Wrap::Handed(dialog) => {
                 context.bind_shortcut(UPPER, ESCAPE);
-                dialog.clone()
+                Node::clone(dialog)
             }
             Wrap::Makes => {
                 context.bind_shortcut(UPPER, ESCAPE);
@@ -1260,7 +1260,8 @@ impl Component for Wrapped {
     }
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         context.command(Command::new(CLOSE, "Close the page").shortcut(ESCAPE));
-        context.command(Command::new(UPPER, "Close the dialog"));
+        let usable = self.0 != "disabled";
+        context.command(Command::new(UPPER, "Close the dialog").enabled(usable));
         let mut wrapper =
             |wrap| context.child_with_props::<Wrapper, _>("wrapper", wrap, Wrapper::new);
         let dialog = match self.0 {
@@ -1275,7 +1276,7 @@ impl Component for Wrapped {
                 let dialog = context.child_with_props::<Layered, _>("dialog", props, Layered::new);
                 context.child_with_props::<Wrapper, _>(
                     "wrapper",
-                    Wrap::Handed(dialog),
+                    Wrap::Handed(Box::new(dialog)),
                     Wrapper::new,
                 )
             }
@@ -1315,6 +1316,21 @@ fn a_component_without_a_node_of_its_own_is_where_its_output_is() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// The page behind does not get the key of what cannot be used now, and a host
+// that has to know its keys before a press is told of this one.
+#[test]
+fn a_dialog_that_was_handed_to_who_gives_it_a_key_keeps_the_key_while_it_is_disabled() {
+    for at in [None, Some("name"), Some("in")] {
+        let mut application = Application::new(Wrapped::new("disabled"), window());
+        let focused = at.map(|key| in_each_pane(&application, key)[0]);
+        let none = KeyModifiers::default();
+        let taken = application.handle_shortcut(WindowId::PRIMARY, KeyCode::Escape, none, focused);
+        assert_eq!((taken, copies(&application)[0].as_str()), (true, ""), "the focus in {at:?}");
+    }
+    let tree = ComponentTree::new(Wrapped::new("disabled"));
+    assert_eq!((tree.given_shortcuts(), tree.shortcuts()), (vec![ESCAPE], Vec::new()));
 }
 
 const YES: CommandId = CommandId::new("test.yes");
