@@ -3644,7 +3644,7 @@ export async function callServer(path, input) {
   try {
     [response, text] = await answerOf(`${config.base}/_fn/${path}`, { method: "POST", headers, body: json(input) });
   } catch (error) {
-    return { Err: { Transport: errorOf(error) } };
+    return { Err: { Transport: err(error).Err.Failed } };
   }
   if (response.status === 409) {
     // A new build is deployed: reload rather than speak an old wire format.
@@ -3767,13 +3767,14 @@ export function perform(island, kind, args) {
 // ------------------------------------------------- capabilities (E) ----
 
 /** @param {any} error */
-export const errorOf = (error) => String((error && error.message) || error);
+export const errorOf = (error) => String(error?.message || error);
 const unsupported = "Unavailable";
 /** @param {unknown} value */
 const ok = (value) => ({ Ok: value === undefined ? null : value });
-/// A `CapabilityError`: what `need` and `http` throw is one already.
+/// A `CapabilityError`: what `need` and `http` throw is one already. The
+/// browser's words end where they quote an address, which may hold a secret.
 /** @param {any} error */
-const err = (error) => ({ Err: error === unsupported || error?.Status ? error : { Failed: errorOf(error) } });
+const err = (error) => ({ Err: error === unsupported || error?.Status ? error : { Failed: errorOf(error).replace(/\S*[:/]\/.*/s, "") } });
 /// Refuses what this browser cannot do.
 /** @param {unknown} have */
 const need = (have) => { if (!have) throw unsupported; };
@@ -4001,7 +4002,7 @@ const asks = {
     island.sockets = island.sockets || {};
     /** @type {any} */
     let socket;
-    try { socket = new WebSocket(local(url)); } catch (error) { reply(answer({ Failed: errorOf(error) })); return; }
+    try { socket = new WebSocket(local(url)); } catch { reply(answer({ Failed: "the connection failed" })); return; }
     const former = island.sockets[name];
     island.sockets[name] = socket;
     const drop = island.hold(() => socket.close());

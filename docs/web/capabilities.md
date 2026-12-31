@@ -204,7 +204,7 @@ only that nothing was stored or chosen. Its error is a `CapabilityError`:
 |---|---|
 | `Unavailable` | The capability is not there: the browser has not got it, or the native component has no service for it |
 | `Status(u16)` | `http_get`, `http_post` or `fetch` was answered with a status that is no success |
-| `Failed(String)` | It was tried and did not succeed, and what the platform said: the storage is full or refused, a value is of another type, the person said no |
+| `Failed(String)` | It was tried and did not succeed, and what the platform said, up to an address that it quotes, as that may hold a secret: the storage is full or refused, a value is of another type, the person said no |
 
 It is a value that client logic can keep, compare and `match`, also when it
 runs as JavaScript, so it holds the platform's words and not its error.

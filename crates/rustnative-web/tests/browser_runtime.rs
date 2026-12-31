@@ -1626,6 +1626,44 @@ fn what_is_sent_on_a_connecting_socket_goes_out_first_once_it_is_open() {
     assert_eq!(page.eval("told[0]").unwrap(), json!(["new", "Opened"]));
 }
 
+// An error ends up in a log, and a path, a query, a fragment or a login may be
+// a secret: the browser's own words quote an address that it refuses.
+#[test]
+fn an_effect_that_failed_does_not_quote_the_address_asked_for() {
+    let test = "an_effect_that_failed_does_not_quote_the_address_asked_for";
+    let Some(site) = Site::start(test) else { return };
+    let asks = "<script>
+        const at = 'http://me:zq-2@127.0.0.1:1/zq-3?token=zq-1';
+        // As on a page whose own address has a login.
+        const real = fetch;
+        fetch = (url, init) => {
+          // An address without a scheme, in the words of another browser.
+          if (`${url}`.includes('/odd')) throw new TypeError('URL constructor: //a b/x?token=zq-5 is not a valid URL.');
+          return real(`${url}`.includes('/_fn/') ? at : url, init);
+        };
+        act = (fx) => {
+          fx.httpGet(at, (it) => ['get', it]);
+          fx.httpPost(at, 'text', (it) => ['post', it]);
+          fx.cachePut(at, (it) => ['cache', it]);
+          fx.js(at, 'name', null, (it) => ['module', it]);
+          fx.worker(at, null, (it) => ['worker', it]);
+          fx.socketOpen('news', `${at}#zq-4`, (it) => ['socket', { Err: it }]);
+          fx.call('add', 1, (it) => ['call', it]);
+          fx.httpGet('/odd', (it) => ['odd', it]);
+        };
+      </script>";
+    site.page("/", asks, &[act(0)]);
+    let page = site.open("/");
+    click(&page, "act");
+    told(&page, 8);
+    let heard = page.eval("told").unwrap();
+    for one in heard.as_array().unwrap() {
+        let failed = one[1]["Err"].as_object().unwrap().values().next().unwrap();
+        assert!(failed.as_str().is_some_and(|words| words.len() > 5), "what failed: {heard}");
+    }
+    assert!(!heard.to_string().contains("zq-"), "an address is quoted: {heard}");
+}
+
 // Web review, 1: at a shared browser, what one person had typed was put into
 // the next one's page as they went back to it.
 #[test]
