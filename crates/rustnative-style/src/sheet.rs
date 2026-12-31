@@ -14,6 +14,9 @@
 //! (no JavaScript toolchain), and `@import "tailwindcss"` (the theme ships
 //! with the framework, and a native backend has no browser defaults to
 //! reset).
+//!
+//! What a file parses to ([`Sheet`]) is hidden, and no promise: it is public
+//! for `rustnative dev`, which tells by it what a change touches.
 
 use std::ops::Range;
 
@@ -92,6 +95,7 @@ impl std::fmt::Display for StyleErrors {
 impl std::error::Error for StyleErrors {}
 
 /// One `--name: value` in a `@theme` block.
+#[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenDecl {
     /// The name without its `--`.
@@ -103,6 +107,7 @@ pub struct TokenDecl {
 }
 
 /// One line of a `@utility` body.
+#[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum UtilityItem {
@@ -125,6 +130,7 @@ pub enum UtilityItem {
 }
 
 /// A top-level item of the file.
+#[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Item {
@@ -157,6 +163,7 @@ pub enum Item {
 }
 
 /// A parsed style file.
+#[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Sheet {
     /// Its items, in order.
@@ -168,6 +175,7 @@ pub struct Sheet {
 /// # Errors
 ///
 /// Every refused or malformed construct, each with its range.
+#[doc(hidden)]
 pub fn parse(source: &str) -> Result<Sheet, Vec<StyleError>> {
     let (text, unclosed) = blank_comments(source);
     let mut parser = Parser { text: &text, position: 0, errors: unclosed.into_iter().collect() };
