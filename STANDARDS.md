@@ -423,13 +423,16 @@ elements, attributes, and classes the same way.
 - *Enforcement:* E2 (`deprecated` warns, and `-D warnings` in CI makes
   internal uses fail) **[Enforced]**. The window length: E5.
 
-**CMP-4 — Every breaking change ships a codemod.** `rustnative upgrade`
-carries a codemod with corpus cases in
-`crates/rustnative/tests/codemod-corpus/`. It is idempotent and reports
-every position it cannot rewrite with certainty. A breaking change with no
-codemod is a release blocker unless no rewrite is possible.
-- *Enforcement:* E3, the corpus tests **[Enforced]**. Presence of a codemod
-  for each break: E5 **[Review]**, E4 once CMP-2 exists.
+**CMP-4 — `rustnative upgrade` knows every breaking change.** Each has a row
+in the table of `crates/rustnative/src/upgrade/breaks.rs`: how it shows in a
+project's text, or that it does not, and what to do. `upgrade` reports each
+place it finds. A change that is mechanical and safe has a codemod as well,
+with corpus cases in `crates/rustnative/tests/codemod-corpus/`. It is
+idempotent and reports every position it cannot rewrite with certainty. A
+breaking change without a row is a release blocker.
+- *Enforcement:* E3, the corpus tests, and the one that holds the headings of
+  `docs/migration.md` and the table together **[Enforced]**. A row for each
+  break under a heading: E5 **[Review]**, E4 once CMP-2 exists.
 
 **CMP-5 — MSRV is declared, checked, and raised deliberately.**
 `rust-version` (1.91, the first release with ARM64 Windows as a Tier 1

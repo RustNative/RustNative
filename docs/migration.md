@@ -12,9 +12,11 @@ list and not one for each version.
 4. The crates' own notes have the details:
    [where they stand](#where-the-rest-stands).
 
-`rustnative upgrade --from 0.0 --dry-run` lists what a codemod can rewrite and
-what needs a person ([policy/stability.md](policy/stability.md), "Automated
-migration"). There is none yet for the first change below.
+`rustnative upgrade --from 0.0` goes through this page with you: it writes the first
+change below, names each other place where your project uses something that has
+changed, with its line and what to do, and lists what no text can show.
+`--dry-run` writes nothing ([policy/stability.md](policy/stability.md), "Automated
+migration").
 
 ## What every application does
 

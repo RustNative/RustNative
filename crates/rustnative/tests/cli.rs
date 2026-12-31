@@ -99,9 +99,19 @@ fn a_generated_project_compiles() {
         code = code.replace(before, after);
     }
     assert_eq!(lines.len(), 3, "{lines:?}");
-    std::fs::write(project.join("src/lib.rs"), code).unwrap();
+    std::fs::write(project.join("src/lib.rs"), &code).unwrap();
     let output = check();
     assert!(output.status.success(), "the page leaves something out:\n{}", stderr(&output));
+
+    // And `rustnative upgrade` takes that step by itself.
+    let before = include_str!("fixtures/new-project-before-0.1.0.rs");
+    std::fs::write(project.join("src/lib.rs"), before).unwrap();
+    let upgrade =
+        rustnative().current_dir(&project).args(["upgrade", "--from", "0.0"]).output().unwrap();
+    assert!(upgrade.status.success(), "{}", stderr(&upgrade));
+    assert_eq!(std::fs::read_to_string(project.join("src/lib.rs")).unwrap(), code);
+    let told = stdout(&upgrade);
+    assert!(!told.contains("by hand") && told.contains("look yourself"), "{told}");
 }
 
 #[test]

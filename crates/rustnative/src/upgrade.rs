@@ -10,9 +10,17 @@
 //! framework's because the file says so (its path, or what the scope it is in
 //! imports or defines), not because of its name. What a codemod cannot rewrite with certainty it
 //! reports with its position instead of guessing.
+//!
+//! What no codemod does is in one table ([`breaks`]): each place that the text
+//! of the project shows is reported with what to do there, and what it cannot
+//! show is listed for a person to look at.
+
+mod breaks;
+mod run_application;
+mod search;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use proc_macro2::{TokenStream, TokenTree};
 use rustnative_core::package::version_matches;
@@ -46,11 +54,18 @@ pub struct Rewrite {
 }
 
 /// Every codemod, oldest first.
-pub const CODEMODS: &[Codemod] = &[Codemod {
-    release: "0.1.0",
-    summary: "EdgeInsets' physical `left`/`right` became logical `start`/`end` (Milestone 39)",
-    rewrite: logical_insets,
-}];
+pub const CODEMODS: &[Codemod] = &[
+    Codemod {
+        release: "0.1.0",
+        summary: "EdgeInsets' physical `left`/`right` became logical `start`/`end` (Milestone 39)",
+        rewrite: logical_insets,
+    },
+    Codemod {
+        release: "0.1.0",
+        summary: "`run` takes the application itself, and an application's id is checked",
+        rewrite: run_application::run_application,
+    },
+];
 
 /// Byte offset of a line/column position (proc-macro2 columns count
 /// characters).
@@ -498,8 +513,8 @@ fn logical_insets(text: &str, path: &Path, src_root: &Path) -> Rewrite {
     Rewrite { text: edited, edits, manual }
 }
 
-/// The codemods newer than the version `from`.
-fn newer_than(from: &str) -> Result<Vec<&'static Codemod>> {
+/// Whether a change of `release` is newer than the version `from`.
+fn is_newer(release: &str, from: &str) -> Result<bool> {
     let refused = |_| {
         Error::Usage(format!("cannot upgrade from {from:?}: it is one to three numbers, as 0.1.0"))
     };
@@ -510,62 +525,117 @@ fn newer_than(from: &str) -> Result<Vec<&'static Codemod>> {
     // changed in 0.1.1.
     let missing = 2_usize.saturating_sub(from.matches('.').count());
     let newer = format!(">{from}{}", ".0".repeat(missing));
+    version_matches(&newer, release).map_err(refused)
+}
+
+/// The codemods newer than the version `from`.
+fn newer_than(from: &str) -> Result<Vec<&'static Codemod>> {
     let mut due = Vec::new();
     for codemod in CODEMODS {
-        if version_matches(&newer, codemod.release).map_err(refused)? {
+        if is_newer(codemod.release, from)? {
             due.push(codemod);
         }
     }
     Ok(due)
 }
 
-/// Runs every codemod newer than `from` over the project's `.rs` files.
+/// Runs every codemod newer than `from` over the project's `.rs` and `.rsx`
+/// files, and reports what else changed since.
 ///
 /// # Errors
 ///
 /// `from` is not a version, or a file cannot be read or written.
 pub fn run(root: &Path, from: &str, dry_run: bool) -> Result<()> {
     let due = newer_than(from)?;
-    if due.is_empty() {
+    let table = is_newer(breaks::RELEASE, from)?;
+    if due.is_empty() && !table {
         println!("upgrade: nothing to do from {from}");
         return Ok(());
     }
     // Without following links: one to a folder above would never end.
-    let mut files = with_extension(root, "rs")?;
-    files.extend(with_extension(root, "rsx")?);
-    files.sort();
+    let mut paths = with_extension(root, "rs")?;
+    paths.extend(with_extension(root, "rsx")?);
+    paths.sort();
+    let mut files = Vec::<(PathBuf, String)>::new();
+    for path in paths {
+        let text = read(&path)?;
+        files.push((path, text));
+    }
     let src_root = root.join("src");
+    let shown = |path: &Path| path.strip_prefix(root).unwrap_or(path).display().to_string();
     for codemod in due {
         println!("upgrade: {} — {}", codemod.release, codemod.summary);
-        for path in &files {
-            let text = std::fs::read_to_string(path)
-                .map_err(|cause| Error::Io { what: format!("read {}", path.display()), cause })?;
-            let rewrite = (codemod.rewrite)(&text, path, &src_root);
-            let shown = path.strip_prefix(root).unwrap_or(path).display();
+        for (path, text) in &mut files {
+            let rewrite = (codemod.rewrite)(text, path, &src_root);
+            let name = shown(path);
             for (line, column, why) in &rewrite.manual {
-                println!("  {shown}:{line}:{}: by hand: {why}", column + 1);
+                println!("  {name}:{line}:{}: by hand: {why}", column + 1);
             }
             if rewrite.edits > 0 {
                 println!(
-                    "  {shown}: {} edit(s){}",
+                    "  {name}: {} edit(s){}",
                     rewrite.edits,
                     if dry_run { " (dry run)" } else { "" }
                 );
                 if !dry_run {
                     crate::files::write(path, &rewrite.text)?;
                 }
+                *text = rewrite.text;
             }
         }
     }
+    if table {
+        let manifests = with_extension(root, "toml")?;
+        for path in manifests.into_iter().filter(|path| path.ends_with("Cargo.toml")) {
+            let text = read(&path)?;
+            files.push((path, text));
+        }
+        let files = files.iter().map(|(path, text)| (path.as_path(), text.as_str()));
+        print!("{}", told(&search::search(files, &src_root), shown));
+    }
     Ok(())
+}
+
+fn read(path: &Path) -> Result<String> {
+    std::fs::read_to_string(path)
+        .map_err(|cause| Error::Io { what: format!("read {}", path.display()), cause })
+}
+
+/// What a person is told of a project: each place with what to do there, once
+/// for each change, and then what they have to look for themselves.
+fn told(report: &search::Report, shown: impl Fn(&Path) -> String) -> String {
+    let mut lines = vec![format!(
+        "upgrade: {} — what else changed where the project uses it (docs/migration.md has each, \
+         under the heading in brackets)",
+        breaks::RELEASE
+    )];
+    for found in &report.found {
+        for (index, (path, line, column, what)) in found.places.iter().enumerate() {
+            let (name, note) = (shown(path), found.change.note);
+            lines.push(if index == 0 {
+                format!("  {name}:{line}:{column}: `{what}`: {note} [{}]", found.heading)
+            } else {
+                format!("  {name}:{line}:{column}: `{what}`: the same")
+            });
+        }
+    }
+    for (path, line, why) in &report.unread {
+        lines.push(format!("  {}:{line}: not read ({why}): look yourself", shown(path)));
+    }
+    lines.push(format!("upgrade: {} — look yourself: no text shows these", breaks::RELEASE));
+    lines.extend(
+        search::unseen().map(|(heading, change)| format!("  - {} [{heading}]", change.note)),
+    );
+    lines.push(String::new());
+    lines.join("\n")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The corpus: before and after for every construct the codemod
-    /// knows, and the ones it must leave alone.
+    /// The corpus: before and after for every construct the codemods
+    /// know, and the ones they must leave alone.
     #[test]
     fn the_corpus_upgrades_as_expected() {
         let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/codemod-corpus");
@@ -574,7 +644,12 @@ mod tests {
             let case = entry.path();
             let input = std::fs::read_to_string(case.join("input.rs")).expect("input.rs");
             let expected = std::fs::read_to_string(case.join("expected.rs")).expect("expected.rs");
-            let rewrite = logical_insets(&input, &case.join("input.rs"), &case);
+            let mut rewrite = Rewrite { text: input, ..Rewrite::default() };
+            for codemod in CODEMODS {
+                let next = (codemod.rewrite)(&rewrite.text, &case.join("input.rs"), &case);
+                rewrite.text = next.text;
+                rewrite.manual.extend(next.manual);
+            }
             assert_eq!(rewrite.text, expected, "{}", case.display());
             let manual = std::fs::read_to_string(case.join("manual.txt")).unwrap_or_default();
             assert_eq!(
@@ -586,7 +661,7 @@ mod tests {
             assert!(syn::parse_file(&rewrite.text).is_ok(), "the result still parses");
             checked += 1;
         }
-        assert!(checked >= 4);
+        assert!(checked >= 5);
     }
 
     fn rust(text: &str) -> Rewrite {
@@ -715,9 +790,25 @@ mod tests {
         }
         assert!(run(&root, "0.1.0", true).is_ok());
         // 0 is 0.0.0, and not the whole series 0.x.
-        for (from, due) in [("0", 1), ("0.0", 1), ("0.0.9", 1), ("0.1", 0), ("0.1.0", 0)] {
+        for (from, due) in [("0", 2), ("0.0", 2), ("0.0.9", 2), ("0.1", 0), ("0.1.0", 0)] {
             let found = newer_than(from).unwrap();
             assert_eq!(found.iter().filter(|it| it.release == "0.1.0").count(), due, "{from}");
         }
+    }
+
+    // Second pass, D2: what no codemod does was in no answer of the command.
+    #[test]
+    fn what_no_codemod_does_is_told_with_its_place_and_what_to_do() {
+        let root = Path::new("project");
+        let path = root.join("src/lib.rs");
+        let text = "use rustnative_sync::live::LiveClient;\nfn f(a: LiveClient) {}\n";
+        let report = search::search([(path.as_path(), text)].into_iter(), &root.join("src"));
+        let said = told(&report, |path| path.strip_prefix(root).unwrap().display().to_string());
+        let lines = said.lines().collect::<Vec<_>>();
+        assert!(lines[1].starts_with("  src/lib.rs:1:28: `LiveClient`: its last clone"), "{said}");
+        assert!(lines[1].ends_with("[Live sessions]"), "{said}");
+        assert_eq!(lines[2], "  src/lib.rs:2:9: `LiveClient`: the same");
+        assert!(lines[3].contains("look yourself"), "{said}");
+        assert_eq!(lines.len(), 4 + search::unseen().count());
     }
 }

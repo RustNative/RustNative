@@ -39,7 +39,7 @@ version number (a seam count of one, section 11).
   `tools/ratchets/public-api.sh`). CI's `public-api` job regenerates them
   on every push to master and every pull request, and fails when they
   differ from the committed files, so every API change is a reviewed diff;
-  a breaking one also needs its version bump and its codemod (below).
+  a breaking one also needs its version bump and its row in the table (below).
 - **Sealing.** `docs/api/sealing-audit.md` lists every public enum that is
   not `#[non_exhaustive]` and every public trait that is not sealed, each
   with a decision; `tools/ratchets/sealing.py` fails on a new one with no
@@ -88,13 +88,32 @@ version number (a seam count of one, section 11).
 
 ## Automated migration
 
-Every breaking change ships with a **codemod** in `rustnative upgrade`
-(`C57-2`).
+`rustnative upgrade` knows every breaking change (`C57-2`). What is
+mechanical and safe it rewrites. Of the rest it reports each place that a
+project's text shows, with what to do there, and it lists what no text shows.
 
 ```sh
 rustnative upgrade --from 0.0 --dry-run   # what would change, and what needs a person
 rustnative upgrade --from 0.0
 ```
+
+**The table.** `crates/rustnative/src/upgrade/breaks.rs` has a row for each
+change, under the heading of [migration.md](../migration.md) that has the code
+before and after: what to look for, what to do instead, and whether a codemod
+does it.
+
+- A place is found by its tokens: a name, or a few in a row, in Rust, macros
+  and markup, in no comment and no text. The search knows no types, so it also
+  names a place where your own code uses the same word, and what an import
+  renames it does not see. rustc finds what stops compiling; the report is
+  there for what to do about it, and for what compiles and behaves otherwise.
+- What text cannot show, such as a page that looks different, is at the end of
+  the report, to look at yourself.
+- A breaking change without a row is a release blocker. A test holds that every
+  heading of `migration.md` has its rows.
+
+**Codemods**, for `Platform::run` with the id of an application, and for the
+sides of `EdgeInsets`:
 
 - **In place.** A codemod rewrites exactly the affected constructs. The
   rest of each file, including its formatting and comments, is left as it
@@ -102,34 +121,18 @@ rustnative upgrade --from 0.0
 - **Whose type.** A name is the framework's when the file says so: by its
   path, or by what it imports. A type of the same name defined in the
   application is left alone.
-- **Macros and markup.** `.rsx` files, `rsx!`, and macros that take
-  expressions are rewritten too. A macro body that is not Rust is reported.
+- **Macros and markup.** The one for `EdgeInsets` rewrites `.rsx` files,
+  `rsx!`, and macros that take expressions too. A macro body that is not Rust
+  is reported.
 - **Uncertain cases.** Where a codemod cannot be certain (a `.left` on a
-  value of unknown type, say), it prints the position and the change to
-  make, and does not guess.
+  value of unknown type, an application that is used again after its run), it
+  prints the position and the change to make, and does not guess.
 - **The corpus.** Each codemod is tested against a corpus in
   `crates/rustnative/tests/codemod-corpus/`. Each case holds the input,
   the expected output, and the places that must be reported. An output
   with nothing left to do by hand is compiled against the new type. Running a
-  codemod twice changes nothing more.
-
-A breaking change without a codemod is a release blocker, unless no
-rewrite is possible. In that case the release notes say so, and `upgrade`
-reports every affected position.
-
-What to change by hand for 0.1.0, with the code before and after:
-[migration.md](../migration.md).
-
-| Release | Change | Codemod |
-|---|---|---|
-| 0.1.0 | `EdgeInsets`' physical `left`/`right` became logical `start`/`end` (Milestone 39) | Rewrites struct literals and plain field access. Reports patterns and field access on values of unknown type. |
-| 0.1.0 | `rsx!` evaluates attribute values once, in written order (U32); a markup nesting budget (`MAX_DEPTH`); `Markup` no longer implements `syn::parse::Parse`; stale `.rsx` output is removed; ids of keys only renders made may be forgotten once unmounted (notes in `docs/components.md`) | None possible: each is a change in behaviour, not spelling. `Parse for Markup` callers switch to `parse_markup`. |
-| 0.1.0 | `rsx!` leaves the Rust inside markup to rustc (its syntax errors are rustc's); a spread with generic arguments goes in braces; a long condition, guard, or pattern costs nesting budget (U32 fix round 2; `docs/components.md`) | None needed for valid code but the rare `..path::<T>` spread, which becomes `..{path::<T>}`. |
-| 0.1.0 | A broken `rustnative.toml` is a compile error (U32, U34; `docs/styling.md`) | None possible: the fix is to the manifest. |
-| 0.1.0 | `WorkConstraints::deadline` (`Constraints` in `rustnative-data`) became `max_delay`: a time from when the job is scheduled, on every host. `BackgroundWork` read it as a time on its clock (`rustnative-data`'s notes) | None possible: what was `now + delay` becomes `delay`, and only the application knows which it wrote. The new name makes each use a compile error. |
-| 0.1.0 | `SyntheticTerminal::take_written` keeps at most 1 MiB between takes (U32; `docs/tui.md`) | None possible; `take_written_counted` says what a take left out. |
-| 0.1.0 | `Platform::run` takes the application itself, and its error is a `RunError`, which has the application when the start was refused; `Application::take` is gone (U51, A49; `rustnative_core`'s migration notes) | Not written yet (`OWED.md`): `.run(&mut application)` becomes `.run(application)`. rustc names every such call, the `mut` that is then too much, and each `Platform` of an application's own. |
-| 0.1.0 | `EdgeInsets` holds `u32`s, a gap, a bound of `Constraints`, `scroll_gutter` and `GestureConfig::slop` are `u32`s, and a margin, which may be negative, is a `Margin` of `i32`s; `LayoutStyle::margin` is no `const fn`; `Paint::stroke_width` is read with `line_width` (U51, A50; `rustnative_core`'s migration notes) | None possible: whether a computed `i32` may be below zero, and what it means then, is the author's to say. A literal that is not negative compiles as it is; rustc names every other place. |
+  codemod twice changes nothing more. A project that `rustnative new` made
+  before 0.1.0 is upgraded and compiled.
 
 ## MSRV
 
