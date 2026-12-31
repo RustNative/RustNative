@@ -102,8 +102,8 @@ pub enum Event {
         /// and again while the person holds it. False as well where nobody
         /// says so: of most terminals, and of an older client of a session.
         ///
-        /// What sends or deletes answers the first press alone, as every
-        /// control does to Enter and Space. What moves goes on.
+        /// What sends or deletes answers the first press alone, as a control
+        /// is to do with Enter and Space. What moves goes on.
         repeated: bool,
     },
     /// Committed text input (e.g. from an IME or a printable keystroke),
