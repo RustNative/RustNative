@@ -682,8 +682,18 @@ pub(crate) mod cbor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Issued, cbor};
+    use super::{Issued, Passkeys, cbor};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn what_a_browser_sends_is_read_as_base64url() {
+        for text in ["-_8", "-_8="] {
+            assert_eq!(Passkeys::decode(text).unwrap(), [0xfb, 0xff], "{text}");
+        }
+        for text in ["+/8", "-_8 ", "-"] {
+            assert!(Passkeys::decode(text).is_err(), "{text}");
+        }
+    }
 
     // Anyone can start a ceremony, so what is remembered is bounded.
     #[test]
