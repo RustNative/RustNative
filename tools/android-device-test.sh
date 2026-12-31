@@ -45,6 +45,21 @@ verdict() {
     '
 }
 
+# What `verdict` printed (`$1`) of the device `$2`, for the page GitHub shows
+# of a run: how many passed, failed and were skipped, and each skipped test
+# with its reason. In the log alone nobody sees that a test never runs.
+summary() {
+    awk -v device="$2" '
+        /^skipped / { test = $2; next }
+        test != "" { sub(/^ +/, ""); skipped = skipped "- `" test "`: " $0 "\n"; test = "" }
+        /^[0-9]+ passed, / { counts = $0 }
+        END {
+            print "### Android device suite, " device "\n\n" (counts == "" ? "no result" : counts) "\n"
+            if (skipped != "") print "Skipped, as this device cannot run them:\n\n" skipped
+        }
+    ' "$1"
+}
+
 # `$1` as one word of the device's shell, which reads what `adb shell` is
 # given once more: a setting's value is data there, not commands (L6-F48).
 quoted() {
@@ -231,7 +246,16 @@ self_test() {
     expect 1 0 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.' "$cancelled"
     expect 1 0 "$complete"
     expect 1 0 ''
-    rm -f "$log"
+    # The page of the run names what was skipped, and why.
+    printf '%s\n' "$name" "$start" "$name" "$pass" 'INSTRUMENTATION_STATUS: test=b' "$start" \
+        'INSTRUMENTATION_STATUS: skipped=no TalkBack here' "$skip" "$complete" > "$log"
+    local page
+    page="$(verdict "$log" 0 > "$log.said"; summary "$log.said" "a phone")"
+    if [ "$page" != $'### Android device suite, a phone\n\n1 passed, 0 failed, 1 skipped\n\nSkipped, as this device cannot run them:\n\n- `b`: no TalkBack here' ]; then
+        echo "android-device-test: self-test: the summary says: $page" >&2
+        wrong=1
+    fi
+    rm -f "$log" "$log.said"
     local store
     store="$(mktemp -d)"
     # In a shell of its own, whose `adb` is not one.
@@ -316,7 +340,12 @@ for serial in $serials; do
     done
     restore_device
     outcome=0
-    verdict "$log" "$code" || outcome=1
+    verdict "$log" "$code" > "$log.said" || outcome=1
+    cat "$log.said"
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+        summary "$log.said" "$model, API $api" >> "$GITHUB_STEP_SUMMARY"
+    fi
+    rm -f "$log.said"
     if [ "$outcome" -ne 0 ]; then
         failed=1
         echo "-- raw output: $log"
