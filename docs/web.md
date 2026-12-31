@@ -169,8 +169,10 @@ ServerApp::new()
   Mac, `Win+S` for one on Windows. The server takes the reader's platform from
   the request. The kept shell of a partially prerendered page is one for all
   readers, so that page has neutral names (`Ctrl`, `Alt`, `Shift`, `Meta`), and
-  so has a WebAssembly subtree or a Live session, which does not know the
-  reader's platform.
+  so has a WebAssembly subtree or a Live session: it is told the browser's
+  platform and does not name keys by it yet. What else they show otherwise than
+  the page, messages and dates above all, is in
+  [`i18n.md`](i18n.md#in-a-webassembly-subtree-and-a-live-page).
 - A route loads only the modules its islands use.
 - A component can wait for its data. The render waits with it, up to the
   page's budget; past the budget, a `pending` boundary shows its fallback.

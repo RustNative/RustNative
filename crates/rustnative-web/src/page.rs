@@ -132,11 +132,11 @@ impl Page {
     /// render in (`keys::LOCALE`: messages, and what a component does by
     /// it), the document's language (`<html lang>`), and, unless
     /// [`Self::rtl`] says otherwise, the direction its script is written in.
-    /// Without it, the framework's default locale. A WebAssembly subtree goes
-    /// on in it too. A live subtree ([`crate::live::Live`]) does not have it
-    /// yet: its session is not told, so it is in the default locale here as
-    /// well. (Migration, 2026-12: it was only `<html lang>`, and the
-    /// components rendered in the default.)
+    /// Without it, the framework's default locale. A WebAssembly subtree and
+    /// a live one ([`crate::live::Live`]) go on in it too; a WebAssembly
+    /// subtree does not have the page's messages and formats yet
+    /// (`docs/i18n.md`). (Migration, 2026-12: it was only `<html lang>`, and
+    /// the components rendered in the default.)
     #[must_use]
     pub fn lang(mut self, lang: &str) -> Self {
         self.lang = Some(lang.to_owned());

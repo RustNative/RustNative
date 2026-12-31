@@ -83,7 +83,10 @@ painted, it hears the real ones, and each change from then on:
 A live subtree's session hears the same, but for `CAPABILITIES`: its services are
 the server's, and it has its input method, its drawing, cursors and the
 direction. In a worker it is one message later. `LOCALE` and `LAYOUT_DIRECTION` are the
-page's from the first view on. What a component of the page provides around the
+page's from the first view on, but not its catalogues and formats: a message
+shows its key, and a date the ISO form, or English in full
+([`i18n.md`](../i18n.md#in-a-webassembly-subtree-and-a-live-page), with the way
+around it). What a component of the page provides around the
 subtree (`provide_env`) of these keys stays as it is; an application's own keys
 do not cross, so pass those as props. Not fed are the text scale (the browser
 scales the page itself), the posture, the window mode and the safe area. Styles

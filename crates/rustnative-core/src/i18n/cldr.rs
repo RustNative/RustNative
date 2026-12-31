@@ -12,9 +12,8 @@ use crate::lock::Lock;
 type Find = Box<dyn Fn(&str) -> Option<Formats> + Send + Sync>;
 
 /// Locale-aware formatting from CLDR's data, the same on every machine:
-/// what a server's pages, a WebAssembly subtree, a live session and a
-/// terminal application use, whose system either cannot be asked or would
-/// answer otherwise than the next one.
+/// what a server's pages, a live session and a terminal application use, whose
+/// system either cannot be asked or would answer otherwise than the next one.
 ///
 /// Numbers, percentages, money, times and dates are the locale's (a currency
 /// by the locale's symbol for it), and so are upper and lower case. What it
