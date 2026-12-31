@@ -80,6 +80,7 @@ const NAVIGATED: &str = "Inspected target navigated or closed";
 
 /// Why a browser step failed.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// Starting or talking to the browser failed.
     Io(std::io::Error),
