@@ -175,7 +175,13 @@ fn the_page_lists_exactly_the_declared_differences() {
 fn the_differences_are_exactly_these() {
     let declared: Vec<(&str, &str)> =
         DIFFERENCES.iter().map(|row| (row.backend, row.step)).collect();
-    let pinned = [("linux", "tab to the name"), ("linux", "type the name")];
+    let pinned = [
+        ("linux", "tab to the name"),
+        ("linux", "type the name"),
+        ("terminal", "type the name"),
+        ("terminal", "type the address"),
+        ("terminal", "close"),
+    ];
     assert_eq!(
         declared, pinned,
         "gaps::DIFFERENCES changed: a new row is a step that people see differ, added here on \

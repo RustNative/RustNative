@@ -73,6 +73,9 @@ their loop ends, after the session.
 | --- | --- | --- | --- |
 | linux | tab to the name | nothing; renders: 0 | every tab of the strip is a button of its own and a stop of Tab; on the other hosts the strip is one stop (owed: OWED.md) |
 | linux | type the name | `FocusLost sections`, `FocusGained name-input`, `TextChanged name-input A`, `TextChanged name-input Al`; renders: 4 | the field gets the keyboard only now, as Tab was still among the tabs before (owed: OWED.md) |
+| terminal | type the name | `KeyDown name-input Character('A')`, `TextChanged name-input A`, `KeyUp name-input Character('A')`, `KeyDown name-input Character('l')`, `TextChanged name-input Al`, `KeyUp name-input Character('l')`; renders: 6 | the terminal's driver types with keys, which are told beside the text; the other drivers put the text into the field without its keys |
+| terminal | type the address | `KeyDown email-input Character('a')`, `TextChanged email-input a`, `KeyUp email-input Character('a')`, `KeyDown email-input Character('@')`, `TextChanged email-input a@`, `KeyUp email-input Character('@')`, `KeyDown email-input Character('b')`, `TextChanged email-input a@b`, `KeyUp email-input Character('b')`; renders: 9 | the terminal's driver types with keys, which are told beside the text; the other drivers put the text into the field without its keys |
+| terminal | close | `KeyDown save Character('c')`, `WindowCloseRequested`; renders: 2 | a terminal's window is closed with a key, Ctrl+C, which is told first; the other hosts close it without one |
 
 ## Means a read-only suite lacks
 

@@ -169,6 +169,44 @@ pub const DIFFERENCES: &[Difference] = &[
         renders: 4,
         reason: "the field gets the keyboard only now, as Tab was still among the tabs before (owed: OWED.md)",
     },
+    Difference {
+        backend: "terminal",
+        step: "type the name",
+        heard: &[
+            "KeyDown name-input Character('A')",
+            "TextChanged name-input A",
+            "KeyUp name-input Character('A')",
+            "KeyDown name-input Character('l')",
+            "TextChanged name-input Al",
+            "KeyUp name-input Character('l')",
+        ],
+        renders: 6,
+        reason: "the terminal's driver types with keys, which are told beside the text; the other drivers put the text into the field without its keys",
+    },
+    Difference {
+        backend: "terminal",
+        step: "type the address",
+        heard: &[
+            "KeyDown email-input Character('a')",
+            "TextChanged email-input a",
+            "KeyUp email-input Character('a')",
+            "KeyDown email-input Character('@')",
+            "TextChanged email-input a@",
+            "KeyUp email-input Character('@')",
+            "KeyDown email-input Character('b')",
+            "TextChanged email-input a@b",
+            "KeyUp email-input Character('b')",
+        ],
+        renders: 9,
+        reason: "the terminal's driver types with keys, which are told beside the text; the other drivers put the text into the field without its keys",
+    },
+    Difference {
+        backend: "terminal",
+        step: "close",
+        heard: &["KeyDown save Character('c')", "WindowCloseRequested"],
+        renders: 2,
+        reason: "a terminal's window is closed with a key, Ctrl+C, which is told first; the other hosts close it without one",
+    },
 ];
 
 /// A means a backend's driver does not have, of those the read-only suites try
