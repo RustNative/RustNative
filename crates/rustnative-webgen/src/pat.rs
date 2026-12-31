@@ -119,6 +119,7 @@ impl Cx<'_> {
             syn::Pat::Lit(literal) => {
                 let mut expr = syn::Expr::Lit(literal.clone());
                 let literal = self.expr(&mut expr, Some(ty))?;
+                self.unlearned_float(ty, &literal.ty, span)?;
                 if let (Ty::Int(a), Ty::Int(b)) = (ty, &literal.ty) {
                     self.unify_int(*a, *b);
                 }
@@ -129,6 +130,7 @@ impl Cx<'_> {
                 if let Some(start) = &range.start {
                     let mut start = (**start).clone();
                     let start = self.expr(&mut start, Some(ty))?;
+                    self.unlearned_float(ty, &start.ty, span)?;
                     tests.push(if ty.is_numeric() {
                         format!("{value} >= {}", start.js)
                     } else {
@@ -138,6 +140,7 @@ impl Cx<'_> {
                 if let Some(end) = &range.end {
                     let mut end = (**end).clone();
                     let end = self.expr(&mut end, Some(ty))?;
+                    self.unlearned_float(ty, &end.ty, span)?;
                     let closed = matches!(range.limits, syn::RangeLimits::Closed(_));
                     let op = if closed { "<=" } else { "<" };
                     tests.push(if ty.is_numeric() {
@@ -175,7 +178,8 @@ impl Cx<'_> {
                 Ok((test, bindings.unwrap_or_default()))
             }
             syn::Pat::Tuple(tuple) => {
-                let unknown = Ty::Opaque("_".into());
+                let outside = matches!(ty, Ty::Opaque(_));
+                let unknown = if outside { ty.clone() } else { Ty::Opaque("_".into()) };
                 let items = if let Ty::Tuple(items) = ty { Some(items.clone()) } else { None };
                 let elems = places(&tuple.elems, items.as_ref().map(Vec::len));
                 let Some(elems) = elems else { return self.uncounted(span) };
@@ -378,6 +382,8 @@ impl Cx<'_> {
             ("", "Some") | ("Option", "Some") => {
                 let inner = match ty {
                     Ty::Opt(inner) => (**inner).clone(),
+                    // From outside the module, as the whole is.
+                    Ty::Opaque(_) => ty.clone(),
                     _ => Ty::Opaque("_".into()),
                 };
                 single(self, value.to_owned(), inner, format!("{value} !== null"))
@@ -386,6 +392,7 @@ impl Cx<'_> {
                 let inner = match ty {
                     Ty::Res(ok, _) if name == "Ok" => (**ok).clone(),
                     Ty::Res(_, err) => (**err).clone(),
+                    Ty::Opaque(_) => ty.clone(),
                     _ => Ty::Opaque("_".into()),
                 };
                 single(self, format!("{value}.{name}"), inner, format!("\"{name}\" in {value}"))

@@ -1093,7 +1093,7 @@ fn a_text_is_searched_for_a_text_or_a_character_only() {
             quote! { let _x = self.text.starts_with(['a', 'b']); },
         ],
         "`.starts_with()`",
-        ".chars().next().is_some_and(",
+        ".chars().take(1).any(",
     );
     each_refused(
         vec![quote! { let _x = self.text.ends_with(char_of); }],
@@ -1394,4 +1394,79 @@ fn a_state_style_of_the_normal_state_is_refused() {
         assert!(errors[0].contains("`.with_style(..)`"), "{state}: {errors:?}");
     }
     assert_eq!(view(quote!(ControlState::Hovered)), Vec::<String>::new());
+}
+
+/// An `f32` was written as an `f64`: `0.10000000149011612`.
+#[test]
+fn a_text_of_a_value_whose_type_is_not_known_yet_is_refused() {
+    each_refused(
+        vec![
+            quote! {
+                let mut last = None;
+                for _i in 0..2 {
+                    if let Some(x) = last { self.text = format!("{x}"); }
+                    last = Some(0.1_f32);
+                }
+            },
+            quote! {
+                let mut all = vec![];
+                for x in &all { self.text = x.to_string(); }
+                all.push(0.1_f32);
+            },
+            quote! { let mut all = Vec::new(); let r = &mut all; r.push(0.1_f32); self.text = format!("{:>4}", all[0]); },
+            quote! { let show = |x| format!("{x}"); self.text = show(0.1_f32); },
+        ],
+        "the text of a value whose type the translator does not see",
+        "`let mut last: Option<f32> = None;`",
+    );
+    each_refused(
+        vec![
+            quote! { let mut all = vec![]; let r = &mut all; r.push(0.1_f32); let _x = match all[0] { 0.1 => 1, _ => 2 }; },
+            quote! { let mut all = vec![]; let r = &mut all; r.push(0.1_f32); let _x = matches!(all[0], 0.1..=0.5); },
+        ],
+        "a float in a pattern",
+        "`let mut last: Option<f32> = None;`",
+    );
+    accepted(vec![quote! {
+        let mut last: Option<f32> = None;
+        for _i in 0..2 {
+            if let Some(x) = last { self.text = format!("{x}"); }
+            last = Some(0.1_f32);
+        }
+        let show = |x: f32| match x { 0.1 => 0.1.to_string(), x => x.to_string() };
+        self.text = show(0.1);
+    }]);
+    // What comes from outside is written as it is, also out of an `Option`.
+    let errors = module_refusals(quote! {
+        use crate::Outside;
+        pub fn told(o: &Outside) -> String {
+            let (a, b) = &o.pair;
+            if let Some(title) = &o.title { format!("{title} {a} {b}") } else { o.name.to_string() }
+        }
+    });
+    assert_eq!(errors, Vec::<String>::new());
+}
+
+/// The way a message shows is one the subset has.
+#[test]
+fn what_a_refusal_says_to_write_is_accepted() {
+    accepted(vec![quote! {
+        let text = self.text.clone();
+        let flag = text.is_empty();
+        let _any = text.chars().any(|c| c.is_ascii_digit());
+        let _first = text.chars().take(1).any(|c| c.is_ascii_digit());
+        let _last = text.chars().last().is_some_and(|c| c.is_ascii_digit());
+        let _parts: Vec<String> = text.replace(';', ",").split(',').map(|part| part.to_string()).collect();
+        for _c in "abc".chars() { self.count += 1; }
+        let values = vec![Some(1), None];
+        for value in values.iter().flatten() { self.count += value; }
+        let mut once = self.items.iter().copied().collect::<Vec<_>>();
+        once.sort();
+        once.dedup();
+        let _sum = once.iter().copied().sum::<i32>();
+        let _all: Vec<i32> = once.drain(..).collect();
+        let _count: i32 = Default::default();
+        let _one = u32::from(flag);
+        let _name: String = "a".into();
+    }]);
 }

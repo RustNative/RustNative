@@ -17,7 +17,7 @@ use syn::spanned::Spanned;
 
 use crate::compare::Written;
 use crate::emit::{string, unraw};
-use crate::ir::{Seq, V, simple_read};
+use crate::ir::{Seq, V};
 use crate::items::{Cx, FLOAT_SUFFIX, Shape, writable};
 use crate::refuse;
 use crate::ty::{FloatK, IntK, Ty, is_own, last_segment};
@@ -364,6 +364,32 @@ impl Cx<'_> {
         let _ = result;
     }
 
+    /// Refuses a value of type `ty` where its type decides how it is written
+    /// and it is not known yet: an `f32` would be written as an `f64`.
+    pub(crate) fn learned(&mut self, ty: &Ty, span: Span) -> R<()> {
+        if !ty.is_unseen() {
+            return Ok(());
+        }
+        self.fail(
+            span,
+            "the text of a value whose type the translator does not see",
+            "write the type where the variable is made, as in `let mut last: Option<f32> = None;`",
+        )
+    }
+
+    /// Refuses a float in a pattern where the type of the value, `ty`, is not
+    /// known yet: an `f32` is not equal to an `f64`'s literal.
+    pub(crate) fn unlearned_float(&mut self, ty: &Ty, literal: &Ty, span: Span) -> R<()> {
+        if !ty.is_unseen() || !matches!(literal, Ty::Float(_)) {
+            return Ok(());
+        }
+        self.fail(
+            span,
+            "a float in a pattern for a value whose type the translator does not see",
+            "write the type where the variable is made, as in `let mut last: Option<f32> = None;`",
+        )
+    }
+
     /// What a variable written without its type turns out to hold, once
     /// something of a known type is put in it: `place` is given a value of
     /// `ty`.
@@ -700,6 +726,9 @@ impl Cx<'_> {
                 let base = self.expr_ref(&mut field.base, None)?;
                 self.field(&base, &field.member, span)
             }
+            // An index that writes may put another array in the place it is
+            // an index of, which Rust reads after all of them.
+            syn::Expr::Index(_) if self.index_writes(expr) => self.place(expr),
             syn::Expr::Index(index) => {
                 let base = self.expr_ref(&mut index.expr, None)?;
                 if matches!(*index.index, syn::Expr::Range(_)) {
@@ -714,19 +743,8 @@ impl Cx<'_> {
                     return self.fail(span, &format!("indexing a {}", base.ty), "strings are indexed by bytes in Rust and by UTF-16 units in JavaScript");
                 };
                 let mut seq = Seq::new();
-                // An array is read after its index, which may put another in
-                // its place; a `Vec` is borrowed, and nothing can.
-                let late = matches!(base.ty, Ty::Array(_))
-                    && !base.has_statements()
-                    && simple_read(&base.js)
-                    && !simple_read(&position.js);
-                let (base, position) = if late {
-                    let position = seq.add_const(self, position);
-                    (seq.add(self, base), position)
-                } else {
-                    let base = seq.add(self, base);
-                    (base, seq.add(self, position))
-                };
+                let base = seq.add(self, base);
+                let position = seq.add(self, position);
                 let js = format!("rn.at({}, {})", seq.get(base), seq.get(position));
                 Ok(seq.finish(js, element))
             }
@@ -951,6 +969,26 @@ impl Cx<'_> {
                 "client data is text and numbers; write a `&str`, or a `Vec<u8>` of `b'..'` values",
             ),
             other => self.fail(other.span(), "this literal", "the subset does not translate it"),
+        }
+    }
+
+    /// Whether `place` is a part of a variable, and an index in it writes.
+    fn index_writes(&self, place: &syn::Expr) -> bool {
+        let (mut at, mut writes) = (place, false);
+        loop {
+            at = match bare(at) {
+                syn::Expr::Field(field) => &field.base,
+                syn::Expr::Index(index) => {
+                    writes |= self.writes(&index.index);
+                    &index.expr
+                }
+                syn::Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Deref(_)) => &unary.expr,
+                syn::Expr::Path(path) => {
+                    let name = path.path.get_ident().map(unraw);
+                    return writes && name.is_some_and(|name| self.lookup(&name).is_some());
+                }
+                _ => return false,
+            };
         }
     }
 

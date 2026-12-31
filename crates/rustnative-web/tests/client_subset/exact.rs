@@ -1092,6 +1092,22 @@ pub mod places {
             self.log.push(format!("{} {}", words.join(" "), self.turns));
             let cell = self.table[self.new_table()][0];
             self.log.push(format!("{cell}"));
+            self.table = [[1, 2], [3, 4]];
+            let cell = self.table[self.turn()][self.new_table()];
+            self.log.push(format!("{cell}"));
+            self.table = [[1, 2], [3, 4]];
+            let cell = self.table[0][{
+                self.table = [[7, 8], [9, 9]];
+                1
+            }];
+            self.log.push(format!("{cell}"));
+            let mut pair = [1, 2];
+            let one = pair[0]
+                + pair[{
+                    pair = [7, 8];
+                    1
+                }];
+            self.log.push(format!("{one}"));
         }
 
         pub fn view(&self) -> Node {

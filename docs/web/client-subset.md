@@ -284,6 +284,7 @@ forward.
 | a value of an unknown type where a list is taken (`extend`, `chain`, `zip`, `flat_map`, a `for` loop) | it may be an `Option`, or a map; give it its type first, `let tags: Vec<String> = post.tags.clone();` |
 | `sum` and `product` of `Option`s or `Result`s, or of numbers whose type the translator does not see | take the values out first; write the type, as in `sum::<u32>()` |
 | an `into` whose type the translator does not see, or a conversion that [Conversions](#what-is-in-the-subset) does not list (`text.into()` to a `Vec<u8>`, `u8::try_from('a')`) | the value would stay what it was; write `u32::from(flag)`, or build the value |
+| the text (`{x}`, `to_string`) of a value whose type nothing before it says, and a float in a pattern for one (`let mut last = None;`, a closure's `\|x\|`) | an `f32` would be written, and compared, as an `f64`; write the type where the variable is made, `let mut last: Option<f32> = None;` |
 | `Default::default()` whose type the translator does not see | write it: `let count: i32 = Default::default();` |
 | a width, a fill, a sign or a precision (`{:>8}`, `{:.2}`) for a value from outside the module, or for one that is no text, number, `bool` or parse error | each type's own `Display` decides whether it heeds them; give the value its type first, or `format!` it and pad that |
 | `with_state_style` of `ControlState::Normal`, or of a state in a variable | `Normal` is the node's own style: write `.with_style(..)` |
@@ -359,7 +360,7 @@ side effect never changes an earlier operand. Struct fields are evaluated
 before `..base`, an assignment's value before its place, and a compound
 assignment of numbers its right side before the place it updates (`self.n +=
 self.bump()` reads `self.n` after `bump`); an index is computed once and an
-array is read after its index; an argument the browser has no use for
+array is read after all of its indexes; an argument the browser has no use for
 (`Vec::with_capacity(self.next())`) is still computed; and a `Copy` receiver
 is read before the arguments. `String
 +=` is `AddAssign::add_assign(&mut place, ..)`, a call, so it borrows (and
@@ -438,7 +439,8 @@ refused, or mean what Rust means where it did not before:
   server too; `EdgeInsets::all(self.side())` called `side` four times, and
   `Vec::with_capacity(self.next())` never; `self.chosen.unwrap_or(self.drop())`
   read `chosen` after `drop`; `for cell in self.cells` over an array saw what
-  the loop wrote to it; `[1, 2].map(f)` gave no array. A `match` directly
+  the loop wrote to it, and `grid[self.row()][self.column()]` the array from
+  before an index wrote another; `[1, 2].map(f)` gave no array. A `match` directly
   inside another through a `&mut` was a module the browser did not load.
 - **Refused now, and wrong in the browser before, in silence (2026-12).**
   - `text.contains(|c: char| ..)`, `starts_with(['a', 'b'])`, `split`,
@@ -459,6 +461,10 @@ refused, or mean what Rust means where it did not before:
   - `Default::default()` without a type in sight was `()`.
   - `{:>8}` and `{:.2}` of a value from outside the module padded it as a text
     and left the precision out.
+  - `format!("{x}")` and `x.to_string()` of a value whose type only a later
+    line says (`let mut last = None; .. last = Some(0.1_f32);`) wrote an `f32`
+    as `0.10000000149011612`, and a pattern `0.1` did not match it. Integers
+    and texts were right, and need their type now too.
   - `with_state_style(ControlState::Normal, ..)` set no style.
   - A block with a label in a `match` arm, and a label again inside its own
     loop, made a module the browser did not load.

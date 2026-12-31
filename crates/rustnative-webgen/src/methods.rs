@@ -1920,6 +1920,7 @@ impl Cx<'_> {
                 done!(js, target);
             }
             "to_string" => {
+                self.learned(&ty, span)?;
                 let js = match &ty {
                     Ty::Str | Ty::Char | Ty::NodeId => r.clone(),
                     Ty::Int(_) => format!("String({r})"),
@@ -2442,7 +2443,7 @@ impl Cx<'_> {
         let instead = match method {
             "contains" => "ask each character, as in `text.chars().any(|c| c.is_ascii_digit())`",
             "starts_with" => {
-                "ask the first character, as in `text.chars().next().is_some_and(|c| c.is_ascii_digit())`"
+                "ask the first character, as in `text.chars().take(1).any(|c| c.is_ascii_digit())`"
             }
             "ends_with" => {
                 "ask the last character, as in `text.chars().last().is_some_and(|c| c.is_ascii_digit())`"
@@ -3645,6 +3646,7 @@ impl Cx<'_> {
     fn format_one(&mut self, value: &V, spec: &Spec, span: Span) -> R<String> {
         let js = &value.js;
         let numeric = value.ty.is_numeric();
+        self.learned(&value.ty, span)?;
         let plain = spec.width.is_none()
             && spec.precision.is_none()
             && spec.fill.is_none()
