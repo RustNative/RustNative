@@ -128,7 +128,8 @@ pub struct SessionStats {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum SessionError {
-    /// The terminal failed.
+    /// The terminal failed. One that is gone is no failure: the run ends in
+    /// order.
     Io(io::Error),
     /// The application panicked and the policy said to stop.
     ComponentPanicked(String),
@@ -503,6 +504,19 @@ impl<T: Terminal> Session<T> {
         }
         self.stats.bytes_written += bytes.len() as u64;
         if let Err(error) = self.terminal.write(bytes) {
+            self.terminal_failed(error);
+        }
+    }
+
+    /// Ends the run for what the terminal answered: in order if it is gone,
+    /// as at a hang-up, of which the signal may still be on its way, and else
+    /// by a failure.
+    fn terminal_failed(&mut self, error: io::Error) {
+        if error.raw_os_error().is_some_and(|code| crate::term::GONE.contains(&code)) {
+            // Not `end`, as in `fail`: the application itself may have
+            // written. `finish` tells it.
+            self.quit = true;
+        } else {
             self.fail(SessionError::Io(error));
         }
     }
@@ -723,7 +737,7 @@ impl<T: Terminal> Session<T> {
         };
         match self.terminal.wait(timeout) {
             Ok(readiness) => self.handle(readiness),
-            Err(error) => self.fail(SessionError::Io(error)),
+            Err(error) => self.terminal_failed(error),
         }
         self.after_input();
     }
@@ -848,7 +862,7 @@ impl<T: Terminal> Session<T> {
     /// now is replaced, at the size it has now.
     fn resume(&mut self, taken: io::Result<()>) {
         if let Err(error) = taken {
-            self.fail(SessionError::Io(error));
+            self.terminal_failed(error);
             return;
         }
         self.enter();
@@ -876,7 +890,7 @@ impl<T: Terminal> Session<T> {
             return false;
         }
         if let Err(error) = self.terminal.retake() {
-            self.fail(SessionError::Io(error));
+            self.terminal_failed(error);
             return false;
         }
         self.enter();
@@ -3327,6 +3341,90 @@ mod tests {
                 assert!(error.contains(failure), "{key}: the first failure is why: {error}");
                 session.finish().expect("nothing is left");
                 assert_eq!(heard.borrow().len(), 1, "{key}: and not again");
+            }
+        }
+    }
+
+    /// The synthetic terminal, gone once `gone` is set: what is done with it
+    /// fails with the system's `error`.
+    struct Going {
+        inner: SyntheticTerminal,
+        gone: Rc<Cell<bool>>,
+        error: i32,
+    }
+
+    impl Going {
+        fn answer(&self) -> io::Result<()> {
+            if self.gone.get() { Err(io::Error::from_raw_os_error(self.error)) } else { Ok(()) }
+        }
+    }
+
+    impl crate::term::sealed::Sealed for Going {}
+
+    impl Terminal for Going {
+        fn size(&self) -> (u16, u16) {
+            self.inner.size()
+        }
+        fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+            self.answer()?;
+            self.inner.write(bytes)
+        }
+        fn wait(&mut self, timeout: Option<Duration>) -> io::Result<Readiness> {
+            self.answer()?;
+            self.inner.wait(timeout)
+        }
+        fn waker(&self) -> Waker {
+            self.inner.waker()
+        }
+        fn pushes(&self) -> &Pushes {
+            self.inner.pushes()
+        }
+        fn restore(&mut self) {
+            self.inner.restore();
+        }
+        fn is_held(&self) -> bool {
+            self.inner.is_held()
+        }
+        fn retake(&mut self) -> io::Result<()> {
+            self.answer()?;
+            self.inner.retake()
+        }
+    }
+
+    // Finding 8 of the hosts' second pass: a window closed while a frame was
+    // on its way was a failure, and one closed a moment later a normal end.
+    #[test]
+    fn a_terminal_that_goes_away_ends_the_run_in_order_wherever_it_is_noticed() {
+        // Not one that means it is gone: the disk is full.
+        const FULL: i32 = 28;
+        type Notice = fn(&mut Session<Going>);
+        let notices: [(&str, Notice); 3] = [
+            ("a frame", |session| {
+                session.redraw();
+                session.frame_if_dirty();
+            }),
+            ("a wait", |session| session.step(Some(Duration::ZERO))),
+            ("a continuation", |session| session.signal(Signal::Continue)),
+        ];
+        for error in crate::term::GONE.into_iter().chain([FULL]) {
+            for (at, notice) in notices {
+                let inner = SyntheticTerminal::new(40, 10, Answers::modern());
+                let gone = Rc::new(Cell::new(false));
+                let terminal = Going { inner, gone: Rc::clone(&gone), error };
+                let store = Store::new(Write::Take);
+                let component = Drafting::new(());
+                let heard = Rc::clone(&component.heard);
+                let mut session = session(terminal, component, &store, false);
+                session.start();
+                turn(&mut session);
+                gone.set(true);
+                notice(&mut session);
+                assert!(session.is_finished(), "{at}: {error}");
+                session.finish().expect("the state was saved");
+                assert_eq!(*heard.borrow(), [Lifecycle::Terminating], "{at}: {error}: told once");
+                assert!(store.saves() > 0, "{at}: {error}");
+                let failure = session.take_failure();
+                assert_eq!(failure.is_some(), error == FULL, "{at}: {error}: {failure:?}");
             }
         }
     }

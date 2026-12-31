@@ -38,6 +38,15 @@ pub(crate) const fn system_locale() -> Option<rustnative_core::Locale> {
     None
 }
 
+/// What the system answers once the terminal is gone: closed on its other
+/// side, or no longer this process's.
+#[cfg(unix)]
+pub(crate) const GONE: [i32; 2] = [libc::EIO, libc::ENXIO];
+/// What the system answers once the console is gone: `ERROR_BROKEN_PIPE`,
+/// `ERROR_NO_DATA` and `ERROR_PIPE_NOT_CONNECTED`.
+#[cfg(windows)]
+pub(crate) const GONE: [i32; 3] = [109, 232, 233];
+
 /// What [`Terminal::wait`] found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Readiness {
