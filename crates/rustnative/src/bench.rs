@@ -950,23 +950,41 @@ fn serverless(root: &Path) -> Result<BTreeMap<String, f64>> {
 
     // The function: the first request starts the process (a cold start).
     println!("bench: the function, cold and warm");
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(io("bind a port"))?;
-    let port = listener.local_addr().map_err(io("read the port"))?.port();
     let repeats = 5;
     // A release build does not start without its session key; nothing here
     // signs in, so a fixed one does.
     let key = ("NOTES_SECRET_KEY".to_owned(), "5a".repeat(32));
-    let function_env = vec![key.clone()];
-    let emulator = std::thread::spawn(move || {
-        let options = crate::emulate::lambda::LambdaOptions {
-            // The cold request, the warm ones, and one that closes it after
-            // the memory is read.
-            requests: Some(2 + repeats),
-            env: function_env,
-            ..crate::emulate::lambda::LambdaOptions::default()
-        };
-        crate::emulate::lambda::serve_on(&listener, &binary, options)
-    });
+    let serve = |requests: usize| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(io("bind a port"))?;
+        let port = listener.local_addr().map_err(io("read the port"))?.port();
+        let (binary, env) = (binary.clone(), vec![key.clone()]);
+        let emulator = std::thread::spawn(move || {
+            let options = crate::emulate::lambda::LambdaOptions {
+                requests: Some(requests),
+                env,
+                ..crate::emulate::lambda::LambdaOptions::default()
+            };
+            crate::emulate::lambda::serve_on(&listener, &binary, options)
+        });
+        Ok::<_, Error>((port, emulator))
+    };
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the worker's panic, if any, was already reported by the panic hook"
+    )]
+    let ended = |emulator: std::thread::JoinHandle<Result<()>>| {
+        let _ = emulator.join();
+    };
+    // The first start of a file that was just linked is the system's, not the
+    // function's: Windows looks the file through before it runs it (1685 ms,
+    // and the starts after it 25 and 14). So one start goes before those that
+    // are measured.
+    let (port, emulator) = serve(1)?;
+    timed_get(port, "/")?;
+    ended(emulator);
+    // The cold request, the warm ones, and one that closes it after the
+    // memory is read.
+    let (port, emulator) = serve(2 + repeats)?;
     measured.insert("lambda_cold_start_ms".to_owned(), timed_get(port, "/")?.0);
     let mut warm = Vec::new();
     for _ in 0..repeats {
@@ -977,11 +995,7 @@ fn serverless(root: &Path) -> Result<BTreeMap<String, f64>> {
     }
     timed_get(port, "/")?;
     measured.insert("lambda_warm_ms".to_owned(), median(warm));
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "the worker's panic, if any, was already reported by the panic hook"
-    )]
-    let _ = emulator.join();
+    ended(emulator);
 
     // The edge module: compiled once per host, instantiated per request.
     println!("bench: the edge module, cold and warm");

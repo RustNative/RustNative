@@ -174,7 +174,7 @@ lambda` and as a `wasm32-wasip1` module behind `serve wagi`.
 | Key | Meaning |
 |---|---|
 | `lambda_artifact_kb` | The release function binary. |
-| `lambda_cold_start_ms` | Process start, the runtime-API handshake, and the first response. |
+| `lambda_cold_start_ms` | Process start, the runtime-API handshake, and the first response, of a file that was started once before: the system looks a new one through at its first start. |
 | `lambda_warm_ms` | A warm invocation, median of five. |
 | `lambda_memory_mb` | The function's peak memory: its peak working set on Windows, its peak resident set (`VmHWM`) on Linux. |
 | `edge_artifact_kb` | The release edge module. |

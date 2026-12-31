@@ -1326,8 +1326,11 @@ fn a_call_whose_answer_breaks_off_is_answered_once_as_not_completed() {
 #[test]
 fn an_effect_that_fails_takes_no_other_with_it() {
     let Some(site) = Site::start("an_effect_that_fails_takes_no_other_with_it") else { return };
-    // As in Chrome on Android.
+    // As in Chrome on Android. The page keeps what it says itself: Safari's
+    // driver tells nothing of a console.
     let refuses = "<script>
+        said = [];
+        console.error = (...words) => said.push(words.join(' '));
         globalThis.Notification = class { static permission = 'granted'; constructor() { throw new TypeError('Illegal constructor'); } };
         act = (fx) => { fx.notify('Saved', 'it is'); fx.store('kept', 7, (it) => it); };
       </script>";
@@ -1336,8 +1339,8 @@ fn an_effect_that_fails_takes_no_other_with_it() {
     click(&page, "act");
     assert_eq!(told(&page, 1), json!([{ "Ok": null }]));
     assert_eq!(page.eval("localStorage.kept").unwrap(), "7");
-    let said = page.console();
-    assert!(said.iter().any(|line| line.contains("the effect notify failed")), "{said:?}");
+    let said = page.eval("said.join()").unwrap();
+    assert!(said.as_str().unwrap().contains("the effect notify failed"), "{said:?}");
 }
 
 // Web review, 9: there a page may make no notification itself.
