@@ -205,7 +205,7 @@ pre_push() {
 # process than the last tells, and a log that is not there or cannot be read
 # are no success, and none of them hides the rest.
 appverif() {
-    local at="$folder/appverif" case shell own verifier program said tried=
+    local at="$folder/appverif" case shell own verifier debugger program said tried=
     mkdir -p "$at/package"; : > "$at/package/Cargo.toml"
     # One file stands for Cargo, a test program and the verifier. Python says
     # its process id as the script sees it: under Windows that of the `.cmd`.
@@ -220,6 +220,9 @@ if me == "cargo":
     for executable in ([at / "gone"] if case == "gone" else []) + [program]:
         print(json.dumps({"reason": "compiler-artifact", "profile": {"test": True}, "executable": str(executable), "manifest_path": str(at / "package" / "Cargo.toml")}))
     sys.exit(101 if case == "compile" else 0)
+if me == "debugger":
+    print("debugged", *args[-2:], "in the package" if pathlib.Path.cwd() == at / "package" else "elsewhere", "stack" if "kv 60;" in " ".join(args) else "")
+    sys.exit(1)
 if me == "verifier":
     if args[:2] == ["-delete", "logs"]: logs.write_text("")
     if args[:2] == ["-export", "log"]:
@@ -249,15 +252,16 @@ for test in "abcdefgh":
 print("test result: ok.")
 FAKE
     own="$("$python" -c 'import sys; print(getattr(sys, "_base_executable", sys.executable))')"
-    for program in cargo program verifier; do
+    for program in cargo program verifier debugger; do
         fake "$at" "$program" <<< "exec '$own' -I '$at/stand-in.py' $program \"\$@\""
         printf '@"%s" -I "%%~dp0stand-in.py" %s %%*\r\n' "$own" "$program" > "$at/$program.cmd"
     done
     case "$(uname -s)" in MINGW* | MSYS*) verifier="$(cygpath -w "$at/verifier.cmd")" ;; *) verifier="$at/verifier" ;; esac
+    debugger="${verifier/verifier/debugger}"
     # verified <case>: what the script says, and whether it is green.
     verified() {
         CASE="$1" PATH="$at:$PATH" "$shell" -NoProfile -ExecutionPolicy Bypass -File tools/sanitizers/appverif.ps1 \
-            -AppVerif "$verifier" -Logs "$at/xml" 2>&1 | tee "$at/said" | tr -d '\r\n'
+            -AppVerif "$verifier" -Logs "$at/xml" -Debugger "${DEBUGGER-$debugger}" 2>&1 | tee "$at/said" | tr -d '\r\n'
         return "${PIPESTATUS[0]}"
     }
     for shell in pwsh powershell; do
@@ -273,6 +277,8 @@ FAKE
         }
         red compile "ended with 101"
         red middle "ended with 0x00000009 in the middle of b" "test h ... ok"
+        [[ "$said" == *"debugged --exact b in the package stack"* ]] || fail "appverif.ps1 does not ask the debugger: $said"
+        DEBUGGER="$at/none" red middle "no debugger here" "test h ... ok"
         red leaves "ended with 0x00000000 in the middle of b"
         red often "in the middle of a" "in the middle of d"
         [[ "$said" != *"in the middle of e"* ]] || fail "appverif.ps1 begins again without end: $said"

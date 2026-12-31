@@ -8,12 +8,14 @@
 # Each process that can write one has a log of its own, also one that a test
 # starts from the same program. A stop of the verifier ends the process; the
 # tests after it are then run again without the one that had begun, a few
-# times at most.
+# times at most. That one is run once more by itself in the debugger of the
+# Windows Kit, where there is one, which says where the program ended.
 #
 #   powershell -File tools/sanitizers/appverif.ps1 [-Package rustnative-windows]
 param([string]$Package = "rustnative-windows",
     [string]$AppVerif = "$env:WINDIR\System32\appverif.exe",
-    [string]$Logs = "target/appverif")
+    [string]$Logs = "target/appverif",
+    [string]$Debugger = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe")
 $ErrorActionPreference = "Stop"
 # PowerShell 7: a program that fails is judged here, by its exit code.
 $PSNativeCommandUseErrorActionPreference = $false
@@ -103,6 +105,16 @@ foreach ($program in $programs) {
                 }
             }
             if (-not ($sessions -like "$($process.Id) *")) { $wrong += "the verifier has no log of the program itself ($($sessions.Count) of others)" }
+            if (-not $finished -and $begun -and (Test-Path $Debugger)) {
+                "$name : $begun once more, in the debugger"
+                # What happened, the registers, the code, the stack, the heap's
+                # block at the address of the fault, and the modules.
+                $ask = '.lastevent; .exr -1; r; ub @rip; u @rip L4; kv 60; !heap -p -a @$exr_param1; lm; q'
+                $symbols = "srv*$(Join-Path (Split-Path -Parent $folder) 'symbols')*https://msdl.microsoft.com/download/symbols"
+                Push-Location $start.WorkingDirectory
+                try { $null | & $Debugger -g -G -y $symbols -c $ask $program.executable --test-threads 1 --nocapture --exact $begun }
+                finally { Pop-Location }
+            } elseif (-not $finished) { "$name : no debugger here ($Debugger)" }
             & $AppVerif -delete logs -for $name | Out-Null
 
             $again = -not $finished -and $begun -and $without -notcontains $begun -and $without.Count -lt 3

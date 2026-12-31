@@ -23,9 +23,19 @@
 //! class name — a per-test unique name sidesteps that instead of requiring
 //! tests to coordinate a single shared registration.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    AddVectoredExceptionHandler, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS,
+    RemoveVectoredExceptionHandler, RtlCaptureStackBackTrace, SEM_FAILCRITICALERRORS,
+    SEM_NOGPFAULTERRORBOX, SetErrorMode,
+};
+use windows_sys::Win32::System::LibraryLoader::{
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    GetModuleFileNameW, GetModuleHandleExW,
+};
 use windows_sys::Win32::System::StationsAndDesktops::GetThreadDesktop;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
@@ -310,4 +320,129 @@ fn a_test_window_holds_the_user_object_lock() {
     .expect("the probing thread");
     assert!(held, "another thread took the lock while a test window was alive");
     drop(window);
+}
+
+/// While one is there, a fault of this process says on its standard error
+/// where it was before the process ends: for a machine without a debugger.
+/// Each frame has its module, the place in it, and the module's time stamp
+/// and size, by which Microsoft's symbol server knows it.
+///
+/// One at a time: what the program is doing is said for the whole process.
+pub(crate) struct FaultTeller(*mut core::ffi::c_void);
+
+/// What [`FaultTeller::doing`] said last.
+static DOING: std::sync::Mutex<&str> = std::sync::Mutex::new("nothing yet");
+
+impl FaultTeller {
+    pub(crate) fn new() -> Self {
+        // SAFETY: a handler that lives as long as the program; dropping this
+        // value removes it.
+        Self(unsafe { AddVectoredExceptionHandler(1, Some(tell_fault)) })
+    }
+
+    /// Says what the program does next.
+    #[expect(clippy::unused_self, reason = "said while there is one to tell it")]
+    pub(crate) fn doing(&self, what: &'static str) {
+        *DOING.lock().expect("nobody panics with it") = what;
+    }
+}
+
+impl Drop for FaultTeller {
+    fn drop(&mut self) {
+        // SAFETY: what adding the handler gave, removed once.
+        unsafe { RemoveVectoredExceptionHandler(self.0) };
+    }
+}
+
+/// Tells an error of Windows' own (`0xC...`), and leaves it to whoever
+/// handles it. No lock is waited for and nothing allocated before the frames
+/// are out: the fault may be in the allocator.
+unsafe extern "system" fn tell_fault(fault: *mut EXCEPTION_POINTERS) -> i32 {
+    static TELLING: AtomicBool = AtomicBool::new(false);
+    // SAFETY: Windows passes a record that lives for the call.
+    let record = unsafe { &*(*fault).ExceptionRecord };
+    let code = record.ExceptionCode.cast_unsigned();
+    if code >> 28 != 0xC || TELLING.swap(true, Ordering::AcqRel) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    let mut out = std::io::stderr();
+    let doing = DOING.try_lock().map_or("something", |doing| *doing);
+    let [how, address, ..] = record.ExceptionInformation;
+    let mut said = writeln!(out, "\nfault 0x{code:08X} ({how}, {address:#x}) while {doing}");
+    let mut frames = [std::ptr::null_mut(); 62];
+    // SAFETY: room for as many frames as is said.
+    let count =
+        unsafe { RtlCaptureStackBackTrace(0, 62, frames.as_mut_ptr(), std::ptr::null_mut()) };
+    let frames = frames.iter().take(usize::from(count));
+    for frame in std::iter::once(&record.ExceptionAddress).chain(frames) {
+        said = said.and_then(|()| tell_frame(&mut out, *frame));
+    }
+    // With names, if the fault leaves that much standing.
+    said = said.and_then(|()| writeln!(out, "{}", std::backtrace::Backtrace::force_capture()));
+    drop(said);
+    TELLING.store(false, Ordering::Release);
+    EXCEPTION_CONTINUE_SEARCH
+}
+
+/// One line for the code at `address`.
+fn tell_frame(out: &mut impl Write, address: *const core::ffi::c_void) -> std::io::Result<()> {
+    const HOW: u32 =
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    let mut module = std::ptr::null_mut();
+    // SAFETY: by `HOW` the name is an address, which need not be code.
+    if unsafe { GetModuleHandleExW(HOW, address.cast(), &raw mut module) } == 0 {
+        return writeln!(out, "  {address:p} in no module");
+    }
+    let mut name = [0_u16; 260];
+    // SAFETY: a buffer of the length passed.
+    let length = unsafe { GetModuleFileNameW(module, name.as_mut_ptr(), 260) };
+    let name = name.get(..usize::try_from(length).unwrap_or(0)).unwrap_or_default();
+    let start = name.iter().rposition(|unit| *unit == u16::from(b'\\')).map_or(0, |at| at + 1);
+    let base = module.cast_const().cast::<u8>();
+    // SAFETY: a loaded module begins with its headers: where the second one
+    // is, then in it the time stamp and the size.
+    let (stamp, size) = unsafe {
+        let headers = base.add(base.add(0x3C).cast::<u32>().read_unaligned() as usize);
+        let field = |at: usize| headers.add(at).cast::<u32>().read_unaligned();
+        (field(8), field(80))
+    };
+    write!(out, "  ")?;
+    for unit in char::decode_utf16(name[start..].iter().copied()) {
+        write!(out, "{}", unit.unwrap_or(char::REPLACEMENT_CHARACTER))?;
+    }
+    let offset = address.addr() - base.addr();
+    writeln!(out, "+{offset:#x} (stamp {stamp:08X}, size {size:x})")
+}
+
+/// Only does something as the child of the test below.
+#[test]
+fn child_faults_and_says_where() {
+    if std::env::var_os("RUSTNATIVE_TEST_FAULT").is_none() {
+        return;
+    }
+    // SAFETY: numbers; no box and no report for a fault that is wanted.
+    unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX) };
+    let teller = FaultTeller::new();
+    teller.doing("reading address 16");
+    // SAFETY: none; this reads where nothing is, to raise the fault.
+    std::hint::black_box(unsafe { std::ptr::without_provenance::<u8>(16).read_volatile() });
+}
+
+/// Catches: a fault on a machine nobody can look at that leaves its code
+/// alone, and one that is swallowed by who tells it.
+#[test]
+fn a_fault_says_where_it_was() {
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["native::test_support::child_faults_and_says_where", "--exact"])
+        .env("RUSTNATIVE_TEST_FAULT", "1")
+        .output()
+        .unwrap();
+    assert_eq!(child.status.code(), Some(0xC000_0005_u32.cast_signed()), "{child:?}");
+    let said = String::from_utf8_lossy(&child.stderr);
+    let begin = "fault 0xC0000005 (0, 0x10) while reading address 16";
+    let mut lines = said.lines().skip_while(|line| *line != begin).skip(1);
+    let place = lines.next().unwrap_or_default();
+    assert!(place.starts_with("  rustnative_windows-") && place.contains(".exe+0x"), "{said}");
+    assert!(place.contains(" (stamp "), "{said}");
+    assert!(lines.any(|line| line.contains("child_faults_and_says_where")), "{said}");
 }

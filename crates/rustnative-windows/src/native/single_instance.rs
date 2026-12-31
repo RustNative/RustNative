@@ -532,7 +532,9 @@ mod tests {
 
         let longest = format!("a.{}", "b".repeat(rustnative_core::app_id::MAX_LEN - 2));
         assert_eq!(rustnative_core::app_id::check(&longest), Ok(()));
-        let register = |app_id: &str| {
+        // Under Application Verifier the program ended here (`OWED.md`).
+        let teller = crate::native::test_support::FaultTeller::new();
+        let register = |app_id: &str, doing: [&'static str; 2]| {
             let class = listener_class(app_id);
             let definition = WNDCLASSW {
                 lpfnWndProc: Some(listener_proc),
@@ -540,16 +542,20 @@ mod tests {
                 lpszClassName: class.as_ptr(),
                 ..WNDCLASSW::default()
             };
+            teller.doing(doing[0]);
             // SAFETY: `definition` and its class name live for the call.
             let atom = unsafe { RegisterClassW(&raw const definition) };
+            teller.doing(doing[1]);
             if atom != 0 {
                 // SAFETY: the class this closure just registered.
                 ignored_by_contract(unsafe { UnregisterClassW(class.as_ptr(), module_instance()) });
             }
             atom != 0
         };
-        assert!(register(&longest), "a {}-byte id", longest.len());
-        assert!(!register(&format!("{longest}b")), "the bound is the atom's");
+        let longest_steps = ["registering 255 units", "unregistering 255 units"];
+        assert!(register(&longest, longest_steps), "a {}-byte id", longest.len());
+        let longer_steps = ["registering 256 units", "after 256 units"];
+        assert!(!register(&format!("{longest}b"), longer_steps), "the bound is the atom's");
     }
 
     #[test]
