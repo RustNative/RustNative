@@ -1742,6 +1742,48 @@ fn native_windows_lie_behind_one_another_as_the_tree_has_them() {
     }
 }
 
+/// Windows works out what each neighbour covers whenever it is asked for
+/// another order: however many of a container's change places, it is asked
+/// once, and not at all for labels made in order, which it puts there itself.
+#[test]
+fn native_windows_are_asked_once_for_the_order_of_a_container() {
+    use super::rendering::placing::ORDERED;
+    let page = |order: &[usize]| {
+        let children = order.iter().map(|at| match at % 5 {
+            0 => {
+                let value = rustnative_core::Control::Spinner { value: 1, min: 0, max: 9 };
+                Node::control(format!("k{at}"), value)
+            }
+            _ => Node::label(format!("k{at}"), "Ab"),
+        });
+        Node::column("root", [Node::button("next", "Next"), Node::column("box", children)])
+    };
+    // Turned round, one to the front, two that change places, and shuffled.
+    let mut orders: Vec<Vec<usize>> = vec![(0..40).rev().collect(), (0..40).collect()];
+    orders.push(std::iter::once(39).chain(0..39).collect());
+    orders.push((0..40).map(|at| [1, 0].get(at).copied().unwrap_or(at)).collect());
+    orders.extend([7, 11, 13, 17].map(|by| (0..40).map(|at| (at * by + by) % 40).collect()));
+    let shown = Rc::new(RefCell::new(Node::column("root", [Node::button("next", "Next")])));
+    let mut application = Application::new(Walk::new(Rc::clone(&shown)), window("order"));
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let labels = [1, 2, 3, 4, 6, 7, 8, 9];
+    ORDERED.set(0);
+    *shown.borrow_mut() = page(&labels);
+    harness.click(WindowId::PRIMARY, "next");
+    assert_eq!(windows(&harness), nodes(&harness));
+    assert_eq!(ORDERED.get(), 0, "made in order");
+    *shown.borrow_mut() = page(&(0..40).collect::<Vec<_>>());
+    harness.click(WindowId::PRIMARY, "next");
+    for order in &orders {
+        ORDERED.set(0);
+        *shown.borrow_mut() = page(order);
+        harness.click(WindowId::PRIMARY, "next");
+        assert_eq!(windows(&harness), nodes(&harness), "{order:?}");
+        assert_eq!(ORDERED.get(), 1, "{order:?}");
+    }
+}
+
 /// The same as a screen reader walks it, right after the first render: the
 /// tree's nodes are all new then.
 #[test]

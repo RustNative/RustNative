@@ -5,7 +5,9 @@
 //! rare scroll that moves a content host's base (see [`super::scrolling`])
 //! moves every window in it, and so two thousand rows stood still for a
 //! second and more. With the drawing held back and all of them in one call it
-//! is about ten milliseconds.
+//! is about ten milliseconds. Another order is cheaper in one call, too, with
+//! the drawing as it is: four hundred siblings turned round one by one took
+//! half of the whole render.
 
 use rustnative_core::Rect;
 use windows_sys::Win32::Foundation::HWND;
@@ -13,8 +15,9 @@ use windows_sys::Win32::Graphics::Gdi::{
     RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BeginDeferWindowPos, DeferWindowPos, EndDeferWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetWindowPos, WM_SETREDRAW,
+    BeginDeferWindowPos, DeferWindowPos, EndDeferWindowPos, GW_HWNDPREV, GetWindow,
+    SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    WM_SETREDRAW,
 };
 
 use super::super::util::is_window;
@@ -61,12 +64,34 @@ fn set_redraw(hwnd: HWND, on: bool) {
 /// Moves `hwnd` to `to`, in its parent's client area, leaving its place among
 /// its neighbours. Reports whether Windows did.
 pub(crate) fn put(hwnd: HWND, to: Rect) -> bool {
-    let (none, only) = (std::ptr::null_mut(), SWP_NOACTIVATE | SWP_NOZORDER);
-    // SAFETY: `hwnd` is a live window of this thread; a null
-    // `hWndInsertAfter` with `SWP_NOZORDER` leaves z-order untouched, per its
-    // documented contract.
-    unsafe { SetWindowPos(hwnd, none, to.x, to.y, to.width, to.height, only) != 0 }
+    put_one(std::ptr::null_mut(), hwnd, to, ONLY_PLACE)
 }
+
+const ONLY_PLACE: SET_WINDOW_POS_FLAGS = SWP_NOACTIVATE | SWP_NOZORDER;
+const ONLY_ORDER: SET_WINDOW_POS_FLAGS = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+
+/// Puts `hwnd` behind its sibling `before` and at `to`, as far as `how` does
+/// not leave that as it is.
+fn put_one(before: HWND, hwnd: HWND, to: Rect, how: SET_WINDOW_POS_FLAGS) -> bool {
+    note_order(how);
+    // SAFETY: live windows of this thread; or null for `before`, which is
+    // `HWND_TOP`, and is not looked at with `SWP_NOZORDER`.
+    unsafe { SetWindowPos(hwnd, before, to.x, to.y, to.width, to.height, how) != 0 }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread asked Windows for another order of windows.
+    pub(crate) static ORDERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn note_order(how: SET_WINDOW_POS_FLAGS) {
+    ORDERED.set(ORDERED.get() + usize::from(how & SWP_NOZORDER == 0));
+}
+
+#[cfg(not(test))]
+const fn note_order(_: SET_WINDOW_POS_FLAGS) {}
 
 /// Moves windows of one parent, as [`put`] does each, in one go.
 pub(super) fn put_all(windows: &[(HWND, Rect)]) -> bool {
@@ -78,24 +103,49 @@ pub(super) fn put_all(windows: &[(HWND, Rect)]) -> bool {
         windows.iter().copied().partition(|(_, to)| to.width.max(to.height) > i32::from(i16::MAX));
     // One that Windows refuses is refused with all the others: then each by
     // itself, so that only that one stays.
-    let moved = put_together(&others).is_some() || each(&others);
+    let none = std::ptr::null_mut();
+    let all: Vec<_> = others.iter().map(|(hwnd, to)| (none, *hwnd, *to)).collect();
+    let together = put_together(&all, ONLY_PLACE).is_some();
+    let moved = together || each(&others);
     each(&long) && moved
 }
 
-fn put_together(windows: &[(HWND, Rect)]) -> Option<()> {
+/// Puts windows of one parent each right behind the sibling before it, or
+/// before all of them for `HWND_TOP`, from the first on. Asks nothing for one
+/// that is there, and once for all others. Reports whether Windows did.
+pub(super) fn put_all_behind(windows: &[(HWND, HWND)]) -> bool {
+    // SAFETY: live windows of this thread.
+    let is_there = |before, hwnd| unsafe { GetWindow(hwnd, GW_HWNDPREV) } == before;
+    let mut to_put: Vec<(HWND, HWND, Rect)> = Vec::new();
+    for &(before, hwnd) in windows {
+        // One that is there does not stay so when the one before it goes.
+        if to_put.last().is_some_and(|(_, last, _)| *last == before) || !is_there(before, hwnd) {
+            to_put.push((before, hwnd, Rect::default()));
+        }
+    }
+    // Then each that is not there yet by itself: one alone, or all when
+    // Windows refused one of them.
+    informational(put_together(&to_put, ONLY_ORDER));
+    windows.iter().fold(true, |all, &(before, hwnd)| {
+        (is_there(before, hwnd) || put_one(before, hwnd, Rect::default(), ONLY_ORDER)) && all
+    })
+}
+
+/// [`put_one`] for windows of one parent, in one go.
+fn put_together(windows: &[(HWND, HWND, Rect)], how: SET_WINDOW_POS_FLAGS) -> Option<()> {
     let count = i32::try_from(windows.len()).ok().filter(|count| *count > 1)?;
-    let (none, only) = (std::ptr::null_mut(), SWP_NOACTIVATE | SWP_NOZORDER);
+    note_order(how);
     // SAFETY: `moves` is always the live structure of the call before, which
     // each call here replaces or uses up. A null one is never passed on:
     // documented, what was gathered is freed then, and is not to be ended.
-    // Each `hwnd` is as in `put`.
+    // Each window is as in `put_one`.
     unsafe {
         let mut moves = BeginDeferWindowPos(count);
-        for (hwnd, to) in windows {
+        for (before, hwnd, to) in windows {
             if moves.is_null() {
                 return None;
             }
-            moves = DeferWindowPos(moves, *hwnd, none, to.x, to.y, to.width, to.height, only);
+            moves = DeferWindowPos(moves, *hwnd, *before, to.x, to.y, to.width, to.height, how);
         }
         (!moves.is_null() && EndDeferWindowPos(moves) != 0).then_some(())
     }
@@ -104,7 +154,8 @@ fn put_together(windows: &[(HWND, Rect)]) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, WINDOW_STYLE, WS_CHILD, WS_POPUP, WS_VISIBLE,
+        CreateWindowExW, DestroyWindow, GW_CHILD, GW_HWNDNEXT, WINDOW_STYLE, WS_CHILD, WS_POPUP,
+        WS_VISIBLE,
     };
 
     use super::*;
@@ -172,6 +223,37 @@ mod tests {
             at.bottom - at.top
         });
         assert_eq!(heights, [40, 50_000, 32_767]);
+        end(parent);
+    }
+
+    /// The windows in `parent`, from the first.
+    fn order(parent: HWND) -> Vec<HWND> {
+        // SAFETY: a live window, asked for its first child, and that for those
+        // behind it.
+        let next = |hwnd, which| Some(unsafe { GetWindow(hwnd, which) }).filter(|to| !to.is_null());
+        std::iter::successors(next(parent, GW_CHILD), |hwnd| next(*hwnd, GW_HWNDNEXT)).collect()
+    }
+
+    /// As one after another would, also when Windows refuses one of them, and
+    /// with the place and the size each has, however long.
+    #[test]
+    fn windows_put_behind_one_another_together_keep_their_places() {
+        let parent = window(WS_POPUP, std::ptr::null_mut());
+        let all = [0; 5].map(|_| window(WS_CHILD | WS_VISIBLE, parent));
+        let [one, two, three, four, five] = all;
+        assert!(put(three, Rect::new(3, -40, 30, 50_000)));
+        let places = || all.map(|hwnd| window_rect(hwnd).map(|at| (at.left, at.top, at.bottom)));
+        let before = places();
+        let none = std::ptr::null_mut();
+        assert!(put_all_behind(&[(none, five), (five, four), (four, three), (three, two)]));
+        assert_eq!(order(parent), [five, four, three, two, one]);
+        // `four` is behind `five`, but not once that has gone to the end.
+        assert!(put_all_behind(&[(none, one), (two, five), (five, four)]));
+        assert_eq!(order(parent), [one, three, two, five, four]);
+        assert_eq!(places(), before);
+        end(two);
+        assert!(!put_all_behind(&[(none, four), (four, two), (four, five)]), "one is gone");
+        assert_eq!(order(parent), [four, five, one, three]);
         end(parent);
     }
 

@@ -40,9 +40,8 @@ use rustnative_core::{
 use windows_sys::Win32::Foundation::{HWND, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::HFONT;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GA_PARENT, GW_HWNDPREV, GWL_STYLE, GetAncestor, GetParent, GetWindow, GetWindowLongPtrW,
-    HWND_TOP, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetParent,
-    SetWindowPos, ShowWindow, WM_GETFONT, WM_SETFONT, WS_VISIBLE,
+    GA_PARENT, GWL_STYLE, GetAncestor, GetParent, GetWindowLongPtrW, HWND_TOP, SW_HIDE, SW_SHOWNA,
+    SendMessageW, SetParent, ShowWindow, WM_GETFONT, WM_SETFONT, WS_VISIBLE,
 };
 
 use super::super::measure::WindowsIntrinsicMeasurer;
@@ -56,7 +55,7 @@ use super::super::win32::{best_effort, informational};
 use super::accessibility::AccessibilityBridge;
 use super::animated::AnimatedOverrides;
 use super::controls;
-use super::placing::{HeldDrawing, put, put_all};
+use super::placing::{HeldDrawing, put, put_all, put_all_behind};
 use super::pool::ControlPool;
 use super::scrolling::{ScrollState, dimension_to_u32};
 use super::styling::{ControlStyle, StyleCache};
@@ -1052,32 +1051,39 @@ impl Renderer {
     ///
     /// The others are in order still, as a diff names every node that is not
     /// ([`TreeOp::Move`]): each of these goes behind the one before it, from
-    /// the first on. A render that made and moved nothing asks Windows
-    /// nothing.
+    /// the first on, and all of one container in one go. A render that made
+    /// and moved nothing asks Windows nothing.
     fn order_windows(&mut self) {
         let place = |id| self.snapshot.get(id).and_then(|node| Some((node.parent?, node.index)));
         let mut places: Vec<_> =
             std::mem::take(&mut self.unordered).into_iter().filter_map(place).collect();
         places.sort_unstable();
         places.dedup();
-        for (parent, index) in places {
-            // A control is one window or two, the second right behind it.
-            let windows = |id: &NodeId| {
-                let object = self.registry.get(*id)?;
-                let beside = match object {
-                    NativeObject::Control { companion, .. } => *companion,
-                    _ => None,
-                };
-                Some((object.hwnd(), beside))
+        // A control is one window or two, the second right behind it.
+        let windows = |id: &NodeId| {
+            let object = self.registry.get(*id)?;
+            let beside = match object {
+                NativeObject::Control { companion, .. } => *companion,
+                _ => None,
             };
-            let (before, from) = self.snapshot.child_ids(parent).split_at(index);
-            let Some((hwnd, beside)) = from.first().and_then(windows) else { continue };
-            let before = before.iter().rev().find_map(windows);
-            let before = before.map_or(HWND_TOP, |(hwnd, beside)| beside.unwrap_or(hwnd));
-            put_behind(before, hwnd);
-            if let Some(beside) = beside {
-                put_behind(hwnd, beside);
+            Some((object.hwnd(), beside))
+        };
+        for siblings in places.chunk_by(|(one, _), (other, _)| one == other) {
+            let mut order = Vec::new();
+            for (parent, index) in siblings {
+                let (before, from) = self.snapshot.child_ids(*parent).split_at(*index);
+                let Some((hwnd, beside)) = from.first().and_then(windows) else { continue };
+                let before = before.iter().rev().find_map(windows);
+                let before = before.map_or(HWND_TOP, |(hwnd, beside)| beside.unwrap_or(hwnd));
+                order.push((before, hwnd));
+                order.extend(beside.map(|beside| (hwnd, beside)));
             }
+            let there = put_all_behind(&order);
+            best_effort(
+                there,
+                "SetWindowPos(order)",
+                "assistive technology reads it out of its place",
+            );
         }
     }
 
@@ -1459,19 +1465,6 @@ impl Renderer {
     fn parent_hwnd(&self, parent: Option<NodeId>, window: HWND) -> HWND {
         parent.and_then(|parent_id| self.registry.get(parent_id)?.content_hwnd()).unwrap_or(window)
     }
-}
-
-/// Puts `hwnd` right behind its sibling `before`, or before all of them for
-/// `HWND_TOP`, unless it is there.
-fn put_behind(before: HWND, hwnd: HWND) {
-    let only_order = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
-    // SAFETY: live windows of one parent; or null for `before`, which is
-    // `HWND_TOP` and what the first of them has before it.
-    let put = unsafe {
-        GetWindow(hwnd, GW_HWNDPREV) == before
-            || SetWindowPos(hwnd, before, 0, 0, 0, 0, only_order) != 0
-    };
-    best_effort(put, "SetWindowPos(order)", "assistive technology reads it out of its place");
 }
 
 /// As [`Renderer::overflow_of`].
