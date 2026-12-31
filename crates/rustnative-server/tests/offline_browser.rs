@@ -549,42 +549,51 @@ fn a_page_behind_a_guard_is_offline_only_where_its_route_says_so() {
 // network the page they had just been refused was shown, and what they had put
 // into an island of another.
 #[test]
-fn a_page_somebody_was_refused_is_not_shown_offline_after_it() {
+fn a_page_is_not_shown_offline_after_a_refusal_or_a_sign_out() {
     let _alone = one_at_a_time();
     let Some(browser) = browser_with_or_skip(
-        "a_page_somebody_was_refused_is_not_shown_offline_after_it",
+        "a_page_is_not_shown_offline_after_a_refusal_or_a_sign_out",
         &["Target.getTargets", "Network.emulateNetworkConditions"],
     ) else {
         return;
     };
-    let origin = serve_guarded_pages();
     let page = browser.page().unwrap();
-    let open = |path: &str| {
-        page.goto(&format!("{origin}{path}")).unwrap();
-        page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
-    };
-    page.goto(&format!("{origin}/sign-in/alice")).unwrap();
-    open("/lobby");
-    page.wait_until("navigator.serviceWorker.controller !== null", WAIT).unwrap();
-    open("/named");
-    open("/kept");
-    page.click("#i0-add").unwrap();
-    page.wait_until("document.getElementById('i0-count').textContent === '1'", WAIT).unwrap();
-    for path in ["/named", "/kept"] {
-        page.wait_until(&format!("caches.match('{path}').then(Boolean)"), WAIT).unwrap();
-    }
+    for refused in [true, false] {
+        let origin = serve_guarded_pages();
+        let open = |path: &str| {
+            page.goto(&format!("{origin}{path}")).unwrap();
+            page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT)
+                .unwrap();
+        };
+        page.goto(&format!("{origin}/sign-in/alice")).unwrap();
+        open("/lobby");
+        page.wait_until("navigator.serviceWorker.controller !== null", WAIT).unwrap();
+        open("/named");
+        open("/kept");
+        page.click("#i0-add").unwrap();
+        page.wait_until("document.getElementById('i0-count').textContent === '1'", WAIT).unwrap();
+        for path in ["/named", "/kept"] {
+            page.wait_until(&format!("caches.match('{path}').then(Boolean)"), WAIT).unwrap();
+        }
 
-    // As when it ends by its age: no page says so before the refusal.
-    page.goto(&format!("{origin}/sign-out")).unwrap();
-    page.goto(&format!("{origin}/named")).unwrap();
-    let refused = page.eval("document.body.textContent").unwrap();
-    assert!(refused.as_str().unwrap().contains("Unauthorized"), "{refused}");
-
-    page.set_offline_everywhere(true).unwrap();
-    for path in ["/named", "/kept"] {
-        page.goto(&format!("{origin}{path}")).unwrap();
+        let (last, says) = if refused {
+            // As when it ends by its age: nothing says so before the refusal.
+            page.call("Network.clearBrowserCookies", serde_json::json!({})).unwrap();
+            ("/named", "Unauthorized")
+        } else {
+            ("/sign-out", "signed out")
+        };
+        page.goto(&format!("{origin}{last}")).unwrap();
         let text = page.eval("document.body.textContent").unwrap();
-        assert!(text.as_str().unwrap().contains("You are offline"), "{path}: {text}");
+        assert!(text.as_str().unwrap().contains(says), "{text}");
+
+        page.set_offline_everywhere(true).unwrap();
+        for path in ["/named", "/kept"] {
+            page.goto(&format!("{origin}{path}")).unwrap();
+            let text = page.eval("document.body.textContent").unwrap();
+            assert!(text.as_str().unwrap().contains("You are offline"), "{last}, {path}: {text}");
+        }
+        page.set_offline_everywhere(false).unwrap();
     }
 }
 

@@ -216,6 +216,8 @@ struct Exit {
     csrf: Option<String>,
     /// Name the owner of deferred writes on it.
     owner: bool,
+    /// The owner before the handler ran, once that is known.
+    came: Option<String>,
     /// The deferred write's key had been forgotten.
     forgot: bool,
     /// It keeps the headers it has (an asset).
@@ -231,6 +233,7 @@ impl Exit {
             nonce: String::new(),
             csrf: None,
             owner: false,
+            came: None,
             forgot: false,
             own_headers: false,
             settle: None,
@@ -278,6 +281,18 @@ fn panicked(payload: &(dyn std::any::Any + Send), what: &str) -> ServerError {
 pub(crate) fn without_body(response: &mut Response) {
     *response.body_mut() = Bytes::new();
     response.extensions_mut().remove::<crate::body::Streaming>();
+}
+
+/// Whether `response` gives the browser another session's cookie, or takes its
+/// away.
+fn sets_session(response: &Response) -> bool {
+    let name = crate::security::cookie_name(crate::security::SESSION_COOKIE).as_bytes();
+    response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|cookie| cookie.as_bytes().strip_prefix(name))
+        .any(|rest| rest.starts_with(b"="))
 }
 
 fn is_error(status: StatusCode) -> bool {
@@ -959,16 +974,27 @@ impl AppService {
         if let Some(settle) = exit.settle {
             settle.left(&response);
         }
-        // Who is refused is one person, so no cache may keep it, and it names who
-        // is there: the worker would believe in the one before, whose session
-        // has ended, and show their pages offline.
-        if matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        // The owner now: signing in or out changed it. That, and a refusal, are
+        // one person's, so no cache may keep the answer, and it names who is
+        // there: the worker would believe in the one before, and show their
+        // pages offline. A session's cookie alone is no sign of it: it is set
+        // again where a handler keeps something in the session, and once after
+        // its key was replaced.
+        let owner = exit.owner.then(|| crate::deferred::owner(context, &self.0.owner_key));
+        let changed = exit.came.is_some() && owner.is_some() && exit.came != owner;
+        // Without the cookie that says so the browser has the session it had:
+        // a sign-out that could not be recorded, say. Nobody is named then.
+        let owner = owner.filter(|_| !changed || sets_session(&response));
+        let of_one_person =
+            matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+                || changed;
+        if of_one_person {
             response
                 .headers_mut()
                 .entry(header::CACHE_CONTROL)
                 .or_insert(HeaderValue::from_static("no-store"));
         }
-        if exit.owner {
+        if let Some(owner) = owner {
             // Only on answers no shared cache keeps: a cached answer must
             // not name one person's owner to another (whose worker would
             // then drop their queued writes).
@@ -984,8 +1010,6 @@ impl AppService {
                                 || name.eq_ignore_ascii_case("private")
                         })
                     });
-            // The owner now: signing in or out changed it.
-            let owner = crate::deferred::owner(context, &self.0.owner_key);
             if let (false, Ok(value)) = (shared, HeaderValue::from_str(&owner)) {
                 response.headers_mut().insert(crate::deferred::OWNER, value);
             }
@@ -1147,6 +1171,7 @@ impl AppService {
         // refused before anything runs (`L7-F6`, `L8-F8`).
         let owner_key = &self.0.owner_key;
         let owner = crate::deferred::owner(context, owner_key);
+        exit.came = Some(owner.clone());
         if crate::deferred::is_anothers(context, &owner) {
             exit.owner = true;
             return fail(ServerError::new(

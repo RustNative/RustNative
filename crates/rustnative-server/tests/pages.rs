@@ -231,9 +231,14 @@ async fn a_page_behind_middleware_that_asks_who_is_there_is_kept_only_where_its_
     assert!(kept(&service, "/page").await, "it asked nothing about the person");
 }
 
+async fn signs_in_and_panics(session: Session) -> &'static str {
+    session.sign_in(&"bob");
+    panic!("on purpose")
+}
+
 // L7-F7: the service worker learns from it that the person before has gone.
 #[tokio::test]
-async fn a_refusal_names_who_is_there_and_no_other_error_does() {
+async fn a_refusal_and_a_sign_in_name_who_is_there_and_no_other_answer_does() {
     let page = || async { Page::new::<Reads>(head(), "nothing") };
     let stops_at = |path: &'static str| -> rustnative_server::app::Before {
         Arc::new(
@@ -274,6 +279,24 @@ async fn a_refusal_names_who_is_there_and_no_other_error_does() {
             })
             .public(),
         )
+        .route("/text", get(|| async { "text" }).public())
+        .route(
+            "/fails",
+            get(|session: Session| async move {
+                session.sign_in(&"bob");
+                Err::<&str, _>(ServerError::internal("on purpose"))
+            })
+            .public(),
+        )
+        .route("/panics", get(signs_in_and_panics).public())
+        .route(
+            "/theme",
+            get(|session: Session| async move {
+                session.set("theme", &"dark");
+                "kept"
+            })
+            .public(),
+        )
         .route("/missing", get(|| async { Err::<&str, _>(ServerError::not_found()) }).public())
         .into_service();
     let asked = async |path: &str| {
@@ -299,14 +322,43 @@ async fn a_refusal_names_who_is_there_and_no_other_error_does() {
         let request = http::Request::get(path).header("cookie", cookie).body(Bytes::new());
         service.handle(request.unwrap(), None)
     };
-    let signed = ask("/sign-in", "").await;
-    let session = signed.headers().get_all("set-cookie").iter();
-    let session = session.map(|it| it.to_str().unwrap().split(';').next().unwrap());
-    let session = session.collect::<Vec<_>>().join("; ");
+    // Each time anew: a session ends once another takes its place.
+    let sign_in = async || {
+        let signed = ask("/sign-in", "").await;
+        let cookies = signed.headers().get_all("set-cookie").iter();
+        let cookies = cookies.map(|it| it.to_str().unwrap().split(';').next().unwrap());
+        let cookies = cookies.collect::<Vec<_>>().join("; ");
+        (signed, cookies)
+    };
+    let (signed, session) = sign_in().await;
     let ada = ask("/whole", &session).await.headers()["x-rn-owner"].clone();
     assert_ne!(Some(ada.to_str().unwrap()), nobody.1.as_deref());
     let refused = ask("/anothers", &session).await;
     assert_eq!((refused.status().as_u16(), &refused.headers()["x-rn-owner"]), (403, &ada));
+
+    // The answer to it is text, and says who came; another text says nothing,
+    // also where it sets the session's cookie again, as `/sign-in` does for the
+    // same person.
+    assert_eq!(signed.headers()["cache-control"], "no-store");
+    assert_eq!(signed.headers()["x-rn-owner"], ada);
+    for (path, sets) in [("/text", false), ("/theme", true), ("/sign-in", true)] {
+        let text = ask(path, &session).await;
+        assert_eq!(text.headers().contains_key("set-cookie"), sets, "{path}");
+        assert!(!text.headers().contains_key("cache-control"), "{path}");
+        assert!(!text.headers().contains_key("x-rn-owner"), "{path}");
+    }
+
+    // It fails after somebody else signed in, whose cookie goes out all the same.
+    let failed = ask("/fails", &sign_in().await.1).await;
+    assert_eq!(failed.status(), 500);
+    assert!(failed.headers().contains_key("set-cookie"));
+    let of_failed = failed.headers()["x-rn-owner"].to_str().unwrap();
+    assert!(of_failed != ada && Some(of_failed) != nobody.1.as_deref(), "it names Bob");
+    // A panic takes back what its handler did.
+    let panicked = ask("/panics", &sign_in().await.1).await;
+    assert_eq!(panicked.status(), 500);
+    assert!(!panicked.headers().contains_key("set-cookie"));
+    assert!(!panicked.headers().contains_key("x-rn-owner"));
 }
 
 // It was a `200` whose body ended at once: its head went before the render.

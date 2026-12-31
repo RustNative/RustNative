@@ -595,6 +595,9 @@ async fn a_repeated_write_is_never_told_of_a_success_that_did_not_hold() {
     let failed = send("/out", "out", sealed.clone()).await;
     assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(cookie(&failed), None, "still signed in, and the browser still says so");
+    // Named "nobody", the service worker would drop her pages and her calls.
+    assert!(signed_in.headers().contains_key("x-rn-owner"));
+    assert!(!failed.headers().contains_key("x-rn-owner"), "it is not known who is there");
     store.writes.store(false, Ordering::SeqCst);
     let retry = send("/out", "out", sealed.clone()).await;
     assert_eq!(retry.status(), StatusCode::CONFLICT, "told of a sign-out that did not hold");
