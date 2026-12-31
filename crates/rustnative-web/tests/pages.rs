@@ -174,6 +174,49 @@ fn a_page_has_the_props_of_a_live_component_only_for_a_client_module() {
     assert_eq!(auto.unwrap()["s"], serde_json::json!({ "count": 3 }));
 }
 
+/// A page with a live part at its own address.
+struct WithPart;
+impl Component for WithPart {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let props = LiveProps::here("part", ("Ada".into(), String::new()));
+        let part = context.child_with_props::<Live<Account>, _>("part", props, Live::new);
+        Node::column("page", [part])
+    }
+}
+
+// The path went into the address as it was sent, and `//evil.example` is
+// another host's: a link to `https://app.example//evil.example`, which the
+// route `/:name` answers, sent the part's connection there.
+#[test]
+fn a_live_part_at_its_pages_address_stays_on_the_pages_host() {
+    let url = |path: &str| {
+        let rendered = render(Page::new::<WithPart>(head(), ()), &cx(path));
+        page_data(&rendered.html)["islands"][0]["url"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(url("/evil.example"), "/evil.example?_rn_live=part");
+    assert_eq!(url("/a//b?c=//d"), "/a//b?c=//d&_rn_live=part", "only the beginning counts");
+    assert_eq!(url("/"), "/?_rn_live=part");
+    // A browser reads `\\` as `/`, and passes over a tab.
+    for path in ["//", "///", "/\\", "\\\\", "/\t/", "/\\/"] {
+        assert_eq!(url(&format!("{path}evil.example")), "/evil.example?_rn_live=part", "{path:?}");
+        let with_query = url(&format!("{path}evil.example/x?a=1"));
+        assert_eq!(with_query, "/evil.example/x?a=1&_rn_live=part", "{path:?}");
+    }
+}
+
 struct Static;
 impl Component for Static {
     type Props = ();

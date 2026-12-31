@@ -152,8 +152,12 @@ where
             // Asked for only here: it marks the component dynamic.
             let here = part.and_then(|part| Some((part, crate::request::request(context)?)));
             let url = match here {
-                Some((part, page)) if page.query.is_empty() => format!("{}?{part}", page.path),
-                Some((part, page)) => format!("{}?{}&{part}", page.path, page.query),
+                Some((part, page)) if page.query.is_empty() => {
+                    format!("{}?{part}", on_this_site(&page.path))
+                }
+                Some((part, page)) => {
+                    format!("{}?{}&{part}", on_this_site(&page.path), page.query)
+                }
                 None => url.clone(),
             };
             if let (Some(owner), Ok(state)) = (node.id().owner(), state) {
@@ -168,6 +172,15 @@ where
         }
         node
     }
+}
+
+/// `path` as an address on this site. A path comes as it was sent, and as an
+/// address `//host` is another host's. A browser reads `\` as `/` there, and
+/// passes over tabs and line breaks. The routes pass over repeated slashes, so
+/// the page is the same.
+fn on_this_site(path: &str) -> String {
+    let below = path.trim_start_matches(|c: char| matches!(c, '/' | '\\') || c <= ' ');
+    format!("/{below}")
 }
 
 /// Where the images one browser is shown by a live session are served from:

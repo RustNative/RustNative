@@ -91,7 +91,9 @@ const OF_THE_BROWSER: [&str; 2] = ["accept", "accept-language"];
 /// owner. It prints the path, and with it a token that is a part of one.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct RequestInfo {
-    /// The path (`/notes/7`).
+    /// The path (`/notes/7`), as it was sent. It may begin with two slashes,
+    /// and `//host/…` in a link or a form's address is another host's: begin
+    /// an address made of it with one.
     pub path: String,
     /// The query string, without `?`.
     pub query: String,
