@@ -134,7 +134,7 @@ FAKE
 pre_push() {
     local at="$folder/hook"
     fake "$at" cargo <<< 'exit 0'
-    fake "$at" git <<< 'case "$1" in rev-parse) echo base ;; diff) [ -z "${BROKEN:-}" ] || exit 128 ;; esac'
+    fake "$at" git <<< 'case "$1" in rev-parse) echo base ;; grep) exit 1 ;; diff) [ -z "${BROKEN:-}" ] || exit 128 ;; esac'
     hook() { BROKEN="$1" PATH="$at:$PATH" PYTHON=true GATE_OUT="$at/out" tools/gate/hooks/pre-push > "$at/said" 2>&1; }
     hook "" || fail "pre-push: refuses a push without a change: $(cat "$at/said")"
     hook 1 && fail "pre-push: takes a git that fails for a push without a change"
