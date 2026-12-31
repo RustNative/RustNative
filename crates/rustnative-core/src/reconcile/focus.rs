@@ -335,12 +335,12 @@ impl TreeSnapshot {
         // something to press as well. A list that has built no other row yet
         // does not know what they are.
         let more = self.get(list).and_then(|list| list.virtualization);
-        let (mut alone, mut presses) = (more.is_some_and(|list| list.item_count > 1), false);
+        let (mut lone, mut presses) = (more.is_some_and(|list| list.item_count > 1), false);
         others.all(|node| {
-            alone = false;
+            lone = false;
             presses |= node.kind == NodeKind::Button && !node.disabled;
             !node.accessibility.is_focusable()
-        }) && (presses || alone)
+        }) && (presses || lone)
     }
 
     /// The container that holds the group `id` is one of, and what kind.
