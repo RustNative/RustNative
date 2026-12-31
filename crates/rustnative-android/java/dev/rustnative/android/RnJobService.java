@@ -6,6 +6,7 @@ import android.app.job.JobScheduler;
 import android.app.job.JobService;
 import android.content.ComponentName;
 import android.content.Context;
+import android.os.Build;
 import android.os.PersistableBundle;
 import android.util.SparseArray;
 
@@ -30,12 +31,24 @@ public class RnJobService extends JobService {
         if (maxDelayMillis >= 0) {
             job.setOverrideDeadline(maxDelayMillis);
         }
+        if (mustWait(Build.VERSION.SDK_INT, network, charging, maxDelayMillis)) {
+            job.setMinimumLatency(0);
+        }
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
         if (scheduler == null) {
             return "no job scheduler";
         }
         return scheduler.schedule(job.build()) == JobScheduler.RESULT_SUCCESS ? null
             : "JobScheduler refused the job (too many pending, or invalid constraints)";
+    }
+
+    /**
+     * Whether Android {@code sdk} refuses the job for waiting for nothing, as
+     * it does before 10 ({@code JobInfo.Builder.build}). No time to wait for
+     * is something to it.
+     */
+    static boolean mustWait(int sdk, boolean network, boolean charging, long maxDelayMillis) {
+        return sdk < 29 && !network && !charging && maxDelayMillis < 0;
     }
 
     /** Cancels job {@code id}. */

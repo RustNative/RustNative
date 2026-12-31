@@ -564,6 +564,21 @@ pub(super) fn a_job_waits_no_longer_than_it_was_told(_: &Instrumentation) {
     }
 }
 
+// Android 8 and 9 refuse a job that waits for nothing, and 10 takes it.
+pub(super) fn a_job_that_waits_for_nothing_waits_for_no_time_before_android_10(
+    _: &Instrumentation,
+) {
+    let must_wait = |sdk, network, charging, delay| {
+        let job = [Arg::Int(sdk), Arg::Bool(network), Arg::Bool(charging), Arg::Long(delay)];
+        java(Class::Jobs, "mustWait", "(IZZJ)Z", &job).bool()
+    };
+    assert!(must_wait(26, false, false, -1) && must_wait(28, false, false, -1));
+    assert!(!must_wait(29, false, false, -1), "as it was from Android 10 on");
+    for (network, charging, delay) in [(true, false, -1), (false, true, -1), (false, false, 0)] {
+        assert!(!must_wait(28, network, charging, delay), "it waits for something already");
+    }
+}
+
 fn package() -> String {
     java(Class::Services, "packageName", "()Ljava/lang/String;", &[]).string().unwrap_or_default()
 }

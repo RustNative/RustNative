@@ -283,7 +283,7 @@ rustnative_host::export_main!(run, work = register_work);
 ```
 
 `AndroidWork::schedule("sync", Constraints { network: true, ..Default::default() })`
-then queues it.
+then queues it. With no constraint it may run at once.
 
 Android stops a job whose constraints hold no longer, or whose time is over
 (ten minutes, as a rule), and runs it again later. A handler that takes long
