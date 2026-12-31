@@ -531,7 +531,7 @@ pub enum AskError {
     TooManyActors(usize),
     /// It panicked, in its handler or as it started.
     Panicked,
-    /// The work it had offloaded there was dropped.
+    /// Work it had offloaded, in its handler or as it started, was dropped.
     Cancelled,
     /// It stopped before replying.
     Stopped,
