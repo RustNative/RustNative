@@ -211,13 +211,15 @@ impl ComponentTree {
                 (!self.is_text_control(at)).then_some(event)
             }
             Event::FocusLost { target } => {
-                self.forget_focus_request();
                 let at = Some(self.global(target));
                 if self.lost.is_some_and(|(global, local)| at == Some(global) || at == Some(local))
                 {
+                    // The render took it away: the person went nowhere, and
+                    // what was asked for as it did still counts.
                     self.lost = None;
                     return None;
                 }
+                self.forget_focus_request();
                 self.leave_composition(|composing| composing == at, first);
                 self.left = None;
                 if self.focused == at {

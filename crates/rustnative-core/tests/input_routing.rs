@@ -317,13 +317,15 @@ fn a_peer_is_told_the_last_caret_of_the_nodes_it_has_and_no_other_request() {
 struct Desk {
     input: Option<InputRequests>,
     inner: bool,
+    /// Whether `a` is deleted.
+    gone: bool,
 }
 
 impl Component for Desk {
     type Props = bool;
     type Message = ();
     fn new(inner: bool) -> Self {
-        Self { input: None, inner }
+        Self { input: None, inner, gone: false }
     }
     fn props(&self) -> &bool {
         &self.inner
@@ -334,16 +336,16 @@ impl Component for Desk {
     fn view(&self) -> Node {
         let editor = AccessibilityInfo::new(AccessibilityRole::TextInput).focusable(true);
         let name = |key: &str| if self.inner { format!("inner-{key}") } else { key.to_owned() };
+        let a = (!self.gone).then(|| Node::button(name("a"), "A"));
         Node::column(
             name("desk"),
-            [
-                Node::button(name("a"), "A"),
+            a.into_iter().chain([
                 Node::button(name("b"), "B"),
                 Node::button(name("off"), "Off").disabled(true),
                 Node::column(name("away-in"), [Node::button(name("away"), "Away")]).hidden(true),
                 Node::label(name("label"), "Label"),
                 Node::column(name("editor"), []).with_accessibility(editor),
-            ],
+            ]),
         )
     }
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
@@ -363,6 +365,11 @@ impl Component for Desk {
             'a' => vec!["a"],
             'b' => vec!["b"],
             't' => vec!["a", "b"],
+            // Deletes `a`, and goes on to the next.
+            'g' => {
+                self.gone = true;
+                vec!["b"]
+            }
             'o' => vec!["off"],
             'w' => vec!["away"],
             'l' => vec!["label"],
@@ -412,6 +419,14 @@ fn a_component_asks_for_the_focus_of_its_own_nodes_that_take_it() {
     tree.dispatch(Event::FocusLost { target: NodeId::from_key("a") });
     focus(&mut tree, "editor");
     assert_eq!(tree.take_input_requests(), [], "the person has gone elsewhere");
+
+    // Its own node went as it asked, and the host says so before it takes the
+    // request.
+    focus(&mut tree, "a");
+    key(&mut tree, Some("a"), 'g');
+    tree.dispatch(Event::FocusLost { target: NodeId::from_key("a") });
+    assert_eq!(tree.take_input_requests(), [to("b", None)], "nobody went elsewhere");
+    focus(&mut tree, "editor");
 
     // A word is open in the editor.
     let composing =

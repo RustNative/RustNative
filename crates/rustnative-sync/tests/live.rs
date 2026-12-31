@@ -2361,9 +2361,10 @@ async fn a_page_is_told_the_caret_a_session_names_on_every_connection() {
 }
 
 /// Three rows, one of which is the stop of Tab; an arrow key asks for the
-/// keyboard at the next.
+/// keyboard at the next, and `x` deletes the first and does so too.
 struct Rows {
     at: usize,
+    first: usize,
     input: Option<rustnative_core::InputRequests>,
 }
 
@@ -2371,7 +2372,7 @@ impl Component for Rows {
     type Props = ();
     type Message = ();
     fn new((): ()) -> Self {
-        Self { at: 0, input: None }
+        Self { at: 0, first: 0, input: None }
     }
     fn props(&self) -> &() {
         &()
@@ -2384,12 +2385,14 @@ impl Component for Rows {
             Node::button(format!("row-{index}"), index.to_string())
                 .with_accessibility(info.focusable(index == self.at))
         };
-        let rows = Node::column("rows", (0..3).map(row).collect::<Vec<_>>())
+        let rows = Node::column("rows", (self.first..3).map(row).collect::<Vec<_>>())
             .with_accessibility(AccessibilityInfo::new(AccessibilityRole::List));
         Node::column("root", [Node::text_input("name", ""), rows])
     }
     fn update(&mut self, event: Event) {
-        if let Event::KeyDown { key: rustnative_core::KeyCode::ArrowDown, .. } = event {
+        use rustnative_core::KeyCode::{ArrowDown, Character};
+        if let Event::KeyDown { key: key @ (ArrowDown | Character('x')), .. } = event {
+            self.first = usize::from(key == Character('x'));
             self.at = (self.at + 1) % 3;
             self.input.as_ref().unwrap().focus(format!("row-{}", self.at));
         }
@@ -2528,6 +2531,40 @@ async fn a_native_host_is_asked_for_the_keyboard_where_a_session_wants_it() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
+}
+
+// The session deletes the row that has the keyboard, which the client's host
+// still believes to be there as it is asked for the next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_native_host_goes_on_from_a_row_that_a_session_deleted() {
+    use rustnative_core::InputRequest;
+    let url = rows_server().await;
+    let client = LiveClient::connect(&url).unwrap();
+    let mut tree = ComponentTree::new(rustnative_sync::live::RemoteView::new(client.clone()));
+    within("the rows", async {
+        while arrived(&tree, "row-0").is_none() {
+            tree.pump_tasks();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    let [first, second] = ["row-0", "row-1"].map(|key| arrived(&tree, key).unwrap());
+    tree.dispatch(Event::FocusGained { target: first });
+    tree.dispatch(Event::KeyDown {
+        target: Some(first),
+        key: rustnative_core::KeyCode::Character('x'),
+        modifiers: rustnative_core::KeyModifiers::default(),
+    });
+    let mut asked = Vec::new();
+    within("the request", async {
+        while asked.is_empty() {
+            tree.pump_tasks();
+            asked = tree.take_input_requests();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert_eq!(asked, [InputRequest::Focus { node: second, from: None }]);
 }
 
 /// The editor as another component's.

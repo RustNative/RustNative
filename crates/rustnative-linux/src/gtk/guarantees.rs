@@ -147,6 +147,7 @@ impl Driver for LinuxDriver<'_> {
         let name = match key {
             KeyCode::Tab => "Tab".to_owned(),
             KeyCode::Enter => "Return".to_owned(),
+            KeyCode::Space => "space".to_owned(),
             KeyCode::Escape => "Escape".to_owned(),
             KeyCode::ArrowDown => "Down".to_owned(),
             KeyCode::ArrowUp => "Up".to_owned(),

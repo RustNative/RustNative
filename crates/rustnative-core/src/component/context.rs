@@ -173,7 +173,8 @@ pub enum InputRequest {
     /// The host drops it where the keyboard is no longer at `from`, as the
     /// person has gone elsewhere since, unless it is at `node` by now; and in
     /// a window that is not the one the person works in, which it does not
-    /// bring to the front.
+    /// bring to the front. (GTK gives such a window its focus for when the
+    /// person comes back to it.)
     ///
     /// [`Event::FocusLost`]: crate::Event::FocusLost
     /// [`Event::FocusGained`]: crate::Event::FocusGained

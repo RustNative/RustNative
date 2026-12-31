@@ -1043,15 +1043,15 @@ impl<T: Terminal> Session<T> {
     fn answer_requests(&mut self) {
         self.contained(Self::collect_requests);
         let Some((window, node, from)) = self.focus_request.take() else { return };
-        // The person does not work in another window; and what they go to is
-        // among what the component shows now, not in the last frame.
-        let there = |session: &Self| session.top() == Some((window, from));
-        if there(self)
+        // The person does not work in another window; and where they are and
+        // what they go to is among what the component shows now, not in the
+        // last frame, where a node that is gone still has the focus.
+        if self.shown_window() == Some(window)
             && matches!(
                 self.contained_in(window, |session| session.realize_and_animate(window)),
                 Some(Ok(()))
             )
-            && there(self)
+            && self.top() == Some((window, from))
             && self.models.get(&window).is_some_and(|model| model.is_shown(node))
         {
             self.move_focus(window, Some(node), false);

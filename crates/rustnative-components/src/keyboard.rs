@@ -47,7 +47,8 @@ impl<K: PartialEq + Clone> Keyboard<K> {
         due.is_none()
     }
 
-    /// The keyboard left the row it was at.
+    /// The keyboard left the row it was at: from now on it is not taken along,
+    /// also not to a new current row when the one it left is deleted.
     pub(crate) fn left(&mut self) {
         if let Some(row) = self.at.take() {
             self.note_due(row);

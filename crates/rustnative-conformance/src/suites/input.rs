@@ -241,7 +241,8 @@ pub(crate) struct Recorder {
     saved: bool,
     /// The radio button chosen among several.
     chosen: String,
-    /// Whether the key of [`Scene::Changes`] was pressed.
+    /// Whether the key of [`Scene::Changes`] was pressed, or the one that
+    /// takes `row-1` away in [`Scene::Moves`].
     changed: bool,
     /// The rows of [`Scene::Rows`] to build.
     range: VirtualRange,
@@ -304,9 +305,8 @@ impl Component for Recorder {
     type Message = ();
     fn new(props: (Probe, Scene)) -> Self {
         let chosen = match props.1 {
-            Scene::Rows => "row-0",
+            Scene::Rows | Scene::Moves => "row-0",
             Scene::Bars => "tab-1",
-            Scene::Moves => "row-0",
             _ => "middle",
         };
         let chosen = chosen.to_owned();
@@ -443,12 +443,13 @@ impl Component for Recorder {
                     let info = AccessibilityInfo::new(AccessibilityRole::ListItem).name(&key);
                     Node::button(&key, &key).with_accessibility(info.focusable(self.chosen == key))
                 };
+                let rows = (0..3).filter(|at| *at != 1 || !self.changed);
                 let list = AccessibilityInfo::new(AccessibilityRole::List).name("Rows");
                 Node::column(
                     "root",
                     [
                         Node::button("before", "Before"),
-                        Node::column("list", (0..3).map(row)).with_accessibility(list),
+                        Node::column("list", rows.map(row)).with_accessibility(list),
                         Node::button("after", "After"),
                     ],
                 )
@@ -507,6 +508,14 @@ impl Component for Recorder {
                     let down = key == KeyCode::ArrowDown;
                     let at = if down { (at + 1).min(2) } else { at.saturating_sub(1) };
                     self.chosen = format!("row-{at}");
+                    if let Some(input) = &self.input {
+                        input.focus(&self.chosen);
+                    }
+                }
+                // The row with the keyboard goes, and the next one is asked for.
+                Event::KeyDown { key: KeyCode::Character('x' | 'X'), .. } => {
+                    self.changed = true;
+                    "row-2".clone_into(&mut self.chosen);
                     if let Some(input) = &self.input {
                         input.focus(&self.chosen);
                     }
@@ -868,7 +877,8 @@ pub fn arrows_go_along_tabs_and_tools(host: &mut impl ConformanceHost) {
 /// A component moves the focus itself ([`rustnative_core::InputRequests::focus`]):
 /// an arrow key takes it to the row the component says and no further, told
 /// once, and Enter and Space click that row, once, and no other. The rows are
-/// one stop of Tab.
+/// one stop of Tab. A row that is deleted while it has the focus hands it to
+/// the one the component says.
 ///
 /// # Panics
 ///
@@ -879,7 +889,7 @@ pub fn a_component_moves_the_focus_along_its_rows(host: &mut impl ConformanceHos
     let name = host.name();
     let suite = "a_component_moves_the_focus_along_its_rows";
     run_scene(host, suite, Scene::Moves, |driver, probe| {
-        let steps: [(KeyCode, &str, &[&str]); 9] = [
+        let steps: [(KeyCode, &str, &[&str]); 10] = [
             (Tab, "before", &["to:before"]),
             (Tab, "row-0", &["to:row-0"]),
             (ArrowDown, "row-1", &["to:row-1"]),
@@ -888,6 +898,7 @@ pub fn a_component_moves_the_focus_along_its_rows(host: &mut impl ConformanceHos
             (Space, "row-2", &["click:row-2"]),
             (ArrowDown, "row-2", &[]),
             (ArrowUp, "row-1", &["to:row-1"]),
+            (KeyCode::Character('x'), "row-2", &["to:row-2"]),
             (Tab, "after", &["to:after"]),
         ];
         let mut heard = 0;

@@ -3759,7 +3759,9 @@ impl ClientState {
 
     /// The session asks for the keyboard at `target`, which was at `from` then.
     fn focus(&mut self, target: String, from: Option<&str>) {
-        let at = self.host.as_ref().and_then(|facts| facts.focused.as_deref());
+        let shown = |key: &&str| self.tree.as_ref().is_some_and(|tree| has(tree, key));
+        // The host may not have said yet that the node it was at is gone.
+        let at = self.host.as_ref().and_then(|facts| facts.focused.as_deref()).filter(shown);
         if at == from {
             self.asked = (self.asked.0 + 1, Some(target));
         }

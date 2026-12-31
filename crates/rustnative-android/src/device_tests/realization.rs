@@ -1345,9 +1345,10 @@ impl Driver for AndroidDriver<'_> {
         let code = key_code(key).ok_or(Unsupported)?;
         // Among radio buttons an arrow moves the focus by place and chooses
         // nothing, a gap `rustnative_conformance::gaps` declares. It is
-        // pressed only where one is read-only, to see that it stays as it is.
+        // pressed only where one is read-only, to see that it stays as it is,
+        // and in rows, whose component moves the focus.
         let arrow = matches!(key, KeyCode::ArrowDown | KeyCode::ArrowRight);
-        if arrow && !self.has_read_only_radio() {
+        if arrow && !self.has_read_only_radio() && !self.goes_along_rows(key, modifiers) {
             return Err(Unsupported);
         }
         let meta = if modifiers.shift { META_SHIFT_ON } else { 0 }
@@ -1627,9 +1628,11 @@ impl Driver for AndroidDriver<'_> {
     }
 }
 
+const KEYCODE_DPAD_UP: i32 = 19;
 const KEYCODE_DPAD_DOWN: i32 = 20;
 const KEYCODE_DPAD_RIGHT: i32 = 22;
 const KEYCODE_TAB: i32 = 61;
+const KEYCODE_SPACE: i32 = 62;
 const KEYCODE_ENTER: i32 = 66;
 const KEYCODE_ESCAPE: i32 = 111;
 // `MotionEvent` actions and its first button.
@@ -1654,7 +1657,9 @@ fn key_code(key: KeyCode) -> Option<i32> {
     match key {
         KeyCode::Tab => Some(KEYCODE_TAB),
         KeyCode::Enter => Some(KEYCODE_ENTER),
+        KeyCode::Space => Some(KEYCODE_SPACE),
         KeyCode::Escape => Some(KEYCODE_ESCAPE),
+        KeyCode::ArrowUp => Some(KEYCODE_DPAD_UP),
         KeyCode::ArrowDown => Some(KEYCODE_DPAD_DOWN),
         KeyCode::ArrowRight => Some(KEYCODE_DPAD_RIGHT),
         // KEYCODE_A is 29, and the alphabet follows it.
@@ -1704,6 +1709,20 @@ impl AndroidDriver<'_> {
         .is_ok_and(Ret::bool);
         self.harness.pump();
         taken
+    }
+
+    /// Whether `key` goes along rows of which one takes the focus.
+    fn goes_along_rows(&self, key: KeyCode, modifiers: KeyModifiers) -> bool {
+        self.harness.with_registry(|registry| {
+            let runtime = registry.windows.get(&WindowId::PRIMARY);
+            let renderer = runtime.and_then(|runtime| runtime.renderer.as_ref());
+            renderer.is_some_and(|renderer| {
+                renderer.snapshot.nodes().any(|node| {
+                    node.accessibility.is_focusable()
+                        && renderer.snapshot.goes_along_rows(node.id, key, modifiers)
+                })
+            })
+        })
     }
 
     fn has_read_only_radio(&self) -> bool {
