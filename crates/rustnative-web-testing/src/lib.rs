@@ -1053,6 +1053,14 @@ impl Page {
     /// its value as JSON. One expression: a list of statements needs the
     /// page's own `eval` in Firefox and Safari, which a page's policy refuses.
     ///
+    /// In Firefox each call asks the page's `eval` first, whatever it is given.
+    /// Where the page's policy refuses it, that is a violation of its own: the
+    /// page hears a `securitypolicyviolation` whose `blockedURI` is `eval`, and
+    /// where the policy names an address for reports, one goes there. Those are
+    /// the driver's and not the page's: a test that counts either leaves them
+    /// out. The policy itself is never loosened. An `import()` is refused there,
+    /// as it would be given another copy of the module than the page has.
+    ///
     /// # Errors
     ///
     /// The script threw.
