@@ -662,6 +662,14 @@ impl Renderer {
                 focus_target.set_focusable(focusable);
                 focus_target.set_focus_on_click(focusable);
             }
+        } else if node.kind == NodeKind::Button {
+            // GTK's traversal stops at every button that can have the focus.
+            // One that is no stop, as a row that is not the current one, still
+            // keeps the focus it has.
+            let stop = node.accessibility.is_focusable();
+            if object.widget.is_focusable() != stop {
+                object.widget.set_focusable(stop);
+            }
         }
         let window = self.window;
         if let Some(object) = self.registry.get_mut(node.id) {
