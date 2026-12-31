@@ -475,6 +475,39 @@ fn a_screen_renders_for_its_form_only_where_it_has_to_set_it_again() {
     assert_eq!(rendered(&tree), and_screen);
 }
 
+/// Where a screen has set nothing it renders for a child all the same, once
+/// content of its own is concerned and a root has another key: for a form it
+/// handed to a card, which holds the old one, and for a card that gave the
+/// form as its own output and gives a root of its own now.
+#[test]
+fn a_screen_renders_for_content_whose_root_has_another_key() {
+    let log = |names: [(&str, &str); 2]| names.map(|(name, cause)| (name.into(), cause.into()));
+    let form = ("form", "environment(test.tick)");
+    let card = ("card", "environment(test.cards)");
+    let screen = ("screen", "child");
+    for (changes, place, key, first, too) in [
+        (Changes::Kind, Place::Card, &TICK, form, true),
+        (Changes::Below, Place::PassedAtFirst, &CARDS, card, true),
+        // The same key, or no content.
+        (Changes::Root, Place::Card, &TICK, form, false),
+        (Changes::Kind, Place::Column, &TICK, form, false),
+        (Changes::Below, Place::Passed, &CARDS, card, false),
+        (Changes::Below, Place::Card, &CARDS, card, false),
+    ] {
+        let mut tree = window(changes, Sets::Nothing, place, false);
+        tree.set_environment(key, 1);
+        let mut renders = rendered(&tree);
+        // The card is given the new form then.
+        renders.truncate(2);
+        let expected = log([first, screen]);
+        let expected = if too { &expected[..] } else { &expected[..1] };
+        assert_eq!(renders, expected, "{changes:?} {place:?}");
+        let alone = tree.view();
+        tree.render().expect("renders");
+        assert_eq!(alone, tree.view(), "{changes:?} {place:?}");
+    }
+}
+
 /// What the screen says counts though the form says the same at that time,
 /// and says something else later.
 #[test]

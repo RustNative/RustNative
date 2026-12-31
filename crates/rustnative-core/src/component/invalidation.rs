@@ -35,7 +35,9 @@ pub enum RenderCause {
     Failure,
     /// A child it had set something on (`context.child::<C>("c")
     /// .disabled(true)`) rendered alone and gave another root, on which it
-    /// has to be set again.
+    /// has to be set again. Or, also where nothing was set, a child whose
+    /// output it had handed to another child, or which had given what it was
+    /// handed as its own output, gave a root of another key.
     Child,
 }
 

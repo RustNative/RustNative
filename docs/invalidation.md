@@ -4,7 +4,8 @@ Exactly which components render for each kind of change. Every other
 component is skipped and its previous output reused — spliced into its
 parent's output, so a parent does not render because a child did (but see
 "What a parent sets on a child"). The
-contract is held by `crates/rustnative-core/tests/invalidation.rs` against
+contract is held by `crates/rustnative-core/tests/invalidation.rs`, and for
+the cause `Child` by `tests/placed_children.rs` beside it, against
 `ComponentTree::last_render_log`, which records each render with its
 `RenderCause`.
 
@@ -21,6 +22,7 @@ contract is held by `crates/rustnative-core/tests/invalidation.rs` against
 | The slice of a store that a component selected changes | that component | `Store` |
 | A failure below an error boundary is contained at it | the boundary | `Failure` |
 | *C* renders alone and gives another root, and its parent had set something on it | the parent too, after *C* | `Child` (*C* its own) |
+| *C* renders alone and gives a root of another key, and its parent had handed *C*'s output to another child, or *C* had given what its parent handed to it as its own output | the parent too, after *C*, also where it had set nothing | `Child` (*C* its own) |
 | `ComponentTree::render()` is called explicitly | every component | `Forced` |
 | A component is created | it | `Initial` |
 
@@ -62,3 +64,9 @@ itself, also where both said the same at first. What that costs:
 
 A parent that wants to be left alone puts the child into a container and
 sets it on that.
+
+Content costs the same without anything set on it, once a root of another key
+is given: by the child whose output was handed to another one (a form in a
+card), as the card holds the old one, and by a child that had given what it
+was handed as its own output (the card that passes its form on), as the form
+stands there for its own sake too. Only the parent can say what stands where.
