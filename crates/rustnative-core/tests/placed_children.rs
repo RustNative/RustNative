@@ -713,3 +713,143 @@ fn a_form_asked_for_twice_is_as_new_as_it_is_in_a_card_on_a_shelf() {
     let shown = format!("{:?}", form(&tree));
     assert!(shown.contains("Pay 1"), "{shown}");
 }
+
+/// Gives what it is handed as its own output, disabled where the tick is odd
+/// or it always is.
+struct Busy((Box<Node>, bool));
+
+impl Component for Busy {
+    type Props = (Box<Node>, bool);
+    type Message = ();
+    fn new(props: Self::Props) -> Self {
+        Self(props)
+    }
+    fn props(&self) -> &Self::Props {
+        &self.0
+    }
+    fn set_props(&mut self, props: Self::Props) {
+        self.0 = props;
+    }
+    fn view(&self) -> Node {
+        unreachable!("rendered through `render`")
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let busy = context.env(&TICK) % 2 == 1 || self.0.1;
+        let form = Node::clone(&self.0.0);
+        if busy { form.disabled(true) } else { form }
+    }
+}
+
+/// Who shows the form in place of the [`Busy`] that has it as well.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shower {
+    /// The component whose child both are.
+    Page,
+    /// One that was handed the form, and whose child the other is.
+    Panel,
+    /// A panel beside the other, which renders at each tick.
+    Beside,
+}
+
+/// Shows what it is handed; `true` where it asks for a [`Busy`] with it.
+struct Panel((Box<Node>, bool, bool));
+
+impl Component for Panel {
+    type Props = (Box<Node>, bool, bool);
+    type Message = ();
+    fn new(props: Self::Props) -> Self {
+        Self(props)
+    }
+    fn props(&self) -> &Self::Props {
+        &self.0
+    }
+    fn set_props(&mut self, props: Self::Props) {
+        self.0 = props;
+    }
+    fn view(&self) -> Node {
+        unreachable!("rendered through `render`")
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (form, asks, always) = &self.0;
+        if *asks {
+            let _ = context.child_with_props("busy", (form.clone(), *always), Busy::new);
+            return Node::clone(form);
+        }
+        let _ = context.env(&TICK);
+        Node::column("panel", [Node::clone(form)])
+    }
+}
+
+struct LeavesOut {
+    shower: Shower,
+    always: bool,
+    styled: bool,
+}
+
+impl Component for LeavesOut {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { shower: Shower::Page, always: false, styled: false }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        unreachable!("rendered through `render`")
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let form = Box::new(context.child_with_props("form", Changes::Below, Form::new));
+        let shown = match self.shower {
+            Shower::Panel => {
+                context.child_with_props("panel", (form, true, self.always), Panel::new)
+            }
+            shower => {
+                let _ = context.child_with_props("busy", (form.clone(), self.always), Busy::new);
+                if shower == Shower::Page {
+                    *form
+                } else {
+                    context.child_with_props("panel", (form, false, false), Panel::new)
+                }
+            }
+        };
+        let title = Node::label("title", "Pay");
+        let title = if self.styled { title.with_class(classes!("opacity-50")) } else { title };
+        Node::column("page", [title, shown])
+    }
+}
+
+/// `let card = context.child_with_props(..form.clone()..);` and then
+/// `if self.flat { form } else { card }`: what the card sets on the form is seen
+/// where the card is shown, and not where the form is shown without it.
+#[test]
+fn what_a_card_that_is_left_out_sets_is_not_seen_on_what_it_was_given() {
+    let mut wrong = Vec::new();
+    for shower in [Shower::Page, Shower::Panel, Shower::Beside] {
+        for (always, styled) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut tree = ComponentTree::new(LeavesOut { shower, always, styled });
+            for tick in 0..4 {
+                tree.set_environment(&TICK, tick);
+                let mut disabled = 0;
+                let mut said = String::new();
+                tree.view().visit(&mut |node, _, _| {
+                    disabled += usize::from(node.is_disabled());
+                    if let Node::Button(button) = node {
+                        said = button.text().to_owned();
+                    }
+                });
+                if disabled > 0 || said != format!("Pay {tick}") {
+                    wrong.push(format!(
+                        "{shower:?}, always {always}, styled {styled}, tick {tick}: {disabled} \
+                         disabled, {said}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

@@ -862,7 +862,10 @@ impl ComponentTree {
     fn placed_in(&self, id: ComponentId, child: ComponentId, view: &Node) -> Option<Placed> {
         let own = self.components.get(&child)?.view.as_deref()?;
         let (path, placed) = find_subtree(view, own.id(), self.known_path(id, child))?;
-        let is_set = placed.is_set_since_given();
+        // Content it gives as its own output may stand there without it: `id`
+        // has that content too, or another child that shows it, and may have
+        // left this one out.
+        let is_set = placed.is_set_since_given() || !self.is_from_within(own, child);
         Some(Placed { path, root: own.id(), given: is_set.then(|| Box::new(own.root_alone())) })
     }
 
@@ -1067,7 +1070,7 @@ impl ComponentTree {
             let mut full = path.to_vec();
             full.extend(&found);
             let Some(at) = node_at_mut(at, &found) else { continue };
-            if !at.is_set_since_given() {
+            if !at.is_set_since_given() && self.is_from_within(&given, other) {
                 self.give(other, &mut own);
                 *at = own.placed_as(at);
                 self.splice_resolved(id, other, given.id(), &full);
@@ -3420,7 +3423,8 @@ struct Placed {
     /// The child's root's id.
     root: NodeId,
     /// The child's root as the child gave it, without what is in it, where
-    /// the parent set something on it that only the parent can set again.
+    /// only the parent can put another one there: it set something on it, or
+    /// it is content the child was handed.
     given: Option<Box<Node>>,
 }
 
