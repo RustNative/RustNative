@@ -537,6 +537,116 @@ pub(super) fn a_held_enter_or_space_acts_once(instrumentation: &Instrumentation)
     }
 }
 
+/// Asks before it destroys something, with a check box before its buttons or
+/// with the one that confirms first of all.
+struct Destroys(bool);
+
+impl Component for Destroys {
+    type Props = bool;
+    type Message = ();
+    fn new(boxed: bool) -> Self {
+        Self(boxed)
+    }
+    fn props(&self) -> &bool {
+        &self.0
+    }
+    fn set_props(&mut self, boxed: bool) {
+        self.0 = boxed;
+    }
+    fn view(&self) -> Node {
+        let info = AccessibilityInfo::new(AccessibilityRole::Dialog).name("Delete it");
+        let asked = self.0.then(|| Node::checkbox("all", "All of them", false));
+        let answers = [("yes", ASKED[0]), ("no", ASKED[1])];
+        let answers = answers.map(|(key, id)| Node::button(key, key).with_command(id));
+        Node::column("deleting", asked.into_iter().chain(answers)).with_accessibility(info)
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        const NOTHING: rustnative_core::CommandId = rustnative_core::CommandId::new("test.nothing");
+        context.command(Command::new(NOTHING, "").enabled(false));
+        context.bind_shortcut(NOTHING, rustnative_core::Shortcut::ENTER);
+        self.view()
+    }
+}
+
+/// Shows [`Destroys`], and what it was answered. Its own confirming command
+/// has Enter.
+struct Destroying {
+    boxed: bool,
+    answers: Vec<&'static str>,
+}
+
+impl Component for Destroying {
+    type Props = bool;
+    type Message = ();
+    fn new(boxed: bool) -> Self {
+        Self { boxed, answers: Vec::new() }
+    }
+    fn props(&self) -> &bool {
+        &self.boxed
+    }
+    fn set_props(&mut self, boxed: bool) {
+        self.boxed = boxed;
+    }
+    fn view(&self) -> Node {
+        Node::label("answers", self.answers.join(" "))
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let confirm = Command::new(ASKED[0], "Answer");
+        context.command(confirm.shortcut(rustnative_core::Shortcut::ENTER));
+        context.command(Command::new(ASKED[1], "Answer"));
+        let dialog = context.child_with_props::<Destroys, _>("dialog", self.boxed, Destroys::new);
+        Node::column("root", [dialog, self.view()])
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::Command { id } = event {
+            self.answers.push(if id == ASKED[0] { "yes" } else { "no" });
+        }
+    }
+}
+
+// The shared suite presses Enter outside touch mode. After a tap Android takes
+// the first key to go to the first control, which may be the one that confirms.
+pub(super) fn the_first_enter_after_a_tap_destroys_nothing(instrumentation: &Instrumentation) {
+    /// The control Enter is pressed at, if any, and all that was answered then.
+    type Press = (Option<&'static str>, &'static str);
+    let _keys = instrumentation.past_keyboard();
+    let boxed: &'static [Press] =
+        &[(None, ""), (Some("all"), ""), (Some("yes"), "yes"), (Some("no"), "yes no")];
+    let bare: &'static [Press] = &[(None, ""), (Some("yes"), "yes")];
+    for (has_box, presses) in [(true, boxed), (false, bare)] {
+        let _touch = instrumentation.touch_mode(true);
+        on_main(move || {
+            let window = Window::new("Destroying", Size::new(360, 400));
+            keep(Harness::launch(Application::new(Destroying::new(has_box), window)));
+        });
+        instrumentation.wait_idle();
+        for (step, (at, answers)) in presses.iter().enumerate() {
+            // The first control has the focus by the key before it.
+            if step > 1 {
+                instrumentation.tab(0);
+            }
+            let (now, node) = on_main(move || {
+                with_kept(|harness| {
+                    harness.pump();
+                    (focused(harness), at.and_then(|key| harness.node(key)))
+                })
+            });
+            assert_eq!(now, node, "with a box: {has_box}, before press {step}");
+            call(&instrumentation.0, "sendKeyDownUpSync", "(I)V", &[Arg::Int(ENTER)])
+                .expect("a key");
+            instrumentation.wait_idle();
+            let heard = on_main(|| {
+                with_kept(|harness| {
+                    harness.pump();
+                    harness.text("answers").unwrap_or_default()
+                })
+            });
+            assert_eq!(heard, *answers, "with a box: {has_box}, Enter at {at:?}");
+        }
+    }
+}
+
 /// Two columns of two buttons, side by side in one container.
 struct Columns;
 
