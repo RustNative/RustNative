@@ -396,8 +396,16 @@ The message prints the line to write ([web/client-subset.md](web/client-subset.m
   float in a pattern, needs the type where the variable is made: `|x: f32|`, or
   `let mut last: Option<f32> = None;`. Only an `f32` came out wrong before, so this
   also refuses code that worked with integers and texts.
-- The function of a `sort_by_key` or `sort_by` writes nothing, also not through a
-  method. Use `sort_by_cached_key`, or record outside the sort.
+- The function of a `sort_by_key` or `sort_by` changes nothing outside itself and
+  prints nothing: not through a method, a second name, or a `&mut` it hands to
+  another function. Use `sort_by_cached_key`, or record outside the sort.
+  **This also refuses code that worked**: a function that is a parameter (also
+  an `impl Fn`, a `Box<dyn Fn>` or a `fn`), that a call returns, or that comes
+  out of an `Option`, a tuple or a list. Write the closure in the sort, or name a
+  function of the module; to choose between several, hand in a value and `match`
+  it inside the closure. A method of the module's own that has the name of a
+  built-in one (`position`, `map`) is held to what both do, unless it is called
+  on `self` or on a variable: give it another name where that is refused.
 - A constant whose computation goes beyond 2^53 - 1 at any step: write the number if
   it is not beyond that itself. Otherwise count in a larger unit, or compute it on
   the server.

@@ -91,6 +91,8 @@ pub struct Module {
     pub const_values: HashSet<String>,
     /// The type of the message its component's `update` takes.
     pub message: Ty,
+    /// Its functions that are seen to change nothing but what they are given.
+    pub harmless: crate::changes::Harmless,
 }
 
 /// Whether the runtime orders values of `ty` as Rust does: a float by
@@ -344,8 +346,9 @@ pub struct Cx<'a> {
     /// The `move` closures being translated, innermost last: the scope
     /// depth each starts at, and the outer bindings it reads (L7-F21).
     pub moves: std::cell::RefCell<Vec<(usize, Vec<Binding>)>>,
-    /// The variables that hold a closure that writes something.
-    pub writers: HashSet<String>,
+    /// The variables that hold a function seen to change nothing outside
+    /// itself.
+    pub harmless: HashSet<String>,
 }
 
 impl<'a> Cx<'a> {
@@ -364,7 +367,7 @@ impl<'a> Cx<'a> {
             temps: 0,
             errors: Vec::new(),
             ret: Ty::Unit,
-            writers: HashSet::new(),
+            harmless: HashSet::new(),
             w: Writer::new(),
             css,
             tokens,
@@ -1039,6 +1042,7 @@ fn collect(module: &syn::ItemMod, errors: &mut Vec<syn::Error>) -> Module {
             _ => {}
         }
     }
+    out.harmless = crate::changes::harmless(&out, items);
     out
 }
 

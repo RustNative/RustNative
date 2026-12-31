@@ -150,10 +150,16 @@ the back, in the order Rust's adapters pull, and a consumer that stops early
 (`find`, `any`, `take`, a `break`) leaves the rest unread. `sort_by_key` and
 `sort_by` call the key function or comparator a different number of times,
 and on different pairs, than Rust's sort does; the order is the same, and
-one that writes anything but its own variables (which would show the
-difference) is refused.
-`sort_by_cached_key` calls its key once per element, in order, as Rust
-does.
+one that changes anything but its own variables, or prints, would show the
+difference. So only one that is seen to change nothing is translated: a closure
+written there, or a function of the module by its name (or a `let` that holds
+one of the two), which reads, writes its own variables, and calls only methods
+of the subset that read and functions of the module that are the same. All
+else is refused: a `&mut` handed on, and a function that is handed in,
+returned by a call, or kept in a field, a tuple or a list, whatever its type.
+`sort_by_cached_key` calls its key once per element, in order, and not at
+all for fewer than two, as Rust does; it, `min_by_key`, `max_by_key`,
+`retain` and the iterators' closures may write.
 
 **Conversions.** `into`, `from` and `Into::<T>::into` between integers, from
 a `bool` or a `char` to an integer, from a number to a float, from a `u8` to
@@ -282,7 +288,7 @@ forward.
 | an `Option` of `()` or of an `Option` (`Option<()>`, `Option<Option<T>>`, `Vec<Option<T>>::get`, `.map(\|_\| None)`) | `Some(x)` is `x` in JavaScript, so `Some(None)` would read as `None`; use an enum |
 | a `&mut` stored, returned, nested, or captured by a `move` closure; assigning a new borrow to a `&mut` variable; writing through `*` anything but a `&mut` | a `&mut` is translated as the place it borrows (see [References and copies](#references-and-copies)) |
 | `unwrap` and `expect` of a `Result` whose error is not a string, number, `char`, `bool`, `()` or parse error (the answer of a server function or a capability is one) | the panic message writes the error with `{:?}`; match on the `Result` |
-| a `sort_by_key` key function or `sort_by` comparator that writes anything but its own variables | the browser's sort calls it a different number of times, on other elements, than Rust's; use `sort_by_cached_key`, or record outside the sort |
+| a `sort_by_key` key function or `sort_by` comparator that is not seen to change nothing but its own variables | the browser's sort calls it a different number of times, on other elements, than Rust's; use `sort_by_cached_key`, or record outside the sort; write a function that is handed in, returned or kept in a value as a closure there |
 | `contains`, `starts_with`, `ends_with`, `split` or `replace` of a closure, a function or an array | JavaScript searches for the text it would be written as; ask the characters (`text.chars().any(\|c\| c.is_ascii_digit())`), or do it once for each |
 | `drain` of a part (`drain(..2)`) | the browser takes everything out; write `drain(..)`, or take a part with `remove`, `truncate` or `retain` |
 | `collect` into anything but a `Vec` or a `String`, or into a type the translator does not see | a `HashSet` or `BTreeMap` would be a list, with what is there twice; `sort` the `Vec` and `dedup` it, and write the type, as in `collect::<Vec<_>>()` |
@@ -402,7 +408,7 @@ refused, or mean what Rust means where it did not before:
   refused. `unwrap`/`expect` of a `Result` whose error type the subset
   cannot write with `{:?}` is refused; `match` on it. `.clone()` of an
   iterator is refused, and so is a `sort_by_key` key function or `sort_by`
-  comparator that assigns or pushes (count calls with `sort_by_cached_key`,
+  comparator that is not seen to change nothing (count calls with `sort_by_cached_key`,
   which calls its key once per element). `zip` on an iterator that runs a
   `map` closure is refused, however the iterator reaches it (`zip` first,
   then map the pairs). A `&mut` passed to a closure or function value whose
@@ -467,7 +473,10 @@ refused, or mean what Rust means where it did not before:
   - `sum::<Option<i32>>()` gave a number.
   - A `sort_by_key` function that wrote through a method (`log.retain(..)`,
     `had.take()`, a closure that counts) was not refused as one that assigns
-    is.
+    is, nor was one that wrote through a second name (`let g = f;`), through a
+    `&mut` it handed on (`inc(k)`), through a function that was handed in,
+    returned by another or kept in a field, or under a name that an inner block
+    declares again.
   - An `Option` or a text from outside the module in `extend`, `chain`, `zip`,
     `flat_map` or `for` was gone over as a list.
   - `Default::default()` without a type in sight was `()`.

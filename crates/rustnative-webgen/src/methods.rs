@@ -294,142 +294,6 @@ fn float_const(name: &str, f32: bool) -> Option<String> {
     )
 }
 
-/// The methods of the subset that change what they are called on.
-const WRITING: &[&str] = &[
-    "all",
-    "any",
-    "append",
-    "as_deref_mut",
-    "as_mut",
-    "by_ref",
-    "clear",
-    "dedup",
-    "drain",
-    "extend",
-    "extend_from_slice",
-    "find",
-    "first_mut",
-    "get_mut",
-    "get_or_insert_with",
-    "insert",
-    "iter_mut",
-    "last_mut",
-    "next",
-    "nth",
-    "pop",
-    "position",
-    "push",
-    "push_str",
-    "remove",
-    "replace",
-    "retain",
-    "reverse",
-    "set",
-    "sort",
-    "sort_by",
-    "sort_by_cached_key",
-    "sort_by_key",
-    "sort_unstable",
-    "sort_unstable_by",
-    "sort_unstable_by_key",
-    "swap",
-    "swap_remove",
-    "take",
-    "truncate",
-];
-
-impl Cx<'_> {
-    /// Whether `function` (a sort's key function or comparator) may write
-    /// anything but its own variables: its effects would show how many
-    /// times, and on what, the sort calls it, which differs between Rust's
-    /// sort and the browser's (L7-F12).
-    pub(crate) fn writes(&self, function: &syn::Expr) -> bool {
-        struct Own(std::collections::HashSet<String>);
-        impl<'ast> syn::visit::Visit<'ast> for Own {
-            fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
-                self.0.insert(unraw(&pat.ident));
-                syn::visit::visit_pat_ident(self, pat);
-            }
-        }
-        struct Writes<'a, 'b> {
-            cx: &'a Cx<'b>,
-            own: std::collections::HashSet<String>,
-            found: bool,
-        }
-        impl Writes<'_, '_> {
-            /// Whether `place` is, or is a part of, a variable from outside.
-            fn outer(&self, place: &syn::Expr) -> bool {
-                match place {
-                    syn::Expr::Paren(inner) => self.outer(&inner.expr),
-                    syn::Expr::Group(inner) => self.outer(&inner.expr),
-                    syn::Expr::Field(field) => self.outer(&field.base),
-                    syn::Expr::Index(index) => self.outer(&index.expr),
-                    syn::Expr::Unary(unary) => self.outer(&unary.expr),
-                    syn::Expr::Path(path) => {
-                        path.path.get_ident().is_none_or(|name| !self.own.contains(&unraw(name)))
-                    }
-                    _ => false,
-                }
-            }
-
-            fn calls(&self, method: &str, receiver: &syn::Expr) -> bool {
-                let written =
-                    |sig: &crate::items::FnSig| sig.receiver == Some(crate::items::Receiver::Mut);
-                let methods = &self.cx.module.methods;
-                let own = methods.iter().any(|((_, name), sig)| name == method && written(sig));
-                (own || WRITING.contains(&method)) && self.outer(receiver)
-            }
-        }
-        impl<'ast> syn::visit::Visit<'ast> for Writes<'_, '_> {
-            fn visit_expr(&mut self, expr: &'ast syn::Expr) {
-                self.found |= match expr {
-                    syn::Expr::Assign(assign) => self.outer(&assign.left),
-                    syn::Expr::Binary(binary) => {
-                        matches!(
-                            binary.op,
-                            syn::BinOp::AddAssign(_)
-                                | syn::BinOp::SubAssign(_)
-                                | syn::BinOp::MulAssign(_)
-                                | syn::BinOp::DivAssign(_)
-                                | syn::BinOp::RemAssign(_)
-                        ) && self.outer(&binary.left)
-                    }
-                    syn::Expr::Reference(reference) if reference.mutability.is_some() => {
-                        self.outer(&reference.expr)
-                    }
-                    syn::Expr::MethodCall(call) => self.calls(&unraw(&call.method), &call.receiver),
-                    // A closure of its own, or a `&mut` handed on.
-                    syn::Expr::Path(path) => path.path.get_ident().map(unraw).is_some_and(|name| {
-                        !self.own.contains(&name)
-                            && self.cx.lookup(&name).is_some_and(|binding| {
-                                self.cx.writers.contains(&binding.js)
-                                    || matches!(binding.ty, Ty::Effects(_))
-                            })
-                    }),
-                    syn::Expr::Macro(mac) => mac.mac.path.segments.last().is_some_and(|segment| {
-                        matches!(
-                            unraw(&segment.ident).as_str(),
-                            "print" | "println" | "eprint" | "eprintln"
-                        )
-                    }),
-                    _ => false,
-                };
-                syn::visit::visit_expr(self, expr);
-            }
-
-            fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
-                self.found |= pat.by_ref.is_some() && pat.mutability.is_some();
-                syn::visit::visit_pat_ident(self, pat);
-            }
-        }
-        let mut own = Own(std::collections::HashSet::new());
-        syn::visit::Visit::visit_expr(&mut own, function);
-        let mut writes = Writes { cx: self, own: own.0, found: false };
-        syn::visit::Visit::visit_expr(&mut writes, function);
-        writes.found
-    }
-}
-
 /// A JavaScript function writing an error of type `ty` as `{:?}` does,
 /// for a panic message; `None` where the subset does not write it.
 fn error_debug(cx: &Cx<'_>, ty: &Ty) -> Option<String> {
@@ -585,7 +449,7 @@ fn variant_constructor(name: &str, fields: usize) -> String {
 }
 
 /// A closure argument: its parameter types.
-fn closure_arg(cx: &mut Cx<'_>, arg: &mut syn::Expr, params: &[Ty]) -> R<V> {
+pub(crate) fn closure_arg(cx: &mut Cx<'_>, arg: &mut syn::Expr, params: &[Ty]) -> R<V> {
     let span = arg.span();
     match arg {
         syn::Expr::Closure(closure) => cx.closure_with(closure, params, span),
@@ -2679,25 +2543,28 @@ impl Cx<'_> {
             }
             "sort_by_key" | "sort_unstable_by_key" | "sort_by_cached_key" => {
                 let Some(argument) = call.args.first_mut() else { return Err(()) };
-                if method != "sort_by_cached_key" && self.writes(argument) {
-                    return self.fail(
-                        span,
-                        &format!("a `.{method}()` key function that assigns"),
+                let key = if method == "sort_by_cached_key" {
+                    closure_arg(self, argument, &[element])?
+                } else {
+                    self.unchanging(
+                        argument,
+                        &[element],
+                        &format!("a `.{method}()` key function"),
                         "the browser's sort calls it a different number of times, on other elements, than Rust's; \
-                         compute what it records before or after sorting, or use `sort_by_cached_key`",
-                    );
-                }
-                let key = closure_arg(self, argument, &[element])?;
+                         count or record before or after sorting, or use `sort_by_cached_key`",
+                        span,
+                    )?
+                };
                 let key_ty = result_of(&key.ty);
                 if key_ty != Ty::Opaque("_".into()) {
                     self.ordered(span, &format!("`.{method}()` by"), &key_ty)?;
                 }
                 let key = all.operand(self, key);
                 if method == "sort_by_cached_key" {
-                    // The key is computed once per element, in order, as
-                    // Rust computes it.
+                    // The key is computed once per element, in order, and
+                    // not at all for one element, as Rust computes it.
                     all.statement(format!(
-                        "{{ const $k = {}; const $keyed = {r}.map(($x) => [$k($x), $x]); $keyed.sort(($a, $b) => rn.cmp($a[0], $b[0])); $keyed.forEach(($pair, $i) => {{ {r}[$i] = $pair[1]; }}); }}",
+                        "{{ const $k = {}; const $keyed = {r}.length < 2 ? [] : {r}.map(($x) => [$k($x), $x]); $keyed.sort(($a, $b) => rn.cmp($a[0], $b[0])); $keyed.forEach(($pair, $i) => {{ {r}[$i] = $pair[1]; }}); }}",
                         key.js
                     ));
                 } else {
@@ -2710,15 +2577,14 @@ impl Cx<'_> {
             }
             "sort_by" | "sort_unstable_by" => {
                 let Some(argument) = call.args.first_mut() else { return Err(()) };
-                if self.writes(argument) {
-                    return self.fail(
-                        span,
-                        &format!("a `.{method}()` comparator that assigns"),
-                        "the browser's sort compares other pairs, a different number of times, than Rust's; \
-                         keep the comparator free of side effects",
-                    );
-                }
-                let compare = closure_arg(self, argument, &[element.clone(), element])?;
+                let compare = self.unchanging(
+                    argument,
+                    &[element.clone(), element],
+                    &format!("a `.{method}()` comparator"),
+                    "the browser's sort compares other pairs, a different number of times, than Rust's; \
+                     count or record before or after sorting",
+                    span,
+                )?;
                 let compare = all.operand(self, compare);
                 all.statement(format!("{r}.sort({});", compare.js));
                 all.finish("undefined", Ty::Unit)

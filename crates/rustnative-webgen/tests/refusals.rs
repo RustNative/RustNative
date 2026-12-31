@@ -21,6 +21,13 @@ fn refusals(body: proc_macro2::TokenStream) -> Vec<String> {
                 pub fn update(&mut self, event: Event, fx: &mut Effects<()>) { #body }
                 pub fn view(&self) -> Node { Node::label("x", "x") }
             }
+            fn bump(k: &mut i32) -> i32 { *k += 1; *k }
+            fn total(of: &Vec<i32>) -> i32 { of.iter().sum() }
+            fn twice(x: i32) -> i32 { x * 2 }
+            fn own_text(x: i32) -> String { let mut own = String::new(); own.push_str("x"); format!("{own}{x}") }
+            fn twice_of(x: &i32) -> i32 { *x * 2 }
+            fn said(x: i32) -> i32 { println!("{x}"); x }
+            fn said_by(x: &i32) -> i32 { said(*x) }
         }
     };
     let mut module: syn::ItemMod = syn::parse2(module).unwrap();
@@ -1313,15 +1320,246 @@ fn a_sort_function_that_writes_in_any_way_is_refused() {
             quote! { let mut had = 1; self.items.sort_by_key(|x| std::mem::take(&mut had) + *x); },
             quote! { let mut k = 0; let mut next = || { k += 1; k }; self.items.sort_by_key(|x| next() + *x); },
             quote! { self.items.sort_by_key(|x| { self.count += 1; *x }); },
+            // The name is the closure's own in the inner block alone.
+            quote! { let mut k = 0; self.items.sort_by_key(|x| { { let k = 1; let _j = k; } k += 1; *x }); },
+            quote! { let mut k = 0; self.items.sort_by_key(|x| { if let Some(k) = Some(1) { let _j = k; } k += 1; *x }); },
+            quote! { let mut k = 0; self.items.sort_by_key(|x| { let k = { k += 1; k }; k + *x }); },
+            // By another name, and by one that cannot be followed.
+            quote! { let mut k = 0; let f = |x: &i32| { k += 1; *x }; let g = f; self.items.sort_by_key(g); },
+            quote! { let mut k = 0; let (f, _) = (|x: &i32| { k += 1; *x }, 1); self.items.sort_by_key(f); },
+            quote! { let mut k = 0; let r = &mut k; self.items.sort_by_key(|x| { bump(r); *x }); },
+            quote! { let mut k = 0; let r = &mut k; self.items.sort_by_key(|x| { let q = &mut *r; *q += 1; *x }); },
+            quote! { let mut k = Some(1); let r = &mut k; self.items.sort_by_key(|x| { if let Some(q) = r { *q += 1; } *x }); },
+            quote! { let mut k = vec![1]; let r = &mut k; self.items.sort_by_key(|x| { for q in r { *q += 1; } *x }); },
+            // Each call is a line on the console.
+            quote! { self.items.sort_by_key(|x| { println!("{x}"); *x }); },
+            quote! { self.items.sort_by_key(|x| said(*x)); },
+            quote! { self.items.sort_by_key(said_by); },
+            // Another function under the name of a harmless one.
+            quote! { let mut f: fn(&i32) -> i32 = twice_of; f = said_by; self.items.sort_by_key(f); },
+            quote! { let g: fn(&i32) -> i32 = twice_of; let mut f = g; f = said_by; self.items.sort_by_key(|x| f(x)); },
+            quote! { let mut f: fn(&i32) -> i32 = |x| *x; f = said_by; self.items.sort_by_key(f); },
+            quote! { self.items.sort_by_key(|x| { let mut f: fn(&i32) -> i32 = twice_of; f = said_by; f(x) }); },
+            // An assignment, where a format has a name.
+            quote! { let mut k = 0; self.items.sort_by_key(|x| { let _u = vec![k = k + 1]; *x }); },
+            // Inside a macro's arguments.
+            quote! { let mut k = 0; self.items.sort_by_key(|x| format!("{}{x}", { k += 1; k })); },
+            quote! { let mut k = 0; let r = &mut k; self.items.sort_by_key(|x| vec![bump(r), *x]); },
         ],
-        "key function that assigns",
+        "key function that may change something outside itself",
         "before or after sorting",
+    );
+    // A function that keeps what it counts beside itself: each call finds it as
+    // the one before left it.
+    for sort in [
+        quote! { v.sort_by_key({ let mut n = 0; move |x: &i32| { n += 1; *x * n } }); },
+        quote! { let f = { let mut n = 0; move |x: &i32| { n += 1; *x * n } }; v.sort_by_key(f); },
+        quote! { v.sort_by_key(make()); },
+        quote! { let f = make(); v.sort_by_key(f); },
+        quote! { let mut f = make(); v.sort_by_key(|x| f(x)); },
+        quote! { let f = make(); let g = f; v.sort_by_key(g); },
+        quote! { let mut w = W { f: Box::new(|| 1) }; v.sort_by_key(|x| (w.f)() * *x); },
+        quote! { let w = W { f: Box::new(|| 1) }; let mut f = w.f; v.sort_by_key(|x| f() * *x); },
+        quote! { let mut all = vec![make()]; v.sort_by_key(|x| (all[0])(x)); },
+        quote! { v.sort_by_key(if v.is_empty() { make() } else { make() }); },
+    ] {
+        let errors = module_refusals(quote! {
+            struct W { f: Box<dyn FnMut() -> i32> }
+            fn make() -> impl FnMut(&i32) -> i32 { let mut n = 0; move |x: &i32| { n += 1; *x * n } }
+            pub fn sorted(v: &mut Vec<i32>) { #sort }
+        });
+        assert!(
+            errors.iter().any(|it| it.contains("that may change something outside itself")),
+            "{sort}: {errors:?}"
+        );
+    }
+    // Not seen to count, and not looked for: one that is computed or kept in a
+    // value could hold a counter.
+    for sort in [
+        quote! { v.sort_by_key(give(2)); },
+        quote! { let f = give(2); v.sort_by_key(|x| f(x)); },
+        quote! { let (f, _) = (|x: &i32| 0 - *x, 1); v.sort_by_key(f); },
+        quote! { for f in [|x: &i32| *x, |x: &i32| 0 - *x] { v.sort_by_key(f); } },
+        quote! { v.sort_by_key({ |x: &i32| 0 - *x }); },
+    ] {
+        let errors = module_refusals(quote! {
+            fn give(by: i32) -> impl Fn(&i32) -> i32 { move |x: &i32| *x * by }
+            pub fn sorted(v: &mut Vec<i32>) { #sort }
+        });
+        assert!(
+            errors.len() == 1 && errors[0].contains("write the closure there"),
+            "{sort}: {errors:?}"
+        );
+    }
+    // Who hands a function in may count in it, or print, whatever its type.
+    for f in [
+        quote! { mut f: impl FnMut(&i32) -> i32 },
+        quote! { f: impl Fn(&i32) -> i32 },
+        quote! { f: &dyn Fn(&i32) -> i32 },
+        quote! { f: Box<dyn Fn(&i32) -> i32> },
+        quote! { f: fn(&i32) -> i32 },
+    ] {
+        for sort in [quote! { sort_by_key(|x| f(x)) }, quote! { sort_unstable_by_key(f) }] {
+            let errors =
+                module_refusals(quote! { pub fn sorted(#f, v: &mut Vec<i32>) { v.#sort; } });
+            assert_eq!(errors.len(), 1, "{f}, {sort}: {errors:?}");
+            assert!(errors[0].contains("(`f`)"), "{errors:?}");
+        }
+    }
+    // A function of the module that is not harmless, though its caller is.
+    for (sort, name) in [
+        (quote! { sort_by_key(|x| twice_said(*x)) }, "twice_said"),
+        (quote! { sort_by_key(|x| Kept::said(*x)) }, "Kept::said"),
+        (quote! { sort_by_key(|x| kept.shown() + *x) }, "shown"),
+        (quote! { sort_by_key(|x| kept.count() + *x) }, "kept"),
+        (quote! { sort_by_key(|x| apply(&|y| y + 1, *x)) }, "apply"),
+    ] {
+        let errors = module_refusals(quote! {
+            pub struct Kept { n: i32 }
+            impl Kept {
+                fn said(x: i32) -> i32 { println!("{x}"); x }
+                fn shown(&self) -> i32 { Self::said(self.n) }
+                fn count(&mut self) -> i32 { self.n += 1; self.n }
+            }
+            fn said(x: i32) -> i32 { println!("{x}"); x }
+            fn twice_said(x: i32) -> i32 { said(said(x)) }
+            fn apply(f: &dyn Fn(i32) -> i32, x: i32) -> i32 { f(x) }
+            pub fn sorted(kept: &mut Kept, v: &mut Vec<i32>) { v.#sort; }
+        });
+        let what = format!("something outside itself (`{name}`)");
+        assert!(errors.iter().any(|it| it.contains(&what)), "{sort}: {errors:?}");
+    }
+    for sort in [quote! { sort_by }, quote! { sort_unstable_by }] {
+        each_refused(
+            vec![
+                quote! { let mut k = 0; let r = &mut k; self.items.#sort(|a, b| { bump(r); a.cmp(b) }); },
+                quote! { let mut k = 0; let f = |a: &i32, b: &i32| { k += 1; a.cmp(b) }; let g = f; self.items.#sort(g); },
+            ],
+            "comparator that may change something outside itself",
+            "before or after sorting",
+        );
+    }
+    // A method that nobody has looked at for this.
+    refused(
+        quote! { let n = Node::label("a", "b"); self.items.sort_by_key(|x| { let _n = n.clone().disabled(true); *x }); },
+        "something outside itself (`disabled`)",
+    );
+    // What the subset does not have is refused as that.
+    refused(
+        quote! { self.items.sort_by(|a, b| a.cmp(b).then(b.cmp(a))); },
+        "`.then()` on data from outside the module",
+    );
+    accepted(vec![
+        // As the migration notes say to choose between two.
+        quote! { let down = true; self.items.sort_by_key(|x| match down { true => 0 - *x, false => *x }); },
+    ]);
+    // Whatever else calls a function as often as it likes is not in the subset.
+    each_refused(
+        vec![
+            quote! { let _m = self.items.iter().min_by(|a, b| a.cmp(b)); },
+            quote! { let _m = self.items.iter().max_by(|a, b| a.cmp(b)); },
+            quote! { let _m = self.items.binary_search_by(|x| x.cmp(&1)); },
+            quote! { let _m = self.items.binary_search_by_key(&1, |x| *x); },
+            quote! { let _m = self.items.partition_point(|x| *x < 1); },
+            quote! { let _m = self.items.is_sorted_by_key(|x| *x); },
+            quote! { self.items.dedup_by_key(|x| *x); },
+            quote! { self.items.dedup_by(|a, b| a == b); },
+            quote! { self.items.select_nth_unstable_by_key(0, |x| *x); },
+        ],
+        "is outside the client subset",
+        "",
     );
     accepted(vec![
         quote! { self.items.sort_by_key(|x| { let mut own = vec![*x]; own.push(1); own.len() }); },
         quote! { let last = self.items.len(); self.items.sort_by_key(|x| (*x == 3, last)); },
         quote! { let far = |x: i32| x * 2; self.items.sort_by_key(|x| far(*x)); },
+        quote! { let far = |x: i32| x * 2; let g = far; self.items.sort_by_key(|x| g(*x)); },
+        // Its own, under the name of one outside.
+        quote! { let k = 5; self.items.sort_by_key(|x| { let mut k = *x; k += 1; k }); self.count = k; },
+        quote! { self.items.sort_by_key(|x| { let mut n = 0; let mut f = || { n += 1; n }; f() + *x }); },
+        // Through a `&mut`, and only read.
+        quote! { let mut k = 2; let r = &mut k; self.items.sort_by_key(|x| *x % *r); },
+        quote! { let mut k = vec![2]; let r = &mut k; self.items.sort_by_key(|x| (r.contains(x), r.len(), r[0])); },
+        quote! { let mut k = vec![2]; let r = &mut k; self.items.sort_by_key(|x| total(r) + total(&*r) + *x); },
+        quote! { let mut k = 2; let r = &mut k; self.items.sort_by_key(|x| format!("{}{x}", r)); },
+        quote! { self.items.sort_by_key(|x| (self.count, twice(*x))); },
+        quote! { self.items.sort_by_key(twice_of); },
+        quote! { let f = twice_of; self.items.sort_by_key(f); },
+        quote! { self.items.sort_by_key(|x| self.count.max(*x).pow(2)); },
+        quote! { let own = self.items.clone(); self.items.sort_by_key(|x| own.iter().filter(|y| *y == x).count()); },
+        quote! { self.items.sort_by_key(|x| own_text(*x).len()); },
+        quote! { self.items.sort_by_key(|x| { let mut n = *x; bump(&mut n); let f = |y: i32| y * 2; f(n) }); },
+        quote! { self.items.sort_by_key(|x| matches!(Some(*x), Some(n) if n > 1)); },
+        quote! { self.items.sort_by_key(|x| Some(*x).map(twice).unwrap_or(i32::MAX)); },
+        // The key is asked once for each, in order.
+        quote! { let mut k = 0; self.items.sort_by_cached_key(|x| { k += 1; *x }); },
+        quote! { let mut k = 0; self.items.retain(|x| { k += 1; *x > k }); },
     ]);
+}
+
+/// By a method that hides a built-in one, and by a `Default` nobody calls by
+/// its name.
+#[test]
+fn a_sort_function_is_held_to_what_the_module_writes_itself() {
+    // The name of a built-in method, which calls the function it is given or
+    // writes, is one of the module's too.
+    for sort in [
+        quote! { |x| Some(*x).map(p).unwrap_or(0) },
+        quote! { |x| vec![*x].into_iter().map(p).sum::<i32>() },
+        quote! { |x| vec![*x].into_iter().filter(|y| *y > 1).fold(0, |a, y| p(a + y)) },
+        quote! { |x| { let own = vec![*x]; own.iter().zip(all.iter_mut()).map(|(y, _)| *y).sum::<i32>() } },
+        quote! { |x| all.iter().position(|y| p(*y) == *x) },
+        quote! { |x| { let mut own = vec![*x]; own.extend(r); own.len() } },
+    ] {
+        let errors = module_refusals(quote! {
+            pub struct Q { a: i32 }
+            impl Q {
+                fn map(&self, x: i32) -> i32 { x }
+                fn fold(&self, x: i32) -> i32 { x }
+                fn position(&self, x: i32) -> i32 { x }
+                fn zip(&self, x: &Vec<i32>) -> i32 { x[0] }
+                fn extend(&self, x: &Vec<i32>) -> i32 { x[0] }
+            }
+            pub fn sorted(p: fn(i32) -> i32, all: &mut Vec<i32>, r: &mut Vec<i32>, v: &mut Vec<i32>) {
+                v.sort_by_key(#sort);
+            }
+        });
+        assert!(
+            errors.iter().any(|it| it.contains("that may change something outside itself")),
+            "{sort}: {errors:?}"
+        );
+    }
+    // Known to be the module's: the built-in one is not meant.
+    let errors = module_refusals(quote! {
+        pub struct Q { a: i32 }
+        impl Q {
+            fn map(&self, x: i32) -> i32 { x + self.position(x) }
+            fn position(&self, x: i32) -> i32 { x + self.a }
+        }
+        pub fn sorted(q: &mut Q, v: &mut Vec<i32>) { v.sort_by_key(|x| q.map(*x) + q.position(*x)); }
+    });
+    assert!(errors.is_empty(), "{errors:?}");
+    // `Default` is the one standard trait a module may write by hand.
+    for (says, is_refused) in [(quote! { println!("x"); }, true), (quote! {}, false)] {
+        for sort in [
+            quote! { |x| { let o: Option<Q> = None; o.unwrap_or_default().a + *x } },
+            quote! { |x| { let o: Result<Q, i32> = Err(1); o.unwrap_or_default().a + *x } },
+            quote! { |x| { let mut q = Q { a: *x }; std::mem::take(&mut q).a } },
+            quote! { |x| P::default().b + *x },
+            quote! { |x| Q::default().a + *x },
+            quote! { |x| given(*x) },
+        ] {
+            let errors = module_refusals(quote! {
+                pub struct Q { a: i32 }
+                impl Default for Q { fn default() -> Self { #says Self { a: 1 } } }
+                #[derive(Default)]
+                pub struct P { q: Q, b: i32 }
+                fn given(x: i32) -> i32 { let o: Option<Q> = None; o.unwrap_or_default().a + x }
+                pub fn sorted(v: &mut Vec<i32>) { v.sort_by_key(#sort); }
+            });
+            assert_eq!(!errors.is_empty(), is_refused, "{sort}: {errors:?}");
+        }
+    }
 }
 
 /// Each of these ran, and gave another value than Rust's.

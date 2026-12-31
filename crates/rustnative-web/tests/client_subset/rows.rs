@@ -277,8 +277,6 @@ pub const ROWS: &[&str] = &[
     r#"let mut v = vec![]; v.push("a"); say!(v.contains(&"a")); say!(v.join(""));"#,
     "let mut v = vec![]; v.push(1); let t = v[0] + 1; say!(t); let mut b = None; b = Some(5); say!(b.unwrap_or(0) + 1);",
     "let mut best = None; for x in vec![0.3_f32, 0.1] { best = match best { None => Some(x), Some(b) => if x < b { Some(x) } else { Some(b) } }; } if let Some(b) = best { say!(b); }",
-    "let mut k = 0; let mut v = vec![3,1,2]; v.sort_by_key(|x| { { let k = 1; let _j = k; } k += 1; *x }); say!(k);",
-    "let mut k = 0; let f = |x: &i32| { k += 1; *x }; let g = f; let mut v = vec![3,1,2]; v.sort_by_key(g); say!(k);",
     "let o = vec![2,1,3]; let mut v = vec![3,1,2]; v.sort_by_key(|x| o.iter().position(|y| y == x)); say!(v[0]);",
     "let o = vec![2,1,3]; let mut v = vec![3,1,2]; v.sort_by_key(|x| o.iter().any(|y| y == x)); say!(v[0]);",
     "let mut k = 0; let mut v = vec![3,1,2]; v.retain(|x| { k += 1; *x > 1 }); say!(k);",
@@ -329,6 +327,17 @@ pub const ROWS: &[&str] = &[
     "let mut counts = vec![0, 0, 0]; let mut queue = vec![0, 2]; counts[queue.pop().unwrap()] += 1; say!(counts[2]); say!(queue.len());",
     "let mut grid = vec![vec![0, 0], vec![0, 0]]; let mut row = 0_usize; grid[row][{ row += 1; row }] = 5; say!(grid[0][1]); say!(row);",
     "let t = [0.1_f32, 0.2, 0.3].iter().sum::<f32>(); say!(t); let u: f32 = vec![0.1, 0.7].into_iter().sum(); say!(u);",
+    "let k = 5; let mut v = vec![3,1,2]; v.sort_by_key(|x| { let mut k = *x; k *= 0 - 1; k }); say!(v[0]); say!(k);",
+    "let mut v = vec![3,1,2]; v.sort_by_key(|x| { let mut n = 0; let mut f = || { n += 1; n }; f(); f() * (0 - x) }); say!(v[0]);",
+    "let far = |x: i32| 0 - x; let g = far; let mut v = vec![3,1,2]; v.sort_by_key(|x| g(*x)); say!(v[0]);",
+    "let mut k = 2; let r = &mut k; let mut v = vec![3,1,2,4]; v.sort_by_key(|x| x % *r); say!(v[0]); *r += 1; say!(k);",
+    "let mut o = vec![2,1,3]; let r = &mut o; let mut v = vec![3,1,2]; v.sort_by_key(|x| (r.len() as i32 - x, r[0])); say!(v[0]); r.push(4); say!(o.len());",
+    "let mut o = vec![2]; let r = &mut o; let mut v = vec![3,1,2]; v.sort_by(|a, b| { let p = if r.contains(a) { 0 } else { 1 }; let q = if r.contains(b) { 0 } else { 1 }; p.cmp(&q) }); say!(v[0]);",
+    "let mut k = 0; let mut v = vec![3,1,2]; v.sort_by_cached_key(|x| { k = k * 10 + x; *x }); say!(k); say!(v[0]);",
+    "let mut k = 0; let mut v = vec![3]; v.sort_by_cached_key(|x| { k += 1; *x }); say!(k); v.clear(); v.sort_by_cached_key(|x| { k += 1; *x }); say!(k);",
+    "let mut k = 0; let v = vec![3,1,2]; let m = v.iter().min_by_key(|x| { k = k * 10 + **x; **x }).copied(); say!(k); say!(m == Some(1));",
+    "let mut k = 0; let m = vec![3].into_iter().max_by_key(|x| { k += 1; *x }); say!(k); say!(m == Some(3));",
+    r#"let s = String::from("abc"); let mut v = vec!["b","a"]; v.sort_by_key(|x| s.replace(x, "").len()); say!(v[0]);"#,
 ];
 
 /// Programs with items of their own (the first), methods of `T` (the
@@ -751,21 +760,6 @@ pub const ROWS_WITH: &[[&str; 3]] = &[
         "let mut v = vec![]; v.push(0.1); let q = Q { v }; say!(q.v[0]);",
     ],
     [
-        "fn inc(k: &mut i32) { *k += 1; } fn g(k: &mut i32, v: &mut Vec<i32>) { v.sort_by_key(|x| { inc(k); *x }); }",
-        "",
-        "let mut k = 0; let mut v = vec![3,1,2]; g(&mut k, &mut v); say!(k);",
-    ],
-    [
-        "fn put(v: &mut Vec<f32>) { v.push(0.1); } fn puto(v: &mut Option<f32>) { *v = Some(0.1); } fn inc(k: &mut i32) { *k += 1; }",
-        "",
-        "let mut k = 0; let r = &mut k; let mut v = vec![3,1,2]; v.sort_by_key(|x| { inc(r); *x }); say!(k);",
-    ],
-    [
-        "fn g(mut f: impl FnMut() -> i32, v: &mut Vec<i32>) { v.sort_by_key(|x| { f(); *x }); }",
-        "",
-        "let mut k = 0; let mut v = vec![3,1,2]; g(|| { k += 1; k }, &mut v); say!(k);",
-    ],
-    [
         "fn chg(p: &mut i32) -> i32 { *p = 10; 1 }",
         "",
         "let mut a = 1; let r = &mut a; *r += chg(&mut *r); say!(a);",
@@ -1012,6 +1006,21 @@ pub const ROWS_WITH: &[[&str; 3]] = &[
         "struct Q { cells: [i32; 3] } impl Q { fn go(&mut self) -> i32 { let mut t = 0; for c in self.cells { self.cells[2] = 9; t += c; } t } }",
         "",
         "let mut q = Q { cells: [1, 2, 3] }; say!(q.go()); say!(q.cells[2]);",
+    ],
+    [
+        "fn last(x: i32) -> i32 { 0 - x }",
+        "",
+        "let mut v = vec![3,1,2]; v.sort_by_key(|x| last(*x)); say!(v[0]);",
+    ],
+    [
+        "fn all(of: &Vec<i32>) -> i32 { of.iter().sum() } fn g(k: &mut Vec<i32>, v: &mut Vec<i32>) { v.sort_unstable_by_key(|x| (all(k) + all(&*k)) * (0 - x)); k.push(1); }",
+        "",
+        "let mut k = vec![1]; let mut v = vec![3,1,2]; g(&mut k, &mut v); say!(v[0]); say!(k.len());",
+    ],
+    [
+        "struct Q { a: i32 } impl Q { fn map(&self, x: i32) -> i32 { x * self.a } }",
+        "",
+        "let q = Q { a: 0 - 1 }; let mut v = vec![3,1,2]; v.sort_by_key(|x| q.map(*x)); say!(v[0]);",
     ],
 ];
 
@@ -1297,14 +1306,6 @@ pub const REFUSED: &[(&str, [&str; 3])] = &[
         ],
     ),
     (
-        "before or after sorting",
-        [
-            "",
-            "",
-            r#"let s = String::from("abc"); let mut v = vec!["b","a"]; v.sort_by_key(|x| s.replace(x, "").len()); say!(v[0]);"#,
-        ],
-    ),
-    (
         "casts between numbers",
         [
             "",
@@ -1450,6 +1451,166 @@ pub const REFUSED: &[(&str, [&str; 3])] = &[
             "",
             "",
             "let v = vec![1, 1, 2].into_iter().collect::<std::collections::HashSet<i32>>(); say!(v.len());",
+        ],
+    ),
+    (
+        "before or after sorting",
+        [
+            "",
+            "",
+            "let mut k = 0; let mut v = vec![3,1,2]; v.sort_by_key(|x| { { let k = 1; let _j = k; } k += 1; *x }); say!(k);",
+        ],
+    ),
+    (
+        "before or after sorting",
+        [
+            "",
+            "",
+            "let mut k = 0; let f = |x: &i32| { k += 1; *x }; let g = f; let mut v = vec![3,1,2]; v.sort_by_key(g); say!(k);",
+        ],
+    ),
+    (
+        "before or after sorting",
+        [
+            "fn inc(k: &mut i32) { *k += 1; } fn g(k: &mut i32, v: &mut Vec<i32>) { v.sort_by_key(|x| { inc(k); *x }); }",
+            "",
+            "let mut k = 0; let mut v = vec![3,1,2]; g(&mut k, &mut v); say!(k);",
+        ],
+    ),
+    (
+        "before or after sorting",
+        [
+            "fn put(v: &mut Vec<f32>) { v.push(0.1); } fn puto(v: &mut Option<f32>) { *v = Some(0.1); } fn inc(k: &mut i32) { *k += 1; }",
+            "",
+            "let mut k = 0; let r = &mut k; let mut v = vec![3,1,2]; v.sort_by_key(|x| { inc(r); *x }); say!(k);",
+        ],
+    ),
+    (
+        "before or after sorting",
+        [
+            "fn g(mut f: impl FnMut() -> i32, v: &mut Vec<i32>) { v.sort_by_key(|x| { f(); *x }); }",
+            "",
+            "let mut k = 0; let mut v = vec![3,1,2]; g(|| { k += 1; k }, &mut v); say!(k);",
+        ],
+    ),
+    (
+        "before or after sorting",
+        [
+            "fn inc(k: &mut i32) { *k += 1; }",
+            "",
+            "let mut k = 0; let r = &mut k; let mut v = vec![3,1,2]; v.sort_unstable_by_key(|x| { inc(r); *x }); say!(k);",
+        ],
+    ),
+    (
+        "before or after sorting",
+        [
+            "fn inc(k: &mut i32) { *k += 1; }",
+            "",
+            "let mut k = 0; let r = &mut k; let mut v = vec![3,1,2]; v.sort_by(|a, b| { inc(r); a.cmp(b) }); say!(k);",
+        ],
+    ),
+    (
+        "before or after sorting",
+        [
+            "fn inc(k: &mut i32) { *k += 1; }",
+            "",
+            "let mut k = 0; let r = &mut k; let mut v = vec![3,1,2]; v.sort_unstable_by(|a, b| { inc(r); a.cmp(b) }); say!(k);",
+        ],
+    ),
+    (
+        "before or after sorting",
+        [
+            "",
+            "",
+            "let mut v = vec![5,4,3,2,1]; v.sort_by_key({ let mut n = 0; move |x: &i32| { n += 1; *x * n } }); for x in v.iter() { say!(x); }",
+        ],
+    ),
+    (
+        "before or after sorting",
+        [
+            "fn make() -> impl FnMut(&i32) -> i32 { let mut n = 0; move |x: &i32| { n += 1; *x * n } }",
+            "",
+            "let mut v = vec![5,4,3,2,1]; v.sort_by_key(make()); for x in v.iter() { say!(x); }",
+        ],
+    ),
+    (
+        "before or after sorting",
+        [
+            "fn make() -> impl FnMut(&i32) -> i32 { let mut n = 0; move |x: &i32| { n += 1; *x * n } }",
+            "",
+            "let mut v = vec![5,4,3,2,1]; let f = make(); v.sort_by_key(f); for x in v.iter() { say!(x); }",
+        ],
+    ),
+    (
+        "before or after sorting",
+        [
+            "fn make() -> impl FnMut(&i32) -> i32 { let mut n = 0; move |x: &i32| { n += 1; *x * n } }",
+            "",
+            "let mut v = vec![5,4,3,2,1]; let mut f = make(); v.sort_by_key(|x| f(x)); for x in v.iter() { say!(x); }",
+        ],
+    ),
+    (
+        "before or after sorting",
+        [
+            "struct W { f: Box<dyn FnMut() -> i32> }",
+            "",
+            "let mut v = vec![5,4,3,2,1]; let mut n = 0; let mut w = W { f: Box::new(move || { n += 1; n }) }; v.sort_by_key(|x| (w.f)() * *x); for x in v.iter() { say!(x); }",
+        ],
+    ),
+    (
+        "before or after sorting",
+        [
+            "fn g(f: impl Fn(i32) -> i32, v: &mut Vec<i32>) { v.sort_by_key(|x| f(*x)); }",
+            "",
+            "let mut v = vec![3,1,2]; g(|x| 0 - x, &mut v); say!(v[0]);",
+        ],
+    ),
+    (
+        "before or after sorting",
+        [
+            "fn make(by: i32) -> impl Fn(&i32) -> i32 { move |x: &i32| *x * by }",
+            "",
+            "let mut v = vec![3,1,2]; v.sort_by_key(make(0 - 1)); say!(v[0]); let f = make(1); v.sort_by_key(|x| f(x)); say!(v[0]);",
+        ],
+    ),
+    (
+        "before or after sorting",
+        [
+            "fn count() -> impl FnMut() -> i32 { let mut n = 0; move || { n += 1; n } }",
+            "",
+            "let mut f = count(); let mut v = vec![5,3,8,1,9,2,7,4,6]; v.sort_by_key(|x| { let _c = f(); *x }); say!(f());",
+        ],
+    ),
+    (
+        "before or after sorting",
+        [
+            "",
+            "",
+            "let mut k = 0; let mut v = vec![5,3,8,1,9,2,7,4,6]; v.sort_by_key(|x| { let _u = vec![k = k + 1]; *x }); say!(k);",
+        ],
+    ),
+    (
+        "before or after sorting",
+        [
+            "struct Q { a: i32 } impl Q { fn map(&self, x: i32) -> i32 { x * self.a } }",
+            "",
+            "let mut n = 0; let mut p = |y: i32| { n += 1; y }; let q = Q { a: 1 }; let mut v = vec![5,3,8,1,9,2,7,4,6]; v.sort_by_key(|x| Some(*x).map(&mut p).unwrap_or(0)); say!(n); say!(q.map(1));",
+        ],
+    ),
+    (
+        "before or after sorting",
+        [
+            "fn twice(x: i32) -> i32 { x * 2 } fn said(x: i32) -> i32 { println!(\"{x}\"); x }",
+            "",
+            "let mut f: fn(i32) -> i32 = twice; say!(f(1)); f = said; let mut v = vec![3,1,2]; v.sort_by_key(|x| f(*x)); say!(v[0]);",
+        ],
+    ),
+    (
+        "before or after sorting",
+        [
+            "struct Q { a: i32 } impl Default for Q { fn default() -> Q { println!(\"q\"); Q { a: 1 } } }",
+            "",
+            "let mut v = vec![3,1,2]; v.sort_by_key(|x| { let q: Option<Q> = None; q.unwrap_or_default().a * *x }); say!(v[0]);",
         ],
     ),
 ];

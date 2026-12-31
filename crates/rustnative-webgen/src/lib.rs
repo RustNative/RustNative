@@ -38,6 +38,7 @@
     reason = "a compiler's internals: tables of one arm per construct, where arms that read alike are still separate rules"
 )]
 
+mod changes;
 mod compare;
 mod constant;
 mod emit;

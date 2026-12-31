@@ -15,6 +15,7 @@ use proc_macro2::Span;
 use quote::ToTokens;
 use syn::spanned::Spanned;
 
+use crate::changes::keeps_its_function;
 use crate::compare::Written;
 use crate::emit::{string, unraw};
 use crate::ir::{Seq, V};
@@ -207,6 +208,9 @@ impl Cx<'_> {
             self.alias_mut(&unraw(&pat_ident.ident), place, ty);
             return Ok(());
         }
+        // Before the initializer is rewritten.
+        let harmless = keeps_its_function(&local.pat, &init.expr)
+            && self.changes_when_called(&init.expr).is_none();
         let ref_mut = binds_ref_mut(&pat);
         let genuine = matched_through_mut(self, &init.expr);
         let value = if ref_mut {
@@ -257,8 +261,8 @@ impl Cx<'_> {
             let js = self.flush(value);
             let variable = self.bind(&name, ty);
             self.w.line(&format!("let {variable} = {js};"), Some(span));
-            if matches!(bare(&init.expr), syn::Expr::Closure(_)) && self.writes(&init.expr) {
-                self.writers.insert(variable);
+            if harmless {
+                self.harmless.insert(variable);
             }
             return Ok(());
         }
@@ -979,7 +983,7 @@ impl Cx<'_> {
             at = match bare(at) {
                 syn::Expr::Field(field) => &field.base,
                 syn::Expr::Index(index) => {
-                    writes |= self.writes(&index.index);
+                    writes |= self.changes(&index.index).is_some();
                     &index.expr
                 }
                 syn::Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Deref(_)) => &unary.expr,
