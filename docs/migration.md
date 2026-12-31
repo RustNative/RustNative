@@ -295,6 +295,10 @@ The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
   your own code, sent to the activity by name arrived whatever its scheme was;
   now it brings no event. Add the scheme to `url-schemes`, or the filter to the
   manifest of a Gradle project of your own.
+- **A share on Android is of a type that the application declared**, and so is
+  each document in it ([android/lifecycle.md](android/lifecycle.md)). Of a share
+  of mixed documents (`*/*`) only those in `share-types` arrive, and text alone
+  needs `text/plain` there, or the kind of text that the sender names.
 - **`{:?}` prints no values** of a request, a cookie, a token, a form or a
   configuration, and an error about a URL does not name it. A test or a log that
   compares such text changes.

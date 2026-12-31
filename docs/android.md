@@ -223,7 +223,7 @@ Android has a word for one anywhere else from 9 on.
 | `onTrimMemory` under pressure, `onLowMemory` | `Lifecycle::LowMemory` |
 | multi-window, a fold | `keys::WINDOW_MODE`, `keys::POSTURE` |
 | a deep link (`ACTION_VIEW` with one of `url-schemes`) | `Event::DeepLink` |
-| a share (`ACTION_SEND` of one of `share-types`) | `Event::ShareReceived`, with the text and the `content://` items other applications serve; an item naming this application's own files is left out |
+| a share (`ACTION_SEND` of one of `share-types`) | `Event::ShareReceived`, with the text and the `content://` items other applications serve; an item of another type, or naming this application's own files, is left out ([which type counts](android/lifecycle.md#intents)) |
 
 Persisted state lives in `FileStateStore::for_application()`
 (`getFilesDir()/rustnative/state`), written crash-safely. A process the

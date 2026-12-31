@@ -239,6 +239,62 @@ pub(super) fn only_a_link_of_a_declared_scheme_arrives(instrumentation: &Instrum
     assert_eq!(heard, ours.map(|address| format!("link {address}")));
 }
 
+// docs/android.md: a share is of one of the application's `share-types`, which
+// an intent that names the activity goes past as well. What the sender says of
+// the whole and what each document is may differ: both have to be declared.
+pub(super) fn only_a_share_of_a_declared_type_arrives(_: &Instrumentation) {
+    // Another application's: of a declared type, of one that is not, and one
+    // nobody knows, for which the sender's word is all there is.
+    let ours = "content://settings/system/font_scale";
+    let other = "content://settings/system";
+    let nobody = "content://nobody.invalid/1";
+    let own = "vnd.android.cursor.item/system";
+    let told = |how: &str| {
+        java(Class::Probe, "told", "(Ljava/lang/String;)[Ljava/lang/String;", &[Arg::Str(how)])
+            .strings()
+    };
+    let send = |words: &str, documents: &[&str]| {
+        let mut all = vec!["send", words, ""];
+        all.extend(documents);
+        all.into_iter().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let nothing = vec![String::new()];
+    let mut wrong = Vec::new();
+    for (how, wanted) in [
+        ("text/x-rustnative|words".to_owned(), send("words", &[])),
+        ("Text/X-RustNative; charset=utf-8|words".to_owned(), send("words", &[])),
+        ("text/plain|words".to_owned(), nothing.clone()),
+        ("text/*|words".to_owned(), nothing.clone()),
+        ("*/*|words".to_owned(), nothing.clone()),
+        ("|words".to_owned(), nothing.clone()),
+        // Declared, but words are no picture.
+        ("image/png|words".to_owned(), nothing.clone()),
+        (format!("image/png|words|{nobody}"), send("words", &[nobody, "image/png"])),
+        (format!("image/jpeg||{nobody}"), nothing.clone()),
+        // A pattern says nothing of a document nobody knows.
+        (format!("image/*||{nobody}"), nothing.clone()),
+        (format!("*/*|words|{nobody}"), nothing.clone()),
+        // The document's own type is asked as well, and so is the sender's.
+        (format!("*/*||{ours}"), send("", &[ours, own])),
+        (format!("image/png||{ours}"), send("", &[ours, own])),
+        (format!("image/jpeg||{ours}"), nothing.clone()),
+        (format!("image/png|words|{other}"), nothing.clone()),
+        // Of several, those of a declared type.
+        (
+            format!("image/png||{other}|{ours}|{nobody}|{other}"),
+            send("", &[ours, own, nobody, "image/png"]),
+        ),
+        (format!("*/*||{other}|{nobody}"), nothing.clone()),
+        (format!("video/mp4||{ours}|{ours}"), nothing.clone()),
+    ] {
+        let heard = told(&how);
+        if heard != wanted {
+            wrong.push(format!("{how}: {heard:?}, not {wanted:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 // Android may end the process while the person is in the picker. The answer
 // came to the next one, where nobody waits for it, and was dropped.
 pub(super) fn a_document_chosen_for_an_ended_run_arrives(_: &Instrumentation) {

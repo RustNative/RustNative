@@ -517,6 +517,7 @@ const TESTS: &[(&str, Test)] = &[
         "surfaces::only_a_link_of_a_declared_scheme_arrives",
         surfaces::only_a_link_of_a_declared_scheme_arrives,
     ),
+    ("surfaces::only_a_share_of_a_declared_type_arrives", surfaces::only_a_share_of_a_declared_type_arrives),
     ("surfaces::only_a_debuggable_build_is_inspected", surfaces::only_a_debuggable_build_is_inspected),
     ("realization::a_focused_field_outlives_the_container_it_leaves", realization::a_focused_field_outlives_the_container_it_leaves),
     ("realization::a_field_is_emptied_before_it_is_unmasked", realization::a_field_is_emptied_before_it_is_unmasked),

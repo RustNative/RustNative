@@ -4,7 +4,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Reads what an intent brings the application ({@code intents.rs}): a deep
@@ -18,7 +20,7 @@ final class RnIntents {
     /**
      * {@code ["view", url]} for an address the application opens
      * ({@link #declares}), {@code ["send", text, subject, uri, type, uri,
-     * type, ...]}, or {@code [""]}.
+     * type, ...]} for a share it takes ({@link #takes}), or {@code [""]}.
      */
     static String[] describe(Intent intent) {
         if (intent == null) {
@@ -30,12 +32,18 @@ final class RnIntents {
                 ? new String[] {"view", intent.getData().toString()} : new String[] {""};
         }
         if (Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            Context context = RnServices.context();
+            // First, and it throws: extras nobody can read are no empty share.
+            CharSequence text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+            List<String> documents = RnDocuments.shared(context, intent);
+            if (!takes(context, intent, documents)) {
+                return new String[] {""};
+            }
             List<String> out = new ArrayList<>();
             out.add("send");
-            CharSequence text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
             out.add(text == null ? null : text.toString());
             out.add(intent.getStringExtra(Intent.EXTRA_SUBJECT));
-            out.addAll(RnDocuments.shared(RnServices.context(), intent));
+            out.addAll(documents);
             return out.toArray(new String[0]);
         }
         return new String[] {""};
@@ -56,6 +64,44 @@ final class RnIntents {
         Intent address = new Intent(Intent.ACTION_VIEW).setDataAndType(intent.getData(), type)
             .setPackage(context.getPackageName());
         return !context.getPackageManager().queryIntentActivities(address, 0).isEmpty();
+    }
+
+    /**
+     * Whether the manifest says that the application takes the share {@code
+     * intent}, as {@link #declares} asks of an address: {@code share-types}
+     * is an intent filter. The sender names one type for all of it, and each
+     * document has its own: both have to be declared, so the narrower counts.
+     * Of {@code documents} (URI, type, ...) the others are left out, and what
+     * brought no other brings nothing. Text without a document is plain text,
+     * unless the sender names another kind of text.
+     */
+    private static boolean takes(Context context, Intent intent, List<String> documents) {
+        String type = Intent.normalizeMimeType(intent.getType());
+        if (type == null || !takes(context, intent, type)) {
+            return false;
+        }
+        if (documents.isEmpty()) {
+            return type.startsWith("text/") && type.indexOf('*') < 0
+                || takes(context, intent, "text/plain");
+        }
+        Map<String, Boolean> taken = new HashMap<>();
+        for (int i = documents.size() - 2; i >= 0; i -= 2) {
+            String own = Intent.normalizeMimeType(documents.get(i + 1));
+            if (!taken.containsKey(own)) {
+                taken.put(own, takes(context, intent, own));
+            }
+            if (!taken.get(own)) {
+                documents.subList(i, i + 2).clear();
+            }
+        }
+        return !documents.isEmpty();
+    }
+
+    /** Whether a share of {@code type} is declared, for the action of {@code intent}. */
+    private static boolean takes(Context context, Intent intent, String type) {
+        Intent share = new Intent(intent.getAction()).setType(type)
+            .setPackage(context.getPackageName());
+        return !context.getPackageManager().queryIntentActivities(share, 0).isEmpty();
     }
 
     /**

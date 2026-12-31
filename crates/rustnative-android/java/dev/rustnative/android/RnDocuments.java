@@ -57,7 +57,7 @@ final class RnDocuments {
             ? null : uri;
     }
 
-    /** The document's own type, as its provider answers; else {@code declared} when concrete. */
+    /** The document's own type, as its provider answers; else {@code declared}: one of them that is no pattern. */
     static String typeOf(Context context, Uri document, String declared) {
         String type = null;
         try {
@@ -65,7 +65,7 @@ final class RnDocuments {
         } catch (RuntimeException refused) {
             // The provider is gone or refuses: the sender's word is what is left.
         }
-        if (type != null) {
+        if (type != null && type.indexOf('*') < 0) {
             return type;
         }
         return declared == null || declared.indexOf('*') >= 0 ? UNKNOWN : declared;

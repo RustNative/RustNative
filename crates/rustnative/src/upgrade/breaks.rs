@@ -243,6 +243,11 @@ pub const PARTS: &[Part] = &[
                 "on Android a link arrives only with a scheme in `url-schemes`, or in the manifest \
                  of a Gradle project of your own",
             ),
+            find(
+                &[Code("ShareReceived")],
+                "on Android a share arrives only with a type in `share-types`, each document of it \
+                 too: text alone needs `text/plain`",
+            ),
             ask("`{:?}` prints no values of requests, cookies, tokens, forms and configurations"),
         ],
     },

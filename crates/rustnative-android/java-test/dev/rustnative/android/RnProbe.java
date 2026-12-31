@@ -1142,9 +1142,9 @@ final class RnProbe {
         }
         android.net.Uri document = android.net.Uri.parse("content://settings/system/font_scale");
         java.util.ArrayList<android.os.Parcelable> several = new java.util.ArrayList<>();
-        Intent one = new Intent(Intent.ACTION_SEND).setType("image/png")
+        Intent one = new Intent(Intent.ACTION_SEND).setType("text/x-rustnative")
             .putExtra(Intent.EXTRA_TEXT, "words");
-        Intent more = new Intent(Intent.ACTION_SEND_MULTIPLE).setType("image/png")
+        Intent more = new Intent(Intent.ACTION_SEND_MULTIPLE).setType("text/x-rustnative")
             .putExtra(Intent.EXTRA_TEXT, "words");
         switch (how) {
             case "a string":
@@ -1181,6 +1181,32 @@ final class RnProbe {
             default:
                 return arrived(one.putExtra(Intent.EXTRA_STREAM, document));
         }
+    }
+
+    /**
+     * What the application is told of a share: {@code how} is the intent's
+     * type (or nothing), then the words (or nothing), then the documents,
+     * each after a {@code |}. More than one is a share of several.
+     */
+    static String[] told(String how) {
+        String[] parts = how.split("\\|", -1);
+        Intent intent = new Intent(parts.length > 3 ? Intent.ACTION_SEND_MULTIPLE : Intent.ACTION_SEND);
+        if (!parts[0].isEmpty()) {
+            intent.setType(parts[0]);
+        }
+        if (!parts[1].isEmpty()) {
+            intent.putExtra(Intent.EXTRA_TEXT, parts[1]);
+        }
+        java.util.ArrayList<android.os.Parcelable> documents = new java.util.ArrayList<>();
+        for (int i = 2; i < parts.length; i++) {
+            documents.add(Uri.parse(parts[i]));
+        }
+        if (documents.size() > 1) {
+            intent.putParcelableArrayListExtra(Intent.EXTRA_STREAM, documents);
+        } else if (!documents.isEmpty()) {
+            intent.putExtra(Intent.EXTRA_STREAM, documents.get(0));
+        }
+        return RnIntents.describe(arrived(intent));
     }
 
     /** What a drop of an intent brings whose extras cannot be read, beside some words. */

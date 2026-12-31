@@ -76,9 +76,18 @@ widget, tile, or launcher shortcut arrives as `Event::SurfaceAction`.
 
 Before Android 13 any application can start the activity with an address that
 no filter of it takes, by naming it. So the host asks the application's own
-manifest, and an address of which it says nothing brings no event. In a
-Gradle project of your own the manifest's `ACTION_VIEW` filters are what
-`url-schemes` is here.
+manifest, and an address or a share of which it says nothing brings no event.
+In a Gradle project of your own the manifest's `ACTION_VIEW` filters are what
+`url-schemes` is here, and its `ACTION_SEND` and `ACTION_SEND_MULTIPLE` filters
+are what `share-types` is.
+
+A share has a type for all of it, which the sender names, and each document has
+its own, which the application that serves it names. Both have to be declared.
+A document of another type is left out, and a share that brought documents, of
+which none is left, brings no event. For a document whose own application does
+not say, the sender's type counts, unless that is a pattern (`image/*`): then it
+is `application/octet-stream`. Text without a document is `text/plain`, unless
+the sender names another kind of text.
 
 What an intent brings is told once. An activity keeps its last intent: one
 that the system makes anew from its saved state, or that the person opens from
