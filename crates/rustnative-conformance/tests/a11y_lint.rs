@@ -728,6 +728,7 @@ fn every_collection_can_be_announced_in_every_state() {
     let palette = |query: &str| CommandPaletteProps {
         commands: vec![(DO, "Do".into()), (UNDO, "Undo".into())],
         query: Store::new("palette", query.to_owned()),
+        dismiss: None,
     };
     states::<CommandPalette>(
         "CommandPalette",

@@ -1092,13 +1092,12 @@ fn at_each(page: impl Fn() -> Layers) -> Vec<(String, (bool, String))> {
 fn no_dialog_under_the_one_on_top_answers_for_it() {
     // Whether the upper one's command is declared, and enabled; whether the
     // page has Escape itself; what comes of it.
-    for (upper, own, taken, did) in [
-        (Some(true), true, true, "test.upper"),
-        (Some(false), true, true, ""),
-        (Some(false), false, true, ""),
-        // The key of a command that nobody declares is an ordinary key.
-        (None, true, true, "test.close"),
-        (None, false, false, ""),
+    for (upper, own, did) in [
+        (Some(true), true, "test.upper"),
+        (Some(false), true, ""),
+        (Some(false), false, ""),
+        (None, true, ""),
+        (None, false, ""),
     ] {
         let mut performs = vec![(LOWER, true)];
         performs.extend(upper.map(|enabled| (UPPER, enabled)));
@@ -1109,6 +1108,9 @@ fn no_dialog_under_the_one_on_top_answers_for_it() {
             ..Layers::new(())
         };
         for (place, came) in at_each(page) {
+            // The key of a command that nobody declares is an ordinary key, of
+            // what has the focus in the upper one.
+            let taken = upper.is_some() || !place.contains("(\"in\", 1)");
             assert_eq!(came, (taken, did.to_owned()), "{upper:?}, {own}, {place}");
         }
     }
@@ -1118,15 +1120,13 @@ fn no_dialog_under_the_one_on_top_answers_for_it() {
 // the one under it was taken for the one on top.
 #[test]
 fn a_dialog_that_gives_nobody_a_key_is_still_over_the_others() {
+    // Second pass, C2: the page's own command answered under the dialog.
+    let left = [(true, ""), (true, ""), (true, ""), (false, "")];
     for (upper, own, wanted) in [
-        (
-            Takes,
-            true,
-            [(true, "test.close"), (true, "test.close"), (true, "test.close"), (true, "1 own")],
-        ),
+        (Takes, true, [(true, "1 own"); 4]),
         (Takes, false, [(true, "1 own"); 4]),
-        (Leaves, true, [(true, "test.close"); 4]),
-        (Leaves, false, [(false, ""); 4]),
+        (Leaves, true, left),
+        (Leaves, false, left),
     ] {
         let layers = || vec![(Gives(LOWER), false), (upper, false)];
         let came = at_each(|| Layers { open: layers(), own, ..Layers::new(()) });
@@ -1135,8 +1135,6 @@ fn a_dialog_that_gives_nobody_a_key_is_still_over_the_others() {
     }
 }
 
-// A shortcut that is declared goes by the focus, and here by the order in the
-// tree (`Takes` above): a dialog that is to have the key everywhere gives it.
 #[test]
 fn a_dialog_has_a_key_everywhere_by_giving_it_to_a_command_of_its_own() {
     let open = || vec![(Gives(LOWER), false), (Keeps, false)];
@@ -1847,6 +1845,82 @@ fn the_outer_of_two_at_one_place_comes_first_whatever_their_keys() {
             application.handle_shortcut(WindowId::PRIMARY, KeyCode::Character('c'), ctrl, None);
             let copied = COPIED.with_borrow_mut(std::mem::take);
             assert_eq!(copied, ["outer"], "{around:?}, in a column {column}");
+        }
+    }
+}
+
+/// Where a [`Kiosk`] has the button of its command.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum At {
+    Page,
+    Dialog,
+    Both,
+    Nowhere,
+}
+
+/// A page that shows a dialog of its own making, with the commands of both.
+struct Kiosk(At, u32);
+
+impl Component for Kiosk {
+    type Props = At;
+    type Message = ();
+    fn new(at: At) -> Self {
+        Self(at, 0)
+    }
+    fn props(&self) -> &At {
+        &self.0
+    }
+    fn set_props(&mut self, at: At) {
+        self.0 = at;
+    }
+    fn view(&self) -> Node {
+        let button = |key: &str, shown: bool| {
+            let button = Node::button(key, "Save").with_command(SAVE);
+            shown.then_some(button)
+        };
+        let below = button("below", matches!(self.0, At::Page | At::Both));
+        let above = button("above", matches!(self.0, At::Dialog | At::Both));
+        let info = AccessibilityInfo::new(AccessibilityRole::Dialog).name("Sure?");
+        let dialog = [Node::text_input("in", "")].into_iter().chain(above);
+        let dialog = Node::column("sheet", dialog).with_accessibility(info);
+        let page = [Node::text_input("name", ""), Node::label("heard", self.1.to_string())];
+        Node::column("page", page.into_iter().chain(below).chain([dialog]))
+    }
+    fn update(&mut self, event: Event) {
+        self.1 += u32::from(matches!(event, Event::Command { .. }));
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.command(Command::new(SAVE, "Save").shortcut(Shortcut::ENTER));
+        let find = Shortcut::ctrl(KeyCode::Character('f'));
+        context.command(Command::new(CLOSE, "Find").shortcut(find));
+        self.view()
+    }
+}
+
+// Second pass, C3: Enter ran the page's command under a dialog that asks.
+#[test]
+fn a_page_with_a_dialog_of_its_own_has_enter_where_its_button_is() {
+    for (at, answers) in
+        [(At::Page, false), (At::Dialog, true), (At::Both, true), (At::Nowhere, true)]
+    {
+        let known = ComponentTree::new(Kiosk::new(at)).shortcuts();
+        assert_eq!(known.contains(&Shortcut::ENTER), answers, "{at:?}");
+        for focused in [None, Some("name"), Some("in")] {
+            let mut application = Application::new(Kiosk::new(at), window());
+            // What has the focus in the dialog has the key if nobody takes it.
+            let inside = focused == Some("in");
+            let focused = focused.map(|key| in_each_pane(&application, key)[0]);
+            let mut press = |key, ctrl| {
+                let held = KeyModifiers { ctrl, ..KeyModifiers::default() };
+                let taken = application.handle_shortcut(WindowId::PRIMARY, key, held, focused);
+                (taken, copies(&application).concat())
+            };
+            let heard = u32::from(answers);
+            let enter = press(KeyCode::Enter, false);
+            assert_eq!(enter, (answers || !inside, heard.to_string()), "{at:?}, {focused:?}");
+            // Any other shortcut goes to the page as before.
+            let find = press(KeyCode::Character('f'), true);
+            assert_eq!(find, (true, (heard + 1).to_string()), "{at:?}, {focused:?}");
         }
     }
 }

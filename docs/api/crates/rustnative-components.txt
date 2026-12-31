@@ -694,6 +694,7 @@ impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::Command
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::CommandPalette
 pub struct rustnative_components::widgets::CommandPaletteProps
 pub rustnative_components::widgets::CommandPaletteProps::commands: alloc::vec::Vec<(rustnative_core::command::CommandId, alloc::string::String)>
+pub rustnative_components::widgets::CommandPaletteProps::dismiss: core::option::Option<rustnative_core::command::CommandId>
 pub rustnative_components::widgets::CommandPaletteProps::query: rustnative_core::state::Store<alloc::string::String>
 impl core::clone::Clone for rustnative_components::CommandPaletteProps
 pub fn rustnative_components::CommandPaletteProps::clone(&self) -> Self
@@ -1675,6 +1676,7 @@ impl !core::panic::unwind_safe::RefUnwindSafe for rustnative_components::Command
 impl !core::panic::unwind_safe::UnwindSafe for rustnative_components::CommandPalette
 pub struct rustnative_components::CommandPaletteProps
 pub rustnative_components::CommandPaletteProps::commands: alloc::vec::Vec<(rustnative_core::command::CommandId, alloc::string::String)>
+pub rustnative_components::CommandPaletteProps::dismiss: core::option::Option<rustnative_core::command::CommandId>
 pub rustnative_components::CommandPaletteProps::query: rustnative_core::state::Store<alloc::string::String>
 impl core::clone::Clone for rustnative_components::CommandPaletteProps
 pub fn rustnative_components::CommandPaletteProps::clone(&self) -> Self

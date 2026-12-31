@@ -38,8 +38,16 @@ On Windows, GTK and in the terminal a command's own shortcut that is held down
 runs its command again and again; on Android it runs once for each press.
 Disable a command that sends or deletes while it runs.
 
+The dialog on top answers Enter and Escape alone, wherever the focus is; the last
+one in the tree is on top, and a `CommandPalette` is one too. No command of what
+is under it answers either key, also where the dialog has no use for it, and no
+control there does. A page that shows a dialog of its own making gives the key to
+a command that has its button in it, or has none. Every other shortcut goes by
+the focus, also under a dialog.
+
 Enter confirms a `Dialog`, on every host, unless what it confirms is
-`destructive`: that takes its button. A button, a link, a list of choices or
+`destructive`: that takes its button. Enter then does nothing but at the control
+that has the focus in the dialog: on Cancel it cancels. A button, a link, a list of choices or
 text of several lines that has the focus in the dialog keeps Enter for itself; a
 field of one line, a check box, a radio button, a slider and a read-only text do
 not, also on a host whose own answers it (GTK's check box). Each press answers once: the Enter
@@ -163,7 +171,10 @@ Each form shows the whole names. A bar with more names than fit is a sign to
 have fewer destinations.
 
 `CommandPalette` filters the commands the application declared
-(`palette_matches`) and invokes the one chosen (`C20-3`).
+(`palette_matches`) and invokes the one chosen (`C20-3`). Once something is
+typed, Enter invokes the first that is found and can be used. Escape invokes the
+command that you give as `dismiss`: declare it where you show the palette, and
+take the palette out of the view there.
 
 ## Grids: typed layout data a container owns
 

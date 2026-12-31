@@ -25,7 +25,7 @@ use rustnative_core::i18n::{Date, DateStyle, InvariantLocale, LocaleService, Tim
 use rustnative_core::{
     AccessibilityRole, AccessibilityTree, Command, CommandId, Component, ComponentContext,
     ComponentTree, Event, InputRequest, KeyCode, KeyModifiers, LiveAnnouncements, Locale, Node,
-    NodeId, Rect, Services, Size, Store, VirtualRange, Window, rsx,
+    NodeId, Rect, Services, Shortcut, Size, Store, VirtualRange, Window, rsx,
 };
 use rustnative_headless::{HeadlessApp, Query};
 
@@ -57,13 +57,15 @@ fn stores() -> Stores {
 
 struct Gallery {
     stores: Stores,
+    /// Whether the two dialogs are shown, which have Enter and Escape then.
+    asks: bool,
 }
 
 impl Component for Gallery {
     type Props = ();
     type Message = ();
     fn new((): ()) -> Self {
-        Self { stores: stores() }
+        Self { stores: stores(), asks: true }
     }
     fn props(&self) -> &() {
         &()
@@ -170,6 +172,7 @@ impl Component for Gallery {
             CommandPaletteProps {
                 commands: vec![(SAVE, "Save document".into()), (OK, "Open settings".into())],
                 query: s.palette,
+                dismiss: None,
             },
             CommandPalette::new,
         );
@@ -189,13 +192,19 @@ impl Component for Gallery {
             Chart::new,
         );
         // The palette is a dialog too, and the last one shown is on top.
-        let gallery = [field, save, sizes, list, table, tree, palette, dialog, toast, chart];
+        let dialogs = [palette, dialog].into_iter().filter(|_| self.asks);
+        let before = [field, save, sizes, list, table, tree];
+        let gallery = before.into_iter().chain(dialogs).chain([toast, chart]);
         // The root is as high as the window; a column in it, as its content.
         Node::column("page", [Node::column("gallery", gallery)])
     }
 }
 
 fn launch() -> HeadlessApp {
+    gallery(true)
+}
+
+fn gallery(asks: bool) -> HeadlessApp {
     STORES.with(|slot| {
         *slot.borrow_mut() = Some(Stores {
             name: Store::new("name", "Ada".to_owned()),
@@ -213,7 +222,7 @@ fn launch() -> HeadlessApp {
         Window::new("Gallery", Size::new(900, 2400)),
         Services::default(),
         with_roles(rustnative_core::Theme::default()),
-        || Gallery::new(()),
+        move || Gallery { asks, ..Gallery::new(()) },
     )
 }
 
@@ -472,10 +481,204 @@ fn enter_does_not_confirm_what_destroys() {
     let mut app = asked((true, true));
     app.press(KeyCode::Enter, none);
     assert_eq!(invoked(), []);
+    assert_eq!(text(&app, "presses"), "1", "nor does it press the button under the dialog");
     // Only on the button itself.
     tab_to(&mut app, "confirm");
     app.press(KeyCode::Enter, none);
     assert_eq!(invoked(), [OK]);
+}
+
+/// A page with keys of its own under a dialog that destroys something, and
+/// where it is `searched`, a command palette over that.
+struct Shelf {
+    searched: bool,
+    query: Store<String>,
+}
+
+const CLOSE: CommandId = CommandId::new("test.close-palette");
+const LEAVE: CommandId = CommandId::new("test.leave");
+
+impl Component for Shelf {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { searched: false, query: Store::new("shelf", String::new()) }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("shelf", [])
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::Command { id } = event {
+            INVOKED.with(|invoked| invoked.borrow_mut().push(id));
+            self.searched &= id != CLOSE;
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let escape = Shortcut::new(KeyCode::Escape, KeyModifiers::default());
+        context.command(Command::new(SAVE, "Save").shortcut(Shortcut::ENTER));
+        context.command(Command::new(LEAVE, "Leave").shortcut(escape));
+        for id in [OK, CANCEL, CLOSE] {
+            context.command(Command::new(id, id.name()));
+        }
+        let props = DialogProps {
+            title: "Delete?".into(),
+            confirm: (OK, "Delete".into()),
+            cancel: (CANCEL, "Keep".into()),
+            destructive: true,
+            ..DialogProps::default()
+        };
+        let dialog = context.child_with_props::<Dialog, _>("dialog", props, Dialog::new);
+        let palette = self.searched.then(|| {
+            let props = CommandPaletteProps {
+                commands: vec![(LEAVE, "Leave".into()), (SAVE, "Save document".into())],
+                query: self.query.clone(),
+                dismiss: Some(CLOSE),
+            };
+            context.child_with_props::<CommandPalette, _>("palette", props, CommandPalette::new)
+        });
+        let page = [Node::text_input("name", ""), dialog].into_iter().chain(palette);
+        Node::column("shelf", page)
+    }
+}
+
+/// A [`Shelf`] with the focus in `at`, or nowhere.
+fn shelf(searched: bool, query: &str, at: Option<&str>) -> HeadlessApp {
+    INVOKED.with(|invoked| invoked.borrow_mut().clear());
+    let query = Store::new("shelf", query.to_owned());
+    let mut app = HeadlessApp::launch_with(
+        Window::new("Shelf", Size::new(400, 600)),
+        Services::default(),
+        with_roles(rustnative_core::Theme::default()),
+        move || Shelf { searched, query: query.clone() },
+    );
+    if let Some(at) = at {
+        tab_to(&mut app, at);
+    }
+    app
+}
+
+// Second pass, C3: Enter saved the page under the question whether to delete.
+#[test]
+fn enter_under_a_dialog_that_destroys_reaches_no_command_of_the_page() {
+    let none = KeyModifiers::default();
+    for (at, enter) in [
+        (None, None),
+        (Some("name"), None),
+        (Some("cancel"), Some(CANCEL)),
+        (Some("confirm"), Some(OK)),
+    ] {
+        let mut app = shelf(false, "", at);
+        app.press(KeyCode::Enter, none);
+        assert_eq!(invoked(), Vec::from_iter(enter), "at {at:?}");
+        app.press(KeyCode::Escape, none);
+        assert_eq!(invoked().last(), Some(&CANCEL), "at {at:?}");
+    }
+}
+
+// Second pass, C2: under a palette both keys went to the dialog below it.
+#[test]
+fn a_palette_over_a_dialog_has_enter_and_escape_to_itself() {
+    let none = KeyModifiers::default();
+    // What is typed, and the first that is found.
+    for (typed, found) in [("save", Some(SAVE)), ("e", Some(LEAVE)), ("", None), ("zz", None)] {
+        for at in [None, Some("name"), Some("query"), Some("cancel")] {
+            let mut app = shelf(true, typed, at);
+            app.press(KeyCode::Enter, none);
+            assert_eq!(invoked(), Vec::from_iter(found), "{typed:?} at {at:?}");
+            app.press(KeyCode::Escape, none);
+            assert_eq!(invoked().last(), Some(&CLOSE), "{typed:?} at {at:?}");
+            // With the palette gone, the next one is the dialog's.
+            app.press(KeyCode::Escape, none);
+            assert_eq!(invoked().last(), Some(&CANCEL), "{typed:?} at {at:?}");
+        }
+    }
+}
+
+/// A dialog that shows a tree, and where it is `asked`, one over that.
+struct Chooser {
+    asked: Option<DialogProps>,
+    file: Store<Option<String>>,
+    opened: Store<Option<String>>,
+}
+
+impl Component for Chooser {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { asked: None, file: Store::new("file", None), opened: Store::new("opened", None) }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("chooser", [])
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::Command { id } = event {
+            INVOKED.with(|invoked| invoked.borrow_mut().push(id));
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        for id in [OK, CANCEL] {
+            context.command(Command::new(id, id.name()));
+        }
+        let props = TreeViewProps {
+            label: "Files".into(),
+            items: vec![TreeItem { id: "main".into(), parent: None, label: "main.rs".into() }],
+            selected: self.file.clone(),
+            activated: self.opened.clone(),
+        };
+        let tree = context.child_with_props::<TreeView, _>("tree", props, TreeView::new);
+        let lower = Node::column("lower", [tree]).with_accessibility(
+            rustnative_core::AccessibilityInfo::new(AccessibilityRole::Dialog).name("Open"),
+        );
+        let upper = self
+            .asked
+            .clone()
+            .map(|props| context.child_with_props::<Dialog, _>("upper", props, Dialog::new));
+        Node::column("chooser", [lower].into_iter().chain(upper))
+    }
+}
+
+// Second pass, C2: the row of a dialog under another one was opened by the
+// Enter that the one on top has.
+#[test]
+fn enter_opens_no_item_of_a_tree_in_the_lower_of_two_dialogs() {
+    let ask = |destructive| DialogProps {
+        title: "Replace?".into(),
+        confirm: (OK, "Replace".into()),
+        cancel: (CANCEL, "Keep".into()),
+        destructive,
+        ..DialogProps::default()
+    };
+    for (asked, enter, open) in [
+        (None, None, Some("main")),
+        (Some(ask(true)), None, None),
+        (Some(ask(false)), Some(OK), None),
+    ] {
+        INVOKED.with(|invoked| invoked.borrow_mut().clear());
+        let (file, opened) = (Store::new("file", None), Store::new("opened", None));
+        let stores = (file.clone(), opened.clone());
+        let over = asked.is_some();
+        let mut app = HeadlessApp::launch_with(
+            Window::new("Chooser", Size::new(400, 600)),
+            Services::default(),
+            with_roles(rustnative_core::Theme::default()),
+            move || {
+                let (file, opened) = stores.clone();
+                Chooser { asked: asked.clone(), file, opened }
+            },
+        );
+        tab_to(&mut app, "node-main");
+        app.press(KeyCode::Enter, KeyModifiers::default());
+        assert_eq!(opened.get().as_deref(), open, "{enter:?}, a dialog over it: {over}");
+        assert_eq!(invoked(), Vec::from_iter(enter), "a dialog over it: {over}");
+    }
 }
 
 #[test]
@@ -1222,7 +1425,7 @@ fn placed(app: &HeadlessApp, node: &str) -> (Option<u32>, Option<(u32, u32)>, Op
 
 #[test]
 fn a_tree_tells_which_item_was_chosen_and_where_it_is() {
-    let mut app = launch();
+    let mut app = gallery(false);
     let Stores { file, opened, .. } = stores();
     assert_eq!(placed(&app, "node-src"), (Some(1), Some((1, 1)), Some(false)));
     press_in(&mut app, "tree", KeyCode::ArrowDown);
@@ -1340,7 +1543,7 @@ fn a_choice_of_the_application_takes_no_keyboard_that_is_elsewhere() {
 /// is told before the row is clicked by it.
 #[test]
 fn enter_opens_the_item_of_a_tree_that_the_arrows_reached_and_no_other() {
-    let mut app = launch();
+    let mut app = gallery(false);
     let Stores { file, opened, .. } = stores();
     let none = KeyModifiers::default();
     app.click(&Query::key("node-src")).unwrap();

@@ -1725,6 +1725,34 @@ impl ComponentTree {
         around.max().is_some_and(|innermost| Some(innermost) != on_top)
     }
 
+    /// The dialog on top, where `shortcut` is one of the two that a layer
+    /// answers alone: Enter and Escape.
+    fn layer_of(&self, shortcut: Shortcut) -> Option<&[usize]> {
+        let none = crate::event::KeyModifiers::default();
+        let escape = Shortcut::new(crate::event::KeyCode::Escape, none);
+        [Shortcut::ENTER, escape].contains(&shortcut).then(|| self.dialog_on_top())?
+    }
+
+    /// Whether what `component` gives or declares for command `id` is a part
+    /// of `layer`: the component is in it, or it shows the dialog itself and
+    /// has no control of the command that is elsewhere alone.
+    fn is_of(
+        &self,
+        component: ComponentId,
+        id: crate::command::CommandId,
+        layer: Option<&[usize]>,
+    ) -> bool {
+        let Some(layer) = layer else { return true };
+        let own = || {
+            let shows = self.dialogs.get(&component);
+            let controls = self.binders.get(&component).into_iter().flatten();
+            let mut controls = controls.filter(|(of, _)| *of == id).peekable();
+            shows.is_some_and(|dialogs| dialogs.iter().any(|dialog| dialog == layer))
+                && (controls.peek().is_none() || controls.any(|(_, path)| path.starts_with(layer)))
+        };
+        self.is_in(component, Some(layer)) || own()
+    }
+
     /// Says in a development run, once, that a key does nothing as nobody
     /// declares the command that `binders` give it.
     fn say_undeclared(
@@ -1812,23 +1840,28 @@ impl ComponentTree {
     ) -> bool {
         let KeyWindow { menu, covered, repeated } = window;
         let chain = self.focus_chain(focused);
-        let offered = |declarer, id| {
+        let shortcut = Shortcut::new(key, modifiers);
+        let layer = self.layer_of(shortcut);
+        let usable = |declarer, id| {
             let nodes = self.usable_controls(|of| of == id).get(&(declarer, id)).copied();
             let items = menu.and_then(|menu| menu.offers(id));
             nodes.max(items).is_none_or(|usable| usable && !covered)
         };
+        // A command that a dialog's button invokes is most often declared
+        // under it; a key of its own is a part of where it is declared.
+        let offered = |declarer, id| self.is_of(declarer, id, layer) && usable(declarer, id);
         let top = self.dialog_on_top();
         // What the key a binder gives does: `None`, if that is nothing.
         let own = |found| (None, Some(found));
         let bound = |binder: &ComponentId| {
             let given = self.commands.bound_by(*binder).iter();
-            let mut given = given.filter(|(_, shortcut)| shortcut.matches(key, modifiers));
+            let given = given.filter(|(_, shortcut)| shortcut.matches(key, modifiers));
             if self.is_under(*binder, top) {
                 return None;
             }
+            let mut given = given.filter(|(id, _)| self.is_of(*binder, *id, layer));
             let answer = given.clone().find_map(|(id, _)| {
-                let declarer =
-                    self.bound_declarer(*binder, *id, |declarer| offered(declarer, *id))?;
+                let declarer = self.bound_declarer(*binder, *id, |of| usable(of, *id))?;
                 Some((declarer, *id))
             });
             // What is under a dialog does not get the key of a button that
@@ -1859,7 +1892,7 @@ impl ComponentTree {
             // The control the person is at does what Enter does there, once
             // for each press if it is a button: in the dialog on top, also one
             // that it was given to show.
-            let enter = Shortcut::new(key, modifiers) == Shortcut::ENTER;
+            let enter = shortcut == Shortcut::ENTER;
             let around = match (self.root_view.as_ref(), top) {
                 (Some(view), Some(dialog)) if self.is_at(binder, top) => node_at(view, dialog),
                 (view, _) => view.filter(|_| chain.contains(&binder)),
@@ -1873,10 +1906,17 @@ impl ComponentTree {
             }
         }
         let Some((_, answer)) = found else {
+            // The dialog on top leaves it to what has the focus in it. What is
+            // under it does not get it.
+            let around = self.root_view.as_ref().zip(layer);
+            let around = around.and_then(|(view, layer)| node_at(view, layer));
+            let kept = around.is_some_and(|dialog| {
+                focused.is_none_or(|focused| path_to(dialog, focused).is_none())
+            });
             if crate::dev::is_dev() {
                 self.say_undeclared(&binders, key, modifiers);
             }
-            return false;
+            return kept;
         };
         if let Some((declarer, id)) = answer {
             self.deliver_to_declarer(declarer, &Event::Command { id });
@@ -1901,6 +1941,7 @@ impl ComponentTree {
                 let invokes = || self.bound_declarer(binder, *id, |_| true).is_some();
                 let declared = self.commands.resolve(*id, &[]).is_some();
                 if declared
+                    && self.is_of(binder, *id, self.layer_of(*shortcut))
                     && !shortcuts.contains(shortcut)
                     && (self.is_at(binder, top) || invokes())
                 {
@@ -1943,10 +1984,13 @@ impl ComponentTree {
         let declared = self.commands.declarations().filter_map(|(declarer, command)| {
             let answers = command.is_enabled() && offered(declarer, command.id());
             let shortcut = command.shortcut_key().filter(|_| answers)?;
-            reached(declarer, shortcut).then_some(shortcut)
+            let layer = self.layer_of(shortcut);
+            (self.is_of(declarer, command.id(), layer) && reached(declarer, shortcut))
+                .then_some(shortcut)
         });
-        let bound = given.iter().filter_map(|(binder, _, shortcut, answers)| {
-            (*answers && reached(*binder, *shortcut)).then_some(*shortcut)
+        let bound = given.iter().filter_map(|(binder, id, shortcut, answers)| {
+            let of = self.is_of(*binder, *id, self.layer_of(*shortcut));
+            (*answers && of && reached(*binder, *shortcut)).then_some(*shortcut)
         });
         let mut shortcuts = Vec::new();
         for shortcut in declared.chain(bound) {

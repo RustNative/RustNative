@@ -507,15 +507,17 @@ fn enter_is_kept_by_a_control_in_a_browser_as_core_says() {
     page.goto(&origin).unwrap();
     let runtime = rustnative_web::runtime::runtime_url("/app/_rn/");
     let live = format!("(await import('{runtime}')).islands[0]");
-    let given = |count: usize| {
-        page.wait_until(&format!("(async () => {live}?.given?.length === {count})()"), WAIT)
-            .unwrap();
+    let given = |ctrl: bool| {
+        let one = format!(
+            "(async () => {{ const given = {live}?.given ?? []; return given.length === 1 && given[0][1].ctrl === {ctrl}; }})()"
+        );
+        page.wait_until(&one, WAIT).unwrap();
     };
     let says = |key: &str, text: &str| {
         let is = format!("document.querySelector('[id$={key}]').textContent === '{text}'");
         page.wait_until(&is, WAIT).unwrap();
     };
-    given(1);
+    given(false);
     page.focus("button[id$=go]").unwrap();
     page.press("Enter").unwrap();
     says("clicks", "1");
@@ -527,7 +529,8 @@ fn enter_is_kept_by_a_control_in_a_browser_as_core_says() {
     says("heard", "test.rename test.rename");
 
     page.click("#i0-write").unwrap();
-    given(2);
+    // The Enter of the page under it is not given any more.
+    given(true);
     page.focus("textarea[id$=lines]").unwrap();
     page.press_with("Enter", CTRL).unwrap();
     says("heard", "test.rename test.rename test.leave");

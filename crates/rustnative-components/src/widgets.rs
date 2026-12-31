@@ -29,6 +29,12 @@ use crate::behaviour::{ListSelection, Outcome, TreeItem, TreeNav};
 use crate::idioms::{IDIOMS, Idioms, STRINGS, Strings, fill};
 use crate::keyboard::Keyboard;
 
+/// Escape alone, which closes a dialog.
+const ESCAPE: rustnative_core::Shortcut = rustnative_core::Shortcut::new(
+    KeyCode::Escape,
+    rustnative_core::KeyModifiers { shift: false, ctrl: false, alt: false, meta: false },
+);
+
 /// Whether the layout `context` renders in goes from right to left.
 fn is_rtl<M: Send + 'static>(context: &mut ComponentContext<'_, M>) -> bool {
     context.env(&keys::LAYOUT_DIRECTION) == LayoutDirection::Rtl
@@ -708,11 +714,7 @@ impl Component for Dialog {
         if self.idioms.escape_dismisses {
             // Bound, not declared: the dialog does not perform the command,
             // and would keep it from the component that does.
-            let escape = rustnative_core::Shortcut::new(
-                KeyCode::Escape,
-                rustnative_core::KeyModifiers::default(),
-            );
-            context.bind_shortcut(self.props.cancel.0, escape);
+            context.bind_shortcut(self.props.cancel.0, ESCAPE);
         }
         if !self.props.destructive {
             context.bind_shortcut(self.props.confirm.0, rustnative_core::Shortcut::ENTER);
@@ -1664,16 +1666,21 @@ pub struct CommandPaletteProps {
     pub commands: Vec<(CommandId, String)>,
     /// The bound query.
     pub query: Store<String>,
+    /// The command that closes it, which Escape invokes. Without one Escape
+    /// does nothing while the palette is on top.
+    pub dismiss: Option<CommandId>,
 }
 
 impl Default for CommandPaletteProps {
     fn default() -> Self {
-        Self { commands: Vec::new(), query: store("palette", String::new()) }
+        Self { commands: Vec::new(), query: store("palette", String::new()), dismiss: None }
     }
 }
 
 /// A searchable list of commands (`C20-3`): typing filters by name, and
-/// choosing one invokes it.
+/// choosing one invokes it, as Enter in the field does with the first that is
+/// found and can be used. It is a dialog: over another, Enter and Escape are
+/// the palette's alone.
 #[derive(Debug)]
 pub struct CommandPalette {
     props: CommandPaletteProps,
@@ -1715,6 +1722,15 @@ impl Component for CommandPalette {
         let strings = context.env(&STRINGS);
         let query = context.select(&self.props.query, String::clone);
         let matches = palette_matches(&self.props.commands, &query);
+        if let Some(dismiss) = self.props.dismiss.filter(|_| context.env(&IDIOMS).escape_dismisses)
+        {
+            context.bind_shortcut(dismiss, ESCAPE);
+        }
+        // The first of them that can be used now. With nothing typed none is
+        // meant.
+        for index in matches.iter().filter(|_| !query.trim().is_empty()) {
+            context.bind_shortcut(self.props.commands[*index].0, rustnative_core::Shortcut::ENTER);
+        }
         let results = matches.iter().map(|index| {
             let (command, name) = &self.props.commands[*index];
             Node::button(format!("command-{index}"), name.clone()).with_command(*command)

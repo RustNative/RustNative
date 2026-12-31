@@ -49,8 +49,12 @@
 //!
 //! That is about keys that are given. A shortcut that a component declares goes
 //! by the focus, then by the order in the tree, also where the component is a
-//! dialog. So a dialog that is to have Escape wherever the focus is gives it
-//! with `bind_shortcut`, to a command of its own as to another's.
+//! dialog. But Enter and Escape, each alone, are the keys that answer a dialog:
+//! while one is shown, only what is in the dialog on top answers them, given or
+//! declared, or the component that shows it as a node of its own, with a command
+//! that has a control in it or none at all. If nothing there takes the key, it is
+//! that of the control with the focus in the dialog, and under it the key does
+//! nothing.
 //!
 //! A key that is given answers once for each press: while it is held on, it
 //! goes nowhere, so that the Enter that opened a dialog does not confirm it

@@ -297,6 +297,14 @@ The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
 - **A key that a dialog gives a command** (`bind_shortcut`) counts for the dialog
   on top alone. While that command is disabled the key does nothing, also in the
   page under the dialog.
+- **Enter and Escape are the dialog's on top**, also where it gives them to
+  nothing: a page's own command with one of the two keys does not answer under a
+  dialog, nor does a button there that has the focus. Under a `destructive` dialog
+  Enter ran the page's command before. If a page's key is to work in a dialog that
+  it shows, put the command's button in the dialog.
+- **`CommandPaletteProps` has `dismiss`**, the command that Escape invokes: without
+  one Escape does nothing while the palette is shown. Enter invokes the first
+  command that is found.
 - **Of several commands with one shortcut** the one declared nearest the focus
   gets the key. Where the focus does not decide between components that declare
   one command, the first on the page answers, also when it gives content it was
