@@ -150,6 +150,7 @@ pub const PARTS: &[Part] = &[
                     Code("FieldValue for"),
                     Code("IntoChildren for"),
                     Beside("Handler<…> for", "rustnative_server"),
+                    Code("LiveRoute for"),
                     Beside("Channel for", "rustnative_sync"),
                     Beside("Presence for", "rustnative_sync"),
                 ],

@@ -988,8 +988,10 @@ impl<A: LiveApp> LiveServer<A> {
 }
 
 /// A live part of a page, served to whoever gets the page.
+///
+/// Sealed: a guarded route has it, and the guard is what says who is let in.
 #[cfg(feature = "server")]
-pub trait LiveRoute: Sized {
+pub trait LiveRoute: sealed::Sealed + Sized {
     /// Serves `server`'s sessions to the live part `name` of the pages of this
     /// route (`rustnative_web::live::LiveProps::here`), at the page's own
     /// address: the application's middleware and the route's own guard say who
@@ -1022,6 +1024,12 @@ pub trait LiveRoute: Sized {
         name: &str,
         server: &Arc<LiveServer<impl LiveApp>>,
     ) -> Self;
+}
+
+#[cfg(feature = "server")]
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for rustnative_server::MethodRouter<rustnative_server::Guarded> {}
 }
 
 #[cfg(feature = "server")]
@@ -1518,8 +1526,13 @@ pub use rustnative_server::LiveImages;
 
 /// Without the `server` feature there is no application to serve images, so
 /// a frame carries them.
+///
+/// With the feature it is another type, which has values. So no other crate
+/// may take it for empty: that would stop compiling once anything in the build
+/// turns the feature on.
 #[cfg(not(feature = "server"))]
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum LiveImages {}
 
 /// How the browser on one connection gets the tree.

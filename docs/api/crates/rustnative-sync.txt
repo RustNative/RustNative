@@ -1249,7 +1249,7 @@ pub trait rustnative_sync::live::LiveApp: core::marker::Send + core::marker::Syn
 pub type rustnative_sync::live::LiveApp::Root: rustnative_core::component::Component
 pub fn rustnative_sync::live::LiveApp::handoff(&self, &serde_json::value::Value) -> core::option::Option<serde_json::value::Value>
 pub fn rustnative_sync::live::LiveApp::root(&self, core::option::Option<serde_json::value::Value>) -> Self::Root
-pub trait rustnative_sync::live::LiveRoute: core::marker::Sized
+pub trait rustnative_sync::live::LiveRoute: rustnative_sync::live::sealed::Sealed + core::marker::Sized
 pub fn rustnative_sync::live::LiveRoute::live<P: core::clone::Clone + serde_core::ser::Serialize + core::marker::Send + core::marker::Sync + 'static>(self, &str, &alloc::rcs::arc::Arc<rustnative_sync::live::LiveServer<impl rustnative_sync::live::LiveApp>>) -> Self
 impl rustnative_sync::live::LiveRoute for rustnative_server::handler::MethodRouter<rustnative_server::handler::Guarded>
 pub fn rustnative_server::handler::MethodRouter<rustnative_server::handler::Guarded>::live<P: core::clone::Clone + serde_core::ser::Serialize + core::marker::Send + core::marker::Sync + 'static>(self, &str, &alloc::rcs::arc::Arc<rustnative_sync::live::LiveServer<impl rustnative_sync::live::LiveApp>>) -> Self

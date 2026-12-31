@@ -173,9 +173,9 @@ as before.
 | web | `Strategy`, `capability::PermissionState`, `capability::SocketEvent`, `client::StateError`, `dom::Child`, `mappers::MapperMode`, `mappers::MapperTarget` |
 | web-testing | `Error` |
 | server | `Body`, `db::DbError`, `deferred::Claim`, `deploy::Target`, `jobs::ScheduleError` |
-| sync | `Access`, `ConflictPolicy`, `PullReply`, `SyncError`, `Wrote`, `bus::Refused`, `device::DevicePolicy`, `live::RenderMode` |
+| sync | `Access`, `ConflictPolicy`, `PullReply`, `SyncError`, `Wrote`, `bus::Refused`, `device::DevicePolicy`, `live::LiveImages` (without the feature `server`), `live::RenderMode` |
 | durable | `RemoteState`, `Status`, `WorkerEvent`, `WorkflowError` |
-| observe | `Level`, `SpanKind` |
+| observe | `Level`, `SpanKind`, `server::Caller` |
 | update | `Decision`, `UpdateError` |
 | headless | `QueryError` |
 | tui | `ColorDepth`, `Signal`, `services::UrlOpener` |
@@ -196,6 +196,8 @@ implement them any more:
 - data: `FieldValue`
 - server: `Handler`; write an `async fn` of extractors, as before
 - sync: `Channel`, `Presence`; use `LocalHub`, as before
+- sync, with the feature `server`: `live::LiveRoute`; call `live` on a guarded route, as
+  before
 
 ### An answer that says that there is none
 

@@ -11,6 +11,7 @@ use crate::trace::{ActiveSpan, SpanContext, SpanKind, Tracer};
 
 /// Whose `traceparent` header a server believes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Caller {
     /// Every request comes from the application's own clients or services,
     /// and continues the trace it names.

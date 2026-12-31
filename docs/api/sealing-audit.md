@@ -235,7 +235,6 @@ supertrait, then remove its row (`--update`).
 | `rustnative_sync::device::Reported` | enum | exhaustive | closed: one or the other, there is no third |
 | `rustnative_sync::live::ClientFrame` | enum | exhaustive | a wire format, read and written in full; the wire tests list each case, and the compiler tells them of a new one |
 | `rustnative_sync::live::LiveApp` | trait | open | an application's own code implements it |
-| `rustnative_sync::live::LiveImages` | enum | exhaustive | has no case and never will: it stands for a type of the `server` feature |
 | `rustnative_sync::live::ServerFrame` | enum | exhaustive | a wire format, read and written in full; the wire tests list each case, and the compiler tells them of a new one |
 | `rustnative_sync::live::WireComposition` | enum | exhaustive | a wire format, read and written in full; the wire tests list each case, and the compiler tells them of a new one |
 | `rustnative_sync::live::WireEvent` | enum | exhaustive | a wire format, read and written in full; the wire tests list each case, and the compiler tells them of a new one |

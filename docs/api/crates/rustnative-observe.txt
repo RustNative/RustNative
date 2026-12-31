@@ -224,7 +224,7 @@ pub const rustnative_observe::metrics::MAX_SERIES: usize
 pub const rustnative_observe::metrics::OVERFLOW: rustnative_observe::metrics::Label
 pub type rustnative_observe::metrics::Label = (&'static str, &'static str)
 pub mod rustnative_observe::server
-pub enum rustnative_observe::server::Caller
+#[non_exhaustive] pub enum rustnative_observe::server::Caller
 pub rustnative_observe::server::Caller::Trusted
 pub rustnative_observe::server::Caller::Untrusted
 impl core::clone::Clone for rustnative_observe::server::Caller
