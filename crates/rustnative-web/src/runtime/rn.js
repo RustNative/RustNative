@@ -3203,20 +3203,20 @@ export class Host {
     this.window();
     // A virtual element (a chart's bar) that declares actions: assistive
     // technology, or the keyboard, activating it sends the action it asks
-    // for.
-    /** @param {any} element @param {string[]} preferred */
-    const act = (element, preferred) => {
+    // for. Not `again`, as its key is held down.
+    /** @param {any} element @param {string[]} preferred @param {boolean} [again] */
+    const act = (element, preferred, again) => {
       const declared = element.getAttribute("data-actions").split(" ");
       const action = preferred.find((/** @type {string} */ name) => declared.includes(name));
       const name = element.getAttribute("data-element");
       const at = name.lastIndexOf("~");
-      if (action) this.say("AccessibilityAction", name.slice(0, at), { element: name.slice(at + 1), action });
+      if (action && !again) this.say("AccessibilityAction", name.slice(0, at), { element: name.slice(at + 1), action });
       return Boolean(action);
     };
     /** @param {any} target */
     const virtualOf = (target) => target.closest?.("[data-element][data-actions]");
-    /** @param {HTMLElement} element */
-    const activate = (element) => act(element, ["invoke", "toggle", "select", element.getAttribute("aria-expanded") === "true" ? "collapse" : "expand"]);
+    /** @param {HTMLElement} element @param {boolean} [again] */
+    const activate = (element, again) => act(element, ["invoke", "toggle", "select", element.getAttribute("aria-expanded") === "true" ? "collapse" : "expand"], again);
     this.on("click", (/** @type {Event} */ event) => {
       const virtual = virtualOf(event.target);
       if (virtual) { activate(virtual); return; }
@@ -3328,11 +3328,14 @@ export class Host {
     });
     const down = this.key("KeyDown");
     this.on("keydown", (/** @type {any} */ event) => {
-      const virtual = virtualOf(event.target);
-      const handled = virtual && (event.key === "Enter" || event.key === " " ? activate(virtual)
-        : event.key === "ArrowUp" || event.key === "ArrowRight" ? act(virtual, ["increment"])
-        : event.key === "ArrowDown" || event.key === "ArrowLeft" ? act(virtual, ["decrement"])
-        : false);
+      const { key, repeat, target } = event;
+      const virtual = virtualOf(target);
+      // Held down, what Enter and Space press is pressed once, as on every
+      // host; by itself a browser presses a button again with each repeat of
+      // Enter. (Space presses it as it is released.)
+      if (repeat && key === "Enter" && target.matches("button,a,select")) event.preventDefault();
+      const handled = virtual && (key === "Enter" || key === " " ? activate(virtual, repeat)
+        : /^Arrow/.test(key) && act(virtual, [/[UR]/.test(key) ? "increment" : "decrement"]));
       // The component's key scrolls nothing.
       if (event.row = handled || rowKey(event)) event.preventDefault();
       if (!handled) { down(event); along(event); }

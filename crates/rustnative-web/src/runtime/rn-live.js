@@ -405,10 +405,9 @@ export default (rn) => {
         }
         if (this.given?.some(is)) {
           // As core's `enter_of`: a control in the dialog on top, or in a page
-          // without one, that answers Enter keeps it, a button once for each
-          // press. And a key that is held on answers no dialog.
-          const once = from.repeat && at.matches("button,a,select");
-          if (top && !once && !at.matches("input:not([type=date],[role=combobox]),textarea[readonly]")) return true;
+          // without one, that answers Enter keeps it. (Held on it presses no
+          // button: `Host.listen`.) And a key that is held on answers no dialog.
+          if (top && !at.matches("input:not([type=date],[role=combobox]),textarea[readonly]")) return true;
           if (from.repeat) return from.preventDefault();
         }
         from.preventDefault();

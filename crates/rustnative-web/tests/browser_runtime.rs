@@ -50,6 +50,13 @@ const ACT_MODULE: &str = r#"export default (rn) => ({
   view: () => rn.button("act", "Act"),
 });"#;
 
+/// An island that shows a button, a link and a label, and records the events it gets.
+const PRESSED: &str = r#"export default (rn) => ({
+  name: "pressed", shape: "a", message: null, init: null,
+  update(state, event) { (globalThis.events ??= []).push(event); },
+  view: () => rn.column("root", [rn.button("send", "Send"), rn.control("more", { Link: { text: "More" } }), rn.label("bar", "Bar")]),
+});"#;
+
 struct Site {
     server: StaticServer,
     browser: Browser,
@@ -186,6 +193,60 @@ fn a_key_an_input_method_is_composing_with_is_not_the_islands() {
     assert_eq!(press("isComposing: true"), 0);
     assert_eq!(press("keyCode: 229"), 0, "Safari's, after the composition ended");
     assert_eq!(press("keyCode: 65"), 1);
+}
+
+// Found with `repeated` (second pass over the hosts, 7): a browser presses a
+// button again with each repeat of an Enter that is held down.
+#[test]
+fn a_held_enter_or_space_presses_once_in_a_browser() {
+    let Some(site) = Site::start_with(
+        "a_held_enter_or_space_presses_once_in_a_browser",
+        &["Input.dispatchKeyEvent"],
+    ) else {
+        return;
+    };
+    site.server.set("/pressed.js", Response::ok("text/javascript", PRESSED));
+    let island = json!({
+        "i": 0, "kind": "client", "name": "pressed", "m": "/pressed.js", "fresh": true, "s": {},
+    });
+    site.page("/", "", &[island]);
+    let page = site.open("/");
+    // The label as the runtime shows a part of a drawing that can be pressed.
+    page.eval(
+        "Object.entries({ tabindex: 0, 'data-element': 'chart~bar', 'data-actions': 'invoke' })\
+         .forEach(([name, value]) => document.getElementById('i0-bar').setAttribute(name, value))",
+    )
+    .unwrap();
+    let hold = |target: &str, enter: bool| {
+        page.focus(target).unwrap();
+        let (key, code, number, text) =
+            if enter { ("Enter", "Enter", 13, "\r") } else { (" ", "Space", 32, " ") };
+        let send = |kind: &str, repeats: bool| {
+            let mut event = json!({
+                "type": kind, "key": key, "code": code, "windowsVirtualKeyCode": number,
+                "autoRepeat": repeats,
+            });
+            if kind == "keyDown" {
+                event["text"] = json!(text);
+            }
+            page.call("Input.dispatchKeyEvent", event).unwrap();
+        };
+        for repeats in [false, true, true, true] {
+            send("keyDown", repeats);
+        }
+        send("keyUp", false);
+        let heard = events(&page);
+        let repeated: Vec<Value> =
+            of_type(&heard, "KeyDown").iter().map(|event| event["repeated"].clone()).collect();
+        let presses = ["Click", "AccessibilityAction"].map(|kind| of_type(&heard, kind).len());
+        (presses, repeated)
+    };
+    let told = vec![json!(false), json!(true), json!(true), json!(true)];
+    assert_eq!(hold("#i0-send", true), ([1, 0], told.clone()), "Enter at a button");
+    assert_eq!(hold("#i0-send", false), ([1, 0], told.clone()), "Space at a button");
+    assert_eq!(hold("#i0-more", true), ([1, 0], told), "Enter at a link");
+    assert_eq!(hold("#i0-bar", true), ([0, 1], Vec::new()), "Enter in a drawing");
+    assert_eq!(hold("#i0-bar", false), ([0, 1], Vec::new()), "Space in a drawing");
 }
 
 // L7-F31
