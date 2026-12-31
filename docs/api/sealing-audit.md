@@ -195,19 +195,17 @@ supertrait, then remove its row (`--update`).
 | `rustnative_markup::ast::ElseBranch` | enum | exhaustive | matched in full by our own crates: the command line walks the markup, and one left out would silently be skipped |
 | `rustnative_observe::Exporter` | trait | pending |  |
 | `rustnative_observe::export::Exporter` | trait | pending |  |
-| `rustnative_server::FromRequest` | trait | pending |  |
-| `rustnative_server::Handler` | trait | pending |  |
-| `rustnative_server::IntoResponse` | trait | pending |  |
-| `rustnative_server::auth::Policy` | trait | pending |  |
-| `rustnative_server::auth::passkey::ChallengeStore` | trait | pending |  |
-| `rustnative_server::auth::session::EndedSessions` | trait | pending |  |
-| `rustnative_server::deferred::DeferredStore` | trait | pending |  |
+| `rustnative_server::FromRequest` | trait | open | an application's own code implements it |
+| `rustnative_server::IntoResponse` | trait | open | an application's own code implements it |
+| `rustnative_server::auth::Policy` | trait | open | an application's own code implements it |
+| `rustnative_server::auth::passkey::ChallengeStore` | trait | open | a link, store or transport an application may bring its own of |
+| `rustnative_server::auth::session::EndedSessions` | trait | open | a link, store or transport an application may bring its own of |
+| `rustnative_server::deferred::DeferredStore` | trait | open | a link, store or transport an application may bring its own of |
 | `rustnative_server::deferred::Outcome` | enum | exhaustive | matched in full by our own crates: a store must do each, and there is no right thing for one it does not know |
-| `rustnative_server::deploy::DeploymentAdapter` | trait | pending |  |
-| `rustnative_server::handler::Handler` | trait | pending |  |
-| `rustnative_server::jobs::Job` | trait | pending |  |
-| `rustnative_server::request::FromRequest` | trait | pending |  |
-| `rustnative_server::response::IntoResponse` | trait | pending |  |
+| `rustnative_server::deploy::DeploymentAdapter` | trait | open | the contract a hosted engine, or another target, would implement |
+| `rustnative_server::jobs::Job` | trait | open | an application's own code implements it |
+| `rustnative_server::request::FromRequest` | trait | open | an application's own code implements it |
+| `rustnative_server::response::IntoResponse` | trait | open | an application's own code implements it |
 | `rustnative_server::serverless::path::ActorPath` | enum | exhaustive | matched in full by our own crates: two hosts decide by it whether a request reaches an actor |
 | `rustnative_style::Direction` | enum | exhaustive | closed: one or the other, there is no third |
 | `rustnative_style::Pointer` | enum | exhaustive | matched in full by our own crates: the resolver judges by it which declarations hold, and one left out would silently never hold |

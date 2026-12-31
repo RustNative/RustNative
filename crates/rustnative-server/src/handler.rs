@@ -32,14 +32,31 @@ pub type BoxFuture = Pin<Box<dyn Future<Output = Response> + Send>>;
 /// A handler with its extractors erased.
 pub(crate) type Erased = Arc<dyn Fn(RequestContext) -> BoxFuture + Send + Sync>;
 
+mod sealed {
+    /// What [`super::Handler`] is implemented for.
+    pub trait Sealed<Args> {}
+}
+
 /// An `async fn` taking extractors `Args` and returning a response.
-pub trait Handler<Args>: Clone + Send + Sync + 'static {
+///
+/// Sealed: write such a function. What it takes is open
+/// ([`FromRequest`]), and so is what it returns ([`IntoResponse`]).
+pub trait Handler<Args>: sealed::Sealed<Args> + Clone + Send + Sync + 'static {
     /// Answers `request`.
     fn call(&self, request: RequestContext) -> BoxFuture;
 }
 
 macro_rules! handler {
     ($($arg:ident),*) => {
+        impl<F, Fut, R, $($arg,)*> sealed::Sealed<($($arg,)*)> for F
+        where
+            F: Fn($($arg),*) -> Fut + Clone + Send + Sync + 'static,
+            Fut: Future<Output = R> + Send + 'static,
+            R: IntoResponse,
+            $($arg: FromRequest + Send + 'static,)*
+        {
+        }
+
         impl<F, Fut, R, $($arg,)*> Handler<($($arg,)*)> for F
         where
             F: Fn($($arg),*) -> Fut + Clone + Send + Sync + 'static,
