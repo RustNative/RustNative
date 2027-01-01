@@ -368,59 +368,50 @@ mod tests {
                 // while this one serves.
                 let id = app_id.clone();
                 let second = std::thread::spawn(move || {
-                    let context = glib::MainContext::new();
-                    context
-                        .with_thread_default(|| {
-                            // A connection of its own, as another process has.
-                            let address = gio::dbus_address_get_for_bus_sync(
-                                gio::BusType::Session,
-                                gio::Cancellable::NONE,
-                            )
-                            .expect("the session bus address");
-                            let connection = gio::DBusConnection::for_address_sync(
-                                &address,
-                                gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
-                                    | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
-                                None,
-                                gio::Cancellable::NONE,
-                            )
-                            .expect("a second connection");
-                            // Review A11: a name can change hands between the
-                            // check and the call, a connection cannot.
-                            let addressed =
-                                std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-                            let log = std::sync::Arc::clone(&addressed);
-                            connection.add_filter(crate::gtk::callbacks::callback!(
-                                @unbound "test message filter",
-                                None,
-                                || None,
-                                move |_, message, incoming| {
-                                    let ours = !incoming
-                                        && message.interface().is_some_and(|on| on == INTERFACE);
-                                    if let (true, Some(to)) = (ours, message.destination()) {
-                                        log.lock().expect("the log").push(to.to_string());
-                                    }
-                                    Some(message.clone())
+                    crate::gtk::callbacks::on_own_context(|_| {
+                        // A connection of its own, as another process has.
+                        let address = gio::dbus_address_get_for_bus_sync(
+                            gio::BusType::Session,
+                            gio::Cancellable::NONE,
+                        )
+                        .expect("the session bus address");
+                        let connection = gio::DBusConnection::for_address_sync(
+                            &address,
+                            gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+                                | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+                            None,
+                            gio::Cancellable::NONE,
+                        )
+                        .expect("a second connection");
+                        // Review A11: a name can change hands between the
+                        // check and the call, a connection cannot.
+                        let addressed =
+                            std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+                        let log = std::sync::Arc::clone(&addressed);
+                        connection.add_filter(crate::gtk::callbacks::callback!(
+                            @unbound "test message filter",
+                            None,
+                            || None,
+                            move |_, message, incoming| {
+                                let ours = !incoming
+                                    && message.interface().is_some_and(|on| on == INTERFACE);
+                                if let (true, Some(to)) = (ours, message.destination()) {
+                                    log.lock().expect("the log").push(to.to_string());
                                 }
-                            ));
-                            let claimed =
-                                matches!(claim_on(&connection, &id, |_| {}), Claim::AlreadyRunning);
-                            let opened = forward_on(
-                                &connection,
-                                &id,
-                                Some("notes://open/7"),
-                                Some("token-1"),
-                            );
-                            let activated = forward_on(&connection, &id, None, None);
-                            let addressed = addressed.lock().expect("the log").clone();
-                            assert_eq!(addressed.len(), 2, "{addressed:?}");
-                            assert!(
-                                addressed.iter().all(|to| to.starts_with(':')),
-                                "{addressed:?}"
-                            );
-                            (claimed, opened, activated)
-                        })
-                        .expect("a free context")
+                                Some(message.clone())
+                            }
+                        ));
+                        let claimed =
+                            matches!(claim_on(&connection, &id, |_| {}), Claim::AlreadyRunning);
+                        let opened =
+                            forward_on(&connection, &id, Some("notes://open/7"), Some("token-1"));
+                        let activated = forward_on(&connection, &id, None, None);
+                        let addressed = addressed.lock().expect("the log").clone();
+                        assert_eq!(addressed.len(), 2, "{addressed:?}");
+                        assert!(addressed.iter().all(|to| to.starts_with(':')), "{addressed:?}");
+                        (claimed, opened, activated)
+                    })
+                    .expect("a free context")
                 });
                 let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 while heard.borrow().len() < 2 {

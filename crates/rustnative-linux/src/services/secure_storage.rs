@@ -305,52 +305,44 @@ impl Session {
             ));
         }
         // The Completed signal is delivered to a context of our own.
-        let context = glib::MainContext::new();
-        context
-            .with_thread_default(|| {
-                let outcome = std::rc::Rc::new(std::cell::Cell::new(None));
-                let seen = std::rc::Rc::clone(&outcome);
-                let _subscription = self.connection.subscribe_to_signal(
-                    Some(self.service),
-                    Some(PROMPT_INTERFACE),
-                    Some("Completed"),
-                    Some(prompt.as_str()),
+        crate::gtk::callbacks::on_own_context(|context| {
+            let outcome = std::rc::Rc::new(std::cell::Cell::new(None));
+            let seen = std::rc::Rc::clone(&outcome);
+            let _subscription = self.connection.subscribe_to_signal(
+                Some(self.service),
+                Some(PROMPT_INTERFACE),
+                Some("Completed"),
+                Some(prompt.as_str()),
+                None,
+                gio::DBusSignalFlags::NONE,
+                crate::gtk::callbacks::callback!(
+                    @unbound "keyring prompt completed",
                     None,
-                    gio::DBusSignalFlags::NONE,
-                    crate::gtk::callbacks::callback!(
-                        @unbound "keyring prompt completed",
-                        None,
-                        || (),
-                        move |signal| seen.set(Some(
-                            signal.parameters.child_value(0).get::<bool>() != Some(true),
-                        ))
-                    ),
-                );
-                self.call(
-                    prompt.as_str(),
-                    PROMPT_INTERFACE,
-                    "Prompt",
-                    &("",).to_variant(),
-                    "prompt",
-                )?;
-                let until = Instant::now() + PROMPT_TIMEOUT;
-                while outcome.get().is_none() {
-                    if Instant::now() > until {
-                        return Err(error("prompt", "the person did not answer"));
-                    }
-                    // Polled, so the deadline holds even if the service
-                    // never answers.
-                    if !context.iteration(false) {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
+                    || (),
+                    move |signal| seen.set(Some(
+                        signal.parameters.child_value(0).get::<bool>() != Some(true),
+                    ))
+                ),
+            );
+            self.call(prompt.as_str(), PROMPT_INTERFACE, "Prompt", &("",).to_variant(), "prompt")?;
+            let until = Instant::now() + PROMPT_TIMEOUT;
+            while outcome.get().is_none() {
+                if Instant::now() > until {
+                    return Err(error("prompt", "the person did not answer"));
                 }
-                // Answered: there is no prompt any more, and the service has
-                // its time again.
-                held.keep();
-                self.until.set(Instant::now() + OPERATION_LIMIT);
-                Ok(outcome.get().unwrap_or(false))
-            })
-            .map_err(|e| error("prompt", &e).with_source(e))?
+                // Polled, so the deadline holds even if the service
+                // never answers.
+                if !context.iteration(false) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            // Answered: there is no prompt any more, and the service has
+            // its time again.
+            held.keep();
+            self.until.set(Instant::now() + OPERATION_LIMIT);
+            Ok(outcome.get().unwrap_or(false))
+        })
+        .map_err(|e| error("prompt", &e).with_source(e))?
     }
 
     /// Unlocks `objects`, prompting if the service must.

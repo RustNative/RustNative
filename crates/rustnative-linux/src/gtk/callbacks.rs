@@ -19,7 +19,9 @@
 //! is a [`callback!`] or [`dbus_method!`].
 
 use std::marker::PhantomData;
+use std::time::{Duration, Instant};
 
+use gtk::glib;
 use rustnative_core::WindowId;
 
 /// The backend a callback is bound to, by its generation. Not `Send`, and so
@@ -49,6 +51,25 @@ pub(crate) fn run<R>(
         return fallback();
     }
     super::backend::guarded(entry, window, fallback, body)
+}
+
+/// Runs `work` with a main context of its own as this thread's, for a signal
+/// the main loop is not to hear, and lets go of what its closures held.
+///
+/// Ending a D-Bus subscription (or a connection with a filter) does not free
+/// its closure: GLib hands that to the context it was made under, as an idle
+/// source, and a context that goes with the source undispatched drops the
+/// source alone. So the context is turned once more after `work`. That never
+/// waits: only what is ready runs, and not past 50 ms. What GIO's own thread
+/// still holds a subscriber for at that moment is not freed.
+pub(crate) fn on_own_context<R>(
+    work: impl FnOnce(&glib::MainContext) -> R,
+) -> Result<R, glib::BoolError> {
+    let context = glib::MainContext::new();
+    let result = context.with_thread_default(|| work(&context));
+    let until = Instant::now() + Duration::from_millis(50);
+    while context.iteration(false) && Instant::now() < until {}
+    result
 }
 
 /// A closure for the toolkit to call back: `callback!(entry, window,
@@ -127,3 +148,45 @@ macro_rules! dbus_method {
 }
 
 pub(crate) use {callback, dbus_method};
+
+#[cfg(test)]
+mod tests {
+    use gtk::gio;
+
+    use super::*;
+
+    /// Whatever way `work` ends: GLib only queues the closure of a
+    /// subscription that ends, and the context goes right after.
+    #[test]
+    fn a_context_of_its_own_frees_what_its_closures_held() {
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+            crate::skip::skip("no session bus (run under tools/linux-session.sh)");
+            return;
+        }
+        for answer in [Ok(()), Err("refused")] {
+            let held = std::rc::Rc::new(());
+            let left = std::rc::Rc::downgrade(&held);
+            let ended = on_own_context(|_| {
+                let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+                    .expect("a session bus");
+                let _subscription = bus.subscribe_to_signal(
+                    None,
+                    Some("dev.rustnative.Nobody"),
+                    Some("Never"),
+                    None,
+                    None,
+                    gio::DBusSignalFlags::NONE,
+                    callback!(
+                        @unbound "never",
+                        None,
+                        || (),
+                        move |_signal| drop(std::rc::Rc::clone(&held))
+                    ),
+                );
+                answer
+            });
+            assert_eq!(ended.expect("a free context"), answer);
+            assert!(left.upgrade().is_none(), "the closure is still there after {answer:?}");
+        }
+    }
+}

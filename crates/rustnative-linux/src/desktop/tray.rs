@@ -778,41 +778,42 @@ mod tests {
             crate::skip::skip("no session bus (run under tools/linux-session.sh)");
             return;
         }
-        let context = glib::MainContext::new();
-        context
-            .with_thread_default(|| {
-                let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
-                    .expect("a session bus");
-                let heard = Rc::new(RefCell::new(Vec::new()));
-                let log = Rc::clone(&heard);
-                let _listening = bus.subscribe_to_signal(
+        crate::gtk::callbacks::on_own_context(|context| {
+            let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+                .expect("a session bus");
+            let heard = Rc::new(RefCell::new(Vec::new()));
+            let log = Rc::clone(&heard);
+            let _listening = bus.subscribe_to_signal(
+                None,
+                Some("com.canonical.Unity.LauncherEntry"),
+                Some("Update"),
+                None,
+                None,
+                gio::DBusSignalFlags::NONE,
+                crate::gtk::callbacks::callback!(
+                    @unbound "launcher entry",
                     None,
-                    Some("com.canonical.Unity.LauncherEntry"),
-                    Some("Update"),
-                    None,
-                    None,
-                    gio::DBusSignalFlags::NONE,
-                    crate::gtk::callbacks::callback!(
-                        @unbound "launcher entry",
-                        None,
-                        || (),
-                        move |signal| log.borrow_mut().push(signal.parameters.print(false).to_string())
-                    ),
-                );
-                set_progress("dev.rustnative.Progress", Some(0.5));
-                set_progress("dev.rustnative.Progress", None);
-                let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-                while heard.borrow().len() < 2 {
-                    assert!(std::time::Instant::now() < until, "no Update: {heard:?}");
-                    if !context.iteration(false) {
-                        std::thread::sleep(std::time::Duration::from_millis(5));
-                    }
+                    || (),
+                    move |signal| log.borrow_mut().push(signal.parameters.print(false).to_string())
+                ),
+            );
+            set_progress("dev.rustnative.Progress", Some(0.5));
+            set_progress("dev.rustnative.Progress", None);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while heard.borrow().len() < 2 {
+                assert!(std::time::Instant::now() < until, "no Update: {heard:?}");
+                if !context.iteration(false) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
                 }
-                let heard = heard.borrow();
-                assert!(heard[0].contains("application://dev.rustnative.Progress.desktop"), "{heard:?}");
-                assert!(heard[0].contains("0.5") && heard[0].contains("true"), "{heard:?}");
-                assert!(heard[1].contains("false"), "hidden again: {heard:?}");
-            })
-            .expect("a free context");
+            }
+            let heard = heard.borrow();
+            assert!(
+                heard[0].contains("application://dev.rustnative.Progress.desktop"),
+                "{heard:?}"
+            );
+            assert!(heard[0].contains("0.5") && heard[0].contains("true"), "{heard:?}");
+            assert!(heard[1].contains("false"), "hidden again: {heard:?}");
+        })
+        .expect("a free context");
     }
 }

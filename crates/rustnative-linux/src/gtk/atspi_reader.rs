@@ -379,9 +379,7 @@ pub(crate) fn listen(member: &'static str, during: impl FnOnce()) -> Vec<String>
     let thread = {
         let (seen, stop) = (Arc::clone(&seen), Arc::clone(&stop));
         std::thread::spawn(move || {
-            let context = glib::MainContext::new();
-            context
-                .with_thread_default(|| {
+            crate::gtk::callbacks::on_own_context(|context| {
                     let client = Client::connect();
                     let recorded = Arc::clone(&seen);
                     let _subscription = client.connection.subscribe_to_signal(
