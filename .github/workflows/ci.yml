@@ -1165,7 +1165,9 @@ jobs:
       - name: cargo llvm-cov
         # The GTK backend's tests need a display (`linux-backend`); the
         # Windows and Android backends do not build their tests here.
-        run: cargo llvm-cov --workspace --exclude rustnative-windows --exclude rustnative-android --exclude rustnative-linux --lcov --output-path lcov.info
+        # A red test is `test-linux`'s to tell: here it would cost the figure,
+        # and the programs after it.
+        run: cargo llvm-cov --ignore-run-fail --workspace --exclude rustnative-windows --exclude rustnative-android --exclude rustnative-linux --lcov --output-path lcov.info
       - name: diff-cover, 80 % of the changed lines
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
