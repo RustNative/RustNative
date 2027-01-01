@@ -722,6 +722,11 @@ impl WireNode {
 
     /// The node this describes, with no host content: a `Foreign` kind
     /// becomes an empty native surface (see the [module documentation](self)).
+    ///
+    /// Outside a render nothing holds the keys in it until a tree shows it, so
+    /// show it soon: once other keys have come and gone in several commits on the
+    /// thread, its nodes may have ids that no key finds
+    /// ([`NodeId::from_key`]).
     #[must_use]
     pub fn into_node(self) -> Node {
         self.into_node_allowing(&[])
