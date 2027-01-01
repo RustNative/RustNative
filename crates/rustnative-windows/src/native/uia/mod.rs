@@ -57,6 +57,7 @@ pub(crate) use target::{
     UIA_E_ELEMENTNOTAVAILABLE, UIA_E_ELEMENTNOTENABLED, UIA_E_INVALIDOPERATION,
 };
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 use rustnative_core::{
@@ -690,7 +691,36 @@ pub(crate) fn get_object(
     // SAFETY: `hwnd` is the live window this message was sent to, and
     // `wparam`/`lparam` are forwarded unchanged, as the function requires;
     // it AddRefs the provider it hands to UI Automation.
-    Some(unsafe { UiaReturnRawElementProvider(HWND(hwnd.cast()), wparam, lparam, &provider) })
+    let answer =
+        unsafe { UiaReturnRawElementProvider(HWND(hwnd.cast()), wparam, lparam, &provider) };
+    tell_refused(answer);
+    Some(answer)
+}
+
+thread_local! {
+    /// Whether this thread's run has said that its providers are refused.
+    static TOLD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// A run begins on this thread, and says for itself what it meets.
+pub(crate) fn run_begins() {
+    TOLD.set(false);
+}
+
+/// Says once in a run that Windows refuses its providers, if `answer` says so
+/// (`E_INVALIDARG`). Seen on a thread where an earlier run had ended with a
+/// client's question waiting, and there for every provider from then on.
+/// Another failure is of that one question, and is not told.
+pub(crate) fn tell_refused(answer: LRESULT) {
+    #[expect(clippy::cast_possible_truncation, reason = "an `HRESULT` is the low 32 bits")]
+    let refused = answer.0 as i32 == E_INVALIDARG.0;
+    if refused && !TOLD.replace(true) {
+        super::win32::tell(
+            "rustnative: Windows refuses the descriptions of this run's controls for assistive \
+             technology (UiaReturnRawElementProvider, 0x80070057), which has only Windows' own. \
+             An earlier run on the same thread can be the cause: run it on a thread of its own",
+        );
+    }
 }
 
 /// Posts [`WM_FRAMEWORK_UIA`] so queued notifications are raised on a later,

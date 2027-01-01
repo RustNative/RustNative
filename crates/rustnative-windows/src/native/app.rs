@@ -28,6 +28,7 @@ pub(crate) struct OleApartment {
 
 impl OleApartment {
     pub(crate) fn enter() -> Self {
+        super::uia::run_begins();
         let entered = Apartment::ole().ok();
         best_effort(
             entered.is_some(),

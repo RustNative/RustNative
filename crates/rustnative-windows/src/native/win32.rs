@@ -73,6 +73,14 @@ fn failed(operation: &str, reason: &str, site: &'static std::panic::Location<'st
     }
 }
 
+/// Writes `line` to the error log, of a failure that its caller tells no more
+/// than it should. Tests have it from [`failures`] as well.
+pub(crate) fn tell(line: &str) {
+    #[cfg(test)]
+    FAILURES.with(|failures| failures.borrow_mut().push(line.to_owned()));
+    rustnative_core::log::error(line);
+}
+
 #[cfg(test)]
 thread_local! {
     static FAILURES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
