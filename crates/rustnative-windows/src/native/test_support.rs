@@ -436,15 +436,7 @@ pub(crate) fn come_back(harness: &mut NativeHarness, window: HWND) {
 #[test]
 fn a_test_window_holds_the_user_object_lock() {
     let window = TestWindow::new();
-    let held = std::thread::spawn(|| {
-        matches!(
-            super::harness::harness_lock().try_lock(),
-            Err(std::sync::TryLockError::WouldBlock)
-        )
-    })
-    .join()
-    .expect("the probing thread");
-    assert!(held, "another thread took the lock while a test window was alive");
+    assert!(super::harness::TURNS.is_taken(), "another thread could take the lock");
     drop(window);
 }
 

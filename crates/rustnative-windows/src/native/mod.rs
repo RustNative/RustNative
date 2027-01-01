@@ -14,6 +14,8 @@ mod budget_integration;
 mod callback_integration;
 #[cfg(test)]
 mod capture;
+#[cfg(test)]
+mod com_integration;
 mod commands;
 #[cfg(test)]
 mod components_integration;
@@ -106,6 +108,8 @@ mod test_sight;
 mod test_support;
 #[cfg(test)]
 mod told_integration;
+#[cfg(test)]
+mod turns;
 #[cfg(test)]
 mod typed_integration;
 pub(crate) mod uia;

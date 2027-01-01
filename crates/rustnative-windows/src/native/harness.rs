@@ -47,7 +47,8 @@
 //! these tests sequential with respect to each other while leaving the rest
 //! of the suite parallel.
 
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::cell::Cell;
+use std::time::Duration;
 
 use rustnative_core::{Application, NodeId, WindowId};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -55,13 +56,14 @@ use windows_sys::Win32::System::StationsAndDesktops::{
     GetProcessWindowStation, GetUserObjectInformationW, HWINSTA, UOI_NAME,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    IsWindow, MSG, PM_REMOVE, PeekMessageW, SendMessageW, WM_CLOSE, WM_COMMAND, WM_KEYDOWN,
-    WM_TIMER,
+    DispatchMessageW, FindWindowExW, GetClassNameW, HWND_MESSAGE, IsWindow, MSG, PM_REMOVE,
+    PeekMessageW, SendMessageW, WM_CLOSE, WM_COMMAND, WM_KEYDOWN, WM_TIMER,
 };
 
 use super::message_loop::{LoopStep, handle_message, register_window_classes};
 use super::registry::NativeObject;
 use super::runtime::{OwnedRegistry, Runtime, Stage, WindowRegistry};
+use super::turns::Turns;
 use super::util::module_instance;
 use crate::Error;
 
@@ -86,17 +88,15 @@ const BUSY_PUMPS: usize = 64;
 /// outstanding resume before the pump fails (S3): many timer ticks.
 const QUIET_LIMIT_MS: usize = 1_000;
 
-/// The process-wide lock described in the module documentation.
-pub(crate) fn harness_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-}
+/// The process-wide lock described in the module documentation. One test may
+/// have it for ten minutes while others wait; the slowest known takes four
+/// (`native_uia_no_client_reaches_a_component_behind_a_dialog`, on a desktop
+/// nobody looks at).
+pub(crate) static TURNS: Turns = Turns::new(Duration::from_secs(600));
 
 thread_local! {
-    /// How many [`Exclusive`]s this thread holds, and the lock while it
-    /// holds any.
-    static HELD: std::cell::RefCell<(usize, Option<MutexGuard<'static, ()>>)> =
-        const { std::cell::RefCell::new((0, None)) };
+    /// How many [`Exclusive`]s this thread holds.
+    static HELD: Cell<usize> = const { Cell::new(0) };
 }
 
 /// The harness lock, held by this thread until dropped. Re-entrant on one
@@ -107,12 +107,10 @@ pub(crate) struct Exclusive(std::marker::PhantomData<*const ()>);
 
 impl Drop for Exclusive {
     fn drop(&mut self) {
-        let released = HELD.with(|held| {
-            let mut held = held.borrow_mut();
-            held.0 -= 1;
-            if held.0 == 0 { held.1.take() } else { None }
-        });
-        drop(released);
+        HELD.set(HELD.get() - 1);
+        if HELD.get() == 0 {
+            TURNS.pass_on();
+        }
     }
 }
 
@@ -122,13 +120,10 @@ impl Drop for Exclusive {
 /// count), and for every test that creates or destroys USER objects (menus)
 /// some other way, so that such a measurement sees none of them.
 pub(crate) fn exclusive() -> Exclusive {
-    HELD.with(|held| {
-        let mut held = held.borrow_mut();
-        if held.0 == 0 {
-            held.1 = Some(harness_lock().lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-        }
-        held.0 += 1;
-    });
+    if HELD.get() == 0 {
+        TURNS.take();
+    }
+    HELD.set(HELD.get() + 1);
     Exclusive(std::marker::PhantomData)
 }
 
@@ -185,16 +180,72 @@ pub(crate) struct NativeHarness {
     _lock: Exclusive,
 }
 
-/// Removes, without dispatching, whatever is left in this thread's queue
-/// when it is dropped.
+/// Empties this thread's queue when it is dropped. What is left there is
+/// removed without dispatching, except what is for COM's own window: a call
+/// of another thread's into an object of this one, which is answered. A lost
+/// one of UI Automation's had Windows refuse the providers of every later
+/// window of the thread.
 struct DrainQueue;
+
+/// Whether `hwnd` is the window COM has on this thread for the calls into it
+/// (<https://learn.microsoft.com/windows/win32/com/single-threaded-apartments>).
+fn is_coms(hwnd: HWND) -> bool {
+    let mut name = [0; 32];
+    // SAFETY: a writable buffer of the length given; a null or dead window
+    // has no class, which is an answer.
+    let length = unsafe { GetClassNameW(hwnd, name.as_mut_ptr(), 32) };
+    let name = &name[..usize::try_from(length).unwrap_or_default()];
+    String::from_utf16_lossy(name) == "OleMainThreadWndClass"
+}
+
+/// The window COM has on this thread for the calls into it.
+pub(crate) fn com_window() -> Option<HWND> {
+    let class = crate::ffi::wide_string("OleMainThreadWndClass");
+    let mut before = std::ptr::null_mut();
+    loop {
+        // SAFETY: a class name that outlives the call; message-only windows,
+        // after the one found before.
+        let window =
+            unsafe { FindWindowExW(HWND_MESSAGE, before, class.as_ptr(), std::ptr::null()) };
+        if window.is_null() {
+            // SAFETY: any value may be asked about.
+            if before.is_null() || unsafe { IsWindow(before) } != 0 {
+                return None;
+            }
+            // `before` was another thread's and is gone: from the start.
+        } else if super::context::window_thread(window) == super::context::current_thread() {
+            return Some(window);
+        }
+        before = window;
+    }
+}
+
+/// Leaves COM on this thread until the thread ends, for a call that comes
+/// once a harness is over: the next one here answers it, already while it
+/// waits for its turn. An application's run takes COM along (`OWED.md` says
+/// what that costs, either way).
+fn keep_com() {
+    thread_local! {
+        static KEPT: Cell<bool> = const { Cell::new(false) };
+    }
+    if !KEPT.replace(true) {
+        std::mem::forget(crate::ffi::Apartment::single_threaded());
+    }
+}
 
 impl Drop for DrainQueue {
     fn drop(&mut self) {
         let mut message = MSG::default();
-        // SAFETY: `message` is writable; removing without dispatching.
+        // SAFETY: `message` is writable.
         while unsafe { PeekMessageW(&raw mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0
         {
+            if is_coms(message.hwnd) {
+                // SAFETY: the message just removed. The registry of this
+                // harness is gone, and its windows and runtimes with it: a
+                // provider that is asked says so, and no handler of theirs
+                // runs.
+                unsafe { DispatchMessageW(&raw const message) };
+            }
         }
     }
 }
@@ -241,6 +292,7 @@ impl NativeHarness {
         register_window_classes(module_instance())
             .expect("registering this backend's window classes must succeed");
 
+        keep_com();
         let ole = super::app::OleApartment::enter();
         // SAFETY: forwarded from this function's own contract above.
         let registry = unsafe { OwnedRegistry::new(application, std::ptr::null_mut()) };
@@ -400,11 +452,7 @@ impl NativeHarness {
             }
             if by_host && message.message == super::WM_FRAMEWORK_SCHEDULE {
                 // SAFETY: a message just taken off this thread's queue.
-                unsafe {
-                    windows_sys::Win32::UI::WindowsAndMessaging::DispatchMessageW(
-                        &raw const message,
-                    )
-                };
+                unsafe { DispatchMessageW(&raw const message) };
                 continue;
             }
             let step = handle_message(&message).expect("pumping must not fail");
