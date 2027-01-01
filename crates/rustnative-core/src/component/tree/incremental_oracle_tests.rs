@@ -684,6 +684,73 @@ proptest! {
     }
 }
 
+/// What one that is handed something may do with it, for
+/// [`what_is_left_out_and_shown_later_equals_a_full_render`].
+fn takes(way: u8, children: Vec<Slot>) -> Spec {
+    let spec = Spec { buttons: usize::from(way % 2), children, ..Spec::default() };
+    match way % 8 {
+        0 | 1 => Spec { leaves_out: true, ..spec },
+        2 | 3 => Spec { passes: true, ..spec },
+        4 => Spec { passes: true, disabled: true, ..spec },
+        5 => Spec { disabled: true, ..spec },
+        6 => Spec { hidden: true, styled: true, ..spec },
+        _ => spec,
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 128, ..ProptestConfig::default() })]
+
+    /// The same for one shape: a page that hands its first child's output from
+    /// one to the next, each of which leaves it out, passes it on as its own
+    /// output or shows it in its own, one change at a time. The law above took
+    /// 27,688 inputs to come by such a run.
+    #[test]
+    fn what_is_left_out_and_shown_later_equals_a_full_render(
+        further in 0..3usize,
+        ways in proptest::collection::vec(any::<u8>(), 3),
+        below in proptest::collection::vec(any::<bool>(), 3),
+        steps in proptest::collection::vec((0..4usize, any::<u8>(), proptest::option::weighted(0.1, 0..4usize)), 3..10),
+    ) {
+        let slots = |count: usize| {
+            (0..count).map(|at| Slot { key: format!("k{at}"), ..Slot::default() }).collect::<Vec<_>>()
+        };
+        let paths = ["r/k0", "r/k1", "r/k2", "r/k3"];
+        // Some have a child of their own, which hands nothing on.
+        let has = |at: usize| slots(usize::from(at > 0 && below[at - 1]));
+        let mut specs = HashMap::from([
+            ("r".to_owned(), Spec { hands: true, further, children: slots(4), ..Spec::default() }),
+            ("r/k0".to_owned(), Spec { buttons: 1, ..Spec::default() }),
+        ]);
+        for (at, way) in (1..).zip(ways) {
+            specs.insert(paths[at].to_owned(), takes(way, has(at)));
+        }
+        install(specs.clone());
+        let mut live = ComponentTree::new(Part::new(("r".to_owned(), Vec::new())));
+        check(&live, false)?;
+        for (at, way, fails) in steps {
+            // The first is handed nothing: it is given another look.
+            let spec = if at == 0 { Spec { passes: false, leaves_out: false, ..takes(way, Vec::new()) } } else { takes(way, has(at)) };
+            specs.insert(paths[at].to_owned(), spec);
+            install(specs.clone());
+            let Some(id) = component_of(&live, paths[at]) else {
+                return Err(TestCaseError::fail("it is mounted"));
+            };
+            live.mark_dirty(id, RenderCause::Event);
+            if let Some(id) = fails.and_then(|at| component_of(&live, paths[at])) {
+                live.mark_dirty(id, RenderCause::Event);
+                FAILS.with(|cell| *cell.borrow_mut() = fails.map(|at| paths[at].to_owned()));
+                let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    live.render_pass(false)
+                }));
+                prop_assert!(rendered.is_err());
+            }
+            prop_assert!(live.render_pass(false).is_ok());
+            check(&live, false)?;
+        }
+    }
+}
+
 /// The re-review's case: a sibling disables the command a parent's column
 /// is bound to, and only the sibling renders.
 #[test]

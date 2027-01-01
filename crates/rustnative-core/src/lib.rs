@@ -768,10 +768,10 @@
 //!   child's next render took it away. A component that set something only
 //!   until then has to render again and set something else.
 //! - **[`RenderCause::Child`]** is a new variant: the component renders because
-//!   such a child gave another root. Also where nothing was set: for a child
-//!   whose output it had handed to another child, or which had given what it
-//!   was handed as its own output, and whose root has another key now. A
-//!   `match` on every cause needs an arm for it.
+//!   such a child gave another root. Also where nothing was set, to hand
+//!   content on as it is: what one child gave and another has in its props,
+//!   before that one renders (docs/invalidation.md, "Content"). A `match` on
+//!   every cause needs an arm for it.
 //!
 //! # Documentation coverage
 //!

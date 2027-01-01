@@ -3277,3 +3277,142 @@ async fn a_sessions_dialog_has_its_keys_on_a_native_client_too() {
         .await;
     }
 }
+
+/// A form that counts its presses, and a card and a panel, which show what they
+/// are given as the window's width says.
+struct Handed((Hand, Vec<Node>), u32);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hand {
+    Form,
+    /// With a frame of its own in a wide window.
+    Card,
+    /// Closed in a wide window; then with nothing of its own, then with a bar
+    /// over what it has disabled, and at last with that bar alone.
+    Panel,
+}
+
+impl Component for Handed {
+    type Props = (Hand, Vec<Node>);
+    type Message = ();
+    fn new(props: Self::Props) -> Self {
+        Self(props, 0)
+    }
+    fn props(&self) -> &Self::Props {
+        &self.0
+    }
+    fn set_props(&mut self, props: Self::Props) {
+        self.0 = props;
+    }
+    fn view(&self) -> Node {
+        let paid = Node::label("paid", format!("paid {}", self.1));
+        Node::column("form", [Node::button("pay", "Pay"), paid])
+    }
+    fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, ()>) -> Node {
+        let (hand, given) = &self.0;
+        if *hand == Hand::Form {
+            return self.view();
+        }
+        let width = context.env(&rustnative_core::keys::WINDOW_WIDTH);
+        let framed = |key, text| {
+            Node::column(key, std::iter::once(Node::label("bar", text)).chain(given.clone()))
+        };
+        match (hand, width) {
+            (Hand::Card, 800..) => framed("card", "a card"),
+            (Hand::Panel, 600..) => Node::column("panel", []),
+            (Hand::Panel, 200..400) => framed("panel", "busy").disabled(true),
+            (Hand::Panel, ..200) => framed("panel", "ready"),
+            _ => given[0].clone(),
+        }
+    }
+    fn update(&mut self, _: Event) {
+        self.1 += 1;
+    }
+}
+
+/// Gives a card its form, and the card to a panel.
+struct HandsOn;
+
+impl Component for HandsOn {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, ()>) -> Node {
+        let form = context.child_with_props("form", (Hand::Form, Vec::new()), Handed::new);
+        let card = context.child_with_props("card", (Hand::Card, vec![form]), Handed::new);
+        Node::column(
+            "page",
+            [context.child_with_props("panel", (Hand::Panel, vec![card]), Handed::new)],
+        )
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+struct HandedApp;
+
+impl LiveApp for HandedApp {
+    type Root = HandsOn;
+    fn root(&self, _: Option<Value>) -> HandsOn {
+        HandsOn
+    }
+}
+
+/// The wire key of the button `key` in `frame`, if it has one.
+fn button_key(frame: &Value, key: &str) -> Option<String> {
+    let text = frame["tree"].to_string();
+    text.split('"').find(|piece| piece.ends_with(&format!("~{key}"))).map(str::to_owned)
+}
+
+// The core's `a_panel_that_disables_a_card_whose_root_changed_while_it_was_closed_lets_no_press_through`,
+// over a session's wire: the client saw the button enabled and its press arrived.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_button_that_a_panel_disabled_takes_no_press_of_a_session() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let (_server, url) = server_for(HandedApp, Duration::from_secs(30)).await;
+    let mut page = raw_hello(&url, json!({ "frame": "hello", "session": null })).await;
+    next_frame(&mut page, "tree").await.unwrap();
+    let host = |width: u32| {
+        let facts = json!({
+            "frame": "host", "viewport": [width, 844], "safe_area": [0, 0, 0, 0], "sizes": [],
+            "traits": { "width": width },
+        });
+        Message::Text(facts.to_string())
+    };
+    // The card has no frame any more, and the panel is still closed.
+    page.send(host(700)).await.unwrap();
+    page.send(host(500)).await.unwrap();
+    let has_form = |frame: &Value| frame["frame"] == "tree" && button_key(frame, "pay").is_some();
+    let open = within("the form", frame_where(&mut page, has_form)).await.unwrap();
+    let pay = button_key(&open, "pay").unwrap();
+    let click = |sequence: u64| {
+        let event = json!({ "event": "click", "target": pay });
+        let event = json!({ "frame": "event", "sequence": sequence, "event": event });
+        Message::Text(event.to_string())
+    };
+    let bar = |text: &'static str| {
+        move |frame: &Value| {
+            frame["frame"] == "tree" && frame_text(frame, "bar").as_deref() == Some(text)
+        }
+    };
+    page.send(host(300)).await.unwrap();
+    page.send(click(1)).await.unwrap();
+    within("the panel's bar", frame_where(&mut page, bar("busy"))).await.unwrap();
+    page.send(host(100)).await.unwrap();
+    let ready = within("the panel", frame_where(&mut page, bar("ready"))).await.unwrap();
+    assert_eq!(frame_text(&ready, "paid").as_deref(), Some("paid 0"), "the press was refused");
+    page.send(click(2)).await.unwrap();
+    let paid = |frame: &Value| {
+        frame["frame"] == "tree" && frame_text(frame, "paid").as_deref() == Some("paid 1")
+    };
+    within("a press that counts", frame_where(&mut page, paid)).await.unwrap();
+}

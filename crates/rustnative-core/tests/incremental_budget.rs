@@ -12,6 +12,10 @@
 //! every row declaring one command (the command registry's bookkeeping),
 //! a root environment change that no style reads, a resize that crosses
 //! no breakpoint, and a provider changing a style key for its subtree.
+//!
+//! Last, the one shape that content handed on makes dear: a page of cards, each
+//! with a row in it, where a card and its row change in turn
+//! (docs/invalidation.md, "Content").
 
 #![cfg(feature = "markup")]
 #![allow(
@@ -507,5 +511,115 @@ fn a_provider_changing_a_style_key_costs_its_subtree_not_the_tree() {
             about(small, large),
             "{small} visits at {small_nodes} nodes, {large} at {large_nodes}"
         );
+    }
+}
+
+/// A card with a button of its own round what it is handed.
+struct Card {
+    props: (usize, Vec<Node>),
+    clicks: u32,
+}
+
+impl Component for Card {
+    type Props = (usize, Vec<Node>);
+    type Message = ();
+    fn new(props: (usize, Vec<Node>)) -> Self {
+        Self { props, clicks: 0 }
+    }
+    fn props(&self) -> &(usize, Vec<Node>) {
+        &self.props
+    }
+    fn set_props(&mut self, props: (usize, Vec<Node>)) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        let (index, content) = &self.props;
+        let own = Node::button("own", format!("card {index}#{}", self.clicks));
+        Node::column("card", std::iter::once(own).chain(content.iter().cloned()))
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.clicks += 1;
+        }
+    }
+}
+
+/// So many cards, each with a row.
+struct Cards {
+    cards: usize,
+}
+
+impl Component for Cards {
+    type Props = usize;
+    type Message = ();
+    fn new(cards: usize) -> Self {
+        Self { cards }
+    }
+    fn props(&self) -> &usize {
+        &self.cards
+    }
+    fn set_props(&mut self, cards: usize) {
+        self.cards = cards;
+    }
+    fn view(&self) -> Node {
+        Node::column("unused", [])
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let cards = (0..self.cards).map(|index| {
+            let row = (index, false);
+            let row = context.child_with_props::<Row, _>(format!("r{index}"), row, Row::new);
+            let card = (index, vec![row]);
+            context.child_with_props::<Card, _>(format!("c{index}"), card, Card::new)
+        });
+        let cards = cards.collect::<Vec<_>>();
+        Node::column("page", cards)
+    }
+}
+
+/// The renders and the node visits of a click on the row in the fourth of so
+/// many cards, of one on that card, which then has an old row in its props,
+/// and of a second one on the card, which has not.
+fn a_row_then_its_card(cards: usize) -> [(usize, usize); 3] {
+    let mut tree = ComponentTree::new(Cards::new(cards));
+    let button = |tree: &ComponentTree, label: &str| {
+        let mut found = None;
+        tree.view().visit(&mut |node, _, _| {
+            if matches!(node, Node::Button(button) if button.text().starts_with(label)) {
+                found = Some(node.id());
+            }
+        });
+        found.expect("the button")
+    };
+    let mut last = [(0, 0); 3];
+    for turn in 1..=3 {
+        last = ["row 3#", "card 3#", "card 3#"].map(|label| {
+            let target = button(&tree, label);
+            let _before_this_click = perf::take_visits();
+            assert!(tree.dispatch(Event::Click { target }));
+            (tree.last_render_log().len(), perf::take_visits())
+        });
+        // Neither is shown as it was.
+        let _ = button(&tree, &format!("row 3#{turn}"));
+        let _ = button(&tree, &format!("card 3#{}", 2 * turn));
+    }
+    last
+}
+
+#[test]
+fn a_card_and_its_content_cost_their_page_a_render_only_in_turn() {
+    let few = a_row_then_its_card(100);
+    let many = a_row_then_its_card(1_000);
+    println!("100 cards: {few:?}; 1,000 cards: {many:?}");
+    // The row alone; the page, which hands it on as it is, and the card; the
+    // card alone.
+    assert_eq!(many.map(|(renders, _)| renders), [1, 2, 1]);
+    if cfg!(debug_assertions) {
+        for at in [0, 2] {
+            assert!(few[at].1 > 0, "the click was counted");
+            assert!(about(few[at].1, many[at].1), "{few:?}, {many:?}");
+        }
+        // A render of the page itself: five visits for each card.
+        assert!(many[1].1 <= 6 * 1_000, "{many:?}");
     }
 }

@@ -980,9 +980,11 @@ impl<M: Send + 'static> ComponentContext<'_, M> {
     /// however often the child renders alone in between, and whatever the
     /// child sets there itself. When the child gives another root, this
     /// component renders too ([`crate::RenderCause::Child`]) and sets it on
-    /// that one. It also does, having set nothing, where the output was handed
-    /// to another child, or was what this component had handed to this one,
-    /// and the new root has another key.
+    /// that one.
+    ///
+    /// The output may also be handed to another child in its props (a form in
+    /// a card). Where it has changed since, this component renders before that
+    /// child does, and hands it over as it is.
     ///
     /// ```
     /// use rustnative_core::{Component, ComponentContext, ComponentTree, EnvKey, Event, Node};

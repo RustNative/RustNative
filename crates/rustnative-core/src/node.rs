@@ -6,7 +6,7 @@
 //! single source of truth to diff against on every render (see
 //! `crate::reconcile` for the next stage of the pipeline).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use crate::command::CommandId;
@@ -61,7 +61,7 @@ macro_rules! node_field {
 }
 
 /// The framework's declarative UI tree.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Eq)]
 pub enum Node {
     /// A static, non-interactive text label.
     Label(Label),
@@ -124,6 +124,57 @@ impl PartialEq for SinceGiven {
 
 impl Eq for SinceGiven {}
 
+impl PartialEq for Node {
+    fn eq(&self, other: &Self) -> bool {
+        if NOTES_CONTENT.get() {
+            self.note_content();
+            return true;
+        }
+        match (self, other) {
+            (Self::Label(one), Self::Label(other)) => one == other,
+            (Self::Button(one), Self::Button(other)) => one == other,
+            (Self::TextInput(one), Self::TextInput(other)) => one == other,
+            (Self::Canvas(one), Self::Canvas(other)) => one == other,
+            (Self::Surface(one), Self::Surface(other)) => one == other,
+            (Self::TabBar(one), Self::TabBar(other)) => one == other,
+            (Self::Control(one), Self::Control(other)) => one == other,
+            (Self::Column(one), Self::Column(other)) => one == other,
+            (Self::Row(one), Self::Row(other)) => one == other,
+            _ => false,
+        }
+    }
+}
+
+thread_local! {
+    /// Whether nodes are asked only which content they are ([`content_of`]).
+    static NOTES_CONTENT: Cell<bool> = const { Cell::new(false) };
+    /// What they have answered.
+    static CONTENT: RefCell<Vec<NodeId>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Whether nodes are asked which content they are, and not compared.
+fn notes_content() -> bool {
+    NOTES_CONTENT.get()
+}
+
+/// The content in `props`: the roots of other components' outputs, each as
+/// often as it is there. Asked by comparing them with themselves, which
+/// reaches every node that `props` are compared by; `None` where they are not
+/// equal even so (a number that is none), and a node may have been missed.
+pub(crate) fn content_of<P: PartialEq>(props: &P) -> Option<Vec<NodeId>> {
+    /// Empties both, also when an application's `eq` panics.
+    struct Ends;
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            NOTES_CONTENT.set(false);
+            CONTENT.take();
+        }
+    }
+    NOTES_CONTENT.set(true);
+    let _ends = Ends;
+    props.eq(props).then(|| CONTENT.take())
+}
+
 thread_local! {
     /// Whether nodes that differ in what was set on them alone are different.
     static COMPARES_WHAT_WAS_SET: Cell<bool> = const { Cell::new(false) };
@@ -152,6 +203,20 @@ impl std::fmt::Debug for SinceGiven {
 }
 
 impl Node {
+    /// Notes the roots of other components' outputs in this node, which the
+    /// component that renders now has made or was handed ([`content_of`]).
+    fn note_content(&self) {
+        let mut pending = vec![self];
+        while let Some(node) = pending.pop() {
+            crate::perf::visit(1);
+            if node.id().owner().is_some() {
+                CONTENT.with_borrow_mut(|content| content.push(node.id()));
+            } else {
+                pending.extend(node.child_nodes().iter());
+            }
+        }
+    }
+
     /// Creates a [`Label`] node with the default layout.
     /// Creates a static text node.
     ///

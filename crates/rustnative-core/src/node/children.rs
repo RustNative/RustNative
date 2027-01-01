@@ -301,7 +301,10 @@ impl std::ops::Index<usize> for Children {
 
 impl PartialEq for Children {
     fn eq(&self, other: &Self) -> bool {
-        self.same(other) || (self.len() == other.len() && self.iter().eq(other.iter()))
+        // Two that are the same list are asked too, where that is a question
+        // about what is in it.
+        (self.same(other) && !super::notes_content())
+            || (self.len() == other.len() && self.iter().eq(other.iter()))
     }
 }
 

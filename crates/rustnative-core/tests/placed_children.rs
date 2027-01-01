@@ -11,8 +11,8 @@
 )]
 
 use rustnative_core::{
-    Component, ComponentContext, ComponentTree, EnvKey, Event, ItemExtent, Node, NodeId,
-    VirtualListStyle, classes, keys,
+    ColorScheme, Command, CommandId, Component, ComponentContext, ComponentTree, EnvKey, Event,
+    ItemExtent, Node, NodeId, VirtualListStyle, classes, keys,
 };
 
 /// What a [`Form`] reads: a change of it renders the forms, and no one else.
@@ -25,12 +25,16 @@ enum Changes {
     Below,
     /// Its root: a button's text.
     Root,
+    /// Whether the button in its root is disabled.
+    Button,
     /// Whether its root is disabled.
     Disabled,
     /// Whether its root is hidden.
     Hidden,
     /// The kind of its root, and its key.
     Kind,
+    /// What is in its root, which has a style for the dark.
+    Styled,
 }
 
 struct Form(Changes);
@@ -56,7 +60,11 @@ impl Component for Form {
         let form = |text: String| Node::column("form", [Node::button("pay", text)]);
         match self.0 {
             Changes::Below => form(format!("Pay {tick}")),
+            Changes::Styled => form(format!("Pay {tick}")).with_class(classes!("dark:opacity-50")),
             Changes::Root => Node::button("pay", format!("Pay {tick}")),
+            Changes::Button => {
+                Node::column("form", [Node::button("pay", "Pay").disabled(tick % 2 == 1)])
+            }
             Changes::Disabled => form("Pay".to_owned()).disabled(tick % 2 == 1),
             Changes::Hidden => form("Pay".to_owned()).hidden(tick.is_multiple_of(2)),
             Changes::Kind if tick.is_multiple_of(2) => form("Pay".to_owned()),
@@ -475,33 +483,31 @@ fn a_screen_renders_for_its_form_only_where_it_has_to_set_it_again() {
     assert_eq!(rendered(&tree), and_screen);
 }
 
-/// Where a screen has set nothing it renders for a child all the same, once
-/// content of its own is concerned and a root has another key: for a form it
-/// handed to a card, which holds the old one, and for a card that gave the
-/// form as its own output and gives a root of its own now.
+/// Where a screen has set nothing it renders for a child all the same, and
+/// before it, where that has given the form it was handed as its own output:
+/// the form may stand there for its own sake, too. For a form that it handed
+/// to a card it renders after it, and only where the form has a root of another
+/// key: the card may have given the old one as its own.
 #[test]
-fn a_screen_renders_for_content_whose_root_has_another_key() {
-    let log = |names: [(&str, &str); 2]| names.map(|(name, cause)| (name.into(), cause.into()));
+fn a_screen_renders_for_a_card_that_gives_its_content_as_its_own() {
     let form = ("form", "environment(test.tick)");
     let card = ("card", "environment(test.cards)");
-    let screen = ("screen", "child");
-    for (changes, place, key, first, too) in [
-        (Changes::Kind, Place::Card, &TICK, form, true),
-        (Changes::Below, Place::PassedAtFirst, &CARDS, card, true),
-        // The same key, or no content.
-        (Changes::Root, Place::Card, &TICK, form, false),
-        (Changes::Kind, Place::Column, &TICK, form, false),
-        (Changes::Below, Place::Passed, &CARDS, card, false),
-        (Changes::Below, Place::Card, &CARDS, card, false),
+    let (screen, handed) = (("screen", "child"), ("card", "props"));
+    let given: &[_] = &[screen, card];
+    for (changes, place, key, log) in [
+        (Changes::Below, Place::PassedAtFirst, &CARDS, given),
+        (Changes::Below, Place::Passed, &CARDS, given),
+        (Changes::Kind, Place::Card, &TICK, &[form, screen, handed]),
+        // Put where the old one stood.
+        (Changes::Root, Place::Card, &TICK, &[form]),
+        (Changes::Kind, Place::Column, &TICK, &[form]),
+        (Changes::Below, Place::Card, &CARDS, &[card]),
     ] {
         let mut tree = window(changes, Sets::Nothing, place, false);
         tree.set_environment(key, 1);
-        let mut renders = rendered(&tree);
-        // The card is given the new form then.
-        renders.truncate(2);
-        let expected = log([first, screen]);
-        let expected = if too { &expected[..] } else { &expected[..1] };
-        assert_eq!(renders, expected, "{changes:?} {place:?}");
+        let renders = rendered(&tree);
+        let renders = renders.iter().map(|(name, cause)| (&**name, &**cause)).collect::<Vec<_>>();
+        assert_eq!(renders, log, "{changes:?} {place:?}");
         let alone = tree.view();
         tree.render().expect("renders");
         assert_eq!(alone, tree.view(), "{changes:?} {place:?}");
@@ -885,4 +891,694 @@ fn what_a_card_that_is_left_out_sets_is_not_seen_on_what_it_was_given() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// How each [`Hand`] shows what it is given: a [`Look`] by its number, and the
+/// same again where [`LOOKS`] has been gone through.
+const HANDS: [EnvKey<u32>; 3] = [
+    EnvKey::new("test.hand.0", || Look::Framed as u32),
+    EnvKey::new("test.hand.1", || Look::Framed as u32),
+    EnvKey::new("test.hand.2", || Look::Closed as u32),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Look {
+    /// Not at all.
+    Closed,
+    /// As its own output.
+    Bare,
+    /// In a column of its own, under a button of its own.
+    Framed,
+    Disabled,
+    Hidden,
+    /// As its own output, disabled.
+    Busy,
+}
+
+const LOOKS: [Look; 6] =
+    [Look::Closed, Look::Bare, Look::Framed, Look::Disabled, Look::Hidden, Look::Busy];
+
+/// Shows what it is given as its [`Look`] says, which it alone reads.
+struct Hand((usize, Node));
+
+impl Component for Hand {
+    type Props = (usize, Node);
+    type Message = ();
+    fn new(props: Self::Props) -> Self {
+        Self(props)
+    }
+    fn props(&self) -> &Self::Props {
+        &self.0
+    }
+    fn set_props(&mut self, props: Self::Props) {
+        self.0 = props;
+    }
+    fn view(&self) -> Node {
+        unreachable!("rendered through `render`")
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (at, given) = &self.0;
+        let framed = || {
+            let close = Node::button(format!("close-{at}"), "Close");
+            Node::column(format!("hand-{at}"), [close, given.clone()])
+        };
+        match LOOKS[context.env(&HANDS[*at]) as usize % LOOKS.len()] {
+            Look::Closed => Node::column(format!("hand-{at}"), []),
+            Look::Bare => given.clone(),
+            Look::Busy => given.clone().disabled(true),
+            Look::Framed => framed(),
+            Look::Disabled => framed().disabled(true),
+            Look::Hidden => framed().hidden(true),
+        }
+    }
+}
+
+/// Which of its [`Turn`]s shows what both are given.
+const TURN: EnvKey<usize> = EnvKey::new("test.turn", || 0);
+
+/// Shows what it is given while it is its turn, as a tab does.
+struct Turn((usize, Node));
+
+impl Component for Turn {
+    type Props = (usize, Node);
+    type Message = ();
+    fn new(props: Self::Props) -> Self {
+        Self(props)
+    }
+    fn props(&self) -> &Self::Props {
+        &self.0
+    }
+    fn set_props(&mut self, props: Self::Props) {
+        self.0 = props;
+    }
+    fn view(&self) -> Node {
+        unreachable!("rendered through `render`")
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (at, given) = &self.0;
+        let shown = (context.env(&TURN) == *at).then(|| given.clone());
+        Node::column(format!("turn-{at}"), shown)
+    }
+}
+
+/// What a [`Page`] does with its form.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Gives {
+    /// Gives it to the first of these hands, that one to the next, and shows
+    /// the last.
+    On(&'static [usize]),
+    /// Shows it, and gives it to a hand that it leaves out.
+    LeftOut,
+    /// Shows it, and gives it to a hand, and that to one that stays closed.
+    ToAClosedOne,
+    /// Gives it to two that show it in turn.
+    InTurn,
+}
+
+struct Page((Gives, Changes));
+
+impl Component for Page {
+    type Props = (Gives, Changes);
+    type Message = ();
+    fn new(props: Self::Props) -> Self {
+        Self(props)
+    }
+    fn props(&self) -> &Self::Props {
+        &self.0
+    }
+    fn set_props(&mut self, props: Self::Props) {
+        self.0 = props;
+    }
+    fn view(&self) -> Node {
+        unreachable!("rendered through `render`")
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (gives, changes) = self.0;
+        let form = context.child_with_props("form", changes, Form::new);
+        let mut hand = |at: usize, given| {
+            context.child_with_props(format!("hand-{at}"), (at, given), Hand::new)
+        };
+        let shown = match gives {
+            Gives::On(hands) => vec![hands.iter().fold(form, |given, at| hand(*at, given))],
+            Gives::LeftOut => {
+                let _ = hand(0, form.clone());
+                vec![form]
+            }
+            Gives::ToAClosedOne => {
+                let card = hand(0, form.clone());
+                vec![form, hand(2, card)]
+            }
+            Gives::InTurn => [0, 1]
+                .map(|at| {
+                    let props = (at, form.clone());
+                    context.child_with_props(format!("turn-{at}"), props, Turn::new)
+                })
+                .into(),
+        };
+        Node::column("page", shown)
+    }
+}
+
+/// A card, and a panel that it is given to: closed at first.
+const CARD_IN_PANEL: Gives = Gives::On(&[0, 2]);
+/// The same with a shelf between them.
+const THREE_HANDS: Gives = Gives::On(&[0, 1, 2]);
+
+/// One change, which one component alone reads.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Look(usize, Look),
+    /// The hand renders again and looks the same.
+    Again(usize),
+    Form,
+    Turn(usize),
+}
+
+impl Step {
+    fn on(self, tree: &mut ComponentTree) {
+        match self {
+            Self::Look(at, look) => tree.set_environment(&HANDS[at], look as u32),
+            Self::Again(at) => {
+                let look = tree.environment(&HANDS[at]);
+                let all = u32::try_from(LOOKS.len()).expect("a few");
+                tree.set_environment(&HANDS[at], (look + all) % (2 * all));
+            }
+            Self::Form => tree.set_environment(&TICK, tree.environment(&TICK) + 1),
+            Self::Turn(at) => tree.set_environment(&TURN, at),
+        }
+    }
+}
+
+/// A page after each of `steps` in turn, and one that has then rendered whole.
+fn handed_on(gives: Gives, changes: Changes, steps: &[Step]) -> [ComponentTree; 2] {
+    let mut trees = [(); 2].map(|()| ComponentTree::new(Page::new((gives, changes))));
+    for tree in &mut trees {
+        for step in steps {
+            step.on(tree);
+        }
+    }
+    trees[1].render().expect("renders");
+    trees
+}
+
+/// Whether a press on the button `key` arrives; `None` where there is none.
+fn press(tree: &mut ComponentTree, key: &str) -> Option<bool> {
+    let mut target = None;
+    tree.view().visit(&mut |node, _, _| {
+        if node.id().local_key().as_deref() == Some(key) {
+            target = Some(node.id());
+        }
+    });
+    target.map(|target| tree.dispatch(Event::Click { target }))
+}
+
+/// Holds the page after `steps` to a full render, and a press on the form's
+/// button and on the panel's to `pay` and `close`.
+fn holds(gives: Gives, changes: Changes, steps: &[Step], pay: Option<bool>, close: Option<bool>) {
+    for mut tree in handed_on(gives, changes, steps) {
+        assert_eq!(press(&mut tree, "pay"), pay, "{steps:?}");
+        assert_eq!(press(&mut tree, "close-2"), close, "{steps:?}");
+    }
+    let [live, whole] = handed_on(gives, changes, steps).map(|tree| shape(&tree.view()));
+    assert_eq!(live, whole, "{steps:?}");
+}
+
+/// [`holds`], of a hand after each of `looks`.
+fn looks(gives: Gives, looks: &[(usize, Look)], pay: Option<bool>, close: Option<bool>) {
+    let steps = looks.iter().map(|(at, look)| Step::Look(*at, *look)).collect::<Vec<_>>();
+    holds(gives, Changes::Below, &steps, pay, close);
+}
+
+/// The card loses its frame while the panel is closed, and the panel opens
+/// with nothing of its own round it.
+const OPENED: [(usize, Look); 2] = [(0, Look::Bare), (2, Look::Bare)];
+
+#[test]
+fn a_panel_that_disables_a_card_whose_root_changed_while_it_was_closed_lets_no_press_through() {
+    looks(CARD_IN_PANEL, &[OPENED[0], OPENED[1], (2, Look::Disabled)], Some(false), Some(false));
+}
+
+#[test]
+fn a_panel_that_hides_a_card_whose_root_changed_while_it_was_closed_shows_nothing() {
+    looks(CARD_IN_PANEL, &[OPENED[0], OPENED[1], (2, Look::Hidden)], Some(false), Some(false));
+}
+
+#[test]
+fn a_panel_closes_over_a_card_whose_root_changed_while_it_was_closed() {
+    looks(CARD_IN_PANEL, &[OPENED[0], OPENED[1], (2, Look::Closed)], None, None);
+}
+
+#[test]
+fn a_panel_has_its_bar_over_a_card_whose_root_changed_while_it_was_closed() {
+    looks(CARD_IN_PANEL, &[OPENED[0], OPENED[1], (2, Look::Framed)], Some(true), Some(true));
+}
+
+#[test]
+fn a_card_may_change_its_root_twice_while_its_panel_is_closed() {
+    let after = [(0, Look::Bare), (0, Look::Framed), (2, Look::Bare), (2, Look::Disabled)];
+    looks(CARD_IN_PANEL, &after, Some(false), Some(false));
+    let opened = [(0, Look::Bare), (0, Look::Framed), (0, Look::Bare), (2, Look::Bare)];
+    looks(CARD_IN_PANEL, &opened, Some(true), None);
+    let after = [&opened[..], &[(2, Look::Disabled)]].concat();
+    looks(CARD_IN_PANEL, &after, Some(false), Some(false));
+}
+
+#[test]
+fn a_card_in_a_shelf_in_a_panel_may_change_its_root_while_the_panel_is_closed() {
+    let after = [(0, Look::Bare), (1, Look::Bare), (2, Look::Bare), (2, Look::Disabled)];
+    looks(THREE_HANDS, &after, Some(false), Some(false));
+    let after = [(0, Look::Bare), (2, Look::Bare), (1, Look::Bare), (2, Look::Hidden)];
+    looks(THREE_HANDS, &after, Some(false), Some(false));
+}
+
+/// A page that shows its form, and has left out a card with it: the card gives
+/// the form as its own output, and renders once more.
+#[test]
+fn a_form_beside_a_card_that_is_left_out_is_not_as_that_card_was_given_it() {
+    let steps = [Step::Form, Step::Look(0, Look::Bare), Step::Again(0)];
+    for gives in [Gives::LeftOut, Gives::ToAClosedOne] {
+        holds(gives, Changes::Button, &steps, Some(false), None);
+        holds(gives, Changes::Below, &steps, Some(true), None);
+    }
+}
+
+/// A form that two panels show in turn is as it is now in the first, too.
+#[test]
+fn a_form_that_goes_back_to_the_first_panel_is_not_as_that_one_was_given_it() {
+    let steps = [Step::Turn(1), Step::Form, Step::Turn(0)];
+    holds(Gives::InTurn, Changes::Button, &steps, Some(false), None);
+    holds(Gives::InTurn, Changes::Disabled, &steps, Some(false), None);
+    holds(Gives::InTurn, Changes::Below, &steps, Some(true), None);
+}
+
+/// What a card sets on its form counts, though the form said the same when the
+/// card was given it, and says something else now.
+#[test]
+fn a_card_that_disables_a_form_which_was_disabled_before_lets_no_press_through() {
+    let opened = [
+        Step::Form,
+        Step::Look(0, Look::Bare),
+        // For a root of its own the page renders, and gives it the form again.
+        Step::Look(0, Look::Framed),
+        Step::Look(0, Look::Bare),
+        Step::Form,
+    ];
+    let busy = [&opened[..], &[Step::Look(0, Look::Busy)]].concat();
+    holds(Gives::On(&[0]), Changes::Disabled, &opened, Some(true), None);
+    holds(Gives::On(&[0]), Changes::Disabled, &busy, Some(false), None);
+}
+
+/// The same where the panel round that card is closed meanwhile.
+#[test]
+fn a_card_in_a_closed_panel_that_disables_its_form_lets_no_press_through_later() {
+    let steps = [
+        Step::Form,
+        Step::Look(0, Look::Bare),
+        Step::Look(2, Look::Bare),
+        Step::Look(2, Look::Closed),
+        Step::Look(0, Look::Busy),
+        Step::Form,
+        Step::Look(2, Look::Bare),
+    ];
+    holds(CARD_IN_PANEL, Changes::Disabled, &steps, Some(false), None);
+}
+
+/// Every way of three changes to a page that hands its form on, in each way of
+/// [`Gives`], or of four.
+#[test]
+#[cfg_attr(miri, ignore = "some ten thousand pages")]
+fn a_form_that_is_handed_on_is_shown_as_a_full_render_shows_it() {
+    let hands = |all: &[usize]| {
+        // The many ways of three hands for the looks that tell them apart.
+        let looks = if all.len() > 2 { &LOOKS[..3] } else { &LOOKS[..] };
+        let steps =
+            |at| looks.iter().map(move |look| Step::Look(at, *look)).chain([Step::Again(at)]);
+        all.iter().copied().flat_map(steps).chain([Step::Form]).collect::<Vec<_>>()
+    };
+    let turns = vec![Step::Turn(0), Step::Turn(1), Step::Turn(2), Step::Form];
+    let mut wrong = Vec::new();
+    for (gives, steps, times) in [
+        (THREE_HANDS, hands(&[0, 1, 2]), 3),
+        (CARD_IN_PANEL, hands(&[0, 2]), 3),
+        (Gives::LeftOut, hands(&[0]), 3),
+        (Gives::ToAClosedOne, hands(&[0]), 3),
+        (Gives::InTurn, turns, 4),
+    ] {
+        let mut ways = vec![Vec::new()];
+        for _ in 0..times {
+            ways = ways
+                .iter()
+                .flat_map(|way| steps.iter().map(move |step| [&way[..], &[*step]].concat()))
+                .collect();
+        }
+        for changes in [Changes::Button, Changes::Kind] {
+            for way in &ways {
+                let mut tree = ComponentTree::new(Page::new((gives, changes)));
+                for step in way {
+                    step.on(&mut tree);
+                }
+                let live = tree.view();
+                tree.render().expect("renders");
+                if live != tree.view() {
+                    wrong.push(format!("{gives:?}, {changes:?}: {way:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Asks for a form that it shows nobody.
+struct ShowsNobody;
+
+impl Component for ShowsNobody {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        unreachable!("rendered through `render`")
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let _ = context.child_with_props::<Form, _>("form", Changes::Kind, Form::new);
+        Node::column("page", [])
+    }
+}
+
+/// The page renders for a card that has changed once the closed panel that has
+/// it changes, before that one, and then no more; never for a form that nobody
+/// was given.
+#[test]
+fn a_page_renders_for_a_card_that_changed_unseen_once_its_panel_changes() {
+    let names =
+        |tree: &ComponentTree| rendered(tree).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+    let mut tree = ComponentTree::new(Page::new((CARD_IN_PANEL, Changes::Below)));
+    for look in [Look::Framed, Look::Closed, Look::Framed] {
+        tree.set_environment(&HANDS[0], look as u32);
+        assert_eq!(names(&tree), ["hand-0"]);
+    }
+    tree.set_environment(&HANDS[2], Look::Framed as u32);
+    assert_eq!(names(&tree), ["main", "hand-2"]);
+    assert_eq!(rendered(&tree)[0].1, "child");
+    for look in [Look::Closed, Look::Framed] {
+        tree.set_environment(&HANDS[2], look as u32);
+        assert_eq!(names(&tree), ["hand-2"]);
+    }
+
+    let mut tree = ComponentTree::new(ShowsNobody);
+    for tick in 1..4 {
+        tree.set_environment(&TICK, tick);
+        assert_eq!(names(&tree), ["form"]);
+    }
+}
+
+/// The page renders once the turn goes from one panel to another and the form
+/// that both were given has changed; not for the form, nor for the turn alone.
+#[test]
+fn a_page_renders_for_the_turns_of_two_panels_only_with_a_new_form() {
+    let mut tree = ComponentTree::new(Page::new((Gives::InTurn, Changes::Below)));
+    let page = |tree: &ComponentTree| rendered(tree).iter().any(|(_, cause)| cause == "child");
+    for turn in [1, 0, 1, 2, 0] {
+        tree.set_environment(&TICK, tree.environment(&TICK) + 1);
+        assert!(!page(&tree), "the form, before the turn goes to {turn}");
+        tree.set_environment(&TURN, turn);
+        assert!(page(&tree), "the turn goes to {turn}");
+        for again in [turn + 1, turn] {
+            tree.set_environment(&TURN, again);
+            assert!(!page(&tree), "the turn alone goes to {again}");
+        }
+    }
+}
+
+/// A form in props that tell that they have it, or not.
+#[derive(Clone)]
+enum Given {
+    Named(Box<Node>),
+    /// Compared by the pointer alone.
+    Shared(std::rc::Rc<Node>),
+    /// Beside what is never equal to itself.
+    Unequal(f32, Box<Node>),
+}
+
+impl PartialEq for Given {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Named(one), Self::Named(other)) => one == other,
+            (Self::Shared(one), Self::Shared(other)) => std::rc::Rc::ptr_eq(one, other),
+            (Self::Unequal(one, form), Self::Unequal(other, its)) => one == other && form == its,
+            _ => false,
+        }
+    }
+}
+
+/// Shows nothing, the form that it is given in hiding, or the form.
+struct Blind(Given);
+
+impl Component for Blind {
+    type Props = Given;
+    type Message = ();
+    fn new(given: Given) -> Self {
+        Self(given)
+    }
+    fn props(&self) -> &Given {
+        &self.0
+    }
+    fn set_props(&mut self, given: Given) {
+        self.0 = given;
+    }
+    fn view(&self) -> Node {
+        unreachable!("rendered through `render`")
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let form = match &self.0 {
+            Given::Named(form) | Given::Unequal(_, form) => &**form,
+            Given::Shared(form) => form,
+        };
+        let look = context.env(&HANDS[0]) % 3;
+        Node::column("blind", (look > 0).then(|| form.clone())).hidden(look == 1)
+    }
+}
+
+/// What is in it is dark, but for the form, which is not its own.
+struct Darkens(Given);
+
+impl Component for Darkens {
+    type Props = Given;
+    type Message = ();
+    fn new(given: Given) -> Self {
+        Self(given)
+    }
+    fn props(&self) -> &Given {
+        &self.0
+    }
+    fn set_props(&mut self, given: Given) {
+        self.0 = given;
+    }
+    fn view(&self) -> Node {
+        unreachable!("rendered through `render`")
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.provide_env(&keys::COLOR_SCHEME, ColorScheme::Dark);
+        let blind = context.child_with_props("blind", self.0.clone(), Blind::new);
+        Node::column("dark", [blind])
+    }
+}
+
+/// The ways of a [`Gropes`] to give its form to a [`Blind`] in the dark.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    Named,
+    Shared,
+    /// Beside a number that is none.
+    Unequal,
+}
+
+struct Gropes(Way);
+
+impl Component for Gropes {
+    type Props = Way;
+    type Message = ();
+    fn new(way: Way) -> Self {
+        Self(way)
+    }
+    fn props(&self) -> &Way {
+        &self.0
+    }
+    fn set_props(&mut self, way: Way) {
+        self.0 = way;
+    }
+    fn view(&self) -> Node {
+        unreachable!("rendered through `render`")
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let form = context.child_with_props("form", Changes::Styled, Form::new);
+        let given = match self.0 {
+            Way::Named => Given::Named(form.into()),
+            Way::Shared => Given::Shared(form.into()),
+            Way::Unequal => Given::Unequal(f32::NAN, form.into()),
+        };
+        let dark = context.child_with_props("dark", given, Darkens::new);
+        Node::column("page", [dark])
+    }
+}
+
+/// Every way of four changes to a page whose panel has a form, which its props
+/// name or not: the form is shown as it is now, in the page's style and not the
+/// panel's, and its tasks wait while the panel hides it.
+#[test]
+#[cfg_attr(miri, ignore = "some eight hundred pages")]
+fn a_form_in_a_dark_panel_is_shown_as_it_is_whatever_the_props_tell() {
+    for given in [Way::Named, Way::Shared, Way::Unequal] {
+        for way in 0..4_usize.pow(4) {
+            let way = (0..4).map(|at| way / 4_usize.pow(at) % 4).collect::<Vec<_>>();
+            let mut tree = ComponentTree::new(Gropes::new(given));
+            for step in &way {
+                match u32::try_from(*step).expect("a few") {
+                    0 => Step::Form.on(&mut tree),
+                    // The panel looks another way, or renders again as it is.
+                    turns => tree.set_environment(&HANDS[0], tree.environment(&HANDS[0]) + turns),
+                }
+                let mut whole = ComponentTree::new(Gropes::new(given));
+                whole.set_environment(&HANDS[0], tree.environment(&HANDS[0]));
+                whole.set_environment(&TICK, tree.environment(&TICK));
+                whole.render().expect("renders");
+                assert_eq!(shape(&tree.view()), shape(&whole.view()), "{given:?}, {way:?}");
+                let (waiting, its) = (tree.suspended_components(), whole.suspended_components());
+                assert_eq!(waiting, its, "{given:?}, {way:?}");
+            }
+        }
+    }
+}
+
+const COPY: CommandId = CommandId::new("placed.copy");
+
+thread_local! {
+    static COPIED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Can copy, and gives what it is given as its own output; with the last set,
+/// what a second one gives that it hands it to.
+struct Copies((usize, Node, bool));
+
+impl Component for Copies {
+    type Props = (usize, Node, bool);
+    type Message = ();
+    fn new(props: Self::Props) -> Self {
+        Self(props)
+    }
+    fn props(&self) -> &Self::Props {
+        &self.0
+    }
+    fn set_props(&mut self, props: Self::Props) {
+        self.0 = props;
+    }
+    fn view(&self) -> Node {
+        unreachable!("rendered through `render`")
+    }
+    fn update(&mut self, _: Event) {
+        COPIED.set(Some(self.0.0));
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (at, given, hands_on) = self.0.clone();
+        if hands_on {
+            return context.child_with_props("inner", (at, given, false), Copies::new);
+        }
+        context.command(Command::new(COPY, "Copy"));
+        given
+    }
+}
+
+/// Shows two that can copy, the first round a form.
+struct TwoCopy(bool);
+
+impl Component for TwoCopy {
+    type Props = bool;
+    type Message = ();
+    fn new(hands_on: bool) -> Self {
+        Self(hands_on)
+    }
+    fn props(&self) -> &bool {
+        &self.0
+    }
+    fn set_props(&mut self, hands_on: bool) {
+        self.0 = hands_on;
+    }
+    fn view(&self) -> Node {
+        unreachable!("rendered through `render`")
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let form = context.child_with_props("form", Changes::Kind, Form::new);
+        let first = context.child_with_props("first", (1, form, self.0), Copies::new);
+        let text = Node::label("text", "Read me");
+        let second = context.child_with_props("second", (2, text, false), Copies::new);
+        Node::column("page", [first, second])
+    }
+}
+
+/// The first on the page that can copy does, with nothing focused, and stays the
+/// first when the form that it gives as its own output has another root.
+#[test]
+fn a_card_stays_where_its_form_is_when_that_has_another_root() {
+    for hands_on in [false, true] {
+        let mut tree = ComponentTree::new(TwoCopy::new(hands_on));
+        for tick in 1..4 {
+            tree.set_environment(&TICK, tick);
+            assert!(tree.invoke_command(COPY, None));
+            assert_eq!(COPIED.take(), Some(1), "{tick}, handed on {hands_on}");
+        }
+    }
+}
+
+/// Gives a form to two hands that may both be open.
+struct Both;
+
+impl Component for Both {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        unreachable!("rendered through `render`")
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let form = context.child_with_props("form", Changes::Button, Form::new);
+        let hands = [0, 2].map(|at| {
+            context.child_with_props(format!("hand-{at}"), (at, form.clone()), Hand::new)
+        });
+        Node::column("page", hands)
+    }
+}
+
+/// A form stands in two places for a while, which is a mistake, and changes
+/// there: once it stands in one again, whichever, it is as it is now.
+#[test]
+fn a_form_that_stood_in_two_places_is_right_again_in_one() {
+    for closes in [0, 2] {
+        let mut tree = ComponentTree::new(Both);
+        tree.set_environment(&HANDS[2], Look::Framed as u32);
+        Step::Form.on(&mut tree);
+        tree.set_environment(&HANDS[closes], Look::Closed as u32);
+        let alone = tree.view();
+        tree.render().expect("renders");
+        assert_eq!(shape(&alone), shape(&tree.view()), "{closes} closes");
+    }
 }

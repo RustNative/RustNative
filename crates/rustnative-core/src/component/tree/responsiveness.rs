@@ -165,6 +165,16 @@ impl ComponentTree {
             true
         };
         let tops = set.iter().copied().filter(|id| top(*id)).collect::<Vec<_>>();
+        // Content may have gone from one to another: each is walked from where
+        // things were before, and neither knows of both places.
+        let is_handed_on = |id: &ComponentId| {
+            std::iter::successors(self.parents.get(id), |id| self.parents.get(id))
+                .any(|above| self.receivers.contains_key(above))
+        };
+        if tops.len() > 1 && tops.iter().any(is_handed_on) {
+            self.update_visibility();
+            return;
+        }
         for id in tops {
             // A component its parent leaves out of the assembled view (a
             // parent rendering another child's output as its own) is placed
@@ -182,18 +192,15 @@ impl ComponentTree {
             let mut scope = vec![id];
             // Each one placed inside it last time, or placed nowhere.
             let from = std::iter::successors(self.parents.get(&id), |id| self.parents.get(id));
-            for handed in from.filter_map(|from| self.handed.get(from)) {
+            for from in from.filter(|from| self.receivers.contains_key(from)) {
                 let inside = |child: &ComponentId| match (self.above.get(child), &above) {
                     (None, _) => true,
                     (Some(placed), Some(here)) => placed.path.starts_with(&here.path),
                     (Some(_), None) => false,
                 };
-                scope.extend(
-                    handed
-                        .iter()
-                        .map(|(child, ..)| *child)
-                        .filter(|child| *child != id && inside(child)),
-                );
+                let children = self.components.get(from).map(|entry| entry.children.values());
+                let children = children.into_iter().flatten().copied();
+                scope.extend(children.filter(|child| *child != id && inside(child)));
             }
             let mut index = 0;
             while let Some(component) = scope.get(index).copied() {
