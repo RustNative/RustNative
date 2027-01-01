@@ -7105,7 +7105,6 @@ impl core::fmt::Debug for rustnative_core::node::Node
 pub fn rustnative_core::node::Node::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::iter::traits::collect::FromIterator<rustnative_core::node::Node> for rustnative_core::Children
 pub fn rustnative_core::Children::from_iter<I: core::iter::traits::collect::IntoIterator<Item = rustnative_core::node::Node>>(I) -> Self
-impl core::marker::StructuralPartialEq for rustnative_core::node::Node
 impl rustnative_core::node::IntoChildren for rustnative_core::node::Node
 pub fn rustnative_core::node::Node::extend_into(self, &mut alloc::vec::Vec<rustnative_core::node::Node>)
 impl core::marker::Forget for rustnative_core::node::Node
@@ -12871,7 +12870,6 @@ impl core::fmt::Debug for rustnative_core::node::Node
 pub fn rustnative_core::node::Node::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::iter::traits::collect::FromIterator<rustnative_core::node::Node> for rustnative_core::Children
 pub fn rustnative_core::Children::from_iter<I: core::iter::traits::collect::IntoIterator<Item = rustnative_core::node::Node>>(I) -> Self
-impl core::marker::StructuralPartialEq for rustnative_core::node::Node
 impl rustnative_core::node::IntoChildren for rustnative_core::node::Node
 pub fn rustnative_core::node::Node::extend_into(self, &mut alloc::vec::Vec<rustnative_core::node::Node>)
 impl core::marker::Forget for rustnative_core::node::Node
