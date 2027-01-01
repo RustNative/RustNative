@@ -764,7 +764,8 @@ fn native_a_window_left_again_at_once_still_knows_where_the_keyboard_was() {
         assert_eq!(gained(shared), [""; 0], "it is in the other window");
         activate(main);
         harness.pump();
-        assert_eq!(keyboard(harness, WindowId::PRIMARY), Some("second"), "come back to");
+        let at = keyboard(harness, WindowId::PRIMARY);
+        assert_eq!(at, Some("second"), "come back to: {}", who_has_what());
         assert_eq!(gained(shared), ["second"], "told once");
     });
 }

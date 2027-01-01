@@ -126,22 +126,24 @@ pub(crate) fn unless_covered(seen: HWND, point: POINT) -> HWND {
     if search.1.is_null() { seen } else { search.1 }
 }
 
-/// What a test met that Windows decides, for the message of an assertion: the
-/// window in front, the one seen at `point`, and the desktop. Of another
-/// program's window its class alone: its title may be a person's.
-pub(crate) fn met_at(point: POINT) -> String {
-    let told = |hwnd: HWND| {
-        let mut name = [0_u16; 64];
-        // SAFETY: any handle value, and a buffer of the length passed.
-        let (length, thread, ours) = unsafe {
-            let length = GetClassNameW(hwnd, name.as_mut_ptr(), 64);
-            let thread = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
-            (usize::try_from(length).unwrap_or(0), thread, GetCurrentThreadId())
-        };
-        let class = String::from_utf16_lossy(&name[..length]);
-        let whose = if thread == ours { "the test's" } else { "another's" };
-        if hwnd.is_null() { "none".to_owned() } else { format!("{class:?}, {whose}") }
+/// A window for the message of an assertion: its class and whose it is, and no
+/// more, as the title of another program's may be a person's.
+pub(crate) fn told(hwnd: HWND) -> String {
+    let mut name = [0_u16; 64];
+    // SAFETY: any handle value, and a buffer of the length passed.
+    let (length, thread, ours) = unsafe {
+        let length = GetClassNameW(hwnd, name.as_mut_ptr(), 64);
+        let thread = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
+        (usize::try_from(length).unwrap_or(0), thread, GetCurrentThreadId())
     };
+    let class = String::from_utf16_lossy(&name[..length]);
+    let whose = if thread == ours { "the test's" } else { "another's" };
+    if hwnd.is_null() { "none".to_owned() } else { format!("{class:?}, {whose}") }
+}
+
+/// What a test met that Windows decides, for the message of an assertion: the
+/// window in front, the one seen at `point`, and the desktop.
+pub(crate) fn met_at(point: POINT) -> String {
     // SAFETY: no pointers; the desktop's handle is the thread's and is not
     // closed.
     let (front, seen, desktop) = unsafe {

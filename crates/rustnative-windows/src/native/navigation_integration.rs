@@ -26,6 +26,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::harness::NativeHarness;
 use super::lifecycle::saved_placement;
 use super::single_instance::{Launch, launch};
+use super::test_support::who_has_what;
 
 #[derive(Clone, PartialEq, Default)]
 struct Log {
@@ -209,11 +210,11 @@ fn tab_after_the_focused_row_was_deleted_goes_to_its_neighbour() {
     for _ in 0..3 {
         harness.press_key(WindowId::PRIMARY, u32::from(VK_TAB));
     }
-    assert_eq!(focus(), harness.expect_control(WindowId::PRIMARY, "c"));
+    assert_eq!(focus(), harness.expect_control(WindowId::PRIMARY, "c"), "{}", who_has_what());
     harness.press_key(WindowId::PRIMARY, u32::from(VK_DELETE));
     assert!(harness.control(WindowId::PRIMARY, "c").is_none(), "the row is gone");
     harness.press_key(WindowId::PRIMARY, u32::from(VK_TAB));
-    assert_eq!(focus(), harness.expect_control(WindowId::PRIMARY, "d"));
+    assert_eq!(focus(), harness.expect_control(WindowId::PRIMARY, "d"), "{}", who_has_what());
 }
 
 #[test]

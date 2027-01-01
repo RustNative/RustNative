@@ -50,6 +50,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::harness::NativeHarness;
 use super::input::gamepad::{GAMEPAD_TIMER_ID, GamepadInputState};
 use super::input::{drop_target, gamepad, ime, pointer};
+use super::test_support::who_has_what;
 
 type Log = Rc<RefCell<Vec<String>>>;
 
@@ -775,7 +776,8 @@ fn native_copy_shortcut_and_key_up() {
             "keydown:Character('C')",
             "text:c",
         ],
-        "C without Ctrl is a key and a character, not a copy; Ctrl+C types nothing"
+        "C without Ctrl is a key and a character, not a copy; Ctrl+C types nothing: {}",
+        who_has_what()
     );
 
     // Tab goes to the next control and is told to neither, its release too.
@@ -1359,7 +1361,8 @@ fn native_ime_composition_on_a_focusable_container() {
     // so the resulting `FocusGained` lands before the log is cleared.
     harness.post(harness.hwnd(WindowId::PRIMARY), 0, 0, 0);
     // SAFETY: no arguments.
-    assert_eq!(unsafe { GetFocus() }, editor, "a window of this thread can take focus");
+    let focused = unsafe { GetFocus() };
+    assert_eq!(focused, editor, "a window of this thread can take focus: {}", who_has_what());
     fixture.take();
 
     harness.send(editor, ime::WM_IME_STARTCOMPOSITION, 0, 0);

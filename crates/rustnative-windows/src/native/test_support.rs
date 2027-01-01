@@ -52,6 +52,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::context::{current_thread, window_thread};
 use super::harness::NativeHarness;
+use super::test_sight::told;
 use super::util::{active_window, focus_window, focused_window, module_instance, wide};
 
 static CLASS_COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -397,16 +398,19 @@ pub(crate) fn say(what: &str) {
 }
 
 /// Which window has what, for the message of a test that is red on a machine
-/// nobody can look at.
+/// nobody can look at. One in front that is another's and of a class of ours
+/// is another test's.
 pub(crate) fn who_has_what() -> String {
     // SAFETY: no arguments, and this thread; neither handle is to be closed.
     let (front, desktop) =
         unsafe { (GetForegroundWindow(), GetThreadDesktop(GetCurrentThreadId())) };
     format!(
-        "in front {front:?}, active {:?}, the keyboard {:?}, another program's window shows: {}, \
-         came back from one {} times, desktop {:?}",
+        "in front {front:?} ({}), active {:?}, the keyboard {:?} ({}), another program's window \
+         shows: {}, came back from one {} times, desktop {:?}",
+        told(front),
         active_window(),
         focused_window(),
+        told(focused_window()),
         another_program_shows(),
         CAME_BACK.get(),
         super::harness::station_name(desktop).ok(),

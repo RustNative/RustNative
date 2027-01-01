@@ -15,6 +15,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{WM_CHAR, WM_KEYDOWN};
 
 use super::harness::NativeHarness;
+use super::test_support::who_has_what;
 use super::util::{focus_window, focused_window, window_text};
 
 struct Form {
@@ -154,7 +155,7 @@ fn native_a_field_without_a_number_shows_the_components_again_when_typing_ends()
         press(harness, hwnd, VK_DELETE);
         assert_eq!(window_text(hwnd), "");
         press(harness, hwnd, VK_TAB);
-        assert_ne!(focused_window(), hwnd);
+        assert_ne!(focused_window(), hwnd, "{}", who_has_what());
         assert_eq!((numbers(log), window_text(hwnd)), (vec![], "20".to_owned()));
     });
 }
@@ -222,7 +223,8 @@ fn native_a_field_that_follows_the_typed_one_shows_its_number() {
 fn native_a_number_below_zero_can_be_typed_where_there_are_some() {
     with_form(Form { range: (-10, 30), ..Form::new(()) }, |harness, log| {
         let hwnd = type_over(harness, "-");
-        assert_eq!((numbers(log), window_text(hwnd)), (vec![], "-".to_owned()));
+        let typed = (numbers(log), window_text(hwnd));
+        assert_eq!(typed, (vec![], "-".to_owned()), "{}", who_has_what());
         type_on(harness, hwnd, "4");
         assert_eq!((numbers(log), window_text(hwnd)), (vec![-4], "-4".to_owned()));
     });

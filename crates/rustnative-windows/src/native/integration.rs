@@ -541,9 +541,10 @@ fn native_focus_traversal() {
     harness.press_key(WindowId::PRIMARY, VK_TAB.into());
     // SAFETY: as above.
     let after_tab = unsafe { GetFocus() };
-    assert_ne!(after_tab, button, "Tab must move focus off the button");
-    assert_ne!(after_tab, caption, "Tab must not land on a non-focusable label");
-    assert_eq!(after_tab, field, "Tab must advance to the next focusable control");
+    let state = super::test_support::who_has_what();
+    assert_ne!(after_tab, button, "Tab must move focus off the button: {state}");
+    assert_ne!(after_tab, caption, "Tab must not land on a non-focusable label: {state}");
+    assert_eq!(after_tab, field, "Tab must advance to the next focusable control: {state}");
 }
 
 /// A component that asks for a new window gets a real second native window,
