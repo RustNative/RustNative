@@ -199,7 +199,7 @@ jobs:
       # Gap E8: the committed Unicode width table is what the generator
       # makes from Unicode 17.0.0's files (docs/vendored-data.md).
       - name: Unicode 17.0.0's character data
-        if: always()
+        if: "!cancelled()"
         run: |
           mkdir -p ucd
           base=https://www.unicode.org/Public/17.0.0/ucd
@@ -207,7 +207,7 @@ jobs:
           curl -fsSL -o ucd/emoji-data.txt "$base/emoji/emoji-data.txt"
           curl -fsSL -o ucd/DerivedGeneralCategory.txt "$base/extracted/DerivedGeneralCategory.txt"
       - name: the vendored width table is not stale
-        if: always()
+        if: "!cancelled()"
         run: |
           # A filter that matches nothing passes with "0 passed": the
           # generator must have run, or the diff below proves nothing.
@@ -217,7 +217,7 @@ jobs:
           git diff --exit-code -- crates/rustnative-tui/src/width/table.rs
       # Task 2.1: every f32 through Scalar::new, about twenty seconds.
       - name: rustnative-types exhaustive scalar (every f32)
-        if: always()
+        if: "!cancelled()"
         run: |
           # As above: the one ignored test must have run, not been filtered away.
           set -o pipefail
@@ -274,10 +274,14 @@ jobs:
           tool: cargo-nextest
       - run: cargo miri setup
       - name: cargo miri nextest run -p ${{ matrix.package }}
+        # Both limits together are under the job's: GitHub kept no log of a
+        # leg that the job's own limit cut off.
+        timeout-minutes: 60
         run: cargo miri nextest run -p "$PACKAGE" --partition "slice:$PART" --no-fail-fast
       # nextest runs no documentation tests.
       - name: cargo miri test --doc -p ${{ matrix.package }}
-        if: always() && startsWith(matrix.part, '1/')
+        if: ${{ !cancelled() && startsWith(matrix.part, '1/') }}
+        timeout-minutes: 12
         run: cargo miri test --doc -p "$PACKAGE"
 
   asan:
@@ -467,7 +471,7 @@ jobs:
       - name: cargo kani -p rustnative-types
         run: bash tools/gate/kani/run.sh rustnative-types
       - name: cargo kani -p rustnative-core
-        if: always()
+        if: "!cancelled()"
         run: bash tools/gate/kani/run.sh rustnative-core
 
   coverage-branches:
