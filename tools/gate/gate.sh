@@ -343,6 +343,7 @@ ci_scripts() {
         "$PYTHON" -I tools/gate/targets.py --lint &&
         "$PYTHON" -I tools/gate/features.py --self-test &&
         "$PYTHON" -I tools/gate/flakes.py --self-test &&
+        "$PYTHON" -I tools/gate/left.py --self-test &&
         "$PYTHON" -I tools/gate/ran.py --lint &&
         "$PYTHON" -I tools/gate/mutants.py --self-test &&
         "$PYTHON" -I tools/gate/coverage.py --self-test &&

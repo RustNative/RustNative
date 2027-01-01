@@ -598,7 +598,7 @@ jobs:
         shell: bash
         run: |
           filter="$(${{ matrix.python }} -I tools/ratchets/quarantine.py --nextest-filter)"
-          tools/gate/flake-runs.sh 2 ${{ matrix.minutes }} flake-junit ${{ matrix.packages }} -E "$filter"
+          PYTHON=${{ matrix.python }} tools/gate/flake-runs.sh 2 ${{ matrix.minutes }} flake-junit ${{ matrix.packages }} -E "$filter"
       - name: two whole passes, and no test red
         if: always()
         shell: bash

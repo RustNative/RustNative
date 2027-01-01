@@ -559,9 +559,11 @@ pub mod lambda {
         }
     }
 
-    /// Handles invocations from the runtime API in `AWS_LAMBDA_RUNTIME_API`
-    /// until it goes away (ten seconds unreachable): HTTP events answered by
-    /// `service`, anything else by `events`.
+    /// Handles invocations from the runtime API in `AWS_LAMBDA_RUNTIME_API`:
+    /// HTTP events answered by `service`, anything else by `events`. Returns
+    /// once a hundred requests in a row have failed, with a tenth of a second
+    /// after each: about ten seconds after the API goes away, or longer where
+    /// a refused connection takes its time.
     pub fn run(service: &AppService, events: Option<&EventHook>) {
         let api = std::env::var("AWS_LAMBDA_RUNTIME_API").unwrap_or_default();
         let mut failures = 0;

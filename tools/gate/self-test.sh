@@ -82,15 +82,18 @@ FAKE
         # A shell in the background ignores an interrupt, and so would this.
         PATH="$at:$PATH" CARGO_TARGET_DIR="$at" perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' \
             tools/gate/flake-runs.sh "$1" "$2" "$at/out" --workspace > "$at/said" 2>&1 || return 1
-        (cd "$at/out" && echo *)
+        (cd "$at/out" && echo *.xml)
     }
-    export BUILD=10 MANY=20 ONE=60
+    export PYTHON="$python" BUILD=10 MANY=20 ONE=60
     said="$(passes 4 200)" && [ "$said" = "1-64.xml 2-1.xml 3-64.xml 4-1.xml" ] || fail "flake-runs: not each pass of its kind is kept: $said"
     said="$(passes 5 150)"
     [ "$said" = "1-64.xml 2-1.xml 3-64.xml 5-64.xml" ] || fail "flake-runs: begins a pass that cannot end, or leaves out one that can: $said"
     grep -q '^pass 4 of 5 (1 at once) not begun: it needs 60 minutes, 40 are left$' "$at/said" || fail "flake-runs: does not say what it left out: $(cat "$at/said")"
     said="$(MANY=60 passes 2 100)" && [ "$said" = "1-64.xml" ] || fail "flake-runs: one at a time is no faster than many: $said"
     said="$(BROKEN=1 passes 3 200)" && [ "$said" = "2-1.xml 3-64.xml" ] || fail "flake-runs: takes an earlier file for a pass that did not run, or ends with it: $said"
+    grep -q '^did not run the tests' "$at/out/1-64.txt" || fail "flake-runs: does not keep why a pass did not run"
+    PYTHON=false passes 2 200 > /dev/null && fail "flake-runs: goes on beside a program that an earlier pass left"
+    [ "$(cat "$at/begun")" = pass ] && grep -q '^did not run: what an earlier pass' "$at/out/2-1.txt" || fail "flake-runs: does not say what stopped it"
     CUT=2 passes 3 200 > /dev/null && fail "flake-runs: goes on after an interrupt"
     [ "$(cd "$at/out" && echo *)" = "1-64.xml" ] || fail "flake-runs: takes a pass that was cut off for a whole one"
     BUILDS=101 passes 2 200 > /dev/null && fail "flake-runs: is green over tests that do not build"
