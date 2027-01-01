@@ -684,31 +684,84 @@ fn a_button_that_the_forms_own_child_shows_is_as_it_is() {
     }
 }
 
-/// THE KNOWN LIMIT, and no wish: OWED.md, "A button that is taken out of a card".
-/// The card disables the button, or shows something else in its place. Who has
-/// taken the button out of the card's output goes on showing it enabled, and a
-/// press goes through. Whoever mends that finds this test red: what is right is
-/// what [`a_card_has_the_last_word_where_it_is_shown_or_gives_it_up`] says.
+/// A card has the last word of the button that somebody has taken out of its
+/// output: it disables it, shows something else in its place, and has it again.
+/// The form says of itself that it is enabled all the time, so it is who shows the
+/// button that has to have it anew.
 #[test]
-fn known_limit_a_button_out_of_its_card_is_pressed_though_the_card_disabled_it() {
-    let as_it_has_it = ["form 1 off", "closed"];
-    // The page does not render for a press, either.
-    let never = ["form 1", "form 1"];
-    let pages: [(&str, Render, _); 4] = [
-        ("in the page", page_without_its_card, as_it_has_it),
-        ("in a store", page_with_a_store, as_it_has_it),
-        ("in the bar", page_with_a_bar, as_it_has_it),
-        ("in another card", page_with_another_card, never),
+fn a_button_out_of_its_card_is_as_the_card_has_it() {
+    let pages: [(&str, Render); 4] = [
+        ("in the page", page_without_its_card),
+        ("in a store", page_with_a_store),
+        ("in the bar", page_with_a_bar),
+        ("in another card", page_with_another_card),
     ];
-    for (name, render, after) in pages {
-        for (turn, after) in (1..).zip(after) {
-            let mut tree = page(render);
-            tree.set_environment(&TURN, turn);
-            assert_eq!(says(&tree), ["form 0"], "{name}: as it was, turn {turn}");
-            assert!(press(&mut tree, "form"), "{name}: a press goes through, turn {turn}");
-            assert_eq!(says(&tree), [after], "{name}: after the press, turn {turn}");
+    for (name, render) in pages {
+        let mut tree = page(render);
+        for pressed in 0..3 {
+            tree.set_environment(&TURN, 1);
+            assert_eq!(says(&tree), [format!("form {pressed} off")], "{name}");
+            assert!(!press(&mut tree, "form"), "{name}: the card disabled it");
+            tree.set_environment(&TURN, 2);
+            assert_eq!(says(&tree), ["closed"], "{name}");
+            tree.set_environment(&TURN, 0);
+            assert_eq!(says(&tree), [format!("form {pressed}")], "{name}");
+            assert!(press(&mut tree, "form"), "{name}: it is enabled");
         }
     }
+}
+
+/// What that costs: who asked for the card renders once more for each change of
+/// what the card gives, and then who is handed the card. A press in the form costs
+/// as much there as it did. Where the card stands in its place, nobody but who has
+/// changed renders.
+#[test]
+fn a_page_renders_once_more_for_each_change_of_a_card_that_it_took_apart() {
+    fn in_its_place(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let form = part(context, "form", free, Vec::new());
+        Node::column("page", [part(context, "card", rules, vec![form])])
+    }
+    // Who renders for the card, and for the form.
+    let pages: [(Render, &[&str], &[&str]); 2] = [
+        (in_its_place, &["card"], &["form"]),
+        (page_without_its_card, &["card", "main", "panel"], &["form", "main", "card", "panel"]),
+    ];
+    for (render, for_the_card, for_the_form) in pages {
+        let mut tree = page(render);
+        for turn in [1, 2, 0] {
+            tree.set_environment(&TURN, turn);
+            assert_eq!(rendered(&tree), for_the_card, "turn {turn}");
+            tree.set_environment(&NOBODY, turn);
+            assert_eq!(rendered(&tree), [""; 0], "nothing is left to render");
+        }
+        assert!(press(&mut tree, "form"));
+        assert_eq!(rendered(&tree), for_the_form, "a press in the form");
+    }
+}
+
+/// THE KNOWN LIMIT, and no wish: OWED.md, "What is taken out of a card". A card
+/// that shows nothing gets something to show, while it stands nowhere itself. Who
+/// found nothing in its output is not told, and shows it once it renders for
+/// something else. Whoever mends that finds this test red.
+#[test]
+fn known_limit_a_button_of_a_card_that_opens_unseen_is_missing() {
+    fn opens(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let is_open = context.env(&TURN) > 0;
+        Node::column("card", own.props.content.iter().filter(|_| is_open).cloned())
+    }
+    fn main(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (all, panel) = opened(context, Some(free), opens);
+        let own = Node::button("again", format!("page {}", own.pressed));
+        Node::column("page", [own].into_iter().chain(all).chain([panel]))
+    }
+    let mut tree = page(main);
+    assert_eq!(says(&tree), ["page 0"]);
+    tree.set_environment(&TURN, 1);
+    assert_eq!(says(&tree), ["page 0"], "the button is missing");
+    press(&mut tree, "page");
+    assert_eq!(says(&tree), ["page 1", "form 0"]);
+    tree.set_environment(&TURN, 0);
+    assert_eq!(says(&tree), ["page 1"], "it goes at once");
 }
 
 /// THE KNOWN LIMIT, where the card is shown and nobody else was handed it: the
@@ -1237,6 +1290,37 @@ fn an_effect_runs_first_for_what_was_provided_the_last_time() {
     assert_eq!(says(&tree), ["11"]);
 }
 
+/// Who is asked for, for the first time, in the same render as the value changes has
+/// the old one in its first render, before the value is provided. What it says is
+/// right in the next round; what it keeps from the first render stays as it was.
+/// Provided before the asking, that is right, too.
+#[test]
+fn a_child_opened_as_the_value_changes_sees_the_old_one_first() {
+    fn keeps(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let chosen = context.env(&CHOSEN);
+        if own.most.get() == 0 {
+            own.most.set(chosen);
+        }
+        Node::label("keeps", format!("{chosen}, at first {}", own.most.get()))
+    }
+    fn screen<const AFTER: bool>(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let turn = context.env(&TURN);
+        if !AFTER {
+            context.provide_env(&CHOSEN, 10 + turn);
+        }
+        let opened = (turn > 0).then(|| part(context, "opened", keeps, Vec::new()));
+        if AFTER {
+            context.provide_env(&CHOSEN, 10 + turn);
+        }
+        Node::column("screen", opened)
+    }
+    for (render, first) in [(screen::<true> as Render, 10), (screen::<false>, 11)] {
+        let mut tree = page(render);
+        tree.set_environment(&TURN, 1);
+        assert_eq!(says(&tree), [format!("11, at first {first}")]);
+    }
+}
+
 /// Who gave something away renders after it, and only if it is another.
 #[test]
 fn who_gave_it_renders_only_if_it_is_another() {
@@ -1328,10 +1412,10 @@ fn a_form_in_a_provider_renders_alone() {
 }
 
 /// KNOWN, and the same as before: what a click puts in a store is kept in state
-/// like any other, and is as it was when the component last rendered
-/// (`docs/invalidation.md`, "Kept in state").
+/// like any other, and looks as it did when the component last rendered
+/// (`docs/invalidation.md`, "Kept in state"). It is pressed once all the same.
 #[test]
-fn known_limit_what_a_click_puts_in_a_store_is_as_it_was() {
+fn known_limit_what_a_click_puts_in_a_store_looks_as_it_did() {
     struct Keeps {
         store: Shared,
         kept: std::cell::RefCell<Vec<Node>>,
@@ -1377,7 +1461,8 @@ fn known_limit_what_a_click_puts_in_a_store_is_as_it_was() {
     let mut tree = page(window);
     press(&mut tree, "open");
     assert!(press(&mut tree, "form"));
-    assert!(press(&mut tree, "form"), "it disabled itself, and is shown as it was");
+    assert_eq!(says(&tree)[0], "form 0", "it disabled itself, and is shown as it was");
+    assert!(!press(&mut tree, "form"), "who made it is asked");
 }
 
 /// KNOWN, and the same as before: who says `disabled` of another component's

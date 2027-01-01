@@ -40,6 +40,20 @@ const LOOKS: [EnvKey<usize>; 9] = [
 /// What a component between the hands provides, and each says.
 const SAID: EnvKey<usize> = EnvKey::new("handed.said", || 0);
 
+/// What a component is handed, by its number, where that is provided and not in
+/// its props.
+const SLOTS: [EnvKey<Vec<Node>>; 9] = [
+    EnvKey::new("slot.0", Vec::new),
+    EnvKey::new("slot.1", Vec::new),
+    EnvKey::new("slot.2", Vec::new),
+    EnvKey::new("slot.3", Vec::new),
+    EnvKey::new("slot.4", Vec::new),
+    EnvKey::new("slot.5", Vec::new),
+    EnvKey::new("slot.6", Vec::new),
+    EnvKey::new("slot.7", Vec::new),
+    EnvKey::new("slot.8", Vec::new),
+];
+
 /// A style that holds in the dark.
 static DARK: [rustnative_style::ConditionalDeclaration; 1] =
     [rustnative_style::ConditionalDeclaration {
@@ -91,7 +105,7 @@ fn with(mut node: Node, sets: u16) -> Node {
 
 /// Where content is from: what the component was handed, or what a child gives,
 /// each by its place; or all that is in a preference, by the key's number.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Source {
     Handed(usize),
     Child(usize),
@@ -105,12 +119,34 @@ struct Shown {
     from: Source,
     sets: u16,
     framed: bool,
-    /// Whether it is only what is first in it, and not the whole.
-    part: bool,
+    part: Part,
+}
+
+/// How much of what is given is shown or handed on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Part {
+    #[default]
+    Whole,
+    /// Only what is first in it.
+    First,
+    /// Only the first in it that is of somebody else, as a button that a card was
+    /// handed.
+    Content,
+}
+
+/// The first node in `node`, at any depth, that is not of the one who made `node`.
+fn content_in(node: &Node) -> Option<Node> {
+    fn first(node: &Node, maker: Option<ComponentId>) -> Option<Node> {
+        let mut inside = node.child_nodes().iter();
+        inside.find_map(|one| {
+            if one.id().owner() == maker { first(one, maker) } else { Some(one.clone()) }
+        })
+    }
+    first(node, node.id().owner())
 }
 
 const fn plain(from: Source) -> Shown {
-    Shown { from, sets: 0, framed: false, part: false }
+    Shown { from, sets: 0, framed: false, part: Part::Whole }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -146,7 +182,19 @@ enum Way {
     Store,
 }
 
+/// How a component has what it is handed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Comes {
+    #[default]
+    Props,
+    /// As a provided value, and whether only once all were asked for.
+    Provided { late: bool },
+    /// In a store that an effect of its parent sets.
+    Stored,
+}
+
 #[derive(Clone, Debug, Default)]
+#[allow(clippy::struct_excessive_bools, reason = "each is drawn by itself")]
 struct Role {
     /// Which of [`LOOKS`] it reads.
     key: usize,
@@ -155,12 +203,15 @@ struct Role {
     children: Vec<(usize, Vec<Shown>)>,
     /// Whether it is handed a list that is equal where it is the same one.
     shared: bool,
+    comes: Comes,
     /// Whether an error boundary is round it.
     bounded: bool,
     /// The number of what it gives away, and how.
     up: Option<(usize, Way)>,
     /// Whether its button can be pressed once only.
     once: bool,
+    /// Whether it has a field, too, and keeps what is typed there.
+    types: bool,
 }
 
 thread_local! {
@@ -193,13 +244,15 @@ struct Hand {
     props: (usize, Content),
     /// How often its button was pressed.
     pressed: usize,
+    /// What its field was told last.
+    typed: String,
 }
 
 impl Component for Hand {
     type Props = (usize, Content);
     type Message = ();
     fn new(props: Self::Props) -> Self {
-        Self { props, pressed: 0 }
+        Self { props, pressed: 0, typed: String::new() }
     }
     fn props(&self) -> &Self::Props {
         &self.props
@@ -210,12 +263,18 @@ impl Component for Hand {
     fn view(&self) -> Node {
         unreachable!("rendered through `render`")
     }
+    fn inspect(&self) -> Option<serde_json::Value> {
+        Some(serde_json::json!([self.pressed, self.typed]))
+    }
     fn update(&mut self, event: Event) {
-        self.pressed += usize::from(matches!(event, Event::Click { .. }));
+        match event {
+            Event::Click { .. } => self.pressed += 1,
+            Event::TextChanged { value, .. } => self.typed = value,
+            _ => {}
+        }
     }
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         let (me, handed) = &self.props;
-        let handed = handed.all();
         let page = PAGE.with_borrow(Rc::clone);
         let role = &page[*me];
         let number = context.env(&LOOKS[role.key]) % role.looks.len();
@@ -237,6 +296,11 @@ impl Component for Hand {
         }
         let mut given = HashMap::new();
         let store = carried_up::store(*me, context);
+        let handed = match role.comes {
+            Comes::Props => handed.all().to_vec(),
+            Comes::Provided { .. } => context.env(&SLOTS[*me]),
+            Comes::Stored => carried_up::handed(*me, &store, context),
+        };
         let reads = carried_up::read(role, &store, context);
         let placed = |given: &HashMap<usize, Node>, shown: &Shown, name: String| {
             let nodes = match shown.from {
@@ -244,10 +308,12 @@ impl Component for Hand {
                 Child(at) => given.get(&at).cloned().into_iter().collect(),
                 Read(key) => reads.get(&key).cloned().unwrap_or_default(),
             };
-            let nodes: Vec<Node> = if shown.part {
-                nodes.iter().filter_map(|node| node.child_nodes().get(0).cloned()).collect()
-            } else {
-                nodes
+            let nodes: Vec<Node> = match shown.part {
+                Part::Whole => nodes,
+                Part::First => {
+                    nodes.iter().filter_map(|node| node.child_nodes().get(0).cloned()).collect()
+                }
+                Part::Content => nodes.iter().filter_map(content_in).collect(),
             };
             let nodes = if shown.framed && !nodes.is_empty() {
                 vec![Node::column(name, nodes)]
@@ -260,10 +326,22 @@ impl Component for Hand {
             let all = all.iter().enumerate();
             all.flat_map(|(at, shown)| placed(given, shown, format!("{name}-{at}"))).collect()
         };
+        let mut later = Vec::new();
         for at in &look.asks {
             let (child, hands) = &role.children[*at];
             let of = &page[*child];
-            let hands = Content::new(of.shared, all(&given, hands, format!("{me}-{at}")));
+            let mut hands = all(&given, hands, format!("{me}-{at}"));
+            match of.comes {
+                Comes::Props => {}
+                Comes::Provided { late: true } => later.push((*child, std::mem::take(&mut hands))),
+                Comes::Provided { late: false } => {
+                    context.provide_env(&SLOTS[*child], std::mem::take(&mut hands));
+                }
+                Comes::Stored => {
+                    carried_up::hand(*child, std::mem::take(&mut hands), &store, context);
+                }
+            }
+            let hands = Content::new(of.shared, hands);
             let (key, props) = (format!("k{child}"), (*child, hands));
             let node = if of.bounded {
                 let failed = |_: &_| Node::button("retry", "retry");
@@ -272,6 +350,9 @@ impl Component for Hand {
                 context.child_with_props(key, props, Self::new)
             };
             given.insert(*at, node);
+        }
+        for (child, hands) in later {
+            context.provide_env(&SLOTS[child], hands);
         }
         if look.late {
             provide(context);
@@ -300,7 +381,9 @@ impl Component for Hand {
         }
         let root = format!("{me}-root-{}", look.root);
         let label = look.label.then(|| Node::label(format!("label-{me}"), number.to_string()));
-        with(Node::column(root, label.into_iter().chain([button]).chain(shows)), look.sets)
+        let field = role.types.then(|| Node::text_input(format!("field-{me}"), &*self.typed));
+        let own = label.into_iter().chain([button]).chain(field);
+        with(Node::column(root, own.chain(shows)), look.sets)
     }
 }
 
@@ -324,6 +407,7 @@ struct Step {
 }
 
 /// One page three times over, and what came of the steps.
+#[allow(clippy::struct_excessive_bools, reason = "each is asked by itself")]
 struct Trees {
     /// Renders what the steps ask for.
     live: ComponentTree,
@@ -338,6 +422,15 @@ struct Trees {
     is_over: bool,
     /// The looks before the step, by key.
     before: HashMap<usize, usize>,
+    /// Whose button, which can be pressed once only, was pressed.
+    spent: Vec<usize>,
+    /// Whether nothing counts but what a person does, however the page looks.
+    only_presses: bool,
+    /// Whether a field may have lost what was typed.
+    loses_text: bool,
+    /// Who was without content when its parent wanted to take that out of its
+    /// output.
+    empty: HashSet<(usize, usize)>,
 }
 
 impl Trees {
@@ -346,7 +439,7 @@ impl Trees {
         let [live, whole, ahead] =
             [(); 3].map(|()| ComponentTree::new(Hand::new((0, Content::Own(Vec::new())))));
         assert_eq!(live.unsettled(), None, "the first render comes to rest");
-        Self {
+        let mut trees = Self {
             live,
             whole,
             ahead,
@@ -354,7 +447,13 @@ impl Trees {
             has_panicked: false,
             is_over: false,
             before: HashMap::new(),
-        }
+            spent: Vec::new(),
+            only_presses: false,
+            loses_text: false,
+            empty: HashSet::new(),
+        };
+        trees.note_what_is_not_followed();
+        trees
     }
 
     /// Takes `step` if nothing stands in two places then, and compares.
@@ -386,7 +485,8 @@ impl Trees {
             // Before who reads something has the new one, one of its rounds may
             // show the old one beside it.
             let is_twice = matches!(rendered, Err(crate::RenderError::DuplicateNodeKey { .. }));
-            let gives = PAGE.with_borrow(|page| page.iter().any(|role| role.up.is_some()));
+            let is_late = |role: &Role| role.up.is_some() || role.comes != Comes::Props;
+            let gives = PAGE.with_borrow(|page| page.iter().any(is_late));
             prop_assert!(rendered.is_ok() || (gives && is_twice), "{:?}", rendered);
         }
         self.has_panicked |= step.panics.is_some();
@@ -395,8 +495,9 @@ impl Trees {
             self.is_over = true;
             return Ok(());
         }
+        self.note_what_is_not_followed();
         self.compare()?;
-        if step.panics.is_none() {
+        if step.panics.is_none() && !self.only_presses {
             self.counts()?;
             if let Some(one) = self.renders_alone(&step.looks).filter(|_| !self.has_panicked) {
                 let log = &self.live.render_log;
@@ -406,6 +507,159 @@ impl Trees {
         if let Some(number) = step.presses {
             self.press(number)?;
             self.compare()?;
+            self.spent.extend(Some(number).filter(|one| is_once(*one)));
+        }
+        // None of them takes another one, now or after any later step.
+        for number in std::mem::take(&mut self.spent) {
+            self.press(number)?;
+            self.spent.push(number);
+        }
+        if self.only_presses && self.spent.is_empty() {
+            self.presses_count()?;
+        }
+        self.keeps_what_is_typed()?;
+        self.counts_once()
+    }
+
+    /// Notes whether somebody does now what the runtime does not follow
+    /// (docs/invalidation.md, "Some ways are not followed"). What is shown may be
+    /// old from there on, and nothing but what a person does is judged. Each is known
+    /// by what makes it, in the tree that renders whole:
+    ///
+    /// - a card opens unseen: its parent wanted to take content out of it when it had
+    ///   none, and it has some now;
+    /// - a card stands in the window, and its parent takes content out of it, too;
+    /// - one gives content as its own output, and hands it on in another way than by
+    ///   props. Who shows it from there shows it as it was then, and a field in it
+    ///   loses what is typed.
+    fn note_what_is_not_followed(&mut self) {
+        let page = PAGE.with_borrow(Rc::clone);
+        let view = self.whole.view();
+        for (number, role) in page.iter().enumerate() {
+            let look = &role.looks[self.whole.environment(&LOOKS[role.key]) % role.looks.len()];
+            let goes_on = |at: &usize| {
+                let (child, hands) = &role.children[*at];
+                hands.iter().filter(|_| page[*child].comes != Comes::Props)
+            };
+            let goes_on = look.asks.iter().flat_map(goes_on).chain(&look.gives);
+            let is_both = look.bare.is_some_and(|bare| {
+                goes_on.clone().any(|one| one.from == bare.from && bare.part == one.part)
+            });
+            self.only_presses |= is_both;
+            self.loses_text |= is_both;
+            let looks = role
+                .looks
+                .iter()
+                .flat_map(|look| look.bare.iter().chain(&look.shows).chain(&look.gives));
+            let hands = role.children.iter().flat_map(|(_, hands)| hands);
+            for shown in looks.chain(hands).filter(|shown| shown.part == Part::Content) {
+                let Child(at) = shown.from else { continue };
+                let id = at_path(&self.whole, &format!("/k{}", role.children[at].0));
+                let card = id.and_then(|id| self.whole.components.get(&id)?.view.as_deref());
+                let Some(card) = card else { continue };
+                if content_in(card).is_none() {
+                    self.empty.insert((number, at));
+                } else {
+                    let stands = look.asks.contains(&at) && view.contains_id(card.id());
+                    self.only_presses |= self.empty.remove(&(number, at)) || stands;
+                }
+            }
+        }
+    }
+
+    /// Each button that a person sees enabled, in a tree that renders whole too, is
+    /// pressed when it is pressed.
+    fn presses_count(&mut self) -> Result<(), TestCaseError> {
+        for number in PAGE.with_borrow(|page| (0..page.len()).collect::<Vec<_>>()) {
+            let button = |tree: &ComponentTree| {
+                let id = hand(tree, number)?;
+                Some((id, NodeId::from_key(&format!("press-{number}")).below(id)))
+            };
+            let trees = [&self.live, &self.whole];
+            let seen = trees.map(|tree| {
+                button(tree).is_some_and(|(_, button)| is_enabled(&tree.view(), button))
+            });
+            // One that is taken alone out of what its maker gives is stopped by what
+            // it lay in there, and that is not seen.
+            if seen != [true; 2] || is_taken_alone(number) {
+                continue;
+            }
+            for (tree, name) in [(&mut self.live, "live"), (&mut self.whole, "whole")] {
+                let Some((_, button)) = button(tree) else { continue };
+                let is_taken = tree.dispatch(Event::Click { target: button });
+                prop_assert!(is_taken, "{}: a press on {} is refused", name, number);
+            }
+            prop_assert!(carried_up::render_whole(&mut self.whole));
+        }
+        Ok(())
+    }
+
+    /// A button that can be pressed once only has been, wherever it stands, and
+    /// however a tree that renders whole may have it.
+    fn counts_once(&self) -> Result<(), TestCaseError> {
+        for tree in [&self.live, &self.whole] {
+            for number in PAGE.with_borrow(|page| (0..page.len()).collect::<Vec<_>>()) {
+                let entry = hand(tree, number).and_then(|id| tree.components.get(&id));
+                let pressed = entry.and_then(|entry| entry.component.inspect());
+                let pressed = pressed.and_then(|state| state[0].as_u64()).unwrap_or(0);
+                prop_assert!(pressed < 2 || !is_once(number), "{} pressed {}", number, pressed);
+            }
+        }
+        Ok(())
+    }
+
+    /// Types a letter into each field that the window shows, as a host does, which
+    /// sends the whole text that the field has then: what was typed last stands in
+    /// the field, and its component has it. So it is before, too.
+    ///
+    /// Two ways in which a field loses what is typed are left out, each by name.
+    /// Nobody on these pages keeps an output and shows that later, out of its state
+    /// or out of a store that a click puts it in
+    /// (`known_limit_a_field_that_is_shown_from_a_copy_loses_what_is_typed`). And a
+    /// page is judged no more once one gives the field as its own output and hands it
+    /// on by a provided value, in a store or in a preference, too
+    /// (`known_limit_a_field_that_is_given_twice_loses_what_is_typed`).
+    fn keeps_what_is_typed(&mut self) -> Result<(), TestCaseError> {
+        let fields = PAGE.with_borrow(|page| {
+            (0..page.len()).filter(|number| page[*number].types).collect::<Vec<_>>()
+        });
+        if self.loses_text {
+            return Ok(());
+        }
+        for number in fields {
+            // Nothing at first; then a letter of which nobody else hears, one that
+            // the page hears of, and one of which all do who are above the field.
+            for letter in ["", "x", "y", "z"] {
+                let Some(id) = hand(&self.live, number) else { continue };
+                let field = NodeId::from_key(&format!("field-{number}")).below(id);
+                let shown = |tree: &ComponentTree| {
+                    let view = tree.view();
+                    let path = path_to(&view, field)?;
+                    match node_at(&view, &path)? {
+                        Node::TextInput(input) => Some(input.value().to_owned()),
+                        _ => None,
+                    }
+                };
+                let Some(text) = shown(&self.live) else { continue };
+                if !letter.is_empty() {
+                    let all =
+                        std::iter::successors(Some(id), |id| self.live.parents.get(id).copied());
+                    let hears = |one: &ComponentId| match letter {
+                        "x" => false,
+                        "y" => *one == ComponentId::ROOT,
+                        _ => true,
+                    };
+                    for one in all.skip(1).filter(hears).collect::<Vec<_>>() {
+                        self.live.mark_dirty(one, RenderCause::Event);
+                    }
+                    let value = text.clone() + letter;
+                    self.live.dispatch(Event::TextChanged { target: field, value });
+                }
+                let Some(text) = shown(&self.live) else { continue };
+                let state = self.live.components.get(&id).and_then(|one| one.component.inspect());
+                let typed = state.as_ref().and_then(|state| state[1].as_str());
+                prop_assert_eq!(Some(&*text), typed, "the field of {}, and its component", number);
+            }
         }
         Ok(())
     }
@@ -444,7 +698,9 @@ impl Trees {
                 .contains_key(&button)
                 .then(|| tree.dispatch(Event::Click { target: button }))
         });
-        prop_assert_eq!(live, whole, "a press on the button of {}", number);
+        if !self.only_presses {
+            prop_assert_eq!(live, whole, "a press on the button of {}", number);
+        }
         prop_assert!(carried_up::render_whole(&mut self.whole));
         Ok(())
     }
@@ -461,8 +717,9 @@ impl Trees {
             let shown = looks.clone().flat_map(|look| look.bare.iter().chain(&look.shows));
             let mut shown = shown.chain(role.children.iter().flat_map(|(_, hands)| hands));
             role.up.is_some()
+                || role.comes != Comes::Props
                 || looks.clone().any(|look| look.provides.is_some())
-                || shown.any(|shown| shown.part)
+                || shown.any(|shown| shown.part != Part::Whole)
         };
         if PAGE.with_borrow(|page| page.iter().any(provides)) {
             return self.counts_rounds();
@@ -487,7 +744,12 @@ impl Trees {
         let rounds = PAGE.with_borrow(|page| {
             let provides = |role: &&Role| role.looks.iter().any(|look| look.provides.is_some());
             let up = page.iter().filter(|role| role.up.is_some()).count();
-            2 + 2 * up + page.iter().filter(provides).count()
+            let comes = page.iter().map(|role| match role.comes {
+                Comes::Props => 0,
+                Comes::Provided { .. } => 1,
+                Comes::Stored => 2,
+            });
+            2 + 2 * up + page.iter().filter(provides).count() + comes.sum::<usize>()
         });
         let mut times = HashMap::new();
         for record in log {
@@ -517,7 +779,9 @@ impl Trees {
         let gives_up = page.iter().any(|role| {
             let looks = role.looks.iter().flat_map(|look| look.bare.iter().chain(&look.shows));
             let hands = role.children.iter().flat_map(|(_, hands)| hands);
-            role.up.is_some() || looks.chain(hands).any(|shown| shown.part)
+            role.up.is_some()
+                || role.comes != Comes::Props
+                || looks.chain(hands).any(|shown| shown.part != Part::Whole)
         });
         if gives_up || !role.children.is_empty() || !is_same || !is_plain(before) || !is_plain(now)
         {
@@ -549,6 +813,9 @@ impl Trees {
     }
 
     fn compare(&self) -> Result<(), TestCaseError> {
+        if self.only_presses {
+            return Ok(());
+        }
         let [live, whole] = [&self.live, &self.whole].map(|tree| {
             let plain = tree.unresolved_view();
             (named(tree, &plain), told(tree), kept(tree))
@@ -559,6 +826,43 @@ impl Trees {
         prop_assert_eq!(live.2, whole.2);
         Ok(())
     }
+}
+
+/// Whether `target` is in `view`, and neither it nor what it lies in is disabled or
+/// hidden, nor bound to a command, which a press would invoke.
+fn is_enabled(view: &Node, target: NodeId) -> bool {
+    let is_off = view.is_disabled() || view.is_hidden() || view.command().is_some();
+    let mut below = view.child_nodes().iter();
+    !is_off && (view.id() == target || below.any(|one| is_enabled(one, target)))
+}
+
+/// Whether somebody takes the button of component `number` out of what that gives.
+fn is_taken_alone(number: usize) -> bool {
+    PAGE.with_borrow(|page| {
+        page.iter().any(|role| {
+            let looks = role.looks.iter();
+            let shown =
+                looks.flat_map(|look| look.bare.iter().chain(&look.shows).chain(&look.gives));
+            let hands = role.children.iter().flat_map(|(_, hands)| hands);
+            shown
+                .chain(hands)
+                .filter(|shown| shown.part == Part::First)
+                .any(|shown| matches!(shown.from, Child(at) if role.children[at].0 == number))
+        })
+    })
+}
+
+/// Whether the button of component `number` can be pressed once only: nobody takes
+/// it alone and enables it.
+fn is_once(number: usize) -> bool {
+    PAGE.with_borrow(|page| {
+        let enables = |shown: &Shown| shown.part == Part::First && shown.sets & ENABLED != 0;
+        let looks = page.iter().flat_map(|role| &role.looks);
+        let mut shown =
+            looks.flat_map(|look| look.bare.iter().chain(&look.shows).chain(&look.gives));
+        let mut hands = page.iter().flat_map(|role| &role.children).flat_map(|(_, hands)| hands);
+        page[number].once && !shown.any(enables) && !hands.any(enables)
+    })
 }
 
 /// Whether each output stands in one place.
@@ -732,8 +1036,15 @@ fn run(may: u8, choices: Vec<u8>, steps: &[Drawn]) -> Result<(usize, usize), Tes
 }
 
 fn take(page: &[Role], steps: &[Drawn]) -> Result<(usize, usize), TestCaseError> {
+    take_in(Trees::new(page.to_vec()), page, steps)
+}
+
+fn take_in(
+    mut trees: Trees,
+    page: &[Role],
+    steps: &[Drawn],
+) -> Result<(usize, usize), TestCaseError> {
     let keys = page.iter().map(|role| role.key).collect::<Vec<_>>();
-    let mut trees = Trees::new(page.to_vec());
     trees.compare()?;
     let mut taken = Vec::new();
     for (at, look, other, panics, presses) in steps {

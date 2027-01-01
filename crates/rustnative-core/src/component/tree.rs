@@ -967,7 +967,8 @@ impl ComponentTree {
     /// have one below them that is: whether `id` has to render once that one gives
     /// something else. Another of them was handed it, and is to have it before it
     /// renders; or it gives its content as its own output, and only the parent can
-    /// say what stands where; or it is elsewhere ([`Self::is_elsewhere`]).
+    /// say what stands where; or it is elsewhere ([`Self::is_elsewhere`]), or
+    /// something of it alone may be ([`Self::may_be_taken_apart`]).
     #[inline(never)]
     fn gives_anew(&self, id: ComponentId, changed: &[ComponentId], view: &Node) -> Vec<bool> {
         let strays = self.strays.values().flatten().copied().collect::<HashSet<_>>();
@@ -980,6 +981,7 @@ impl ComponentTree {
                 || receivers
                     .is_some_and(|having| !self.who_has(having, &[*child]).is_disjoint(&all))
                 || self.is_elsewhere(id, *child, view, &strays)
+                || self.may_be_taken_apart(*child, &strays)
         };
         changed.iter().map(gives_anew).collect()
     }
@@ -1032,6 +1034,21 @@ impl ComponentTree {
             || receivers.is_none_or(|all| !self.was_handed(all, child));
         let was_handed = above.is_subset(&all) && is_seen;
         !was_handed || !self.may_be_away(own.id(), &self.way_to(own.id(), id)).is_empty()
+    }
+
+    /// Whether somebody may have taken something out of what `child` gives: it
+    /// stands nowhere in the window, and content that it has does, whole or in
+    /// part (`strays`).
+    #[inline(never)]
+    fn may_be_taken_apart(&self, child: ComponentId, strays: &HashSet<ComponentId>) -> bool {
+        let stands = |one: &ComponentId| self.above.contains_key(one);
+        let root = self.root_of(child).and_then(NodeId::owner);
+        if root.as_ref().is_some_and(stands) {
+            return false;
+        }
+        let named = self.content.get(&child).into_iter().flatten().flatten();
+        let content = named.chain(self.unnamed.get(&child).into_iter().flatten());
+        content.filter_map(|node| node.owner()).any(|one| stands(&one) || strays.contains(&one))
     }
 
     /// The component that made `node`, and those above it up to the one just
@@ -1187,7 +1204,7 @@ impl ComponentTree {
     /// parent has set nothing on ([`Node::give`]). What `id` set on it stays
     /// noted in the one it keeps: it may be a child's.
     fn give(&self, id: ComponentId, node: &mut Node) {
-        node.give(self.is_from_within(node, id));
+        node.give(self.is_from_within(node, id), node.id().owner() == Some(id));
     }
 
     /// Whether `node` is one of component `id`'s own or of a component below
@@ -1313,7 +1330,7 @@ impl ComponentTree {
         let Some((_, resolved, styled)) = entry.resolved.as_deref_mut() else { return };
         match node_at_mut(resolved, path) {
             Some(at) if at.id() == previous_root => {
-                fresh.give(true);
+                fresh.give(true, true);
                 *at = fresh.placed_as(at);
                 *styled |= child_styled;
             }
@@ -1752,7 +1769,7 @@ impl ComponentTree {
         let (_, resolved, _) = self.components.get(&child)?.resolved.as_deref()?;
         let mut resolved = resolved.clone();
         if !placed.is_set_since_given() {
-            resolved.give(true);
+            resolved.give(true, true);
             return Some(resolved.placed_as(placed));
         }
         let mut root = placed.root_alone();
@@ -2599,8 +2616,7 @@ impl ComponentTree {
                 return false;
             }
             let refuses = |node: &Node| {
-                let info = node.accessibility();
-                info.is_read_only() && changes_value(&event, info.role())
+                changes_value(&event, node.accessibility().role()) && self.is_read_only(node)
             };
             if self.node(global).is_some_and(refuses) {
                 return false;
@@ -2729,33 +2745,11 @@ impl ComponentTree {
     /// Whether the rendered node `global` is disabled or hidden, itself or
     /// through a container, or is not in the rendered view at all (refused
     /// too: input for a node a person cannot see is never theirs).
+    ///
+    /// The component that made it is asked too, whatever is in the window: its
+    /// output there may be older than its last one, where somebody took it out of
+    /// another output and has not rendered since.
     fn is_inert(&self, global: NodeId) -> bool {
-        fn inert(
-            node: &Node,
-            target: NodeId,
-            above: bool,
-            disabled_command: &dyn Fn(&Node) -> bool,
-        ) -> Option<bool> {
-            crate::perf::visit(1);
-            let here = above || node.is_disabled() || node.is_hidden() || disabled_command(node);
-            if node.id() == target {
-                return Some(here);
-            }
-            // Every variant by name: a new container kind fails to compile
-            // here until its children are walked.
-            let children = match node {
-                Node::Column(column) => column.children(),
-                Node::Row(row) => row.children(),
-                Node::Label(_)
-                | Node::Button(_)
-                | Node::TextInput(_)
-                | Node::Canvas(_)
-                | Node::Surface(_)
-                | Node::TabBar(_)
-                | Node::Control(_) => return None,
-            };
-            children.iter().find_map(|child| inert(child, target, here, disabled_command))
-        }
         // Searched in the owning component's own output, from what sits
         // above it, rather than from the root: an event costs its target's
         // component, not the tree (L3-F30). A command's disabled state is
@@ -2766,6 +2760,7 @@ impl ComponentTree {
                 self.is_command_disabled((owner.unwrap_or(ComponentId::ROOT), id))
             })
         };
+        let stops = |node: &Node| node.is_disabled() || node.is_hidden() || disabled_command(node);
         let start = self.node_owners.get(&global).and_then(|(owner, _)| {
             let view = self.placed_output(*owner)?;
             let above = self.above.get(owner).is_some_and(|above| {
@@ -2780,7 +2775,47 @@ impl ComponentTree {
                 None => return true,
             },
         };
-        inert(view, global, above, &disabled_command).unwrap_or(true)
+        let Some(path) = path_to(view, global) else { return true };
+        if above || nodes_along(view, &path).any(stops) {
+            return true;
+        }
+        self.as_made(global, view, path).is_some_and(|(own, path)| {
+            view.is_stopped_by(own, disabled_command) || nodes_along(own, &path).skip(1).any(stops)
+        })
+    }
+
+    /// Whether the value of `node`, one in the window, is read only, there or as
+    /// its component last made it.
+    fn is_read_only(&self, node: &Node) -> bool {
+        if node.accessibility().is_read_only() {
+            return true;
+        }
+        let global = node.id();
+        let owner = self.node_owners.get(&global).map(|(owner, _)| *owner);
+        let placed = owner.and_then(|owner| self.placed_output(owner));
+        let made = placed.and_then(|placed| {
+            let (own, path) = self.as_made(global, placed, path_to(placed, global)?)?;
+            Some((node_at(own, &path)?, !path.is_empty()))
+        });
+        made.is_some_and(|(made, is_inside)| node.is_read_only_by(made, is_inside))
+    }
+
+    /// The last output of the component that made `global`, and where that is in
+    /// it. In the same output as it is in the window, `placed`, it is at `path`.
+    /// `None` where the two are one.
+    fn as_made(
+        &self,
+        global: NodeId,
+        placed: &Node,
+        path: Vec<usize>,
+    ) -> Option<(&Node, Vec<usize>)> {
+        let owner = self.node_owners.get(&global).map(|(owner, _)| *owner)?;
+        let own = self.components.get(&owner)?.view.as_deref()?;
+        if std::ptr::eq(own, placed) {
+            return None;
+        }
+        let (path, _) = find_subtree(own, global, Some(path))?;
+        Some((own, path))
     }
 
     /// Runs the tasks that are ready and delivers every completed result
@@ -4277,6 +4312,16 @@ fn find_subtree(
 pub(super) fn node_at<'a>(root: &'a Node, path: &[usize]) -> Option<&'a Node> {
     crate::perf::visit(path.len());
     path.iter().try_fold(root, |node, index| node.child_nodes().get(*index))
+}
+
+/// `root`, and the nodes on the way from it to the one at `path`.
+fn nodes_along<'a>(root: &'a Node, path: &[usize]) -> impl Iterator<Item = &'a Node> {
+    let mut node = root;
+    let below = path.iter().map_while(move |index| {
+        node = node.child_nodes().get(*index)?;
+        Some(node)
+    });
+    std::iter::once(root).chain(below)
 }
 
 /// The node at `path` below `root`, if there is one.

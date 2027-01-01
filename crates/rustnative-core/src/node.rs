@@ -96,6 +96,10 @@ pub enum Node {
 /// equal and print alike. Only as content that is handed on they differ
 /// ([`with_what_was_set`]).
 ///
+/// It also says what somebody else than the component that made the node allowed
+/// again: a press asks that component too, whose word it then is not
+/// ([`Node::is_allowed_since`]).
+///
 /// One byte of flags: three `bool`s made every node 16 bytes larger.
 #[derive(Clone, Copy, Default)]
 struct SinceGiven(u8);
@@ -105,6 +109,14 @@ impl SinceGiven {
     const ITEM_INDEX: Self = Self(1 << 1);
     /// Anything else.
     const OTHER: Self = Self(1 << 2);
+    /// `.disabled(false)`, `.hidden(false)`, and that it is not read only.
+    const ENABLED: Self = Self(1 << 3);
+    const SHOWN: Self = Self(1 << 4);
+    const EDITABLE: Self = Self(1 << 5);
+    /// A command of somebody else's, whose state counts then.
+    const BOUND: Self = Self(1 << 6);
+    /// Those, which a comparison leaves out: what is set is told by the others.
+    const ALLOWED: Self = Self(Self::ENABLED.0 | Self::SHOWN.0 | Self::EDITABLE.0 | Self::BOUND.0);
 
     /// Notes all that `what` has, too.
     fn add(&mut self, what: Self) {
@@ -118,7 +130,7 @@ impl SinceGiven {
 
 impl PartialEq for SinceGiven {
     fn eq(&self, other: &Self) -> bool {
-        !COMPARES_WHAT_WAS_SET.get() || self.0 == other.0
+        !COMPARES_WHAT_WAS_SET.get() || (self.0 ^ other.0) & !Self::ALLOWED.0 == 0
     }
 }
 
@@ -712,6 +724,9 @@ impl Node {
     #[must_use]
     pub fn with_accessibility(mut self, accessibility: AccessibilityInfo) -> Self {
         self.since_given_mut().add(SinceGiven::OTHER);
+        if !accessibility.is_read_only() {
+            self.since_given_mut().add(SinceGiven::EDITABLE);
+        }
         let accessibility =
             if self.is_masked() { accessibility.without_text_value() } else { accessibility };
         match self {
@@ -822,6 +837,9 @@ impl Node {
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.since_given_mut().add(SinceGiven::OTHER);
+        if !disabled {
+            self.since_given_mut().add(SinceGiven::ENABLED);
+        }
         match self {
             Self::Label(mut node) => {
                 node.disabled = disabled;
@@ -1322,6 +1340,9 @@ impl Node {
     #[must_use]
     pub fn hidden(mut self, hidden: bool) -> Self {
         self.since_given_mut().add(SinceGiven::HIDDEN);
+        if !hidden {
+            self.since_given_mut().add(SinceGiven::SHOWN);
+        }
         *self.hidden_mut() = hidden;
         self
     }
@@ -1464,6 +1485,7 @@ impl Node {
     #[must_use]
     pub fn with_command(mut self, id: CommandId) -> Self {
         self.since_given_mut().add(SinceGiven::OTHER);
+        self.since_given_mut().add(SinceGiven::BOUND);
         *self.command_mut() = Some(id);
         self
     }
@@ -1871,11 +1893,31 @@ impl Node {
     /// Makes this node, the root of a component's output, one its parent
     /// has set nothing on yet. It may be content that was handed to the
     /// component (not `own`), on which somebody set something before: who
-    /// did and what is not told apart then, only that it was set.
-    pub(crate) fn give(&mut self, own: bool) {
+    /// did and what is not told apart then, only that it was set. What was allowed
+    /// stays, unless it was the component that `made` the node itself.
+    pub(crate) fn give(&mut self, own: bool, made: bool) {
         let since = self.since_given_mut();
-        let set = since.0 != 0;
+        let set = since.0 & !SinceGiven::ALLOWED.0 != 0;
+        let allowed = SinceGiven(if made { 0 } else { since.0 & SinceGiven::ALLOWED.0 });
         *since = if set && !own { SinceGiven::OTHER } else { SinceGiven::default() };
+        since.add(allowed);
+    }
+
+    /// Whether this node, as its component `made` it, stops a person from using
+    /// it, and nobody has allowed that on `self`, the same node as it is shown:
+    /// it is disabled, is hidden, or has a command that is (`is_off`).
+    pub(crate) fn is_stopped_by(&self, made: &Self, is_off: impl Fn(&Self) -> bool) -> bool {
+        let since = *node_field!(self, since_given);
+        (made.is_disabled() && !since.has(SinceGiven::ENABLED))
+            || (made.is_hidden() && !since.has(SinceGiven::SHOWN))
+            || (!since.has(SinceGiven::BOUND) && is_off(made))
+    }
+
+    /// The same of its being read only. Of one `inside` an output nobody has
+    /// allowed anything.
+    pub(crate) fn is_read_only_by(&self, made: &Self, inside: bool) -> bool {
+        let is_allowed = !inside && node_field!(self, since_given).has(SinceGiven::EDITABLE);
+        made.accessibility().is_read_only() && !is_allowed
     }
 
     /// This node in the place of `before`, which was the root of the same

@@ -73,6 +73,34 @@ pub(super) fn read(
     all.collect()
 }
 
+/// The key in the store of what component `child` is handed.
+const fn slot(child: usize) -> (usize, usize) {
+    (UPS.len() + child, 0)
+}
+
+/// What component `me` is handed in the store.
+pub(super) fn handed(
+    me: usize,
+    store: &Store<Given>,
+    context: &mut ComponentContext<'_, ()>,
+) -> Vec<Node> {
+    context.select(store, move |given| given.get(&slot(me)).cloned().unwrap_or_default())
+}
+
+/// Hands component `child` `all` in the store.
+pub(super) fn hand(
+    child: usize,
+    all: Vec<Node>,
+    store: &Store<Given>,
+    context: &mut ComponentContext<'_, ()>,
+) {
+    let store = store.clone();
+    context.effect(format!("hand-{child}"), all.clone(), move |_| {
+        store.update(move |given| drop(given.insert(slot(child), all)));
+        Box::new(move || store.update(move |given| drop(given.remove(&slot(child)))))
+    });
+}
+
 pub(super) fn give(
     me: usize,
     (key, way): (usize, Way),
@@ -100,8 +128,9 @@ pub(super) fn give(
 /// showed two nodes of one key, as two columns are that went up as one. That it
 /// comes to rest is no question of what is shown, so nobody takes it for one.
 pub(super) fn render_whole(tree: &mut ComponentTree) -> bool {
-    let ups = PAGE.with_borrow(|page| page.iter().filter(|role| role.up.is_some()).count());
-    (0..=ups).all(|_| match tree.render() {
+    let is_late = |role: &&Role| role.up.is_some() || role.comes != Comes::Props;
+    let late = PAGE.with_borrow(|page| page.iter().filter(is_late).count());
+    (0..=late).all(|_| match tree.render() {
         Ok(()) => true,
         Err(wrong @ RenderError::Unsettled { .. }) => panic!("{wrong:?}"),
         Err(_) => false,
@@ -219,7 +248,49 @@ fn take_parts(choices: &mut Choices, page: &mut [Role]) {
         let shows = looks
             .flat_map(|look| look.bare.iter_mut().chain(&mut look.shows).chain(&mut look.gives));
         for shown in hands.chain(shows) {
-            shown.part = matches!(shown.from, Child(at) if children[at]) && choices.one_in(4);
+            if matches!(shown.from, Child(at) if children[at]) && choices.one_in(4) {
+                shown.part = Part::First;
+            }
+        }
+    }
+}
+
+/// Has some be handed what they are handed by a provided value or in a store; and
+/// some take out of what a child gives what is not that one's own, as a button
+/// out of a card, and show, give or hand on that.
+fn take_content(choices: &mut Choices, page: &mut [Role]) {
+    if !choices.one_in(2) {
+        return;
+    }
+    for role in page.iter_mut().skip(1) {
+        role.comes = match choices.below(8) {
+            4 | 5 => Comes::Provided { late: false },
+            6 => Comes::Provided { late: true },
+            7 => Comes::Stored,
+            _ => Comes::Props,
+        };
+        role.once |= choices.one_in(3);
+    }
+    for role in page {
+        let is_it = |shown: &Shown, at| matches!(shown.from, Child(one) if one == at);
+        for at in 0..role.children.len() {
+            if choices.one_in(2) {
+                for look in &mut role.looks {
+                    if choices.one_in(4) {
+                        continue;
+                    }
+                    // It is not shown as a whole then, or that would stand twice.
+                    look.bare = look.bare.filter(|shown| !is_it(shown, at));
+                    look.shows.retain(|shown| !is_it(shown, at));
+                    look.shows.push(Shown { part: Part::Content, ..plain(Child(at)) });
+                }
+            }
+        }
+        let hands = role.children.iter_mut().flat_map(|(_, hands)| hands);
+        for shown in hands.filter(|shown| matches!(shown.from, Child(_))) {
+            if choices.one_in(6) {
+                shown.part = Part::Content;
+            }
         }
     }
 }
@@ -233,28 +304,83 @@ fn provide_late(late: u32, page: &mut [Role]) {
     }
 }
 
-fn run_up(
-    may: u8,
-    choices: Vec<u8>,
-    late: u32,
-    steps: &[Drawn],
-) -> Result<(usize, usize), TestCaseError> {
+type DrawnUp = ((u8, Vec<u8>, Vec<Drawn>), u32, Vec<u8>);
+
+/// As [`pages`], and what [`provide_late`] and [`take_content`] choose by.
+fn pages_up() -> impl Strategy<Value = DrawnUp> {
+    (pages(), any::<u32>(), proptest::collection::vec(any::<u8>(), 100))
+}
+
+fn page_up(may: u8, choices: Vec<u8>, late: u32, taken: Vec<u8>) -> Vec<Role> {
     let mut choices = Choices(choices.into_iter());
     let mut page = choices.page(may);
     carry_up(&mut choices, &mut page);
     take_parts(&mut choices, &mut page);
     provide_late(late, &mut page);
-    take(&page, steps)
+    take_content(&mut Choices(taken.into_iter()), &mut page);
+    page
+}
+
+fn run_up(((may, choices, steps), late, taken): DrawnUp) -> Result<(usize, usize), TestCaseError> {
+    take(&page_up(may, choices, late, taken), &steps)
+}
+
+/// What is judged of a page, however it looks.
+#[derive(Clone, Copy, PartialEq)]
+enum Judged {
+    /// How often the buttons that can be pressed once were.
+    Once,
+    /// Whether each button that is enabled takes a press.
+    Enabled,
+    /// What is typed in the fields.
+    Typed,
+}
+
+/// The same pages, each step with a press, and nothing judged but what a person
+/// does there.
+fn run_presses(
+    judged: Judged,
+    ((may, choices, mut steps), late, taken): DrawnUp,
+) -> Result<(usize, usize), TestCaseError> {
+    let mut page = page_up(may, choices, late, taken);
+    for role in &mut page {
+        role.once = judged == Judged::Once;
+        role.types = judged == Judged::Typed;
+    }
+    for (at, look, _, _, presses) in &mut steps {
+        *presses = presses.or(Some(*at + *look));
+    }
+    let trees = Trees { only_presses: true, ..Trees::new(page.clone()) };
+    take_in(trees, &page, &steps)
 }
 
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, ..super::super::config() })]
 
     #[test]
-    fn content_that_goes_up_is_shown_as_a_full_render_shows_it(
-        ((may, choices, steps), late) in (pages(), any::<u32>()),
-    ) {
-        run_up(may, choices, late, &steps)?;
+    fn content_that_goes_up_is_shown_as_a_full_render_shows_it(drawn in pages_up()) {
+        run_up(drawn)?;
+    }
+
+    /// Whatever way a button went, and however old the one in the window is, one
+    /// that disables itself when it is pressed is not pressed again.
+    #[test]
+    fn a_button_that_can_be_pressed_once_counts_once(drawn in pages_up()) {
+        run_presses(Judged::Once, drawn)?;
+    }
+
+    /// And one that is enabled is pressed. They are disabled and enabled again from
+    /// step to step, by who made them and by who shows them.
+    #[test]
+    fn a_button_that_is_enabled_is_pressed(drawn in pages_up()) {
+        run_presses(Judged::Enabled, drawn)?;
+    }
+
+    /// What is typed last stands in the field and in its component, wherever that
+    /// field is shown.
+    #[test]
+    fn what_is_typed_last_stays(drawn in pages_up()) {
+        run_presses(Judged::Typed, drawn)?;
     }
 }
 
@@ -459,7 +585,7 @@ fn what_stood_twice_for_a_round_is_where_it_is_left() {
 /// and shows that part itself.
 #[test]
 fn a_part_that_a_card_gave_is_followed_once_the_card_is_gone() {
-    let part = Shown { part: true, ..plain(Child(0)) };
+    let part = Shown { part: Part::First, ..plain(Child(0)) };
     let open = Look { shows: vec![part, plain(Child(2))], ..Look::default() };
     let mut page = [
         role(0, &[(1, &[]), (2, &[]), (3, &[Child(0)])], &[shows(&[]), open]),
@@ -484,7 +610,7 @@ fn a_part_that_is_no_more_is_not_shown() {
         role(2, &[], &[shows(&[]), shows(&[Handed(0)])]),
         role(3, &[], &[shows(&[])]),
     ];
-    page[0].children[1].1[0].part = true;
+    page[0].children[1].1[0].part = Part::First;
     holds(&page, &[(1, 1), (2, 1)]);
     holds_too(&page, &[(2, 1), (1, 1), (1, 0), (2, 0), (1, 1), (2, 1)]);
 }
@@ -539,7 +665,7 @@ fn a_value_provided_after_the_asking_is_said_wherever_the_text_went() {
 /// and gives it away: who shows it from there shows that one, and not the card's.
 #[test]
 fn a_part_that_was_given_away_is_not_as_the_card_has_it() {
-    let button = Shown { part: true, ..plain(Child(0)) };
+    let button = Shown { part: Part::First, ..plain(Child(0)) };
     let card = |sets| Look { bare: Some(Shown { sets, ..button }), ..Look::default() };
     let unasked = Look { shows: vec![plain(Read(6))], ..Look::default() };
     let mut first =
@@ -564,9 +690,8 @@ fn most_steps_with_content_that_goes_up_are_taken() {
     let mut runner = TestRunner::deterministic();
     let (mut taken, mut all) = (0, 0);
     for _ in 0..64 {
-        let drawn = (pages(), any::<u32>()).new_tree(&mut runner).expect("a page");
-        let ((may, choices, steps), late) = drawn.current();
-        let (here, of) = run_up(may, choices, late, &steps).expect("as a full render shows it");
+        let drawn = pages_up().new_tree(&mut runner).expect("a page").current();
+        let (here, of) = run_up(drawn).expect("as a full render shows it");
         (taken, all) = (taken + here, all + of);
     }
     assert!(taken * 10 > all * 7, "only {taken} of {all} steps were taken");

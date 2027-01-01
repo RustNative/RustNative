@@ -94,6 +94,11 @@ component provided the last time, and once more, in the next round, if that is
 another value now. The first time there is none, so it renders with what is
 provided further up, or with the key's default.
 
+A child that is opened in the same render as the value changes has the old one
+first, too. What it shows is right once the page rests. But what it did for the old
+value is done, and what it keeps from its first render stays. Provide the value
+first where that matters.
+
 An effect of the child's that depends on the value runs for both: for the one that
 was provided before, which then ends, and for the new one. Where the same is provided
 as the last time, it runs once.
@@ -179,6 +184,9 @@ else, and what is somewhere else was given away. What follows from it:
   content is of renders first: where it gives the same again, nobody else does.
 - A component that gives what it was handed as its own output, as one that only
   provides a value does, has given nothing away: the form in it renders alone.
+- So it is for who takes something out of what a card gives, and shows that without
+  the card: it renders for each change of what the card gives, and finds it there
+  disabled, or something else in its place, or nothing.
 - Where the runtime cannot tell, the component renders. So it does each time that
   a child of its has changed which it neither shows nor hands to anybody, or which
   it shows itself and has handed to another child that does not show it.
@@ -187,32 +195,42 @@ else, and what is somewhere else was given away. What follows from it:
 - What was given away while nobody showed it may be as it was when it is shown
   again: then it is given anew in the next round of the same pass.
 
-Four ways are not followed:
+**A press is asked of who made the button, too.** It counts only if the component
+that made the button showed it enabled when it last rendered. So a button that
+disables itself, hides or goes once it was pressed is pressed once, whatever way it
+went to where it is shown, and however old it is there. So it is with a field that
+is disabled or read only. What somebody else says of it from outside counts more,
+as [above](#what-a-parent-sets-on-a-child): `disabled(false)`, `hidden(false)`, or
+a command of theirs.
+
+Some ways are not followed. In the first two **a field loses what is typed:** it
+shows the text that it had once, each letter wipes out the one before, and its
+component has only the last one.
 
 - **Kept in state.** A component that copies content out of its props shows the
   copy whenever it renders, and the content goes back to what it was. So it is with
   a store that a click puts content in, and not an effect: nobody does that again
-  when the content changes, and a button in it that has disabled itself is enabled
-  again. Keep in state, or in the store, what decides the content, and not the
-  content.
-- **Out of a card.** A page hands a button to a card, takes the button out of the
-  card's output again, and shows it without the card. What the button does itself
-  is seen there: one that disables itself is shown disabled, and refuses the second
-  press. What the *card* does with it is not always seen. The card disables the
-  button, or shows something else in its place; the button is still shown enabled,
-  and a press on it goes through. So it may be
-  - where the page has also handed the card to somebody who does not show it, a
-    closed panel for example. The page may show the button itself, or give it to
-    another card, in a preference or in a store;
-  - where a component that the page does not show takes the button out, and a
-    child of that one puts it in a store;
-  - without any of this, where the page shows the card, and the button a second
-    time beside it: once the card shows something else in its place, the one beside
-    it takes the press.
-
-  Mostly that ends when the page renders; in another card it does not. So show the
-  card, or let the card itself give the button away. What the card made itself,
-  and not another component, is followed.
+  when the content changes. A button in it that has disabled itself looks enabled
+  again, and takes no press. Keep in state, or in the store, what decides the
+  content, which form is open for example, and not the content; and let the one that
+  shows the form ask for it, or be handed it.
+- **Given twice.** A component gives a form as the whole of its own output, and
+  hands the same form on with `provide_env`, in a store or in a preference, too. The
+  page shows it from there, and not from the component. When the page renders it
+  finds the form there as it was. Give it in one way: what goes another way than as
+  the output needs an output of its own beside it, a label for example.
+- **Out of a card that opens unseen, or is shown itself.** A page takes a button out
+  of a card's output, and shows it without the card. As long as the card shows
+  nothing, the page finds nothing; when the card then shows the button, the page is
+  not told, and the button is missing until the page renders for something else.
+  And where the card is shown, too, and then shows another button, the page goes on
+  with the one that it took out before. Show the card, or let the card itself give
+  the button away.
+- **Out of a box that is off.** A component disables or hides a row with a button in
+  it, and somebody takes the button out of the row and shows it alone. It looks
+  enabled, and takes no press, as it is off for the component that made it. You see
+  that at the first press, as none counts. Take the whole row, or let the component
+  disable the button.
 - **In a scoped value** (`provide_scoped`). Its readers are not told that there is
   a new one, so it stays as it was until the giver has rendered and the reader
   after it. That is a fault of the runtime's, to be mended.
@@ -250,8 +268,8 @@ These follow from what an output is:
 
 Copying the content, to have something to show until the panel is gone, looks like
 a good reason to keep it in state. It is not: the panel was handed the content when
-it last got new props, so what was typed since is gone from the screen, and a
-press on the copy goes to the form as long as there is one.
+it last got new props, so what was typed since is gone from the screen, and what is
+typed into the copy is lost.
 
 Let the page go on handing the content over, and tell the panel that it closes:
 

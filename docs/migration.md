@@ -433,6 +433,12 @@ The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
   Keep in state what decides the content, not the content
   ([invalidation.md](invalidation.md), "Content that gets there by another way than
   props").
+- **A child that is asked for before its parent provides a value** reads what the
+  parent provided the last time, and then the new one. Before, it read the default of
+  the key first, or what is provided further up. Opened in the same render as the
+  value changes, it has the old one in its first render, and keeps what it took from
+  that. Provide first where that matters ([invalidation.md](invalidation.md), "A
+  value that is provided after the asking").
 - In a table, "NaN" and "inf" are text. An opacity in brackets is rounded to a
   whole percentage, where it was cut.
 - `AdaptiveNavigation` shows whole names, and its sidebar is at least 240 wide.

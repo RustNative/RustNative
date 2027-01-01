@@ -1,7 +1,7 @@
 //! What a node can have sent: the check for an event from another machine
 //! ([`ComponentTree::could_send`]).
 
-use super::{ComponentTree, acts_on_target};
+use super::{ComponentTree, acts_on_target, changes_value};
 use crate::control::Control;
 use crate::event::Event;
 use crate::input::Composition;
@@ -49,35 +49,35 @@ impl ComponentTree {
         if acts_on_target(event) && self.is_inert(global) {
             return false;
         }
-        let editable = !node.accessibility().is_read_only();
+        let editable = || !self.is_read_only(node);
         let control = node.control_state();
         match event {
             Event::FocusGained { .. } => !self.is_inert(global),
             Event::TextChanged { .. } => {
                 let typed_in = matches!(control, Some(Control::MultilineText { .. }));
-                editable && (typed_in || matches!(node, Node::TextInput(_)))
+                editable() && (typed_in || matches!(node, Node::TextInput(_)))
             }
             Event::Toggled { .. } => {
                 let ticked = matches!(
                     control,
                     Some(Control::Checkbox { .. } | Control::Radio { .. } | Control::Toggle { .. })
                 );
-                editable && ticked
+                editable() && ticked
             }
             Event::ValueChanged { value, .. } => match control {
                 Some(Control::Slider { min, max, .. } | Control::Spinner { min, max, .. }) => {
-                    editable && (min..=max).contains(&value)
+                    editable() && (min..=max).contains(&value)
                 }
                 _ => false,
             },
             Event::SelectionChanged { index, .. } => match control {
                 Some(Control::Select { options: items, .. } | Control::ListBox { items, .. }) => {
-                    editable && index.is_none_or(|index| index < items.len())
+                    editable() && index.is_none_or(|index| index < items.len())
                 }
                 _ => false,
             },
             Event::DateChanged { .. } => {
-                editable && matches!(control, Some(Control::DatePicker { .. }))
+                editable() && matches!(control, Some(Control::DatePicker { .. }))
             }
             Event::TabSelected { index, .. } => {
                 node.tabs().is_some_and(|tabs| *index < tabs.labels().len())
@@ -96,12 +96,13 @@ impl ComponentTree {
                     Some(element) => info.find_element(*element).map(crate::VirtualElement::info),
                     None => Some(info),
                 };
-                info.is_some_and(|info| info.supports(action.kind()))
+                let changes = changes_value(event, node.accessibility().role());
+                info.is_some_and(|info| info.supports(action.kind())) && (!changes || editable())
             }
             Event::Composition { composition: Composition::Cancelled, .. } => true,
             // A native text control says what became of its text by itself.
             Event::Composition { .. } | Event::TextInput { .. } => {
-                editable && !node.is_text_control()
+                editable() && !node.is_text_control()
             }
             _ => true,
         }

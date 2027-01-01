@@ -414,8 +414,7 @@ impl ComponentTree {
     /// Whether a person's text can go to `at` now.
     fn takes_text(&self, at: Option<NodeId>) -> bool {
         at.is_none_or(|node| {
-            !self.is_inert(node)
-                && self.node(node).is_some_and(|node| !node.accessibility().is_read_only())
+            !self.is_inert(node) && self.node(node).is_some_and(|node| !self.is_read_only(node))
         })
     }
 }
