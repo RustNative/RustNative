@@ -60,6 +60,7 @@ use rustnative_core::{
 use rustnative_data::mutation::Process as ProcessId;
 use rustnative_data::{
     ConflictPolicy, Mutation, MutationError, MutationRequest, Owner, QueryClient, QueuedMutation,
+    Waiting,
 };
 
 /// How many more steps the process lives; `None` once it has crashed.
@@ -161,6 +162,20 @@ fn key_of(entry: &serde_json::Value) -> String {
 fn id_of(payload: &serde_json::Value) -> Id {
     let item: Item = serde_json::from_value(payload.clone()).unwrap();
     (item.maker, item.place)
+}
+
+/// The key a mutation was made under: one that overwrites has its own.
+fn first_key(key: &str) -> &str {
+    key.trim_end_matches("-forced")
+}
+
+/// What the test knows of a mutation, whatever a client says of it.
+struct Made {
+    key: String,
+    item: Item,
+    owner: Owner,
+    /// The kinds it has had.
+    kinds: BTreeSet<String>,
 }
 
 /// Whose live claim `entry` has.
@@ -535,6 +550,10 @@ struct Process {
     clients: [QueryClient; 2],
     disks: [Disk; 2],
     clock: Clock,
+    /// The kinds each client has a handler for.
+    handlers: [BTreeSet<&'static str>; 2],
+    /// Every mutation, oldest first.
+    made: Vec<Made>,
 }
 
 impl Process {
@@ -570,8 +589,15 @@ impl Process {
             client
         });
         let executor = ManualExecutor::new();
-        let mut process =
-            Self { executor, trees: [None, None], clients, disks, clock: clock.clone() };
+        let mut process = Self {
+            executor,
+            trees: [None, None],
+            clients,
+            disks,
+            clock: clock.clone(),
+            handlers: [(); 2].map(|()| BTreeSet::from(["add"])),
+            made: Vec::new(),
+        };
         process.open(0);
         process
     }
@@ -629,27 +655,81 @@ impl Process {
         }
     }
 
+    /// Notes what is new in the clients' queues: after each operation, so in
+    /// the order it was made.
+    fn note(&mut self) {
+        for queued in self.clients.iter().flat_map(QueryClient::queued_mutations) {
+            let key = first_key(&queued.key);
+            if let Some(made) = self.made.iter_mut().find(|made| made.key == key) {
+                made.kinds.insert(queued.kind);
+                continue;
+            }
+            self.made.push(Made {
+                key: key.to_owned(),
+                item: serde_json::from_value(queued.payload).unwrap(),
+                owner: queued.owner,
+                kinds: BTreeSet::from([queued.kind]),
+            });
+        }
+    }
+
     /// What is said to hold a client's queue up is the one the others wait
-    /// for (U46 re-review 2 P2). It is as of the last look, and without a
-    /// window none is had when a handler is registered: then it is one that is
-    /// queued.
+    /// for (U46 re-review 2 P2), apart from those without a handler and what
+    /// waits for these. It is as of the last look, and without a window none
+    /// is had when a handler is registered: then it is one that is queued.
     fn check_held_up(&self) {
         let closed = self.trees.iter().all(Option::is_none);
-        let first_key = |key: &str| key.trim_end_matches("-forced").to_owned();
-        for client in &self.clients {
+        for (at, client) in self.clients.iter().enumerate() {
+            let waiting = client.store().read(|cache| cache.waiting().to_vec());
+            if !closed {
+                for one in &waiting {
+                    self.check_waiting(at, one, &waiting);
+                }
+            }
             let held_up = client.store().read(|cache| cache.held_up().map(|held| held.key.clone()));
             let Some(held_up) = held_up else { continue };
             let (mut queued, unhandled) = (client.queued_mutations(), client.unhandled_mutations());
             queued.retain(|queued| !unhandled.contains(queued));
-            if closed || !unhandled.is_empty() {
-                // What waits for one of those may be before it.
+            if closed {
                 let held_up = queued.iter().any(|one| first_key(&one.key) == first_key(&held_up));
                 assert!(held_up, "one that can be sent is held up");
                 continue;
             }
+            queued.retain(|queued| waiting.iter().all(|one| one.key != queued.key));
             let first = queued.first().map(|queued| first_key(&queued.key));
             assert_eq!(first, Some(first_key(&held_up)), "the rest waits for the one held up");
         }
+    }
+
+    /// `one`, which the client at `at` says waits, does: for an older one that
+    /// this client has no handler for, and that it may be about the same thing
+    /// as, or as one between them that waits too.
+    fn check_waiting(&self, at: usize, one: &Waiting, waiting: &[Waiting]) {
+        let place = |key: &str| self.made.iter().position(|made| made.key == first_key(key));
+        let (from, to) = (place(&one.waits_for).unwrap(), place(&one.key).unwrap());
+        assert!(from < to, "it waits for an older one");
+        let root = &self.made[from];
+        assert!(root.kinds.contains(&one.kind), "of a kind that one has had");
+        assert!(!self.handlers[at].contains(&*one.kind), "and that has no handler here");
+        let listed = self.clients[at].queued_mutations();
+        let mut behind = vec![root];
+        for (place, made) in self.made.iter().enumerate().take(to + 1).skip(from + 1) {
+            let is_it = |key: &str| first_key(key) == made.key;
+            let waits = waiting.iter().any(|other| is_it(&other.key));
+            let here = listed.iter().any(|queued| is_it(&queued.key));
+            let about = |before: &&Made| match (before.item.about, made.item.about) {
+                (Some(before), Some(made)) => before == made,
+                _ => true,
+            };
+            // Not seen: whether one between that is not `here`, so another
+            // client's, was still queued when this one last looked. Taken as so.
+            if made.owner == root.owner && (waits || !here) && behind.iter().any(about) {
+                assert!(place < to || waits, "it is in the list itself");
+                behind.push(made);
+            }
+        }
+        let last = behind.last().map(|made| &*made.key);
+        assert_eq!(last, Some(first_key(&one.key)), "what waits may be about the same thing");
     }
 }
 
@@ -764,14 +844,16 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
             }
             Op::Register(client) => {
                 let disk = &process.disks[client];
+                process.handlers[client].insert("late");
                 handle(&process.clients[client], "late", &server, &fuse, disk);
             }
-            Op::Rename(client) => {
-                let (client, disk) = (&process.clients[client], &process.disks[client]);
+            Op::Rename(at) => {
+                let (client, disk) = (&process.clients[at], &process.disks[at]);
                 if let Some(oldest) = client.unhandled_mutations().into_iter().next() {
                     let renamed = client.rename_mutation(&oldest.key, "new", oldest.payload);
                     let is_it = |one: &QueuedMutation| one.key == oldest.key && one.kind == "new";
                     assert!(!renamed || client.queued_mutations().iter().any(is_it));
+                    process.handlers[at].insert("new");
                     handle(client, "new", &server, &fuse, disk);
                 }
             }
@@ -831,6 +913,7 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
             });
         }
         if !fuse.crashed() {
+            process.note();
             process.check_held_up();
         }
     }
@@ -908,6 +991,21 @@ fn crash_everywhere(ops: &[Op]) {
         let survived = (0..2000).any(|steps| crash_after(steps, ops, apart));
         assert!(survived, "a run of a few operations ends");
     }
+}
+
+#[test]
+fn what_waits_for_a_change_another_client_sends_is_not_the_one_held_up() {
+    // Found by a random run in CI: the second waits for the first, which only
+    // the other client can send, and the third is tried meanwhile.
+    crash_everywhere(&[
+        Op::MutateLate(0, true, Some(2)),
+        Op::MutateLate(0, false, Some(2)),
+        Op::Network(Network::Down),
+        Op::MutateLate(0, false, Some(1)),
+        Op::Mutate(1, Kind::Fine),
+        Op::Register(1),
+        Op::Settle,
+    ]);
 }
 
 #[test]

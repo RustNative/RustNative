@@ -188,7 +188,8 @@ if let Err(refused) = made {
     interceptor, say), and when it did not answer in time (two minutes;
     `with_send_limit`).
   - After `set_online(false)` nothing is sent until `set_online(true)`.
-  - `Cache::held_up` says which mutation holds the queue up, its last error,
+  - `Cache::held_up` says which mutation holds the queue up (the oldest that
+    does not wait for one without a handler, below), its last error,
     and how often it was tried. It is `None` again, and the next mutation is
     sent, as soon as that one leaves the queue, whatever took it out.
     `discard(key)` takes one out of the queue and rolls it back. `queued_mutations` lists them, with the one being sent.
@@ -213,7 +214,8 @@ if let Err(refused) = made {
     clock was ahead when it was made and is set back later, the hold is longer
     by as much.
   - `MutationStatus::unhandled` counts them, `unhandled_mutations` lists them,
-    and `Cache::waiting` says which mutation waits for which of them. The log
+    both without those that another client of the process sends, and
+    `Cache::waiting` says which mutation waits for which, those included. The log
     names each such kind once, as soon as the queue is loaded in a tree, online
     or not.
   - When you rename a kind, keep a handler of the old name, or move each over:

@@ -531,8 +531,9 @@ impl Cache {
         self.mutations
     }
 
-    /// The oldest queued mutation, when sending it has failed: the ones after
-    /// it wait. `None` again once it has left the queue: accepted, rejected,
+    /// The oldest queued mutation that does not wait for one without a handler
+    /// ([`Self::waiting`]), when sending it has failed: the ones after it
+    /// wait. `None` again once it has left the queue: accepted, rejected,
     /// expired, [discarded](QueryClient::discard), or sent by another
     /// process.
     ///
@@ -545,10 +546,11 @@ impl Cache {
         self.held_up.as_ref()
     }
 
-    /// The queued mutations that wait for one without a handler, and for which
-    /// ([`QueryClient::unhandled_mutations`]), oldest first. Those that wait
-    /// for the one that is [held up](Self::held_up), or for their turn, are not
-    /// in it.
+    /// The queued mutations that wait for one this client has no handler for,
+    /// and for which, oldest first. [`QueryClient::unhandled_mutations`] lists
+    /// that one, unless another client of this process sends it. Those that
+    /// wait for the one that is [held up](Self::held_up), or for their turn,
+    /// are not in it.
     #[must_use]
     pub fn waiting(&self) -> &[crate::mutation::Waiting] {
         &self.waiting

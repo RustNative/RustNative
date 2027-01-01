@@ -79,8 +79,9 @@
 //! longer than a day, by as much.
 //!
 //! [`MutationStatus::unhandled`] counts them,
-//! [`QueryClient::unhandled_mutations`] lists them, and [`Cache::waiting`] says
-//! what waits for which of them. The log names each such kind once, in the turn
+//! [`QueryClient::unhandled_mutations`] lists them, both without those that
+//! another client of this process sends, and [`Cache::waiting`] says what waits
+//! for which, those included. The log names each such kind once, in the turn
 //! after the queue is loaded and a tree is there. The application can
 //! register a handler of the old kind, make another kind of one
 //! ([`QueryClient::rename_mutation`]), or drop it ([`QueryClient::discard`]).
@@ -535,16 +536,17 @@ pub struct HeldUp {
 }
 
 /// A queued mutation that is not sent before another one, which has no handler
-/// ([`Cache::waiting`](crate::Cache::waiting)).
+/// in this client ([`Cache::waiting`](crate::Cache::waiting)).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Waiting {
     /// Its key.
     pub key: String,
-    /// The key of the one it waits for, one of
-    /// [`QueryClient::unhandled_mutations`]: made before it, and maybe about
-    /// the same thing.
+    /// The key of the one it waits for: made before it, and maybe about the
+    /// same thing, or as one between them that waits too. It is one of
+    /// [`QueryClient::unhandled_mutations`], or another client of this process
+    /// sends it.
     pub waits_for: String,
-    /// The kind of that one, which has no handler.
+    /// The kind of that one, which has no handler in this client.
     pub kind: String,
 }
 
