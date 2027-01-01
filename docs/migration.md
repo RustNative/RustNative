@@ -417,6 +417,20 @@ The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
   `context.child::<PayForm>("pay").disabled(self.sending)`. Before, the child's
   next render took it away. Who relied on that renders again and sets something
   else.
+- **A child's output that a component keeps in its state goes back** to what it was
+  as soon as that component renders. Before, it did so when the page around it
+  rendered, and was right until then:
+
+  ```rust
+  // the card copies the form that it is given first, and shows the copy
+  context.child_with_props("card", vec![form], |props| Card { shown: props.clone(), props })
+  // the card shows what is in its props: the form as it is now
+  context.child_with_props("card", vec![form], |props| Card { props })
+  ```
+
+  Keep in state what decides the content, not the content
+  ([invalidation.md](invalidation.md), "Content that gets there by another way than
+  props").
 - In a table, "NaN" and "inf" are text. An opacity in brackets is rounded to a
   whole percentage, where it was cut.
 - `AdaptiveNavigation` shows whole names, and its sidebar is at least 240 wide.

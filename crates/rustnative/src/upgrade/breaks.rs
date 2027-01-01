@@ -363,6 +363,8 @@ pub const PARTS: &[Part] = &[
             ),
             ask("a disabled link has no `href` on the web"),
             ask("what a parent sets on a child's output lasts until the parent renders again"),
+            ask("a child's output that a component keeps in its state goes back to what it was \
+                 when that component renders: show what is in the props"),
             ask("in a table \"NaN\" and \"inf\" are text; an opacity in brackets is rounded to a \
                  whole percentage"),
         ],

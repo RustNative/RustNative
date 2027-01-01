@@ -110,9 +110,9 @@ content one component, which asks for the form and shows it in the card's frame:
 the content then never leaves the one that asked for it.
 
 Who was handed what, the runtime reads from the props, by comparing them with
-themselves (`Props: PartialEq`): each `Node` that is met says what it is. What
-that does not reach is found out later and costs more renders, never an old
-output on the screen:
+themselves (`Props: PartialEq`): each `Node` that is met says what it is.
+Content in the props that this does not reach is found out later. It costs more
+renders, and is not shown as it was either:
 
 - content behind an `Rc` of something that is `Eq`, in a closure, or in a field
   that `eq` leaves out, is seen once the component shows it. Its parent then
@@ -127,3 +127,64 @@ none hid their content; and in 11 of 3,960 renders a parent had to render first.
 
 The output of one child in two places at once is a mistake: both have the same
 nodes, and a node has one place.
+
+### Content that gets there by another way than props
+
+The rule is about props. An output is a picture of its moment: the one that a
+child gave when its parent asked for it. Content that is carried by something else
+stays that picture, and what the child does afterwards may not be seen:
+
+- **Kept in state.** A component that copies content out of its props shows the
+  copy whenever it renders, and the content goes back to what it was. Keep in
+  state what decides the content, and not the content.
+- **In a preference, or in a store that an effect of the giver sets.** Who reads
+  it shows the content as it was until the giver renders again.
+- **In a scoped value** (`provide_scoped`). Its readers are not told that there is
+  a new one, so it stays as it was until the giver has rendered and the reader
+  after it.
+
+In a preference and in a store it is more than what is seen: a button that has
+disabled itself since its first press is shown enabled there, and takes a second
+one. All but the first are faults of the runtime's that are to be mended. Until
+then, hand such content over in the props, or with `provide_env`, whose readers are
+told. Where it has to go up, send what it is made of, and let the one that shows
+it make it:
+
+```rust
+// the screen: a preference is `Send`, which a callback is not, so it names a command
+context.command(Command::new(PAY, "Pay").enabled(self.paid == 0));
+context.prefer(&ACTIONS, Actions(vec![Action { label: "Pay".into(), command: PAY }]));
+
+// the bar: shown disabled and refused as soon as the command is
+Node::button("pay", action.label).with_command(action.command)
+```
+
+In a store the button's text, a `Callback` and whether it is enabled do the same.
+Where the button itself has to go up, its component holds to its own state when it
+is pressed, and not to what is shown: `if self.paid == 0 { … }`.
+
+### A panel that shows its content while it closes
+
+Copying the content, to have something to show until the panel is gone, looks like
+a good reason to keep it in state. It is not: the panel was handed the content when
+it last got new props, so what was typed since is gone from the screen, and a
+press on the copy goes to the form as long as there is one.
+
+Let the page go on handing the content over, and tell the panel that it closes:
+
+```rust
+// the page, while `self.panel` is open or closing
+let form = context.child_with_props("form", FormProps { closing }, Form::new);
+context.child_with_props("panel", PanelProps { content: vec![form], closing, closed }, Panel::new)
+
+// the panel: nothing in the frame takes a press, a key or the focus
+Node::column("frame", self.props.content.clone()).disabled(self.props.closing)
+```
+
+Once it has faded out, the panel says so to the page (`closed`, a callback), which
+then stops asking for the form. Two things to know:
+
+- a shortcut of the form still works where no button shows its command. Tell the
+  form that it closes, and have it declare the command with `enabled(false)`;
+- assistive technology is still told of the form, as disabled. Nothing keeps a part
+  of a page on the screen and out of the accessibility tree.
