@@ -161,10 +161,15 @@ Four ways are not followed:
 - **Kept in state.** A component that copies content out of its props shows the
   copy whenever it renders, and the content goes back to what it was. Keep in
   state what decides the content, and not the content.
-- **Out of a card.** Who takes a card's output apart, and gives away or hands on
-  only what is in it, is followed for what the card itself made. What the card
-  shows of another component's is not followed: ask for that component, and hand
-  over the whole of it.
+- **Out of a card.** A page hands a button to a card, takes the button out of the
+  card's output again, and shows it without the card. What the button does itself
+  is seen there: one that disables itself is shown disabled, and refuses the second
+  press. What the *card* does with it may not be seen: where the page has also
+  handed the card to a closed panel, or where the button goes on from a child of
+  the page's through a store, the card disables the button or shows something else
+  in its place, and the button is still shown enabled. A press on it goes through,
+  until the page renders. So show the card, or let the card itself give the button
+  away. (What the card made itself, and not another component, is followed.)
 - **In a scoped value** (`provide_scoped`). Its readers are not told that there is
   a new one, so it stays as it was until the giver has rendered and the reader
   after it. That is a fault of the runtime's, to be mended.

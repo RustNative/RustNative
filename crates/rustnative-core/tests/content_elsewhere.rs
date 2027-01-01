@@ -452,3 +452,179 @@ fn who_gives_no_content_away_renders_for_none() {
         assert_eq!(rendered(&tree), ["form"]);
     }
 }
+
+/// A button that is pressed as often as one likes.
+fn free(own: &Part, _: &mut ComponentContext<'_, ()>) -> Node {
+    Node::button("pay", format!("form {}", own.pressed))
+}
+
+/// A card that shows what it is handed: as it is, disabled in the first turn,
+/// and a text in its place in the second.
+fn rules(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+    let all = own.props.content.iter().cloned();
+    match context.env(&TURN) {
+        0 => Node::column("card", all.collect::<Vec<_>>()),
+        1 => Node::column("card", all.map(|one| one.disabled(true)).collect::<Vec<_>>()),
+        _ => Node::column("card", [Node::label("closed", "closed")]),
+    }
+}
+
+/// The same card, which gives that to the bar.
+fn rules_the_bar(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+    if let Node::Column(all) = rules(own, context) {
+        context.prefer(&BAR, Bar(all.children().to_vec()));
+    }
+    Node::column("card", [])
+}
+
+/// A card that shows a form of its own.
+fn asks(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+    Node::column("card", [part(context, "form", pay, Vec::new())])
+}
+
+/// Shows nothing of what it is handed.
+fn closed(_: &Part, _: &mut ComponentContext<'_, ()>) -> Node {
+    Node::column("closed", [])
+}
+
+/// What is in a card's column.
+fn taken_out_of(card: &Node) -> Vec<Node> {
+    let Node::Column(card) = card else { return Vec::new() };
+    card.children().to_vec()
+}
+
+/// A page with what is in its card in the card's place. A closed panel has the
+/// card, too.
+fn opened(
+    context: &mut ComponentContext<'_, ()>,
+    form: Option<Render>,
+    card: Render,
+) -> (Vec<Node>, Node) {
+    let form = form.map(|form| part(context, "form", form, Vec::new()));
+    let card = part(context, "card", card, form.into_iter().collect());
+    let panel = part(context, "panel", closed, vec![card.clone()]);
+    (taken_out_of(&card), panel)
+}
+
+/// A button that disables itself refuses the second press where it was taken out
+/// of a card's output, in the page and in the window's bar, whether the card was
+/// handed it or asked for it.
+#[test]
+fn a_button_out_of_a_card_is_pressed_once() {
+    fn handed(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (mut all, panel) = opened(context, Some(pay), rules);
+        all.push(panel);
+        Node::column("page", all)
+    }
+    fn asked_for(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (mut all, panel) = opened(context, None, asks);
+        all.push(panel);
+        Node::column("page", all)
+    }
+    fn gives_handed(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (all, panel) = opened(context, Some(pay), rules);
+        context.prefer(&BAR, Bar(all));
+        Node::column("screen", [panel])
+    }
+    fn gives_asked_for(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (all, panel) = opened(context, None, asks);
+        context.prefer(&BAR, Bar(all));
+        Node::column("screen", [panel])
+    }
+    fn bar_of<const SCREEN: usize>(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let shown = bar(context);
+        let screen = [gives_handed, gives_asked_for][SCREEN];
+        Node::column("window", [Node::row("bar", shown), part(context, "screen", screen, vec![])])
+    }
+    let pages: [(&str, Render); 4] = [
+        ("handed, in the page", handed),
+        ("asked for, in the page", asked_for),
+        ("handed, in the bar", bar_of::<0>),
+        ("asked for, in the bar", bar_of::<1>),
+    ];
+    for (name, render) in pages {
+        let mut tree = page(render);
+        assert!(press(&mut tree, "form"), "{name}");
+        assert_eq!(says(&tree), ["form 1 off"], "{name}");
+        assert!(!press(&mut tree, "form"), "{name}");
+        assert_eq!(says(&tree), ["form 1 off"], "{name}");
+    }
+}
+
+/// A page that shows the button out of its card, and not the card.
+fn page_without_its_card(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+    let (mut all, panel) = opened(context, Some(free), rules);
+    all.push(panel);
+    Node::column("page", all)
+}
+
+/// A page that shows what a store has. A screen that it does not show takes the
+/// button out of its card, and another of its children puts that in the store.
+fn page_with_a_store(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+    fn puts(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (store, all) = (own.props.store.clone().expect("a store"), own.props.content.clone());
+        context.effect("puts", all.clone(), move |_| {
+            store.set(all);
+            Box::new(|| {})
+        });
+        Node::column("puts", [])
+    }
+    fn screen(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let card = part(context, "card", rules, own.props.content.clone());
+        let store = own.props.store.clone();
+        let puts = Props { name: "puts", render: puts, content: taken_out_of(&card), store };
+        Node::column("screen", [card, context.child_with_props("puts", puts, Part::new)])
+    }
+    let store = own.props.store.clone().expect("a store");
+    let form = vec![part(context, "form", free, Vec::new())];
+    let props = Props { name: "screen", render: screen, content: form, store: Some(store.clone()) };
+    context.child_with_props("screen", props, Part::new);
+    Node::column("page", context.select(&store, Clone::clone))
+}
+
+/// THE KNOWN LIMIT, and no wish: OWED.md, "A button that is taken out of a card".
+/// The card disables the button, or shows something else in its place. Who has
+/// taken the button out of the card's output goes on showing it enabled, and a
+/// press goes through. Whoever mends that finds this test red: what is right is
+/// what [`a_card_has_the_last_word_where_it_is_shown_or_gives_it_up`] says.
+#[test]
+fn known_limit_a_button_out_of_its_card_is_pressed_though_the_card_disabled_it() {
+    for render in [page_without_its_card as Render, page_with_a_store] {
+        for (turn, after) in [(1, "form 1 off"), (2, "closed")] {
+            let mut tree = page(render);
+            tree.set_environment(&TURN, turn);
+            assert_eq!(says(&tree), ["form 0"], "as it was, turn {turn}");
+            assert!(press(&mut tree, "form"), "a press goes through, turn {turn}");
+            assert_eq!(says(&tree), [after], "the page has rendered for the press");
+        }
+    }
+}
+
+/// What to do instead: the page shows the card, or the card itself gives up what
+/// is in it.
+#[test]
+fn a_card_has_the_last_word_where_it_is_shown_or_gives_it_up() {
+    fn shows_the_card(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let form = part(context, "form", free, Vec::new());
+        let card = part(context, "card", rules, vec![form]);
+        let panel = part(context, "panel", closed, vec![card.clone()]);
+        Node::column("page", [card, panel])
+    }
+    fn screen(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let form = part(context, "form", free, Vec::new());
+        let card = part(context, "card", rules_the_bar, vec![form]);
+        Node::column("screen", [part(context, "panel", closed, vec![card])])
+    }
+    fn lets_the_card_give(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let shown = bar(context);
+        Node::column("window", [Node::row("bar", shown), part(context, "screen", screen, vec![])])
+    }
+    for render in [shows_the_card as Render, lets_the_card_give] {
+        let mut tree = page(render);
+        tree.set_environment(&TURN, 1);
+        assert_eq!(says(&tree), ["form 0 off"]);
+        assert!(!press(&mut tree, "form"));
+        tree.set_environment(&TURN, 2);
+        assert_eq!(says(&tree), ["closed"]);
+    }
+}
