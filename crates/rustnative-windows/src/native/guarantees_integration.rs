@@ -682,7 +682,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 /// The GDI objects, USER objects, and kernel handles this process has.
-fn host_resources() -> [u32; 3] {
+pub(super) fn host_resources() -> [u32; 3] {
     let mut handles = 0;
     // SAFETY: the pseudo-handle for this process, documented flags, and a
     // writable count.
@@ -736,11 +736,16 @@ impl Component for Churn {
 /// released with its node.
 #[test]
 fn gdi_and_user_objects_return_to_baseline() {
+    passes_alone("native::guarantees_integration::objects_return_in_a_process_alone");
+}
+
+/// Runs the test `name` in a process of its own, where [`is_alone`] holds.
+pub(super) fn passes_alone(name: &str) {
     // The counts are the process's, so it is one that runs nothing else: the
     // other tests' threads, sockets and files are kernel handles too.
     let _exclusive = super::harness::exclusive();
     let child = std::process::Command::new(std::env::current_exe().expect("this test binary"))
-        .args(["--exact", "native::guarantees_integration::objects_return_in_a_process_alone"])
+        .args(["--exact", name])
         .args(["--nocapture", "--test-threads=1"])
         .env(ALONE, "1")
         .output()
@@ -752,10 +757,15 @@ fn gdi_and_user_objects_return_to_baseline() {
 
 const ALONE: &str = "RUSTNATIVE_MEASURE_ALONE";
 
+/// Whether this process runs one test and nothing else.
+pub(super) fn is_alone() -> bool {
+    std::env::var_os(ALONE).is_some()
+}
+
 /// What the test above runs. Not a test of its own.
 #[test]
 fn objects_return_in_a_process_alone() {
-    if std::env::var_os(ALONE).is_none() {
+    if !is_alone() {
         return;
     }
     let mut application = Application::new(Churn::new(()), window());

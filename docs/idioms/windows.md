@@ -55,6 +55,10 @@ Use a virtual list (`ListView`, `Node::virtual_list`) for a list that can grow
 long: a plain column keeps native windows for every row, and Windows alone
 takes seconds to place two thousand of them.
 
+A click that arrives while a list is changing goes to the row that is under the
+pointer when Windows hands the click out, not to the one that was there when
+the person pressed. Let a row's Delete be undone, or ask first.
+
 ## Transient messages
 
 | Behaviour | Windows |

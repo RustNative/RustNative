@@ -13,23 +13,24 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BN_CLICKED, CBN_CLOSEUP, CBN_SELCHANGE, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW,
+    BM_CLICK, BN_CLICKED, CBN_CLOSEUP, CBN_SELCHANGE, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW,
     DispatchMessageW, EN_CHANGE, GetMessageW, LBN_SELCHANGE, MSG, PM_NOREMOVE, PeekMessageW,
     RegisterClassW, SIZE_MINIMIZED, SIZE_RESTORED, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
     TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND,
     WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
-    WM_DPICHANGED_AFTERPARENT, WM_ENABLE, WM_ENDSESSION, WM_HSCROLL, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NOTIFY, WM_PAINT,
-    WM_POINTERDOWN, WM_POINTERUP, WM_POINTERUPDATE, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_QUIT,
-    WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP,
-    WNDCLASSW,
+    WM_DPICHANGED_AFTERPARENT, WM_ENABLE, WM_ENDSESSION, WM_HSCROLL, WM_KEYDOWN, WM_KEYFIRST,
+    WM_KEYLAST, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEFIRST, WM_MOUSEHWHEEL, WM_MOUSELAST, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NOTIFY, WM_PAINT, WM_POINTERDOWN, WM_POINTERUP,
+    WM_POINTERUPDATE, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_QUIT, WM_RBUTTONDBLCLK,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
 };
 
 use super::container::container_proc;
 use super::context::{
-    busy, is_framework_root, quiet, root_window, when_free, with_runtime, with_runtime_when_free,
+    answering, busy, in_use, is_framework_root, quiet, root_window, when_free, with_runtime,
+    with_runtime_when_free, with_runtime_when_free_for,
 };
 use super::delivered::Delivered;
 use super::input::pointer::{
@@ -124,6 +125,10 @@ fn mark_interactive_when_idle() {
 /// audit's P1.17 finding warns about ("rather than pretending compile-time
 /// tests cover native behavior").
 pub(crate) fn handle_message(message: &MSG) -> Result<LoopStep, Error> {
+    in_use(message.hwnd, || handle_in_use(message))
+}
+
+fn handle_in_use(message: &MSG) -> Result<LoopStep, Error> {
     if message.message == WM_QUIT {
         return Ok(LoopStep::Quit);
     }
@@ -161,11 +166,13 @@ pub(crate) fn handle_message(message: &MSG) -> Result<LoopStep, Error> {
             message.hwnd,
             || None,
             || {
-                if message.wParam == super::SCHEDULE_RESUME {
-                    with_runtime(message.hwnd, Runtime::resume)
-                } else {
-                    with_runtime(message.hwnd, Runtime::pump_tasks)
-                }
+                answering(|| {
+                    if message.wParam == super::SCHEDULE_RESUME {
+                        with_runtime(message.hwnd, Runtime::resume)
+                    } else {
+                        with_runtime(message.hwnd, Runtime::pump_tasks)
+                    }
+                })
             },
         )
         .transpose()?;
@@ -182,7 +189,15 @@ pub(crate) fn handle_message(message: &MSG) -> Result<LoopStep, Error> {
         "pre_dispatch",
         root,
         || Some(MessageFlow::Consumed),
-        || with_runtime(root, |runtime| pre_dispatch(runtime, message)),
+        || {
+            answering(|| {
+                with_runtime(root, |runtime| {
+                    let flow = pre_dispatch(runtime, message);
+                    // A component that heard of it has let the row go.
+                    if is_for_nobody(runtime, message) { MessageFlow::Consumed } else { flow }
+                })
+            })
+        },
     )
     .unwrap_or(MessageFlow::Dispatch);
     if flow == MessageFlow::Consumed {
@@ -206,7 +221,7 @@ pub(crate) fn handle_message(message: &MSG) -> Result<LoopStep, Error> {
     // `SetFocus` from application code) without the framework hearing about
     // it, so reconcile after every message rather than only after the ones
     // that obviously change focus.
-    guarded("sync_focus", root, || None, || with_runtime(root, sync_focus));
+    guarded("sync_focus", root, || None, || answering(|| with_runtime(root, sync_focus)));
     Ok(LoopStep::Continue)
 }
 
@@ -236,6 +251,17 @@ pub(crate) enum MessageFlow {
     Consumed,
 }
 
+/// Whether `message` is a press or a key for a row of a list that is gone and
+/// whose windows are no other's yet (`rendering::pool`). It is dropped, as
+/// where the window is destroyed: the control would take the keyboard.
+fn is_for_nobody(runtime: &Runtime, message: &MSG) -> bool {
+    let is_input = matches!(
+        message.message,
+        WM_KEYFIRST..=WM_KEYLAST | WM_MOUSEFIRST..=WM_MOUSELAST | BM_CLICK
+    );
+    is_input && runtime.renderer.rests(message.hwnd)
+}
+
 /// Framework-level handling that must happen *before* Win32 dispatches a
 /// message to the target window's own procedure.
 ///
@@ -246,6 +272,9 @@ pub(crate) enum MessageFlow {
 /// `container_proc`. Neither can see the owning `Runtime` at the moment the
 /// message arrives; the loop can, because it has just resolved the root.
 fn pre_dispatch(runtime: &mut Runtime, message: &MSG) -> MessageFlow {
+    if is_for_nobody(runtime, message) {
+        return MessageFlow::Consumed;
+    }
     let is_key =
         matches!(message.message, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP | WM_CHAR);
     if is_key && !super::uia::reachable(runtime.window).enabled {
@@ -675,7 +704,7 @@ pub(crate) fn guarded_com<T>(
         entry,
         window as HWND,
         || Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL)),
-        f,
+        || answering(f),
     )
 }
 
@@ -843,7 +872,7 @@ unsafe extern "system" fn window_proc(
         "window_proc",
         // SAFETY: this procedure's own arguments, dropped before it returns.
         &unsafe { Delivered::new(hwnd, message, wparam, lparam) },
-        window_proc_impl,
+        |delivered| answering(|| window_proc_impl(delivered)),
     )
 }
 
@@ -1189,6 +1218,12 @@ fn window_proc_impl(delivered: &Delivered) -> LRESULT {
             with_runtime_when_free("clipboard", hwnd, clipboard::changed);
             0
         }
+        super::rendering::pool::WM_FRAMEWORK_RESTED => {
+            with_runtime_when_free("rested", hwnd, move |runtime| {
+                runtime.renderer.rested(wparam, hwnd);
+            });
+            0
+        }
         clipboard::WM_FRAMEWORK_PASTED => {
             with_runtime_when_free("pasted", hwnd, clipboard::pasted);
             0
@@ -1466,7 +1501,7 @@ fn control_tells(
     let reach = super::uia::reachable(control);
     let usable = reach.enabled && reach.shown;
     let written = if told == Told::Written { input::told_keyboard() } else { None };
-    with_runtime_when_free(entry, hwnd, move |runtime| {
+    let tell = move |runtime: &mut Runtime| {
         let Some(id) = runtime.renderer.registry.id_for_hwnd(control) else { return };
         // Windows keeps a person from writing there, and no client.
         let node = runtime.renderer.snapshot.get(id);
@@ -1477,7 +1512,8 @@ fn control_tells(
         } else {
             show_again(runtime, id);
         }
-    });
+    };
+    in_use(control, || with_runtime_when_free_for(entry, hwnd, control, tell));
 }
 
 /// The person chose a tab: report it, then make the control show whatever

@@ -29,13 +29,13 @@
 //! exists before any of them is positioned, so geometry does not depend on
 //! the order operations happened to arrive in.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rustnative_core::{
-    AnimatedProperty, AnimatedValue, ControlState, Frame, LayoutCache, LayoutEngine, LayoutResult,
-    NodeId, NodeKind, Overflow, Point, Rect, Scalar, ScrollPort, Size, StyleOverride, Theme,
-    TransitionRequest, TreeDiff, TreeNode, TreeOp, TreeSnapshot, VirtualRange, VisualStyle,
-    scroll_into_view,
+    AnimatedProperty, AnimatedValue, Control, ControlState, Frame, InputInterest, LayoutCache,
+    LayoutEngine, LayoutResult, NodeId, NodeKind, Overflow, Point, Rect, Scalar, ScrollPort, Size,
+    StyleOverride, Theme, TransitionRequest, TreeDiff, TreeNode, TreeOp, TreeSnapshot,
+    VirtualRange, VisualStyle, scroll_into_view,
 };
 use windows_sys::Win32::Foundation::{HWND, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::HFONT;
@@ -128,8 +128,8 @@ pub(crate) struct Renderer {
     /// Each virtual list's measured extents and current visible range — see
     /// `rendering::virtual_list`.
     pub(crate) virtual_lists: VirtualLists,
-    /// Native windows a removal parked for an insertion in the same render
-    /// to take back — see `rendering::pool`.
+    /// The windows of rows that left, for the rows that come — see
+    /// `rendering::pool`.
     pool: ControlPool,
     /// The mappers that ever ran on a node's object, for each on which any
     /// did (`mappers::applying`).
@@ -268,15 +268,12 @@ impl Renderer {
                 _ => None,
             })
             .collect();
+        self.pool.begin();
+        let leaving = Leaving { resting: self.resting_rows(&diff, &removed), removed };
         for operation in diff.operations() {
-            self.apply_operation(operation, &removed, window)?;
+            self.apply_operation(operation, &leaving, window)?;
         }
-        // Whatever no insertion took back is not coming back (see
-        // `rendering::pool`).
-        if !self.pool.is_empty() {
-            let accessibility = &mut self.accessibility;
-            self.pool.drain(|hwnd| accessibility.forget(hwnd));
-        }
+        self.settle_pool(window);
         self.order_windows();
 
         self.collect_appearance_transitions(&diff);
@@ -300,6 +297,7 @@ impl Renderer {
         if layout_invalidated || restyle_all {
             self.relayout(window);
         }
+        self.pool.swap();
         // The window has the keyboard when the node that had it can no longer
         // use it, as when that is gone (`destroy`), and `sync_focus` tells the
         // node. Windows leaves it in what a hidden or disabled container
@@ -772,7 +770,7 @@ impl Renderer {
     fn apply_operation(
         &mut self,
         operation: &TreeOp,
-        removed: &HashMap<NodeId, Option<NodeId>>,
+        leaving: &Leaving,
         window: HWND,
     ) -> Result<(), Error> {
         match operation {
@@ -784,7 +782,7 @@ impl Renderer {
                 Ok(())
             }
             TreeOp::Remove(node) => {
-                self.remove_or_park(node, removed, window);
+                self.remove_or_park(node, leaving, window);
                 Ok(())
             }
         }
@@ -902,8 +900,11 @@ impl Renderer {
                     accessibility.apply(hwnd, node);
                 });
             }
+            let later = self.pool.shows_later(hwnd, node.hidden);
             crate::mappers::apply(hwnd, node, crate::MappedProperty::Visibility, (), || {
-                set_visible(hwnd, !node.hidden);
+                if !later {
+                    set_visible(hwnd, !node.hidden);
+                }
             });
             crate::mappers::apply(hwnd, node, crate::MappedProperty::Style, (), || {
                 self.apply_control_style(node);
@@ -942,25 +943,23 @@ impl Renderer {
         object.destroy();
     }
 
-    /// Removes `node`, parking its native object for reuse when `node` is
-    /// part of a virtual list and destroying it otherwise.
+    /// Removes `node`. Its native object goes with it, or to another row of its
+    /// virtual list (`rendering::pool`): at once, or after it has rested.
     ///
-    /// A parked window keeps its accessibility subclass and provider, so
-    /// this deliberately does not `forget` them: the same window is about
-    /// to answer for a different row, and tearing that down only to build
-    /// it again is the churn recycling exists to avoid.
+    /// A window that another row gets keeps its accessibility subclass and
+    /// provider, so this deliberately does not `forget` them: the same window
+    /// is about to answer for a different row, and tearing that down only to
+    /// build it again is the churn recycling exists to avoid.
     ///
-    /// A surface is never parked: a render thread may hold its window (B2).
-    /// Nor is a foreign object, whose kind is a surface's too, nor a control
-    /// the keyboard is in: the next row would get the next key, the rest of
-    /// a composition and the focus (re-review R3).
-    fn remove_or_park(
-        &mut self,
-        node: &TreeNode,
-        removed: &HashMap<NodeId, Option<NodeId>>,
-        window: HWND,
-    ) {
-        if !self.is_virtual_item(node, removed) || node.kind == NodeKind::Surface {
+    /// A surface goes to no other row: a render thread may hold its window
+    /// (B2). Nor does a foreign object, whose kind is a surface's too, nor a
+    /// control the keyboard is in: the next row would get the next key, the
+    /// rest of a composition and the focus (re-review R3).
+    fn remove_or_park(&mut self, node: &TreeNode, leaving: &Leaving, window: HWND) {
+        let rests = leaving.resting.contains_key(&leaving.topmost(node.id));
+        let at_once =
+            !rests && handed_on_at_once(node) && self.is_virtual_item(node, &leaving.removed);
+        if node.kind == NodeKind::Surface || !(rests || at_once) {
             self.remove_node(node.id, window);
             return;
         }
@@ -970,12 +969,73 @@ impl Renderer {
         let style = self.forget_node(node.id);
         let Some(object) = self.registry.remove(node.id) else { return };
         let mapped = !mappers.is_empty();
-        if !has_focus(&object) && undress(&object, style.as_ref(), mapped, &mut self.accessibility)
+        if has_focus(&object) || !undress(&object, style.as_ref(), mapped, &mut self.accessibility)
         {
+            self.destroy(object, window);
+        } else if at_once {
             self.pool.put(parent, node.kind, object, mappers);
         } else {
-            self.destroy(object, window);
+            let row = leaving.resting.get(&node.id).cloned();
+            self.pool.rest(parent, node.kind, object, mappers, row);
         }
+    }
+
+    /// The rows that leave a virtual list that stays and hold anything a
+    /// message could be waiting for ([`handed_on_at_once`]), with their windows
+    /// that are in use.
+    fn resting_rows(
+        &self,
+        diff: &TreeDiff,
+        removed: &HashMap<NodeId, Option<NodeId>>,
+    ) -> HashMap<NodeId, Vec<HWND>> {
+        let pressable = diff.operations().iter().filter_map(|operation| match operation {
+            TreeOp::Remove(node) if !handed_on_at_once(node) => Some(node.id),
+            _ => None,
+        });
+        let is_row = |id: &NodeId| {
+            let list = removed.get(id).copied().flatten();
+            list.and_then(|list| self.snapshot.get(list))
+                .is_some_and(|list| list.virtualization.is_some())
+        };
+        let rows: HashSet<_> = pressable.map(|id| topmost(removed, id)).filter(is_row).collect();
+        let used = |id| self.registry.get(id).map(super::pool::used_in).unwrap_or_default();
+        rows.into_iter().map(|id| (id, used(id))).collect()
+    }
+
+    /// Ends what this render did with the pool: nothing it parked for itself
+    /// is left, and the rows that left begin to rest.
+    fn settle_pool(&mut self, window: HWND) {
+        let Self { pool, accessibility, registry, snapshot, .. } = self;
+        pool.settle(
+            window,
+            |parent| {
+                let list = registry.id_for_hwnd(parent)?;
+                Some(snapshot.child_ids(list).len())
+            },
+            |hwnd| accessibility.forget(hwnd),
+        );
+    }
+
+    /// The messages that were waiting when the rows of `change` left have had
+    /// their turn: those rows' windows can go to others.
+    pub(crate) fn rested(&mut self, change: usize, window: HWND) {
+        // One of those messages can have given a window that rests the
+        // keyboard or the mouse, as a click does; no node has it.
+        if self.pool.rests(focused_window()) {
+            focus_window(window);
+        }
+        self.pool.rested(change);
+    }
+
+    /// Whether no window is kept for another node.
+    #[cfg(test)]
+    pub(crate) fn parks_nothing(&self) -> bool {
+        self.pool.is_empty()
+    }
+
+    /// Whether `hwnd` is a window of a row that left, and of no other yet.
+    pub(crate) fn rests(&self, hwnd: HWND) -> bool {
+        self.pool.rests(hwnd)
     }
 
     /// Everything the renderer holds about a node that is leaving,
@@ -1375,7 +1435,7 @@ impl Renderer {
         self.animated.set(request.node, request.property, Some(request.from));
     }
 
-    fn collect_geometry_transitions(&mut self, changed: &std::collections::HashSet<NodeId>) {
+    fn collect_geometry_transitions(&mut self, changed: &HashSet<NodeId>) {
         let result = self.layout_cache.result();
         let next = &result.rects;
         let mut geometry = Vec::new();
@@ -1529,6 +1589,61 @@ fn set_font(hwnd: HWND, font: HFONT, redraw: bool) {
 /// Whether the person can use `hwnd`.
 pub(super) fn set_enabled(hwnd: HWND, enabled: bool) {
     enable_window(hwnd, enabled);
+}
+
+/// What a render takes out of the tree: each node with its parent, and those
+/// of them that are rows whose windows rest, with those that are in use.
+struct Leaving {
+    removed: HashMap<NodeId, Option<NodeId>>,
+    resting: HashMap<NodeId, Vec<HWND>>,
+}
+
+impl Leaving {
+    fn topmost(&self, id: NodeId) -> NodeId {
+        topmost(&self.removed, id)
+    }
+}
+
+/// The uppermost of the `removed` nodes around `id`, or `id`.
+fn topmost(removed: &HashMap<NodeId, Option<NodeId>>, mut id: NodeId) -> NodeId {
+    while let Some(Some(parent)) = removed.get(&id)
+        && removed.contains_key(parent)
+    {
+        id = *parent;
+    }
+    id
+}
+
+/// Whether the window of `node`, which leaves a virtual list, may be another
+/// row's in the same render: nobody can press it, type into it, drop on it,
+/// scroll it or call an action of it. A message that waits for it then reaches
+/// no component by way of it: a mouse message goes to the nearest node around
+/// the window that asks for those (`input::pointer::interested_ancestor`),
+/// which is the list or what it is in, for either row. Only the look of the
+/// node under the pointer follows the window, and its next move corrects that.
+///
+/// This is the one place that decides it. A kind of node or control that is
+/// not named here rests first (`rendering::pool`).
+fn handed_on_at_once(node: &TreeNode) -> bool {
+    let inert = match node.kind {
+        NodeKind::Column | NodeKind::Row => {
+            node.virtualization.is_none()
+                && matches!(overflow(node), None | Some(Overflow::Visible | Overflow::Clip))
+        }
+        NodeKind::Label => true,
+        NodeKind::Control => matches!(
+            node.control,
+            Some(Control::Progress { .. } | Control::Separator | Control::Image { .. })
+        ),
+        _ => false,
+    };
+    let semantics = &node.accessibility;
+    inert
+        && node.foreign.is_none()
+        && node.input == InputInterest::new()
+        && !semantics.is_focusable()
+        && semantics.actions().next().is_none()
+        && semantics.elements().is_empty()
 }
 
 /// Whether the keyboard is in `object`: in its own windows, or in any inside

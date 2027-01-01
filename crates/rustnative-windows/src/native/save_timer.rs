@@ -17,7 +17,7 @@ use rustnative_core::{Clock as _, SystemClock};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::SetTimer;
 
-use super::context::{HostRef, when_free};
+use super::context::{HostRef, answering, when_free};
 use super::message_loop::guarded;
 use super::runtime::{WindowRegistry, sync_registry};
 use super::util::kill_timer;
@@ -131,7 +131,7 @@ extern "system" fn fired(_: HWND, _: u32, id: usize, _: u32) {
             if let Some(Armed { registry, window, .. }) = end(id) {
                 // The run is over if this is discarded, and only then
                 // (`context::discard_postponed`), so `registry` is alive.
-                when_free("save timer", window, move || sync_registry(registry));
+                answering(|| when_free("save timer", window, move || sync_registry(registry)));
             }
         },
     );

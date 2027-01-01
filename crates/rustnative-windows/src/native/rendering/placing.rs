@@ -16,13 +16,14 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BeginDeferWindowPos, DeferWindowPos, EndDeferWindowPos, GW_HWNDPREV, SET_WINDOW_POS_FLAGS,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_SETREDRAW,
+    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetWindowPos, WM_SETREDRAW,
 };
 
 use super::super::util::{is_window, related_window};
 use super::super::win32::{best_effort, informational};
 use super::native_controls::send;
-use super::realization::is_shown;
+use super::realization::{is_shown, set_visible};
 
 /// While it lives, `hwnd` and what is in it are not drawn; then all of it is,
 /// once.
@@ -129,21 +130,46 @@ pub(super) fn put_all_behind(windows: &[(HWND, HWND)]) -> bool {
     })
 }
 
+/// Shows and hides windows of one parent, in one go.
+pub(super) fn show_and_hide(show: &[HWND], hide: &[HWND]) {
+    let show = show.iter().map(|hwnd| (*hwnd, true));
+    let all: Vec<_> = show.chain(hide.iter().map(|hwnd| (*hwnd, false))).collect();
+    informational(defer(all.iter().map(|&(hwnd, shown)| {
+        let how = if shown { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+        (std::ptr::null_mut(), hwnd, Rect::default(), how | ONLY_ORDER | SWP_NOZORDER)
+    })));
+    // Each that is not as it should be by itself: one alone, or all when
+    // Windows refused one of them.
+    for (hwnd, shown) in all {
+        set_visible(hwnd, shown);
+    }
+}
+
 /// [`put_one`] for windows of one parent, in one go.
 fn put_together(windows: &[(HWND, HWND, Rect)], how: SET_WINDOW_POS_FLAGS) -> Option<()> {
+    if windows.len() > 1 {
+        note_order(how);
+    }
+    defer(windows.iter().map(|&(before, hwnd, to)| (before, hwnd, to, how)))
+}
+
+/// What [`put_one`] does with each of `windows`, in one go: of one parent, and
+/// two at least.
+fn defer(
+    windows: impl ExactSizeIterator<Item = (HWND, HWND, Rect, SET_WINDOW_POS_FLAGS)>,
+) -> Option<()> {
     let count = i32::try_from(windows.len()).ok().filter(|count| *count > 1)?;
-    note_order(how);
     // SAFETY: `moves` is always the live structure of the call before, which
     // each call here replaces or uses up. A null one is never passed on:
     // documented, what was gathered is freed then, and is not to be ended.
     // Each window is as in `put_one`.
     unsafe {
         let mut moves = BeginDeferWindowPos(count);
-        for (before, hwnd, to) in windows {
+        for (before, hwnd, to, how) in windows {
             if moves.is_null() {
                 return None;
             }
-            moves = DeferWindowPos(moves, *hwnd, *before, to.x, to.y, to.width, to.height, how);
+            moves = DeferWindowPos(moves, hwnd, before, to.x, to.y, to.width, to.height, how);
         }
         (!moves.is_null() && EndDeferWindowPos(moves) != 0).then_some(())
     }

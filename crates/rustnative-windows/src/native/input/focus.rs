@@ -9,7 +9,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GW_ENABLEDPOPUP, UIS_CLEAR, UISF_HIDEACCEL, UISF_HIDEFOCUS, WM_NULL,
 };
 
-use super::super::context::{ancestor, root_window, with_runtime_when_free};
+use super::super::context::{
+    ancestor, root_window, with_runtime_when_free, with_runtime_when_free_for,
+};
 use super::super::runtime::Runtime;
 use super::super::uia::reachable;
 use super::super::util::{active_window, focus_window, focused_window, post, related_window};
@@ -192,7 +194,9 @@ fn keep(window: HWND) -> bool {
     // window that is left again at once, or is behind another dialog, never
     // came to: what had it before is still the one.
     if here && hwnd != window {
-        with_runtime_when_free("keep_focus", window, move |runtime| remember(runtime, hwnd));
+        with_runtime_when_free_for("keep_focus", window, hwnd, move |runtime| {
+            remember(runtime, hwnd);
+        });
     }
     here
 }

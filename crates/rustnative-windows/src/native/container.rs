@@ -9,7 +9,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS, WM_NCDESTROY, WM_NOTIFY, WM_SIZE,
 };
 
-use super::context::{root_window, with_runtime};
+use super::context::{answering, root_window, with_runtime};
 use super::delivered::Delivered;
 use super::input::ime;
 use super::message_loop::guarded_proc;
@@ -77,8 +77,10 @@ fn container_proc_impl(delivered: &Delivered) -> LRESULT {
             // A focusable container composes IME text itself; see
             // `native::input::ime`.
             let heard = ime::discarding()
-                || with_runtime(root_window(hwnd), |runtime| {
-                    ime::handle(runtime, hwnd, message, lparam);
+                || answering(|| {
+                    with_runtime(root_window(hwnd), |runtime| {
+                        ime::handle(runtime, hwnd, message, lparam);
+                    })
                 })
                 .is_some();
             if heard { 0 } else { default() }

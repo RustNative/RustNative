@@ -29,6 +29,11 @@
 //! every sample for it goes to the capturing node instead, in that node's
 //! coordinate space, even outside its bounds.
 //!
+//! Windows gives a touch or pen contact to the window it went down in until it
+//! ends, whoever has that window by then: a row of a virtual list may have
+//! gone and handed it on. So once a contact is down, what comes of it without
+//! a capture goes to the node that heard it go down, and else to nobody.
+//!
 //! # Capture and reentrancy
 //!
 //! Mouse capture is taken on the **top-level** window, not on the capturing
@@ -122,6 +127,8 @@ pub(crate) struct PointerState {
     epoch: Instant,
     hover: Option<NodeId>,
     captures: HashMap<u32, Capture>,
+    /// The touch and pen contacts that are down, and who heard them go down.
+    contacts: HashMap<u32, Option<NodeId>>,
     recognizers: HashMap<NodeId, GestureRecognizer>,
     /// What containers were not scrolled by yet.
     pub(crate) wheel: WheelRemainder,
@@ -133,6 +140,7 @@ impl Default for PointerState {
             epoch: Instant::now(),
             hover: None,
             captures: HashMap::new(),
+            contacts: HashMap::new(),
             recognizers: HashMap::new(),
             wheel: WheelRemainder::default(),
         }
@@ -481,9 +489,20 @@ pub(crate) fn touch_or_pen(
         phase
     };
 
+    let ends = matches!(phase, PointerPhase::Up | PointerPhase::Cancel);
+    let began = match phase {
+        PointerPhase::Down => None,
+        _ if ends => runtime.input.pointer.contacts.remove(&pointer_id),
+        _ => runtime.input.pointer.contacts.get(&pointer_id).copied(),
+    };
     let target = runtime.input.pointer.captured(pointer_id).or_else(|| {
-        interested_ancestor(runtime, hwnd, |i| i.wants_pointer() || i.wants_gestures())
+        let here = interested_ancestor(runtime, hwnd, |i| i.wants_pointer() || i.wants_gestures());
+        // A pen that is only near is not down, and hears like the mouse.
+        here.filter(|here| began.is_none_or(|began| began == Some(*here)))
     });
+    if phase == PointerPhase::Down {
+        runtime.input.pointer.contacts.insert(pointer_id, target);
+    }
     let Some(target) = target else {
         return;
     };
@@ -532,7 +551,7 @@ pub(crate) fn touch_or_pen(
     }
 
     deliver(runtime, target, phase, &sample);
-    if matches!(phase, PointerPhase::Up | PointerPhase::Cancel) {
+    if ends {
         runtime.input.pointer.captures.remove(&pointer_id);
     }
 }
@@ -545,6 +564,7 @@ pub(crate) fn pointer_capture_changed(runtime: &mut Runtime, message: &MSG) {
     if pointer_id == MOUSE_POINTER_ID {
         return;
     }
+    runtime.input.pointer.contacts.remove(&pointer_id);
     let Some(capture) = runtime.input.pointer.captures.remove(&pointer_id) else {
         return;
     };
@@ -747,15 +767,20 @@ pub(crate) fn capturing_window() -> HWND {
     unsafe { GetCapture() }
 }
 
+/// Takes the mouse from the window of this thread that has it, or else what
+/// `otherwise` says.
+pub(crate) fn end_capture(otherwise: &'static str) {
+    // SAFETY: takes no arguments, and leaves other threads' windows alone.
+    let released = unsafe { ReleaseCapture() } != 0;
+    best_effort(released, "ReleaseCapture", otherwise);
+}
+
 fn release(runtime: &mut Runtime, pointer_id: u32) {
     if runtime.input.pointer.captures.remove(&pointer_id).is_none() {
         return;
     }
     if pointer_id == MOUSE_POINTER_ID && has_capture(runtime) {
-        // SAFETY: releases this thread's capture, which the check above
-        // established is ours.
-        let released = unsafe { ReleaseCapture() } != 0;
-        best_effort(released, "ReleaseCapture", "the capture ends at the next button release");
+        end_capture("the capture ends at the next button release");
     }
 }
 

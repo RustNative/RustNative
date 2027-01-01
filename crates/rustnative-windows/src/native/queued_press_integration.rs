@@ -25,7 +25,7 @@ use super::input_integration::client_point;
 use super::uia_integration::{client, element, with_client};
 
 /// What happens while the first press is answered.
-type Meanwhile = Rc<RefCell<Option<Box<dyn FnOnce()>>>>;
+pub(super) type Meanwhile = Rc<RefCell<Option<Box<dyn FnOnce()>>>>;
 
 #[derive(Clone)]
 struct PayProps {
@@ -101,7 +101,7 @@ impl Component for Shop {
     }
 }
 
-fn post(hwnd: HWND, messages: &[(u32, WPARAM, LPARAM)]) {
+pub(super) fn post(hwnd: HWND, messages: &[(u32, WPARAM, LPARAM)]) {
     for &(message, wparam, lparam) in messages {
         // SAFETY: a live window of this thread; none of these messages
         // carries a pointer.

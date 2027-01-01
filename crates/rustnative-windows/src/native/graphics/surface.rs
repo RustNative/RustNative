@@ -28,12 +28,12 @@ use rustnative_core::SurfaceId;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::ValidateRect;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    HWND_MESSAGE, PostMessageW, SW_HIDE, SetParent, ShowWindow, WM_APP, WM_ERASEBKGND,
-    WM_GETOBJECT, WM_NCDESTROY, WM_PAINT,
+    HWND_MESSAGE, SW_HIDE, SetParent, ShowWindow, WM_APP, WM_ERASEBKGND, WM_GETOBJECT,
+    WM_NCDESTROY, WM_PAINT,
 };
 
 use crate::native::delivered::Delivered;
-use crate::native::util::{destroy_window, within};
+use crate::native::util::{destroy_window, post_number, within};
 use crate::native::win32::{best_effort, ignored_by_contract};
 
 /// The registered class name for native-surface windows.
@@ -67,9 +67,7 @@ impl Drop for Kept {
             let hwnd = self.hwnd.get() as HWND;
             // Only its own thread may destroy a window, and this is whatever
             // thread held the last handle.
-            // SAFETY: `PostMessageW` takes any window handle, and no pointer.
-            let posted =
-                unsafe { PostMessageW(hwnd, WM_FRAMEWORK_SURFACE_RELEASED, hwnd as usize, 0) } != 0;
+            let posted = post_number(hwnd, WM_FRAMEWORK_SURFACE_RELEASED, hwnd as usize);
             best_effort(posted, "PostMessageW(surface)", "it lasts as long as its thread");
         }
     }

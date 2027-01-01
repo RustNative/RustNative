@@ -301,7 +301,15 @@ thread_local! {
     /// not start a second, nested drain.
     static DRAINING: Cell<bool> = const { Cell::new(false) };
     /// Work refused while the state was held, in arrival order.
-    static LATER: RefCell<VecDeque<Box<dyn FnOnce()>>> = const { RefCell::new(VecDeque::new()) };
+    static LATER: RefCell<VecDeque<Postponed>> = const { RefCell::new(VecDeque::new()) };
+}
+
+/// What [`when_free`] runs later.
+struct Postponed {
+    /// The window it is about: the top-level one, or a control in it that it
+    /// looks for again when it runs ([`with_runtime_when_free_for`]).
+    about: HWND,
+    work: Box<dyn FnOnce()>,
 }
 
 /// The one entry to the framework's state on this thread: runs `f` as the
@@ -368,6 +376,10 @@ pub(crate) fn busy() -> bool {
 /// Order is kept: while earlier work is still waiting (or being run), `f`
 /// waits behind it rather than overtaking it.
 pub(crate) fn when_free(entry: &'static str, hwnd: HWND, f: impl FnOnce() + 'static) {
+    when_free_for(entry, hwnd, hwnd, f);
+}
+
+fn when_free_for(entry: &'static str, hwnd: HWND, about: HWND, f: impl FnOnce() + 'static) {
     let waiting = DRAINING.with(Cell::get) || LATER.with(|later| !later.borrow().is_empty());
     if !busy() && !waiting {
         f();
@@ -375,9 +387,10 @@ pub(crate) fn when_free(entry: &'static str, hwnd: HWND, f: impl FnOnce() + 'sta
     }
     let window = hwnd as usize;
     LATER.with(|later| {
-        later.borrow_mut().push_back(Box::new(move || {
+        let work = Box::new(move || {
             super::message_loop::guarded(entry, window as HWND, || (), f);
-        }));
+        });
+        later.borrow_mut().push_back(Postponed { about, work });
     });
     if !busy() {
         run_postponed();
@@ -432,10 +445,83 @@ pub(crate) fn with_runtime_when_free(
     hwnd: HWND,
     f: impl FnOnce(&mut Runtime) + 'static,
 ) {
+    with_runtime_when_free_for(entry, hwnd, hwnd, f);
+}
+
+/// As [`with_runtime_when_free`], for work that keeps the window of a
+/// `control` in `hwnd` and looks for its node when it runs: until then no other
+/// node may get that window ([`postponed_for`]).
+pub(crate) fn with_runtime_when_free_for(
+    entry: &'static str,
+    hwnd: HWND,
+    control: HWND,
+    f: impl FnOnce(&mut Runtime) + 'static,
+) {
     let Some(runtime) = runtime_ref(hwnd) else { return };
-    when_free(entry, hwnd, move || {
+    when_free_for(entry, hwnd, control, move || {
         let _ = runtime.with(f);
     });
+}
+
+thread_local! {
+    /// How many messages are being answered on this thread, each inside the
+    /// answer to the one before.
+    static ANSWERS: Cell<u32> = const { Cell::new(0) };
+    /// The windows this thread is in the middle of a message of: theirs is
+    /// being handled, or they are telling of something.
+    static IN_USE: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs `f`, which answers a message or a client's call. Whatever can render
+/// goes through here once: our loop before it passes a message on and after
+/// that, a top-level window's procedure, what an input method tells a
+/// container, the save timer, UI Automation and a drag of OLE's, and postponed
+/// work.
+///
+/// Left out is what renders nothing. The procedures of our other windows (the
+/// ear, the listener for a second launch, canvases, surfaces and, but for the
+/// input method, containers) and those put before a control's own (padding, UI
+/// Automation) paint, measure, make a provider, or pass a message on, to a
+/// top-level window for one. The first render of a run has no row that could
+/// leave, and its end takes every window along. What a host calls
+/// (`native::embed`) hands us a message, places a window of ours, which tells
+/// us of it in a message, or reads.
+pub(crate) fn answering<R>(f: impl FnOnce() -> R) -> R {
+    struct Answered;
+    impl Drop for Answered {
+        fn drop(&mut self) {
+            ANSWERS.with(|answers| answers.set(answers.get() - 1));
+        }
+    }
+    ANSWERS.with(|answers| answers.set(answers.get() + 1));
+    let _answered = Answered;
+    f()
+}
+
+/// Whether the answer being given is inside another: in a loop that one runs
+/// (a dialog, a menu, the moving of a window), to a message it sent, or of work
+/// it postponed. A scroll is the answer to its own message and inside none.
+pub(crate) fn answers_inside_another() -> bool {
+    ANSWERS.with(Cell::get) > 1
+}
+
+/// Runs `f` while `hwnd` is in the middle of a message: its procedure goes on
+/// with that afterwards, as a button's does when what it told of is answered.
+pub(crate) fn in_use<R>(hwnd: HWND, f: impl FnOnce() -> R) -> R {
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            IN_USE.with(|windows| super::win32::ignored_by_contract(windows.borrow_mut().pop()));
+        }
+    }
+    IN_USE.with(|windows| windows.borrow_mut().push(hwnd));
+    let _done = Done;
+    f()
+}
+
+/// Those of the windows [`in_use`] that are `which`.
+pub(crate) fn used(which: impl Fn(HWND) -> bool) -> Vec<HWND> {
+    IN_USE.with(|windows| windows.borrow().iter().copied().filter(|hwnd| which(*hwnd)).collect())
 }
 
 fn run_postponed() {
@@ -450,9 +536,14 @@ fn run_postponed() {
         return;
     }
     let _drained = Drained;
-    while let Some(work) = LATER.with(|later| later.borrow_mut().pop_front()) {
-        work();
+    while let Some(Postponed { work, .. }) = LATER.with(|later| later.borrow_mut().pop_front()) {
+        answering(work);
     }
+}
+
+/// Whether work is postponed that is about a window that is `which`.
+pub(crate) fn postponed_for(which: impl Fn(HWND) -> bool) -> bool {
+    LATER.with(|later| later.borrow().iter().any(|postponed| which(postponed.about)))
 }
 
 /// Whether no work is postponed on this thread.

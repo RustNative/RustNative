@@ -8,8 +8,8 @@ use std::marker::PhantomData;
 use rustnative_core::{Application, Clock as _, Event, NodeId, SystemClock, WindowId};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CW_USEDEFAULT, CreateWindowExW, PostMessageW, SW_SHOW, SetMenu, SetTimer, ShowWindow,
-    USER_TIMER_MINIMUM, WM_CLOSE, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CW_USEDEFAULT, CreateWindowExW, SW_SHOW, SetMenu, SetTimer, ShowWindow, USER_TIMER_MINIMUM,
+    WM_CLOSE, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 use super::animation::{self, AnimationState};
@@ -818,17 +818,10 @@ fn post_schedule(window: usize) {
 /// Posts `WM_FRAMEWORK_SCHEDULE` with `kind` as its `wParam` (0 for a wake,
 /// `SCHEDULE_RESUME` for the resume). Returns whether it was queued.
 fn post_framework_schedule(window: usize, kind: usize) -> bool {
-    // SAFETY: `window` is an HWND captured as a plain integer. If the
-    // window still exists it is a valid target; if it has since been
-    // destroyed `PostMessageW` simply fails (a stale HWND is a
-    // documented-safe, non-crashing input, never reused by Windows for an
-    // unrelated live window within a single process's lifetime in a way
-    // that would matter here).
-    //
     // A failed post means the window's message queue is full or the window
     // is gone; either way the wake is best effort, and the next real
     // message or dispatch pumps the same tasks.
-    unsafe { PostMessageW(window as HWND, WM_FRAMEWORK_SCHEDULE, kind, 0) != 0 }
+    super::util::post_number(window as HWND, WM_FRAMEWORK_SCHEDULE, kind)
 }
 
 /// `SetTimer` id for the pump of ready tasks behind waiting input and paint

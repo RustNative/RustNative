@@ -33,7 +33,7 @@
 //! | [`accessibility`] | The portable semantic model's projection onto Win32 | Accessibility semantics change |
 //! | [`scrolling`] | Scroll offsets, ranges, and the viewport transform | Scroll behavior changes |
 //! | [`virtual_list`] | Each virtual list's measured extents and visible range | Virtualization changes |
-//! | [`pool`] | Native windows a virtual list's rows recycle through | Recycling changes |
+//! | [`pool`] | Native windows a virtual list's rows recycle through, and when a window may be another row's | Recycling changes |
 //! | [`tabs`] | The system tab control behind a tab bar | Tab bar behavior changes |
 //!
 //! # Dependency direction

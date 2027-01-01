@@ -15,7 +15,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, GA_ROOT, GET_WINDOW_CMD, GW_OWNER, GetClientRect, GetCursorPos, GetWindow,
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsChild, IsIconic, IsWindow, KillTimer,
-    MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW, PostMessageW, PostQuitMessage,
+    MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW, PostMessageW, PostQuitMessage, WM_APP,
     WindowFromPoint,
 };
 
@@ -137,9 +137,16 @@ pub(crate) fn focus_window(hwnd: HWND) {
 /// Puts `message`, which carries nothing, in the queue of `hwnd`'s thread,
 /// from any thread. Returns whether it is there.
 pub(crate) fn post(hwnd: HWND, message: u32) -> bool {
-    // SAFETY: any handle value; the parameters are 0, so whoever handles the
-    // message finds no pointer in them but null.
-    unsafe { PostMessageW(hwnd, message, 0, 0) != 0 }
+    post_number(hwnd, message, 0)
+}
+
+/// As [`post`], for a message of ours that carries a `number`.
+pub(crate) fn post_number(hwnd: HWND, message: u32, number: usize) -> bool {
+    debug_assert!(number == 0 || message >= WM_APP, "{message:#x} is not ours");
+    // SAFETY: any handle value, also of a window that is gone: then it fails.
+    // The parameters are 0 but for a number in a message of ours, so whoever
+    // handles it finds no pointer in them but null.
+    unsafe { PostMessageW(hwnd, message, number, 0) != 0 }
 }
 
 /// Those of `windows` that are inside `root`, at any depth.

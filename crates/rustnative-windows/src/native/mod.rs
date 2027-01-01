@@ -85,6 +85,10 @@ mod registry;
 pub(crate) mod rendering;
 #[cfg(test)]
 mod responsiveness_integration;
+#[cfg(test)]
+mod resting_rows_integration;
+#[cfg(test)]
+mod resting_rows_steps;
 mod runtime;
 mod save_timer;
 pub(crate) mod single_instance;
