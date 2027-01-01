@@ -214,6 +214,8 @@ mod looper;
 mod mappers;
 #[cfg(target_os = "android")]
 mod measure;
+#[cfg(any(test, all(target_os = "android", feature = "device-tests")))]
+mod on_screen;
 #[cfg(target_os = "android")]
 mod registry;
 #[cfg(target_os = "android")]

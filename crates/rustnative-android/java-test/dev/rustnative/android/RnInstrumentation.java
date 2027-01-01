@@ -447,7 +447,12 @@ public class RnInstrumentation extends Instrumentation {
             android.view.MotionEvent event = android.view.MotionEvent.obtain(
                 down, android.os.SystemClock.uptimeMillis(), actions[step], x, at[1], 0);
             event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
-            sendPointerSync(event);
+            try {
+                sendPointerSync(event);
+            } catch (IllegalArgumentException | SecurityException refused) {
+                throw new IllegalStateException(android.view.MotionEvent.actionToString(actions[step])
+                    + " at " + x + ", " + at[1] + ": " + refused, refused);
+            }
             event.recycle();
         }
     }

@@ -461,7 +461,8 @@ impl Instrumentation {
     ///
     /// # Panics
     ///
-    /// When the tap cannot be sent.
+    /// When the tap cannot be sent ([`Self::touch`]).
+    #[track_caller]
     pub(crate) fn tap(&self, view: &JavaRef) {
         self.touch(view, false);
     }
@@ -496,14 +497,23 @@ impl Instrumentation {
     ///
     /// # Panics
     ///
-    /// When the drag cannot be sent.
+    /// When the drag cannot be sent ([`Self::touch`]).
+    #[track_caller]
     pub(crate) fn drag(&self, view: &JavaRef) {
         self.touch(view, true);
     }
 
+    /// Touches `view`. Android refuses a touch that would fall on another
+    /// application's window. Then this says which line of a test asked for
+    /// it, and what is on the screen by now: that window may have gone since.
+    #[track_caller]
     fn touch(&self, view: &JavaRef, drag: bool) {
         let args = [Arg::Obj(view), Arg::Bool(drag)];
-        call(&self.0, "tap", "(Landroid/view/View;Z)V", &args).expect("a touch");
+        if let Err(error) = call(&self.0, "tap", "(Landroid/view/View;Z)V", &args) {
+            let windows = crate::on_screen::told(&self.shell("dumpsys window -a"));
+            let (kind, place) = (if drag { "drag" } else { "tap" }, std::panic::Location::caller());
+            panic!("the {kind} at {place}: {error}\non the screen after it:\n{windows}");
+        }
         self.wait_idle();
     }
 
