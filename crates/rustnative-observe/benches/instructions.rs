@@ -7,7 +7,10 @@
 
 use std::hint::black_box;
 
-use rustnative_core::{HttpRequest, HttpService, LayoutEngine, Node, Size, TreeDiff, TreeSnapshot};
+use rustnative_core::{
+    Component, ComponentTree, Event, HttpRequest, HttpService, LayoutEngine, Node, NodeId, Size,
+    TreeDiff, TreeSnapshot,
+};
 use rustnative_observe::server::{Caller, middleware};
 use rustnative_observe::{StdoutExporter, Telemetry, Tracer};
 use rustnative_server::local::InProcess;
@@ -49,6 +52,50 @@ fn layout(count: usize) {
     assert_eq!(placed, count / 10 * 10 + 1);
 }
 
+/// A button and `LABELS` labels, whose texts are new at each click.
+#[derive(Default)]
+struct Labels {
+    clicks: usize,
+}
+
+const LABELS: usize = 10_000;
+
+impl Component for Labels {
+    type Props = ();
+    type Message = ();
+
+    fn new((): ()) -> Self {
+        Self::default()
+    }
+
+    fn props(&self) -> &() {
+        &()
+    }
+
+    fn set_props(&mut self, (): ()) {}
+
+    fn update(&mut self, _event: Event) {
+        self.clicks += 1;
+    }
+
+    fn view(&self) -> Node {
+        let text = format!("after {}", self.clicks);
+        let labels = (0..LABELS).map(|index| Node::label(format!("item-{index}"), text.clone()));
+        Node::column("root", std::iter::once(Node::button("next", "Next")).chain(labels))
+    }
+}
+
+/// A click, and the render it asks for of a component that has rendered
+/// before: with one more tree of nodes to drop than the first has.
+fn render() {
+    let mut tree = ComponentTree::new(Labels::default());
+    let target = NodeId::from_key("next");
+    let mut click = || assert!(tree.dispatch(Event::Click { target }));
+    click();
+    counted_by_callgrind(&mut click);
+    assert_eq!(tree.last_render_log().len(), 1);
+}
+
 /// Twice this many stay below what one address may ask of a server at once.
 const REQUESTS: usize = 50;
 
@@ -81,6 +128,7 @@ fn main() {
         Some("diff-1e5") => diff(100_000),
         Some("layout-1e3") => layout(1_000),
         Some("layout-1e4") => layout(10_000),
+        Some("render-1e4") => render(),
         Some("request-plain") => request(false),
         Some("request-traced") => request(true),
         // `cargo bench` and `cargo test --benches` run it with their own.

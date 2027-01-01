@@ -33,6 +33,7 @@ KEYS = [
     ("diff_1e4_instructions", ["diff-1e4"], lambda count: count),
     ("diff_ratio_1e5_1e4", ["diff-1e5", "diff-1e4"], lambda large, small: large / small),
     ("layout_ratio_1e4_1e3", ["layout-1e4", "layout-1e3"], lambda large, small: large / small),
+    ("render_1e4_instructions", ["render-1e4"], lambda count: count),
     # Not over the plain request: that share grows as the server gets faster.
     ("tracing_off_request_instructions", ["request-traced", "request-plain"],
      lambda traced, plain: (traced - plain) / REQUESTS),

@@ -17,6 +17,10 @@ diff_1e4_instructions = { max = 25000000, tolerance = 0.05 }
 # and in instructions.
 # 10.09 (Rust 1.99.1, valgrind 3.26.0).
 diff_ratio_1e5_1e4 = { max = 12, tolerance = 0.0 }
+# A click and the second render of one component with 10^4 labels, in
+# instructions.
+# 82,658,216 (Rust 1.99.1, valgrind 3.26.0, x86_64; the mean of four).
+render_1e4_instructions = { max = 83000000, tolerance = 0.05 }
 # Laying out about 10^4 nodes 13 levels deep, over about 10^3 nodes 9 levels
 # deep, counted in calls of the measurer (plan Task 3.3) by `rustnative-core`'s
 # `ten_times_the_nodes_costs_at_most_twelve_times_the_measuring`, for ten times
