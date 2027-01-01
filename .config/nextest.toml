@@ -12,3 +12,9 @@ slow-timeout = { period = "60s", terminate-after = 60 }
 
 [profile.ci.junit]
 path = "junit.xml"
+
+# What `cargo miri nextest` runs with (`nightly.yml`, job `miri`, 75 minutes):
+# a test that hangs there is stopped after a quarter of an hour and is red by
+# its name, where it would take its whole leg with it.
+[profile.default-miri]
+slow-timeout = { period = "60s", terminate-after = 15 }

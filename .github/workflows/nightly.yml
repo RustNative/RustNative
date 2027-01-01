@@ -232,9 +232,11 @@ jobs:
     # and the crates after that one, from running. What Miri cannot run is
     # marked where it stands, `#[cfg_attr(miri, ignore = "<why>")]`: tests
     # that start a process or a compiler, that talk over a socket, or whose
-    # threads wait for a `parking_lot` lock. Blocking after its first green
-    # week (`tools/ratchets/quarantine.toml`).
-    name: Miri (${{ matrix.package }})
+    # threads wait for a `parking_lot` lock. The core in four parts: in one
+    # it was cut off after 75 minutes, and nothing was known of any test. One
+    # that hangs is stopped by `default-miri` in `.config/nextest.toml`.
+    # Blocking after its first green week (`tools/ratchets/quarantine.toml`).
+    name: Miri (${{ matrix.package }}, ${{ matrix.part }})
     if: github.event.schedule == '0 2 * * *' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     continue-on-error: true
@@ -244,7 +246,13 @@ jobs:
       # One of the night's twelve slots (docs/quality/ci-budget.md).
       max-parallel: 1
       matrix:
-        package: [rustnative-types, rustnative-interop, rustnative-core]
+        include:
+          - { package: rustnative-types, part: 1/1 }
+          - { package: rustnative-interop, part: 1/1 }
+          - { package: rustnative-core, part: 1/4 }
+          - { package: rustnative-core, part: 2/4 }
+          - { package: rustnative-core, part: 3/4 }
+          - { package: rustnative-core, part: 4/4 }
     env:
       RUSTUP_TOOLCHAIN: nightly-2026-12-01
       # The tests read files, the clock and the environment.
@@ -253,6 +261,7 @@ jobs:
       # tests' own job runs the many.
       PROPTEST_CASES: 4
       PACKAGE: ${{ matrix.package }}
+      PART: ${{ matrix.part }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -264,10 +273,10 @@ jobs:
           tool: cargo-nextest
       - run: cargo miri setup
       - name: cargo miri nextest run -p ${{ matrix.package }}
-        run: cargo miri nextest run -p "$PACKAGE" --no-fail-fast
+        run: cargo miri nextest run -p "$PACKAGE" --partition "slice:$PART" --no-fail-fast
       # nextest runs no documentation tests.
       - name: cargo miri test --doc -p ${{ matrix.package }}
-        if: always()
+        if: always() && startsWith(matrix.part, '1/')
         run: cargo miri test --doc -p "$PACKAGE"
 
   asan:
