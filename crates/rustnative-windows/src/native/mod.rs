@@ -76,6 +76,8 @@ mod ownership;
 #[cfg(test)]
 mod preview_integration;
 #[cfg(test)]
+mod queued_press_integration;
+#[cfg(test)]
 mod read_only_integration;
 #[cfg(test)]
 mod reentry_integration;
