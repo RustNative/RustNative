@@ -14,7 +14,6 @@
 use std::os::windows::io::AsRawHandle as _;
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::{Duration, Instant};
 
 use rustnative_windows::crash;
 use rustnative_windows::isolated::{IsolatedWorker, Sandbox};
@@ -33,11 +32,9 @@ fn scratch(name: &str) -> PathBuf {
     directory
 }
 
-/// Runs the child test `name` with `LOCALAPPDATA` at `appdata`, and answers
-/// how it ended and after how long. One that has not ended after two minutes
-/// never will.
-fn crash_child(name: &str, appdata: &std::path::Path) -> (std::process::ExitStatus, Duration) {
-    let started = Instant::now();
+/// Runs the child test `name` with `LOCALAPPDATA` at `appdata`. One that has
+/// not ended after two minutes never will.
+fn crash_child(name: &str, appdata: &std::path::Path) -> std::process::ExitStatus {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture", "--test-threads=1"])
         .env("RUSTNATIVE_CRASH_CHILD", "1")
@@ -53,7 +50,7 @@ fn crash_child(name: &str, appdata: &std::path::Path) -> (std::process::ExitStat
         child.wait().unwrap();
         panic!("{name} crashed and did not end");
     }
-    (child.wait().unwrap(), started.elapsed())
+    child.wait().unwrap()
 }
 
 fn is_child() -> bool {
@@ -111,7 +108,7 @@ fn child_faults() {
 #[test]
 fn a_panic_leaves_a_report_with_the_tree_and_a_dump() {
     let appdata = scratch("panic");
-    let (status, _) = crash_child("child_panics", &appdata);
+    let status = crash_child("child_panics", &appdata);
     assert!(!status.success(), "the child crashed");
     let reports = crash::reports(&crash::directory_in(&appdata, "dev.rustnative.crashes").unwrap());
     let report = reports.first().expect("a report was written");
@@ -133,12 +130,11 @@ fn a_panic_leaves_a_report_with_the_tree_and_a_dump() {
 #[test]
 fn an_access_violation_leaves_a_report_and_a_dump() {
     let appdata = scratch("fault");
-    let (status, lived) = crash_child("child_faults", &appdata);
+    let status = crash_child("child_faults", &appdata);
     assert!(!status.success());
     let reports = crash::reports(&crash::directory_in(&appdata, "dev.rustnative.crashes").unwrap());
-    // A report may take ten seconds, and then the process ends without.
-    let report = reports.first();
-    let report = report.unwrap_or_else(|| panic!("no report: {status} after {lived:?}"));
+    // 0xC0000409 is the thread that ends a report after ten seconds.
+    let report = reports.first().unwrap_or_else(|| panic!("no report: {status}"));
     assert!(report.message.contains("0xC0000005"), "{}", report.message);
     // L6-F20: it held every global of every module.
     let dump = std::fs::read(report.dump.as_ref().expect("a minidump")).unwrap();
@@ -191,7 +187,7 @@ fn child_cannot_report() {
 #[test]
 fn a_crash_that_cannot_be_reported_still_ends_the_process() {
     let appdata = scratch("stuck");
-    let (status, _) = crash_child("child_cannot_report", &appdata);
+    let status = crash_child("child_cannot_report", &appdata);
     assert!(!status.success(), "only the test's own way out ended it");
 }
 
