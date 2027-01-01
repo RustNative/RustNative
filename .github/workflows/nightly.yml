@@ -87,8 +87,10 @@ jobs:
       # unseen, with versions nobody has read.
       - name: the fuzz lock is up to date
         run: cargo fetch --locked --manifest-path fuzz/Cargo.toml
+      # Without `--cfg fuzzing`: under it `proc_macro2` has no positions, and
+      # `markup` and `lsp` refuse to start.
       - name: fuzz ${{ matrix.target }} for an hour
-        run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=3600 -max_len=65536
+        run: cargo fuzz run --no-cfg-fuzzing ${{ matrix.target }} -- -max_total_time=3600 -max_len=65536
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
@@ -117,7 +119,7 @@ jobs:
         env:
           RUSTFLAGS: --cfg fuzzing_canary
         run: |
-          if cargo fuzz run canary -- -max_total_time=300; then
+          if cargo fuzz run --no-cfg-fuzzing canary -- -max_total_time=300; then
             echo "the planted crash was not found: fuzzing reports nothing" >&2
             exit 1
           fi

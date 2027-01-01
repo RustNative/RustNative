@@ -25,7 +25,15 @@ const METHODS: [&str; 11] = [
     "rustnative/moveElement",
 ];
 
-fuzz_target!(|data: &[u8]| {
+/// Under `--cfg fuzzing`, which `cargo fuzz` sets unless told not to, every
+/// position is 0, and nothing here would cut a text at a place in it.
+fn has_positions() {
+    let mut tokens = "a b".parse::<proc_macro2::TokenStream>().expect("lexes").into_iter();
+    let second = tokens.nth(1).expect("two tokens").span().byte_range();
+    assert_eq!(second, 2..3, "no positions: `cargo fuzz run --no-cfg-fuzzing`");
+}
+
+fuzz_target!(init: has_positions(), |data: &[u8]| {
     let _ = read_message(&mut &*data);
     let mut parts = data.split(|byte| *byte == 0xFF);
     let Some((kind, text)) = parts.next().and_then(<[u8]>::split_first) else { return };
