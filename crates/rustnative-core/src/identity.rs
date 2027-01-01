@@ -890,6 +890,21 @@ mod tests {
         assert!(NodeId::interned_keys() <= before + 1, "{} keys", NodeId::interned_keys());
     }
 
+    /// A key that a render has made and nobody holds yet is that of a node about
+    /// to mount: a sweep at the end of that commit or of the next keeps it.
+    #[test]
+    fn a_key_just_made_is_kept_by_the_sweeps_of_two_commits() {
+        let mut interner = KeyInterner::new();
+        interner.rendering = 1;
+        let made = interner.intern("made");
+        for kept in [Some(made), Some(made), None] {
+            // Due now, however few keys there are.
+            interner.sweep_at = 0;
+            interner.commit();
+            assert_eq!(interner.lookup("made"), kept);
+        }
+    }
+
     // F-8: a sweep gives back the buckets of a past peak.
     #[test]
     fn a_sweep_gives_back_the_capacity_of_a_past_peak() {
