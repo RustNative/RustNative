@@ -2024,17 +2024,16 @@ fn keyboard_is(instrumentation: &Instrumentation, shown: bool) -> bool {
 /// What decides whether Android shows a keyboard, for a test that saw none.
 fn about_the_keyboard(instrumentation: &Instrumentation) -> String {
     let setting = |name: &str| instrumentation.shell(&format!("settings get secure {name}"));
-    let config = instrumentation.shell("am get-config");
-    let config = config.lines().map(str::trim).find(|line| line.contains("config:"));
     let ours = super::services::package();
+    let device = instrumentation.device(&ours);
+    let config = crate::on_screen::config(&instrumentation.shell("am get-config"), device);
     let about = crate::on_screen::about_the_keyboard(
         &setting("default_input_method"),
         &instrumentation.shell("dumpsys window -a"),
         &instrumentation.shell("dumpsys input_method"),
-        instrumentation.device(&ours),
+        device,
     );
     let hard = setting("show_ime_with_hard_keyboard");
-    let config = config.unwrap_or("no config:");
     format!("{config}; show_ime_with_hard_keyboard {}; {about}", hard.trim())
 }
 

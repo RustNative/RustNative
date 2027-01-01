@@ -99,6 +99,37 @@ pub(crate) fn about_the_keyboard(
     }
 }
 
+/// The configuration `am get-config` tells. Of a person's device only which
+/// keys it has and whether they are out, which is what decides about a
+/// keyboard: the rest has its language, and the country and the operator of
+/// its SIM.
+pub(crate) fn config(said: &str, device: Device<'_>) -> String {
+    const KEYS: [&str; 12] = [
+        "nokeys",
+        "qwerty",
+        "12key",
+        "keysexposed",
+        "keyshidden",
+        "keyssoft",
+        "navexposed",
+        "navhidden",
+        "nonav",
+        "dpad",
+        "trackball",
+        "wheel",
+    ];
+    let Some(line) = said.lines().map(str::trim).find(|line| line.contains("config:")) else {
+        return "no config:".to_owned();
+    };
+    match device {
+        Device::Emulator => line.to_owned(),
+        Device::Persons { .. } => {
+            let parts = line.split(['-', ' ']).filter(|part| KEYS.contains(part));
+            format!("config: {}", parts.collect::<Vec<_>>().join("-"))
+        }
+    }
+}
+
 /// The tasks `am stack list` tells of, one a line.
 pub(crate) fn tasks(list: &str, device: Device<'_>) -> Vec<String> {
     let tasks = list.lines().filter(|line| line.contains("askId="));
@@ -264,7 +295,7 @@ pub(crate) fn refusal(log: &str, during: &RangeInclusive<u128>) -> Option<String
 
 #[cfg(test)]
 mod tests {
-    use super::{Device, about_the_keyboard, refusal, tasks, told};
+    use super::{Device, about_the_keyboard, config, refusal, tasks, told};
 
     // Cut down from what Android 17 says with the notification shade open.
     const NEW: &str = "\
@@ -466,6 +497,19 @@ the keyboard's window is {}
             about_the_keyboard("null\n", NEW, shown, none),
             "no keyboard is set; mCurrentFocus=another program's; it is shown; no view is served; "
         );
+    }
+
+    #[test]
+    fn of_a_persons_configuration_only_the_keys_are_told() {
+        // As Android 17 says it, with a second language.
+        let said = "abi: arm64-v8a\nconfig: mcc310-mnc260-en-rUS,b+sr+Latn-ldltr-sw411dp-port-\
+                    notnight-420dpi-finger-keysexposed-qwerty-navhidden-nonav-2400x1080-v37\n";
+        let persons = Device::Persons { ours: "com.example.app" };
+        assert_eq!(config(said, Device::Emulator), said.lines().nth(1).unwrap_or_default());
+        assert_eq!(config(said, persons), "config: keysexposed-qwerty-navhidden-nonav");
+        for device in [Device::Emulator, persons] {
+            assert_eq!(config("", device), "no config:");
+        }
     }
 
     #[test]
