@@ -2210,12 +2210,272 @@ pub(super) fn a_keyboard_goes_when_nothing_is_left_to_type_in(instrumentation: &
     on_main(|| {
         with_kept(|harness| {
             // As when a tap's report arrives after its target went.
-            harness
-                .with_registry(|registry| crate::input::keyboard_asked(registry, WindowId::PRIMARY))
-                .expect("asked");
+            harness.with_registry(|registry| {
+                crate::input::keyboard_asked(registry, WindowId::PRIMARY);
+            });
         });
     });
     assert!(keyboard_is(instrumentation, false), "it goes, with no view that is typed in");
+}
+
+/// A text target, a field, or both; a click leaves what `then` says, and asks
+/// for the focus at `asks`.
+struct Handed {
+    target: bool,
+    field: bool,
+    then: (bool, bool),
+    asks: Option<&'static str>,
+    input: Option<InputRequests>,
+}
+
+impl Component for Handed {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { target: true, field: false, then: (false, false), asks: None, input: None }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let mut nodes = vec![Node::label("done", "done")];
+        nodes.extend(self.target.then(|| editor([])));
+        nodes.extend(self.field.then(|| Node::text_input("name", "typed")));
+        Node::column("root", nodes)
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.input = Some(context.input());
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            (self.target, self.field) = self.then;
+            if let (Some(input), Some(key)) = (&self.input, self.asks) {
+                input.focus(key);
+            }
+        }
+    }
+}
+
+/// Shows `handed` and taps `key` in it: the keyboard is there for that.
+fn type_in(
+    instrumentation: &Instrumentation,
+    case: &str,
+    key: &'static str,
+    handed: impl FnOnce() -> Handed + Send + 'static,
+) {
+    on_main(move || {
+        let window = Window::new("Handed", Size::new(360, 400));
+        keep(Harness::launch(Application::new(handed(), window)));
+    });
+    instrumentation.wait_idle();
+    no_keyboard(instrumentation, case);
+    instrumentation.tap(&view(key));
+    has_keyboard(instrumentation, case, &view(key));
+}
+
+/// Waits until the system shows its keyboard and the window of `view` has it.
+fn has_keyboard(instrumentation: &Instrumentation, case: &str, view: &JavaRef) {
+    let heard = view.clone();
+    let has = keyboard_is(instrumentation, true)
+        && instrumentation.comes_true(Duration::from_secs(5), move || {
+            java(Class::Probe, "hasKeyboard", "(Landroid/view/View;)Z", &[Arg::Obj(&heard)]).bool()
+        });
+    assert!(has, "{case}: a tap shows the keyboard: {}", about_the_keyboard(instrumentation));
+}
+
+/// Clicks the label of [`Handed`].
+fn hand_over(harness: &Harness) {
+    let target = harness.node("done").expect("the label");
+    harness
+        .with_registry(|registry| registry.dispatch(WindowId::PRIMARY, Event::Click { target }))
+        .expect("a click");
+    harness.pump();
+}
+
+fn take_focus(view: &JavaRef) {
+    java(Class::Views, "focus", "(Landroid/view/View;)V", &[Arg::Obj(view)]);
+}
+
+/// The keyboard in the window of `over` stays while `act` runs and after it:
+/// it does not go down and come up again either.
+fn keyboard_stays(
+    instrumentation: &Instrumentation,
+    case: &str,
+    over: &JavaRef,
+    act: impl FnOnce(),
+) {
+    let over = over.clone();
+    on_main(move || {
+        java(Class::Probe, "watchKeyboard", "(Landroid/view/View;)V", &[Arg::Obj(&over)]);
+    });
+    act();
+    // Long enough for one that is asked to go to have gone.
+    std::thread::sleep(Duration::from_secs(1));
+    let went = on_main(|| java(Class::Probe, "keyboardWent", "()I", &[]).int());
+    let shown = instrumentation.shell("dumpsys input_method").contains("mInputShown=true");
+    assert!(
+        shown && went == 0,
+        "{case}: the keyboard went {went} times, and is shown: {shown}; {}",
+        about_the_keyboard(instrumentation)
+    );
+}
+
+// Android puts the keyboard away when the view it serves goes, but it may have
+// forgotten which that is. The backend asked for nothing, as it had forgotten
+// who had the focus: a keyboard stayed over a screen with nothing to type in.
+pub(super) fn a_keyboard_goes_with_the_target_it_came_for(instrumentation: &Instrumentation) {
+    let _touch = instrumentation.touch_mode(true);
+    let _soft = instrumentation.set("secure", "show_ime_with_hard_keyboard", "1");
+    type_in(instrumentation, "the target goes", "editor", || Handed::new(()));
+    assert!(told_of_keyboard(), "the backend is told of it");
+    on_main(|| with_kept(hand_over));
+    assert!(keyboard_is(instrumentation, false), "it goes with its target");
+    assert!(!told_of_keyboard(), "and the backend counts on none");
+
+    // What Android forgets cannot be had at will. What comes of it can, from
+    // Android 16: a keyboard with no view served. The rest is what the tap
+    // before and the render that took the target left.
+    let shown = on_main(|| {
+        with_kept(|harness| {
+            let root = harness.root().expect("the window has a root");
+            java(Class::Probe, "showKeyboard", "(Landroid/view/View;)Z", &[Arg::Obj(&root)]).bool()
+        })
+    });
+    if !shown {
+        return;
+    }
+    has_keyboard(instrumentation, "with no view served", &view("done"));
+    on_main(|| {
+        with_kept(|harness| {
+            harness.with_registry(|registry| {
+                let runtime = registry.windows.get_mut(&WindowId::PRIMARY).expect("the window");
+                runtime.input.keyboard_shown = true;
+            });
+            crate::backend::post(Work::FocusMoved(WindowId::PRIMARY));
+            harness.pump();
+        });
+    });
+    assert!(
+        keyboard_is(instrumentation, false),
+        "one that Android forgot goes too: {}",
+        about_the_keyboard(instrumentation)
+    );
+}
+
+// The backend hides a keyboard it was told of when its target loses the focus.
+// Where a person goes on to type elsewhere, it is that field's now.
+pub(super) fn a_keyboard_stays_for_what_is_typed_in_next(instrumentation: &Instrumentation) {
+    let _touch = instrumentation.touch_mode(true);
+    let _soft = instrumentation.set("secure", "show_ime_with_hard_keyboard", "1");
+    for (from, to) in [("editor", "name"), ("name", "editor")] {
+        for how in ["in the same render", "right after the render", "by a tap", "asked for"] {
+            let case = format!("from {from} to {to}, {how}");
+            let goes = how.ends_with("render");
+            type_in(instrumentation, &case, from, move || Handed {
+                target: from == "editor" || !goes,
+                field: from == "name" || !goes,
+                then: (to == "editor" || !goes, to == "name" || !goes),
+                asks: (how != "right after the render").then_some(to),
+                input: None,
+            });
+            let root = on_main(|| with_kept(|harness| harness.root().expect("a root")));
+            keyboard_stays(instrumentation, &case, &root, || {
+                if how == "by a tap" {
+                    instrumentation.tap(&view(to));
+                } else {
+                    on_main(move || {
+                        with_kept(|harness| {
+                            hand_over(harness);
+                            if how == "right after the render" {
+                                take_focus(&harness.expect(to));
+                            }
+                        });
+                    });
+                }
+            });
+            let has = on_main(|| with_kept(|harness| focused(harness).and_then(NodeId::local_key)));
+            assert_eq!(has.as_deref(), Some(to), "{case}: it has the focus");
+        }
+    }
+}
+
+/// Something to type in that is not the application's, until the answer goes
+/// (`RnProbe.hostsField`).
+struct HostsField(JavaRef);
+
+impl HostsField {
+    fn new(instrumentation: &Instrumentation, at: &'static str) -> Self {
+        let field = on_main(move || {
+            java(
+                Class::Probe,
+                "hostsField",
+                "(Landroid/app/Activity;Ljava/lang/String;)Landroid/view/View;",
+                &[Arg::Obj(&super::harness::test_activity()), Arg::Str(at)],
+            )
+            .obj()
+            .expect("the field")
+        });
+        let field = Self(field);
+        let there = instrumentation.comes_true(Duration::from_secs(5), || {
+            java(Class::Probe, "hostsFieldIsThere", "()Z", &[]).bool()
+        });
+        assert!(there, "the host's field did not come");
+        field
+    }
+}
+
+impl Drop for HostsField {
+    fn drop(&mut self) {
+        on_main(|| java(Class::Probe, "endHostsField", "()V", &[]));
+    }
+}
+
+// An application shown in another's screen shares its window, and so do two of
+// its own; a dialog of the host's lies over it. The keyboard of what is typed
+// in there is not this root's to hide.
+pub(super) fn a_keyboard_of_a_field_that_is_not_ours_stays(instrumentation: &Instrumentation) {
+    let _touch = instrumentation.touch_mode(true);
+    let _soft = instrumentation.set("secure", "show_ime_with_hard_keyboard", "1");
+    for (at, how) in [
+        ("beside", "tapped"),
+        ("beside", "focused"),
+        ("beside", "focused as the target goes"),
+        ("another root", "tapped"),
+        ("another root", "focused"),
+        ("another root", "focused as the target goes"),
+        ("over", "as the target goes"),
+    ] {
+        let case = format!("{at}, {how}");
+        type_in(instrumentation, &case, "editor", || Handed::new(()));
+        let host = HostsField::new(instrumentation, at);
+        if at == "over" {
+            // That of the target goes first. A window this small is not told.
+            std::thread::sleep(Duration::from_secs(1));
+            assert!(
+                keyboard_is(instrumentation, true),
+                "{case}: the dialog has the keyboard: {}",
+                about_the_keyboard(instrumentation)
+            );
+        }
+        keyboard_stays(instrumentation, &case, &host.0, || {
+            if how == "tapped" {
+                instrumentation.tap(&host.0);
+                return;
+            }
+            let field = host.0.clone();
+            on_main(move || {
+                if how.ends_with("goes") {
+                    with_kept(hand_over);
+                }
+                if how.starts_with("focused") {
+                    take_focus(&field);
+                }
+            });
+        });
+        drop(host);
+    }
 }
 
 /// The safe area the application was told of (main thread).

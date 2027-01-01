@@ -328,6 +328,55 @@ final class RnInput extends BaseInputConnection implements ViewTreeObserver.OnPr
     }
 
     /**
+     * Hides the soft keyboard that was shown for a target under {@code root},
+     * which has lost the focus (Rust calls it). Not where a person goes on
+     * typing in a field: Android has kept the keyboard for that, and it may be
+     * one of the screen this application is shown in.
+     */
+    static void letGo(View root) {
+        View focused = root.getRootView().findFocus();
+        boolean target = (focused instanceof RnLayout || focused instanceof RnCanvasView)
+            && isUnder(focused, root);
+        if (focused == null || target || !focused.onCheckIsTextEditor()) {
+            hide(root);
+        }
+    }
+
+    /**
+     * The target under {@code root} that the soft keyboard was shown for is
+     * gone, and nothing has the focus (Rust calls it). Android hides the
+     * keyboard as the view it serves goes, in a turn of its own, but it may
+     * have forgotten which that is. It is asked after that turn, if nothing
+     * has taken the focus by then and the window has the keyboard still.
+     * Before Android 11 it does not say so, and hides none that it serves no
+     * view for.
+     */
+    static void gone(final View root) {
+        if (Build.VERSION.SDK_INT < 30) {
+            return;
+        }
+        root.post(new Runnable() {
+            @Override
+            public void run() {
+                WindowInsets insets = root.getRootWindowInsets();
+                if (insets != null && insets.isVisible(WindowInsets.Type.ime())
+                    && root.getRootView().findFocus() == null) {
+                    hide(root);
+                }
+            }
+        });
+    }
+
+    private static boolean isUnder(View view, View root) {
+        for (Object at = view; at instanceof View; at = ((View) at).getParent()) {
+            if (at == root) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * What was typed in {@code view} is no longer what is before its caret:
      * a key or a press moved it, or the component changed its text.
      */

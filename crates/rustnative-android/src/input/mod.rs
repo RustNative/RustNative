@@ -165,8 +165,8 @@ impl InputState {
 
 #[cfg(target_os = "android")]
 pub(crate) use platform::{
-    after_render, apply_requests, device_removed, focus_moved, gamepad_input, key, keyboard_asked,
-    pointer, text_input,
+    after_render, apply_requests, device_removed, focus_gone, focus_moved, gamepad_input, key,
+    keyboard_asked, pointer, text_input,
 };
 
 #[cfg(target_os = "android")]
@@ -448,38 +448,66 @@ mod platform {
         text_target(registry, window, registry.windows.get(&window)?.input.focused)
     }
 
-    /// Hides the soft keyboard if it was shown for a custom text target.
-    fn hide_keyboard(registry: &mut WindowRegistry, window: WindowId) -> Result<(), Error> {
+    /// Hides the soft keyboard if it was shown for a custom text target, and
+    /// neither one nor a field has the focus. Asked in a later turn: what had
+    /// the focus says that it lost it before anything else has it.
+    fn hide_keyboard(registry: &WindowRegistry, window: WindowId) {
+        let shown = |runtime: &crate::registry::WindowRuntime| runtime.input.keyboard_shown;
+        if registry.windows.get(&window).is_some_and(shown) {
+            crate::backend::post_later(Work::Call(Box::new(move |registry| {
+                if let Err(error) = let_go(registry, window) {
+                    rustnative_core::log::error(&format!("the keyboard was not hidden: {error}"));
+                }
+            })));
+        }
+    }
+
+    fn let_go(registry: &mut WindowRegistry, window: WindowId) -> Result<(), Error> {
         use crate::jni_host::{Arg, Class, call_static};
-        let Some(runtime) = registry.windows.get_mut(&window) else { return Ok(()) };
-        if std::mem::take(&mut runtime.input.keyboard_shown)
-            && let Some(root) = &runtime.root
-        {
-            call_static(Class::Input, "hide", "(Landroid/view/View;)V", &[Arg::Obj(root)])?;
+        if focused_target(registry, window).is_some() {
+            return Ok(());
+        }
+        if let Some(root) = keyboard_of_none(registry, window) {
+            call_static(Class::Input, "letGo", "(Landroid/view/View;)V", &[Arg::Obj(&root)])?;
         }
         Ok(())
+    }
+
+    /// The node in focus is gone, and nothing has the focus: the soft
+    /// keyboard goes if it was shown for that one and Android leaves it.
+    pub(crate) fn focus_gone(registry: &mut WindowRegistry, window: WindowId) -> Result<(), Error> {
+        use crate::jni_host::{Arg, Class, call_static};
+        if let Some(root) = keyboard_of_none(registry, window) {
+            call_static(Class::Input, "gone", "(Landroid/view/View;)V", &[Arg::Obj(&root)])?;
+        }
+        Ok(())
+    }
+
+    /// No custom text target has the soft keyboard any more: the window's
+    /// root, if it was shown for one.
+    fn keyboard_of_none(
+        registry: &mut WindowRegistry,
+        window: WindowId,
+    ) -> Option<crate::jni_host::JavaRef> {
+        let runtime = registry.windows.get_mut(&window)?;
+        std::mem::take(&mut runtime.input.keyboard_shown).then(|| runtime.root.clone())?
     }
 
     /// A tap, or the centre key of a remote, showed the soft keyboard for a
     /// custom text target (`RnInput.show`). It goes when the focus goes elsewhere, which may
     /// have happened already.
-    pub(crate) fn keyboard_asked(
-        registry: &mut WindowRegistry,
-        window: WindowId,
-    ) -> Result<(), Error> {
-        let Some(runtime) = registry.windows.get_mut(&window) else { return Ok(()) };
+    pub(crate) fn keyboard_asked(registry: &mut WindowRegistry, window: WindowId) {
+        let Some(runtime) = registry.windows.get_mut(&window) else { return };
         runtime.input.keyboard_shown = true;
-        let focused = runtime.input.focused;
-        if text_target(registry, window, focused).is_none() {
-            hide_keyboard(registry, window)?;
+        if focused_target(registry, window).is_none() {
+            hide_keyboard(registry, window);
         }
-        Ok(())
     }
 
     /// Focus moved to `node`: a custom text target gets a connection of its
-    /// own, and with anything else the soft keyboard goes if it was shown
-    /// for one. It is not shown here: Android moves the focus itself when
-    /// what had it goes, and nobody tapped then.
+    /// own, and with anything else but a field the soft keyboard goes if it
+    /// was shown for one. It is not shown here: Android moves the focus
+    /// itself when what had it goes, and nobody tapped then.
     pub(crate) fn focus_moved(
         registry: &mut WindowRegistry,
         window: WindowId,
@@ -489,7 +517,7 @@ mod platform {
         if let Some(view) = text_target(registry, window, node) {
             call_static(Class::Input, "focused", "(Landroid/view/View;)V", &[Arg::Obj(&view)])?;
         } else {
-            hide_keyboard(registry, window)?;
+            hide_keyboard(registry, window);
         }
         // What it shows now is what it is compared with.
         after_render(registry, window)

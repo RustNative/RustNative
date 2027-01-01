@@ -63,6 +63,109 @@ final class RnProbe {
         return true;
     }
 
+    /** Whether {@code view}'s window has the soft keyboard; before Android 11 it is not told. */
+    static boolean hasKeyboard(View view) {
+        if (Build.VERSION.SDK_INT < 30) {
+            return true;
+        }
+        android.view.WindowInsets insets = view.getRootWindowInsets();
+        return insets != null && insets.isVisible(android.view.WindowInsets.Type.ime());
+    }
+
+    private static View watched;
+    private static int went;
+
+    /** Counts from now on how often the soft keyboard goes from {@code view}'s window. */
+    static void watchKeyboard(final View view) {
+        watched = view;
+        went = 0;
+        final android.view.Choreographer frames = android.view.Choreographer.getInstance();
+        frames.postFrameCallback(new android.view.Choreographer.FrameCallback() {
+            private boolean had = hasKeyboard(view);
+
+            @Override
+            public void doFrame(long nanos) {
+                if (watched != view) {
+                    return;
+                }
+                boolean has = hasKeyboard(view);
+                if (had && !has) {
+                    went++;
+                }
+                had = has;
+                frames.postFrameCallback(this);
+            }
+        });
+    }
+
+    /** Ends {@link #watchKeyboard}; how often the keyboard went. */
+    static int keyboardWent() {
+        watched = null;
+        return went;
+    }
+
+    private static android.app.Dialog hostsDialog;
+    /** What {@link #hostsField} put in the window, and what in it is typed in. */
+    private static View hostsView;
+    private static View hostsField;
+
+    /**
+     * Something to type in that is not the application's: a field
+     * {@code beside} its root, as where it is shown in another's screen; one
+     * in a dialog {@code over} it, which has the keyboard as it opens; or a
+     * text target in {@code another root} of the framework's in the window.
+     */
+    static View hostsField(Activity activity, String where) {
+        float dp = activity.getResources().getDisplayMetrics().density;
+        int width = Math.round(200 * dp);
+        int height = Math.round(56 * dp);
+        if (where.equals("another root")) {
+            // A number that no window of the application has.
+            RnLayout root = new RnLayout(activity);
+            root.becomeRoot(-1);
+            hostsView = root;
+            hostsField = RnViews.create(activity, Rn.CONTAINER, -1, 1, 0);
+            hostsField.setFocusable(true);
+            hostsField.setFocusableInTouchMode(true);
+            RnLayout.insert(root, hostsField, -1);
+            RnLayout.place(hostsField, 0, 0, width, height);
+        } else {
+            hostsView = hostsField = new android.widget.EditText(activity);
+        }
+        android.widget.FrameLayout.LayoutParams at =
+            new android.widget.FrameLayout.LayoutParams(width, height);
+        if (where.equals("over")) {
+            hostsDialog = new android.app.Dialog(activity);
+            hostsDialog.setContentView(hostsView, at);
+            hostsDialog.setCanceledOnTouchOutside(false);
+            hostsDialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams
+                .SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            hostsField.requestFocus();
+            hostsDialog.show();
+        } else {
+            at.topMargin = Math.round(220 * dp);
+            activity.addContentView(hostsView, at);
+        }
+        return hostsField;
+    }
+
+    /** Whether what {@link #hostsField} made is there to be tapped. */
+    static boolean hostsFieldIsThere() {
+        return hostsField.getWidth() > 0 && hostsField.hasWindowFocus();
+    }
+
+    /** Takes what {@link #hostsField} made away again. */
+    static void endHostsField() {
+        if (hostsDialog != null) {
+            hostsDialog.dismiss();
+            hostsDialog = null;
+        } else if (hostsView != null) {
+            ((android.view.ViewGroup) hostsView.getParent()).removeView(hostsView);
+        }
+        hostsView = null;
+        hostsField = null;
+    }
+
     /** {@code RnServices.documentOut} for the suite's own provider, which that refuses. */
     static String documentOut(String uri, String file) {
         return RnDocuments.copyOut(RnServices.context(), android.net.Uri.parse(uri), file);

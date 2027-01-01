@@ -529,7 +529,8 @@ impl WindowRegistry {
             // The person may have tapped what a render gave the focus, before
             // that was told.
             self.sync_focus(window)?;
-            return crate::input::keyboard_asked(self, window);
+            crate::input::keyboard_asked(self, window);
+            return Ok(());
         }
         let node = self
             .windows
@@ -598,7 +599,11 @@ impl WindowRegistry {
         let before = std::mem::replace(&mut runtime.input.focused, now);
         runtime.input.fell = None;
         if before == now {
-            return Ok(());
+            // The render that took what had the focus forgot it already.
+            return match now {
+                Some(_) => Ok(()),
+                None => crate::input::focus_gone(self, window),
+            };
         }
         crate::input::focus_moved(self, window, now)?;
         // Not one that is gone, before or since: core has nobody to tell.
