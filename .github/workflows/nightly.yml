@@ -232,17 +232,20 @@ jobs:
     # and the crates after that one, from running. What Miri cannot run is
     # marked where it stands, `#[cfg_attr(miri, ignore = "<why>")]`: tests
     # that start a process or a compiler, that talk over a socket, or whose
-    # threads wait for a `parking_lot` lock. The core in four parts: in one
-    # it was cut off after 75 minutes, and nothing was known of any test. One
-    # that hangs is stopped by `default-miri` in `.config/nextest.toml`.
-    # Blocking after its first green week (`tools/ratchets/quarantine.toml`): a
-    # night is green when every leg is, so all four of the core. Those cannot
-    # be yet, whatever their limits (OWED.md, "the first runs of `miri`").
+    # threads wait for a `parking_lot` lock; that measure a stack, that leak
+    # on purpose, or that take minutes even at a small size. Where a smaller
+    # size still reaches what a test is about, or most of it, the test has one
+    # under `cfg!(miri)`. The core in four parts: in one it was cut off after
+    # 75 minutes, and nothing was known of any test (docs/quality/ci-budget.md
+    # has their times). One that hangs is stopped by `default-miri` in
+    # `.config/nextest.toml`. Blocking after its first green week
+    # (`tools/ratchets/quarantine.toml`): a night is green when every leg is,
+    # so all four of the core.
     name: Miri (${{ matrix.package }}, ${{ matrix.part }})
     if: github.event.schedule == '0 2 * * *' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     continue-on-error: true
-    timeout-minutes: 75
+    timeout-minutes: 85
     strategy:
       fail-fast: false
       # One of the night's twelve slots (docs/quality/ci-budget.md).
@@ -277,12 +280,12 @@ jobs:
       - name: cargo miri nextest run -p ${{ matrix.package }}
         # Both limits together are under the job's: GitHub kept no log of a
         # leg that the job's own limit cut off.
-        timeout-minutes: 60
+        timeout-minutes: 63
         run: cargo miri nextest run -p "$PACKAGE" --partition "slice:$PART" --no-fail-fast
       # nextest runs no documentation tests.
       - name: cargo miri test --doc -p ${{ matrix.package }}
         if: ${{ !cancelled() && startsWith(matrix.part, '1/') }}
-        timeout-minutes: 12
+        timeout-minutes: 20
         run: cargo miri test --doc -p "$PACKAGE"
 
   asan:
