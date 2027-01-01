@@ -46,9 +46,10 @@ thread_local! {
     static GONE: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Runs `body` in a process of its own, as the test `name`.
+/// Runs `body` in a process of its own, as the test `name`. Miri starts none,
+/// and its job gives each test one already (`nightly.yml`): there it runs here.
 fn alone(name: &str, body: impl FnOnce()) {
-    if std::env::var_os(ALONE).is_some() {
+    if cfg!(miri) || std::env::var_os(ALONE).is_some() {
         std::panic::set_hook(Box::new(|info| {
             let message = rustnative_core::scheduler::panic_message(info.payload());
             if !message.ends_with("on purpose") {

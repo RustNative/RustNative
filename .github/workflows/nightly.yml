@@ -236,7 +236,8 @@ jobs:
     # it was cut off after 75 minutes, and nothing was known of any test. One
     # that hangs is stopped by `default-miri` in `.config/nextest.toml`.
     # Blocking after its first green week (`tools/ratchets/quarantine.toml`): a
-    # night is green when every leg is, so all four of the core.
+    # night is green when every leg is, so all four of the core. Those cannot
+    # be yet, whatever their limits (OWED.md, "the first runs of `miri`").
     name: Miri (${{ matrix.package }}, ${{ matrix.part }})
     if: github.event.schedule == '0 2 * * *' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest

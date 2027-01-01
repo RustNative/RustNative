@@ -964,6 +964,7 @@ mod tests {
     // anybody could guess. With one there already it was taken for `022`.
     #[cfg(unix)]
     #[test]
+    #[cfg_attr(miri, ignore = "it starts a process")]
     fn a_new_file_follows_a_strict_umask_whatever_the_temporary_folder_has() {
         use std::os::unix::fs::PermissionsExt as _;
         const NEW: &str = "RUSTNATIVE_TEST_UMASK_FILE";

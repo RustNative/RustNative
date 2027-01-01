@@ -71,6 +71,7 @@ fn the_run_that_speaks() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "it starts a process")]
 fn a_development_run_says_once_which_node_refused_which_input() {
     let said = said(Some("1"));
     if !cfg!(debug_assertions) {
@@ -89,6 +90,7 @@ fn a_development_run_says_once_which_node_refused_which_input() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "it starts a process")]
 fn any_other_run_says_nothing() {
     assert_eq!(said(None), Vec::<String>::new());
 }

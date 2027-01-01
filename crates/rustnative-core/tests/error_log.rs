@@ -94,6 +94,7 @@ const DAMAGED: &str = "RUSTNATIVE_TEST_DAMAGED_STATE";
 
 // L3-F18: a save that was lost to a damaged file was in no log.
 #[test]
+#[cfg_attr(miri, ignore = "it starts a process")]
 fn a_damaged_state_file_is_in_the_log_without_its_content() {
     use rustnative_core::StateStore as _;
     use rustnative_core::services::FileStateStore;
@@ -152,6 +153,7 @@ fn each_mistake_in_a_render_is_written_to_the_error_log_once() {
 
 // A dialog whose Cancel nobody performs looked right and did nothing.
 #[test]
+#[cfg_attr(miri, ignore = "it starts a process")]
 fn a_development_run_says_once_that_a_keys_command_is_not_declared() {
     use rustnative_core::{
         CommandId, Component, ComponentContext, ComponentTree, Event, KeyCode, KeyModifiers, Node,
