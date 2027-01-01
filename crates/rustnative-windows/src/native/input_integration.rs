@@ -829,6 +829,8 @@ fn native_clipboard_paste_and_change_notification() {
         let _ctrl = CtrlHeld::press();
         harness.post(top, WM_KEYDOWN, usize::from(b'V'), 0);
     }
+    // At once, or by a message where the clipboard takes longer than that.
+    hear(&mut harness, &fixture, "clip:Paste, the test's text");
     assert_eq!(fixture.take(), ["keydown:Character('V')", "clip:Paste, the test's text"]);
 }
 
