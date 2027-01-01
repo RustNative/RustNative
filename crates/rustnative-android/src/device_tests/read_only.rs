@@ -521,7 +521,9 @@ impl Component for Rows {
     }
 }
 
-pub(super) fn a_read_only_row_s_view_is_handed_on_to_be_typed_in(_: &Instrumentation) {
+// A field's view was handed on once, and had to be undressed for a row that is
+// typed in. No row gets one now, whatever the one before it was.
+pub(super) fn a_read_only_row_leaves_nothing_on_the_rows_after_it(_: &Instrumentation) {
     on_main(|| {
         let harness =
             Harness::launch(Application::new(Rows::new(()), Window::new("R", Size::new(360, 600))));
@@ -531,7 +533,7 @@ pub(super) fn a_read_only_row_s_view_is_handed_on_to_be_typed_in(_: &Instrumenta
         };
         let first: Vec<i32> = (0..7).map(identity).collect();
         assert_eq!(entered(&harness, "row-1")[3], "false", "row 1 is read-only");
-        let handed_on = |at: i32| -> Vec<usize> {
+        let rows_from = |at: i32| -> Vec<usize> {
             let offset = crate::units::to_px(50 * at, harness.density());
             java(
                 Class::Views,
@@ -541,18 +543,17 @@ pub(super) fn a_read_only_row_s_view_is_handed_on_to_be_typed_in(_: &Instrumenta
             );
             harness.pump();
             let at = usize::try_from(at).unwrap();
-            let rows: Vec<usize> =
-                (at + 1..at + 7).filter(|row| first.contains(&identity(*row))).collect();
-            assert!(!rows.is_empty(), "a view is handed on");
+            let rows: Vec<usize> = (at + 1..at + 7).collect();
+            assert!(!rows.iter().any(|row| first.contains(&identity(*row))), "a field handed on");
             rows
         };
-        for row in handed_on(100) {
+        for row in rows_from(100) {
             let key = format!("row-{row}");
             enter(&harness, &key, "autofill", "typed");
             assert_eq!(harness.text(&key).as_deref(), Some("text"), "`{key}` is read-only too");
             assert_eq!(entered(&harness, &key)[3], "false", "`{key}` asks for no keyboard");
         }
-        for row in handed_on(600) {
+        for row in rows_from(600) {
             let key = format!("row-{row}");
             enter(&harness, &key, "autofill", "typed");
             assert_eq!(harness.text(&key).as_deref(), Some("typed"), "`{key}`");

@@ -90,9 +90,10 @@ pub(crate) struct Renderer {
     /// Views a virtual list's removed rows left, for the rows this same
     /// render inserts: keyed by the container's tag and the row's kind. Each
     /// was undressed of its row's state as it was parked, outside every
-    /// mapper, and goes only to a node the same mappers apply to; one a
-    /// person or a screen reader is in, or that holds a surface, a secret or
-    /// a window of its own, is not here ([`controls::undress`]).
+    /// mapper, and goes only to a node the same mappers apply to; one that a
+    /// person can press, drag or type in is not here
+    /// ([`controls::only_shows`]), nor one that the keyboard or a screen
+    /// reader is in ([`controls::undress`]).
     pool: HashMap<(i32, i32), Vec<HostObject>>,
     /// Nodes removed this render, whose animations are over.
     pub(crate) removed_nodes: Vec<NodeId>,
@@ -324,13 +325,14 @@ impl Renderer {
 
     /// Parks a removed virtual-list row's view for a row this render
     /// inserts into the same list, or removes it when it is not one to hand
-    /// on ([`controls::undress`]).
+    /// on ([`controls::only_shows`], [`controls::undress`]).
     fn park(&mut self, node: &TreeNode) {
         let key = (
             self.container_tag(node.parent),
             self.registry.get(node.id).map_or(0, |object| object.java_kind),
         );
-        if !self.registry.get(node.id).is_some_and(controls::undress) {
+        if !controls::only_shows(node) || !self.registry.get(node.id).is_some_and(controls::undress)
+        {
             self.remove(node.id);
             return;
         }
@@ -981,6 +983,10 @@ fn apply_style(
 }
 
 /// Whether `node` is inside a virtual list in `snapshot`.
+///
+/// Of a row that left, only the row itself is: what it held is inside a row
+/// `snapshot` no longer has, and its views are made anew. It stays so, as
+/// most of what a person presses is in a row, not a row.
 fn is_virtual_item(snapshot: &TreeSnapshot, node: &TreeNode) -> bool {
     let mut parent = node.parent;
     while let Some(id) = parent {

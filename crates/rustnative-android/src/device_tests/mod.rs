@@ -22,6 +22,7 @@ mod heap;
 mod host_keys;
 mod input;
 mod made_anew;
+mod pressed_rows;
 mod read_only;
 mod realization;
 mod services;
@@ -99,8 +100,8 @@ const TESTS: &[(&str, Test)] = &[
         read_only::a_select_with_nothing_selected_waits_for_the_person,
     ),
     (
-        "read_only::a_read_only_row_s_view_is_handed_on_to_be_typed_in",
-        read_only::a_read_only_row_s_view_is_handed_on_to_be_typed_in,
+        "read_only::a_read_only_row_leaves_nothing_on_the_rows_after_it",
+        read_only::a_read_only_row_leaves_nothing_on_the_rows_after_it,
     ),
     (
         "input::text_for_a_view_that_is_gone_is_typed_nowhere",
@@ -113,6 +114,12 @@ const TESTS: &[(&str, Test)] = &[
     ("realization::a_field_moved_during_a_composition_goes_on_with_it", realization::a_field_moved_during_a_composition_goes_on_with_it),
     ("realization::a_field_moved_out_of_sight_gives_the_focus_up", realization::a_field_moved_out_of_sight_gives_the_focus_up),
     ("realization::a_view_that_cannot_be_replaced_is_not_left_behind", realization::a_view_that_cannot_be_replaced_is_not_left_behind),
+    ("pressed_rows::a_tap_not_answered_yet_is_none_on_the_next_row", pressed_rows::a_tap_not_answered_yet_is_none_on_the_next_row),
+    ("pressed_rows::a_finger_down_as_its_row_goes_presses_no_row", pressed_rows::a_finger_down_as_its_row_goes_presses_no_row),
+    ("pressed_rows::a_slider_dragged_as_its_row_goes_moves_no_other", pressed_rows::a_slider_dragged_as_its_row_goes_moves_no_other),
+    ("pressed_rows::a_scroll_goes_on_when_what_it_began_on_goes", pressed_rows::a_scroll_goes_on_when_what_it_began_on_goes),
+    ("pressed_rows::a_finger_down_as_its_row_goes_gives_no_row_the_focus", pressed_rows::a_finger_down_as_its_row_goes_gives_no_row_the_focus),
+    ("pressed_rows::only_what_shows_something_is_handed_on", pressed_rows::only_what_shows_something_is_handed_on),
     ("graphics::a_row_whose_text_a_mapper_writes_is_handed_on_empty", graphics::a_row_whose_text_a_mapper_writes_is_handed_on_empty),
     ("services::a_connection_is_reused_only_under_the_pins_that_approved_it", services::a_connection_is_reused_only_under_the_pins_that_approved_it),
     ("services::an_updates_question_is_asked_again_when_it_was_lost", services::an_updates_question_is_asked_again_when_it_was_lost),

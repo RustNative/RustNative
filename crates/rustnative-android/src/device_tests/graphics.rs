@@ -1960,11 +1960,11 @@ pub(super) fn a_surface_android_takes_is_released_while_rust_is_busy(
     });
 }
 
-/// A list whose rows are fields, each with a text of its own; the first ones
-/// are what may not be handed on.
-struct Fields(VirtualRange);
+/// A list whose rows are labels, each with a text of its own. What row 3 says
+/// to a service keeps its view from being handed on.
+struct Labels(VirtualRange);
 
-impl Component for Fields {
+impl Component for Labels {
     type Props = ();
     type Message = ();
     fn new((): ()) -> Self {
@@ -1976,13 +1976,12 @@ impl Component for Fields {
     fn set_props(&mut self, (): ()) {}
     fn view(&self) -> Node {
         let rows = self.0.indices().map(|index| {
-            let row = Node::text_input(format!("row-{index}"), format!("text {index}"))
-                .masked(index == 2 || index == 504)
-                .with_item_index(index);
+            let row =
+                Node::label(format!("row-{index}"), format!("text {index}")).with_item_index(index);
             if index != 3 {
                 return row;
             }
-            row.with_accessibility(AccessibilityInfo::new(AccessibilityRole::TextInput).element(
+            row.with_accessibility(AccessibilityInfo::new(AccessibilityRole::Label).element(
                 VirtualElement::new(
                     "part",
                     AccessibilityInfo::new(AccessibilityRole::Image).name("Part"),
@@ -2013,7 +2012,7 @@ impl Drop for Mappers {
     }
 }
 
-/// Scrolls [`Fields`] from its first rows to row 500.
+/// Scrolls [`Labels`] from its first rows to row 500.
 fn scroll_on(harness: &Harness) {
     java(
         Class::Views,
@@ -2028,16 +2027,16 @@ fn scroll_on(harness: &Harness) {
     harness.pump();
 }
 
-// Review B2: what was in a field was left there where a mapper, and not the
+// Review B2: what was in a row was left there where a mapper, and not the
 // framework, writes the next row's text.
 pub(super) fn a_row_whose_text_a_mapper_writes_is_handed_on_empty(_: &Instrumentation) {
     on_main(|| {
         let _mappers = Mappers;
-        let application = Application::new(Fields::new(()), Window::new("F", Size::new(360, 600)));
+        let application = Application::new(Labels::new(()), Window::new("L", Size::new(360, 600)));
         // Writes nothing, so what is left is seen.
         crate::register_mapper(
             application.ui_thread(),
-            crate::MapperTarget::Kind(NodeKind::TextInput),
+            crate::MapperTarget::Kind(NodeKind::Label),
             crate::MappedProperty::Text,
             crate::MapperMode::Replace,
             |_| {},
@@ -2060,7 +2059,7 @@ pub(super) fn a_row_whose_text_a_mapper_writes_is_handed_on_empty(_: &Instrument
 pub(super) fn a_row_is_handed_on_with_nothing_of_the_last_one(_: &Instrumentation) {
     on_main(|| {
         let _mappers = Mappers;
-        let application = Application::new(Fields::new(()), Window::new("F", Size::new(360, 600)));
+        let application = Application::new(Labels::new(()), Window::new("L", Size::new(360, 600)));
         crate::register_mapper(
             application.ui_thread(),
             crate::MapperTarget::Key("row-0".into()),
@@ -2075,6 +2074,19 @@ pub(super) fn a_row_is_handed_on_with_nothing_of_the_last_one(_: &Instrumentatio
                 );
             },
         );
+        // As an application does that wants to hear of a tap by itself.
+        crate::register_mapper(
+            application.ui_thread(),
+            crate::MapperTarget::Kind(NodeKind::Label),
+            crate::MappedProperty::Text,
+            crate::MapperMode::Extend,
+            |context| {
+                if context.node.text.as_deref() == Some("text 2") {
+                    call(&context.view.0, "setClickable", "(Z)V", &[Arg::Bool(true)])
+                        .expect("a label is made clickable");
+                }
+            },
+        );
         let harness = Harness::launch(application);
         let rows = |from: i32| {
             (from..from + 7)
@@ -2082,18 +2094,15 @@ pub(super) fn a_row_is_handed_on_with_nothing_of_the_last_one(_: &Instrumentatio
                 .collect::<Vec<_>>()
         };
         let first = rows(0);
-        // The person types in row 1.
-        java(
-            Class::Views,
-            "focus",
-            "(Landroid/view/View;)V",
-            &[Arg::Obj(&harness.expect("row-1"))],
-        );
+        // The focus is in row 1.
+        let row = harness.expect("row-1");
+        call(&row, "setFocusableInTouchMode", "(Z)V", &[Arg::Bool(true)]).expect("it takes it");
+        java(Class::Views, "focus", "(Landroid/view/View;)V", &[Arg::Obj(&row)]);
         scroll_on(&harness);
         let second = rows(501);
         assert!(!second.contains(&first[0]), "the view a mapper of row 0 alone ran on");
-        assert!(!second.contains(&first[1]), "the view the person is in");
-        assert!(!second.contains(&first[2]), "the view that held a secret");
+        assert!(!second.contains(&first[1]), "the view the focus is in");
+        assert!(!second.contains(&first[2]), "the view a mapper made clickable");
         assert!(!second.contains(&first[3]), "the view whose elements a service may know");
         assert!(second.iter().any(|row| first.contains(row)), "the others are handed on");
         for row in 501..508 {

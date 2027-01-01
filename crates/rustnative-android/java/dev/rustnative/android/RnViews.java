@@ -620,34 +620,18 @@ final class RnViews {
      * Takes off {@code view} what the row leaving it put there, and answers
      * whether another row may have the view (`realization.rs`, `park`). No
      * mapper runs. Not one the person is in, which is typing or being read
-     * there; nor one holding a secret, or anything typed it cannot be
-     * emptied of. {@code mapped}: a mapper may run instead of the code that
-     * would write the next row's text.
+     * there; nor one a mapper made to be pressed: of the nodes whose views
+     * come here nobody can press one. {@code mapped}: a mapper may run
+     * instead of the code that would write the next row's text.
      */
     static boolean undress(View view, boolean mapped) {
         Tag tag = tagOf(view);
-        if (tag == null || tag.kind == Rn.PASSWORD || view.hasFocus() || !RnAccess.clear(view)) {
+        if (tag == null || view.isClickable() || view.isLongClickable() || view.hasFocus()
+            || !RnAccess.clear(view)) {
             return false;
         }
-        tag.caret = null;
-        if (view instanceof EditText) {
-            EditText edit = (EditText) view;
-            if (edit.getTransformationMethod()
-                instanceof android.text.method.PasswordTransformationMethod) {
-                return false;
-            }
-            // Setting the text also forgets what could be undone.
-            edit.setText("");
-            if (edit.length() != 0) {
-                return false;
-            }
-        } else if (mapped) {
+        if (mapped) {
             setText(view, "");
-        }
-        if (view instanceof ListView) {
-            ((ListView) view).setSelection(0);
-        } else if (tag.kind == Rn.SCROLL) {
-            scrollTo(view, 0, 0);
         }
         return true;
     }

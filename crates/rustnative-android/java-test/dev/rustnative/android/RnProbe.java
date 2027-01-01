@@ -475,6 +475,48 @@ final class RnProbe {
         }
     }
 
+    /** When the finger of {@link #finger(View, int, float, float)} went down. */
+    private static long wentDown;
+
+    /**
+     * Hands the window of {@code root} one event of a finger at ({@code x},
+     * {@code y}) in it, as Android does.
+     */
+    static void finger(View root, int action, float x, float y) {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (action == MotionEvent.ACTION_DOWN) {
+            wentDown = now;
+        }
+        MotionEvent event = MotionEvent.obtain(wentDown, now, action, x, y, 0);
+        event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        root.getRootView().dispatchTouchEvent(event);
+        event.recycle();
+    }
+
+    /** Where in its window {@code view} is, at the share {@code across} of its width. */
+    static float[] place(View view, float across) {
+        int[] corner = new int[2];
+        view.getLocationInWindow(corner);
+        return new float[] {
+            corner[0] + view.getWidth() * across, corner[1] + view.getHeight() / 2f};
+    }
+
+    /** Whether {@code view}, or anything in it, is drawn as pressed. */
+    static boolean looksPressed(View view) {
+        if (view.isPressed()) {
+            return true;
+        }
+        if (view instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (looksPressed(group.getChildAt(i))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /** Invokes back as the system does; false when it would do its own. */
     @SuppressWarnings("deprecation")
     static boolean back(RnActivity activity) {

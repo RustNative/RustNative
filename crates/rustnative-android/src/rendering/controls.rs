@@ -435,18 +435,34 @@ pub(crate) fn frame(view: &JavaRef) -> [i32; 4] {
     out
 }
 
+/// Whether `node` only shows something: no one can press it, drag it, type in
+/// it or ask anything else of it. Only such a row's view goes to another row.
+/// Android answers a tap in a message of its own, after the finger has left,
+/// and a finger that is down goes on with the view it went down on: either
+/// would count in the row that has the view by then. What opens a window of
+/// its own would go on answering for the next row, too.
+///
+/// A new kind is not handed on until it is named here.
+pub(crate) fn only_shows(node: &TreeNode) -> bool {
+    let kind = match node.kind {
+        NodeKind::Label | NodeKind::Canvas => true,
+        NodeKind::Column | NodeKind::Row => !scrolls(node),
+        NodeKind::Control => matches!(
+            node.control,
+            Some(Control::Progress { .. } | Control::Separator | Control::Image { .. })
+        ),
+        NodeKind::Button | NodeKind::TextInput | NodeKind::Surface | NodeKind::TabBar => false,
+    };
+    kind && node.foreign.is_none()
+        && node.input.is_empty()
+        && !node.accessibility.is_focusable()
+        && node.accessibility.actions().next().is_none()
+        && node.accessibility.elements().is_empty()
+}
+
 /// Takes off a view what the row leaving it put there (`RnViews.undress`);
-/// whether another row may have it.
+/// whether another row may have it. Its node [`only_shows`].
 pub(crate) fn undress(object: &HostObject) -> bool {
-    // These open a window of their own, a list or a dialog, which would go
-    // on answering for the next row; a surface is one application's to draw
-    // on until it is told otherwise; a foreign view is one factory's.
-    if matches!(
-        object.java_kind,
-        protocol::SELECT | protocol::DATE | protocol::SURFACE | protocol::FOREIGN
-    ) {
-        return false;
-    }
     let mapped = !object.mappers.is_empty();
     call_static(
         Class::Views,

@@ -120,7 +120,9 @@
 //!   and the handle reports `HandleError::Unavailable`: stop presenting,
 //!   and take the handle of the next surface.
 //! - **`register_mapper`**: a virtual list hands a row's view on only to a
-//!   row the same mappers apply to, emptied and undressed outside them.
+//!   row the same mappers apply to, undressed outside them, and only one
+//!   that nobody can press: no control, no field, nothing that hears of
+//!   input, and nothing a mapper made clickable.
 //!   Since `U15b` it takes the application's proof of its thread first:
 //!   `register_mapper(application.ui_thread(), …)`, once the application is
 //!   built. A mapper registered on another thread used to be kept and never
