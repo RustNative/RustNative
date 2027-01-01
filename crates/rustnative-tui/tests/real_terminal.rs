@@ -31,6 +31,7 @@ const WAIT: Duration = Duration::from_secs(20);
 
 /// Shows a greeting, the window size, and the last key and text it got.
 struct Probe {
+    greeting: &'static str,
     size: Size,
     key: String,
     text: String,
@@ -56,7 +57,13 @@ impl Component for Probe {
     type Message = ();
 
     fn new((): ()) -> Self {
-        Self { size: Size::new(0, 0), key: "none".into(), text: String::new(), fault: Fault::None }
+        Self {
+            greeting: "hello pty",
+            size: Size::new(0, 0),
+            key: "none".into(),
+            text: String::new(),
+            fault: Fault::None,
+        }
     }
 
     fn props(&self) -> &() {
@@ -70,7 +77,7 @@ impl Component for Probe {
         Node::column(
             "root",
             [
-                Node::label("hello", "hello pty"),
+                Node::label("hello", self.greeting),
                 Node::label(
                     "size",
                     format!("size {}x{}", self.size.width / 8, self.size.height / 16),
@@ -578,12 +585,14 @@ fn child() {
         panic!("raw panic with the terminal held");
     }
     let mut first = Ok(());
+    let mut probe = Probe::new(());
     if scenario == "twice" {
         // A program that hands the terminal to a screen, takes it back,
         // and hands it over again. The first outcome joins the last line:
         // ConPTY repaints over anything printed between the two.
         let application = Application::new(Probe::new(()), Window::new("Probe", Size::new(0, 0)));
         first = TuiPlatform::new().run(application);
+        probe.greeting = "hello again";
     }
     let window = Window::new("Probe", Size::new(0, 0));
     let mut application = match scenario.as_str() {
@@ -599,7 +608,7 @@ fn child() {
             window,
             Services::default().with_state_store(Arc::new(Slow)),
         ),
-        _ => Application::new(Probe::new(()), window),
+        _ => Application::new(probe, window),
     };
     if scenario == "contained" {
         application.set_panic_policy(PanicPolicy::ReportAndContinue);
@@ -1145,18 +1154,18 @@ fn over_ssh() {
     assert_same_mode(&terminal);
 }
 
+// The first run draws its screen once more when the terminal has answered, or
+// has not in time. That was taken for the second run's picture, and the second
+// Ctrl+C was sent to the first run: the second waits for its own text.
 #[test]
 fn the_terminal_can_be_taken_again_after_it_was_given_back() {
     let mut terminal = pty::Pty::spawn("twice", 60, 16);
-    assert!(terminal.wait_for("hello pty", WAIT), "{}", terminal.screen.text());
-    let mark = terminal.screen.output.len();
-    terminal.send(&[0x03]);
-    until(&mut terminal, "drawn by the second run", |terminal| {
-        String::from_utf8_lossy(&terminal.screen.output[mark..]).contains("hello")
-            && terminal.screen.emulator.screen().text().contains("hello pty")
-    });
-    terminal.send(&[0x03]);
-    assert!(terminal.wait_exit(WAIT).is_some());
+    for greeting in ["hello pty", "hello again"] {
+        until(&mut terminal, greeting, |terminal| terminal.screen.text().contains(greeting));
+        terminal.send(&[0x03]);
+    }
+    let ended = terminal.wait_exit(WAIT).is_some();
+    assert!(ended, "it ended:\n{}\n{:?}", terminal.screen.text(), output(&terminal));
     assert!(terminal.wait_for("RESULT ok", WAIT), "{}", terminal.screen.text());
     assert_restored(&terminal);
 }
