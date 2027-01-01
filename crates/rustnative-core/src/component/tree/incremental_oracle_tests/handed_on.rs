@@ -557,11 +557,13 @@ impl Trees {
                 let id = at_path(&self.whole, &format!("/k{}", role.children[at].0));
                 let card = id.and_then(|id| self.whole.components.get(&id)?.view.as_deref());
                 let Some(card) = card else { continue };
-                if content_in(card).is_none() {
+                // What was in it in one of the rounds may have gone since.
+                let stands = look.asks.contains(&at) && view.contains_id(card.id());
+                let is_empty = content_in(card).is_none();
+                let was_empty = self.empty.remove(&(number, at));
+                self.only_presses |= stands || (was_empty && !is_empty);
+                if is_empty {
                     self.empty.insert((number, at));
-                } else {
-                    let stands = look.asks.contains(&at) && view.contains_id(card.id());
-                    self.only_presses |= self.empty.remove(&(number, at)) || stands;
                 }
             }
         }
