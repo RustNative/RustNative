@@ -236,11 +236,18 @@ protocol (`CSI u`) where the terminal answers its query; xterm's
 `modifyOtherKeys`; bracketed paste as one `TextInput` or `TextChanged`; SGR
 mouse (press, release, drag, motion, wheel as `WheelDelta::Lines`); focus
 in and out. A lone `ESC` is the Escape key after 40 ms with nothing after it.
+A control key that comes in the middle of a longer answer of the terminal (its
+clipboard, its background) counts at once, and what is left of the answer is
+dropped. Enter, Ctrl+J, Tab, and Backspace are taken for a part of the answer
+there, and Ctrl+G for its end.
 
 What a terminal cannot tell apart it cannot report, and that is a capability
 answer, not a bug. Without the kitty protocol: Ctrl+I is Tab, Ctrl+M is
 Enter, Ctrl+[ is Escape, Ctrl+H is Ctrl+Backspace, Ctrl+Shift+letter is
-Ctrl+letter, and key releases are not reported (`KeyUp` follows each
+Ctrl+letter, a Ctrl+C that arrives with an Escape before it (within 40 ms, in
+one read after a slow link stalled, or within 500 ms where that Escape came in
+an answer of the terminal, as half of its end) is Ctrl+Alt+C and does not ask
+the window to close, and key releases are not reported (`KeyUp` follows each
 `KeyDown`). With it, the terminal also names the key a letter is on
 (alternate keys), so Ctrl+С on a Cyrillic layout is Ctrl+C; without it, a
 Ctrl+letter of a non-Latin layout is whatever the terminal makes of it.

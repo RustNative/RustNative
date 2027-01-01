@@ -205,7 +205,8 @@ pub enum InputEvent {
 pub struct Decoder {
     buffer: Vec<u8>,
     paste: Option<Vec<u8>>,
-    /// The sequence that grew too long, whose rest is dropped as it comes.
+    /// The sequence that grew too long, or the string a key came in the middle
+    /// of, whose rest is dropped as it comes.
     dropping: Option<TooLong>,
     /// How far the unfinished string the buffer starts with was searched
     /// for its end.
@@ -217,7 +218,7 @@ pub struct Decoder {
 
 const PASTE_END: &[u8] = b"\x1b[201~";
 
-/// A sequence longer than the decoder holds.
+/// A sequence longer than the decoder holds, or a string with a key in it.
 #[derive(Debug, Clone, Copy)]
 enum TooLong {
     /// OSC, DCS, APC, or PM: up to BEL or ST.
@@ -229,21 +230,30 @@ enum TooLong {
 impl TooLong {
     /// How many of `bytes` are still part of the sequence, and whether it
     /// ended there: with its own end, or before a byte that cannot be in it
-    /// (an `ESC` starts the next one).
+    /// (an `ESC` starts the next one). A key in a string does not end it.
     fn rest(self, bytes: &[u8], flush: bool) -> (usize, bool) {
         let end = bytes.iter().position(|byte| match self {
-            Self::String => matches!(byte, 0x07 | 0x1B),
+            Self::String => matches!(byte, 0x07 | 0x1B) || is_key_in_string(*byte),
             Self::Control => !(0x20..=0x3F).contains(byte),
         });
         let Some(end) = end else { return (bytes.len(), flush) };
         match (self, bytes[end], bytes.get(end + 1)) {
             (Self::String, 0x07, _) | (Self::Control, 0x40..=0x7E, _) => (end + 1, true),
-            (Self::String, _, Some(b'\\')) => (end + 2, true),
-            // Whether the `ESC` starts its end, the next byte says.
-            (Self::String, _, None) => (end, flush),
+            (Self::String, 0x1B, Some(b'\\')) => (end + 2, true),
+            (Self::String, key, _) if is_key_in_string(key) => (end, false),
+            // Whether the `ESC` starts its end, the next byte says; with none,
+            // it is half of an end, not the Escape key.
+            (Self::String, 0x1B, None) => (if flush { end + 1 } else { end }, flush),
             _ => (end, true),
         }
     }
+}
+
+/// Whether `byte` is a key wherever it comes in a string: a control character
+/// that does not end one and is no line break or tab, at which a terminal may
+/// break what it sends. A string that lost its end would take Ctrl+C with it.
+const fn is_key_in_string(byte: u8) -> bool {
+    matches!(byte, 0x00..=0x1F) && !matches!(byte, 0x07 | b'\t' | b'\n' | b'\r' | 0x1B)
 }
 
 /// Whether the unfinished string `bytes` starts with can be a terminal's
@@ -566,7 +576,13 @@ impl Decoder {
                     self.dropping = None;
                     continue;
                 }
-                break;
+                let Some(&byte) = self.buffer.get(at).filter(|byte| is_key_in_string(**byte))
+                else {
+                    break;
+                };
+                events.push(InputEvent::Key(control_key(byte)));
+                at += 1;
+                continue;
             }
             if let Some(paste) = &mut self.paste {
                 let rest = &self.buffer[at..];
@@ -638,7 +654,7 @@ impl Decoder {
             b'[' => self.csi(at, flush),
             b'O' => match bytes.get(2) {
                 None if !flush => Parsed::Incomplete,
-                None => Parsed::Done(2, vec![alt(printable('O'))]),
+                None | Some(0x00..=0x1F | 0x7F) => Parsed::Done(2, vec![alt(printable('O'))]),
                 Some(&final_byte) => {
                     let code = match final_byte {
                         b'P' => Some(KeyCode::Function(1)),
@@ -691,7 +707,8 @@ impl Decoder {
         }
     }
 
-    /// OSC, DCS, APC, and PM strings, up to BEL or ST.
+    /// OSC, DCS, APC, and PM strings, up to BEL or ST. One with a key in it is
+    /// no answer: the key counts at once, and the rest is dropped.
     fn string(&mut self, at: usize, flush: bool) -> Parsed {
         let bytes = &self.buffer[at..];
         let mut index = std::mem::take(&mut self.searched).max(2);
@@ -715,6 +732,13 @@ impl Decoder {
                     None if can_be_reply(bytes) => return cut_short(bytes),
                     _ => return cut_short(&bytes[..index]),
                 }
+            }
+            if is_key_in_string(bytes[index]) {
+                if !can_be_reply(bytes) {
+                    return cut_short(bytes);
+                }
+                self.dropping = Some(TooLong::String);
+                return Parsed::Done(index, Vec::new());
             }
             index += 1;
         }
@@ -1273,6 +1297,7 @@ mod tests {
         b"\x1b]11;",
         b"\x1bP1$r0m\x1b\\",
         b"\x1b\\",
+        b"\\",
     ];
 
     fn decoded(parts: &[&[u8]]) -> Vec<InputEvent> {
@@ -1570,6 +1595,179 @@ mod tests {
             assert_eq!(decoder.feed(&bytes), []);
             assert_eq!(decoder.flush(), []);
             assert_eq!(decoder.feed(b"x"), [InputEvent::Key(printable('x'))]);
+        }
+    }
+
+    const CTRL_C: u8 = 0x03;
+
+    fn ctrl(character: char) -> InputEvent {
+        InputEvent::Key(key(KeyCode::Character(character), false, false, true))
+    }
+
+    /// How many keys of `events` are Ctrl+C and nothing else.
+    fn ctrl_c(events: &[InputEvent]) -> usize {
+        events.iter().filter(|event| **event == ctrl('c')).count()
+    }
+
+    // Found by reading, as a test's Ctrl+C had gone unheard: in an open string,
+    // and right behind `ESC O`, it was taken for a part of that.
+    #[test]
+    fn ctrl_c_is_told_at_once_whatever_it_comes_in_the_middle_of() {
+        // All that a decoder holds: with another state this does not compile,
+        // and the state belongs in the table.
+        let Decoder { buffer: _, paste: _, dropping: _, searched: _, begun: _ } = Decoder::new();
+        let typed = |text: &str| -> Vec<_> {
+            text.chars().map(|character| InputEvent::Key(printable(character))).collect()
+        };
+        let long = |start: &[u8], limit: usize| {
+            let mut bytes = start.to_vec();
+            bytes.resize(limit + 40, b'1');
+            bytes
+        };
+        let table: [(Vec<u8>, Vec<InputEvent>); 20] = [
+            (Vec::new(), Vec::new()),
+            (b"a".to_vec(), typed("a")),
+            (b"\x1b\x1b".to_vec(), vec![alt(Key::new(KeyCode::Escape))]),
+            (b"\x1bO".to_vec(), typed_alt('O')),
+            (b"\x1b[".to_vec(), Vec::new()),
+            (b"\x1b[?62".to_vec(), typed("?62")),
+            (b"\x1b]".to_vec(), typed_alt(']')),
+            (b"\x1bP".to_vec(), typed_alt('P')),
+            (b"\x1b_".to_vec(), typed_alt('_')),
+            (b"\x1b^".to_vec(), typed_alt('^')),
+            (b"\x1b]x".to_vec(), [typed_alt(']'), typed("x")].concat()),
+            (b"\x1b]1".to_vec(), Vec::new()),
+            (b"\x1b]11;rgb:0000/".to_vec(), Vec::new()),
+            (b"\x1b]52;c;aGVs".to_vec(), Vec::new()),
+            (b"\x1bP1$r".to_vec(), Vec::new()),
+            (b"\x1b_Gi=1".to_vec(), Vec::new()),
+            (long(b"\x1b]", MAX_STRING), Vec::new()),
+            (long(b"\x1b[", MAX_SEQUENCE), Vec::new()),
+            (b"\xe6\x97".to_vec(), typed("\u{fffd}\u{fffd}")),
+            (b"\x1b]11;\x03".to_vec(), vec![ctrl('c')]),
+        ];
+        for (held, before) in table {
+            let name = held[..held.len().min(12)].escape_ascii();
+            let told = [before, vec![ctrl('c')]].concat();
+            let bytes = [held.as_slice(), &[CTRL_C]].concat();
+            let places: Vec<usize> = if held.len() < 40 {
+                (0..=bytes.len()).collect()
+            } else {
+                vec![1, 2, held.len() / 2, held.len()]
+            };
+            for at in places {
+                let mut decoder = Decoder::new();
+                let mut events = decoder.feed(&bytes[..at]);
+                events.extend(decoder.feed(&bytes[at..]));
+                assert_eq!(events, told, "{name} split at {at}");
+            }
+            // And once the wait for the rest is over.
+            let mut decoder = Decoder::new();
+            let _ = decoder.feed(&held);
+            let _ = decoder.flush();
+            assert_eq!(decoder.feed(&[CTRL_C]), [ctrl('c')], "{name}, and a pause");
+        }
+        // As terminals send Ctrl+Alt+C; after a pause it is Escape, and Ctrl+C.
+        let both = key(KeyCode::Character('c'), false, true, true);
+        assert_eq!(decoded(&[b"\x1b", b"\x03"]), [InputEvent::Key(both)]);
+        assert_eq!(after_a_pause(b"\x1b\x03", 1).last(), Some(&ctrl('c')));
+        // What is pasted is no key.
+        for parts in [&[&b"\x1b[200~a\x03b\x1b[201~"[..]][..], &[b"\x1b[200~a", b"\x03b"]] {
+            assert_eq!(decoded(parts), [InputEvent::Paste("a\x03b".to_owned())]);
+        }
+    }
+
+    #[test]
+    fn every_control_character_is_its_key_in_an_open_answer_and_behind_escape_o() {
+        for byte in (0x00..=0x1F).chain([0x7F]) {
+            let key = InputEvent::Key(control_key(byte));
+            let both = [alt(printable('O')), key.clone()];
+            assert_eq!(decoded(&[b"\x1bO", &[byte]]), both, "ESC O, {byte:#x}");
+            assert_eq!(decoded(&[&[0x1B, b'O', byte]]), both, "ESC O {byte:#x} in one read");
+            // BEL and ESC can end an answer, and a terminal may break lines
+            // in one; no terminal sends Backspace, which is not heard either.
+            let told = match byte {
+                0x07 | 0x1B => continue,
+                b'\t' | b'\n' | b'\r' | 0x7F => Vec::new(),
+                _ => vec![key],
+            };
+            for answer in ["\x1b]52;c;aGVs", "\x1b]11;rgb:00", "\x1bP1$r0", "\x1b_Gi=1;O"] {
+                let bytes = [answer.as_bytes(), &[byte], b"bG8="].concat();
+                let keys: Vec<InputEvent> = decoded(&[&bytes])
+                    .into_iter()
+                    .filter(|event| matches!(event, InputEvent::Key(_)))
+                    .collect();
+                assert_eq!(keys, told, "{answer:?} and {byte:#x}");
+            }
+        }
+    }
+
+    fn typed_alt(character: char) -> Vec<InputEvent> {
+        vec![alt(printable(character))]
+    }
+
+    // The fuzz target's second property, over every pair of pieces cut anywhere.
+    #[test]
+    fn ctrl_c_comes_out_wherever_it_goes_in_outside_a_paste_and_not_behind_an_escape() {
+        for first in PIECES {
+            for second in PIECES {
+                let bytes = [*first, *second].concat();
+                for at in 0..=bytes.len() {
+                    let (before, after) = bytes.split_at(at);
+                    if before.last() == Some(&0x1B) {
+                        continue;
+                    }
+                    let parts = [before, &[CTRL_C], after];
+                    let events = decoded(&parts);
+                    if events.iter().any(|event| matches!(event, InputEvent::Paste(_))) {
+                        continue;
+                    }
+                    assert_eq!(ctrl_c(&events), 1, "{parts:?}: {events:?}");
+                    assert_eq!(decoded(&[&parts.concat()]), events, "{parts:?} in one read");
+                }
+            }
+        }
+    }
+
+    // What is left of an answer with a key in it goes nowhere: typed, a
+    // clipboard would be in the field that has the focus.
+    #[test]
+    fn the_rest_of_an_answer_with_a_key_in_it_is_neither_typed_nor_an_answer() {
+        let text = |text: &str| InputEvent::Reply(Reply::Clipboard(text.to_owned()));
+        for end in ["\x07", "\x1b\\"] {
+            let whole = format!("\x1b]52;c;aGk={end}");
+            for (spoilt, told) in [
+                ("\x1b]52;c;aGVs\x03bG8=", vec![ctrl('c')]),
+                ("\x1b]52;c;\x03aGVsbG8=", vec![ctrl('c')]),
+                ("\x1b]52;c;aGVsbG8=\x03", vec![ctrl('c')]),
+                ("\x1b]52;c;a\x03GVs\x18\x03bG8=", vec![ctrl('c'), ctrl('x'), ctrl('c')]),
+                // A `\` behind a key is not the end an `ESC \` is.
+                ("\x1b]52;c;a\x03\\GVs", vec![ctrl('c')]),
+                ("\x1b]52;c;a\x03b\x18\\GVs", vec![ctrl('c'), ctrl('x')]),
+                ("\x1b]11;rgb:\x03ffff/0000/8080", vec![ctrl('c')]),
+                ("\x1bP1$r\x030m", vec![ctrl('c')]),
+                // A terminal may break lines; that is no key, and no change.
+                ("\x1bP1$r0\r\n\tm", vec![]),
+            ] {
+                let bytes = format!("{whole}{spoilt}{end}{whole}z");
+                let expected =
+                    [vec![text("hi")], told, vec![text("hi"), InputEvent::Key(printable('z'))]]
+                        .concat();
+                assert_eq!(decoded(&[bytes.as_bytes()]), expected, "{bytes:?}");
+                for at in 1..bytes.len() {
+                    let (before, after) = bytes.as_bytes().split_at(at);
+                    assert_eq!(decoded(&[before, after]), expected, "{bytes:?} split at {at}");
+                }
+            }
+        }
+        // Without its end it is over when nothing more comes, half an end too.
+        for rest in ["bG8=", "bG8=\x1b"] {
+            let mut decoder = Decoder::new();
+            assert_eq!(decoder.feed(b"\x1b]52;c;aGVs\x03"), [ctrl('c')]);
+            assert_eq!(decoder.feed(rest.as_bytes()), []);
+            assert_eq!(decoder.pending_timeout(), Some(PASTE_TIMEOUT));
+            assert_eq!(decoder.flush(), [], "{rest:?}");
+            assert_eq!(decoder.feed(b"x"), [InputEvent::Key(printable('x'))], "{rest:?}");
         }
     }
 

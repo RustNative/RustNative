@@ -3276,6 +3276,23 @@ mod tests {
         assert_eq!(session.next_timeout(), None, "and none becomes due");
     }
 
+    // An answer whose end was lost on the way took every key with it.
+    #[test]
+    fn ctrl_c_ends_the_run_while_an_answer_is_open() {
+        for answer in ["\x1b]11;rgb:0000/", "\x1b]52;c;aGVs", "\x1bP1$r", "\x1bO"] {
+            let terminal = SyntheticTerminal::new(40, 10, Answers::silent());
+            let store = Store::new(Write::Take);
+            let mut session = session(terminal.clone(), Saving::default(), &store, false);
+            session.start();
+            terminal.send(answer.as_bytes());
+            turn(&mut session);
+            assert!(!session.is_finished(), "{answer:?}");
+            terminal.send(b"\x03");
+            turn(&mut session);
+            assert!(session.is_finished(), "{answer:?}");
+        }
+    }
+
     // L6-F3: a panic in a frame left `run`, so nothing was saved.
     #[test]
     fn a_frame_that_panics_ends_the_run_with_state_saved() {
