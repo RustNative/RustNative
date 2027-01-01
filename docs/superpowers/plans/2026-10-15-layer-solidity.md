@@ -1065,7 +1065,7 @@ All four realize the core's tree on a host. They share one indicator set (L6.0, 
 >
 > **One box was ticked later:** Task 1.12, step 2. CI's `public-api` job made the snapshots anew in run 52991045952, on the 31st, found them the same as those committed, and was green. It blocks since then.
 >
-> **One box stays open:** Task 1.14, step 4: Miri and ThreadSanitizer block only after green runs, and they have not run.
+> **One box stays open:** Task 1.14, step 4: Miri and ThreadSanitizer block only after green runs, and they have not run. For Miri a night is green when all its legs are: the types, rustnative-interop, and all four parts of the core. Three of the four are not done.
 >
 > **These steps were done otherwise than they are written.** They are ticked, and what differs is this:
 >
