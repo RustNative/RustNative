@@ -399,6 +399,29 @@ struct Stubborn;
 
 static HELD: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(0);
 static PANICKED: AtomicU32 = AtomicU32::new(0);
+/// How many alarms have come to wait for [`HELD`], which lets them by in turn.
+static WAITING: AtomicU32 = AtomicU32::new(0);
+
+async fn until_waiting(alarms: u32) {
+    while WAITING.load(Ordering::SeqCst) < alarms {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// What `call` gives, which has half a minute and not the whole run: the clock
+/// of a paused runtime would not count it.
+async fn in_time<F: Future>(what: &str, call: F) -> F::Output {
+    let mut call = std::pin::pin!(call);
+    for _ in 0..30_000 {
+        tokio::select! {
+            biased;
+            done = &mut call => return done,
+            () = tokio::task::yield_now() => {}
+        }
+        std::thread::park_timeout(Duration::from_millis(1));
+    }
+    panic!("half a minute, and {what}");
+}
 
 #[async_trait::async_trait]
 impl Actor for Stubborn {
@@ -417,6 +440,7 @@ impl Actor for Stubborn {
 
     async fn alarm(&mut self, context: &ActorContext) {
         if context.id() == "held" {
+            WAITING.fetch_add(1, Ordering::SeqCst);
             HELD.acquire().await.unwrap().forget();
             PANICKED.fetch_add(1, Ordering::SeqCst);
         }
@@ -491,18 +515,15 @@ async fn a_delivery_that_lost_its_lease_does_not_free_another_ones() {
     let (slow, next) = (stubborn(&db, &clock), stubborn(&db, &clock));
     slow.ask("held", true).await.unwrap();
     assert_eq!(slow.fire_alarms().await.unwrap(), 1);
-    // Both wait in turn, so the first to panic is the first delivery.
-    for _ in 0..20 {
-        tokio::task::yield_now().await;
-    }
+    // Both wait in turn, so the first to panic is the first delivery. Each
+    // reads the database first, in a thread that may take its time.
+    in_time("the first delivery is not at its alarm", until_waiting(1)).await;
     clock.fetch_add(60_000, Ordering::SeqCst);
     assert_eq!(next.fire_alarms().await.unwrap(), 1, "the lease ran out");
-    for _ in 0..20 {
-        tokio::task::yield_now().await;
-    }
+    in_time("the second delivery is not at its alarm", until_waiting(2)).await;
     HELD.add_permits(1);
     // Answered behind the alarm.
-    slow.ask("held", false).await.unwrap();
+    in_time("the first delivery has not ended", slow.ask("held", false)).await.unwrap();
     assert_eq!(PANICKED.load(Ordering::SeqCst), 1);
     clock.fetch_add(30_000, Ordering::SeqCst);
     assert_eq!(slow.fire_alarms().await.unwrap(), 0, "sent beside the one that holds it");
