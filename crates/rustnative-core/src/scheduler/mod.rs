@@ -1444,7 +1444,7 @@ mod tests {
     #[cfg(feature = "threads")]
     #[test]
     fn a_long_lived_scope_does_not_accumulate_handles_across_many_task_generations() {
-        const GENERATIONS: usize = 40;
+        const GENERATIONS: usize = if cfg!(miri) { 4 } else { 40 };
         const PER_GENERATION: usize = 25;
 
         let scheduler = Scheduler::new();
@@ -1650,12 +1650,13 @@ mod tests {
             Rc::new(LocalPool::new(scheduler.host_waker())),
             ComponentId::next(&mut 1),
         );
-        scope.collect(Count(0, 10_000), |item| item);
+        let count = if cfg!(miri) { 200 } else { 10_000 };
+        scope.collect(Count(0, count), |item| item);
         executor.run_until_stalled();
         let queued = scheduler.inner.completed.lock().len();
         assert!(queued <= 64, "{queued} items queued for a UI thread that has not drained");
         let mut delivered = Vec::new();
-        for _ in 0..10_000 {
+        for _ in 0..count {
             let batch = scheduler.drain();
             if batch.is_empty() {
                 break;
@@ -1667,7 +1668,7 @@ mod tests {
             }
             executor.run_until_stalled();
         }
-        assert_eq!(delivered, (1..=10_000).collect::<Vec<_>>(), "every item, in order");
+        assert_eq!(delivered, (1..=count).collect::<Vec<_>>(), "every item, in order");
     }
 
     // L3-F23, indicator L3.4.10, M8: synchronous work runs where it cannot

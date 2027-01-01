@@ -30,6 +30,13 @@ use rustnative_core::{
     LayoutStyle, Node, NodeId, RowStyle, SizeMode, TreeSnapshot, classes, perf,
 };
 
+/// The levels of the smaller of two trees: about a thousand nodes, or ten.
+const LEVELS: u32 = if cfg!(miri) { 1 } else { 3 };
+/// How often each is changed, the dearest time counting.
+const TIMES: u32 = if cfg!(miri) { 2 } else { 5 };
+/// The rows of the shorter of two lists.
+const ROWS: usize = if cfg!(miri) { 18 } else { 1_000 };
+
 /// What a click on a cell changes besides its text.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
@@ -172,7 +179,7 @@ fn one_click(depth: u32, mode: Mode) -> (usize, usize) {
         .expect("the target cell")
         .id;
     let mut most = 0;
-    for _ in 0..5 {
+    for _ in 0..TIMES {
         let _before_this_click = perf::take_visits();
         assert!(tree.dispatch(Event::Click { target }));
         let view = tree.view();
@@ -180,24 +187,25 @@ fn one_click(depth: u32, mode: Mode) -> (usize, usize) {
         most = most.max(perf::take_visits());
     }
     let text = snapshot.get(target).and_then(|node| node.text.clone()).unwrap_or_default();
-    assert!(text.ends_with("#5"), "the clicks rendered: {text}");
+    assert!(text.ends_with(&format!("#{TIMES}")), "the clicks rendered: {text}");
     (snapshot.len(), most)
 }
 
 fn ten_times_larger(mode: Mode) {
-    let (small_nodes, small) = one_click(3, mode);
-    let (large_nodes, large) = one_click(4, mode);
+    let (small_nodes, small) = one_click(LEVELS, mode);
+    let (large_nodes, large) = one_click(LEVELS + 1, mode);
     println!("{mode:?}: {small_nodes} nodes: {small} visits; {large_nodes} nodes: {large} visits");
     assert!(large_nodes > 9 * small_nodes);
     // Visits are counted in debug builds only.
     if cfg!(debug_assertions) {
         assert!(small > 0, "the click was counted");
         // Bounded by the click, not the tree: a whole-tree pass would make
-        // this about ten.
+        // this about ten. Miri's larger tree has twice the levels.
+        let most = if cfg!(miri) { 2.0 } else { 1.5 };
         #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
         let ratio = large as f64 / small as f64;
         assert!(
-            ratio <= 1.5,
+            ratio <= most,
             "{mode:?}: {small} visits at {small_nodes} nodes, {large} at {large_nodes}"
         );
     }
@@ -309,7 +317,7 @@ fn one_click_in_a_list(rows: usize, declares: bool) -> (usize, usize) {
         .expect("the target row")
         .id;
     let mut most = 0;
-    for _ in 0..10 {
+    for _ in 0..2 * TIMES {
         let _before_this_click = perf::take_visits();
         assert!(tree.dispatch(Event::Click { target }));
         let view = tree.view();
@@ -317,7 +325,7 @@ fn one_click_in_a_list(rows: usize, declares: bool) -> (usize, usize) {
         most = most.max(perf::take_visits());
     }
     let text = snapshot.get(target).and_then(|node| node.text.clone()).unwrap_or_default();
-    assert!(text.ends_with("#0"), "the clicks rendered: {text}");
+    assert!(text.ends_with(&format!("#{}", 2 * TIMES % 10)), "the clicks rendered: {text}");
     if declares {
         assert!(tree.commands().resolve(SHARED, &[]).is_some(), "the rows declare the command");
     }
@@ -328,8 +336,8 @@ fn one_click_in_a_list(rows: usize, declares: bool) -> (usize, usize) {
 /// ways: neither a parent's width (U20b re-review 4) nor copying its list
 /// (re-review 5) is the click's cost.
 fn list_ten_times_longer(declares: bool) {
-    let (small_nodes, small) = one_click_in_a_list(1_000, declares);
-    let (large_nodes, large) = one_click_in_a_list(10_000, declares);
+    let (small_nodes, small) = one_click_in_a_list(ROWS, declares);
+    let (large_nodes, large) = one_click_in_a_list(10 * ROWS, declares);
     println!(
         "list (declares: {declares}): {small_nodes} nodes: {small} visits; {large_nodes} nodes: {large} visits"
     );
@@ -374,7 +382,7 @@ fn environment_change(depth: u32, change: Change) -> (usize, usize) {
     let mut snapshot = TreeSnapshot::default();
     let _first = snapshot.update(&tree.view(), Some(tree.theme())).unwrap();
     let mut most = 0;
-    for step in 1..=5 {
+    for step in 1..=TIMES {
         let _before_this_change = perf::take_visits();
         match change {
             Change::Unread => tree.set_environment(&APPLICATION, step),
@@ -388,8 +396,8 @@ fn environment_change(depth: u32, change: Change) -> (usize, usize) {
 }
 
 fn environment_ten_times_larger(change: Change) {
-    let (small_nodes, small) = environment_change(3, change);
-    let (large_nodes, large) = environment_change(4, change);
+    let (small_nodes, small) = environment_change(LEVELS, change);
+    let (large_nodes, large) = environment_change(LEVELS + 1, change);
     println!(
         "{change:?}: {small_nodes} nodes: {small} visits; {large_nodes} nodes: {large} visits"
     );
@@ -489,7 +497,7 @@ fn one_panel_toggle(depth: u32) -> (usize, usize) {
         .expect("the panel's button")
         .id;
     let mut most = 0;
-    for _ in 0..5 {
+    for _ in 0..TIMES {
         let _before_this_toggle = perf::take_visits();
         assert!(tree.dispatch(Event::Click { target }));
         let view = tree.view();
@@ -501,10 +509,10 @@ fn one_panel_toggle(depth: u32) -> (usize, usize) {
 
 #[test]
 fn a_provider_changing_a_style_key_costs_its_subtree_not_the_tree() {
-    let (small_nodes, small) = one_panel_toggle(3);
-    let (large_nodes, large) = one_panel_toggle(4);
+    let (small_nodes, small) = one_panel_toggle(LEVELS);
+    let (large_nodes, large) = one_panel_toggle(LEVELS + 1);
     println!("panel: {small_nodes} nodes: {small} visits; {large_nodes} nodes: {large} visits");
-    assert!(large_nodes > 9 * small_nodes);
+    assert!(large_nodes > if cfg!(miri) { 7 } else { 9 } * small_nodes);
     if cfg!(debug_assertions) {
         assert!(small > 0, "the toggle was counted");
         assert!(
@@ -592,7 +600,7 @@ fn a_row_then_its_card(cards: usize) -> [(usize, usize); 3] {
         found.expect("the button")
     };
     let mut last = [(0, 0); 3];
-    for turn in 1..=3 {
+    for turn in 1..=if cfg!(miri) { 1 } else { 3 } {
         last = ["row 3#", "card 3#", "card 3#"].map(|label| {
             let target = button(&tree, label);
             let _before_this_click = perf::take_visits();
@@ -608,9 +616,10 @@ fn a_row_then_its_card(cards: usize) -> [(usize, usize); 3] {
 
 #[test]
 fn a_card_and_its_content_cost_their_page_a_render_only_in_turn() {
-    let few = a_row_then_its_card(100);
-    let many = a_row_then_its_card(1_000);
-    println!("100 cards: {few:?}; 1,000 cards: {many:?}");
+    let cards = if cfg!(miri) { 5 } else { 100 };
+    let few = a_row_then_its_card(cards);
+    let many = a_row_then_its_card(10 * cards);
+    println!("{cards} cards: {few:?}; ten times as many: {many:?}");
     // The row alone; the page, which hands it on as it is, and the card; the
     // card alone.
     assert_eq!(many.map(|(renders, _)| renders), [1, 2, 1]);
@@ -620,6 +629,6 @@ fn a_card_and_its_content_cost_their_page_a_render_only_in_turn() {
             assert!(about(few[at].1, many[at].1), "{few:?}, {many:?}");
         }
         // A render of the page itself: five visits for each card.
-        assert!(many[1].1 <= 6 * 1_000, "{many:?}");
+        assert!(many[1].1 <= 6 * 10 * cards, "{many:?}");
     }
 }

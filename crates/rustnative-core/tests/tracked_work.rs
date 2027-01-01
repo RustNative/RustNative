@@ -340,7 +340,8 @@ fn a_task_on_the_trees_thread_hands_it_on_and_what_pauses_is_not_waited_for() {
 
 #[test]
 fn what_followed_work_sends_or_writes_is_followed_on() {
-    for kind in ["Sent", "Wrote", "Later", "Climb"] {
+    for kind in ["Sent", "Wrote", "Later", "Climb"].into_iter().take(if cfg!(miri) { 1 } else { 4 })
+    {
         let mut desk = Desk::new();
         desk.click(kind, true);
         assert!(desk.tree.has_tracked_work(), "{kind}");
@@ -357,8 +358,12 @@ fn what_followed_work_sends_or_writes_is_followed_on() {
 // the next tick would be followed, and the one after that, for good.
 #[test]
 fn a_clock_that_ticks_as_followed_work_ends_is_not_followed_from_then_on() {
-    for clock in [None, Some(Begin::Sent), Some(Begin::Wrote)] {
-        for kind in ["Save", "Local", "Sent", "Wrote", "Later"] {
+    for (at, clock) in [None, Some(Begin::Sent), Some(Begin::Wrote)].into_iter().enumerate() {
+        for (of, kind) in ["Save", "Local", "Sent", "Wrote", "Later"].into_iter().enumerate() {
+            // Two of them for Miri, where each takes most of a minute.
+            if cfg!(miri) && (at == 0 || of != 2 * at) {
+                continue;
+            }
             let mut desk = Desk::with_clock(clock);
             assert_eq!(desk.pass(3), [false; 3], "{clock:?} {kind}");
             desk.click(kind, true);
@@ -376,11 +381,13 @@ fn a_clock_that_ticks_as_followed_work_ends_is_not_followed_from_then_on() {
 // What a clock did just before a click is not shown with what the click does.
 #[test]
 fn what_waits_to_be_shown_when_a_person_acts_is_not_followed() {
-    for clock in [Some(Begin::Sent), Some(Begin::Wrote)] {
+    // For Miri one clock and two kinds.
+    let (clocks, kinds) = if cfg!(miri) { (1, 2) } else { (2, 3) };
+    for clock in [Some(Begin::Sent), Some(Begin::Wrote)].into_iter().take(clocks) {
         let mut desk = Desk::with_clock(clock);
         desk.tree.scheduler().set_host(HostWake::new(|| {}, || Resumed::Queued));
         desk.pass(3);
-        for kind in ["Nothing", "Save", "Wrote"] {
+        for kind in ["Nothing", "Save", "Wrote"].into_iter().take(kinds) {
             desk.executor.advance(TICK);
             desk.click(kind, true);
             desk.pass(25);

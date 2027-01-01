@@ -800,7 +800,9 @@ fn a_word_at_the_windows_root_ends_before_a_node_shown_again_has_the_focus() {
             (Kind::Editor, Box::new(key), &["in", "key"], true),
             (Kind::Button, Box::new(key), &["in", "key"], true),
         ];
-        for (kind, say, then, reset) in says {
+        // Under Miri the last two for the second word.
+        let from = if cfg!(miri) && word.is_empty() { 4 } else { 0 };
+        for (kind, say, then, reset) in says.into_iter().skip(from) {
             let mut open = Open::new(kind);
             open.stage.borrow_mut().keeps = true;
             open.change(|stage| stage.place = Place::Nowhere);

@@ -83,6 +83,7 @@ fn text(tree: &ComponentTree, key: &str) -> String {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "it reads the tables of every language, for minutes there")]
 fn a_locale_switch_re_renders_only_the_components_that_show_messages() {
     let mut tree =
         ComponentTree::with_services(Shell, Services::default().with_catalogues(catalogues()));
@@ -107,6 +108,7 @@ fn a_locale_switch_re_renders_only_the_components_that_show_messages() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "it reads the tables of every language, for minutes there")]
 fn a_replaced_catalogue_reaches_the_running_application() {
     let services = Services::default().with_catalogues(catalogues());
     let mut app =
@@ -127,6 +129,7 @@ fn a_replaced_catalogue_reaches_the_running_application() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "it reads the tables of every language, for minutes there")]
 fn the_pseudo_locales_lengthen_the_source_text_and_one_mirrors() {
     let mut tree =
         ComponentTree::with_services(Shell, Services::default().with_catalogues(catalogues()));
@@ -157,6 +160,7 @@ impl Component for Thousands {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "it reads the tables of every language, for minutes there")]
 fn a_number_in_a_message_is_written_by_the_locale_service() {
     // L2-F15: the services' `LocaleService` writes the digits (the
     // invariant one groups by three), isolated from the text around them.

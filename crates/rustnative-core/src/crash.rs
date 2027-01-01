@@ -742,7 +742,7 @@ mod tests {
         let written = structure(&mixed).unwrap();
         assert_eq!(serde_json::from_str::<serde_json::Value>(&written).unwrap(), whole);
 
-        let levels = crate::Node::MAX_DEPTH * 100;
+        let levels = if cfg!(miri) { 40 } else { crate::Node::MAX_DEPTH * 100 };
         let deep = move || {
             let leaf = crate::Node::label("leaf", "x");
             let view = (1..levels).fold(leaf, |child, _| crate::Node::column("level", [child]));
@@ -763,7 +763,7 @@ mod tests {
             "within the interval"
         );
         let mut ids = std::collections::HashSet::new();
-        for _ in 0..KEPT_REPORTS + 8 {
+        for _ in 0..KEPT_REPORTS + if cfg!(miri) { 1 } else { 8 } {
             let path = capture.write("fatal", false, Some(|_: &Path| true), None, no_tree).unwrap();
             assert!(ids.insert(path.clone()), "two reports in one second keep their own names");
         }

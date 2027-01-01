@@ -391,7 +391,9 @@ mod tests {
 
     #[test]
     fn a_list_reads_back_as_it_was_built_at_every_length() {
-        for count in [0, 1, 15, 16, 17, 255, 256, 257, 4_097] {
+        // The last has one level of chunks more, and for Miri too many nodes.
+        let counts = [0, 1, 15, 16, 17, 255, 256, 257, 4_097];
+        for &count in &counts[..counts.len() - usize::from(cfg!(miri))] {
             let nodes = labels(count);
             let children = Children::from(nodes.clone());
             assert_eq!(children.len(), count);
@@ -413,16 +415,18 @@ mod tests {
 
     #[test]
     fn changing_one_child_of_a_shared_list_copies_a_path_and_shows_only_its_chunk() {
-        let before = Children::from(labels(10_000));
+        let (count, at) = if cfg!(miri) { (300, 123) } else { (10_000, 4_321) };
+        let key = format!("n{at}");
+        let before = Children::from(labels(count));
         let mut after = before.clone();
         let _before = crate::perf::take_visits();
-        *after.get_mut(4_321).unwrap() = Node::label("n4321", "y");
+        *after.get_mut(at).unwrap() = Node::label(key.clone(), "y");
         let copied = crate::perf::take_visits();
-        // A leaf and one chunk per branch level, not ten thousand nodes.
+        // A leaf and one chunk per branch level, not all the nodes.
         assert!(!cfg!(debug_assertions) || (copied > 0 && copied <= 4 * WIDTH), "{copied}");
-        assert_eq!(before[4_321], Node::label("n4321", "x"), "the shared list is unchanged");
+        assert_eq!(before[at], Node::label(key, "x"), "the shared list is unchanged");
         let changed = after.changed_from(&before, |_| {}).unwrap();
-        assert!(changed.contains(&4_321) && changed.len() <= WIDTH, "{changed:?}");
+        assert!(changed.contains(&at) && changed.len() <= WIDTH, "{changed:?}");
         assert_eq!(after.changed_from(&after.clone(), |_| {}), Some(Vec::new()));
         assert_eq!(Children::from(labels(3)).changed_from(&before, |_| {}), None);
     }

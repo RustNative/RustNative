@@ -173,7 +173,7 @@ mod tests {
         let base = std::path::Path::new("base");
         let alphabet = ['a', 'Z', '0', '.', '-', '_', '/', '\\', ':', ' ', '\u{e9}'];
         let mut seed = 0x2545_f491_u32;
-        for _ in 0..20_000 {
+        for _ in 0..if cfg!(miri) { 1_000 } else { 20_000 } {
             let length = 1 + (seed % 12) as usize;
             let id: String = (0..length)
                 .map(|_| {

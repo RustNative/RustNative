@@ -216,10 +216,9 @@ mod system {
             access.give(&file).unwrap();
             let new = file.metadata().unwrap();
             std::fs::remove_file(path).unwrap();
-            let want = if rustix::process::geteuid().is_root() {
-                (0o6664, 0, 0)
-            } else {
-                (0o644, rustix::process::geteuid().as_raw(), new.gid())
+            let want = match crate::fs::effective_user_id() {
+                0 => (0o6664, 0, 0),
+                user => (0o644, user, new.gid()),
             };
             assert_eq!((new.mode() & 0o7777, new.uid(), new.gid()), want);
         }
@@ -293,6 +292,10 @@ mod list {
         fn read(
             get: impl FnOnce(&mut [u8]) -> rustix::io::Result<usize>,
         ) -> io::Result<Option<Self>> {
+            // Miri does not know the call, and so no file has a list there.
+            if cfg!(miri) {
+                return Ok(None);
+            }
             let mut bytes = vec![0; MOST];
             match get(&mut bytes) {
                 Ok(length) => Self::parse(bytes.get(..length).unwrap_or_default())
@@ -327,6 +330,10 @@ mod list {
         /// Takes the list from `file` that its folder handed down. Its
         /// entries would come into force with the file's mode.
         pub(super) fn take_from(file: &File) -> io::Result<()> {
+            // Nor does Miri know this one.
+            if cfg!(miri) {
+                return Ok(());
+            }
             match fremovexattr(file, OF_THE_FILE) {
                 Ok(()) | Err(Errno::NODATA | Errno::OPNOTSUPP) => Ok(()),
                 Err(error) => Err(error.into()),

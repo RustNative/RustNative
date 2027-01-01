@@ -868,9 +868,10 @@ mod tests {
             assert_eq!(host.speak(), ["news"; LiveAnnouncements::TOGETHER]);
             steps
         };
-        let (few, many) = (steps(100), steps(1_000));
+        let rows = if cfg!(miri) { 10 } else { 100 };
+        let (few, many) = (steps(rows), steps(10 * rows));
         // An optimized build counts nothing.
-        assert!(!cfg!(debug_assertions) || few >= 100, "counted: {few}");
+        assert!(!cfg!(debug_assertions) || few >= rows, "counted: {few}");
         assert!(many <= few * 11, "ten times the regions: {few}, then {many}");
     }
 

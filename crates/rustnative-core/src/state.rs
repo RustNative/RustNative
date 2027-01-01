@@ -638,7 +638,7 @@ mod tests {
     // it, the store's allocation) until the inspector next listed them.
     #[test]
     fn the_inspector_registry_keeps_only_live_stores() {
-        for round in 0..10_000_u32 {
+        for round in 0..if cfg!(miri) { 200 } else { 10_000_u32 } {
             drop(Store::inspectable("passing", round));
         }
         let kept = Store::inspectable("kept", 1_u32);
@@ -651,9 +651,10 @@ mod tests {
     // a peak's room, and the dead stores filling it, for good.
     #[test]
     fn the_inspector_registry_gives_back_a_past_peak() {
-        let peak: Vec<_> = (0..10_000_u32).map(|n| Store::inspectable("peak", n)).collect();
-        drop(peak);
-        for round in 0..30_000_u32 {
+        let peak = if cfg!(miri) { 200 } else { 10_000_u32 };
+        let stores: Vec<_> = (0..peak).map(|n| Store::inspectable("peak", n)).collect();
+        drop(stores);
+        for round in 0..3 * peak {
             drop(Store::inspectable("passing", round));
         }
         let kept = Store::inspectable("kept", 1_u32);

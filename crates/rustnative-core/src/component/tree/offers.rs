@@ -139,8 +139,12 @@ mod tests {
         NodeId::from_key("it")
     }
 
+    fn shows(node: &Node) -> ComponentTree {
+        ComponentTree::new(One(node.clone()))
+    }
+
     fn could(node: &Node, event: &Event) -> bool {
-        ComponentTree::new(One(node.clone())).could_send(event)
+        shows(node).could_send(event)
     }
 
     fn day() -> CalendarDate {
@@ -208,8 +212,9 @@ mod tests {
     #[test]
     fn a_node_sends_what_is_of_its_kind_and_nothing_else() {
         for (node, own) in kinds() {
+            let tree = shows(&node);
             for event in &own {
-                assert!(could(&node, event), "{event:?} of {node:?}");
+                assert!(tree.could_send(event), "{event:?} of {node:?}");
             }
             for (_, others) in kinds() {
                 for event in others.iter().filter(|event| {
@@ -219,7 +224,7 @@ mod tests {
                     // Any node may take raw text: a label, a canvas, a row.
                     let raw = matches!(event, Event::Composition { .. });
                     assert_eq!(
-                        could(&node, event),
+                        tree.could_send(event),
                         raw && !node.is_text_control(),
                         "{event:?} of {node:?}"
                     );
@@ -261,15 +266,17 @@ mod tests {
 
     #[test]
     fn a_disabled_hidden_or_absent_node_sends_nothing_a_person_does() {
+        let other = shows(&Node::label("other", ""));
         for (node, own) in kinds() {
+            let dead = [node.clone().disabled(true), node.hidden(true)];
+            let dead = dead.map(|node| (shows(&node), node));
             for event in &own {
                 // Where a list was scrolled to is news, and it still has items.
                 let news = matches!(event, Event::VisibleRangeChanged { .. });
-                for node in [node.clone().disabled(true), node.clone().hidden(true)] {
-                    assert_eq!(could(&node, event), news, "{event:?} of {node:?}");
+                for (tree, node) in &dead {
+                    assert_eq!(tree.could_send(event), news, "{event:?} of {node:?}");
                 }
-                let other = Node::label("other", "");
-                assert!(!could(&other, event), "{event:?} of a node that is not there");
+                assert!(!other.could_send(event), "{event:?} of a node that is not there");
             }
         }
     }

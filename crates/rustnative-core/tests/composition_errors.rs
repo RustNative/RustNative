@@ -203,6 +203,8 @@ fn a_deferred_value_used_as_another_type_starts_afresh_and_is_reported() {
 // L3-F14: the loop stopped at its limit and said nothing.
 #[test]
 fn components_that_keep_invalidating_themselves_are_named() {
+    // More than one render goes over it.
+    let top = if cfg!(miri) { 140 } else { 1_000 };
     let store = Store::new("ticks", 0_u32);
     let ticking = store.clone();
     let mut tree = ComponentTree::new(Draw::<()>::with(&Log::default(), move |context| {
@@ -210,7 +212,7 @@ fn components_that_keep_invalidating_themselves_are_named() {
         let child = context.child_with_props("ticker", (), move |()| {
             Draw::<()>::with(&Log::default(), move |context| {
                 let ticks = context.select(&store, |ticks| *ticks);
-                if ticks < 1_000 {
+                if ticks < top {
                     store.set(ticks + 1);
                 }
                 Node::label("ticks", ticks.to_string())
@@ -222,12 +224,12 @@ fn components_that_keep_invalidating_themselves_are_named() {
         tree.last_render_error(),
         Some(&RenderError::Unsettled { components: vec!["main/ticker".into()] })
     );
-    assert!(store.get() < 1_000, "one render does not run until it settles");
+    assert!(store.get() < top, "one render does not run until it settles");
     // What was still stale is not lost: later renders go on from there.
-    for _ in 0..1_000 {
+    for _ in 0..if cfg!(miri) { 20 } else { top } {
         tree.render().ok();
     }
-    assert_eq!(store.get(), 1_000);
+    assert_eq!(store.get(), top);
     assert_eq!(tree.last_render_error(), None, "settled");
 }
 

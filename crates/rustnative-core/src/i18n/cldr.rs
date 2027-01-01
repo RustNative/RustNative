@@ -152,6 +152,7 @@ mod tests {
 
     // L2-F15, the web's half.
     #[test]
+    #[cfg_attr(miri, ignore = "it reads the tables of every language, for minutes there")]
     fn a_host_without_a_system_to_ask_writes_as_the_locale_does() {
         let date = Date { year: 2026, month: 9, day: 4 };
         let time = Time { hour: 19, minute: 5, second: 9 };

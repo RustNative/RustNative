@@ -860,6 +860,7 @@ mod layout_laws {
     /// `layout_ratio_1e4_1e3` — counted rather than timed, so the bound
     /// holds on any machine.
     #[test]
+    #[cfg_attr(miri, ignore = "it counts what a large tree costs, which is the same there")]
     fn ten_times_the_nodes_costs_at_most_twelve_times_the_measuring() {
         let budget = include_str!("../../../budgets/core.toml");
         let max: usize = budget
@@ -903,7 +904,7 @@ mod layout_laws {
                 let rects = LayoutEngine::new().layout(&snapshot, Size::new(800, 600));
                 assert!(rects.contains_key(&NodeId::from_key("leaf")));
                 assert!(matches!(
-                    TreeSnapshot::from_node(&nest(10_000)),
+                    TreeSnapshot::from_node(&nest(if cfg!(miri) { 200 } else { 10_000 })),
                     Err(rustnative_core::TreeError::TooDeep { .. })
                 ));
             })
@@ -1969,7 +1970,7 @@ mod moves {
     /// moves, each a native reorder; the siblings did not change order.
     #[test]
     fn removing_the_first_of_many_children_is_one_operation() {
-        let all: Vec<usize> = (0..1_000).collect();
+        let all: Vec<usize> = (0..if cfg!(miri) { 50 } else { 1_000 }).collect();
         let ops = diff(&labels(&all), &labels(&all[1..]));
         assert_eq!(ops.operations().len(), 1, "{} operations", ops.operations().len());
         assert!(matches!(ops.operations()[0], TreeOp::Remove(_)));

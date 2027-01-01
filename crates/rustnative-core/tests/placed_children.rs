@@ -421,11 +421,17 @@ fn a_form_rendered_alone_leaves_the_window_as_a_full_render_does() {
         Place::PassedAtFirst,
         Place::Framed,
     ];
+    // Under Miri two of them, which have nothing in common: each takes a minute.
+    let (mut at, every) = (0, if cfg!(miri) { 267 } else { 1 });
     let mut wrong = Vec::new();
     for changes in all {
         for set in sets {
             for place in places {
                 for styled in [false, true] {
+                    at += 1;
+                    if at % every != 0 {
+                        continue;
+                    }
                     let mut tree = window(changes, set, place, styled);
                     // The form twice, a card alone, both in one: each step
                     // after a full render and after one of the form.

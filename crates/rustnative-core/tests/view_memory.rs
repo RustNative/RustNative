@@ -134,7 +134,7 @@ fn a_mounted_tree_costs_at_most_the_budgeted_ratio_of_its_nodes() {
         [("runtime_bytes_ratio_plain_1e4", false), ("runtime_bytes_ratio_styled_1e4", true)]
             .into_iter()
             .filter_map(|(key, styled)| {
-                let (all, nodes) = bytes(10_000, styled);
+                let (all, nodes) = bytes(if cfg!(miri) { 50 } else { 10_000 }, styled);
                 let ratio = (all * 100).div_ceil(nodes);
                 let said =
                     format!("{key}: {all} bytes over {nodes}, {}.{:02}", ratio / 100, ratio % 100);

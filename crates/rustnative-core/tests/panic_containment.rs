@@ -1332,7 +1332,8 @@ fn note_kids(running: &mut Vec<Running>, contained: bool) {
 #[test]
 fn a_late_panic_belongs_to_the_failure_its_component_went_with_in_any_order() {
     let mut seen = [0, 0];
-    for seed in 1..=100_u64 {
+    let (rounds, often) = if cfg!(miri) { (1_u64, 0) } else { (100, 100) };
+    for seed in 1..=rounds {
         let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let mut below = |limit: usize| {
             state ^= state << 13;
@@ -1385,7 +1386,7 @@ fn a_late_panic_belongs_to_the_failure_its_component_went_with_in_any_order() {
         // Dropping the tree unmounts the rest.
         plan(|plan| plan.bad.clear());
     }
-    assert!(seen.iter().all(|count| *count > 100), "both happened often: {seen:?}");
+    assert!(seen.iter().all(|count| *count > often), "both happened often: {seen:?}");
 }
 
 // ---------------------------------------------------------------------

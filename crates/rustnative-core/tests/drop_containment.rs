@@ -798,6 +798,7 @@ fn updates_a_store_gives_up_do_not_end_the_process() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "what the second payload's drop panics with is leaked on purpose")]
 fn a_panic_whose_payload_panics_is_contained() {
     #[derive(Default)]
     struct Throws;
@@ -909,6 +910,7 @@ fn work_held_in_two_halves_that_both_panic_does_not_end_the_process() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "what the second payload's drop panics with is leaked on purpose")]
 fn results_still_waiting_as_the_tree_goes_are_dropped_without_a_panic() {
     #[derive(Default)]
     struct Ended {
@@ -1205,14 +1207,14 @@ fn tree_on_falls(root: Keyed) -> ComponentTree {
 #[test]
 fn an_executor_that_panics_as_a_failed_tree_goes_does_not_end_the_process() {
     alone("an_executor_that_panics_as_a_failed_tree_goes_does_not_end_the_process", || {
-        for page in 0..200 {
+        for page in 0..if cfg!(miri) { 10 } else { 200 } {
             arm("render", "keyed");
             let out = escaped(|| tree_on_falls(Keyed(page)));
             assert_eq!(out.as_deref(), Some("the render of keyed failed on purpose"));
             assert_eq!(logged(TELLING), 1);
         }
         // What comes after that call was done as well: the keys of the failed
-        // renders are swept.
+        // renders are swept. Too few came for that under Miri.
         assert!(NodeId::interned_keys() < 4_096 + 100, "{} keys", NodeId::interned_keys());
     });
 }
@@ -1245,6 +1247,7 @@ impl Drop for Again {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "a hundred thousand rounds are what it is about")]
 fn drops_that_start_tasks_for_ever_do_not_hold_up_a_tree_that_goes() {
     alone("drops_that_start_tasks_for_ever_do_not_hold_up_a_tree_that_goes", || {
         let executor = ManualExecutor::new();

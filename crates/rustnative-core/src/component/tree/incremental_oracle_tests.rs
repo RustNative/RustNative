@@ -567,6 +567,22 @@ fn hand_on(
     Some(path.clone())
 }
 
+/// Under Miri, which takes seconds for a tree, without the kept seeds: they
+/// are there for what comes out, and every other run has them.
+fn config() -> ProptestConfig {
+    let mut config = ProptestConfig::default();
+    if cfg!(miri) {
+        config.failure_persistence = None;
+    }
+    config
+}
+
+/// How many trees are asked where what came first was chance.
+const TREES: usize = if cfg!(miri) { 1 } else { 32 };
+
+/// How many levels a drawn tree has, and one more than the most edits of it.
+const DRAWN: (u32, usize) = if cfg!(miri) { (1, 4) } else { (3, 12) };
+
 /// Makes the tree, then each edit, and checks the live tree after each.
 fn walks_equal_a_full_render(
     tree: Vec<(String, Spec)>,
@@ -642,13 +658,13 @@ fn walks_equal_a_full_render(
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 128, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: 128, ..config() })]
 
     #[test]
     fn incremental_runtime_walks_equal_a_full_render(
-        tree in specs("r".to_owned(), 3, 3),
+        tree in specs("r".to_owned(), DRAWN.0, 3),
         declarers in proptest::collection::vec((any::<usize>(), any::<bool>()), 3),
-        edits in proptest::collection::vec((any::<u8>(), any::<usize>(), any::<usize>(), any::<bool>()), 1..12),
+        edits in proptest::collection::vec((any::<u8>(), any::<usize>(), any::<usize>(), any::<bool>()), 1..DRAWN.1),
         // Of each edit: the component that panics in the render after it.
         fails in proptest::collection::vec(proptest::option::of(any::<usize>()), 12),
     ) {
@@ -660,9 +676,9 @@ proptest! {
     /// were kept for.
     #[test]
     fn what_parents_set_on_their_children_equals_a_full_render(
-        tree in specs("r".to_owned(), 3, 3),
+        tree in specs("r".to_owned(), DRAWN.0, 3),
         declarers in proptest::collection::vec((any::<usize>(), any::<bool>()), 3),
-        edits in proptest::collection::vec((any::<u8>(), any::<usize>(), any::<usize>(), any::<bool>()), 1..12),
+        edits in proptest::collection::vec((any::<u8>(), any::<usize>(), any::<usize>(), any::<bool>()), 1..DRAWN.1),
         // Of each edit: the component that panics in the render after it.
         fails in proptest::collection::vec(proptest::option::of(any::<usize>()), 12),
         sets in proptest::collection::vec(
@@ -677,9 +693,9 @@ proptest! {
     /// given it leaves it out for a while or shows it in another place.
     #[test]
     fn what_goes_through_several_hands_equals_a_full_render(
-        tree in specs("r".to_owned(), 2, 5),
+        tree in specs("r".to_owned(), DRAWN.0.min(2), 5),
         declarers in proptest::collection::vec((any::<usize>(), any::<bool>()), 3),
-        edits in proptest::collection::vec((any::<u8>(), any::<usize>(), any::<usize>(), any::<bool>()), 1..12),
+        edits in proptest::collection::vec((any::<u8>(), any::<usize>(), any::<usize>(), any::<bool>()), 1..if cfg!(miri) { 3 } else { 12 }),
         fails in proptest::collection::vec(proptest::option::of(any::<usize>()), 12),
         sets in proptest::collection::vec(
             (proptest::option::of(0..12usize), any::<usize>(), any::<usize>()),
@@ -687,7 +703,7 @@ proptest! {
         ),
         hands in proptest::collection::vec(
             (proptest::option::of(0..12usize), any::<usize>(), any::<usize>()),
-            4..16,
+            4..if cfg!(miri) { 8 } else { 16 },
         ),
     ) {
         walks_equal_a_full_render(tree, declarers, edits, fails, (&sets, &hands))?;
@@ -709,7 +725,7 @@ fn takes(way: u8, children: Vec<Slot>) -> Spec {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 128, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: 128, ..config() })]
 
     /// The same for one shape: a page that hands its first child's output from
     /// one to the next, each of which leaves it out, passes it on as its own
@@ -720,7 +736,7 @@ proptest! {
         further in 0..3usize,
         ways in proptest::collection::vec(any::<u8>(), 3),
         below in proptest::collection::vec(any::<bool>(), 3),
-        steps in proptest::collection::vec((0..4usize, any::<u8>(), proptest::option::weighted(0.1, 0..4usize)), 3..10),
+        steps in proptest::collection::vec((0..4usize, any::<u8>(), proptest::option::weighted(0.1, 0..4usize)), if cfg!(miri) { 1..3 } else { 3..10 }),
     ) {
         let slots = |count: usize| {
             (0..count).map(|at| Slot { key: format!("k{at}"), ..Slot::default() }).collect::<Vec<_>>()
@@ -892,7 +908,7 @@ fn a_component_that_hid_what_it_shows_is_seen_when_it_hides_it_no_longer() {
 #[test]
 fn what_went_through_two_hands_is_as_new_as_it_is_when_the_outer_renders() {
     let child = |key: &str| Slot { key: key.to_owned(), ..Slot::default() };
-    for _ in 0..32 {
+    for _ in 0..TREES {
         let mut specs = HashMap::new();
         let children = vec![child("leaf"), child("inner"), child("outer")];
         let root = Spec { hands: true, further: 1, children, ..Spec::default() };
@@ -922,7 +938,7 @@ fn what_was_left_out_for_a_while_is_as_new_as_it_is_when_it_is_shown_again() {
         Spec { hands: true, further: 1, buttons, children, ..Spec::default() }
     };
     for by in ["r/outer", "r/inner"] {
-        for _ in 0..32 {
+        for _ in 0..TREES {
             let mut specs = HashMap::new();
             specs.insert("r".to_owned(), root(0));
             install(specs.clone());
@@ -986,7 +1002,7 @@ fn what_got_another_root_while_it_was_left_out_is_as_new_when_it_is_shown() {
     let passes = |passes| Spec { passes, disabled: passes, styled: true, ..Spec::default() };
     let buttons = |buttons| Spec { buttons, ..Spec::default() };
     for first in [false, true] {
-        for _ in 0..32 {
+        for _ in 0..TREES {
             let children = vec![child("leaf"), child("inner"), child("middle"), child("outer")];
             let root = Spec { hands: true, further: 2, children, ..Spec::default() };
             let mut specs = HashMap::new();
@@ -1127,23 +1143,33 @@ fn what_a_card_shows_is_as_dead_as_what_its_parent_stands_in_that_shows_nothing_
     };
     let passes = Spec { passes: true, ..Spec::default() };
     let own = Spec { buttons: 1, ..Spec::default() };
+    // Under Miri one change in each that it may stand in.
+    let all = !cfg!(miri);
     for (hidden, disabled) in [(false, false), (false, true), (true, false)] {
         for [first, then] in [[&passes, &own], [&own, &passes]] {
             let children = vec![child("leaf"), Slot { hidden, disabled, ..child("p") }];
             let screen = Spec { hands: true, children, ..Spec::default() };
-            each_step_is_as_a_fresh_tree_has_it(
-                &[("r", screen.clone()), ("r/p", shows("c")), ("r/p/c", first.clone())],
-                [("r/p/c", then.clone()), ("r/p/c", first.clone()), ("r/p/c", then.clone())],
-            );
-            each_step_is_as_a_fresh_tree_has_it(
-                &[
-                    ("r", screen),
-                    ("r/p", shows("q")),
-                    ("r/p/q", shows("c")),
-                    ("r/p/q/c", first.clone()),
-                ],
-                [("r/p/q/c", then.clone()), ("r/p/q/c", first.clone()), ("r/p/q/c", then.clone())],
-            );
+            if all || (first.passes && hidden) {
+                each_step_is_as_a_fresh_tree_has_it(
+                    &[("r", screen.clone()), ("r/p", shows("c")), ("r/p/c", first.clone())],
+                    [("r/p/c", then.clone()), ("r/p/c", first.clone()), ("r/p/c", then.clone())],
+                );
+            }
+            if all || (!first.passes && !hidden) {
+                each_step_is_as_a_fresh_tree_has_it(
+                    &[
+                        ("r", screen),
+                        ("r/p", shows("q")),
+                        ("r/p/q", shows("c")),
+                        ("r/p/q/c", first.clone()),
+                    ],
+                    [
+                        ("r/p/q/c", then.clone()),
+                        ("r/p/q/c", first.clone()),
+                        ("r/p/q/c", then.clone()),
+                    ],
+                );
+            }
         }
     }
 }
@@ -1243,9 +1269,11 @@ fn those_at_one_place_are_in_the_order_of_a_fresh_tree() {
         says(Spec { leaves_out: true, ..Spec::default() }),
     ];
     let around = [("r/p", shows("q")), ("r/p/q", shows("c"))];
+    // Under Miri one change at each place, each time another.
+    let pairs = |outer, first, then| !cfg!(miri) || (first == outer && then == (first + 1) % 3);
     for (outer, card) in ["r/p", "r/p/q", "r/p/q/c"].into_iter().enumerate() {
-        for first in &kinds {
-            for then in &kinds {
+        for (at, first) in kinds.iter().enumerate() {
+            for (_, then) in kinds.iter().enumerate().filter(|(then, _)| pairs(outer, at, *then)) {
                 let children = ["leaf", "p", "x"].map(child).to_vec();
                 let screen = says(Spec { hands: true, children, ..Spec::default() });
                 let mut specs = vec![("r", screen), ("r/leaf", own.clone()), ("r/x", own.clone())];

@@ -540,7 +540,11 @@ pub fn retry_sharing<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Res
 #[cfg(not(windows))]
 fn sync_rename(_file: std::fs::File, directory: &Path, _: &Path) -> io::Result<()> {
     if cfg!(unix) {
-        std::fs::File::open(directory)?.sync_all()?;
+        let opened = std::fs::File::open(directory)?;
+        // Miri knows this call for files alone. The note says where it is.
+        if !cfg!(miri) {
+            opened.sync_all()?;
+        }
         note("flush", directory);
     }
     Ok(())
@@ -646,6 +650,12 @@ fn shared_fallback(name: &str) -> PathBuf {
 
 #[cfg(unix)]
 fn effective_user_id() -> u32 {
+    // Miri answers 1000 to everybody, but says truly whose a file is: on a
+    // machine where the user is another, every private folder was refused.
+    #[cfg(miri)]
+    if let Ok(process) = std::fs::metadata("/proc/self") {
+        return std::os::unix::fs::MetadataExt::uid(&process);
+    }
     rustix::process::geteuid().as_raw()
 }
 

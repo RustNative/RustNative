@@ -72,7 +72,7 @@ fn serve() {
 fn rendering_the_same_page_again_interns_no_new_keys() {
     serve();
     let after_first = NodeId::interned_keys();
-    for _ in 0..10_000 {
+    for _ in 0..if cfg!(miri) { 10 } else { 10_000 } {
         serve();
     }
     assert_eq!(NodeId::interned_keys(), after_first);

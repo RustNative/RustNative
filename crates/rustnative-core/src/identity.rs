@@ -155,7 +155,12 @@ struct KeyEntry {
 
 /// The table never sweeps below this many keys: a sweep costs the table,
 /// and a small table costs nothing to keep.
-const SWEEP_FLOOR: usize = 4096;
+#[cfg(not(miri))]
+pub(crate) const SWEEP_FLOOR: usize = 4096;
+/// Under Miri it sweeps earlier than in a product, so that its tests see
+/// many sweeps with few keys: a sweep is where a key in use could go.
+#[cfg(miri)]
+pub(crate) const SWEEP_FLOOR: usize = 256;
 
 impl KeyInterner {
     fn new() -> Self {
@@ -715,7 +720,7 @@ mod tests {
         // design makes *structurally impossible* rather than merely
         // unlikely."
         let mut seen = std::collections::HashSet::new();
-        for i in 0..10_000u32 {
+        for i in 0..if cfg!(miri) { 1_000 } else { 10_000u32 } {
             let key = format!("node-{i}");
             let id = NodeId::from_key(&key);
             assert!(seen.insert(id), "key {key:?} collided with a previously interned key");
@@ -775,7 +780,7 @@ mod tests {
     fn the_key_table_stays_bounded_while_every_frame_has_new_keys() {
         let mut tree = crate::ComponentTree::new(<Churn as crate::component::Component>::new(()));
         let title = NodeId::from_key("title");
-        for _ in 0..20_000 {
+        for _ in 0..if cfg!(miri) { 50 } else { 20_000 } {
             tree.dispatch(crate::Event::Click { target: title });
         }
         // 17 keys a frame for 20 000 frames would be 340 000.
@@ -791,6 +796,9 @@ mod tests {
         assert_eq!(NodeId::lookup_key("item-5-3"), None);
         drop(tree);
     }
+
+    /// Frames enough for many sweeps.
+    const FRAMES: u32 = if cfg!(miri) { 40 } else { 2_000 };
 
     /// Runs `churn` frames of [`Churn`] on a fresh tree: enough new
     /// rendered keys for many sweeps.
@@ -808,7 +816,7 @@ mod tests {
     #[test]
     fn a_menu_item_keeps_its_identity_while_rendered_keys_churn() {
         let quit = crate::MenuItem::action("file.quit", "Quit");
-        churn(2_000);
+        churn(FRAMES);
         assert_eq!(quit.id(), NodeId::from_key("file.quit"));
         assert_eq!(quit.id().local_key().as_deref(), Some("file.quit"));
     }
@@ -817,7 +825,7 @@ mod tests {
     fn a_prebuilt_node_keeps_its_identity_while_rendered_keys_churn() {
         let later = crate::Node::label("later", "Shown later");
         let first = NodeId::from_key("item-0-0");
-        churn(2_000);
+        churn(FRAMES);
         assert_eq!(later.id(), NodeId::from_key("later"));
         // Asked for outside a render, so kept although only renders mount it.
         assert_eq!(first, NodeId::from_key("item-0-0"));
@@ -832,7 +840,7 @@ mod tests {
         };
         let asked = NodeId::from_key("rendered-then-asked");
         assert_eq!(rendered, asked);
-        churn(2_000);
+        churn(FRAMES);
         assert_eq!(NodeId::lookup_key("rendered-then-asked"), Some(asked));
     }
 
@@ -846,7 +854,7 @@ mod tests {
             NodeId::from_key("palette.copy")
         };
         let made_outside = NodeId::from_key("palette.paste");
-        churn(2_000);
+        churn(FRAMES);
         assert_eq!(NodeId::lookup_key("palette.copy"), None, "documented on `from_key`");
         assert!(!made_in_render.is_key("palette.copy"));
         assert_eq!(NodeId::lookup_key("palette.paste"), Some(made_outside));
@@ -883,7 +891,7 @@ mod tests {
     #[test]
     fn looking_keys_up_never_grows_the_table() {
         let before = NodeId::interned_keys();
-        for n in 0..50_000 {
+        for n in 0..if cfg!(miri) { 500 } else { 50_000 } {
             assert_eq!(NodeId::lookup_key(&format!("nobody-{n}")), None);
             assert!(!NodeId::from_key("title").is_key(&format!("nobody-{n}")));
         }
@@ -910,7 +918,7 @@ mod tests {
     fn a_sweep_gives_back_the_capacity_of_a_past_peak() {
         let mut interner = KeyInterner::new();
         interner.rendering = 1;
-        for n in 0..100_000 {
+        for n in 0..if cfg!(miri) { 3_000 } else { 100_000 } {
             interner.intern(&format!("peak-{n}"));
         }
         interner.commit();

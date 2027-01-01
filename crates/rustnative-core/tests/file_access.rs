@@ -243,6 +243,7 @@ mod linux {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "it is about access lists, which Miri does not know")]
     fn a_replaced_file_keeps_its_access_list() {
         let folder = Folder::new("list");
         let path = folder.file("file");
@@ -260,6 +261,7 @@ mod linux {
     /// The folder lets `SOMEBODY` read what is made in it, but not this
     /// file, which was made before that or had it taken away.
     #[test]
+    #[cfg_attr(miri, ignore = "it is about access lists, which Miri does not know")]
     fn a_folders_default_list_does_not_open_a_replaced_file() {
         let folder = Folder::new("default");
         let path = folder.file("file");
@@ -275,6 +277,7 @@ mod linux {
 
     /// With and without an entry of somebody's own.
     #[test]
+    #[cfg_attr(miri, ignore = "it is about access lists, which Miri does not know")]
     fn a_new_file_gets_what_the_folder_hands_down() {
         let folder = Folder::new("new");
         let closed = list(&[(0x01, 7, NOBODY), (0x04, 0, NOBODY), (0x20, 0, NOBODY)]);
@@ -288,6 +291,7 @@ mod linux {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot tell a person's groups")]
     fn a_replaced_file_keeps_its_group() {
         let folder = Folder::new("group");
         let path = folder.file("file");

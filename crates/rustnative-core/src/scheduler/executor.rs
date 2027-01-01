@@ -35,7 +35,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-#[cfg(feature = "threads")]
+#[cfg(all(feature = "threads", not(miri)))]
 use std::sync::OnceLock;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -206,6 +206,13 @@ struct RuntimeOwner(Option<tokio::runtime::Runtime>);
 impl Drop for RuntimeOwner {
     fn drop(&mut self) {
         if let Some(runtime) = self.0.take() {
+            // Miri fails a test whose threads are still there as it ends, so
+            // it waits for them. It does not see what they would do after
+            // this, nor a race of theirs with what comes next.
+            #[cfg(miri)]
+            if tokio::runtime::Handle::try_current().is_err() {
+                return runtime.shutdown_timeout(Duration::from_secs(60));
+            }
             runtime.shutdown_background();
         }
     }
@@ -296,9 +303,26 @@ impl TokioExecutor {
     /// `rustnative-core` has always defaulted to; what changed is that it is
     /// now an opt-in default behind [`Executor`] rather than the only
     /// executor `Scheduler` could ever use.
+    #[cfg(not(miri))]
     pub fn shared() -> Arc<Self> {
         static SHARED: OnceLock<Arc<TokioExecutor>> = OnceLock::new();
         Arc::clone(SHARED.get_or_init(|| Arc::new(Self::dedicated(2))))
+    }
+
+    /// The same under Miri, but that the last user ends it. Miri fails a
+    /// test whose threads are still there as it ends, and the flag against
+    /// that turns its search for leaks off too. What it costs: it is one
+    /// runtime for the process only while somebody has it, and who comes
+    /// after that gets a new one. Work that would go on is dropped with it.
+    #[cfg(miri)]
+    pub fn shared() -> Arc<Self> {
+        static SHARED: Lock<std::sync::Weak<TokioExecutor>> = Lock::new(std::sync::Weak::new());
+        let mut shared = SHARED.lock();
+        shared.upgrade().unwrap_or_else(|| {
+            let new = Arc::new(Self::dedicated(2));
+            *shared = Arc::downgrade(&new);
+            new
+        })
     }
 }
 
@@ -813,6 +837,7 @@ mod tests {
     // 16 ms ticker advanced by a day takes 5.4 million). A 1 ms ticker past
     // a million ticks shows it at the least cost.
     #[test]
+    #[cfg_attr(miri, ignore = "a million steps are what it is about")]
     fn a_ticker_past_a_million_steps_is_finite() {
         let executor = ManualExecutor::new();
         let ticks = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -919,7 +944,8 @@ mod tests {
     fn manual_delays_keep_one_entry_and_disarm_when_dropped() {
         let executor = ManualExecutor::new();
         let mut handles = Vec::new();
-        for _ in 0..1_000 {
+        let delays = if cfg!(miri) { 50 } else { 1_000 };
+        for _ in 0..delays {
             let mut delay = Executor::sleep(&executor, Duration::from_secs(60));
             let mut polls = 0;
             handles.push(executor.spawn(Box::pin(std::future::poll_fn(move |cx| {
@@ -931,7 +957,7 @@ mod tests {
             }))));
         }
         executor.run_until_stalled();
-        assert_eq!(executor.armed_timer_count(), 1_000, "polled three times, armed once");
+        assert_eq!(executor.armed_timer_count(), delays, "polled three times, armed once");
         for handle in &handles {
             handle.abort();
         }
@@ -941,6 +967,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "a million passes are what it is about")]
     fn manual_executor_reports_a_task_that_wakes_itself_forever() {
         let executor = ManualExecutor::new();
         executor.spawn(Box::pin(std::future::poll_fn(|cx| {

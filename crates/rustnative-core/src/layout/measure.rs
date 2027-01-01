@@ -214,7 +214,7 @@ mod tests {
     #[test]
     fn measurement_never_panics_on_pathologically_large_input() {
         let measurer = DefaultIntrinsicMeasurer;
-        let huge_text = "x".repeat(1_000_000);
+        let huge_text = "x".repeat(if cfg!(miri) { 2_000 } else { 1_000_000 });
         let size = measurer.measure(NodeKind::Label, Some(&huge_text), Some(i32::MAX));
         assert!(size.width > 0);
         assert!(size.height > 0);

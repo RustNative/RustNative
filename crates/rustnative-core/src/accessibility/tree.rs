@@ -677,8 +677,9 @@ mod tests {
     // both.
     #[test]
     fn a_first_projection_visits_each_node_a_few_times_however_wide_or_deep() {
-        let wide = Node::column("wide", (0..400).map(|n| Node::label(format!("l{n}"), "x")));
-        let deep = (0..120).fold(Node::label("leaf", "x"), |inside, n| {
+        let (width, depth) = if cfg!(miri) { (60, 30) } else { (400, 120) };
+        let wide = Node::column("wide", (0..width).map(|n| Node::label(format!("l{n}"), "x")));
+        let deep = (0..depth).fold(Node::label("leaf", "x"), |inside, n| {
             let group = AccessibilityInfo::new(AccessibilityRole::Group);
             Node::column(format!("c{n}"), [inside]).with_accessibility(group)
         });
@@ -703,7 +704,7 @@ mod tests {
         let first = snapshot.update(&list(1), None).unwrap();
         let mut tree = AccessibilityTree::default();
         tree.update(&snapshot, &first);
-        let diff = snapshot.update(&list(400), None).unwrap();
+        let diff = snapshot.update(&list(if cfg!(miri) { 60 } else { 400 }), None).unwrap();
         let _earlier = crate::perf::take_visits();
         tree.update(&snapshot, &diff);
         let visits = crate::perf::take_visits();
@@ -715,7 +716,7 @@ mod tests {
     // 10,000 took a hundred million steps, none of them counted.
     #[test]
     fn rows_taken_out_or_shuffled_visit_each_node_a_few_times() {
-        const ROWS: usize = 2_000;
+        const ROWS: usize = if cfg!(miri) { 100 } else { 2_000 };
         let list = |rows: Vec<usize>| {
             Node::column("list", rows.into_iter().map(|n| Node::label(format!("l{n}"), "x")))
         };
@@ -780,13 +781,14 @@ mod tests {
     #[test]
     fn an_updated_projection_is_the_one_made_from_nothing() {
         let mut seed = 0x51c0_a11e;
-        for _ in 0..40 {
+        let (trees, steps) = if cfg!(miri) { (3, 12) } else { (40, 30) };
+        for _ in 0..trees {
             let mut next_key = 1;
             let mut placed =
                 vec![Placed { key: 0, parent: 0, exposed: true, hidden: false, text: 0 }];
             let mut snapshot = TreeSnapshot::default();
             let mut tree = AccessibilityTree::default();
-            for step in 0..30 {
+            for step in 0..steps {
                 for _ in 0..=below(4, &mut seed) {
                     let at = below(placed.len(), &mut seed);
                     match below(8, &mut seed) {

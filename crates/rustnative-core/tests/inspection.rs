@@ -10,6 +10,7 @@
     reason = "helper functions in an integration test are test code too: a failed expectation is the test failing"
 )]
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use rustnative_core::inspect::{
@@ -279,25 +280,31 @@ fn style_is_explained_by_precedence_level() {
 // a padding of -4px on a node that has none.
 #[test]
 fn an_explained_style_shows_the_value_the_node_has() {
+    // A set takes what lives for good, and here it is still known at the end.
+    static DECLARED: OnceLock<Vec<[ConditionalDeclaration; 1]>> = OnceLock::new();
     let theme = Theme::default()
         .with_token("back", StyleValue::Computed(Length::Px(Fixed::from_int(-4))))
         .with_token("edge", StyleValue::Length(Length::Px(Fixed::from_int(4))));
     let scaled = |by| StyleValue::Scaled("edge".into(), Fixed::from_int(by));
     let literal = StyleValue::Length(Length::Px(Fixed::from_int(-4)));
-    for (property, value, resolved, applies) in [
+    let cases = [
         (StyleProperty::PaddingTop, StyleValue::Token("back".into()), "0px", true),
         (StyleProperty::PaddingTop, scaled(-1), "0px", true),
         (StyleProperty::PaddingTop, scaled(2), "8px", true),
         (StyleProperty::MarginTop, scaled(-1), "-4px", true),
         // Ignored, as a browser ignores it, and said to be.
         (StyleProperty::PaddingTop, literal, "", false),
-    ] {
-        println!("{property}: {value}");
-        let declaration = ConditionalDeclaration {
-            condition: Condition::default(),
-            declaration: Declaration { property, value },
+    ];
+    let declared = DECLARED.get_or_init(|| {
+        let declaration = |(property, value, ..): &(StyleProperty, StyleValue, _, _)| {
+            let declaration = Declaration { property: *property, value: value.clone() };
+            [ConditionalDeclaration { condition: Condition::default(), declaration }]
         };
-        let declarations = DeclarationSet::from_static(vec![declaration].leak());
+        cases.iter().map(declaration).collect()
+    });
+    for ((property, value, resolved, applies), declared) in cases.into_iter().zip(declared) {
+        println!("{property}: {value}");
+        let declarations = DeclarationSet::from_static(declared);
         let heading = Node::label("heading", "Settings").with_declarations(declarations);
         let mut app = Application::new(Show(heading), Window::new("Show", Size::new(400, 300)));
         app.set_theme(theme.clone());

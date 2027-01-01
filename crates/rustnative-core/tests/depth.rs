@@ -20,6 +20,9 @@ use rustnative_core::{
 
 const ONE_MIB: usize = 1024 * 1024;
 
+/// A tree far too deep. Miri has no stack that ends, and time for no more.
+const FAR_TOO_DEEP: usize = if cfg!(miri) { 2 * Node::MAX_DEPTH } else { 10_000 };
+
 /// Columns nested `depth` deep (the root is depth 1), built without
 /// recursion.
 fn chain(depth: usize) -> Node {
@@ -68,14 +71,14 @@ impl Component for Deep {
 #[test]
 fn a_tree_ten_thousand_deep_is_refused_on_a_one_mib_stack() {
     on_one_mib(|| {
-        let tree = chain(10_000);
+        let tree = chain(FAR_TOO_DEEP);
         assert_eq!(
             TreeSnapshot::from_node(&tree),
             Err(TreeError::TooDeep { limit: Node::MAX_DEPTH })
         );
         drop(tree);
 
-        let mut components = ComponentTree::new(Deep::new(10_000));
+        let mut components = ComponentTree::new(Deep::new(FAR_TOO_DEEP));
         let error = components.render().expect_err("too deep to render");
         assert!(matches!(error, RenderError::TooDeep { limit: Node::MAX_DEPTH, .. }), "{error:?}");
         // What is kept is the tree cut at the limit, still on screen.
@@ -292,8 +295,9 @@ fn as_many_as_fit(way: Way) -> usize {
 /// debug build, which has to be of `least` components.
 fn the_longest_chain_runs_every_pass(way: Way, least: usize) {
     on_one_mib(move || {
-        let fit = as_many_as_fit(way);
-        assert!(fit >= least, "{fit} components, one in the other, use up the stack");
+        // Under Miri no stack ends, and a component costs much: a few then.
+        let fit = if cfg!(miri) { 6 } else { as_many_as_fit(way) };
+        assert!(cfg!(miri) || fit >= least, "{fit} components, one in the other, use up the stack");
         every_pass_over((Some(fit - 1), way));
     });
 }
@@ -356,6 +360,7 @@ fn a_component_that_nests_itself_takes_as_much_stack_wherever_it_is() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "no stack ends there, and the 128 levels it is cut at take minutes")]
 fn a_component_that_nests_itself_is_cut_before_the_stack_ends() {
     for way in [Way::Bare, Way::Boxed, Way::Guarded] {
         on_one_mib(move || {
@@ -365,10 +370,11 @@ fn a_component_that_nests_itself_is_cut_before_the_stack_ends() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "no stack ends there, and the 128 levels it is cut at take minutes")]
 fn a_long_chain_of_components_is_cut_before_the_stack_ends() {
     for way in [Way::Bare, Way::Boxed, Way::Guarded] {
         on_one_mib(move || {
-            assert!(a_chain_is_cut((Some(10_000), way)) <= Node::MAX_DEPTH);
+            assert!(a_chain_is_cut((Some(FAR_TOO_DEEP), way)) <= Node::MAX_DEPTH);
         });
     }
 }

@@ -322,6 +322,8 @@ mod tests {
         executor.run_ready();
         assert_eq!(wakes.load(Ordering::SeqCst), 2, "a re-poll of an armed delay does not");
         assert_eq!(executor.next_deadline(), Some(Duration::from_secs(1)));
+        // The task waits for a delay, which holds the executor that holds it.
+        executor.shutdown();
     }
 
     #[test]
@@ -388,7 +390,8 @@ mod tests {
         let clock = ManualClock::new();
         let executor = HostExecutor::new(Arc::new(clock.clone()));
         let mut handles = Vec::new();
-        for _ in 0..100_000 {
+        let delays = if cfg!(miri) { 50 } else { 100_000 };
+        for _ in 0..delays {
             let mut delay = executor.sleep(Duration::from_secs(3600));
             let mut polls = 0;
             handles.push(executor.spawn(Box::pin(std::future::poll_fn(move |cx| {
@@ -401,7 +404,7 @@ mod tests {
         }
         executor.run_ready();
         executor.run_ready();
-        assert_eq!(executor.armed_timer_count(), 100_000, "one entry per delay, polled twice");
+        assert_eq!(executor.armed_timer_count(), delays, "one entry per delay, polled twice");
         for handle in &handles {
             handle.abort();
         }

@@ -2677,13 +2677,14 @@ mod tests {
     // pass over a column too low for it.
     #[test]
     fn an_edit_in_a_column_too_low_for_it_measures_nothing_beside_it() {
+        let groups = if cfg!(miri) { 10 } else { 100 };
         let view = |more: bool| {
             let group = |n: usize| {
                 let labels = (0..10).map(|i| Node::label(format!("{n}-{i}"), "text"));
                 let extra = (more && n == 0).then(|| Node::label("extra", "extra"));
                 Node::column(format!("group-{n}"), labels.chain(extra))
             };
-            Node::column("root", (0..100).map(group))
+            Node::column("root", (0..groups).map(group))
         };
         let engine = LayoutEngine::new();
         let mut cache = LayoutCache::default();
@@ -2694,7 +2695,7 @@ mod tests {
         let diff = snapshot.update(&view(true), None).unwrap();
         cache.absorb(&snapshot, &diff);
         let known = cache.sizes.0.values().filter(|sizes| sizes.least_heights.0[0].is_some());
-        assert_eq!(known.count(), 99, "of every group but the one edited");
+        assert_eq!(known.count(), groups - 1, "of every group but the one edited");
     }
 
     // A2 (U38): a row's children kept their natural widths whatever the row
@@ -2866,7 +2867,7 @@ mod tests {
             squeezed(&"word ".repeat(words), &glyphs);
             glyphs.calls.get()
         };
-        assert_eq!(calls(500), calls(2));
+        assert_eq!(calls(if cfg!(miri) { 20 } else { 500 }), calls(2));
     }
 
     // U51c review 7: a control was measured in the default font and drawn in

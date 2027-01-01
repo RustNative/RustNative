@@ -88,8 +88,8 @@ struct List {
 }
 
 /// As many keys as [`List`] makes at a click, and clicks enough for a sweep.
-const ROWS: usize = 300;
-const CLICKS: usize = 40;
+const ROWS: usize = if cfg!(miri) { 50 } else { 300 };
+const CLICKS: usize = if cfg!(miri) { 6 } else { 40 };
 
 impl Component for List {
     type Props = bool;
@@ -199,14 +199,16 @@ fn carried(tree: &ComponentTree) -> Vec<(NodeId, String)> {
 /// A chart beside a long list: at the 13th click its element had lost its key.
 #[test]
 fn what_a_node_carries_keeps_its_key_while_other_keys_come_and_go() {
-    for (shows, count) in [
+    let all = [
         (Shows::Chart, 2),
+        (Shows::Arrived, 1),
+        (Shows::Labelled, 1),
         (Shows::Charts, 4),
         (Shows::SetByThePage, 2),
         (Shows::Shared, 1),
-        (Shows::Arrived, 1),
-        (Shows::Labelled, 1),
-    ] {
+    ];
+    // Under Miri one for each way to carry a key.
+    for (shows, count) in all.into_iter().take(if cfg!(miri) { 3 } else { 6 }) {
         let mut tree = ComponentTree::new(Page { shows, then: shows, drawn: false });
         let before = carried(&tree);
         assert_eq!(before.len(), count, "{shows:?}");
@@ -264,12 +266,15 @@ fn a_carried_key_goes_with_the_last_node_that_carries_it() {
 #[test]
 fn carried_keys_do_not_pile_up() {
     let shows = Shows::Nothing;
+    // The table is swept from 4,096 keys on. Under Miri from 256 on, and the
+    // few rows there are 354 keys at most, if they do pile up.
+    let most = if cfg!(miri) { 256 + ROWS } else { 4_096 + 2 * ROWS };
     for _ in 0..3 {
         let mut tree = ComponentTree::new(Page { shows, then: shows, drawn: true });
         for _ in 0..CLICKS {
             click(&mut tree, "next");
             let keys = NodeId::interned_keys();
-            assert!(keys < 4_096 + 2 * ROWS, "{keys} keys");
+            assert!(keys < most, "{keys} keys");
         }
         assert!(NodeId::lookup_key(&format!("row-{CLICKS}-0")).is_some(), "the last are shown");
     }
@@ -299,7 +304,7 @@ struct Middle((usize, Pass));
 /// Carries [`DRAWN`] elements, whose keys are new at each frame.
 struct Drawn((usize, &'static str));
 
-const DRAWN: usize = 50;
+const DRAWN: usize = if cfg!(miri) { 30 } else { 50 };
 
 impl Component for Window {
     type Props = ();
@@ -392,39 +397,48 @@ fn fails(tree: &mut ComponentTree) {
 }
 
 /// A render that fails shows nothing of its own: the last good view stays, and
-/// what it carries with it, whatever of it had rendered again or had gone. And
-/// what had rendered is taken as it is by the next one.
+/// what it carries with it, whatever of it had rendered again. And what had
+/// rendered is taken as it is by the next one.
 #[test]
 fn a_render_that_fails_lets_go_of_no_key_that_is_shown() {
-    for fails_so in [Pass::Fails, Pass::LeavesOutAndFails] {
-        let plan: fn(usize) -> (usize, Pass) = match fails_so {
-            Pass::LeavesOutAndFails => |clicks| match clicks {
-                1..4 => (clicks, Pass::LeavesOutAndFails),
-                _ => (clicks.min(3), Pass::Ends),
-            },
-            _ => |clicks| match clicks {
-                1..4 => (clicks, Pass::Fails),
-                _ => (clicks.min(3), Pass::Ends),
-            },
-        };
-        let mut tree = ComponentTree::new(Window { clicks: 0, plan });
-        let before = carried(&tree);
-        assert_eq!(before.len(), 2 * DRAWN);
-        for n in 1..4 {
-            fails(&mut tree);
+    lets_go_of_no_key_that_is_shown(|clicks| match clicks {
+        1..4 => (clicks, Pass::Fails),
+        _ => (clicks.min(3), Pass::Ends),
+    });
+}
+
+/// The same where what carries the keys had gone.
+#[test]
+fn a_render_that_leaves_out_and_fails_lets_go_of_no_key_that_is_shown() {
+    lets_go_of_no_key_that_is_shown(|clicks| match clicks {
+        1..4 => (clicks, Pass::LeavesOutAndFails),
+        _ => (clicks.min(3), Pass::Ends),
+    });
+}
+
+/// `plan` fails at the first three clicks.
+fn lets_go_of_no_key_that_is_shown(plan: fn(usize) -> (usize, Pass)) {
+    let mut tree = ComponentTree::new(Window { clicks: 0, plan });
+    let before = carried(&tree);
+    assert_eq!(before.len(), 2 * DRAWN);
+    for n in 1..4 {
+        fails(&mut tree);
+        // Under Miri one sweep for the three: what one of them had let go of
+        // is gone at the last as well.
+        if !cfg!(miri) || n == 3 {
             another_tree(CLICKS);
-            assert_eq!(carried(&tree), before, "{fails_so:?}, {n} failed");
         }
-        // The next good one shows the frame of the last that failed.
-        click(&mut tree, "next");
-        another_tree(CLICKS);
-        for key in ["stays-0-0", "comes-0-0", "stays-1-0", "comes-1-0"] {
-            assert!(NodeId::lookup_key(key).is_none(), "{key}, {fails_so:?}");
-        }
-        let after = carried(&tree);
-        assert_eq!(after.len(), 2 * DRAWN);
-        assert!(after.iter().all(|(_, key)| key.contains("-3-")), "{fails_so:?}: {after:?}");
+        assert_eq!(carried(&tree), before, "{n} failed");
     }
+    // The next good one shows the frame of the last that failed.
+    click(&mut tree, "next");
+    another_tree(if cfg!(miri) { 2 * CLICKS } else { CLICKS });
+    for key in ["stays-0-0", "comes-0-0", "stays-1-0", "comes-1-0"] {
+        assert!(NodeId::lookup_key(key).is_none(), "{key}");
+    }
+    let after = carried(&tree);
+    assert_eq!(after.len(), 2 * DRAWN);
+    assert!(after.iter().all(|(_, key)| key.contains("-3-")), "{after:?}");
 }
 
 /// A window that fails at each render keeps what it shows, and nothing of all
@@ -442,7 +456,8 @@ fn renders_that_fail_one_after_the_other_pile_up_no_keys() {
         };
         (0..passes).map(after).max()
     };
-    let (first, later) = (most(1_000), most(2_000));
-    assert!(later <= first, "{later:?} keys, and {first:?} in the first 1,000 renders");
+    let renders = if cfg!(miri) { 5 } else { 1_000 };
+    let (first, later) = (most(renders), most(2 * renders));
+    assert!(later <= first, "{later:?} keys, and {first:?} in the first {renders} renders");
     assert_eq!(carried(&tree), before);
 }

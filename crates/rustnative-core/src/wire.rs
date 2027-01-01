@@ -938,17 +938,20 @@ mod tests {
                     .with_input(InputInterest::new().pointer().wheel().gamepad())
             },
         ];
+        // No stack ends under Miri, and there as many levels take minutes.
+        let depth = if cfg!(miri) { 6 } else { WireNode::MAX_DEPTH };
         for leaf in leaves {
-            let read = on_a_stack_of(2, || through_json(&nested(WireNode::MAX_DEPTH, leaf())));
+            let read = on_a_stack_of(2, || through_json(&nested(depth, leaf())));
             on_a_stack_of(1, || {
-                let deepest = nested(WireNode::MAX_DEPTH, leaf());
-                assert_eq!(deepest.depth(), WireNode::MAX_DEPTH);
+                let deepest = nested(depth, leaf());
+                assert_eq!(deepest.depth(), depth);
                 assert_eq!(read.into_node(), deepest, "nothing is left out");
             });
         }
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "61 levels take minutes there, and no stack ends")]
     fn a_tree_deeper_than_its_reader_takes_is_cut_before_it_is_sent() {
         for depth in [WireNode::MAX_DEPTH + 1, Node::MAX_DEPTH, 10_000] {
             let label = || Node::label("leaf", "Deep");
@@ -963,7 +966,7 @@ mod tests {
     fn junk_command_names_never_displace_a_real_one() {
         accept_commands(&[CommandId::new("app.save")]);
         let before = crate::command::accepted_count();
-        for index in 0..5_000 {
+        for index in 0..if cfg!(miri) { 50 } else { 5_000 } {
             let junk = Node::button("junk", "x").with_command(CommandId::new("seed"));
             let mut wire = WireNode::from_node(&junk);
             wire.command = Some(format!("junk-{index}"));
@@ -1265,9 +1268,10 @@ mod tests {
         // below are counted from an empty one.
         std::thread::spawn(|| {
             use crate::identity::{KeyHolds, NodeId};
+            const ROWS: usize = if cfg!(miri) { 100 } else { 2_000 };
             let answers = |tag: &str, rounds: usize| {
                 for round in 0..rounds {
-                    let children = (0..2_000)
+                    let children = (0..ROWS)
                         .map(|index| {
                             let mut wire = WireNode::from_node(&Node::label("x", ""));
                             // Half root keys, half a server component's.
@@ -1296,7 +1300,7 @@ mod tests {
             answers("b", 6);
             KeyHolds::sweep();
             let grown = NodeId::interned_keys().saturating_sub(before);
-            assert!(grown < 12_100, "the first answers' keys stayed: {grown} keys");
+            assert!(grown < 6 * ROWS + 100, "the first answers' keys stayed: {grown} keys");
         })
         .join()
         .unwrap();
@@ -1464,6 +1468,7 @@ mod tests {
     // whoever had it from another tree.
     #[test]
     fn a_component_has_the_same_name_in_two_trees_and_no_other_has_it() {
+        static LONG: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| "long".repeat(200));
         let part = vec![vec!["a"], vec!["a~b"], vec!["a b", "c"], vec!["a%126;b"]];
         let own = rendered(part);
         let root = ComponentId::ROOT;
@@ -1527,22 +1532,25 @@ mod tests {
         let again = view(&[(third, "/a"), (fourth, "/b")]).after(&still);
         assert_eq!(add(&again, fourth), number(fourth), "the last frame had no /b");
 
-        // It remembers so many names, and gives none after them.
-        for (count, name) in [(4094, "/new~add".to_owned()), (4095, number(fourth))] {
+        // It remembers so many names, and gives none after them. That is as
+        // many as Miri cannot make in a quarter of an hour.
+        let limit = [(4094, "/new~add".to_owned()), (4095, number(fourth))];
+        for (count, name) in limit.into_iter().filter(|_| !cfg!(miri)) {
             let paths: Vec<String> = (0..count).map(|row| format!("/{row}")).collect();
             let rows = (10..).map(id).zip(paths.iter().map(String::as_str));
             let shown = ComponentNames::below(rows).after(&start);
             assert_eq!(add(&view(&[(fourth, "/new")]).after(&shown), fourth), name);
         }
 
-        let paths: Vec<String> = (0..5000).map(|row| format!("/{row}")).collect();
+        let paths: Vec<String> =
+            (0..if cfg!(miri) { 50 } else { 5_000 }).map(|row| format!("/{row}")).collect();
         let first_view =
             || ComponentNames::below((10..).map(id).zip(paths.iter().map(String::as_str)));
         let first_frame = first_view().after(&ComponentNames::default());
         assert_eq!(first_frame.names, first_view().names, "the page's names, all of them");
         assert_eq!(first_view().after(&first_frame).names, first_frame.names, "and they stay");
 
-        let long: &'static str = "long".repeat(200).leak();
+        let long: &'static str = &LONG;
         let more = rendered(vec![vec!["a"], vec![long]]);
         let late = NodeId::in_component(
             more.component_at(&format!("{}/{long}", root_of(&more))).unwrap(),

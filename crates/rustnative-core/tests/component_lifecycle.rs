@@ -17,7 +17,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use rustnative_core::{Component, ComponentContext, ComponentTree, Event, Node, NodeId};
+use rustnative_core::{
+    Component, ComponentContext, ComponentTree, Event, ManualExecutor, Node, NodeId, Scheduler,
+    Services, Theme,
+};
 
 /// Generous relative to the tasks' own sleep durations below so CI jitter
 /// can't turn a real pass into a flaky failure; the invariants under test
@@ -228,11 +231,17 @@ fn removing_a_component_cancels_its_outstanding_tasks() {
     let props = ToggleProps;
     let mut parent = Parent::new(props);
     parent.ran = Arc::clone(&ran);
-    let mut tree = ComponentTree::new(parent);
+    // Its clock goes on only as the test says: on a slow machine the real
+    // one was past the task's 200ms before the child was removed.
+    let clock = ManualExecutor::new();
+    let scheduler = Scheduler::with_executor(Arc::new(clock.clone()));
+    let mut tree =
+        ComponentTree::with_scheduler(parent, Services::default(), Theme::default(), scheduler);
     // The child's task was spawned on the first render above.
 
     // Remove the child well before its 200ms task would complete.
-    std::thread::sleep(Duration::from_millis(20));
+    clock.advance(Duration::from_millis(20));
+    assert_eq!(clock.armed_timer_count(), 1, "the task waits");
     tree.dispatch(Event::Click { target: NodeId::from_key("toggle") });
     assert_eq!(
         label_text(&tree.view(), "empty"),
@@ -245,7 +254,8 @@ fn removing_a_component_cancels_its_outstanding_tasks() {
     // (rather than merely detaching it), `ran` must still be zero: a
     // cooperative-only cancellation flag the task body never checks (the
     // pre-P0.3 design) would let it keep running to completion here.
-    pump_until_quiet(&mut tree, SETTLE);
+    clock.advance(SETTLE);
+    tree.pump_tasks();
 
     assert_eq!(
         ran.load(Ordering::SeqCst),

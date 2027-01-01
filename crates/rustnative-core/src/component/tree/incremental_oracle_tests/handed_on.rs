@@ -529,7 +529,8 @@ fn steps() -> impl Strategy<Value = Vec<Drawn>> {
     let some = || proptest::option::weighted(0.1, 0..9usize);
     let step = (one(), proptest::option::weighted(0.5, one()), some(), some())
         .prop_map(|((at, look), other, panics, presses)| (at, look, other, panics, presses));
-    proptest::collection::vec(step, 4..24)
+    // Each compares three trees as text, which takes Miri many seconds.
+    proptest::collection::vec(step, if cfg!(miri) { 1..2 } else { 4..24 })
 }
 
 /// Takes the steps on a page, and says how many were taken of how many.
@@ -562,7 +563,7 @@ fn pages() -> impl Strategy<Value = (u8, Vec<u8>, Vec<Drawn>)> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: 256, ..super::config() })]
 
     #[test]
     fn content_that_is_handed_on_is_shown_as_a_full_render_shows_it(
@@ -574,6 +575,7 @@ proptest! {
 
 /// A step that is not taken is not judged: most are.
 #[test]
+#[cfg_attr(miri, ignore = "what is drawn is the same there, and the test above takes such steps")]
 fn most_steps_on_the_generated_pages_are_taken() {
     let mut runner = TestRunner::deterministic();
     let (mut taken, mut all) = (0, 0);
@@ -670,6 +672,7 @@ fn every_step(page: &[Role], long: usize, two: bool) -> (usize, usize) {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "one of its hundred pages takes minutes there")]
 fn every_step_on_a_small_page_shows_what_a_full_render_shows() {
     let (mut taken, mut all) = (0, 0);
     for page in small_pages() {
@@ -712,7 +715,7 @@ fn text() -> Role {
 /// Takes the steps, each a key and its look, on many trees: what is walked first
 /// is another component in each.
 fn holds(page: &[Role], steps: &[(usize, usize)]) {
-    for _ in 0..20 {
+    for _ in 0..if cfg!(miri) { 1 } else { 20 } {
         let mut trees = Trees::new(page.to_vec());
         for look in steps {
             let step = Step { looks: vec![*look], ..Step::default() };
@@ -761,8 +764,10 @@ fn a_card_in_a_box_that_began_to_show_a_text_unseen_shows_it_as_it_is() {
 /// what has moved is shown, and its tasks run.
 #[test]
 fn what_goes_from_one_tab_to_the_other_is_not_suspended() {
-    for sets in [0, HIDDEN] {
-        for first in [0, 1] {
+    // Under Miri one of the four.
+    let one = cfg!(miri);
+    for sets in [0, HIDDEN].into_iter().skip(usize::from(one)) {
+        for first in 0..if one { 1 } else { 2 } {
             let tab = |mine: usize| {
                 let sets = if mine == first { sets } else { 0 };
                 let looks = [0, 1].map(|open| {
@@ -793,6 +798,9 @@ fn a_card_that_is_left_out_with_an_old_box_gives_nothing_of_it() {
         text(),
     ];
     holds(&page, &[(2, 1), (1, 1), (3, 1)]);
+    if cfg!(miri) {
+        return; // Another such page is a minute more.
+    }
     holds(&page, &[(2, 1), (3, 1), (1, 1)]);
     // From the start, with a box that is handed something itself.
     let page = [
@@ -809,7 +817,9 @@ fn a_card_that_is_left_out_with_an_old_box_gives_nothing_of_it() {
 /// equal where it is the same one, so that nobody sees what is in it.
 #[test]
 fn a_text_that_is_handed_on_in_a_shared_list_is_shown_as_it_is() {
-    for (shared, first, second) in [(2, 3, 3), (3, 3, 3), (2, 2, 3)] {
+    // Under Miri one page, and the shorter way.
+    let pages = [(2, 3, 3), (3, 3, 3), (2, 2, 3)];
+    for (shared, first, second) in pages.into_iter().take(if cfg!(miri) { 1 } else { 3 }) {
         let turns = first == second;
         let (open, closed) = (shows(&[Handed(0)]), shows(&[]));
         let others =
@@ -826,6 +836,8 @@ fn a_text_that_is_handed_on_in_a_shared_list_is_shown_as_it_is() {
         ];
         page[shared].shared = true;
         holds(&page, &[(1, 1), (first, 1)]);
-        holds(&page, &[(first, 1), (1, 1), (first, 0)]);
+        if !cfg!(miri) {
+            holds(&page, &[(first, 1), (1, 1), (first, 0)]);
+        }
     }
 }

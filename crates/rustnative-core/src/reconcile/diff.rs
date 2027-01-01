@@ -565,6 +565,7 @@ mod tests {
     // What the test above compares. The draw is fixed here, so the count is the
     // same on every machine, whatever number of cases that one is given.
     #[test]
+    #[cfg_attr(miri, ignore = "what is drawn is the same there, and the test above draws it too")]
     fn the_two_trees_drawn_differ_in_every_way() {
         let mut runner = TestRunner::deterministic();
         // Removals: one, several, one inside another, before one that stays.
@@ -686,6 +687,8 @@ mod tests {
             .and_then(|rest| rest.split([',', ' ', '}']).next())
             .and_then(|max| max.parse().ok())
             .expect("budgets/core.toml has diff_ratio_1e5_1e4 = { max = N, ... }");
+        // Where the children are few, the looking up of one grows more.
+        let max = if cfg!(miri) { max + 2 } else { max };
         let work = |count: usize| {
             let tree = |changed: bool| {
                 Node::column(
@@ -706,8 +709,12 @@ mod tests {
             assert_eq!(diff.operations().len(), 1);
             WORK.with(std::cell::Cell::get)
         };
-        let (small, large) = (work(10_000), work(100_000));
-        assert!(large <= small * max, "10⁴: {small} steps, 10⁵: {large} steps (budget ×{max})");
+        let count = if cfg!(miri) { 10 } else { 10_000 };
+        let (small, large) = (work(count), work(10 * count));
+        assert!(
+            large <= small * max,
+            "{count}: {small} steps, ten times that: {large} steps (budget ×{max})"
+        );
     }
 
     #[test]

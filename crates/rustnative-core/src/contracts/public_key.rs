@@ -190,9 +190,11 @@ mod tests {
     // says then, the answer is an error or a part of it.
     #[test]
     fn no_changed_byte_panics_it_or_leads_it_outside() {
+        // Under Miri only some others, the ends among them.
+        let step = if cfg!(miri) { 51 } else { 1 };
         for whole in [made(), certificate(&made()[KEY])] {
             for at in 0..whole.len() {
-                for byte in 0..=u8::MAX {
+                for byte in (0..=u8::MAX).step_by(step) {
                     let mut changed = whole.clone();
                     changed[at] = byte;
                     if let Ok(key) = subject_public_key_info(&changed) {

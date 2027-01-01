@@ -177,11 +177,12 @@ fn crossing_ten_times_as_many_labels_visits_ten_times_as_many_nodes() {
         assert_eq!(snapshot.next_focus(&place, backwards, |_| true, |_| true), Some(to));
         perf::take_visits()
     };
+    let count = if cfg!(miri) { 20 } else { 1_000 };
     for backwards in [false, true] {
-        let (small, large) = (cross(1_000, backwards), cross(10_000, backwards));
-        println!("{small} visits across 1000 labels, {large} across 10000");
+        let (small, large) = (cross(count, backwards), cross(10 * count, backwards));
+        println!("{small} visits across {count} labels, {large} across ten times as many");
         if cfg!(debug_assertions) {
-            assert!(small >= 1_000, "the crossing was counted");
+            assert!(small >= count, "the crossing was counted");
             assert!(large <= 11 * small, "{small} visits, {large} across ten times as many");
         }
     }

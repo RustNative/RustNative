@@ -457,10 +457,16 @@ mod tests {
             .and_then(|rest| rest.split([',', ' ', '}']).next())
             .and_then(|max| max.parse().ok())
             .expect("budgets/core.toml has update_ratio_1e4_1e3 = { max = N, ... }");
-        let (small, large) = (update_work(3), update_work(4));
+        // Of two levels the second is half of the way, but no tenth of the tree.
+        let max = if cfg!(miri) { 2.0 } else { max };
+        let (small, large) = if cfg!(miri) {
+            (update_work(1), update_work(2))
+        } else {
+            (update_work(3), update_work(4))
+        };
         #[allow(clippy::cast_precision_loss, reason = "step counts far below 2^52")]
         let ratio = large as f64 / small as f64;
-        assert!(ratio <= max, "10^3: {small} steps, 10^4: {large} steps (budget x{max})");
+        assert!(ratio <= max, "{small} steps, {large} in a level more (budget x{max})");
     }
 
     /// Steps of snapshot, diff, and layout work for one leaf of a flat
@@ -500,8 +506,12 @@ mod tests {
     /// the change's cost (U20b re-review 4).
     #[test]
     fn one_changed_leaf_costs_the_same_in_a_list_ten_times_wider() {
-        let (small, large) = (wide_update_work(1_000), wide_update_work(10_000));
-        assert!(large <= small + small / 2, "10^3 wide: {small} steps, 10^4 wide: {large} steps");
+        let width = if cfg!(miri) { 18 } else { 1_000 };
+        let (small, large) = (wide_update_work(width), wide_update_work(10 * width));
+        assert!(
+            large <= small + small / 2,
+            "{width} wide: {small} steps, ten times that: {large} steps"
+        );
     }
 
     #[test]

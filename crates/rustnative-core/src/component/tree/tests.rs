@@ -5,6 +5,7 @@ use std::time::Duration;
 use super::*;
 use crate::component::ComponentContext;
 use crate::event::Event;
+use crate::identity::SWEEP_FLOOR;
 use crate::node::Node;
 
 #[derive(Clone, PartialEq, Default)]
@@ -911,7 +912,7 @@ fn wakes_and_deferred_slices_while_a_task_spins_leave_one_resume_outstanding() {
     tree.pump_tasks();
     assert_eq!(calls.resumes(), 1, "the spinning task asked for its continuation");
     let wake = tree.scheduler.host_waker();
-    for _ in 0..100 {
+    for _ in 0..if cfg!(miri) { 3 } else { 100 } {
         // An outside wake, the pump it causes, and a deferred slice's ask.
         wake();
         tree.pump_tasks();
@@ -1444,7 +1445,7 @@ fn a_task_dropped_with_its_tree_may_spawn_and_panic() {
 /// commit swept.
 #[test]
 fn trees_whose_first_render_fails_leave_no_keys_behind() {
-    for page in 0..300 {
+    for page in 0..if cfg!(miri) { 20 } else { 300 } {
         let root = Does(move |_: &ComponentContext<'_, ()>| {
             for row in 0..50 {
                 let _row = NodeId::from_key(&format!("row-{page}-{row}"));
@@ -1453,7 +1454,7 @@ fn trees_whose_first_render_fails_leave_no_keys_behind() {
         });
         std::panic::catch_unwind(|| drop(ComponentTree::new(root))).unwrap_err();
         // What is never swept away is one floor of the table, and one page.
-        assert!(NodeId::interned_keys() < 4_096 + 100, "{} keys", NodeId::interned_keys());
+        assert!(NodeId::interned_keys() < SWEEP_FLOOR + 100, "{} keys", NodeId::interned_keys());
     }
 }
 
@@ -1462,7 +1463,7 @@ fn trees_whose_first_render_fails_leave_no_keys_behind() {
 #[test]
 fn an_idle_tree_keeps_no_key_of_the_trees_that_fail_beside_it() {
     let idle = ComponentTree::new(Counter::new(NoProps));
-    for page in 0..3_000 {
+    for page in 0..if cfg!(miri) { 20 } else { 3_000 } {
         let root = Does(move |_: &ComponentContext<'_, ()>| {
             for row in 0..51 {
                 let _row = NodeId::from_key(&format!("row-{page}-{row}"));
@@ -1471,16 +1472,19 @@ fn an_idle_tree_keeps_no_key_of_the_trees_that_fail_beside_it() {
         });
         std::panic::catch_unwind(|| drop(ComponentTree::new(root))).unwrap_err();
     }
-    assert!(NodeId::interned_keys() < 4_096 + 100, "{} keys", NodeId::interned_keys());
+    assert!(NodeId::interned_keys() < SWEEP_FLOOR + 100, "{} keys", NodeId::interned_keys());
     assert!(idle.view().contains_id(NodeId::from_key("count")), "and it has its own");
 }
+
+/// How many keys each of [`other_trees`] has.
+const OTHERS: usize = if cfg!(miri) { 60 } else { 2_000 };
 
 /// Six trees that come and go, or whose first render fails, with more keys
 /// each than the table keeps.
 fn other_trees(fail: bool) {
     for page in 0..6 {
         let root = Does(move |_: &ComponentContext<'_, ()>| {
-            for row in 0..2_000 {
+            for row in 0..OTHERS {
                 let _row = NodeId::from_key(&format!("row-{fail}-{page}-{row}"));
             }
             assert!(!fail, "the first render failed");
@@ -1499,7 +1503,7 @@ fn other_trees_take_no_key_from_one_that_renders() {
             // The key of the node that this render gives back.
             let _own = NodeId::from_key("does");
             other_trees(fail);
-            assert!(NodeId::interned_keys() > 12_000, "they wait for this one's commit");
+            assert!(NodeId::interned_keys() > 6 * OTHERS, "they wait for this one's commit");
         });
         let tree = ComponentTree::new(root);
         assert_eq!(tree.view().id().local_key().as_deref(), Some("does"), "they fail: {fail}");
@@ -1708,8 +1712,12 @@ fn a_tree_that_goes_on_failing_keeps_no_key_of_what_is_gone() {
         counted.max().unwrap()
     };
     // The table grows to where it is swept, give or take a pass.
-    let (first, later) = (most_keys_of(1..=1_000), most_keys_of(1_001..=3_000));
-    assert!(later <= first + 100, "at most {first} keys in 1,000 passes, {later} in 2,000 more");
+    let passes = if cfg!(miri) { 8 } else { 1_000 };
+    let (first, later) = (most_keys_of(1..=passes), most_keys_of(passes + 1..=3 * passes));
+    assert!(
+        later <= first + 100,
+        "at most {first} keys in {passes} passes, {later} in twice as many more"
+    );
     assert_eq!(names(&tree.view()), shown, "what is shown keeps its names");
 }
 
@@ -1823,6 +1831,7 @@ fn a_tree_that_goes_drops_its_tasks_in_the_order_they_were_started_in() {
     for scheduler in schedulers {
         let (wakers, ran) = (Wakers::default(), Arc::<std::sync::Mutex<Vec<usize>>>::default());
         let others = crate::Scheduler::with_executor(Arc::new(manual.clone()));
+        let mut tasks = Vec::new();
         for task in 0..12 {
             let (wakers, ran) = (Arc::clone(&wakers), Arc::clone(&ran));
             let waits = std::future::poll_fn(move |context| {
@@ -1834,7 +1843,7 @@ fn a_tree_that_goes_drops_its_tasks_in_the_order_they_were_started_in() {
                 }
                 std::task::Poll::<()>::Pending
             });
-            let _task = others.spawn(ComponentId::ROOT, waits);
+            tasks.push(others.spawn(ComponentId::ROOT, waits));
         }
         manual.run_until_stalled();
         let root = Does(move |context: &ComponentContext<'_, ()>| {
@@ -1854,6 +1863,9 @@ fn a_tree_that_goes_drops_its_tasks_in_the_order_they_were_started_in() {
         ));
         manual.run_until_stalled();
         assert_eq!(*ran.lock().unwrap(), (0..12).collect::<Vec<_>>());
+        // They would wait for ever, and each holds the executor that holds it.
+        tasks.iter().for_each(crate::TaskHandle::cancel);
+        manual.run_until_stalled();
     }
 }
 

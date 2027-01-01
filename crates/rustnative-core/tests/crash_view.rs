@@ -15,7 +15,7 @@ use rustnative_core::crash::{self, CrashReport};
 use rustnative_core::perf::take_visits;
 use rustnative_core::{Application, Component, Event, Node, NodeId, Size, Window};
 
-const ROWS: usize = 200;
+const ROWS: usize = if cfg!(miri) { 20 } else { 200 };
 /// The rows, their list, and the button.
 const NODES: usize = ROWS + 3;
 
@@ -75,13 +75,13 @@ fn a_view_becomes_data_only_when_a_report_is_written() {
 
     // Every node turned into data is counted, in a debug build.
     let mut counted = 0;
-    for _ in 0..50 {
+    for _ in 0..if cfg!(miri) { 5 } else { 50 } {
         application.dispatch(Event::Click { target: NodeId::from_key("click") });
         let _render = take_visits();
         assert!(application.view().contains_id(NodeId::from_key("rows")));
         counted += take_visits();
     }
-    assert_eq!(counted, 0, "50 renders turned that many nodes into data");
+    assert_eq!(counted, 0, "the renders turned that many nodes into data");
     let whole = report();
     assert_eq!(nodes(whole.tree.as_deref()), NODES, "{whole:#?}");
     let expected = if cfg!(debug_assertions) { NODES } else { 0 };

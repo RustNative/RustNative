@@ -244,6 +244,7 @@ fn a_giver_that_panics_when_it_is_to_hand_on_does_so_in_the_next_pass() {
     for (page, panics) in [chain as Render, shared_chain]
         .into_iter()
         .flat_map(|page| all_once().into_iter().map(move |panics| (page, panics)))
+        .step_by(if cfg!(miri) { 5 } else { 1 })
     {
         let mut tree = window(page);
         tree.set_environment(&OPEN, 1);
