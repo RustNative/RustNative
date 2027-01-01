@@ -441,7 +441,8 @@ renders every script (`TextProfile::full()`).
   component's render (a `MenuBar`, a prebuilt `Node`, an `update` that
   compares a target with `NodeId::from_key("save")`) keeps its id for the
   life of the thread. A key that only renders made keeps its id while a
-  node with it is mounted; once it has been gone for more than two commits
+  node with it is mounted, or one that has a virtual element or a shared id
+  of that key; once it has been gone for more than two commits
   it may be forgotten, and asking again gives a new id (U32). So keep keys,
   not ids, for nodes a render made: remember an event's target by
   `target.local_key()`, and compare with `target.is_key("row-7")`, which

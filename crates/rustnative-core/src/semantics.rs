@@ -756,6 +756,19 @@ impl AccessibilityInfo {
         self.elements.iter().find_map(|element| element.find(id))
     }
 
+    /// Gives `each` the ids of the elements, at any depth, and of the nodes
+    /// that a relationship names in another component. One it names by a key
+    /// of its own component is made by the same render.
+    pub(crate) fn carried_ids(&self, each: &mut impl FnMut(NodeId)) {
+        let Relationships { labelled_by, described_by, controls } = &self.relationships;
+        let targets = labelled_by.iter().chain(described_by).chain(controls);
+        targets.filter(|target| target.placed).for_each(|target| each(target.id));
+        for element in &self.elements {
+            each(element.id);
+            element.info.carried_ids(each);
+        }
+    }
+
     /// Rewrites every relationship target that is still a key through
     /// `scope` — how the component runtime turns local keys into the
     /// component-scoped identities nodes are realized under.

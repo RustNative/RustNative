@@ -100,7 +100,8 @@ thread_local! {
 ///   then asks for is pinned from then on. Such keys are the application's
 ///   own vocabulary, so they are bounded by its code, not its data.
 /// - **Keys only renders made are bounded by what is mounted (U32).** A key
-///   a mounted component tree holds ([`KeyHolds`]) stays, as does every key
+///   a mounted component tree holds ([`KeyHolds`]), of a node or of what a
+///   node carries (a virtual element, a shared id), stays, as does every key
 ///   interned in the last two commits; any other unpinned key is dropped by
 ///   the next sweep, which runs after a commit once the table has doubled
 ///   since the last one; a pass that fails counts as a commit, and none
@@ -292,9 +293,10 @@ impl Drop for Rendering {
     }
 }
 
-/// The keys one component tree has mounted, held live in this thread's
-/// interner so a sweep keeps them (U32). Each key is held once however many
-/// of the tree's components use it; dropping the holds releases them all.
+/// The keys one component tree has mounted, or that one component's nodes
+/// carry beside their own, held live in this thread's interner so a sweep
+/// keeps them (U32). Each key is held once however often it is used there;
+/// dropping the holds releases them all.
 #[derive(Debug, Default)]
 pub(crate) struct KeyHolds {
     held: std::collections::HashSet<u64>,
@@ -320,6 +322,11 @@ impl KeyHolds {
     /// Whether this tree holds `local`'s key.
     pub(crate) fn holds(&self, local: NodeId) -> bool {
         self.held.contains(&local.local_part())
+    }
+
+    /// Whether these are none.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.held.is_empty()
     }
 
     /// Ends a commit in this thread's interner, sweeping it if it has grown
@@ -371,7 +378,8 @@ impl NodeId {
     /// [`crate::Node`] is prebuilt, or `update` compares an event's target
     /// with `NodeId::from_key("save")`) keeps its id for the life of the
     /// thread. A key that only renders ever asked for keeps its id while a
-    /// node with it is mounted, and for two commits after; once it has been
+    /// node with it, or with a [`crate::VirtualElement`] or a shared id of
+    /// it, is mounted, and for two commits after; once it has been
     /// gone longer it may be forgotten, and asking again gives a new id.
     /// So keep keys, not ids, for a node a render made: an event's target
     /// remembered after its node unmounted, or an id carried out of a render

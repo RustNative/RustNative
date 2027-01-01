@@ -157,6 +157,16 @@ struct ComponentEntry {
     resolved: Option<Box<(u64, Node, bool)>>,
 }
 
+/// The keys of a component's output that no commit has taken over yet
+/// ([`ComponentTree::rendered`]).
+#[derive(Default)]
+struct RenderedKeys {
+    /// Its nodes' own.
+    own: crate::identity::KeyHolds,
+    /// What its nodes carry beside them.
+    carried: crate::identity::KeyHolds,
+}
+
 /// Where a pump is: at what is followed (`tracked`) or at what is not, and
 /// whether something changed that was not rendered.
 struct Turn {
@@ -184,13 +194,16 @@ pub struct ComponentTree {
     /// The keys of `local_node_owners`, held live in the thread's key
     /// interner so its sweep keeps what this tree has mounted (U32).
     key_holds: crate::identity::KeyHolds,
-    /// The keys that `key_holds` lacks of each component's latest output:
-    /// before that takes them over, a child's end runs code of the
-    /// application, and for as long as passes over this tree fail, other trees
-    /// commit. A component's are replaced as it renders again, and go with it;
-    /// `rebuild_node_owners` empties it. `key_holds` still has those of what is
-    /// shown until then.
-    rendered: HashMap<ComponentId, crate::identity::KeyHolds>,
+    /// The same for the keys that each component's nodes carry beside their
+    /// own ([`Node::carried_ids`]), where they carry any.
+    carried: HashMap<ComponentId, crate::identity::KeyHolds>,
+    /// The keys that those two lack of each component's latest output: before
+    /// they take them over, a child's end runs code of the application, and for
+    /// as long as passes over this tree fail, other trees commit. A component's
+    /// are replaced as it renders again, and go with it; `rebuild_node_owners`
+    /// empties it. `key_holds` and `carried` still have those of what is shown
+    /// until then.
+    rendered: HashMap<ComponentId, RenderedKeys>,
     /// The node ids each component has registered in `node_owners`, and
     /// the components whose registration is out of date: the owner maps
     /// are brought up to date for those alone after a render (L3-F30).
@@ -438,6 +451,7 @@ impl ComponentTree {
             node_owners: HashMap::new(),
             local_node_owners: HashMap::new(),
             key_holds: crate::identity::KeyHolds::default(),
+            carried: HashMap::new(),
             rendered: HashMap::new(),
             owned: HashMap::new(),
             owners_changed: HashSet::new(),
@@ -3128,13 +3142,11 @@ impl ComponentTree {
             self.drop_resolved_below(id);
         }
         let mut node_ids = HashMap::new();
+        let mut keys = RenderedKeys::default();
         let mut repeated = Vec::new();
-        scope_component_node_ids(id, node, &mut node_ids, &mut repeated);
-        let mut holds = crate::identity::KeyHolds::default();
-        for local in node_ids.values().filter(|local| !self.key_holds.holds(**local)) {
-            holds.hold(*local);
-        }
-        self.rendered.insert(id, holds);
+        let shown = &self.key_holds;
+        scope_component_node_ids(id, node, shown, &mut node_ids, &mut keys, &mut repeated);
+        self.rendered.insert(id, keys);
         for local in repeated {
             let component = self.path_of(id);
             let key = local.local_key().unwrap_or_default();
@@ -3353,6 +3365,11 @@ impl ComponentTree {
     fn rebuild_node_owners(&mut self) {
         let changed = std::mem::take(&mut self.owners_changed);
         for component in changed {
+            // None of a component that is gone.
+            match self.rendered.remove(&component).map(|keys| keys.carried) {
+                Some(carried) if !carried.is_empty() => self.carried.insert(component, carried),
+                _ => self.carried.remove(&component),
+            };
             for (global, local) in self.owned.remove(&component).unwrap_or_default() {
                 crate::perf::visit(1);
                 if self.node_owners.get(&global).is_some_and(|(owner, _)| *owner == component) {
@@ -3650,13 +3667,22 @@ type Handed = (ComponentId, Node);
 /// to report as [`RenderError::DuplicateNodeKey`]; the second
 /// occurrence's scoped id is still assigned, so the tree remains
 /// structurally well-formed even though the application has a bug to fix.
+///
+/// The keys of its nodes that are not `shown` go into `keys`, and so do those
+/// that it set on nodes, its own or a child's, beside their own.
 fn scope_component_node_ids(
     owner: ComponentId,
     node: &mut Node,
+    shown: &crate::identity::KeyHolds,
     node_ids: &mut HashMap<NodeId, NodeId>,
+    keys: &mut RenderedKeys,
     repeated: &mut Vec<NodeId>,
 ) {
     let local = node.id();
+    // What a node carries was set on it, and by `owner` if since it was given.
+    if node.is_set_since_given() {
+        node.carried_ids(&mut |id| keys.carried.hold(id));
+    }
     // A node another component already scoped — a child's view, or one
     // handed to this component in its props (a card's body holding the
     // parent's badges) — keeps its identity: scoping it again would keep
@@ -3679,6 +3705,9 @@ fn scope_component_node_ids(
     // take the same scoping as the node's own key (see
     // `crate::accessibility`'s "Relationship keys").
     node.accessibility_mut().scope_relationships(&|id| id.below(owner));
+    if !shown.holds(local) {
+        keys.own.hold(local);
+    }
     if node_ids.insert(global, local).is_some() {
         repeated.push(local);
     }
@@ -3686,12 +3715,12 @@ fn scope_component_node_ids(
     match node {
         Node::Column(column) => {
             for child in column.children_mut() {
-                scope_component_node_ids(owner, child, node_ids, repeated);
+                scope_component_node_ids(owner, child, shown, node_ids, keys, repeated);
             }
         }
         Node::Row(row) => {
             for child in row.children_mut() {
-                scope_component_node_ids(owner, child, node_ids, repeated);
+                scope_component_node_ids(owner, child, shown, node_ids, keys, repeated);
             }
         }
         Node::Label(_)

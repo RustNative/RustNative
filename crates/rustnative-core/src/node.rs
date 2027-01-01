@@ -1311,8 +1311,7 @@ impl Node {
     /// assert_eq!(markup, thumbnail);
     /// ```
     #[must_use]
-    pub fn with_shared_id(mut self, shared: impl AsRef<str>) -> Self {
-        self.since_given_mut().add(SinceGiven::OTHER);
+    pub fn with_shared_id(self, shared: impl AsRef<str>) -> Self {
         self.with_shared_node(NodeId::from_key(shared.as_ref()))
     }
 
@@ -1320,6 +1319,7 @@ impl Node {
     /// off a wire, `crate::wire`).
     #[must_use]
     pub(crate) fn with_shared_node(mut self, shared: NodeId) -> Self {
+        self.since_given_mut().add(SinceGiven::OTHER);
         match &mut self {
             Self::Label(node) => node.shared_id = Some(shared),
             Self::Button(node) => node.shared_id = Some(shared),
@@ -1349,6 +1349,15 @@ impl Node {
             Self::Column(node) => node.shared_id,
             Self::Row(node) => node.shared_id,
         }
+    }
+
+    /// Gives `each` every id this node carries beside its own that was made
+    /// from a key: its shared identity, its virtual elements, and the nodes
+    /// of other components that its relationships name. Not those of the
+    /// nodes in it.
+    pub(crate) fn carried_ids(&self, each: &mut impl FnMut(NodeId)) {
+        self.shared_id().into_iter().for_each(&mut *each);
+        self.accessibility().carried_ids(each);
     }
 
     /// Sets the pointer cursor shown over this node (see [`Cursor`]).
