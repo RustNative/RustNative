@@ -431,6 +431,17 @@ struct Trees {
     /// Who was without content when its parent wanted to take that out of its
     /// output.
     empty: HashSet<(usize, usize)>,
+    /// What the whole of each one's output was, and whether it was in the window.
+    gave: HashMap<usize, (NodeId, bool)>,
+    /// Content that was the whole of somebody's output until a step before which it
+    /// was not in the window, and who that was.
+    left: HashSet<(ComponentId, NodeId)>,
+    /// What was in a card, by who takes it out of it: whether it was in the window,
+    /// and whether the card was.
+    had: HashMap<(usize, usize), (NodeId, bool, bool)>,
+    /// Content that a card let go while nobody saw it, or was shown itself, and the
+    /// card.
+    let_go: HashSet<(ComponentId, NodeId)>,
 }
 
 impl Trees {
@@ -451,6 +462,10 @@ impl Trees {
             only_presses: false,
             loses_text: false,
             empty: HashSet::new(),
+            gave: HashMap::new(),
+            left: HashSet::new(),
+            had: HashMap::new(),
+            let_go: HashSet::new(),
         };
         trees.note_what_is_not_followed();
         trees
@@ -522,18 +537,44 @@ impl Trees {
     }
 
     /// Notes whether somebody does now what the runtime does not follow
-    /// (docs/invalidation.md, "Some ways are not followed"). What is shown may be
+    /// (docs/invalidation.md, "Ways that are not followed"). What is shown may be
     /// old from there on, and nothing but what a person does is judged. Each is known
     /// by what makes it, in the tree that renders whole:
     ///
     /// - a card opens unseen: its parent wanted to take content out of it when it had
     ///   none, and it has some now;
     /// - a card stands in the window, and its parent takes content out of it, too;
+    /// - a card lets go what its parent takes out of it, while nobody sees that and
+    ///   somebody was handed the card whole, or while the card itself is shown. Who was
+    ///   handed the content and opens later has it as it was, and a field in it loses
+    ///   what is typed;
     /// - one gives content as its own output, and hands it on in another way than by
     ///   props. Who shows it from there shows it as it was then, and a field in it
-    ///   loses what is typed.
+    ///   loses what is typed;
+    /// - one that stands nowhere gave content as the whole of its output, and gives
+    ///   something else now. Who opens it later from where it was given away finds
+    ///   the content, which is not that one's any more, as it was. A field in it loses
+    ///   what is typed.
     fn note_what_is_not_followed(&mut self) {
         let page = PAGE.with_borrow(Rc::clone);
+        let seen = self.live.view();
+        for number in 0..page.len() {
+            let Some(id) = hand(&self.live, number) else { continue };
+            let Some(root) = self.live.root_of(id) else { continue };
+            let now = (root, seen.contains_id(root));
+            let Some((root, was_seen)) = self.gave.insert(number, now) else { continue };
+            if root.owner() != Some(id) && self.live.root_of(id) != Some(root) && !was_seen {
+                self.left.insert((id, root));
+            }
+        }
+        // Nobody has it from there by props alone, and not while that one has it again.
+        let goes_on = page.iter().any(|role| role.up.is_some() || role.comes != Comes::Props);
+        let is_old = |(id, root): &(ComponentId, NodeId)| {
+            seen.contains_id(*root) && !self.live.shows(*id, *root)
+        };
+        let is_left = goes_on && self.left.iter().any(is_old);
+        self.only_presses |= is_left;
+        self.loses_text |= is_left;
         let view = self.whole.view();
         for (number, role) in page.iter().enumerate() {
             let look = &role.looks[self.whole.environment(&LOOKS[role.key]) % role.looks.len()];
@@ -559,7 +600,23 @@ impl Trees {
                 let Some(card) = card else { continue };
                 // What was in it in one of the rounds may have gone since.
                 let stands = look.asks.contains(&at) && view.contains_id(card.id());
-                let is_empty = content_in(card).is_none();
+                let content = content_in(card).map(|content| content.id());
+                let now = content.map(|content| (content, seen.contains_id(content), stands));
+                let had = match now {
+                    Some(now) => self.had.insert((number, at), now),
+                    None => self.had.remove(&(number, at)),
+                };
+                let is_whole = |one: &Shown| one.from == Child(at) && one.part == Part::Whole;
+                let handed = role.children.iter().flat_map(|(_, hands)| hands);
+                let mut handed = handed.chain(role.looks.iter().flat_map(|look| &look.gives));
+                let is_handed = handed.any(is_whole);
+                if let Some((before, was_seen, stood)) = had
+                    && Some(before) != content
+                    && (stood || (!was_seen && is_handed))
+                {
+                    self.let_go.extend(id.map(|id| (id, before)));
+                }
+                let is_empty = content.is_none();
                 let was_empty = self.empty.remove(&(number, at));
                 self.only_presses |= stands || (was_empty && !is_empty);
                 if is_empty {
@@ -567,6 +624,11 @@ impl Trees {
                 }
             }
         }
+        let is_let_go = self.let_go.iter().any(|(card, content)| {
+            seen.contains_id(*content) && !self.whole.shows(*card, *content)
+        });
+        self.only_presses |= is_let_go;
+        self.loses_text |= is_let_go;
     }
 
     /// Each button that a person sees enabled, in a tree that renders whole too, is
@@ -586,6 +648,16 @@ impl Trees {
             if seen != [true; 2] || is_taken_alone(number) {
                 continue;
             }
+            // One that is given twice is shown as somebody else had it, off, and looks
+            // as if it was on once anybody has a style. By name:
+            // `known_limit_a_form_that_is_given_twice_looks_enabled_and_is_not`.
+            let is_off = trees.map(|tree| {
+                let button = button(tree).map(|(_, button)| button);
+                button.is_some_and(|button| !is_enabled(&tree.unresolved_view(), button))
+            });
+            if is_off != [false; 2] && self.is_given_twice(number) {
+                continue;
+            }
             for (tree, name) in [(&mut self.live, "live"), (&mut self.whole, "whole")] {
                 let Some((_, button)) = button(tree) else { continue };
                 let is_taken = tree.dispatch(Event::Click { target: button });
@@ -594,6 +666,29 @@ impl Trees {
             prop_assert!(carried_up::render_whole(&mut self.whole));
         }
         Ok(())
+    }
+
+    /// Whether one gives the output of component `number` as the whole of its own, and
+    /// it goes by another way than props, too.
+    fn is_given_twice(&self, number: usize) -> bool {
+        PAGE.with_borrow(|page| {
+            let look = |role: &Role| self.whole.environment(&LOOKS[role.key]) % role.looks.len();
+            let looks = page.iter().map(|role| &role.looks[look(role)]).collect::<Vec<_>>();
+            let is_it = |one: usize, shown: &Shown| {
+                maker_of(page, &looks, (one, shown), page.len() * 2) == Some(number)
+            };
+            let is_output = |one: usize| {
+                let bare = looks[one].bare.filter(|bare| !bare.framed);
+                one != number && bare.is_some_and(|bare| is_it(one, &bare))
+            };
+            let goes_on = |one: usize| {
+                let handed = looks[one].asks.iter().map(|at| &page[one].children[*at]);
+                let handed = handed.filter(|(child, _)| page[*child].comes != Comes::Props);
+                let mut all = handed.flat_map(|(_, hands)| hands).chain(&looks[one].gives);
+                all.any(|shown| is_it(one, shown))
+            };
+            (0..page.len()).any(is_output) && (0..page.len()).any(goes_on)
+        })
     }
 
     /// A button that can be pressed once only has been, wherever it stands, and
@@ -614,13 +709,17 @@ impl Trees {
     /// sends the whole text that the field has then: what was typed last stands in
     /// the field, and its component has it. So it is before, too.
     ///
-    /// Two ways in which a field loses what is typed are left out, each by name.
+    /// Four ways in which a field loses what is typed are left out, each by name.
     /// Nobody on these pages keeps an output and shows that later, out of its state
     /// or out of a store that a click puts it in
     /// (`known_limit_a_field_that_is_shown_from_a_copy_loses_what_is_typed`). And a
     /// page is judged no more once one gives the field as its own output and hands it
     /// on by a provided value, in a store or in a preference, too
-    /// (`known_limit_a_field_that_is_given_twice_loses_what_is_typed`).
+    /// (`known_limit_a_field_that_is_given_twice_loses_what_is_typed`), or once it is shown
+    /// though who gave it gives something else now
+    /// (`known_limit_a_field_of_one_that_gives_something_else_loses_what_is_typed`), or
+    /// though the card that it was taken out of let it go
+    /// (`known_limit_a_field_that_a_card_let_go_unseen_loses_what_is_typed`).
     fn keeps_what_is_typed(&mut self) -> Result<(), TestCaseError> {
         let fields = PAGE.with_borrow(|page| {
             (0..page.len()).filter(|number| page[*number].types).collect::<Vec<_>>()
@@ -836,6 +935,33 @@ fn is_enabled(view: &Node, target: NodeId) -> bool {
     let is_off = view.is_disabled() || view.is_hidden() || view.command().is_some();
     let mut below = view.child_nodes().iter();
     !is_off && (view.id() == target || below.any(|one| is_enabled(one, target)))
+}
+
+/// The component that made what `shown` is, whole, for the component with the number
+/// beside it, as they all look now. It is followed from one to the next `left` times.
+fn maker_of(
+    page: &[Role],
+    looks: &[&Look],
+    (one, shown): (usize, &Shown),
+    left: usize,
+) -> Option<usize> {
+    let left = left.checked_sub(1)?;
+    match shown.from {
+        _ if shown.part != Part::Whole => None,
+        Child(at) => {
+            let child = page[one].children[at].0;
+            match &looks[child].bare {
+                Some(bare) if !bare.framed => maker_of(page, looks, (child, bare), left),
+                _ => Some(child),
+            }
+        }
+        Handed(at) => page.iter().enumerate().find_map(|(parent, role)| {
+            let (_, hands) = role.children.iter().find(|(child, _)| *child == one)?;
+            let shown = hands.get(at)?;
+            if shown.framed { Some(parent) } else { maker_of(page, looks, (parent, shown), left) }
+        }),
+        Read(_) => None,
+    }
 }
 
 /// Whether somebody takes the button of component `number` out of what that gives.

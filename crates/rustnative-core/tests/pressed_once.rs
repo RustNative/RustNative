@@ -130,30 +130,48 @@ enum Once {
     /// It is a field, and that is disabled.
     Field,
     ReadOnly,
+    /// It is bound to a command that is off.
+    Command,
 }
+
+const OVER: CommandId = CommandId::new("over");
 
 thread_local! {
     static ONCE: Cell<Once> = const { Cell::new(Once::Disabled) };
 }
 
-/// A form that hears of one press, or one change.
-fn form(own: &Part, _: &mut ComponentContext<'_, ()>) -> Node {
+/// A button, or a field, that hears of one press, or one change, and is the whole of
+/// its form.
+fn alone(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
     let (once, is_over) = (ONCE.get(), own.heard > 0);
+    if once == Once::Command {
+        context.command(Command::new(OVER, "Over").enabled(false));
+    }
     let button = Node::button("go", format!("form {}", own.heard));
     let field = Node::text_input("go", "");
-    let node = match once {
+    match once {
         Once::Disabled => button.disabled(is_over),
         Once::Hidden => button.hidden(is_over),
         Once::InARow => Node::row("row", [button]).disabled(is_over),
         Once::Gone if is_over => Node::label("over", "over"),
-        Once::Gone => button,
         Once::Field => field.disabled(is_over),
         Once::ReadOnly => {
-            let info = field.accessibility().clone().read_only(is_over);
-            field.with_accessibility(info)
+            // It is made so, and the form itself allows it at first.
+            let set = |field: Node, is_read_only| {
+                let info = field.accessibility().clone().read_only(is_read_only);
+                field.with_accessibility(info)
+            };
+            let field = set(field, true);
+            if is_over { field } else { set(field, false) }
         }
-    };
-    Node::column("form", [node])
+        Once::Command if is_over => button.with_command(OVER),
+        Once::Gone | Once::Command => button,
+    }
+}
+
+/// The same in a column of the form's own.
+fn form(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+    Node::column("form", [alone(own, context)])
 }
 
 /// Who has something and does not show it.
@@ -319,11 +337,12 @@ fn a_button_is_pressed_once_when_the_page_has_rendered_since() {
     assert_eq!(wrong_after(turns), [""; 0], "taken, and counted");
 }
 
-/// The same of a button that is hidden, that is in a row which is disabled, and
-/// that is there no more; and of a field that is disabled, or read only.
+/// The same of a button that is hidden, that is in a row which is disabled, that is
+/// there no more, and that has a command which is off; and of a field that is
+/// disabled, or read only.
 #[test]
 fn whatever_stops_a_form_from_hearing_more_stops_it_wherever_it_is_shown() {
-    let all = [Once::Hidden, Once::InARow, Once::Gone, Once::Field, Once::ReadOnly];
+    let all = [Once::Hidden, Once::InARow, Once::Gone, Once::Field, Once::ReadOnly, Once::Command];
     for once in all {
         ONCE.set(once);
         let turns = |tree: &mut ComponentTree| {
@@ -786,18 +805,31 @@ impl Component for Keeps {
 /// often it renders. What the form says now stops the second press all the same.
 #[test]
 fn a_form_that_is_shown_from_an_old_copy_hears_of_one_thing_only() {
-    fn main(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+    fn main<const ALONE: bool>(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
         let _ = context.env(&TURN);
-        let form = part(context, "form", form, Vec::new());
+        let form = part(context, "form", if ALONE { alone } else { form }, Vec::new());
         let keeps = context.child_with_props("keeps", vec![form], Keeps::new);
         let all = context.select(&FORMS.with(Clone::clone), Clone::clone);
         Node::column("page", std::iter::once(keeps).chain(all))
     }
-    let all = [Once::Disabled, Once::Hidden, Once::InARow, Once::Gone, Once::Field, Once::ReadOnly];
+    let all = [
+        Once::Disabled,
+        Once::Hidden,
+        Once::InARow,
+        Once::Gone,
+        Once::Field,
+        Once::ReadOnly,
+        Once::Command,
+    ];
     for once in all {
         ONCE.set(once);
-        for renders in [false, true] {
-            let mut tree = page(main);
+        for (renders, render) in [
+            (false, main::<false> as Render),
+            (true, main::<false>),
+            (false, main::<true>),
+            (true, main::<true>),
+        ] {
+            let mut tree = page(render);
             let keep = shown(&tree, "main/keeps", "keep").unwrap();
             assert!(tree.dispatch(Event::Click { target: keep }));
             let target = shown(&tree, "main/form", "go").unwrap();
@@ -858,6 +890,21 @@ fn known_limit_a_button_alone_out_of_a_box_that_is_off_takes_no_press() {
         let all = row.children().iter().cloned();
         Node::column("page", all.map(|one| if ITSELF { one.disabled(false) } else { one }))
     }
+    /// A field that is read only in there, and the page says that it is not.
+    fn read_only(_: &Part, _: &mut ComponentContext<'_, ()>) -> Node {
+        let field = Node::text_input("go", "");
+        let info = field.accessibility().clone().read_only(true);
+        Node::row("row", [field.with_accessibility(info)])
+    }
+    fn page_of_a_field(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let form = part(context, "form", read_only, Vec::new());
+        let Node::Row(row) = &form else { unreachable!("a form is a row") };
+        let written_in = |node: &Node| {
+            let info = node.accessibility().clone().read_only(false);
+            node.clone().with_accessibility(info)
+        };
+        Node::column("page", row.children().iter().map(written_in))
+    }
     for render in [main::<false> as Render, main::<true>] {
         let mut tree = page(render);
         let button = shown(&tree, "main/form", "go").unwrap();
@@ -870,4 +917,6 @@ fn known_limit_a_button_alone_out_of_a_box_that_is_off_takes_no_press() {
         assert_eq!(is_off, Some(false), "it looks enabled");
         assert_eq!(press(&mut tree), Some(false));
     }
+    ONCE.set(Once::ReadOnly);
+    assert_eq!(press(&mut page(page_of_a_field)), Some(false));
 }

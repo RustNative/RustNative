@@ -10,6 +10,10 @@ use rustnative_core::{
 };
 
 const SLOT: EnvKey<Vec<Node>> = EnvKey::new("test.slot", Vec::new);
+/// Whether the page shows what it was given, and whether who gave it gives that no
+/// more.
+const IS_OPEN: EnvKey<bool> = EnvKey::new("test.open", || false);
+const IS_OVER: EnvKey<bool> = EnvKey::new("test.over", || false);
 
 /// What goes up.
 #[derive(Debug, Clone, PartialEq)]
@@ -121,6 +125,15 @@ fn count(own: &Part) -> Node {
 /// text that its field shows by then, and has `between` pressed after each: what
 /// the field shows at last, and what its component has.
 fn typed(render: Render, between: Option<&str>) -> (String, String) {
+    typed_after(render, |_| {}, between)
+}
+
+/// The same once `first` has been done to the window.
+fn typed_after(
+    render: Render,
+    first: fn(&mut ComponentTree),
+    between: Option<&str>,
+) -> (String, String) {
     fn shown(tree: &ComponentTree) -> String {
         let mut text = None;
         tree.view().visit(&mut |node, _, _| {
@@ -135,7 +148,8 @@ fn typed(render: Render, between: Option<&str>) -> (String, String) {
     if let Some(open) = tree.find_node(Some("main/gives"), "open") {
         assert!(tree.dispatch(Event::Click { target: open }));
     }
-    let paths = ["main/field", "main/gives/field"];
+    first(&mut tree);
+    let paths = ["main/field", "main/gives/field", "main/gives/wraps/field", "main/card/field"];
     let field = paths.iter().find_map(|path| tree.find_node(Some(path), "name")).unwrap();
     for letter in ["a", "b", "c"] {
         let value = shown(&tree) + letter;
@@ -224,4 +238,129 @@ fn known_limit_a_field_that_is_given_twice_loses_what_is_typed() {
     assert_eq!(typed(page::<true>, None), ("abc".to_owned(), "abc".to_owned()));
     assert_eq!(typed(page::<true>, Some("main")), (String::new(), "c".to_owned()));
     assert_eq!(typed(page::<false>, Some("main")), ("abc".to_owned(), "abc".to_owned()));
+}
+
+/// THE KNOWN LIMIT, and no wish: OWED.md, "A form that was the whole of". One gave
+/// the field as the whole of its output, and that is in a store. It gives something
+/// else before anything of it is in the window. Who shows then what is in the store
+/// has the field as it was, whatever is typed. Where that one still gives the field,
+/// it keeps what is typed. Whoever mends that finds this test red.
+#[test]
+fn known_limit_a_field_of_one_that_gives_something_else_loses_what_is_typed() {
+    fn wraps(own: &mut Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let field = part(own, context, ("field", field), Vec::new());
+        if context.env(&IS_OVER) { Node::label("over", "over") } else { field }
+    }
+    fn gives(own: &mut Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let all = vec![part(own, context, ("wraps", wraps), Vec::new())];
+        let (store, given) = (own.props.store.clone(), all.clone());
+        context.effect("give", given.clone(), move |_| {
+            store.set(given);
+            Box::new(|| {})
+        });
+        Node::column("gives", all)
+    }
+    fn page(own: &mut Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let _ = part(own, context, ("gives", gives), Vec::new());
+        let all = context.select(&own.props.store, Clone::clone);
+        let is_open = context.env(&IS_OPEN);
+        Node::column("page", all.into_iter().filter(|_| is_open))
+    }
+    let opens = |tree: &mut ComponentTree| tree.set_environment(&IS_OPEN, true);
+    let is_over_first = |tree: &mut ComponentTree| {
+        tree.set_environment(&IS_OVER, true);
+        tree.set_environment(&IS_OPEN, true);
+    };
+    assert_eq!(typed_after(page, opens, None), ("abc".to_owned(), "abc".to_owned()));
+    assert_eq!(typed_after(page, is_over_first, None), (String::new(), "c".to_owned()));
+}
+
+/// THE KNOWN LIMIT, and no wish: OWED.md, "A field that is given twice". One puts its
+/// field in a store itself, and gives it as the whole of its output, too. An open
+/// card shows it from the store. What is typed is lost as soon as the page renders
+/// (not where anybody has a style class), and with each letter once that one gives
+/// the field under a title. Where its output
+/// is something else from the start, or has the field in a column, all is right.
+/// Whoever mends that finds this test red.
+#[test]
+fn known_limit_a_field_that_its_own_form_puts_in_a_store_loses_what_is_typed() {
+    /// Its output at first: the field, a label, or the field in a column.
+    fn gives<const FIRST: u8>(own: &mut Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let field = part(own, context, ("field", field), Vec::new());
+        let (store, given) = (own.props.store.clone(), vec![field.clone()]);
+        context.effect("give", given.clone(), move |_| {
+            store.set(given);
+            Box::new(|| {})
+        });
+        match FIRST {
+            _ if context.env(&IS_OVER) => Node::column("framed", [Node::label("title", ""), field]),
+            0 => field,
+            1 => Node::label("gives", ""),
+            _ => Node::column("box", [field]),
+        }
+    }
+    fn page<const FIRST: u8, const STYLED: bool>(
+        own: &mut Part,
+        context: &mut ComponentContext<'_, ()>,
+    ) -> Node {
+        let _ = part(own, context, ("gives", gives::<FIRST>), Vec::new());
+        let card = part(own, context, ("card", card), Vec::new());
+        let class = rustnative_core::classes!("opacity-50");
+        let count = if STYLED { count(own).with_class(class) } else { count(own) };
+        Node::column("page", [count, card])
+    }
+    let stays = |_: &mut ComponentTree| {};
+    let goes_on = |tree: &mut ComponentTree| {
+        tree.set_environment(&IS_OVER, true);
+    };
+    let typed = |page: Render| {
+        [
+            typed_after(page, stays, None),
+            typed_after(page, stays, Some("main")),
+            typed_after(page, goes_on, None),
+            typed_after(page, goes_on, Some("main")),
+        ]
+    };
+    let right = ("abc".to_owned(), "abc".to_owned());
+    let lost = (String::new(), "c".to_owned());
+    let all = [right.clone(), lost.clone(), lost.clone(), lost.clone()];
+    assert_eq!(typed(page::<0, false>), all);
+    // With a style class in the window it is drawn as that one gives it.
+    assert_eq!(typed(page::<0, true>), [right.clone(), right.clone(), lost.clone(), lost]);
+    for page in [page::<1, false> as Render, page::<2, false>, page::<1, true>, page::<2, true>] {
+        assert_eq!(typed(page), [(); 4].map(|()| right.clone()));
+    }
+}
+
+/// THE KNOWN LIMIT, and no wish: OWED.md, "What is taken out of a card". A page takes
+/// a field out of a card and hands it to a panel that is closed. The card lets the
+/// field go, and the panel opens then: it shows the field as it was, and what is typed
+/// there is lost. So it is where the whole card is handed to a closed dialog, too, or
+/// where the card is shown. Whoever mends that finds this test red.
+#[test]
+fn known_limit_a_field_that_a_card_let_go_unseen_loses_what_is_typed() {
+    fn lets_go(own: &mut Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let field = part(own, context, ("field", field), Vec::new());
+        Node::column("card", (!context.env(&IS_OVER)).then_some(field))
+    }
+    fn panel(own: &mut Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let is_open = context.env(&IS_OPEN);
+        Node::column("panel", own.props.content.iter().filter(|_| is_open).cloned())
+    }
+    fn page<const IS_SHOWN: bool>(own: &mut Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let card = part(own, context, ("card", lets_go), Vec::new());
+        let Node::Column(column) = &card else { unreachable!("a card is a column") };
+        let panel = part(own, context, ("panel", panel), column.children().to_vec());
+        let beside =
+            if IS_SHOWN { card } else { part(own, context, ("dialog", closed), vec![card]) };
+        Node::column("page", [count(own), panel, beside])
+    }
+    let lets_go_first = |tree: &mut ComponentTree| {
+        tree.set_environment(&IS_OVER, true);
+        tree.set_environment(&IS_OPEN, true);
+    };
+    let lost = (String::new(), "c".to_owned());
+    for page in [page::<false> as Render, page::<true>] {
+        assert_eq!(typed_after(page, lets_go_first, None), lost);
+    }
 }

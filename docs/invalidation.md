@@ -175,18 +175,19 @@ into it but the parent. So:
 **A component renders when something that it gave away has changed, and gives it
 anew. Who reads it is then told, as of any new value.**
 
-Nobody has to say that a value has content in it. The runtime sees where an output
+Some ways are not followed, and are [below](#ways-that-are-not-followed). Else
+nobody has to say that a value has content in it. The runtime sees where an output
 stands: in the one that asked for it, in the hands of another child, or somewhere
 else, and what is somewhere else was given away. What follows from it:
 
 - It costs who gave it one render, and who reads it one, for each time that the
   content changes, however many components are between them. The one that the
   content is of renders first: where it gives the same again, nobody else does.
+- A component that takes something out of what a card gives, and shows that without
+  the card, renders once more for a change of what the card gives. So it finds the
+  button there disabled, or something else in its place, or nothing.
 - A component that gives what it was handed as its own output, as one that only
   provides a value does, has given nothing away: the form in it renders alone.
-- So it is for who takes something out of what a card gives, and shows that without
-  the card: it renders for each change of what the card gives, and finds it there
-  disabled, or something else in its place, or nothing.
 - Where the runtime cannot tell, the component renders. So it does each time that
   a child of its has changed which it neither shows nor hands to anybody, or which
   it shows itself and has handed to another child that does not show it.
@@ -198,35 +199,72 @@ else, and what is somewhere else was given away. What follows from it:
 **A press is asked of who made the button, too.** It counts only if the component
 that made the button showed it enabled when it last rendered. So a button that
 disables itself, hides or goes once it was pressed is pressed once, whatever way it
-went to where it is shown, and however old it is there. So it is with a field that
-is disabled or read only. If the button is the whole of what that component gives,
+went to where its window shows it, and however old it is there. So it is with a field
+that is disabled or read only. A button that a component makes and does not show, but
+only gives away, is of who shows it, and is as it is there. If the button is the whole of what that component gives,
 what somebody else says of it from outside counts more, as
 [above](#what-a-parent-sets-on-a-child): `disabled(false)`, `hidden(false)`, that it
 is not read only, or a command of theirs.
 
-Some ways are not followed. In the first two **a field loses what is typed:** it
-shows the text that it had once, each letter wipes out the one before, and its
-component has only the last one.
+#### Ways that are not followed
 
-- **Kept in state.** A component that copies content out of its props shows the
-  copy whenever it renders, and the content goes back to what it was. So it is with
-  a store that a click puts content in, and not an effect: nobody does that again
-  when the content changes. A button in it that has disabled itself looks enabled
-  again, and takes no press. Keep in state, or in the store, what decides the
-  content, which form is open for example, and not the content; and let the one that
-  shows the form ask for it, or be handed it.
+In the first four **a field can lose what is typed:** it shows the text that it had
+once, each letter wipes out the one before, and its component has only the last one.
+
+- **Kept in state.** A card copies the form that it is handed into its own state, and
+  shows the copy:
+
+  ```rust
+  fn new(props: CardProps) -> Self {
+      Self { shown: props.content.clone(), props }
+  }
+  // in `render`: wrong, each time the card renders the form is as it was at first
+  Node::column("card", self.shown.clone())
+  ```
+
+  **What was typed is lost** as soon as the card renders, for a new title for example.
+  Keep in state what decides the content, as whether the card is open, and take the
+  content from the props:
+
+  ```rust
+  // in `render`: right
+  Node::column("card", self.props.content.iter().filter(|_| self.is_open).cloned())
+  ```
+
+  So it is with a store that a click puts a form in, and not an effect: nobody does
+  that again when the form changes. Put in the store which form is open, and ask for
+  it where it is shown. A button in such a copy that has disabled itself looks
+  enabled again, and takes no press.
 - **Given twice.** A component gives a form as the whole of its own output, and
   hands the same form on with `provide_env`, in a store or in a preference, too. The
-  page shows it from there, and not from the component. When the page renders it
-  finds the form there as it was. Give it in one way: what goes another way than as
-  the output needs an output of its own beside it, a label for example.
+  page shows it from there, and not from the component. When the page renders, the
+  form can go back to what it was. If the component later gives the form under a
+  title, each letter typed into it can be lost, also while the page does not render.
+  And if the component enables the form that it gives as its output, the one that is
+  shown looks enabled and takes no press, where anybody on the page has a style
+  class. Who only wants the form in the store gives a label or an empty box as its
+  output.
+- **Of a component that gives something else now.** A component gives a form as the
+  whole of its output, and that goes into a store. While none of it is in the window
+  the component begins to give something else, "Paid" for example. Who shows then
+  what is in the store shows the form, and as it was, until the one that put it
+  there renders again. A press on it is asked of the form, if that is still there.
+  Let the component give a column of its own, with the form or the other thing in it.
+- **Out of a card that lets it go.** A page takes a form out of a card's output, and
+  hands that piece to a panel in its props. The card is shown, too, or stands nowhere
+  and the page hands it whole to somebody who does not show it. Then the card lets the
+  form go, or shows another, while the panel is closed. The panel opens, and shows the
+  form as it was, until the page renders. If nobody asks for the form any more, its
+  button looks enabled and takes no press. In a panel that was open by then it goes at
+  once. Hand the whole card to the panel, and let that take the form out; or let the
+  card itself give the form away.
 - **Out of a card that opens unseen, or is shown itself.** A page takes a button out
-  of a card's output, and shows it without the card. As long as the card shows
-  nothing, the page finds nothing; when the card then shows the button, the page is
-  not told, and the button is missing until the page renders for something else.
-  And where the card is shown, too, and then shows another button, the page goes on
-  with the one that it took out before. Show the card, or let the card itself give
-  the button away.
+  of a card's output, and shows it itself. As long as the card shows nothing, the page
+  finds nothing; when the card then shows the button, the page is not told, and the
+  button is missing until the page renders for something else. And where the page
+  shows the card, too, and beside it a button that it handed to the card, it goes on
+  with that button when the card has disabled it or shows it no more. Show the card
+  alone, or let the card itself give the button away.
 - **Out of a box that is off.** A component disables or hides a row with a button in
   it, and somebody takes the button out of the row and shows it alone. It looks
   enabled, and takes no press, as it is off for the component that made it. So it is

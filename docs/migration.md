@@ -430,7 +430,8 @@ The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
   context.child_with_props("card", vec![form], |props| Card { props })
   ```
 
-  Keep in state what decides the content, not the content
+  In such a copy a field loses what is typed. Keep in state what decides the content,
+  not the content
   ([invalidation.md](invalidation.md), "Content that gets there by another way than
   props").
 - **A child that is asked for before its parent provides a value** reads what the

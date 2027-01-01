@@ -111,6 +111,45 @@ use crate::panic::{Kept, catch, conclude};
 /// ```
 pub trait Component: 'static {
     /// Parent-provided, externally comparable inputs to this component.
+    ///
+    /// A [`Node`] in them is what another component gave, as the form in a card.
+    /// Show it from the props each time. A component must not copy it into its own
+    /// state and show the copy: that stays as it was, and what was typed into a field
+    /// in it is lost. Keep what decides the content, as whether the card is open, and
+    /// not the content:
+    ///
+    /// ```
+    /// use rustnative_core::{Component, Event, Node, NodeId};
+    ///
+    /// struct Card {
+    ///     content: Vec<Node>, // its props, and not its state
+    ///     is_open: bool,
+    /// }
+    ///
+    /// impl Component for Card {
+    ///     type Props = Vec<Node>;
+    ///     type Message = ();
+    ///     fn new(content: Vec<Node>) -> Self { Self { content, is_open: false } }
+    ///     fn props(&self) -> &Vec<Node> { &self.content }
+    ///     fn set_props(&mut self, content: Vec<Node>) { self.content = content; }
+    ///     fn update(&mut self, event: Event) {
+    ///         self.is_open ^= matches!(event, Event::Click { .. });
+    ///     }
+    ///     fn view(&self) -> Node {
+    ///         let shown = self.content.iter().filter(|_| self.is_open).cloned();
+    ///         Node::column("card", [Node::button("open", "Open")].into_iter().chain(shown))
+    ///     }
+    /// }
+    ///
+    /// let mut card = Card::new(vec![Node::text_input("name", "")]);
+    /// card.set_props(vec![Node::text_input("name", "typed")]);
+    /// card.update(Event::Click { target: NodeId::from_key("open") });
+    /// assert!(format!("{:?}", card.view()).contains("typed"));
+    ///
+    /// // The button in markup:
+    /// let open = rustnative_core::rsx! { <Button key="open" text="Open" /> };
+    /// assert!(matches!(card.view(), Node::Column(card) if card.children()[0] == open));
+    /// ```
     type Props: Clone + PartialEq + 'static;
     /// A typed message this component can emit to its parent through a
     /// [`Callback`], or receive from an asynchronous task/effect.

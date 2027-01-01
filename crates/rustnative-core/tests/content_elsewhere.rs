@@ -711,6 +711,25 @@ fn a_button_out_of_its_card_is_as_the_card_has_it() {
     }
 }
 
+/// The same where only a part of what the card was handed is shown: the button out
+/// of the form's frame. The form stands nowhere itself then, and the page has to let
+/// the button go once the card shows something else.
+#[test]
+fn a_button_out_of_the_form_in_a_card_goes_with_the_form() {
+    fn framed(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        Node::column("frame", [free(own, context)])
+    }
+    fn main(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (form, panel) = opened(context, Some(framed), rules);
+        Node::column("page", form.iter().flat_map(taken_out_of).chain([panel]))
+    }
+    let mut tree = page(main);
+    assert!(press(&mut tree, "form"));
+    assert_eq!(says(&tree), ["form 1"]);
+    tree.set_environment(&TURN, 2);
+    assert_eq!(says(&tree), [""; 0], "the card shows the form no more");
+}
+
 /// What that costs: who asked for the card renders once more for each change of
 /// what the card gives, and then who is handed the card. A press in the form costs
 /// as much there as it did. Where the card stands in its place, nobody but who has
@@ -783,6 +802,161 @@ fn known_limit_a_button_beside_its_card_is_pressed_though_the_card_shows_it_no_m
     assert_eq!(says(&tree), ["closed", "form 0"]);
     assert!(press(&mut tree, "form"), "a press goes through");
     assert_eq!(says(&tree), ["closed", "closed"]);
+}
+
+/// THE KNOWN LIMIT, and no wish: OWED.md, "What is taken out of a card". A page takes
+/// a form out of a card and hands it to a panel. The card lets the form go while the
+/// panel is closed. The panel opens, and shows the form that is gone: its button looks
+/// enabled, and no press is taken. So it is where the whole card was handed to a closed
+/// dialog, too, or where the card is shown. It is right without either of them, and
+/// where the panel is handed the card and takes the form out itself. Whoever mends that
+/// finds this test red.
+#[test]
+fn known_limit_a_form_that_its_card_let_go_unseen_is_shown_and_takes_no_press() {
+    const DIALOG: usize = 1;
+    const SHOWN: usize = 2;
+    /// The panel is handed the card, and that is shown or in the dialog.
+    const WHOLE: usize = 4;
+    fn lets_go(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let has_form = context.env(&TURN) == 0;
+        let form = has_form.then(|| part(context, "form", pay, Vec::new()));
+        Node::column("card", form)
+    }
+    fn panel(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let is_open = context.env(&CHOSEN) > 0;
+        Node::column("panel", own.props.content.iter().filter(|_| is_open).cloned())
+    }
+    fn takes_it_out(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let is_open = context.env(&CHOSEN) > 0;
+        let all = own.props.content.iter().filter(|_| is_open).flat_map(taken_out_of);
+        Node::column("panel", all)
+    }
+    fn main<const WAY: usize>(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let card = part(context, "card", lets_go, Vec::new());
+        let panel = if WAY < WHOLE {
+            part(context, "panel", panel, taken_out_of(&card))
+        } else {
+            part(context, "panel", takes_it_out, vec![card.clone()])
+        };
+        let beside = match WAY % WHOLE {
+            DIALOG => Some(part(context, "dialog", closed, vec![card])),
+            SHOWN => Some(card),
+            _ => None,
+        };
+        Node::column("page", [panel].into_iter().chain(beside))
+    }
+    let lets_go_first = |render: Render| {
+        let mut tree = page(render);
+        tree.set_environment(&TURN, 1);
+        tree.set_environment(&CHOSEN, 1);
+        tree
+    };
+    for render in [main::<DIALOG> as Render, main::<SHOWN>] {
+        let mut tree = lets_go_first(render);
+        assert!(says(&tree).contains(&"form 0".to_owned()), "it looks enabled");
+        assert!(!press(&mut tree, "form"), "and nobody is there to hear it");
+    }
+    for render in [main::<0> as Render, main::<5>, main::<6>] {
+        assert!(!says(&lets_go_first(render)).contains(&"form 0".to_owned()));
+    }
+    // The panel was open when the card let it go.
+    for render in [main::<DIALOG> as Render, main::<SHOWN>] {
+        let mut tree = page(render);
+        tree.set_environment(&CHOSEN, 1);
+        tree.set_environment(&TURN, 1);
+        assert!(!says(&tree).contains(&"form 0".to_owned()));
+    }
+}
+
+/// THE KNOWN LIMIT, and no wish: OWED.md, "A form that was the whole of". One gave a
+/// form as the whole of its output, and that is in a store. It gives something else
+/// while nothing of it is in the window. Who shows then what is in the store shows
+/// the form, and as it was, until the one that put it there renders again. It is
+/// pressed once all the same. Whoever mends that finds this test red.
+#[test]
+fn known_limit_a_form_is_shown_though_who_gave_it_gives_something_else() {
+    /// The way out is a column of its own round the form.
+    fn wraps<const FRAMES: bool>(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let form = part(context, "form", pay, Vec::new());
+        let now = if context.env(&TURN) < 2 { form } else { Node::label("paid", "paid") };
+        if FRAMES { Node::column("wraps", [now]) } else { now }
+    }
+    fn screen<const FRAMES: bool>(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let all = vec![part(context, "wraps", wraps::<FRAMES>, Vec::new())];
+        let (store, given) = (own.props.store.clone().expect("a store"), all.clone());
+        context.effect("gives", given.clone(), move |_| {
+            store.set(given);
+            Box::new(|| {})
+        });
+        Node::column("screen", all)
+    }
+    fn main<const FRAMES: bool>(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let store = own.props.store.clone().expect("a store");
+        let shown = context.select(&store, Clone::clone);
+        let props = Props {
+            name: "screen",
+            render: screen::<FRAMES>,
+            content: Vec::new(),
+            store: Some(store),
+        };
+        context.child_with_props("screen", props, Part::new);
+        let is_open = context.env(&CHOSEN) > 0;
+        Node::column("page", shown.into_iter().filter(|_| is_open))
+    }
+    let mut tree = page(main::<false>);
+    tree.set_environment(&TURN, 2);
+    assert_eq!(says(&tree), [""; 0], "closed");
+    tree.set_environment(&CHOSEN, 1);
+    assert_eq!(says(&tree), ["form 0"], "and not `paid`");
+    assert!(press(&mut tree, "form"), "the form is asked");
+    assert_eq!(says(&tree), ["form 0"]);
+    assert!(!press(&mut tree, "form"), "and is over");
+
+    // The page was open when that one changed.
+    let mut tree = page(main::<false>);
+    tree.set_environment(&CHOSEN, 1);
+    tree.set_environment(&TURN, 2);
+    assert_eq!(says(&tree), ["paid"]);
+
+    let mut tree = page(main::<true>);
+    tree.set_environment(&TURN, 2);
+    tree.set_environment(&CHOSEN, 1);
+    assert_eq!(says(&tree), ["paid"]);
+}
+
+/// THE KNOWN LIMIT, and no wish: OWED.md, "A field that is given twice". One puts a
+/// form in a store, and gives it enabled as the whole of its output. The page shows
+/// the one in the store, which the form has disabled. As soon as anybody has a style
+/// class, the window looks as if that one was enabled. A press is refused all the
+/// same. Whoever mends that finds this test red.
+#[test]
+fn known_limit_a_form_that_is_given_twice_looks_enabled_and_is_not() {
+    fn off(_: &Part, _: &mut ComponentContext<'_, ()>) -> Node {
+        Node::button("pay", "form").disabled(true)
+    }
+    fn gives(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let form = part(context, "form", off, Vec::new());
+        let (store, given) = (FORMS.with(Clone::clone), vec![form.clone()]);
+        context.effect("gives", given.clone(), move |_| {
+            store.set(given);
+            Box::new(|| {})
+        });
+        form.disabled(false)
+    }
+    fn main<const STYLED: bool>(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        part(context, "gives", gives, Vec::new());
+        let title = Node::column("title", []);
+        let class = rustnative_core::classes!("opacity-50");
+        let title = if STYLED { title.with_class(class) } else { title };
+        let all = context.select(&FORMS.with(Clone::clone), Clone::clone);
+        Node::column("page", [title].into_iter().chain(all))
+    }
+    for (render, looks) in [(main::<false> as Render, "form off"), (main::<true>, "form")] {
+        FORMS.with(|store| store.set(Vec::new()));
+        let mut tree = page(render);
+        assert_eq!(says(&tree), [looks]);
+        assert!(!press(&mut tree, "form"), "it is the one that is off");
+    }
 }
 
 /// A card that came by way of a store, out of the output of who shows it from

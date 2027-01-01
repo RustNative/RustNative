@@ -986,7 +986,8 @@ impl<M: Send + 'static> ComponentContext<'_, M> {
     ///
     /// The output may also be handed to another child in its props (a form in
     /// a card). Where it has changed since, this component renders before that
-    /// child does, and hands it over as it is.
+    /// child does, and hands it over as it is. That child shows it from its
+    /// props, and keeps no copy of it ([`Component::Props`]).
     ///
     /// ```
     /// use rustnative_core::{Component, ComponentContext, ComponentTree, EnvKey, Event, Node};
