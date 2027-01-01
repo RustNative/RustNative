@@ -704,7 +704,9 @@ mod tests {
         writeln!(client, "{}", envelope(&endpoint, &Request::Hello).unwrap()).unwrap();
         let size = 64 << 20;
         requests.recv().unwrap().reply.send(Reply::Error("x".repeat(size))).unwrap();
-        end.recv_timeout(window * 60).expect("cut off for reading nothing");
+        // So long for a build that is watched: under ThreadSanitizer this took
+        // 26 s on CI, and most of it is the reply being made a text.
+        end.recv_timeout(Duration::from_secs(180)).expect("cut off for reading nothing");
         let (mut held, mut part) = (0, vec![0; 64 << 10]);
         while let Ok(more @ 1..) = client.read(&mut part) {
             held += more;
