@@ -395,8 +395,15 @@ mod tests {
         let (mut client, sending, _end) = sending(all.clone(), MIN_SEND_RATE);
         let mut got = vec![0; all.len()];
         // Some 3 MiB a second: five windows and more.
-        for part in got.chunks_mut(64 << 10) {
-            client.read_exact(part).unwrap();
+        for (parts, part) in got.chunks_mut(64 << 10).enumerate() {
+            if let Err(error) = client.read_exact(part) {
+                let before = if sending.is_finished() { "before" } else { "only after" };
+                // Its own time limit ends it now that nobody reads.
+                let sent = sending.join().unwrap().0;
+                panic!(
+                    "{parts} parts of 64 KiB, then {error:?}; the writer ended {before} it: {sent:?}"
+                );
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
         let (sent, server) = sending.join().unwrap();
