@@ -43,8 +43,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Input::Pointer::POINTER_INFO;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_TIMER,
+    GetWindowRect, PostMessageW, SendMessageW, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_TIMER,
 };
 
 use super::harness::NativeHarness;
@@ -1195,8 +1195,19 @@ fn native_gamepad_polling_is_opt_in_and_active_window_only() {
 
     // SAFETY: `top` is this thread's live top-level window.
     unsafe { SetActiveWindow(top) };
+    // A tick goes past the queue: what Windows put there of its own accord, as
+    // a move of the real mouse, is no part of it, and what that reads was
+    // counted as the tick's. Such a move lies there here each time.
+    let plain = harness.expect_control(WindowId::PRIMARY, "plain");
+    let tick = || {
+        // SAFETY: live windows of this thread; the parameters are no pointers.
+        unsafe {
+            assert_ne!(PostMessageW(plain, WM_MOUSEMOVE, 0, client_point(3, 3)), 0);
+            SendMessageW(top, WM_TIMER, GAMEPAD_TIMER_ID, 0);
+        }
+    };
     *state.borrow_mut() = Some(GamepadState::new().with_button(GamepadButton::South));
-    harness.send(top, WM_TIMER, GAMEPAD_TIMER_ID, 0);
+    tick();
     assert_eq!(
         fixture.take(),
         vec!["gamepad:pad:0:Connected", "gamepad:pad:0:Button { button: South, pressed: true }",]
@@ -1204,11 +1215,11 @@ fn native_gamepad_polling_is_opt_in_and_active_window_only() {
 
     // An idle tick (the pad unchanged) reads no node of the tree (L3-F30).
     let _before_the_tick = rustnative_core::perf::take_visits();
-    harness.send(top, WM_TIMER, GAMEPAD_TIMER_ID, 0);
+    tick();
     assert!(fixture.take().is_empty(), "nothing changed");
     assert_eq!(rustnative_core::perf::take_visits(), 0, "an idle tick walks no tree");
     *state.borrow_mut() = Some(GamepadState::new());
-    harness.send(top, WM_TIMER, GAMEPAD_TIMER_ID, 0);
+    tick();
     assert_eq!(fixture.take(), vec!["gamepad:pad:0:Button { button: South, pressed: false }"]);
     // A tick with input costs the event's dispatch and the choice of its
     // target, which reads only the interested nodes' ancestors: at most a
@@ -1216,7 +1227,7 @@ fn native_gamepad_polling_is_opt_in_and_active_window_only() {
     // dispatched directly (U20b re-review 3).
     *state.borrow_mut() = Some(GamepadState::new().with_button(GamepadButton::South));
     let _before_the_press = rustnative_core::perf::take_visits();
-    harness.send(top, WM_TIMER, GAMEPAD_TIMER_ID, 0);
+    tick();
     let ticked = rustnative_core::perf::take_visits();
     assert_eq!(fixture.take(), vec!["gamepad:pad:0:Button { button: South, pressed: true }"]);
     let (target, interested, depth) = harness.with_runtime(WindowId::PRIMARY, |runtime| {
@@ -1236,11 +1247,12 @@ fn native_gamepad_polling_is_opt_in_and_active_window_only() {
             pressed: true,
         },
     };
-    let _before_the_dispatch = rustnative_core::perf::take_visits();
-    assert!(
-        harness.with_runtime_mut(WindowId::PRIMARY, move |runtime| runtime.dispatch_or_quit(press))
-    );
-    let dispatched = rustnative_core::perf::take_visits();
+    // Counted before the harness handles what lies in the queue.
+    let (went_on, dispatched) = harness.with_runtime_mut(WindowId::PRIMARY, move |runtime| {
+        let _before_the_dispatch = rustnative_core::perf::take_visits();
+        (runtime.dispatch_or_quit(press), rustnative_core::perf::take_visits())
+    });
+    assert!(went_on);
     println!("tick with input: {ticked} visits; its event dispatched: {dispatched}");
     fixture.take();
     assert!(
@@ -1249,7 +1261,7 @@ fn native_gamepad_polling_is_opt_in_and_active_window_only() {
     );
 
     *state.borrow_mut() = None;
-    harness.send(top, WM_TIMER, GAMEPAD_TIMER_ID, 0);
+    tick();
     assert_eq!(fixture.take(), vec!["gamepad:pad:0:Disconnected"]);
     assert_eq!(
         harness.with_runtime(WindowId::PRIMARY, |runtime| runtime.input.gamepad.interval()),
@@ -1263,7 +1275,7 @@ fn native_gamepad_polling_is_opt_in_and_active_window_only() {
     // SAFETY: `other.hwnd` is a live top-level window of this thread.
     unsafe { SetActiveWindow(other.hwnd) };
     *state.borrow_mut() = Some(GamepadState::new());
-    harness.send(top, WM_TIMER, GAMEPAD_TIMER_ID, 0);
+    tick();
     assert!(fixture.take().is_empty(), "an inactive window ignores the controller");
 }
 
