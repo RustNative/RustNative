@@ -259,12 +259,14 @@ fn names(text: &str, known: &BTreeSet<&str>) -> BTreeSet<String> {
 
 /// Literals with the shape of a variable's name that are something else:
 /// the file, and what the name is or starts with.
-const OTHER_NAMES: [(&str, &str); 20] = [
+const OTHER_NAMES: [(&str, &str); 21] = [
     // The names of keys, as a shell takes them.
     ("rustnative-android/src/device_tests/input.rs", "DPAD_"),
     // Android's permissions.
     ("rustnative-android/src/device_tests/services.rs", "BLUETOOTH_CONNECT"),
     ("rustnative-android/src/device_tests/services.rs", "READ_MEDIA_"),
+    // What Android says of a window that is not shown.
+    ("rustnative-android/src/on_screen.rs", "NOT_VISIBLE"),
     // The error codes of a foreign interface.
     ("rustnative-interop/src/generate.rs", "INVALID_ARGUMENT"),
     ("rustnative-interop/src/generate.rs", "INVALID_HANDLE"),
