@@ -961,7 +961,9 @@ fn a_tasks_panic_nobody_came_for_is_said_as_the_tree_goes() {
     });
 }
 
-/// On a thread of the executor's a panic is lost, not told.
+/// On a thread of the executor's a panic is lost, not told. Without `threads`
+/// there is none: the work would wait for a pass of the host.
+#[cfg(feature = "threads")]
 #[test]
 fn an_offloaded_result_nobody_waits_for_says_that_its_drop_panicked() {
     alone("an_offloaded_result_nobody_waits_for_says_that_its_drop_panicked", || {
@@ -993,11 +995,14 @@ fn an_offloaded_result_nobody_waits_for_says_that_its_drop_panicked() {
     });
 }
 
+#[cfg(feature = "threads")]
 type Lent = std::rc::Rc<RefCell<Option<rustnative_core::Background>>>;
 
 /// Lends out its handle for background work.
+#[cfg(feature = "threads")]
 struct Lends(Lent);
 
+#[cfg(feature = "threads")]
 impl Component for Lends {
     type Props = ();
     type Message = ();

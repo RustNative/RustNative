@@ -50,6 +50,7 @@ first run's figure. A job's `timeout-minutes` caps it whatever the estimate says
 | deployment exports (U47) | 5.1 | measured |
 | fuzz smoke (20 legs, U23) | up to 4.9 | measured |
 | claimed targets (3 legs) | up to 4.8 | measured |
+| the core's tests without `threads` and `os-random`, a step of `headless` | 1.3 | measured on an Apple M6 (2027-01-01) from an empty build folder: 25 s to build, 52 s to run; no runner has run it yet |
 | every other job | under 6 | measured |
 | public API snapshots (U26) | 3.4 | measured: run 52991045952 (2026-12-31) |
 

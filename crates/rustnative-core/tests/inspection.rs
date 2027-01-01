@@ -484,6 +484,7 @@ fn the_overlay_outlines_the_targets_of_the_last_events_the_newest_brightest() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "os-random"), ignore = "such a build starts no inspector")]
 #[cfg_attr(miri, ignore = "it opens a TCP socket and waits on it in another thread")]
 fn the_transport_answers_with_the_token_and_refuses_without_it() {
     let mut app = screen();
@@ -507,6 +508,15 @@ fn the_transport_answers_with_the_token_and_refuses_without_it() {
     wrong.token = "0".repeat(32);
     let refused = send_request(&wrong, &Request::Hello).unwrap();
     assert_eq!(refused, Reply::Error("wrong token".into()));
+}
+
+/// Catches: a build that cannot make a token nobody guesses, and starts an
+/// inspector with another one.
+#[test]
+#[cfg(not(feature = "os-random"))]
+fn a_build_without_a_random_source_starts_no_inspector() {
+    let refused = screen().enable_inspection(None).unwrap_err().to_string();
+    assert!(refused.contains("no random source"), "{refused}");
 }
 
 #[test]
@@ -573,6 +583,7 @@ fn first_line(stream: std::net::TcpStream) -> String {
 }
 
 #[test]
+#[cfg_attr(not(feature = "os-random"), ignore = "such a build starts no inspector")]
 #[cfg_attr(miri, ignore = "it opens a TCP socket and waits on it in another thread")]
 fn a_line_over_the_limit_is_refused_before_the_token_and_the_server_keeps_serving() {
     use std::io::Write;
@@ -597,6 +608,7 @@ fn a_line_over_the_limit_is_refused_before_the_token_and_the_server_keeps_servin
 }
 
 #[test]
+#[cfg_attr(not(feature = "os-random"), ignore = "such a build starts no inspector")]
 #[cfg_attr(miri, ignore = "it opens a TCP socket and waits on it in another thread")]
 fn clients_that_hold_every_connection_open_keep_nobody_out() {
     let mut app = screen();

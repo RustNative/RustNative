@@ -558,6 +558,11 @@ jobs:
       - name: cargo test -p rustnative-headless (one core)
         if: "!cancelled()"
         run: taskset -c 0 cargo test -p rustnative-headless --no-fail-fast -- --test-threads=1
+      # A host without threads of its own drives every task: what the other
+      # jobs test runs on the pool. `features` only checks that it compiles.
+      - name: cargo test -p rustnative-core (without `threads` and `os-random`)
+        if: "!cancelled()"
+        run: cargo test -p rustnative-core --no-default-features --features markup --no-fail-fast
 
   terminal:
     # Milestone 38: the terminal backend on real Unix terminals — its tests
