@@ -216,7 +216,7 @@ jobs:
           toolchain: 1.99.1
       - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+        run: python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev
       - name: the tag is the crates' version, and has its notes
         if: env.TAG != ''
         run: ${{ matrix.python }} -I tools/release/publish.py --check --tag "$TAG"
@@ -257,7 +257,7 @@ jobs:
       - name: diffoscope report
         if: failure()
         run: |
-          sudo apt-get update && sudo apt-get install -y diffoscope
+          python3 -I tools/gate/apt.py diffoscope
           for other in second released; do
             diffoscope --html "diffoscope-$other.html" first.bin "$other.bin" || true
           done

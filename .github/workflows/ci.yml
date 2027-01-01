@@ -52,7 +52,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+        run: python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev
       # The same script contributors run (`tools/gate/gate.sh`, Task 1.15):
       # fmt, clippy, the ratchets, quarantine expiry and wall-clock reads,
       # SHA-pinned actions, and the claimed-targets list.
@@ -96,7 +96,7 @@ jobs:
           targets: wasm32-unknown-unknown, wasm32-wasip1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: GTK 4 and libsoup 3, and the packaging tests' validators
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev desktop-file-utils appstream libarchive-tools
+        run: python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev desktop-file-utils appstream libarchive-tools
       - name: cargo check
         run: cargo check --workspace --all-targets
       # The browser's code (`rustnative-web`'s `wasm` module, and the
@@ -147,8 +147,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: GTK, libsoup, and the session's services
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev xvfb xdotool dbus dbus-x11 at-spi2-core gnome-keyring locales
+          python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev xvfb xdotool dbus dbus-x11 at-spi2-core gnome-keyring locales
           sudo locale-gen en_NZ.UTF-8 de_DE.UTF-8 fr_FR.UTF-8 tr_TR.UTF-8
       - name: cargo test -p rustnative-linux -p adoption-gtk (Xvfb)
         run: tools/linux-session.sh xvfb cargo test -p rustnative-linux -p adoption-gtk --no-fail-fast
@@ -198,6 +197,7 @@ jobs:
       RUSTNATIVE_PACKAGING_REQUIRED: ${{ matrix.packaging }}
     steps:
       - name: GTK, libsoup, and the session's services
+        timeout-minutes: 20
         run: ${{ matrix.setup }}
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -255,6 +255,7 @@ jobs:
       RUSTNATIVE_PACKAGING_REQUIRED: ${{ matrix.linter }}
     steps:
       - name: The linter
+        timeout-minutes: 20
         run: ${{ matrix.setup }}
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -286,8 +287,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: GTK, libsoup, and what this leg adds
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev dbus dbus-x11 at-spi2-core weston xdotool gnome-keyring locales
+          python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev dbus dbus-x11 at-spi2-core weston xdotool gnome-keyring locales
           sudo locale-gen en_NZ.UTF-8 de_DE.UTF-8 fr_FR.UTF-8 tr_TR.UTF-8
       - name: cargo test -p rustnative-linux (Wayland)
         run: |
@@ -313,8 +313,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: GTK, libsoup, and what this leg adds
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev dbus dbus-x11 at-spi2-core xvfb xdotool xdg-desktop-portal xdg-desktop-portal-gtk gsettings-desktop-schemas
+          python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev dbus dbus-x11 at-spi2-core xvfb xdotool xdg-desktop-portal xdg-desktop-portal-gtk gsettings-desktop-schemas
       - name: build the tests
         run: cargo test -p rustnative-linux --no-run
       - name: the portal answers, and takes its dialog back
@@ -346,8 +345,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: GTK, libsoup, and what this leg adds
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev dbus dbus-x11 at-spi2-core xvfb xdotool sudo
+          python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev dbus dbus-x11 at-spi2-core xvfb xdotool sudo
       - name: build the tests
         run: cargo test -p rustnative-linux --no-run
       - name: another user is refused
@@ -373,8 +371,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: GTK, libsoup, and what this leg adds
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev dbus dbus-x11 at-spi2-core xvfb xdotool ibus ibus-hangul ibus-gtk4 dconf-gsettings-backend dconf-service
+          python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev dbus dbus-x11 at-spi2-core xvfb xdotool ibus ibus-hangul ibus-gtk4 dconf-gsettings-backend dconf-service
       - name: build the tests
         run: cargo test -p rustnative-linux --no-run
       - name: Hangul composes
@@ -518,7 +515,7 @@ jobs:
           toolchain: 1.91
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+        run: python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev
       - name: tools/gate/gate.sh msrv
         run: tools/gate/gate.sh msrv
 
@@ -578,7 +575,7 @@ jobs:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: tmux and an SSH server
-        run: sudo apt-get update && sudo apt-get install -y tmux openssh-server
+        run: python3 -I tools/gate/apt.py tmux openssh-server
       - name: cargo test -p rustnative-tui -p rustnative-drawlist -p tui-demo
         run: cargo test -p rustnative-tui -p rustnative-drawlist -p tui-demo --no-fail-fast
       - name: the real-terminal tests under a pty of a known size
@@ -646,7 +643,7 @@ jobs:
           key: budgets-${{ matrix.target }}
       - name: GTK 4, libsoup 3, and a virtual session (the workspace builds the Linux backend)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev xvfb xdotool dbus dbus-x11 at-spi2-core gnome-keyring
+        run: python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev xvfb xdotool dbus dbus-x11 at-spi2-core gnome-keyring
       - name: rustnative bench --check
         run: ${{ matrix.bench }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -693,7 +690,7 @@ jobs:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: valgrind
-        run: sudo apt-get update && sudo apt-get install -y valgrind
+        run: python3 -I tools/gate/apt.py valgrind
       - name: tools/gate/instructions.py
         run: python3 -I tools/gate/instructions.py
 
@@ -740,8 +737,7 @@ jobs:
       - name: install mingw-w64 + wine
         run: |
           sudo dpkg --add-architecture i386
-          sudo apt-get update
-          sudo apt-get install -y gcc-mingw-w64-x86-64 wine wine64
+          python3 -I tools/gate/apt.py gcc-mingw-w64-x86-64 wine wine64
       - name: cross-compile + run the core's tests under Wine
         run: ./tools/windows-cross-test.sh
       # Two lints are allowed here only. They go by the bodies of `std`'s
@@ -994,7 +990,7 @@ jobs:
           key: features
       - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+        run: python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev
       - name: every combination, two features deep
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I tools/gate/features.py ${{ matrix.packages }}
 
@@ -1019,7 +1015,7 @@ jobs:
           key: targets
       - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+        run: python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev
       - name: cargo check --target, for each claimed triple
         shell: bash
         run: |
@@ -1051,7 +1047,7 @@ jobs:
         with:
           key: public-api
       - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+        run: python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev
       # It takes the toolchain in use where that is a nightly. Which nightlies
       # it can read is its version's: move the two together.
       - name: cargo-public-api
@@ -1109,7 +1105,7 @@ jobs:
           key: publish-dry-run
       - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+        run: python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev
       - name: cargo publish --dry-run, every crate
         run: ${{ matrix.python }} -I tools/release/publish.py --dry-run
 
@@ -1136,7 +1132,7 @@ jobs:
         with:
           tool: cargo-semver-checks
       - name: GTK 4 and libsoup 3 (the workspace builds the Linux backend)
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+        run: python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev
       - name: cargo semver-checks
         run: cargo semver-checks --workspace --baseline-rev "$(git describe --tags --abbrev=0 --match 'v*')"
 
@@ -1168,7 +1164,7 @@ jobs:
         with:
           tool: cargo-llvm-cov
       - name: GTK 4 and libsoup 3 (the workspace builds the Linux backend)
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+        run: python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev
       - name: cargo llvm-cov
         # The GTK backend's tests need a display (`linux-backend`); the
         # Windows and Android backends do not build their tests here.
@@ -1242,7 +1238,7 @@ jobs:
         with:
           tool: cargo-mutants
       - name: GTK 4 and libsoup 3 (the workspace builds the Linux backend)
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+        run: python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev
       - name: no browser (`tools/gate/mutants.sh` says why)
         run: sudo rm -f /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser /usr/bin/microsoft-edge
       - name: what this push changed

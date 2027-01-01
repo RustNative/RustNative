@@ -59,7 +59,7 @@ jobs:
         with:
           tool: cargo-mutants
       - name: GTK 4 and libsoup 3 (the workspace builds the Linux backend)
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+        run: python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev
       - name: no browser (`tools/gate/mutants.sh` says why)
         run: sudo rm -f /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser /usr/bin/microsoft-edge
       - name: the mutants of this part

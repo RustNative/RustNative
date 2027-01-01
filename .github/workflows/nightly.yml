@@ -143,7 +143,7 @@ jobs:
         with:
           toolchain: 1.99.1
       - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+        run: python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev
       - name: every combination, every depth
         run: python3 -I tools/gate/features.py --every-depth --except rustnative-windows rustnative-android
 
@@ -165,7 +165,7 @@ jobs:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: GTK 4 and libsoup 3 (the workspace builds the Linux backend)
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+        run: python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev
       - name: every property test
         run: |
           # On its own line: a list that fails stops the step, where inside
@@ -319,7 +319,7 @@ jobs:
       # a list of names.
       - name: llvm-symbolizer
         run: |
-          sudo apt-get update && sudo apt-get install -y llvm
+          python3 -I tools/gate/apt.py llvm
           llvm-symbolizer --version
       - name: cargo test -p rustnative-tui -p rustnative-interop
         run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p rustnative-tui -p rustnative-interop --no-fail-fast
@@ -363,7 +363,7 @@ jobs:
         with:
           key: test-optimized
       - name: GTK 4 and libsoup 3 (the workspace builds the Linux backend)
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+        run: python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev
       - name: cargo test --profile bench
         # The GTK backend's own tests need a display, as in `test-linux`.
         run: cargo test --workspace --exclude rustnative-linux --profile bench --no-fail-fast
@@ -395,8 +395,7 @@ jobs:
           components: rust-src
       - name: GTK, libsoup, and the session's services
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev xvfb xdotool dbus dbus-x11 at-spi2-core gnome-keyring locales llvm
+          python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev xvfb xdotool dbus dbus-x11 at-spi2-core gnome-keyring locales llvm
           sudo locale-gen en_NZ.UTF-8 de_DE.UTF-8 fr_FR.UTF-8 tr_TR.UTF-8
       # `llvm` for the names in a report. The skipped test compares the pinned
       # compiler's wording, and nightly's is another.
@@ -453,7 +452,7 @@ jobs:
       # time limit were red for that.
       - name: llvm-symbolizer
         run: |
-          sudo apt-get update && sudo apt-get install -y llvm
+          python3 -I tools/gate/apt.py llvm
           llvm-symbolizer --version
       - name: cargo test -p rustnative-server -p rustnative-sync -p rustnative-observe
         run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p rustnative-server -p rustnative-sync -p rustnative-observe --no-fail-fast
@@ -513,7 +512,7 @@ jobs:
         with:
           tool: cargo-llvm-cov
       - name: GTK 4 and libsoup 3 (the workspace builds the Linux backend)
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+        run: python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev
       - name: cargo llvm-cov --branch
         # The backends left out are those `coverage` leaves out. A red test
         # ends no count: `ci.yml` asks the tests, and those that compare the
@@ -612,7 +611,7 @@ jobs:
           tool: cargo-nextest
       - name: GTK 4 and libsoup 3 (the workspace builds the Linux backend)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+        run: python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev
       - name: the passes
         # Its own limit, below the job's: when that cuts it off, the steps
         # after it still run and tell what there is.
@@ -668,7 +667,7 @@ jobs:
           components: clippy
       - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
+        run: python3 -I tools/gate/apt.py libgtk-4-dev libsoup-3.0-dev
       - name: cargo clippy
         shell: bash
         run: |
