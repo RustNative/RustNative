@@ -1878,7 +1878,7 @@ pub(super) fn an_editor_taken_away_in_a_word_says_so_once(instrumentation: &Inst
             )));
         });
         instrumentation.wait_idle();
-        no_keyboard(instrumentation);
+        no_keyboard(instrumentation, &how);
         if touch {
             instrumentation.tap(&view("first"));
             assert!(keyboard_is(instrumentation, true), "a tap shows it");
@@ -2076,15 +2076,30 @@ fn told_of_keyboard() -> bool {
 }
 
 /// Has the system hide its keyboard, as nothing of an earlier test or step
-/// may bring it back.
-pub(super) fn no_keyboard(instrumentation: &Instrumentation) {
-    on_main(|| {
-        with_kept(|harness| {
-            let root = harness.root().expect("the window has a root");
-            java(Class::Input, "hide", "(Landroid/view/View;)V", &[Arg::Obj(&root)]);
+/// may bring it back. It is asked at each look, as it may hear nobody at
+/// first: the input method manager hides no keyboard for a window it serves
+/// no view of, and the window hides, before Android 16, only one it has heard
+/// of. The system says that a keyboard is shown before it tells the window.
+pub(super) fn no_keyboard(instrumentation: &Instrumentation, before: &str) {
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        on_main(|| {
+            with_kept(|harness| {
+                let root = harness.root().expect("the window has a root");
+                java(Class::Input, "hide", "(Landroid/view/View;)V", &[Arg::Obj(&root)]);
+            });
         });
-    });
-    assert!(keyboard_is(instrumentation, false), "none is shown before");
+        if instrumentation.shell("dumpsys input_method").contains("mInputShown=false") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "{before}: a keyboard stays that was to go before: {}",
+            about_the_keyboard(instrumentation)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    no_touch_falls_on_the_keyboard(instrumentation);
 }
 
 // Android refuses the keyboard to a view it serves no input method: its
@@ -2109,10 +2124,12 @@ pub(super) fn a_tap_before_the_window_has_the_focus_shows_the_keyboard_then(
             let again = when.starts_with("again");
             launch_targets(instrumentation);
             if again {
+                // On a small screen the tap would fall on the last one's.
+                no_keyboard(instrumentation, &case);
                 instrumentation.tap(&view(key));
                 assert!(keyboard_is(instrumentation, true), "{case}: a tap shows it");
             }
-            no_keyboard(instrumentation);
+            no_keyboard(instrumentation, &case);
             let told = told_of_keyboard();
             assert_eq!(told, again, "{case}: only that tap is told of");
             on_main(|| with_kept(forget_keyboard));
@@ -2139,7 +2156,7 @@ pub(super) fn a_tap_before_the_window_has_the_focus_shows_the_keyboard_then(
             let has = on_main(|| with_kept(|harness| focused(harness).and_then(NodeId::local_key)));
             assert_eq!(has.as_deref(), Some(key), "{case}: the tap gave it the focus");
             if when == "again, and dropped" {
-                no_keyboard(instrumentation);
+                no_keyboard(instrumentation, &case);
             }
             drop((window, keys));
             assert!(
@@ -2161,7 +2178,7 @@ pub(super) fn a_keyboard_goes_when_nothing_is_left_to_type_in(instrumentation: &
     let _touch = instrumentation.touch_mode(true);
     let _soft = instrumentation.set("secure", "show_ime_with_hard_keyboard", "1");
     launch_targets(instrumentation);
-    no_keyboard(instrumentation);
+    no_keyboard(instrumentation, "at the start");
     // Served, and gone: a window that opened with nothing in focus would have
     // its root served in its place.
     on_main(|| {
@@ -2226,7 +2243,7 @@ pub(super) fn the_safe_area_is_whole_again_once_the_keyboard_has_gone(
     for gone in ["it was hidden", "it was hidden under another application"].into_iter().take(ways)
     {
         launch_targets(instrumentation);
-        no_keyboard(instrumentation);
+        no_keyboard(instrumentation, &format!("{gone}, at the start"));
         let told = instrumentation
             .comes_true(soon, || super::host_keys::covers().ends_with("keyboard [0, 0, 0, 0]"));
         assert!(told, "a keyboard that was hidden covers the window: {}", covers());
@@ -2247,7 +2264,7 @@ pub(super) fn the_safe_area_is_whole_again_once_the_keyboard_has_gone(
         if gone != "it was hidden" {
             launch_targets(instrumentation);
         }
-        no_keyboard(instrumentation);
+        no_keyboard(instrumentation, gone);
         let whole = instrumentation.comes_true(soon, move || safe_area() == without);
         assert!(
             whole,
@@ -2265,7 +2282,7 @@ pub(super) fn a_keyboard_that_came_too_late_does_not_come(instrumentation: &Inst
     for given_up in ["the focus left", "back", "left for the launcher"] {
         launch();
         instrumentation.wait_idle();
-        no_keyboard(instrumentation);
+        no_keyboard(instrumentation, given_up);
         let without = instrumentation.without_window_focus();
         instrumentation.tap(&view("editor"));
         match given_up {
@@ -2497,7 +2514,7 @@ pub(super) fn the_centre_key_shows_the_keyboard_for_a_custom_text_target(
         instrumentation.wait_idle();
     };
     for key in ["editor", "canvas"] {
-        no_keyboard(instrumentation);
+        no_keyboard(instrumentation, key);
         focus(key);
         on_main(|| with_kept(forget_keyboard));
         press(true);
@@ -2506,7 +2523,7 @@ pub(super) fn the_centre_key_shows_the_keyboard_for_a_custom_text_target(
         assert!(keyboard_is(instrumentation, true), "{key}: the centre key shows the keyboard");
         assert!(told_of_keyboard(), "{key}: and the backend is told");
     }
-    no_keyboard(instrumentation);
+    no_keyboard(instrumentation, "inside");
     focus("inside");
     on_main(|| with_kept(forget_keyboard));
     press(true);

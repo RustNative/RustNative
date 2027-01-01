@@ -275,7 +275,7 @@ pub(super) fn every_key_android_feeds_arrives_in_the_window(instrumentation: &In
     // A keyboard an earlier test had is part of the safe area until it has
     // gone, and that may be when the window gets the focus again below: the
     // bars would come back without it.
-    super::input::no_keyboard(instrumentation);
+    super::input::no_keyboard(instrumentation, "at the start");
     let clear = instrumentation
         .comes_true(Duration::from_secs(10), || covers().ends_with("keyboard [0, 0, 0, 0]"));
     assert!(clear, "a keyboard covers the window at the start: {}", on_main(covers));

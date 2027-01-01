@@ -509,7 +509,7 @@ pub(super) fn a_finger_down_as_its_row_goes_gives_no_row_the_focus(
     assert_eq!(heard(), (String::new(), false), "nobody was tapped");
     // It does by a tap of its own.
     assert_eq!(tap_counts(instrumentation, part, 1), None);
-    super::input::no_keyboard(instrumentation);
+    super::input::no_keyboard(instrumentation, "at the end");
 }
 
 // A service names a view by its number, and a drag or a menu that is open
