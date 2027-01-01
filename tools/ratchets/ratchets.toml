@@ -336,7 +336,7 @@ let_ignore = 16
 raw_catch = 0
 
 [crates."rustnative-windows"]
-unsafe = 477
+unsafe = 478  # `TerminateProcess` ends a reported crash at once, when its dump is not finished in time
 allow = 31
 allow_bare = 0
 expect_attr = 41

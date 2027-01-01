@@ -166,9 +166,11 @@ time. Windows makes the dump from a snapshot of the process, so no other
 thread is stopped for it. After a panic the thread that panicked waits for the
 dump, ten seconds at most, and then goes on; if that is the thread of the
 user interface, its windows do not answer until then. A crash Windows itself
-raises has ten seconds to be reported in, and then the process is ended,
-except in the moment before capture is fully on; Windows' own error reporting
-may still take its time after that. What a process leaves half-written when it
+raises has ten seconds to be reported in, except in the moment before capture
+is fully on. Then the process is ended, at once if the report is on disk and
+only its dump is missing. If there is no report it aborts, so that Windows'
+own error reporting may leave a trace of the crash, and the end can come
+later, as it is in Windows' hands. What a process leaves half-written when it
 ends in the middle is removed at a later start, once it is an hour old.
 
 Where reports go, and what each host adds:

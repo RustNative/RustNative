@@ -26,6 +26,9 @@
 //! report needs was held (the heap's, for one). A thread started beforehand
 //! ends the process after `REPORT_TIME` if it has not, so such a crash
 //! costs its report, or the dump alone, and not a window that never closes.
+//! With the report on disk it ends the process itself, with the exception's
+//! code. Without one it aborts, so that Windows may write its own report, the
+//! only trace then: the end is in Windows' hands and may come later.
 //! Nothing here stops that thread, and it writes no dump itself, so the limit
 //! holds while a panic's dump is being written, or is stuck. It also turns
 //! the reporting of exceptions on, once it watches: until then, and
@@ -33,7 +36,7 @@
 //! other, without a report of ours.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Once, OnceLock, mpsc};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
@@ -41,7 +44,9 @@ use std::time::{Duration, Instant};
 pub use rustnative_core::crash::{
     CrashReport, directory, directory_in, installed, record_tree, reports,
 };
-use windows_sys::Win32::Foundation::{GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, S_FALSE};
+use windows_sys::Win32::Foundation::{
+    GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, S_FALSE, STATUS_STACK_BUFFER_OVERRUN,
+};
 use windows_sys::Win32::Storage::FileSystem::{CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     EXCEPTION_POINTERS, IsProcessSnapshotCallback, MINIDUMP_CALLBACK_INFORMATION,
@@ -52,7 +57,9 @@ use windows_sys::Win32::System::Diagnostics::ProcessSnapshotting::{
     HPSS, PSS_CAPTURE_THREAD_CONTEXT, PSS_CAPTURE_THREADS, PSS_CAPTURE_VA_CLONE,
     PssCaptureSnapshot, PssFreeSnapshot,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, TerminateProcess,
+};
 
 use crate::native::context::current_thread;
 
@@ -75,7 +82,13 @@ const DUMP_TIME: Duration = Duration::from_secs(10);
 static STAGE: AtomicU8 = AtomicU8::new(RUNNING);
 const RUNNING: u8 = 0;
 const REPORTING: u8 = 1;
-const REPORTED: u8 = 2;
+/// The report is on disk, and the dump still to come.
+const WRITTEN: u8 = 2;
+const REPORTED: u8 = 3;
+
+/// What the process ends with when its dump is not finished in time: the
+/// exception's code, or what an abort ends with for one without.
+static CODE: AtomicU32 = AtomicU32::new(STATUS_STACK_BUFFER_OVERRUN.cast_unsigned());
 
 /// The thread that ends a process whose report does not finish. It is set
 /// before [`on_exception`] can run, which wakes it.
@@ -131,12 +144,21 @@ fn watch(installer: &Thread) {
         std::thread::park();
     }
     let deadline = Instant::now() + REPORT_TIME;
-    while STAGE.load(Ordering::Acquire) == REPORTING {
+    loop {
+        let stage = STAGE.load(Ordering::Acquire);
+        if stage == REPORTED {
+            return;
+        }
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if !left.is_zero() {
+            std::thread::park_timeout(left);
+        } else if stage == WRITTEN {
+            // SAFETY: this process's own handle. The call ends the process,
+            // whatever its other threads are at.
+            unsafe { TerminateProcess(GetCurrentProcess(), CODE.load(Ordering::Acquire)) };
+        } else {
             std::process::abort();
         }
-        std::thread::park_timeout(left);
     }
 }
 
@@ -189,9 +211,16 @@ unsafe extern "system" fn on_exception(pointers: *const EXCEPTION_POINTERS) -> i
             .and_then(|pointers| pointers.ExceptionRecord.as_ref())
             .map_or(0, |record| record.ExceptionCode)
     };
+    if code != 0 {
+        CODE.store(code.cast_unsigned(), Ordering::Release);
+    }
     let _ = rustnative_core::crash::write_report(
         &format!("unhandled exception 0x{code:08X}"),
-        Some(|path: &Path| Turn::take().is_some_and(|_turn| write_dump(path, Some(pointers)))),
+        // Asked for once the report is on disk.
+        Some(|path: &Path| {
+            stage(WRITTEN);
+            Turn::take().is_some_and(|_turn| write_dump(path, Some(pointers)))
+        }),
     );
     stage(REPORTED);
     0 // EXCEPTION_CONTINUE_SEARCH: let Windows end the process as usual.
@@ -551,6 +580,7 @@ mod tests {
             read_address_zero();
         }
         match held {
+            "stuck" => AT_DUMP.store(STUCK, Ordering::Release),
             "heap" => hold_when_wanted(HEAP),
             "loader" => hold_when_wanted(LOADER),
             _ => allow_no_other_process(),
@@ -617,13 +647,25 @@ mod tests {
         }
     }
 
+    // It was aborted, and then Windows held it for a report of its own.
+    #[test]
+    fn a_crash_whose_dump_is_stuck_ends_with_its_own_code_once_it_is_reported() {
+        let (status, lived, ()) =
+            crash_child("child_has_its_dump_held_up", "fault stuck", |_, reports| {
+                assert_eq!(reports.len(), 1, "{reports:#?}");
+                assert_eq!(reports[0].dump, None);
+            });
+        assert_eq!(status.code(), Some(STATUS_ACCESS_VIOLATION), "after {lived:?}");
+        assert!(lived >= REPORT_TIME, "the dump was not stuck: {lived:?}");
+    }
+
     // A panic may be one the application lives on after, and a crash after it
     // has its limit still.
     #[test]
     fn a_dump_that_is_stuck_holds_up_one_panic_for_a_while_and_no_crash() {
         std::thread::scope(|scope| {
             // With the heap locked, the crash cannot be reported either,
-            // and the watchdog ends the process rather than Windows.
+            // and the watchdog aborts, which leaves the trace to Windows.
             for (case, expected) in [("stuck free", 3), ("stuck heap", 2)] {
                 scope.spawn(move || {
                     let (status, lived, ()) =
@@ -641,8 +683,12 @@ mod tests {
                             assert_eq!(whole.count(), 0, "{case}: a dump no report names");
                         });
                     assert!(!status.success(), "{case}: only the test's own way out ended it");
-                    let by_windows = status.code() == Some(STATUS_ACCESS_VIOLATION);
-                    assert_eq!(by_windows, expected == 3, "{case}: {status}");
+                    let code = if expected == 3 {
+                        STATUS_ACCESS_VIOLATION
+                    } else {
+                        STATUS_STACK_BUFFER_OVERRUN
+                    };
+                    assert_eq!(status.code(), Some(code), "{case}: {status}");
                     assert!(lived < DUMP_TIME + 4 * REPORT_TIME, "{case}: {lived:?}");
                 });
             }
