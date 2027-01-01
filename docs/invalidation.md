@@ -22,10 +22,10 @@ the cause `Child` by `tests/placed_children.rs` beside it, against
 | The slice of a store that a component selected changes | that component | `Store` |
 | A failure below an error boundary is contained at it | the boundary | `Failure` |
 | *C* renders alone and gives another root, and its parent had set something on it | the parent too, after *C* | `Child` (*C* its own) |
-| *C* is to render, or a component inside it, and its props hold content that has changed since it was handed it, or that is to render in the same pass | the parent too, before *C*, which it hands the content as it is | `Child` (*C*: `Props`) |
+| *C* is to render, or a component inside it, and its props hold content that has changed since it was handed it, or that is to render in the same pass | the parent too, before *C*, which it hands the content as it is | `Child` (*C*: what it had to render for, else `Props`) |
 | *C* is to render, or a component inside it, and gives what it was handed as its own output | the parent too, before *C* | `Child` |
 | *C* renders alone and gives a root of another key, and its parent had handed *C*'s output to another child | the parent too, after *C*: that child may give it as its own | `Child` (*C* its own) |
-| *C* renders alone and shows content that its props do not name (see "Content") | the parent too, after *C*, and so on up to the one whose child the content is | `Child` |
+| *C* renders alone and shows content that its props do not name (see "Content") | the parent too, after *C*, and so on, if need be, up to the one above them whose child the content is | `Child` |
 | `ComponentTree::render()` is called explicitly | every component | `Forced` |
 | A component is created | it | `Initial` |
 
@@ -116,7 +116,9 @@ renders, and is not shown as it was either:
 
 - content behind an `Rc` of something that is `Eq`, in a closure, or in a field
   that `eq` leaves out, is seen once the component shows it. Its parent then
-  renders, and hands it over anew;
+  renders, and hands it over anew. Not where `eq` says that the new props are the
+  old ones: then nothing is handed over, and the content goes back to what it was
+  as soon as the component renders. An `eq` must not leave content out;
 - from then on that component, and one whose props are not equal to themselves (a
   number that is not one, an `eq` that says no), counts as having all content
   that its parent asked for before it.
@@ -142,6 +144,10 @@ stays that picture, and what the child does afterwards may not be seen:
 - **In a scoped value** (`provide_scoped`). Its readers are not told that there is
   a new one, so it stays as it was until the giver has rendered and the reader
   after it.
+- **In another window.** Content belongs to the window whose component asked for it.
+  Shown in another one, a press on it may be answered there by a component that has
+  nothing to do with it, and no error says so. Hand over the data, and ask for the
+  component there.
 
 In a preference and in a store it is more than what is seen: a button that has
 disabled itself since its first press is shown enabled there, and takes a second
@@ -162,6 +168,17 @@ Node::button("pay", action.label).with_command(action.command)
 In a store the button's text, a `Callback` and whether it is enabled do the same.
 Where the button itself has to go up, its component holds to its own state when it
 is pressed, and not to what is shown: `if self.paid == 0 { … }`.
+
+These follow from what an output is:
+
+- a message that carries content is kept in state by who receives it;
+- what `deferred` makes of content is, until the work is done, what it made of the
+  content before;
+- a part of an output (what is in the form, and not the form) is not followed;
+- a component that reads an output, its text or whether it is hidden, is not told
+  when that changes. Hand the fact over as data, beside the content or without it;
+- content has the environment of the one that asked for it, and not what the card
+  around it provides.
 
 ### A panel that shows its content while it closes
 
