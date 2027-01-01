@@ -407,7 +407,7 @@ fn native_the_keyboard_is_back_where_it_was_after_any_dialog() {
 /// the keyboard is after each dialog on a desktop that is shown, with this
 /// program in front if Windows allows that, and before anybody helps. The
 /// other tests cannot know: where no desktop is shown, no program is in front.
-// `OWED.md`, "A dialog that closes while this program is in front".
+// `FIXED.md`, "The keyboard was nowhere after a dialog of ours", has what it said.
 #[test]
 fn native_says_where_the_keyboard_is_after_a_dialog_on_a_shown_desktop() {
     let say = |what: &str| say(&format!("keyboard after a dialog: {what}"));
