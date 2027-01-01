@@ -11,6 +11,7 @@
 //! six runs of eight; with it outside, in none of eight.
 
 use std::io::{BufRead as _, BufReader};
+use std::mem::ManuallyDrop;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -19,20 +20,19 @@ use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, Application, Component, Control, Event, LiveRegion, Node,
     NodeId, Size, Window, WindowId,
 };
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     IUIAutomation, IUIAutomationElement, IUIAutomationLegacyIAccessiblePattern,
-    IUIAutomationPropertyChangedEventHandler, IUIAutomationPropertyChangedEventHandler_Impl,
     IUIAutomationTextPattern, IUIAutomationTextRange, IUIAutomationValuePattern,
     TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit, TextUnit_Character,
     TextUnit_Word, TreeScope_Element, UIA_HelpTextPropertyId, UIA_LegacyIAccessiblePatternId,
-    UIA_PROPERTY_ID, UIA_TextPatternId, UIA_ValuePatternId,
+    UIA_TextPatternId, UIA_ValuePatternId,
 };
-use windows::core::{Ref, implement};
+use windows::core::{IUnknown, Interface as _};
 use windows_sys::Win32::UI::Controls::EM_SETSEL;
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_CHAR;
 
 use super::harness::NativeHarness;
-use super::message_loop::guarded_com;
 use super::uia_integration::{client, element, pump_until, with_client};
 
 const CHILD: &str = "RUSTNATIVE_UIA_CHILD";
@@ -345,30 +345,56 @@ fn native_uia_a_field_says_where_its_caret_is_and_what_is_selected() {
     assert_eq!(typed, said("", "adam"));
 }
 
-/// Does nothing unless [`listen_in_another_process`] runs it: says which of
-/// the parent's fields said what, until the parent closes its input.
-#[test]
+/// The listener of [`child_listens_to_the_parents_fields`]. In a module of its
+/// own, so that what the macros' code needs is allowed there alone.
 #[allow(
     clippy::ref_as_ptr,
     clippy::inline_always,
-    reason = "`windows::core::implement` generates the listener's COM plumbing"
+    clippy::transmute_ptr_to_ptr,
+    reason = "`windows::core` generates the listener's COM plumbing"
 )]
-fn child_listens_to_the_parents_fields() {
+mod listener {
+    use std::mem::ManuallyDrop;
+
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        IUIAutomationElement, IUIAutomationPropertyChangedEventHandler, UIA_PROPERTY_ID,
+    };
+    use windows::core::{
+        IUnknown, IUnknown_Vtbl, Interface as _, Ref, Result, implement, interface,
+    };
+
+    use crate::native::message_loop::guarded_com;
+
+    /// `IUIAutomationPropertyChangedEventHandler`, with the new value as what
+    /// it is, the caller's. The crate's own declaration of it (`windows` 0.62)
+    /// frees the value after the handler, and Windows then frees it again:
+    /// <https://github.com/microsoft/windows-rs/issues/3818>.
+    #[interface("40cd37d4-c756-4b0c-8c6f-bddfeeb13b50")]
+    unsafe trait IPropertyListener: IUnknown {
+        fn changed(
+            &self,
+            sender: Ref<'_, IUIAutomationElement>,
+            property: UIA_PROPERTY_ID,
+            new: ManuallyDrop<VARIANT>,
+        ) -> Result<()>;
+    }
+
     /// Says which field said what.
-    #[implement(IUIAutomationPropertyChangedEventHandler)]
+    #[implement(IPropertyListener)]
     struct Listener;
 
-    impl IUIAutomationPropertyChangedEventHandler_Impl for Listener_Impl {
-        fn HandlePropertyChangedEvent(
+    impl IPropertyListener_Impl for Listener_Impl {
+        unsafe fn changed(
             &self,
             sender: Ref<'_, IUIAutomationElement>,
             _property: UIA_PROPERTY_ID,
-            new: &windows::Win32::System::Variant::VARIANT,
-        ) -> windows::core::Result<()> {
+            new: ManuallyDrop<VARIANT>,
+        ) -> Result<()> {
             guarded_com("the listener of a test", 0, || {
                 // SAFETY: a read of a live element.
                 match sender.ok().and_then(|sender| unsafe { sender.CurrentAutomationId() }) {
-                    Ok(id) => println!("\nTOLD {id}: {new}"),
+                    Ok(id) => println!("\nTOLD {id}: {}", *new),
                     Err(error) => println!("\nTOLD by a field that does not answer: {error}"),
                 }
                 Ok(())
@@ -376,9 +402,45 @@ fn child_listens_to_the_parents_fields() {
         }
     }
 
+    /// One, as UI Automation takes it.
+    pub(super) fn listener() -> IUIAutomationPropertyChangedEventHandler {
+        IPropertyListener::from(Listener).cast().expect("the same interface")
+    }
+}
+
+/// Catches: a listener that frees the value it is told, which is the caller's.
+/// Windows frees it once more, and the listener's process may end by that after
+/// the first thing it said.
+#[test]
+fn a_listener_leaves_the_value_it_is_told_to_whoever_tells_it() {
+    let object: IUnknown = listener::listener().into();
+    let references = || {
+        // SAFETY: one reference more and the same one less, of a live object.
+        unsafe {
+            (object.vtable().AddRef)(object.as_raw());
+            (object.vtable().Release)(object.as_raw())
+        }
+    };
+    let value = VARIANT::from(object.clone());
+    // One nobody counts on, so that one too few frees nothing that is in use.
+    let spare = ManuallyDrop::new(object.clone());
+    let before = references();
+    // SAFETY: as UI Automation calls it, with a value that is ours.
+    unsafe {
+        listener::listener().HandlePropertyChangedEvent(None, UIA_HelpTextPropertyId, &value)
+    }
+    .expect("the listener answers");
+    assert_eq!(references(), before, "what the value holds");
+    drop(ManuallyDrop::into_inner(spare));
+}
+
+/// Does nothing unless [`ListenerProcess`] runs it: says which of the parent's
+/// fields said what, until the parent closes its input.
+#[test]
+fn child_listens_to_the_parents_fields() {
     let Ok(fields) = std::env::var(LISTENER) else { return };
     client(|automation| {
-        let listener: IUIAutomationPropertyChangedEventHandler = Listener.into();
+        let listener = listener::listener();
         for field in fields.split(',').map(|field| field.parse().unwrap()) {
             // SAFETY: a subscription on a live element.
             unsafe {
