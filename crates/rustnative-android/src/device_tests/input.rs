@@ -2008,8 +2008,8 @@ fn keyboard_shown(harness: &Harness) -> bool {
 }
 
 /// Waits until the system shows its keyboard, or shows it no more; whether it
-/// came to that.
-fn keyboard_is(instrumentation: &Instrumentation, shown: bool) -> bool {
+/// came to that. Once it shows none, the next touch does not fall on it.
+pub(super) fn keyboard_is(instrumentation: &Instrumentation, shown: bool) -> bool {
     let until = std::time::Instant::now() + Duration::from_secs(10);
     let said = format!("mInputShown={shown}");
     while !instrumentation.shell("dumpsys input_method").contains(&said) {
@@ -2018,7 +2018,27 @@ fn keyboard_is(instrumentation: &Instrumentation, shown: bool) -> bool {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+    if !shown {
+        no_touch_falls_on_the_keyboard(instrumentation);
+    }
     true
+}
+
+/// Waits until the keyboard's window takes no touch any more. Android 8 says
+/// that it shows no keyboard (`mInputShown`) as it asks the keyboard to hide;
+/// until that has taken its window away, a touch there falls on it, and
+/// Android refuses it to a test. What deals the touches out is asked, as the
+/// list of windows is without the keyboard a little before that is.
+///
+/// One that stays is not this wait's to judge: a touch that it then takes
+/// says so itself ([`Instrumentation::tap`]).
+fn no_touch_falls_on_the_keyboard(instrumentation: &Instrumentation) {
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while crate::on_screen::touches_reach_the_keyboard(&instrumentation.shell("dumpsys input"))
+        && std::time::Instant::now() < until
+    {
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// What decides whether Android shows a keyboard, for a test that saw none.

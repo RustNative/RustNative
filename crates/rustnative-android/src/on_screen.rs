@@ -61,6 +61,24 @@ pub(crate) fn told(dump: &str, device: Device<'_>) -> String {
     told.join("\n")
 }
 
+/// Whether a touch can fall on the keyboard's window, by `dump`, what
+/// `dumpsys input` says: the windows as the system deals touches out to them.
+pub(crate) fn touches_reach_the_keyboard(dump: &str) -> bool {
+    // After them come those of the last application that did not answer.
+    let now = dump.split("State at time of last ANR").next().unwrap_or_default();
+    now.lines().any(|line| {
+        let name = line.split_once("name=").and_then(|(_, rest)| rest.split(", ").next());
+        // `'Window{1a u0 InputMethod}'`, since Android 9 `1a InputMethod`.
+        let keyboards =
+            name.is_some_and(|name| name.split([' ', '\'', '}']).any(|word| word == "InputMethod"));
+        // `visible=` until Android 12, `inputConfig=` since.
+        let passed = ["visible=false", "NOT_VISIBLE", "touchableRegion=<empty>"];
+        keyboards
+            && line.contains("touchableRegion=")
+            && !passed.iter().any(|word| line.contains(word))
+    })
+}
+
 /// What decides whether Android shows a keyboard: which one is set (`set`,
 /// the setting), what has the focus (`window`, a dump), and what the keyboards'
 /// service says (`input`, its dump), with who had one shown and hidden last,
@@ -295,7 +313,9 @@ pub(crate) fn refusal(log: &str, during: &RangeInclusive<u128>) -> Option<String
 
 #[cfg(test)]
 mod tests {
-    use super::{Device, about_the_keyboard, config, refusal, tasks, told};
+    use super::{
+        Device, about_the_keyboard, config, refusal, tasks, told, touches_reach_the_keyboard,
+    };
 
     // Cut down from what Android 17 says with the notification shade open.
     const NEW: &str = "\
@@ -497,6 +517,38 @@ the keyboard's window is {}
             about_the_keyboard("null\n", NEW, shown, none),
             "no keyboard is set; mCurrentFocus=another program's; it is shown; no view is served; "
         );
+    }
+
+    // The keyboard's window that took a touch in CI on Android 8, after the
+    // system said that no keyboard was shown: its name, kind, flags, bounds and
+    // region are from that failure, the rest of the line by Android 8's source.
+    const TOUCHES: &str = "\
+Input Dispatcher State:
+  FocusedWindow: name='Window{c49e903 u0 com.example.app/com.example.app.Main}'
+  Windows:
+    1: name='Window{e6ab46a u0 InputMethod}', displayId=0, paused=false, hasFocus=false, hasWallpaper=false, visible=true, canReceiveKeys=false, flags=0x00800108, type=0x000007db, layer=141000, frame=[0,24][320,640], scale=1.000000, touchableRegion=[0,391][320,640], inputFeatures=0x00000000, ownerPid=1811, ownerUid=10056, dispatchingTimeout=5000.000ms
+    2: name='Window{c49e903 u0 com.example.app/com.example.app.Main}', displayId=0, paused=false, hasFocus=true, hasWallpaper=false, visible=true, canReceiveKeys=true, flags=0x81810100, type=0x00000001, layer=21005, frame=[0,0][320,640], scale=1.000000, touchableRegion=[0,0][320,640], inputFeatures=0x00000000, ownerPid=5276, ownerUid=10077, dispatchingTimeout=5000.000ms
+";
+
+    #[test]
+    fn a_keyboard_that_has_not_gone_yet_takes_touches() {
+        assert!(touches_reach_the_keyboard(TOUCHES), "it stands");
+        // On its way out it takes none there, though it is still seen.
+        let gone = TOUCHES
+            .replace("InputMethod}', displayId=0", "InputMethod EXITING}', displayId=0")
+            .replacen("visible=true", "visible=false", 1);
+        assert!(!touches_reach_the_keyboard(&gone), "it goes");
+        let before = format!("{gone}\nInput Dispatcher State at time of last ANR:\n{TOUCHES}");
+        assert!(!touches_reach_the_keyboard(&before), "it took them then");
+        assert!(!touches_reach_the_keyboard(&TOUCHES.replace("InputMethod", "Toast")), "another");
+        assert!(!touches_reach_the_keyboard(""), "nothing is said");
+        // As Android 17 wrote it of a keyboard that had gone.
+        let newer = "      6: name=1aad0f2 InputMethod, id=114, displayId=0, \
+                     inputConfig=NOT_VISIBLE | NOT_FOCUSABLE | TRUSTED_OVERLAY, alpha=1, \
+                     frame=[0,120][1080,2199], globalScale=1, applicationInfo.name=, \
+                     applicationInfo.token=<null>, touchableRegion=[0,1244][1080,2199]";
+        assert!(!touches_reach_the_keyboard(newer), "it has gone");
+        assert!(touches_reach_the_keyboard(&newer.replace("NOT_VISIBLE | ", "")), "it stands");
     }
 
     #[test]

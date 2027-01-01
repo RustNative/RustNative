@@ -2,7 +2,7 @@
 //! a real device: what the shared suites
 //! (`rustnative_conformance::suites::read_only`) do not ask of every host.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rustnative_core::{
     AccessibleActionKind, Application, CalendarDate, Component, Control, Event, ItemExtent,
@@ -289,17 +289,7 @@ pub(super) fn a_read_only_field_brings_up_no_keyboard(instrumentation: &Instrume
     let _touch = instrumentation.touch_mode(true);
     // An emulator has a hardware keyboard, and shows none then.
     let _soft = instrumentation.set("secure", "show_ime_with_hard_keyboard", "1");
-    let shows = |wanted: bool| {
-        let until = Instant::now() + Duration::from_secs(10);
-        let said = format!("mInputShown={wanted}");
-        while !instrumentation.shell("dumpsys input_method").contains(&said) {
-            if Instant::now() > until {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        true
-    };
+    let shows = |wanted: bool| super::input::keyboard_is(instrumentation, wanted);
     let view = |key: &'static str| on_main(move || with_kept(|harness| harness.expect(key)));
     let flip = || on_main(|| with_kept(|harness| harness.click("flip")));
     launch(0);
