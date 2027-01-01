@@ -506,11 +506,18 @@ impl Instrumentation {
     /// Touches `view`. Android refuses a touch that would fall on another
     /// application's window. Then this says which line of a test asked for
     /// it, and what is on the screen by now: that window may have gone since.
+    /// Of a person's device it names no other program ([`crate::on_screen`]).
     #[track_caller]
     fn touch(&self, view: &JavaRef, drag: bool) {
         let args = [Arg::Obj(view), Arg::Bool(drag)];
         if let Err(error) = call(&self.0, "tap", "(Landroid/view/View;Z)V", &args) {
-            let windows = crate::on_screen::told(&self.shell("dumpsys window -a"));
+            let ours = super::services::package();
+            let device = if self.is_emulator() {
+                crate::on_screen::Device::Emulator
+            } else {
+                crate::on_screen::Device::Persons { ours: &ours }
+            };
+            let windows = crate::on_screen::told(&self.shell("dumpsys window -a"), device);
             let (kind, place) = (if drag { "drag" } else { "tap" }, std::panic::Location::caller());
             panic!("the {kind} at {place}: {error}\non the screen after it:\n{windows}");
         }
@@ -586,6 +593,14 @@ impl Instrumentation {
             .ok()
             .and_then(Ret::string)
             .unwrap_or_default()
+    }
+
+    /// Whether this is an emulator. One that does not say so is taken for a
+    /// person's device.
+    pub(crate) fn is_emulator(&self) -> bool {
+        ["ro.kernel.qemu", "ro.boot.qemu"]
+            .iter()
+            .any(|name| self.shell(&format!("getprop {name}")).trim() == "1")
     }
 
     /// The API level of the device: 26 is Android 8.0.

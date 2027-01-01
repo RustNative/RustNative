@@ -343,8 +343,7 @@ pub(super) fn secure_storage_round_trips_in_the_keystore(instrumentation: &Instr
     assert_eq!(store.get("token").expect("opened"), None);
     // A phone keeps the key in its TEE or StrongBox; the emulator's
     // Keystore is software, and the answer says so.
-    let emulator = instrumentation.shell("getprop ro.kernel.qemu").trim() == "1"
-        || instrumentation.shell("getprop ro.boot.qemu").trim() == "1";
+    let emulator = instrumentation.is_emulator();
     assert_eq!(
         store.traits().hardware_backed,
         !emulator,

@@ -1,37 +1,103 @@
 //! Which windows a device shows, for the device suite to say when Android
 //! refuses a touch: read out of `dumpsys window -a`.
 
-/// What has the focus, and each window that is shown, from the top: its name,
-/// package, kind (`ty`, a number before Android 9), bounds and flags. One
-/// without the focus is told too, as it may be what a touch falls on.
+/// Whose device it is, which decides what may be told of it.
+#[derive(Clone, Copy)]
+pub(crate) enum Device<'a> {
+    Emulator,
+    /// A person's, or one that did not say what it is. Which other programs
+    /// are on it does not belong in a test's log: no name, package or title
+    /// of theirs is told. `ours` is the package of the suite.
+    Persons {
+        ours: &'a str,
+    },
+}
+
+/// What has the focus, whether the keyboard's window is shown, and the
+/// windows that are shown, from the top: of an emulator each with its name,
+/// package, kind (`ty`, a number before Android 9), bounds and flags, as one
+/// without the focus may be what a touch falls on; of a person's device only
+/// ours, without a name.
 ///
 /// What Android does not say is left out, and a window of which it does not
-/// say whether it is shown is told.
-pub(crate) fn told(dump: &str) -> String {
+/// say whether it is shown counts as shown.
+pub(crate) fn told(dump: &str, device: Device<'_>) -> String {
+    let windows = windows(dump);
     let mut told: Vec<String> = Vec::new();
     for word in ["mCurrentFocus=", "mFocusedApp="] {
         let before = told.len();
-        for line in dump.lines().map(str::trim).filter(|line| line.starts_with(word)) {
-            if !told.iter().any(|told| told == line) {
-                told.push(line.to_owned());
+        for value in dump.lines().filter_map(|line| line.trim().strip_prefix(word)) {
+            let line = match device {
+                Device::Emulator => format!("{word}{value}"),
+                Device::Persons { ours } => format!("{word}{}", whose(value, &windows, ours)),
+            };
+            if !told.contains(&line) {
+                told.push(line);
             }
         }
         if told.len() == before {
             told.push(format!("{word}? (not told)"));
         }
     }
-    let windows = windows(dump);
     let shown: Vec<&Shown> = windows.iter().filter(|window| !window.hidden).collect();
-    told.push(format!("{} windows shown, of {}", shown.len(), windows.len()));
-    told.extend(shown.iter().map(|window| window.said.concat()));
+    let keyboard = shown.iter().find(|window| window.is_keyboard());
+    told.push(match (keyboard, device) {
+        (None, _) => "the keyboard's window is not shown".to_owned(),
+        (Some(_), Device::Persons { .. }) => "the keyboard's window is shown".to_owned(),
+        (Some(Shown { frame, region, .. }), Device::Emulator) => {
+            format!("the keyboard's window is shown:{frame}{region}")
+        }
+    });
+    match device {
+        Device::Emulator => {
+            told.push(format!("{} windows shown, of {}", shown.len(), windows.len()));
+            told.extend(shown.iter().map(|window| {
+                let Shown { name, package, kind, frame, flags, .. } = window;
+                format!("  {name}{package}{kind}{frame}{flags}")
+            }));
+        }
+        Device::Persons { ours } => {
+            let ours: Vec<_> = shown.iter().filter(|window| window.is_of(ours)).collect();
+            told.push(format!("{} windows of ours shown", ours.len()));
+            told.extend(ours.iter().map(|window| {
+                let Shown { kind, frame, flags, .. } = window;
+                format!(" {kind}{frame}{flags}")
+            }));
+        }
+    }
     told.join("\n")
 }
 
-/// One window of the dump.
+/// Whose the window or the activity is that has the focus, without its name.
+fn whose(value: &str, windows: &[Shown], ours: &str) -> &'static str {
+    if value == "null" {
+        return "nothing";
+    }
+    let id = value.split(' ').next();
+    let window = windows.iter().find(|window| window.name.split(' ').next() == id);
+    // An activity is told as `ActivityRecord{… package/activity …}`.
+    let package =
+        value.split(' ').find_map(|word| word.split_once('/')).map(|(package, _)| package);
+    match window {
+        Some(window) if window.is_keyboard() => "the keyboard's",
+        Some(window) if window.is_of(ours) => "ours",
+        None if !value.starts_with("Window{") && package == Some(ours) => "ours",
+        _ => "another program's",
+    }
+}
+
+/// One window of the dump. What is told of it has a space in front.
+#[derive(Default)]
 struct Shown {
     hidden: bool,
-    /// Its name, then its package, kind, bounds and flags.
-    said: [String; 5],
+    /// `Window{…}`, with its title.
+    name: String,
+    package: String,
+    kind: String,
+    frame: String,
+    flags: String,
+    /// Where it takes touches, if that is not all of it.
+    region: String,
 }
 
 fn windows(dump: &str) -> Vec<Shown> {
@@ -44,14 +110,13 @@ fn windows(dump: &str) -> Vec<Shown> {
         let name = text
             .strip_prefix("Window #")
             .and_then(|text| text.split_once(' '))
-            .and_then(|(_, name)| name.strip_prefix("Window{"));
+            .map(|(_, name)| name.trim_end().trim_end_matches(':'))
+            .filter(|name| name.starts_with("Window{"));
         if let Some(name) = name {
-            let name = format!("  Window{{{}", name.trim_end().trim_end_matches(':'));
-            let known = windows.iter().any(|window| window.said[0] == name);
+            let known = windows.iter().any(|window| window.name == name);
             within = (!known).then_some(indent);
             if !known {
-                let said = [name, String::new(), String::new(), String::new(), String::new()];
-                windows.push(Shown { hidden: false, said });
+                windows.push(Shown { name: name.to_owned(), ..Shown::default() });
             }
             continue;
         }
@@ -66,6 +131,15 @@ fn windows(dump: &str) -> Vec<Shown> {
 }
 
 impl Shown {
+    fn is_keyboard(&self) -> bool {
+        // `TYPE_INPUT_METHOD`.
+        [" ty=2011", " ty=INPUT_METHOD"].contains(&self.kind.as_str())
+    }
+
+    fn is_of(&self, package: &str) -> bool {
+        self.package.strip_prefix(" package=") == Some(package)
+    }
+
     fn read(&mut self, line: &str) {
         let mut words = line.split_whitespace().peekable();
         while let Some(word) = words.next() {
@@ -75,18 +149,22 @@ impl Shown {
                 .strip_prefix('m')
                 .filter(|_| word.starts_with("mFrame="))
                 .map_or_else(|| word.to_owned(), |frame| frame.replacen("Frame", "frame", 1));
-            let place = ["package=", "ty=", "frame=", "fl="]
-                .iter()
-                .position(|start| word.starts_with(start));
-            let Some(said) = place.and_then(|place| self.said.get_mut(place + 1)) else {
-                continue;
+            let is_flags = word.starts_with("fl=");
+            let said = match word.split_once('=') {
+                Some(("package", _)) => &mut self.package,
+                Some(("ty", _)) => &mut self.kind,
+                Some(("frame", _)) => &mut self.frame,
+                Some(("fl", _)) => &mut self.flags,
+                // `touchable region=`.
+                Some(("region", _)) => &mut self.region,
+                _ => continue,
             };
             if !said.is_empty() {
                 continue;
             }
             *said = format!(" {}", word.trim_end_matches('}'));
             // The flags by name, each a word, up to the next value.
-            while let Some(flag) = words.next_if(|next| place == Some(3) && !next.contains('=')) {
+            while let Some(flag) = words.next_if(|next| is_flags && !next.contains('=')) {
                 said.extend([" ", flag.trim_end_matches('}')]);
             }
         }
@@ -95,7 +173,7 @@ impl Shown {
 
 #[cfg(test)]
 mod tests {
-    use super::told;
+    use super::{Device, told};
 
     // Cut down from what Android 17 says with the notification shade open.
     const NEW: &str = "\
@@ -134,18 +212,34 @@ WINDOW MANAGER WINDOWS (dumpsys window windows)
     mHasSurface=true mShownPosition=[0,0] isReadyForDisplay()=true hasSavedSurface()=false mWindowRemovalAllowed=false
     mFrame=[90,500][230,580] last=[90,500][230,580]
     Frames: containing=[0,0][320,640] parent=[0,0][320,640]
+  Window #1 Window{d4e5f6 u0 InputMethod}:
+    mDisplayId=0 mSession=Session{3 4:u0a10020} mClient=android.os.BinderProxy@5
+    mOwnerUid=10020 mShowToOwnerOnly=true package=com.example.keyboard appop=NONE
+    mAttrs=WM.LayoutParams{(0,0)(fillxfill) gr=#50 sim=#120 ty=2011 fl=#81800108 fmt=-2 wanim=0x1030056}
+    mGivenContentInsets=[0,347][0,0] mGivenVisibleInsets=[0,347][0,0]
+    mTouchableInsets=3 mGivenInsetsPending=false
+    touchable region=SkRegion((0,347,320,592))
+    mHasSurface=true mShownPosition=[0,0] isReadyForDisplay()=true hasSavedSurface()=false mWindowRemovalAllowed=false
+    mFrame=[0,24][320,592] last=[0,24][320,592]
+  Window #2 Window{77aa88 u0 com.example.app/com.example.app.Main}:
+    mOwnerUid=10030 mShowToOwnerOnly=true package=com.example.app appop=NONE
+    mAttrs=WM.LayoutParams{(0,0)(fillxfill) sim=#110 ty=1 fl=#81810100}
+    mHasSurface=true mShownPosition=[0,0] isReadyForDisplay()=true hasSavedSurface()=false mWindowRemovalAllowed=false
+    mFrame=[0,0][320,640] last=[0,0][320,640]
 
   mGlobalConfiguration={1.0}
-  mCurrentFocus=null
+  mCurrentFocus=Window{77aa88 u0 com.example.app/com.example.app.Main}
+  mFocusedApp=AppWindowToken{1f token=Token{2e ActivityRecord{3d u0 com.example.app/.Main t7}}}
 ";
 
     #[test]
     fn the_windows_that_are_shown_are_told_with_their_bounds() {
         assert_eq!(
-            told(NEW),
+            told(NEW, Device::Emulator),
             "\
 mCurrentFocus=Window{73dd1fa u0 NotificationShade}
 mFocusedApp=ActivityRecord{45312598 u0 com.example/.Main t2}
+the keyboard's window is not shown
 1 windows shown, of 2
   Window{73dd1fa u0 NotificationShade} package=com.android.systemui ty=NOTIFICATION_SHADE \
 frame=[0,0][1080,2400] fl=TOUCHABLE_WHEN_WAKING ALT_FOCUSABLE_IM WATCH_OUTSIDE_TOUCH"
@@ -155,20 +249,64 @@ frame=[0,0][1080,2400] fl=TOUCHABLE_WHEN_WAKING ALT_FOCUSABLE_IM WATCH_OUTSIDE_T
     #[test]
     fn android_8_writes_the_same_in_other_words() {
         assert_eq!(
-            told(OLD),
+            told(OLD, Device::Emulator),
             "\
-mCurrentFocus=null
-mFocusedApp=? (not told)
-1 windows shown, of 1
-  Window{a1b2c3 u0 Toast} package=com.example.other ty=2005 frame=[90,500][230,580] fl=#1000098"
+mCurrentFocus=Window{77aa88 u0 com.example.app/com.example.app.Main}
+mFocusedApp=AppWindowToken{1f token=Token{2e ActivityRecord{3d u0 com.example.app/.Main t7}}}
+the keyboard's window is shown: frame=[0,24][320,592] region=SkRegion((0,347,320,592))
+3 windows shown, of 3
+  Window{a1b2c3 u0 Toast} package=com.example.other ty=2005 frame=[90,500][230,580] fl=#1000098
+  Window{d4e5f6 u0 InputMethod} package=com.example.keyboard ty=2011 frame=[0,24][320,592] \
+fl=#81800108
+  Window{77aa88 u0 com.example.app/com.example.app.Main} package=com.example.app ty=1 \
+frame=[0,0][320,640] fl=#81810100"
         );
     }
 
     #[test]
-    fn a_device_that_says_nothing_is_said_to() {
+    fn of_a_persons_device_only_our_windows_are_told() {
         assert_eq!(
-            told(""),
-            "mCurrentFocus=? (not told)\nmFocusedApp=? (not told)\n0 windows shown, of 0"
+            told(OLD, Device::Persons { ours: "com.example.app" }),
+            "\
+mCurrentFocus=ours
+mFocusedApp=ours
+the keyboard's window is shown
+1 windows of ours shown
+  ty=1 frame=[0,0][320,640] fl=#81810100"
         );
+        let keyboard = OLD.replace("mCurrentFocus=Window{77aa88", "mCurrentFocus=Window{d4e5f6");
+        let told_of_it = told(&keyboard, Device::Persons { ours: "com.example.app" });
+        assert!(told_of_it.starts_with("mCurrentFocus=the keyboard's\n"), "{told_of_it}");
+        let none = told("  mCurrentFocus=null\n", Device::Persons { ours: "com.example.app" });
+        assert!(none.starts_with("mCurrentFocus=nothing\n"), "{none}");
+    }
+
+    // Also where nobody said which package is ours, and where a package only
+    // begins as ours does.
+    #[test]
+    fn no_other_programs_name_is_told_of_a_persons_device() {
+        for dump in [NEW, OLD] {
+            for ours in ["com.example.another", "", "com"] {
+                assert_eq!(
+                    told(dump, Device::Persons { ours }),
+                    format!(
+                        "\
+mCurrentFocus=another program's
+mFocusedApp=another program's
+the keyboard's window is {}
+0 windows of ours shown",
+                        if dump == OLD { "shown" } else { "not shown" }
+                    )
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_device_that_says_nothing_is_said_to() {
+        let nothing = "\
+mCurrentFocus=? (not told)\nmFocusedApp=? (not told)\nthe keyboard's window is not shown\n0 windows";
+        assert_eq!(told("", Device::Emulator), format!("{nothing} shown, of 0"));
+        assert_eq!(told("", Device::Persons { ours: "" }), format!("{nothing} of ours shown"));
     }
 }
