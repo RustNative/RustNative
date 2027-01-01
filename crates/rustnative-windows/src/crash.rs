@@ -13,32 +13,48 @@
 //! the report itself); a value on a stack is still in it, so a dump is for
 //! the person to send, not for the application to upload unasked.
 //!
+//! A dump is written from a snapshot of the process, not from the process
+//! itself: for that, Windows stops every other thread first and loads
+//! libraries then, and waits without end when one of those threads holds the
+//! loader's lock or the heap's. The report is on disk before the dump is
+//! begun. A panic's dump is written on a thread of its own, and the thread
+//! that panicked waits for it, [`DUMP_TIME`] at most: then it goes on, with a
+//! report and no dump.
+//!
 //! An unhandled exception is reported from inside the process that failed,
 //! which may be unable to finish: the failure may have come while a lock the
 //! report needs was held (the heap's, for one). A thread started beforehand
 //! ends the process after `REPORT_TIME` if it has not, so such a crash
-//! costs its report and not a window that never closes. That thread turns
-//! the reporting of exceptions on itself, once it watches: until then, and
+//! costs its report, or the dump alone, and not a window that never closes.
+//! Nothing here stops that thread, and it writes no dump itself, so the limit
+//! holds while a panic's dump is being written, or is stuck. It also turns
+//! the reporting of exceptions on, once it watches: until then, and
 //! where no thread can be had, Windows ends the process as it ends any
 //! other, without a report of ours.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Once, OnceLock};
+use std::sync::{Once, OnceLock, mpsc};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
 pub use rustnative_core::crash::{
     CrashReport, directory, directory_in, installed, record_tree, reports,
 };
-use windows_sys::Win32::Foundation::{GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, S_FALSE};
 use windows_sys::Win32::Storage::FileSystem::{CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL};
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    EXCEPTION_POINTERS, MINIDUMP_EXCEPTION_INFORMATION, MiniDumpNormal, MiniDumpWriteDump,
-    OutputDebugStringW, SetUnhandledExceptionFilter,
+    EXCEPTION_POINTERS, IsProcessSnapshotCallback, MINIDUMP_CALLBACK_INFORMATION,
+    MINIDUMP_CALLBACK_INPUT, MINIDUMP_CALLBACK_OUTPUT, MINIDUMP_EXCEPTION_INFORMATION,
+    MiniDumpNormal, MiniDumpWriteDump, OutputDebugStringW, SetUnhandledExceptionFilter,
 };
-use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId,
+use windows_sys::Win32::System::Diagnostics::ProcessSnapshotting::{
+    HPSS, PSS_CAPTURE_THREAD_CONTEXT, PSS_CAPTURE_THREADS, PSS_CAPTURE_VA_CLONE,
+    PssCaptureSnapshot, PssFreeSnapshot,
 };
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
+
+use crate::native::context::current_thread;
 
 /// The error log of an application with windows, which usually has no
 /// standard error: the debugger's output as well.
@@ -51,6 +67,9 @@ pub(crate) fn log(line: &str) {
 
 /// How long reporting an unhandled exception may take.
 const REPORT_TIME: Duration = Duration::from_secs(10);
+
+/// How long a thread that panicked waits for its dump.
+const DUMP_TIME: Duration = Duration::from_secs(10);
 
 /// Where reporting an unhandled exception stands.
 static STAGE: AtomicU8 = AtomicU8::new(RUNNING);
@@ -144,7 +163,7 @@ pub fn install(id: &str, version: &str) {
         rustnative_core::log::error(&format!("rustnative: crash capture is off: {error}"));
         return;
     }
-    rustnative_core::crash::set_dump_writer(|path| write_dump(path, None));
+    rustnative_core::crash::set_dump_writer(dump_panic);
     STARTED.call_once(start_watchdog);
     if WATCHING.load(Ordering::Acquire) {
         // Again, if something else took its place since.
@@ -172,13 +191,75 @@ unsafe extern "system" fn on_exception(pointers: *const EXCEPTION_POINTERS) -> i
     };
     let _ = rustnative_core::crash::write_report(
         &format!("unhandled exception 0x{code:08X}"),
-        Some(|path: &std::path::Path| write_dump(path, Some(pointers))),
+        Some(|path: &Path| Turn::take().is_some_and(|_turn| write_dump(path, Some(pointers)))),
     );
     stage(REPORTED);
     0 // EXCEPTION_CONTINUE_SEARCH: let Windows end the process as usual.
 }
 
-fn write_dump(path: &std::path::Path, pointers: Option<*const EXCEPTION_POINTERS>) -> bool {
+/// Whether a dump is being written.
+static DUMPING: AtomicBool = AtomicBool::new(false);
+
+/// The right to write a dump, which one thread at a time has: Windows'
+/// library for it takes no two callers. Who comes meanwhile does not wait,
+/// for the one before may be stuck.
+struct Turn;
+
+impl Turn {
+    fn take() -> Option<Self> {
+        // Made only if it is free: one that is dropped here gives it back.
+        if DUMPING.swap(true, Ordering::AcqRel) { None } else { Some(Self) }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        DUMPING.store(false, Ordering::Release);
+    }
+}
+
+/// Writes a panic's dump on a thread of its own and waits for it, no longer
+/// than [`DUMP_TIME`]: the application may live on after the panic.
+fn dump_panic(path: &Path) -> bool {
+    let Some(turn) = Turn::take() else { return false };
+    let (done, written) = mpsc::sync_channel(1);
+    let to = path.to_owned();
+    let writer = std::thread::Builder::new().name("crash dump".into()).spawn(move || {
+        let _turn = turn;
+        if done.send(write_dump(&to, None)).is_err() {
+            // Nobody waits for it any more, and the report does not name it.
+            std::fs::remove_file(&to).unwrap_or_default();
+        }
+    });
+    writer.is_ok() && written.recv_timeout(DUMP_TIME).unwrap_or(false)
+}
+
+/// The registers a dump has of each thread.
+#[cfg(target_arch = "x86_64")]
+const REGISTERS: u32 = windows_sys::Win32::System::Diagnostics::Debug::CONTEXT_ALL_AMD64;
+#[cfg(target_arch = "aarch64")]
+const REGISTERS: u32 = windows_sys::Win32::System::Diagnostics::Debug::CONTEXT_ALL_ARM64;
+#[cfg(target_arch = "x86")]
+const REGISTERS: u32 = windows_sys::Win32::System::Diagnostics::Debug::CONTEXT_ALL_X86;
+
+/// Tells [`MiniDumpWriteDump`] that the handle it has is a snapshot's.
+unsafe extern "system" fn is_a_snapshot(
+    _: *mut std::ffi::c_void,
+    input: *const MINIDUMP_CALLBACK_INPUT,
+    output: *mut MINIDUMP_CALLBACK_OUTPUT,
+) -> i32 {
+    // SAFETY: Windows passes both, valid for the call.
+    unsafe {
+        if (*input).CallbackType == IsProcessSnapshotCallback.cast_unsigned() {
+            (*output).Anonymous.Status = S_FALSE;
+        }
+    }
+    1
+}
+
+/// Writes a dump of this process at `path`, from a snapshot: none where
+/// Windows gives no snapshot, as it may refuse one more process to a job.
+fn write_dump(path: &Path, pointers: Option<*const EXCEPTION_POINTERS>) -> bool {
     use std::os::windows::ffi::OsStrExt;
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     // SAFETY: `wide` is a NUL-terminated path alive for the call.
@@ -197,37 +278,58 @@ fn write_dump(path: &std::path::Path, pointers: Option<*const EXCEPTION_POINTERS
         return false;
     }
     let information = pointers.map(|pointers| MINIDUMP_EXCEPTION_INFORMATION {
-        // SAFETY: plain thread id query.
-        ThreadId: unsafe { GetCurrentThreadId() },
+        ThreadId: current_thread(),
         ExceptionPointers: pointers.cast_mut(),
         ClientPointers: 0,
     });
-    // SAFETY: the process and file handles are valid; the exception
-    // information, when present, points at a live structure for the call.
-    let written = unsafe {
-        MiniDumpWriteDump(
-            GetCurrentProcess(),
-            GetCurrentProcessId(),
-            file,
-            MiniDumpNormal,
-            information.as_ref().map_or(std::ptr::null(), std::ptr::from_ref),
-            std::ptr::null(),
-            std::ptr::null(),
-        )
-    } != 0;
-    // SAFETY: closing the handle this function opened.
+    let callback = MINIDUMP_CALLBACK_INFORMATION {
+        CallbackRoutine: Some(is_a_snapshot),
+        CallbackParam: std::ptr::null_mut(),
+    };
+    let mut snapshot: HPSS = std::ptr::null_mut();
+    #[cfg(test)]
+    tests::dump_begins();
+    // SAFETY: the process's own handle and the file's are valid, and the
+    // snapshot is freed after its one use; the exception information, when
+    // present, points at a live structure for the call, as the callback's
+    // does.
     unsafe {
+        let refused = PssCaptureSnapshot(
+            GetCurrentProcess(),
+            PSS_CAPTURE_VA_CLONE | PSS_CAPTURE_THREADS | PSS_CAPTURE_THREAD_CONTEXT,
+            REGISTERS,
+            &raw mut snapshot,
+        );
+        let written = refused == 0
+            && MiniDumpWriteDump(
+                snapshot,
+                GetCurrentProcessId(),
+                file,
+                MiniDumpNormal,
+                information.as_ref().map_or(std::ptr::null(), std::ptr::from_ref),
+                std::ptr::null(),
+                &raw const callback,
+            ) != 0;
+        if refused == 0 {
+            PssFreeSnapshot(GetCurrentProcess(), snapshot);
+        }
         windows_sys::Win32::Foundation::CloseHandle(file);
+        written
     }
-    written
 }
 
 #[cfg(test)]
 mod tests {
-    use std::process::{Command, Stdio};
+    use std::process::{Command, ExitStatus, Stdio};
 
+    use rustnative_core::crash::CrashReport;
     use windows_sys::Win32::Foundation::STATUS_ACCESS_VIOLATION;
-    use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapLock};
+    use windows_sys::Win32::System::Diagnostics::Debug::{SEM_NOGPFAULTERRORBOX, SetErrorMode};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+        JOBOBJECT_BASIC_LIMIT_INFORMATION, JobObjectBasicLimitInformation, SetInformationJobObject,
+    };
+    use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapLock, HeapUnlock};
 
     use super::*;
 
@@ -243,14 +345,101 @@ mod tests {
         }
     }
 
-    #[test]
-    fn child_crashes_before_anybody_watches() {
-        static LOCKED: AtomicBool = AtomicBool::new(false);
-        if std::env::var_os(CHILD).is_none() {
-            return;
+    /// What becomes of a dump that is about to be taken.
+    static AT_DUMP: AtomicU8 = AtomicU8::new(0);
+    const HEAP: u8 = 1;
+    const LOADER: u8 = 2;
+    const STUCK: u8 = 3;
+    /// Another thread is to take the lock, and has it.
+    static WANTED: AtomicBool = AtomicBool::new(false);
+    static TAKEN: AtomicBool = AtomicBool::new(false);
+
+    /// Lets another thread hold a lock from now on, as those that allocate
+    /// or start do; or stays here for good.
+    pub(super) fn dump_begins() {
+        match AT_DUMP.load(Ordering::Acquire) {
+            HEAP | LOADER => {
+                WANTED.store(true, Ordering::Release);
+                while !TAKEN.load(Ordering::Acquire) {
+                    std::hint::spin_loop();
+                }
+            }
+            STUCK => loop {
+                std::thread::park();
+            },
+            _ => {}
         }
-        HELD_BACK.store(true, Ordering::Release);
-        install(APP_ID, "1.0.0");
+    }
+
+    #[link(name = "ntdll", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn LdrLockLoaderLock(flags: u32, state: *mut u32, cookie: *mut usize) -> i32;
+        fn LdrUnlockLoaderLock(flags: u32, cookie: usize) -> i32;
+    }
+
+    /// A thread that has `lock` nine tenths of the time from when a dump
+    /// begins. One that took it once would have given it back by the time it
+    /// was stopped: the dump needs the lock before that, too.
+    fn hold_when_wanted(lock: u8) {
+        fn spin(time: Duration) {
+            let started = Instant::now();
+            while started.elapsed() < time {
+                std::hint::spin_loop();
+            }
+        }
+        AT_DUMP.store(lock, Ordering::Release);
+        std::thread::spawn(move || {
+            while !WANTED.load(Ordering::Acquire) {
+                std::hint::spin_loop();
+            }
+            loop {
+                let (mut state, mut cookie) = (0, 0);
+                // SAFETY: the process's own heap and loader, each given back
+                // by the thread that took it.
+                unsafe {
+                    if lock == HEAP {
+                        HeapLock(GetProcessHeap());
+                    } else {
+                        LdrLockLoaderLock(0, &raw mut state, &raw mut cookie);
+                    }
+                    TAKEN.store(true, Ordering::Release);
+                    spin(Duration::from_millis(2));
+                    if lock == HEAP {
+                        HeapUnlock(GetProcessHeap());
+                    } else {
+                        LdrUnlockLoaderLock(0, cookie);
+                    }
+                }
+                spin(Duration::from_micros(200));
+            }
+        });
+    }
+
+    /// Puts this process in a job that is full with it, as an isolated
+    /// worker's may be: its snapshot would be one process more.
+    fn allow_no_other_process() {
+        let limits = JOBOBJECT_BASIC_LIMIT_INFORMATION {
+            LimitFlags: JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+            ActiveProcessLimit: 1,
+            ..Default::default()
+        };
+        // SAFETY: a job of this process's own, which ends with it, and its
+        // limits with their size.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            let limits = (&raw const limits).cast();
+            let size = size_of::<JOBOBJECT_BASIC_LIMIT_INFORMATION>();
+            let size = u32::try_from(size).unwrap();
+            assert_ne!(
+                SetInformationJobObject(job, JobObjectBasicLimitInformation, limits, size),
+                0
+            );
+            assert_ne!(AssignProcessToJobObject(job, GetCurrentProcess()), 0);
+        }
+    }
+
+    fn lock_the_heap_for_good() {
+        static LOCKED: AtomicBool = AtomicBool::new(false);
         std::thread::spawn(|| {
             // SAFETY: the process's own heap; locked for good, on purpose.
             if unsafe { HeapLock(GetProcessHeap()) } != 0 {
@@ -263,23 +452,53 @@ mod tests {
         while !LOCKED.load(Ordering::Acquire) {
             std::hint::spin_loop();
         }
+    }
+
+    fn read_address_zero() {
         // SAFETY: none; this deliberately reads address zero to raise an
-        // access violation, the crash this test is about.
+        // access violation, the crash these tests are about.
         let value = unsafe { std::ptr::read_volatile(std::ptr::null::<u8>()) };
         std::hint::black_box(value);
+    }
+
+    #[test]
+    fn child_crashes_before_anybody_watches() {
+        if std::env::var_os(CHILD).is_none() {
+            return;
+        }
+        HELD_BACK.store(true, Ordering::Release);
+        install(APP_ID, "1.0.0");
+        lock_the_heap_for_good();
+        read_address_zero();
     }
 
     // It was reported all the same: the report waited for the heap without
     // end, and so did the thread that was to end the process.
     #[test]
     fn a_crash_before_anybody_watches_is_windows_to_end() {
-        let appdata =
-            std::env::temp_dir().join(format!("rustnative-unwatched-{}", std::process::id()));
+        let (status, _, reports) =
+            crash_child("child_crashes_before_anybody_watches", "1", |_, reports| reports);
+        assert_eq!(status.code(), Some(STATUS_ACCESS_VIOLATION), "ended by Windows");
+        assert!(reports.is_empty(), "{reports:#?}");
+    }
+
+    /// Runs the child test `name` as `case`, and answers how it ended, after
+    /// how long, and what `left` makes of its folder and its reports.
+    fn crash_child<T>(
+        name: &str,
+        case: &str,
+        left: impl FnOnce(&Path, Vec<CrashReport>) -> T,
+    ) -> (ExitStatus, Duration, T) {
+        let appdata = std::env::temp_dir().join(format!(
+            "rustnative-{name}-{}-{}",
+            case.replace(' ', "-"),
+            std::process::id()
+        ));
         std::fs::create_dir_all(&appdata).unwrap();
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "crash::tests::child_crashes_before_anybody_watches"])
+            .args(["--exact", &format!("crash::tests::{name}")])
             .args(["--nocapture", "--test-threads=1"])
-            .env(CHILD, "1")
+            .env(CHILD, case)
             .env("LOCALAPPDATA", &appdata)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -298,10 +517,135 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(20));
         };
-        let reports = reports(&directory_in(&appdata, APP_ID).unwrap());
+        let lived = started.elapsed();
+        let folder = directory_in(&appdata, APP_ID).unwrap();
+        let reports = reports(&folder);
+        let count = reports.len();
+        let left = ended.is_some().then(|| left(&folder, reports));
         std::fs::remove_dir_all(&appdata).unwrap();
-        let code = ended.expect("the child crashed and did not end").code();
-        assert_eq!(code, Some(STATUS_ACCESS_VIOLATION), "ended by Windows");
-        assert!(reports.is_empty(), "{reports:#?}");
+        let ended = ended
+            .unwrap_or_else(|| panic!("{case}: the child did not end, and left {count} reports"));
+        (ended, lived, left.unwrap())
+    }
+
+    #[test]
+    fn child_has_its_dump_held_up() {
+        let Ok(case) = std::env::var(CHILD) else { return };
+        // SAFETY: a setting of this process: Windows reports it to nobody.
+        unsafe { SetErrorMode(SEM_NOGPFAULTERRORBOX) };
+        install(APP_ID, "1.0.0");
+        let appdata = std::env::var("LOCALAPPDATA").unwrap();
+        let said = directory_in(Path::new(&appdata), APP_ID).unwrap().join("said");
+        let (crash, held) = case.split_once(' ').unwrap();
+        if crash == "stuck" {
+            AT_DUMP.store(STUCK, Ordering::Release);
+            let waited = [(); 2].map(|()| {
+                let started = Instant::now();
+                std::thread::spawn(|| panic!("on a side thread")).join().unwrap_err();
+                started.elapsed().as_secs().to_string()
+            });
+            std::fs::write(&said, waited.join(" ")).unwrap();
+            if held == "heap" {
+                lock_the_heap_for_good();
+            }
+            read_address_zero();
+        }
+        match held {
+            "heap" => hold_when_wanted(HEAP),
+            "loader" => hold_when_wanted(LOADER),
+            _ => allow_no_other_process(),
+        }
+        assert_ne!(crash, "panic", "on purpose");
+        let thread = current_thread();
+        std::fs::write(&said, thread.to_string()).unwrap();
+        read_address_zero();
+    }
+
+    /// The thread and the code a dump names as the crash.
+    fn crash_in(dump: &[u8]) -> Option<(u32, i32)> {
+        let word = |at: u32| {
+            let at = at as usize;
+            u32::from_le_bytes(dump[at..at + 4].try_into().unwrap())
+        };
+        // `MINIDUMP_HEADER`, then its directory; 6 is `ExceptionStream`.
+        let entry =
+            (0..word(8)).map(|index| word(12) + 12 * index).find(|entry| word(*entry) == 6)?;
+        let stream = word(entry + 8);
+        Some((word(stream), word(stream + 8).cast_signed()))
+    }
+
+    // Windows stopped every thread, the one with the lock too, and waited for
+    // the lock then: no process ended, no report was left.
+    #[test]
+    fn a_thread_that_holds_a_lock_costs_a_crash_neither_report_nor_dump() {
+        std::thread::scope(|scope| {
+            for case in ["panic heap", "panic loader", "fault heap", "fault loader"] {
+                scope.spawn(move || {
+                    let (status, lived, ()) =
+                        crash_child("child_has_its_dump_held_up", case, |folder, reports| {
+                            assert_eq!(reports.len(), 1, "{case}");
+                            let dump = reports[0].dump.as_ref();
+                            let dump = std::fs::read(dump.expect(case)).unwrap();
+                            assert!(dump.starts_with(b"MDMP"), "{case}");
+                            let crash = std::fs::read_to_string(folder.join("said"))
+                                .ok()
+                                .map(|thread| (thread.parse().unwrap(), STATUS_ACCESS_VIOLATION));
+                            assert_eq!(crash_in(&dump), crash, "{case}");
+                            assert_eq!(crash.is_some(), case.starts_with("fault"), "{case}");
+                        });
+                    let fault = case.starts_with("fault");
+                    let code = if fault { STATUS_ACCESS_VIOLATION } else { 101 };
+                    assert_eq!(status.code(), Some(code), "{case}, after {lived:?}");
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn a_crash_that_gets_no_snapshot_leaves_its_report_and_no_half_dump() {
+        for (case, code) in [("panic full", 101), ("fault full", STATUS_ACCESS_VIOLATION)] {
+            let (status, lived, ()) =
+                crash_child("child_has_its_dump_held_up", case, |folder, reports| {
+                    assert_eq!(reports.len(), 1, "{case}");
+                    assert_eq!(reports[0].dump, None, "{case}");
+                    let files = std::fs::read_dir(folder).unwrap().filter(|entry| {
+                        entry.as_ref().unwrap().file_name().to_string_lossy().contains(".dmp")
+                    });
+                    assert_eq!(files.count(), 0, "{case}");
+                });
+            assert_eq!(status.code(), Some(code), "{case}, after {lived:?}");
+        }
+    }
+
+    // A panic may be one the application lives on after, and a crash after it
+    // has its limit still.
+    #[test]
+    fn a_dump_that_is_stuck_holds_up_one_panic_for_a_while_and_no_crash() {
+        std::thread::scope(|scope| {
+            // With the heap locked, the crash cannot be reported either,
+            // and the watchdog ends the process rather than Windows.
+            for (case, expected) in [("stuck free", 3), ("stuck heap", 2)] {
+                scope.spawn(move || {
+                    let (status, lived, ()) =
+                        crash_child("child_has_its_dump_held_up", case, |folder, reports| {
+                            assert_eq!(reports.len(), expected, "{case}: {reports:#?}");
+                            assert!(reports.iter().all(|report| report.dump.is_none()), "{case}");
+                            let said = std::fs::read_to_string(folder.join("said")).unwrap();
+                            let mut waited =
+                                said.split(' ').map(|seconds| seconds.parse::<u64>().unwrap());
+                            assert!(waited.next().unwrap() >= DUMP_TIME.as_secs(), "{said}");
+                            assert!(waited.next().unwrap() < DUMP_TIME.as_secs(), "{said}");
+                            let whole = std::fs::read_dir(folder).unwrap().filter(|entry| {
+                                entry.as_ref().unwrap().path().extension() == Some("dmp".as_ref())
+                            });
+                            assert_eq!(whole.count(), 0, "{case}: a dump no report names");
+                        });
+                    assert!(!status.success(), "{case}: only the test's own way out ended it");
+                    let by_windows = status.code() == Some(STATUS_ACCESS_VIOLATION);
+                    assert_eq!(by_windows, expected == 3, "{case}: {status}");
+                    assert!(lived < DUMP_TIME + 4 * REPORT_TIME, "{case}: {lived:?}");
+                });
+            }
+        });
     }
 }

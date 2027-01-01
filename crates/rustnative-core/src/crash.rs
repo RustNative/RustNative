@@ -17,7 +17,8 @@
 //! nothing is waited for: a report has no tree when the thread that failed
 //! had viewed none, or when it failed while the tree's keys were being
 //! changed. The report is on disk before its tree is read, so a tree that
-//! cannot be read costs the tree and not the report.
+//! cannot be read costs the tree and not the report. The host's dump comes
+//! last, for the same reason.
 //!
 //! Reports are private and bounded: the directory is the user's own (never
 //! the shared temporary directory; owner-only on Unix), an application id
@@ -32,6 +33,10 @@
 //! [`install`] and [`install_in`] return why capture is not on, if it is
 //! not; [`CrashReport`] has a
 //! `contained` field (absent in older reports, which read as `false`).
+//!
+//! What [`set_dump_writer`] and [`write_report`] are given to write a dump
+//! runs after the report is on disk, and its path is a temporary one: the
+//! dump has another name once it is whole, which the report says.
 
 use std::cell::RefCell;
 use std::ffi::OsString;
@@ -221,7 +226,8 @@ pub fn install(id: &str, version: &str) -> std::io::Result<()> {
 ///
 /// The directory is made here, readable by its owner alone. It is checked
 /// again for each report: if it is no longer private then, no report is
-/// written, and the error log says so.
+/// written, and the error log says so. What a process left half-written there
+/// (`*.tmp`) is removed here once it is an hour old.
 ///
 /// # Errors
 ///
@@ -234,6 +240,9 @@ pub fn install_in(directory: PathBuf, version: &str) -> std::io::Result<()> {
         return Ok(());
     }
     crate::fs::private_directory(&directory)?;
+    // What a process that ended in the middle of a report left: half a dump,
+    // or a report its tree was being put in.
+    crate::fs::sweep_abandoned(&directory).unwrap_or_default();
     if SETTINGS.set(Capture::new(directory, version)).is_err() {
         return Ok(());
     }
@@ -278,7 +287,10 @@ pub fn installed() -> bool {
 
 /// Gives every report of a panic that ends the application a host dump:
 /// `writer` writes one at the path it is handed and says whether it did.
-/// The first call wins.
+/// The report is on disk by then, and names the dump once that is whole;
+/// what `writer` leaves at the path when it did not write one is removed.
+/// It runs in the panic hook, so the thread that panicked waits for it. The
+/// first call wins.
 pub fn set_dump_writer(writer: fn(&Path) -> bool) {
     #[expect(
         clippy::let_underscore_must_use,
@@ -420,8 +432,9 @@ impl Capture {
         }
     }
 
-    /// Writes a report, then reads `tree` and puts it in: whatever goes
-    /// wrong while an application's tree is read, the report is written.
+    /// Writes a report, then reads `tree` and puts it in, then the same with
+    /// `dump`: whatever goes wrong while an application's tree is read or a
+    /// dump is written, the report is there.
     fn write(
         &self,
         message: &str,
@@ -455,10 +468,6 @@ impl Capture {
         // by age.
         let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
         let id = format!("{time:010}-{}-{sequence:010}", std::process::id());
-        let dump = dump.and_then(|write| {
-            let path = self.directory.join(format!("{id}.dmp"));
-            write(&path).then(|| path.display().to_string())
-        });
         let mut report = CrashReport {
             id: id.clone(),
             time,
@@ -468,7 +477,7 @@ impl Capture {
             app_version: self.version.clone(),
             os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
             tree: None,
-            dump,
+            dump: None,
             contained,
         };
         let path = self.directory.join(format!("{id}.json"));
@@ -477,20 +486,48 @@ impl Capture {
             return None;
         }
         report.tree = tree();
-        if report.tree.is_some() {
-            // Beside the report and then in its place, so that one of the
-            // two is always whole.
-            let whole = self.directory.join(format!("{id}.part"));
-            let placed = write_new(&whole, &report).and_then(|()| std::fs::rename(&whole, &path));
-            if let Err(error) = placed {
-                remove_if_present(&whole).unwrap_or_default();
-                crate::log::error(&format!(
-                    "rustnative: a crash report has no tree, which was not written: {error}"
-                ));
+        if report.tree.is_some()
+            && let Err(error) = replace(&path, &report)
+        {
+            crate::log::error(&format!(
+                "rustnative: a crash report has no tree, which was not written: {error}"
+            ));
+        }
+        if let Some(write) = dump {
+            // Half a dump never has a dump's name.
+            let unfinished = path.with_extension(UNFINISHED_DUMP);
+            if write(&unfinished) {
+                let whole = path.with_extension("dmp");
+                report.dump = Some(whole.display().to_string());
+                let named =
+                    std::fs::rename(&unfinished, &whole).and_then(|()| replace(&path, &report));
+                if let Err(error) = named {
+                    remove_if_present(&whole).unwrap_or_default();
+                    crate::log::error(&format!(
+                        "rustnative: a crash report has no dump, which was not kept: {error}"
+                    ));
+                }
             }
+            remove_if_present(&unfinished).unwrap_or_default();
         }
         Some(path)
     }
+}
+
+/// The extensions of a report and a dump while they are written: temporary
+/// files to [`crate::fs::sweep_abandoned`].
+const UNFINISHED_REPORT: &str = "json.tmp";
+const UNFINISHED_DUMP: &str = "dmp.tmp";
+
+/// Writes `report` beside the one at `path` and then puts it in its place, so
+/// that one of the two is always whole.
+fn replace(path: &Path, report: &CrashReport) -> std::io::Result<()> {
+    let whole = path.with_extension(UNFINISHED_REPORT);
+    let placed = write_new(&whole, report).and_then(|()| std::fs::rename(&whole, path));
+    if placed.is_err() {
+        remove_if_present(&whole).unwrap_or_default();
+    }
+    placed
 }
 
 /// Writes `report` to `path`, a file of its owner alone that is not there yet.
@@ -527,8 +564,10 @@ fn prune(directory: &Path, keep: usize) -> usize {
         match remove_if_present(report) {
             Ok(()) => {
                 left -= 1;
-                // Left by a process that ended while it put a tree in.
-                remove_if_present(&report.with_extension("part")).unwrap_or_default();
+                // Left by a process that ended in the middle of a report.
+                for unfinished in [UNFINISHED_REPORT, UNFINISHED_DUMP] {
+                    remove_if_present(&report.with_extension(unfinished)).unwrap_or_default();
+                }
                 if let Err(error) = remove_if_present(&report.with_extension("dmp")) {
                     crate::log::error(&format!(
                         "rustnative: the crash dump beside {} was not removed: {error}",
@@ -701,12 +740,72 @@ mod tests {
         let written = reports(&folder);
         assert_eq!(written.len(), 1, "one report, not two: {written:#?}");
         assert_eq!(written[0].tree.as_deref(), Some("{}"));
-        assert!(path.exists() && !path.with_extension("part").exists());
+        assert!(path.exists() && !path.with_extension(UNFINISHED_REPORT).exists());
         #[expect(
             clippy::let_underscore_must_use,
             reason = "best-effort cleanup: the path may already be gone"
         )]
         let _ = std::fs::remove_dir_all(folder.parent().unwrap());
+    }
+
+    /// The names of the files in `folder`, by their extensions.
+    fn extensions(folder: &Path) -> Vec<String> {
+        let mut extensions = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| {
+                let name = entry.unwrap().file_name().into_string().unwrap();
+                name.split_once('.').unwrap().1.to_owned()
+            })
+            .collect::<Vec<_>>();
+        extensions.sort();
+        extensions
+    }
+
+    // A dump that never came back left no report at all (Windows).
+    #[test]
+    fn a_report_is_on_disk_before_its_dump_and_names_only_a_whole_one() {
+        let folder = scratch("dump-last");
+        let capture = Capture::new(folder.clone(), "1");
+        let written = capture.write(
+            "fatal",
+            false,
+            Some(|unfinished: &Path| {
+                let written = reports(&folder);
+                assert_eq!(written.len(), 1, "no report while the dump is written");
+                assert_eq!(written[0].tree.as_deref(), Some("{}"), "it is whole");
+                assert_eq!(written[0].dump, None, "and has no dump yet");
+                std::fs::write(unfinished, "a dump").unwrap();
+                assert_eq!(extensions(&folder), ["dmp.tmp", "json"]);
+                true
+            }),
+            None,
+            || Some("{}".to_owned()),
+        );
+        let report = reports(&folder).remove(0);
+        assert_eq!(std::fs::read(report.dump.unwrap()).unwrap(), b"a dump");
+        assert_eq!(report.tree.as_deref(), Some("{}"));
+        assert_eq!(extensions(&folder), ["dmp", "json"], "nothing half-written stays");
+
+        // One that could not be finished is not beside the report.
+        std::fs::remove_file(written.unwrap()).unwrap();
+        let half = |unfinished: &Path| std::fs::write(unfinished, "half").is_err();
+        capture.write("fatal", false, Some(half), None, no_tree).unwrap();
+        assert_eq!(reports(&folder)[0].dump, None);
+        assert_eq!(extensions(&folder), ["dmp", "json"], "the first one's, and the report");
+        std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    }
+
+    // What a process leaves that ends while it writes a dump.
+    #[test]
+    fn half_a_dump_goes_with_its_report() {
+        let folder = scratch("half");
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["0000000001-1-0.json", "0000000001-1-0.dmp.tmp", "0000000002-1-0.json"] {
+            std::fs::write(folder.join(name), "{}").unwrap();
+        }
+        assert_eq!(prune(&folder, 1), 0);
+        assert_eq!(extensions(&folder), ["json"], "the newest report");
+        std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
     }
 
     // L3-F30: a borrow that fails in a panic hook would end the process.

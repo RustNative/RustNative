@@ -59,7 +59,7 @@ fn a_panic_that_aborts_leaves_its_report_whole() {
         assert!(!report.contained, "{place}: nothing contains it");
         assert_eq!(report.app_version, "1.2.3");
         assert!(report.backtrace.contains("crash_abort"), "{place}: {}", report.backtrace);
-        // Windows alone writes a dump beside it.
+        // Windows alone writes a dump beside it, if it takes no ten seconds.
         assert_eq!(report.dump.is_some(), cfg!(windows), "{place}");
         if let Some(dump) = &report.dump {
             assert!(std::fs::read(dump).unwrap().starts_with(b"MDMP"), "{place}");

@@ -160,11 +160,22 @@ failures, not just panics); the report format and its reader are
 - on Windows, a minidump beside it, unless an error boundary contained the
   panic.
 
+The report is on disk before its minidump is begun, and names it once it is
+whole: a report without one is a dump that could not be written, or not in
+time. Windows makes the dump from a snapshot of the process, so no other
+thread is stopped for it. After a panic the thread that panicked waits for the
+dump, ten seconds at most, and then goes on; if that is the thread of the
+user interface, its windows do not answer until then. A crash Windows itself
+raises has ten seconds to be reported in, and then the process is ended,
+except in the moment before capture is fully on; Windows' own error reporting
+may still take its time after that. What a process leaves half-written when it
+ends in the middle is removed at a later start, once it is an hour old.
+
 Where reports go, and what each host adds:
 
 | Host | Directory | Beyond a panic |
 |---|---|---|
-| Windows | `%LOCALAPPDATA%\<id>\crashes\` | a minidump per report, except for a panic an error boundary contained; and a report for an unhandled structured exception |
+| Windows | `%LOCALAPPDATA%\<id>\crashes\` | a minidump per report where it can be written, except for a panic an error boundary contained; and a report for an unhandled structured exception |
 | Linux | `$XDG_STATE_HOME/<id>/crashes/` (`~/.local/state/…`) | none: a fatal signal is not caught |
 | Android | the package's `getFilesDir()/crashes/` | none: a native signal or an ANR is Android's own report (Play Console) |
 

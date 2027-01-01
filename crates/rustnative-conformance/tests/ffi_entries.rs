@@ -54,7 +54,7 @@ const ENTRIES: [&str; 4] = ["guarded", "guarded_com", "guarded_proc", "guard"];
 /// Host callbacks that are not wrapped: file (relative to `crates/`),
 /// function, whether it is a signal handler (and so must contain no
 /// panicking call), and why.
-const ALLOWED: [(&str, &str, bool, &str); 31] = [
+const ALLOWED: [(&str, &str, bool, &str); 32] = [
     (
         "rustnative-tui/src/term/unix.rs",
         "on_signal",
@@ -68,6 +68,13 @@ const ALLOWED: [(&str, &str, bool, &str); 31] = [
         false,
         "the unhandled-exception filter: the process is already ending in a fault, and the \
          filter only writes the crash report",
+    ),
+    (
+        "rustnative-windows/src/crash.rs",
+        "is_a_snapshot",
+        true,
+        "Windows asks it while it writes a crash's dump, where the heap may be broken and the stack \
+         nearly used up: catching a panic allocates; it only reads one number and writes another",
     ),
     (
         "rustnative-linux/src/gtk/accessibility.rs",

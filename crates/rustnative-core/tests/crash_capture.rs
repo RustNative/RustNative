@@ -86,7 +86,15 @@ fn reports_keep_no_typed_text_and_say_whether_the_panic_was_contained() {
         reason = "best-effort cleanup: the path may already be gone"
     )]
     let _ = std::fs::remove_dir_all(&folder);
+    // What a process left that ended while it wrote a report; the younger one
+    // may be another process's that is still at it.
+    rustnative_core::fs::private_directory(&folder).unwrap();
+    let [left, young] = ["left.dmp.tmp", "young.dmp.tmp"].map(|name| folder.join(name));
+    std::fs::write(&young, "half").unwrap();
+    std::fs::File::create(&left).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
     crash::install_in(folder.clone(), "1.0.0").unwrap();
+    assert!(!left.exists() && young.exists(), "half a dump stays for an hour");
+    std::fs::remove_file(young).unwrap();
 
     // A marker typed into a text input never reaches a report.
     let mut application = Application::new(Form::new(()), Window::new("Form", Size::new(0, 0)));
