@@ -245,19 +245,21 @@ jobs:
     if: github.event.schedule == '0 2 * * *' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     continue-on-error: true
-    timeout-minutes: 85
+    timeout-minutes: ${{ matrix.minutes }}
     strategy:
       fail-fast: false
       # One of the night's twelve slots (docs/quality/ci-budget.md).
       max-parallel: 1
+      # `minutes` is the leg's limit: the first part of the core has the
+      # documentation's tests besides.
       matrix:
         include:
-          - { package: rustnative-types, part: 1/1 }
-          - { package: rustnative-interop, part: 1/1 }
-          - { package: rustnative-core, part: 1/4 }
-          - { package: rustnative-core, part: 2/4 }
-          - { package: rustnative-core, part: 3/4 }
-          - { package: rustnative-core, part: 4/4 }
+          - { package: rustnative-types, part: 1/1, minutes: 70 }
+          - { package: rustnative-interop, part: 1/1, minutes: 70 }
+          - { package: rustnative-core, part: 1/4, minutes: 90 }
+          - { package: rustnative-core, part: 2/4, minutes: 70 }
+          - { package: rustnative-core, part: 3/4, minutes: 70 }
+          - { package: rustnative-core, part: 4/4, minutes: 70 }
     env:
       RUSTUP_TOOLCHAIN: nightly-2026-12-01
       # The tests read files, the clock and the environment.
@@ -278,8 +280,8 @@ jobs:
           tool: cargo-nextest
       - run: cargo miri setup
       - name: cargo miri nextest run -p ${{ matrix.package }}
-        # Both limits together are under the job's: GitHub kept no log of a
-        # leg that the job's own limit cut off.
+        # The steps' limits together are under the leg's: GitHub kept no log
+        # of a leg that the job's own limit cut off.
         timeout-minutes: 63
         run: cargo miri nextest run -p "$PACKAGE" --partition "slice:$PART" --no-fail-fast
       # nextest runs no documentation tests.

@@ -65,7 +65,7 @@ cost slots, and wall time where a job waits for one.
 | --- | --- | --- | --- | --- |
 | fuzz, 20 targets × (≈4 build + 60 fuzz), 6 at a time | ~260 (4 waves × ~65) | 6 | 80 per leg | estimate |
 | property tests at 100 000 cases (U23), then the width table's staleness (U26, a few minutes) | ~120 | 1 | 300 | measured on an Apple M6 (2026-12-28): 74 tests, 54 processor minutes, about 42 one test program after another; a runner taken as half as fast, and a release build |
-| Miri (types, interop, and the core in four parts), one after another | ~145 | 1 | 85 per leg | 1 and 4 to 6 for the first two, measured in 53059235984 and 53105000904 (2027-01-01). The core's are reckoned, for no part has come to its end on a runner yet: 29, 32, 31 and 28 for its tests, 13 for the documentation's in the first part, and two a part to set up and build. On a PC (Ubuntu, four tests at once) they took 13, 14, 13 and 12, and 5 for the documentation's. The tests that ended both there and in 53105000904 say that a runner needs 12 seconds to start one of the library's, where the PC needs 2, and 1.9 times as long for the work itself. One test in ten took about 3.5 times as long or more; were all of them like that, a part would take 51, and the documentation's tests 19 |
+| Miri (types, interop, and the core in four parts), one after another | ~145 | 1 | 90 for the core's first part, 70 per other leg | 1 and 4 to 6 for the first two, measured in 53059235984 and 53105000904 (2027-01-01). The core's are reckoned, for no part has come to its end on a runner yet: 29, 32, 31 and 28 for its tests, 13 for the documentation's in the first part, and two a part to set up and build. On a PC (Ubuntu, four tests at once) they took 13, 14, 13 and 12, and 5 for the documentation's. The tests that ended both there and in 53105000904 say that a runner needs 12 seconds to start one of the library's, where the PC needs 2, and 1.9 times as long for the work itself. One test in ten took about 3.5 times as long or more; were all of them like that, a part would take 51, and the documentation's tests 19 |
 | ASan (terminal, interop), then in its slot the tests as an optimized build | ~25 + ~60 | 1 | 45 + 150 | estimate; the optimized tests took over three hours on a busy Windows machine |
 | ASan (GTK backend) | ~30 | 1 | 60 | estimate |
 | TSan (core), then in its slot the line and branch coverage | ~20 + ~30 | 1 | 45 + 60 | estimate |
@@ -75,9 +75,10 @@ cost slots, and wall time where a job waits for one.
 Fuzzing is the hour per target that task 1.4 set: 20 runner-hours a night,
 but six legs at a time, so about four and a third hours of wall clock.
 Even at every cap (four waves of 80 minutes, property tests at 300, the core's
-four parts under Miri at 85 and its other two at what they take) the run ends
-inside six hours. The corpus cache carries each night's search into the next.
-Over budget, cut `-max_total_time` first, as E13 says.
+four parts under Miri at 90 and three times 70 and its other two legs at what
+they take) the run ends inside six hours. The corpus cache carries each
+night's search into the next. Over budget, cut `-max_total_time` first, as E13
+says.
 
 ### Weekly (`nightly.yml`, Sunday) — bound 6 h wall clock
 
