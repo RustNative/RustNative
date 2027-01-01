@@ -152,9 +152,11 @@ stays that picture, and what the child does afterwards may not be seen:
 In a preference and in a store it is more than what is seen: a button that has
 disabled itself since its first press is shown enabled there, and takes a second
 one. All but the first are faults of the runtime's that are to be mended. Until
-then, hand such content over in the props, or with `provide_env`, whose readers are
-told. Where it has to go up, send what it is made of, and let the one that shows
-it make it:
+then, hand such content over in the props. `provide_env` tells its readers, but a
+button that is carried by it can take a second press too, in some pages: where the
+one that reads it hands it on, in a card for example, and another one takes it out
+of that card and shows it. Where it has to go up, send what it is made of, and let
+the one that shows it make it:
 
 ```rust
 // the screen: a preference is `Send`, which a callback is not, so it names a command
