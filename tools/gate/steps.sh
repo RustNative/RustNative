@@ -35,6 +35,8 @@ step() {
     printf '== %s ... ' "$name"
     if "$@" > "$OUT/$name.log" 2>&1; then
         echo ok
+        # What a green step tried, or could not try here.
+        grep -E '^[^ ]+ (not )?tried' "$OUT/$name.log"
     else
         echo FAIL
         failed+=("$name")

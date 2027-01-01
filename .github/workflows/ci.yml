@@ -1165,10 +1165,15 @@ jobs:
       - name: cargo llvm-cov
         # The GTK backend's tests need a display (`linux-backend`); the
         # Windows and Android backends do not build their tests here.
-        # A red test is `test-linux`'s to tell: here it would cost the figure,
-        # and the programs after it.
-        run: cargo llvm-cov --ignore-run-fail --workspace --exclude rustnative-windows --exclude rustnative-android --exclude rustnative-linux --lcov --output-path lcov.info
+        # Over a red test, which would cost the figure and every program after
+        # it: the next step tells it, and is red.
+        shell: bash
+        run: cargo llvm-cov --ignore-run-fail --workspace --exclude rustnative-windows --exclude rustnative-android --exclude rustnative-linux --lcov --output-path lcov.info 2>&1 | tee coverage.log
+      - name: no test was red
+        shell: bash
+        run: python3 -I tools/gate/coverage.py --red coverage.log | tee -a "$GITHUB_STEP_SUMMARY"
       - name: diff-cover, 80 % of the changed lines
+        if: "!cancelled()"
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |

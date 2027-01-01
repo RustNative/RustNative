@@ -295,6 +295,7 @@ FAKE
         for _ in $(seq 300); do ! grep -q 'test b \.\.\. ' "$at/said" || break; sleep 0.2; done
         said="$(cat "$at/said")"; : > "$at/seen"; wait "$!" || fail "appverif.ps1 is red over a slow test"
         [[ "$said" == *"test b ... "* ]] || fail "appverif.ps1 does not name a test that hangs: $said"
+        echo "appverif.ps1 tried in $shell"
         tried=1
     done
     [ -n "$tried" ] || echo "appverif.ps1 not tried: no PowerShell here"

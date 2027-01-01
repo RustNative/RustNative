@@ -43,6 +43,7 @@ self_test() {
     trap "rm -rf '$folder'" EXIT
     cat > "$folder/cargo" <<'FAKE'
 #!/bin/sh
+[ "$1" != deny ] || echo "a-script not tried: no shell for it here"
 [ "$1" = test ] || exit 0
 [ -z "${RUSTNATIVE_BROWSER_REQUIRED:-}${RUSTNATIVE_NODE_REQUIRED:-}" ] || exit 101
 echo "skipped a_page: no Chromium-family browser (set RUSTNATIVE_BROWSER)"
@@ -76,7 +77,7 @@ FAKE
         { echo "no fault found in workflows that are not there: $said"; return 1; }
     # One step by its name is that step alone, and one there is not is none.
     said="$(PATH="$folder:$PATH" PYTHON=true GATE_OUT="$folder/out" "$BASH" tools/gate/gate.sh deny 2>&1)"
-    [ "$said" = $'== deny ... ok\n== done' ] || { echo "asked for deny: $said"; return 1; }
+    [ "$said" = $'== deny ... ok\na-script not tried: no shell for it here\n== done' ] || { echo "asked for deny: $said"; return 1; }
     for without in "deny no-step" "lint deny" "deny lint"; do
         PATH="$folder:$PATH" PYTHON=true GATE_OUT="$folder/out" "$BASH" tools/gate/gate.sh $without > /dev/null 2>&1
         [ $? = 2 ] || { echo "'$without' is taken"; return 1; }
@@ -102,6 +103,7 @@ FAKE
             -File tools/gate/gate.ps1 no-cargo test 2>&1)" &&
             { echo "gate.ps1 is green without cargo: $said"; return 1; }
         [[ "$said" == *"exit=127 "* ]] || { echo "gate.ps1 failed for another reason: $said"; return 1; }
+        echo "gate.ps1 tried in $shell"
         tried=1
     done
     [ -n "$tried" ] || echo "gate.ps1 not tried: no PowerShell here"

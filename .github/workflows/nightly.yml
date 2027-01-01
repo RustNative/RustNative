@@ -499,9 +499,7 @@ jobs:
         shell: bash
         run: |
           cargo llvm-cov --branch --ignore-run-fail --workspace --exclude rustnative-windows --exclude rustnative-android --exclude rustnative-linux --json --summary-only --output-path coverage.json 2>&1 | tee coverage.log
-          if grep -q 'test failed, to rerun pass' coverage.log; then
-              echo "A test was red, so the count may be too low." | tee -a "$GITHUB_STEP_SUMMARY"
-          fi
+          python3 -I tools/gate/coverage.py --red coverage.log | tee -a "$GITHUB_STEP_SUMMARY" || true
       - name: the table
         shell: bash
         run: python3 -I tools/gate/coverage.py coverage.json | tee -a "$GITHUB_STEP_SUMMARY"
