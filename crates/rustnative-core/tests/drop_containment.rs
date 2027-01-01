@@ -1255,9 +1255,7 @@ fn drops_that_start_tasks_for_ever_do_not_hold_up_a_tree_that_goes() {
             scheduler.clone(),
         );
         drop(Again(scheduler));
-        let since = std::time::Instant::now();
         drop(tree);
-        println!("gave up after {:?}", since.elapsed());
         assert_eq!(logged("still start and abort others"), 1);
         assert_eq!(executor.pending_task_count(), 1, "the last one stays");
     });

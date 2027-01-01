@@ -1172,8 +1172,10 @@ async fn a_page_that_panicked_as_it_rendered_leaves_no_task_in_the_server() {
             assert_eq!(service.handle(request, None).await.status(), status, "{strategy:?}");
         }
         // A streamed page is answered before its render has unwound.
-        let since = Instant::now();
-        while TASKS.load(Ordering::SeqCst) > 0 && since.elapsed() < Duration::from_secs(5) {
+        for _ in 0..1_000 {
+            if TASKS.load(Ordering::SeqCst) == 0 {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert_eq!(TASKS.load(Ordering::SeqCst), 0, "of 10, {strategy:?}, panicking: {fails:?}");
