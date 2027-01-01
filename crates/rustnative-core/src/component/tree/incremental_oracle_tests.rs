@@ -265,6 +265,32 @@ struct Kept {
     declared: BTreeMap<&'static str, Vec<String>>,
 }
 
+/// `part` of `tree` as text, each global id in it as its owner's path and its
+/// local key, so that it can be compared with another tree's.
+fn named(tree: &ComponentTree, part: &impl std::fmt::Debug) -> String {
+    let path = |id: &ComponentId| tree.paths.get(id).cloned().unwrap_or_default();
+    // Each id in the text, in one pass, so a name never matches.
+    let by_text: HashMap<String, String> = tree
+        .node_owners
+        .iter()
+        .map(|(global, (owner, local))| {
+            (format!("{global:?}"), format!("{}:{local:?}", path(owner)))
+        })
+        .collect();
+    let text = format!("{part:?}");
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some((before, after)) = rest.split_once("NodeId(") {
+        out.push_str(before);
+        let (inside, tail) = after.split_once(')').unwrap_or((after, ""));
+        let id = format!("NodeId({inside})");
+        out.push_str(by_text.get(&id).map_or(&id, |name| name));
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
+}
+
 fn kept(tree: &ComponentTree) -> Kept {
     let path = |id: &ComponentId| tree.paths.get(id).cloned().unwrap_or_default();
     let mut ids = Vec::new();
@@ -277,23 +303,7 @@ fn kept(tree: &ComponentTree) -> Kept {
             |(owner, local)| format!("{}:{local:?}", path(owner)),
         )
     };
-    // Each id in the printed view, in one pass, so a name never matches.
-    let by_text: HashMap<String, String> =
-        tree.node_owners.keys().map(|global| (format!("{global:?}"), name(*global))).collect();
-    let view = tree.root_view.as_ref().map(|root| {
-        let text = format!("{root:?}");
-        let mut out = String::with_capacity(text.len());
-        let mut rest = text.as_str();
-        while let Some((before, after)) = rest.split_once("NodeId(") {
-            out.push_str(before);
-            let (inside, tail) = after.split_once(')').unwrap_or((after, ""));
-            let id = format!("NodeId({inside})");
-            out.push_str(by_text.get(&id).map_or(&id, |name| name));
-            rest = tail;
-        }
-        out.push_str(rest);
-        out
-    });
+    let view = tree.root_view.as_ref().map(|root| named(tree, root));
     let mut declared: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for (owner, command) in tree.commands.declarations() {
         declared.entry(command.id().name()).or_default().push(path(&owner));
@@ -1270,3 +1280,5 @@ fn a_parent_that_renders_with_nothing_new_leaves_the_declarations_as_they_are() 
     tree.render_pass(false).expect("renders");
     assert_eq!(tree.commands, before);
 }
+
+mod handed_on;
