@@ -128,7 +128,8 @@ impl Stored {
     }
 
     pub(crate) fn same_as<T: EnvValue>(&self, value: &T) -> bool {
-        self.value.downcast_ref::<Kept<T>>().is_some_and(|current| **current == *value)
+        let current = self.value.downcast_ref::<Kept<T>>();
+        current.is_some_and(|current| crate::node::with_what_was_set(|| **current == *value))
     }
 }
 

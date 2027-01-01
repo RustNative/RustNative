@@ -13,6 +13,7 @@
 //! is there once), so nothing is promised of it.
 
 use std::cell::Cell;
+use std::sync::Arc;
 
 use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
@@ -21,6 +22,8 @@ use super::*;
 use crate::accessibility::AccessibilityTree;
 use crate::scheduler::SupervisionPolicy;
 use crate::{ColorScheme, EnvKey, keys};
+
+mod carried_up;
 
 /// The look of each component, by its key's number.
 const LOOKS: [EnvKey<usize>; 9] = [
@@ -87,13 +90,14 @@ fn with(mut node: Node, sets: u16) -> Node {
 }
 
 /// Where content is from: what the component was handed, or what a child gives,
-/// each by its place.
+/// each by its place; or all that is in a preference, by the key's number.
 #[derive(Clone, Copy, Debug)]
 enum Source {
     Handed(usize),
     Child(usize),
+    Read(usize),
 }
-use Source::{Child, Handed};
+use Source::{Child, Handed, Read};
 
 /// Content, with what is set on it, in a column of its own or not.
 #[derive(Clone, Copy, Debug)]
@@ -101,10 +105,12 @@ struct Shown {
     from: Source,
     sets: u16,
     framed: bool,
+    /// Whether it is only what is first in it, and not the whole.
+    part: bool,
 }
 
 const fn plain(from: Source) -> Shown {
-    Shown { from, sets: 0, framed: false }
+    Shown { from, sets: 0, framed: false, part: false }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -114,6 +120,8 @@ struct Look {
     /// What it gives as its own output; else a column of its own.
     bare: Option<Shown>,
     shows: Vec<Shown>,
+    /// What it gives away in its preference.
+    gives: Vec<Shown>,
     /// What is set on its column, and that one's key.
     sets: u16,
     root: bool,
@@ -121,6 +129,17 @@ struct Look {
     provides: Option<usize>,
     /// Whether its button has a style for the dark.
     dark: bool,
+    /// Whether a label is before its button.
+    label: bool,
+}
+
+/// How something is given away.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    /// In a preference, and whether that is equal where it is the same list.
+    Preference { shared: bool },
+    /// In a store that an effect sets.
+    Store,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -134,6 +153,10 @@ struct Role {
     shared: bool,
     /// Whether an error boundary is round it.
     bounded: bool,
+    /// The number of what it gives away, and how.
+    up: Option<(usize, Way)>,
+    /// Whether its button can be pressed once only.
+    once: bool,
 }
 
 thread_local! {
@@ -143,10 +166,23 @@ thread_local! {
     static PANICS: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Content {
     Own(Vec<Node>),
-    Shared(Rc<Vec<Node>>),
+    Shared(Arc<Vec<Node>>),
+}
+
+impl Content {
+    fn new(shared: bool, all: Vec<Node>) -> Self {
+        if shared { Self::Shared(Arc::new(all)) } else { Self::Own(all) }
+    }
+
+    fn all(&self) -> &[Node] {
+        match self {
+            Self::Own(all) => all,
+            Self::Shared(all) => all,
+        }
+    }
 }
 
 struct Hand {
@@ -175,10 +211,7 @@ impl Component for Hand {
     }
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         let (me, handed) = &self.props;
-        let handed = match handed {
-            Content::Own(all) => all,
-            Content::Shared(all) => &**all,
-        };
+        let handed = handed.all();
         let page = PAGE.with_borrow(Rc::clone);
         let role = &page[*me];
         let number = context.env(&LOOKS[role.key]) % role.looks.len();
@@ -193,26 +226,34 @@ impl Component for Hand {
             context.command(Command::new(COMMANDS[0], "command").enabled(number == 0));
         }
         let mut given = HashMap::new();
+        let store = carried_up::store(*me, context);
+        let reads = carried_up::read(role, &store, context);
         let placed = |given: &HashMap<usize, Node>, shown: &Shown, name: String| {
-            let node = match shown.from {
-                Handed(at) => handed.get(at)?,
-                Child(at) => given.get(&at)?,
+            let nodes = match shown.from {
+                Handed(at) => handed.get(at).cloned().into_iter().collect(),
+                Child(at) => given.get(&at).cloned().into_iter().collect(),
+                Read(key) => reads.get(&key).cloned().unwrap_or_default(),
             };
-            Some(if shown.framed {
-                with(Node::column(name, [node.clone()]), shown.sets)
+            let nodes: Vec<Node> = if shown.part {
+                nodes.iter().filter_map(|node| node.child_nodes().get(0).cloned()).collect()
             } else {
-                with(node.clone(), shown.sets)
-            })
+                nodes
+            };
+            let nodes = if shown.framed && !nodes.is_empty() {
+                vec![Node::column(name, nodes)]
+            } else {
+                nodes
+            };
+            nodes.into_iter().map(|node| with(node, shown.sets)).collect::<Vec<_>>()
+        };
+        let all = |given: &HashMap<usize, Node>, all: &[Shown], name: String| {
+            let all = all.iter().enumerate();
+            all.flat_map(|(at, shown)| placed(given, shown, format!("{name}-{at}"))).collect()
         };
         for at in &look.asks {
             let (child, hands) = &role.children[*at];
-            let hands = hands.iter().enumerate();
-            let hands = hands
-                .filter_map(|(place, shown)| placed(&given, shown, format!("{me}-{at}-{place}")))
-                .collect();
             let of = &page[*child];
-            let hands =
-                if of.shared { Content::Shared(Rc::new(hands)) } else { Content::Own(hands) };
+            let hands = Content::new(of.shared, all(&given, hands, format!("{me}-{at}")));
             let (key, props) = (format!("k{child}"), (*child, hands));
             let node = if of.bounded {
                 let failed = |_: &_| Node::button("retry", "retry");
@@ -222,23 +263,31 @@ impl Component for Hand {
             };
             given.insert(*at, node);
         }
+        if let Some(up) = role.up {
+            let goes_up = all(&given, &look.gives, format!("{me}-up"));
+            carried_up::give(*me, up, goes_up, &store, context);
+        }
         if PANICS.get() == Some(*me) {
             PANICS.set(None);
             // Without the hook, which would print it.
             std::panic::resume_unwind(Box::new("a render failed on purpose"));
         }
-        if let Some(node) = look.bare.and_then(|shown| placed(&given, &shown, format!("{me}-b"))) {
+        let bare =
+            look.bare.iter().flat_map(|shown| placed(&given, shown, format!("{me}-b"))).next();
+        if let Some(node) = bare {
             return node;
         }
-        let shows = look.shows.iter().enumerate();
-        let shows =
-            shows.filter_map(|(place, shown)| placed(&given, shown, format!("{me}-{place}")));
+        let shows: Vec<Node> = all(&given, &look.shows, me.to_string());
         let mut button = Node::button(format!("press-{me}"), says);
         if look.dark {
             button = button.with_class(rustnative_style::DeclarationSet::from_static(&DARK));
         }
+        if role.once && self.pressed > 0 {
+            button = button.disabled(true);
+        }
         let root = format!("{me}-root-{}", look.root);
-        with(Node::column(root, std::iter::once(button).chain(shows)), look.sets)
+        let label = look.label.then(|| Node::label(format!("label-{me}"), number.to_string()));
+        with(Node::column(root, label.into_iter().chain([button]).chain(shows)), look.sets)
     }
 }
 
@@ -270,6 +319,10 @@ struct Trees {
     /// Takes the looks first, to see whether something would stand twice.
     ahead: ComponentTree,
     taken: usize,
+    /// Whether a render has panicked, of which the one ahead does not know.
+    has_panicked: bool,
+    /// Whether something has stood twice after that: nothing more is taken.
+    is_over: bool,
 }
 
 impl Trees {
@@ -277,15 +330,18 @@ impl Trees {
         PAGE.set(Rc::new(page));
         let [live, whole, ahead] =
             [(); 3].map(|()| ComponentTree::new(Hand::new((0, Content::Own(Vec::new())))));
-        Self { live, whole, ahead, taken: 0 }
+        Self { live, whole, ahead, taken: 0, has_panicked: false, is_over: false }
     }
 
     /// Takes `step` if nothing stands in two places then, and compares.
     fn step(&mut self, step: &Step) -> Result<(), TestCaseError> {
         let before = step.looks.iter().map(|(key, _)| (*key, self.ahead.environment(&LOOKS[*key])));
         let before = before.collect::<Vec<_>>();
-        if !self.look_ahead(&step.looks)? {
-            self.look_ahead(&before)?;
+        if self.is_over {
+            return Ok(());
+        }
+        if !self.look_ahead(&step.looks) {
+            self.look_ahead(&before);
             return Ok(());
         }
         self.taken += 1;
@@ -302,7 +358,17 @@ impl Trees {
             PANICS.set(None);
             // No boundary was above it: the next pass renders what is left.
             let rendered = rendered.unwrap_or_else(|_| tree.render_pass(whole));
-            prop_assert!(rendered.is_ok(), "{:?}", rendered);
+            // Before who reads something has the new one, one of its rounds may
+            // show the old one beside it.
+            let is_twice = matches!(rendered, Err(crate::RenderError::DuplicateNodeKey { .. }));
+            let gives = PAGE.with_borrow(|page| page.iter().any(|role| role.up.is_some()));
+            prop_assert!(rendered.is_ok() || (gives && is_twice), "{:?}", rendered);
+        }
+        self.has_panicked |= step.panics.is_some();
+        if !carried_up::render_whole(&mut self.whole) || !stands_once(&self.whole) {
+            prop_assert!(self.has_panicked, "something stands twice, and did not ahead");
+            self.is_over = true;
+            return Ok(());
         }
         self.compare()?;
         if step.panics.is_none() {
@@ -317,13 +383,9 @@ impl Trees {
 
     /// Gives the keys these looks in a tree that renders whole for them, as only
     /// that one is right for sure; whether each output stands in one place.
-    fn look_ahead(&mut self, looks: &[(usize, usize)]) -> Result<bool, TestCaseError> {
+    fn look_ahead(&mut self, looks: &[(usize, usize)]) -> bool {
         set(&mut self.ahead, looks);
-        prop_assert!(self.ahead.render().is_ok());
-        let mut seen = HashSet::new();
-        let mut once = true;
-        self.ahead.view().visit(&mut |node, _, _| once &= seen.insert(node.id()));
-        Ok(once)
+        carried_up::render_whole(&mut self.ahead) && stands_once(&self.ahead)
     }
 
     /// Presses the button of component `number`: both take it or refuse it.
@@ -341,16 +403,25 @@ impl Trees {
                 .then(|| tree.dispatch(Event::Click { target: button }))
         });
         prop_assert_eq!(live, whole, "a press on the button of {}", number);
-        prop_assert!(self.whole.render().is_ok());
+        prop_assert!(carried_up::render_whole(&mut self.whole));
         Ok(())
     }
 
     /// Each has rendered once in the last pass, and once more at most for each of
-    /// those above it that rendered. Where a component provides something, its
-    /// readers render in a round of their own, and each has that again.
+    /// those above it that rendered. Where a component provides something, or
+    /// gives it up, its readers render in a round of their own, and each has that
+    /// again. Of a part of an output nobody knows who has it, and one may render
+    /// that need not.
     fn counts(&self) -> Result<(), TestCaseError> {
         let log = &self.live.render_log;
-        let provides = |role: &Role| role.looks.iter().any(|look| look.provides.is_some());
+        let provides = |role: &Role| {
+            let looks = role.looks.iter();
+            let shown = looks.clone().flat_map(|look| look.bare.iter().chain(&look.shows));
+            let mut shown = shown.chain(role.children.iter().flat_map(|(_, hands)| hands));
+            role.up.is_some()
+                || looks.clone().any(|look| look.provides.is_some())
+                || shown.any(|shown| shown.part)
+        };
         if PAGE.with_borrow(|page| page.iter().any(provides)) {
             return Ok(());
         }
@@ -377,6 +448,14 @@ impl Trees {
         prop_assert_eq!(live.2, whole.2);
         Ok(())
     }
+}
+
+/// Whether each output stands in one place.
+fn stands_once(tree: &ComponentTree) -> bool {
+    let mut seen = HashSet::new();
+    let mut once = true;
+    tree.view().visit(&mut |node, _, _| once &= seen.insert(node.id()));
+    once
 }
 
 /// The component of the page with this number; not the boundary round it.
@@ -463,7 +542,7 @@ impl Choices {
             let hands = |shown: &Shown| matches!((shown.from, from), (Child(one), Child(other)) if one == other);
             let is_handed = role.children.iter().any(|(_, all)| all.iter().any(hands));
             if self.below(4) >= if is_handed { 3 } else { 1 } {
-                shows.push(Shown { from, sets: self.sets(may), framed: self.one_in(3) });
+                shows.push(Shown { sets: self.sets(may), framed: self.one_in(3), ..plain(from) });
             }
         }
         let bare = (!shows.is_empty() && self.one_in(if role.key == 0 { 8 } else { 3 }))
@@ -472,10 +551,12 @@ impl Choices {
             asks,
             bare: bare.map(|shown| Shown { framed: false, ..shown }),
             shows,
+            gives: Vec::new(),
             sets: self.sets(may),
             root: self.one_in(6),
             provides: (may & PROVIDES != 0 && self.one_in(2)).then(|| self.below(3)),
             dark: may & PROVIDES != 0 && self.one_in(2),
+            label: false,
         }
     }
 
@@ -501,7 +582,7 @@ impl Choices {
                 for from in (0..child).map(Child).chain((0..handed).map(Handed)) {
                     if !self.one_in(3) {
                         let sets = if self.one_in(6) { self.sets(may) } else { 0 };
-                        hands.push(Shown { from, sets, framed: self.one_in(8) });
+                        hands.push(Shown { sets, framed: self.one_in(8), ..plain(from) });
                     }
                 }
                 places.push((depth + 1, hands.len()));
@@ -535,9 +616,12 @@ fn steps() -> impl Strategy<Value = Vec<Drawn>> {
 
 /// Takes the steps on a page, and says how many were taken of how many.
 fn run(may: u8, choices: Vec<u8>, steps: &[Drawn]) -> Result<(usize, usize), TestCaseError> {
-    let page = Choices(choices.into_iter()).page(may);
+    take(&Choices(choices.into_iter()).page(may), steps)
+}
+
+fn take(page: &[Role], steps: &[Drawn]) -> Result<(usize, usize), TestCaseError> {
     let keys = page.iter().map(|role| role.key).collect::<Vec<_>>();
-    let mut trees = Trees::new(page.clone());
+    let mut trees = Trees::new(page.to_vec());
     trees.compare()?;
     let mut taken = Vec::new();
     for (at, look, other, panics, presses) in steps {

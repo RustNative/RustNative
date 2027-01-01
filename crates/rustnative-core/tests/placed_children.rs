@@ -1281,8 +1281,8 @@ impl Component for ShowsNobody {
 }
 
 /// The page renders for a card that has changed once the closed panel that has
-/// it changes, before that one, and then no more; never for a form that nobody
-/// was given.
+/// it changes, before that one, and then no more; and for each change of a form
+/// that it neither shows nor hands to anybody, as it may have given it away.
 #[test]
 fn a_page_renders_for_a_card_that_changed_unseen_once_its_panel_changes() {
     let names =
@@ -1303,7 +1303,7 @@ fn a_page_renders_for_a_card_that_changed_unseen_once_its_panel_changes() {
     let mut tree = ComponentTree::new(ShowsNobody);
     for tick in 1..4 {
         tree.set_environment(&TICK, tick);
-        assert_eq!(names(&tree), ["form"]);
+        assert_eq!(names(&tree), ["main", "form"]);
     }
 }
 

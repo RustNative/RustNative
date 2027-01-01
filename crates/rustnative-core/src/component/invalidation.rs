@@ -37,8 +37,9 @@ pub enum RenderCause {
     /// A child it had set something on (`context.child::<C>("c")
     /// .disabled(true)`) rendered alone and gave another root, on which it
     /// has to be set again. Or, also where nothing was set, it has to hand on
-    /// content as it is now: what one child gave and another has in its props
-    /// (docs/invalidation.md, "Content").
+    /// content as it is now: what one child gave and another has in its props,
+    /// or what it gave away, in a preference for example (docs/invalidation.md,
+    /// "Content").
     Child,
 }
 

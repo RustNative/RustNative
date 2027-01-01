@@ -26,6 +26,8 @@ the cause `Child` by `tests/placed_children.rs` beside it, against
 | *C* is to render, or a component inside it, and gives what it was handed as its own output | the parent too, before *C* | `Child` |
 | *C* renders alone and gives a root of another key, and its parent had handed *C*'s output to another child | the parent too, after *C*: that child may give it as its own | `Child` (*C* its own) |
 | *C* renders alone and shows content that its props do not name (see "Content") | the parent too, after *C*, and so on, if need be, up to the one above them whose child the content is | `Child` |
+| *C* renders, or a component inside it, and its parent gave *C*'s output away by another way than props, or may have (see "Content that gets there by another way than props") | the parent too, before *C* | `Child` (*C*: what it had to render for) |
+| A component shows something that was given away before it last changed | who gave it, in the next round | `Child` |
 | `ComponentTree::render()` is called explicitly | every component | `Forced` |
 | A component is created | it | `Initial` |
 
@@ -132,31 +134,48 @@ nodes, and a node has one place.
 
 ### Content that gets there by another way than props
 
-The rule is about props. An output is a picture of its moment: the one that a
-child gave when its parent asked for it. Content that is carried by something else
-stays that picture, and what the child does afterwards may not be seen:
+An output is a picture of its moment: the one that a child gave when its parent
+asked for it. What a parent gives away in a preference, with `provide_env`, or in a
+store that an effect of its sets, is that picture, and nobody can put a new one
+into it but the parent. So:
+
+**A component renders when something that it gave away has changed, and gives it
+anew. Who reads it is then told, as of any new value.**
+
+Nobody has to say that a value has content in it. The runtime sees where an output
+stands: in the one that asked for it, in the hands of another child, or somewhere
+else, and what is somewhere else was given away. What follows from it:
+
+- It costs who gave it one render, and who reads it one, for each time that the
+  content changes, however many components are between them.
+- Where the runtime cannot tell, the component renders. So it does each time that
+  a child of its has changed which it neither shows nor hands to anybody, or which
+  it shows itself and has handed to another child that does not show it.
+- Who reads it learns of it by what the value's `eq` says. A preference whose `eq`
+  leaves its content out says that nothing is new.
+- What was given away while nobody showed it may be as it was when it is shown
+  again: then it is given anew in the next round of the same pass.
+
+Four ways are not followed:
 
 - **Kept in state.** A component that copies content out of its props shows the
   copy whenever it renders, and the content goes back to what it was. Keep in
   state what decides the content, and not the content.
-- **In a preference, or in a store that an effect of the giver sets.** Who reads
-  it shows the content as it was until the giver renders again.
+- **Out of a card.** Who takes a card's output apart, and gives away or hands on
+  only what is in it, is followed for what the card itself made. What the card
+  shows of another component's is not followed: ask for that component, and hand
+  over the whole of it.
 - **In a scoped value** (`provide_scoped`). Its readers are not told that there is
   a new one, so it stays as it was until the giver has rendered and the reader
-  after it.
+  after it. That is a fault of the runtime's, to be mended.
 - **In another window.** Content belongs to the window whose component asked for it.
   Shown in another one, a press on it may be answered there by a component that has
   nothing to do with it, and no error says so. Hand over the data, and ask for the
-  component there.
+  component there. This, too, is to be mended.
 
-In a preference and in a store it is more than what is seen: a button that has
-disabled itself since its first press is shown enabled there, and takes a second
-one. All but the first are faults of the runtime's that are to be mended. Until
-then, hand such content over in the props. `provide_env` tells its readers, but a
-button that is carried by it can take a second press too, in some pages: where the
-one that reads it hands it on, in a card for example, and another one takes it out
-of that card and shows it. Where it has to go up, send what it is made of, and let
-the one that shows it make it:
+Often the better thing to send up is what the content is made of, and to let the
+one that shows it make it. Then the button is where it is shown, and no more
+renders for it than for any other value:
 
 ```rust
 // the screen: a preference is `Send`, which a callback is not, so it names a command
@@ -168,15 +187,12 @@ Node::button("pay", action.label).with_command(action.command)
 ```
 
 In a store the button's text, a `Callback` and whether it is enabled do the same.
-Where the button itself has to go up, its component holds to its own state when it
-is pressed, and not to what is shown: `if self.paid == 0 { … }`.
 
 These follow from what an output is:
 
 - a message that carries content is kept in state by who receives it;
 - what `deferred` makes of content is, until the work is done, what it made of the
   content before;
-- a part of an output (what is in the form, and not the form) is not followed;
 - a component that reads an output, its text or whether it is hidden, is not told
   when that changes. Hand the fact over as data, beside the content or without it;
 - content has the environment of the one that asked for it, and not what the card

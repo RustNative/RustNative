@@ -146,9 +146,14 @@ impl ComponentTree {
     /// (L3-F30). The first render, a render of the root, and a background
     /// change walk everything.
     pub(super) fn update_visibility_of(&mut self, rendered: &[ComponentId]) {
+        // Not inside who asked for it, now or the last time.
+        let is_anywhere = !self.strays.is_empty();
+        let was_anywhere = std::mem::replace(&mut self.was_anywhere, is_anywhere);
         if self.backgrounded
             || rendered.contains(&ComponentId::ROOT)
             || !self.above.contains_key(&ComponentId::ROOT)
+            || is_anywhere
+            || was_anywhere
         {
             self.update_visibility();
             return;
@@ -304,6 +309,12 @@ impl ComponentTree {
         }
         // What the walk did not place is placed nowhere now.
         let placed_now: HashSet<ComponentId> = placed.iter().map(|(owner, _)| *owner).collect();
+        // One that stood elsewhere, and may until who has it there has the new one,
+        // is known by this place alone, which it may lose.
+        let was_outside = |(id, _): &(ComponentId, Above)| {
+            self.above.get(id).is_some_and(|before| !before.path.starts_with(&above.path))
+        };
+        self.was_anywhere |= placed.iter().any(was_outside);
         for id in scope {
             if !placed_now.contains(id) {
                 self.above.remove(id);

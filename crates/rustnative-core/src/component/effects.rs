@@ -74,7 +74,8 @@ impl EffectDependencies {
     }
 
     pub(crate) fn equals(&self, other: &Self) -> bool {
-        self.type_id == other.type_id && (self.equals)(&**self.value, &**other.value)
+        let equals = || (self.equals)(&**self.value, &**other.value);
+        self.type_id == other.type_id && crate::node::with_what_was_set(equals)
     }
 }
 

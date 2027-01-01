@@ -377,7 +377,12 @@ impl Selection {
     {
         let store = store.clone();
         let version = store.version();
-        let stale = move || store.version() != version && store.read(&select) != seen;
+        let stale = move || {
+            store.version() != version && {
+                let now = store.read(&select);
+                crate::node::with_what_was_set(|| now != seen)
+            }
+        };
         Self { stale: Kept::new("a store's selection", Box::new(stale)) }
     }
 
