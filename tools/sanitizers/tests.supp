@@ -1,8 +1,8 @@
 # LeakSanitizer suppressions for the `asan` job of `nightly.yml`: the tests
-# of rustnative-interop and rustnative-tui that are known to leave something
-# behind, each by its own name in the allocation's stack. A leak in any other
-# test is reported. The names are read with `llvm-symbolizer`; without
-# it none of these holds and the job is red.
+# of rustnative-interop that are known to leave something behind, each by its
+# own name in the allocation's stack. A leak in any other test is reported.
+# The names are read with `llvm-symbolizer`; without it none of these holds
+# and the job is red.
 
 # A value that belongs to another thread is never dropped here, as it could
 # not be: the tests are about that.
@@ -10,5 +10,3 @@ leak:a_dropped_table_leaks_the_values_other_threads_own
 leak:a_sweep_drops_only_this_threads_released_instances
 # The panic of a payload's own drop is forgotten, for its drop may panic too.
 leak:a_payload_whose_drop_panics_does_not_end_the_host
-# A task is still waiting when the harness goes.
-leak:an_application_that_never_rests_does_not_settle

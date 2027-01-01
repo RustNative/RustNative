@@ -380,12 +380,10 @@ impl TaskScope {
         handle
     }
 
-    /// Cancels all currently owned tasks. This is idempotent.
+    /// Cancels all currently owned tasks, in the order they were started in.
+    /// This is idempotent.
     pub fn cancel_all(&self) {
-        let tasks = self.inner.tasks.lock().values().flatten().cloned().collect::<Vec<_>>();
-        for task in tasks {
-            task.cancel();
-        }
+        self.inner.cancel_all();
     }
 
     /// Returns the number of tasks currently tracked by this scope
@@ -407,12 +405,21 @@ impl TaskScope {
     }
 }
 
-impl Drop for TaskScopeInner {
-    fn drop(&mut self) {
-        let tasks = self.tasks.lock().values().flatten().cloned().collect::<Vec<_>>();
+impl TaskScopeInner {
+    fn cancel_all(&self) {
+        let mut tasks = self.tasks.lock().values().flatten().cloned().collect::<Vec<_>>();
+        // A map has no order, and an executor drops them in the one they were
+        // aborted in.
+        tasks.sort_unstable_by_key(TaskHandle::id);
         for task in tasks {
             task.cancel();
         }
+    }
+}
+
+impl Drop for TaskScopeInner {
+    fn drop(&mut self) {
+        self.cancel_all();
     }
 }
 
@@ -791,7 +798,8 @@ impl Scheduler {
     /// Creates a scheduler on an executor its host drives ([`HostExecutor`]),
     /// woken through `host` from the start: a ready task, an armed delay and
     /// a completed result all reach the host by one wake, and there is no
-    /// moment when only some of them would (H3).
+    /// moment when only some of them would (H3). For one tree: `executor` is
+    /// shut down as that one is dropped ([`Executor::tree_dropped`]).
     #[must_use]
     pub fn with_host(executor: Arc<dyn Executor>, host: HostWake) -> Self {
         let scheduler = Self::build(executor);
@@ -864,6 +872,11 @@ impl Scheduler {
             // like any other wake.
             self.inner.wake_host();
         }
+    }
+
+    /// The tree on this scheduler is going ([`Executor::tree_dropped`]).
+    pub(crate) fn tree_dropped(&self) {
+        self.inner.executor.tree_dropped();
     }
 
     /// Starts a pump of a tree whose own tasks run on `local`: wakes are
@@ -1506,6 +1519,40 @@ mod tests {
         }
         std::thread::sleep(StdDuration::from_millis(400));
         assert!(!ran_to_completion.load(Ordering::SeqCst));
+    }
+
+    /// An executor drops the tasks in the order they were aborted in, and a
+    /// task's drop may do what is seen outside.
+    #[test]
+    fn a_scope_ends_its_tasks_in_the_order_they_were_started_in() {
+        struct Says(usize, Arc<std::sync::Mutex<Vec<usize>>>);
+        impl Drop for Says {
+            fn drop(&mut self) {
+                self.1.lock().unwrap().push(self.0);
+            }
+        }
+        for cancels in [true, false] {
+            let executor = ManualExecutor::new();
+            let scheduler = Scheduler::with_executor(Arc::new(executor.clone()));
+            let local = Rc::new(LocalPool::new(scheduler.host_waker()));
+            let scope = TaskScope::new(scheduler, local, ComponentId::next(&mut 1));
+            let dropped = Arc::<std::sync::Mutex<Vec<usize>>>::default();
+            for task in 0..12 {
+                let says = Says(task, Arc::clone(&dropped));
+                let _handle = scope.spawn(async move {
+                    let _says = says;
+                    std::future::pending::<()>().await;
+                });
+            }
+            executor.run_until_stalled();
+            if cancels {
+                scope.cancel_all();
+            } else {
+                drop(scope);
+            }
+            executor.run_until_stalled();
+            assert_eq!(*dropped.lock().unwrap(), (0..12).collect::<Vec<_>>(), "cancels: {cancels}");
+        }
     }
 
     /// A stress test for the completion/cancellation race described in the

@@ -34,6 +34,10 @@ use crate::panic::Kept;
 /// The callback that tells a host to call the executor again.
 pub(super) type HostWake = Arc<dyn Fn() + Send + Sync>;
 
+/// How many rounds one [`RunQueue::drop_aborted`] makes. A tree that goes
+/// waits for them, so fewer than a run until stalled may make.
+const DROP_ROUNDS: usize = 100_000;
+
 /// One task's flags, shared by its slot, its wakers, and its handle.
 #[derive(Default)]
 struct TaskState {
@@ -261,6 +265,40 @@ impl<F: ?Sized + Future<Output = ()>> RunQueue<F> {
         progressed
     }
 
+    /// Drops the aborted tasks, as the next pass would, and polls none. One
+    /// that is being polled is left to who polls it.
+    ///
+    /// In the order the tasks were started in: a drop may wake others, which
+    /// then run in it. After [`DROP_ROUNDS`] rounds of drops that start and
+    /// abort further tasks it gives up, and says so in the error log: a
+    /// destructor calls it, so it does not panic. What is left then stays, as
+    /// if nobody had come for it.
+    pub(super) fn drop_aborted(&self) {
+        for _ in 0..DROP_ROUNDS {
+            let mut aborted: Vec<_> = self
+                .tasks
+                .lock()
+                .slots
+                .extract_if(|_, slot| {
+                    slot.future.is_some() && slot.state.aborted.load(Ordering::Acquire)
+                })
+                .collect();
+            if aborted.is_empty() {
+                return;
+            }
+            aborted.sort_unstable_by_key(|(id, _)| *id);
+            // With no lock held, as in a pass: a task's drop may start
+            // another one, and abort it.
+            for (_, slot) in aborted {
+                slot.state.finished.store(true, Ordering::Release);
+                drop(slot);
+            }
+        }
+        crate::log::error(&format!(
+            "rustnative-core: after {DROP_ROUNDS} rounds the drops of a tree's tasks still start and abort others, which stay"
+        ));
+    }
+
     /// Whether a task is queued for the next pass. Never on a closed queue,
     /// whatever stale id a racing wake queued (T5). Locks in `close`'s
     /// order: tasks, then ids.
@@ -279,14 +317,16 @@ impl<F: ?Sized + Future<Output = ()>> RunQueue<F> {
     /// thread, either landed before and is dropped here, or sees the queue
     /// closed and is dropped at once ([`Self::spawn`]). The ids are cleared
     /// under the same lock (L4). Nothing reuses a queue after this: both
-    /// callers are shutdowns.
+    /// callers are shutdowns. The tasks are dropped in the order they were
+    /// started in.
     pub(super) fn close(&self) {
         let mut tasks = self.tasks.lock();
         tasks.closed = true;
-        let taken = std::mem::take(&mut tasks.slots);
+        let mut taken: Vec<_> = tasks.slots.drain().collect();
+        taken.sort_unstable_by_key(|(id, _)| *id);
         // Ended under the lock, before the ids are cleared, so a waker
         // after this queues nothing.
-        for slot in taken.values() {
+        for (_, slot) in &taken {
             slot.state.end();
         }
         self.woken.ids.lock().clear();

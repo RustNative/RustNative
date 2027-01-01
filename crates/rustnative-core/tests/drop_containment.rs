@@ -18,12 +18,14 @@ use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 use std::pin::Pin;
 use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use rustnative_core::environment::{EnvKey, Preference, PreferenceKey};
+use rustnative_core::scheduler::BoxedTask;
 use rustnative_core::{
-    Application, Callback, Component, ComponentContext, ComponentHost, ComponentTree, Event,
-    ManualExecutor, Node, NodeId, Scheduler, Services, Size, Store, SupervisionPolicy, TaskHandle,
-    Theme, Window,
+    Application, Callback, Component, ComponentContext, ComponentHost, ComponentId, ComponentTree,
+    Event, Executor, ExecutorHandle, ManualExecutor, Node, NodeId, Scheduler, Services, Size,
+    Store, SupervisionPolicy, TaskHandle, Theme, Window,
 };
 
 // ---------------------------------------------------------------------
@@ -1139,5 +1141,124 @@ fn every_window_goes_though_a_component_in_one_panics() {
         assert_eq!(ended.as_deref(), Some("the unmounting of root failed on purpose"));
         assert_eq!(gone(), ["root", "a", "b"]);
         assert_eq!((logged(DROP_A), left()), (1, 0));
+    });
+}
+
+// ---------------------------------------------------------------------
+// The executor
+// ---------------------------------------------------------------------
+
+/// An application's own executor, which panics when a tree is gone.
+struct Falls(ManualExecutor);
+
+impl Executor for Falls {
+    fn spawn(&self, future: BoxedTask) -> Box<dyn ExecutorHandle> {
+        self.0.spawn(future)
+    }
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        self.0.sleep(duration)
+    }
+    fn bind_wake(&self, _wake: Arc<dyn Fn() + Send + Sync>) {}
+    fn driven_by_host(&self) -> bool {
+        false
+    }
+    fn tree_dropped(&self) {
+        panic!("telling the executor failed on purpose");
+    }
+}
+
+const TELLING: &str = "telling the executor failed on purpose";
+
+/// Makes keys of its own, and then does what is armed.
+struct Keyed(usize);
+
+impl Component for Keyed {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(0)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("view", (0..50).map(|row| Node::label(format!("{}-{row}", self.0), "row")))
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, _context: &mut ComponentContext<'_, ()>) -> Node {
+        let view = self.view();
+        act("render", "keyed");
+        view
+    }
+    fn unmounted(&mut self) {
+        act("unmounting", "keyed");
+    }
+}
+
+fn tree_on_falls(root: Keyed) -> ComponentTree {
+    let scheduler = Scheduler::with_executor(Arc::new(Falls(ManualExecutor::new())));
+    ComponentTree::with_scheduler(root, Services::default(), Theme::default(), scheduler)
+}
+
+#[test]
+fn an_executor_that_panics_as_a_failed_tree_goes_does_not_end_the_process() {
+    alone("an_executor_that_panics_as_a_failed_tree_goes_does_not_end_the_process", || {
+        for page in 0..200 {
+            arm("render", "keyed");
+            let out = escaped(|| tree_on_falls(Keyed(page)));
+            assert_eq!(out.as_deref(), Some("the render of keyed failed on purpose"));
+            assert_eq!(logged(TELLING), 1);
+        }
+        // What comes after that call was done as well: the keys of the failed
+        // renders are swept.
+        assert!(NodeId::interned_keys() < 4_096 + 100, "{} keys", NodeId::interned_keys());
+    });
+}
+
+#[test]
+fn an_executor_that_panics_as_a_tree_goes_hides_no_other_failure() {
+    alone("an_executor_that_panics_as_a_tree_goes_hides_no_other_failure", || {
+        let tree = tree_on_falls(Keyed(0));
+        assert_eq!(escaped(|| drop(tree)).as_deref(), Some(TELLING), "alone, it goes on");
+        let tree = tree_on_falls(Keyed(0));
+        arm("unmounting", "keyed");
+        let out = escaped(|| drop(tree));
+        assert_eq!(out.as_deref(), Some("the unmounting of keyed failed on purpose"));
+        assert_eq!(logged(TELLING), 1, "and the second one is said");
+    });
+}
+
+/// Starts another task like itself when it is dropped, and aborts it.
+struct Again(Scheduler);
+
+impl Drop for Again {
+    fn drop(&mut self) {
+        let again = Self(self.0.clone());
+        let holds = async move {
+            let _again = again;
+            std::future::pending::<()>().await;
+        };
+        self.0.spawn(ComponentId::ROOT, holds).cancel();
+    }
+}
+
+#[test]
+fn drops_that_start_tasks_for_ever_do_not_hold_up_a_tree_that_goes() {
+    alone("drops_that_start_tasks_for_ever_do_not_hold_up_a_tree_that_goes", || {
+        let executor = ManualExecutor::new();
+        let scheduler = Scheduler::with_executor(Arc::new(executor.clone()));
+        let tree = ComponentTree::with_scheduler(
+            Group,
+            Services::default(),
+            Theme::default(),
+            scheduler.clone(),
+        );
+        drop(Again(scheduler));
+        let since = std::time::Instant::now();
+        drop(tree);
+        println!("gave up after {:?}", since.elapsed());
+        assert_eq!(logged("still start and abort others"), 1);
+        assert_eq!(executor.pending_task_count(), 1, "the last one stays");
     });
 }

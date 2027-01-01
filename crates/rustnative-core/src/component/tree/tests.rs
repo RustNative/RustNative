@@ -1336,3 +1336,810 @@ fn the_size_of_a_removed_components_node_is_not_kept() {
         tree.dispatch(toggle.clone());
     }
 }
+
+/// Says when it is dropped: what a task holds.
+struct Held(Arc<AtomicUsize>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Spawns two tasks that do not end, on its first render: one waits for a
+/// delay, which holds the executor, and one holds the scheduler. Then that
+/// render panics, if it `fails`.
+struct Unending {
+    dropped: Arc<AtomicUsize>,
+    fails: bool,
+}
+
+impl Component for Unending {
+    type Props = NoProps;
+    type Message = ();
+    fn new(_props: Self::Props) -> Self {
+        Self { dropped: Arc::default(), fails: false }
+    }
+    fn props(&self) -> &Self::Props {
+        &NO_PROPS
+    }
+    fn set_props(&mut self, _props: Self::Props) {}
+    fn view(&self) -> Node {
+        Node::label("unending", "unending")
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (held, delay) =
+            (Held(Arc::clone(&self.dropped)), context.sleep(Duration::from_secs(3600)));
+        context.spawn(async move {
+            let _held = held;
+            delay.await;
+        });
+        let held = Held(Arc::clone(&self.dropped));
+        let scheduler = context.task_scope().scheduler().clone();
+        context.spawn(async move {
+            let _held = (held, scheduler);
+            std::future::pending::<()>().await;
+        });
+        assert!(!self.fails, "the first render failed");
+        self.view()
+    }
+}
+
+/// Each request for a page whose root panicked as it rendered left its tasks
+/// in the server for good: a cancelled task is dropped by the next pass, and
+/// nobody drives the executor of a tree that is gone.
+#[test]
+fn a_host_driven_executor_ends_with_its_tree_and_drops_the_tasks() {
+    for fails in [false, true] {
+        let dropped = Arc::<AtomicUsize>::default();
+        let root = Unending { dropped: Arc::clone(&dropped), fails };
+        let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (mut tree, _clock) = host_tree(root, &Calls::default());
+            tree.pump_tasks();
+            assert_eq!(dropped.load(Ordering::SeqCst), 0, "both tasks wait");
+        }));
+        assert_eq!(built.is_err(), fails);
+        assert_eq!(dropped.load(Ordering::SeqCst), 2, "the first render fails: {fails}");
+    }
+}
+
+/// What a task holds may be the application's, and its drop does what it
+/// likes: here it starts another task, and panics. That ends neither the
+/// others' drop nor the process, also where a panic is what drops the tree.
+#[test]
+fn a_task_dropped_with_its_tree_may_spawn_and_panic() {
+    struct Bad(crate::Scheduler, Arc<AtomicUsize>);
+    impl Drop for Bad {
+        fn drop(&mut self) {
+            let held = Held(Arc::clone(&self.1));
+            let _late = self.0.spawn(ComponentId::ROOT, async move {
+                let _held = held;
+                std::future::pending::<()>().await;
+            });
+            panic!("a task's drop failed");
+        }
+    }
+    for fails in [false, true] {
+        let dropped = Arc::<AtomicUsize>::default();
+        let root = Unending { dropped: Arc::clone(&dropped), fails: false };
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (tree, _clock) = host_tree(root, &Calls::default());
+            for _ in 0..2 {
+                let bad = Bad(tree.scheduler.clone(), Arc::clone(&dropped));
+                let _task = tree.scheduler.spawn(ComponentId::ROOT, async move {
+                    let _bad = bad;
+                    std::future::pending::<()>().await;
+                });
+            }
+            assert!(!fails, "what drops the tree");
+        }));
+        assert_eq!(ended.is_err(), fails, "the tasks' panics are said and stop there");
+        assert_eq!(dropped.load(Ordering::SeqCst), 4, "its two, and one more from each drop");
+    }
+}
+
+/// The keys of a render that failed are nobody's. A thread that serves only a
+/// page that panics, with keys made from data, kept them all: nothing but a
+/// commit swept.
+#[test]
+fn trees_whose_first_render_fails_leave_no_keys_behind() {
+    for page in 0..300 {
+        let root = Does(move |_: &ComponentContext<'_, ()>| {
+            for row in 0..50 {
+                let _row = NodeId::from_key(&format!("row-{page}-{row}"));
+            }
+            assert!(page > 300, "the first render failed");
+        });
+        std::panic::catch_unwind(|| drop(ComponentTree::new(root))).unwrap_err();
+        // What is never swept away is one floor of the table, and one page.
+        assert!(NodeId::interned_keys() < 4_096 + 100, "{} keys", NodeId::interned_keys());
+    }
+}
+
+/// So it is beside a tree that is mounted and never commits again: a session
+/// nobody touches, on a thread that serves that page.
+#[test]
+fn an_idle_tree_keeps_no_key_of_the_trees_that_fail_beside_it() {
+    let idle = ComponentTree::new(Counter::new(NoProps));
+    for page in 0..3_000 {
+        let root = Does(move |_: &ComponentContext<'_, ()>| {
+            for row in 0..51 {
+                let _row = NodeId::from_key(&format!("row-{page}-{row}"));
+            }
+            assert!(page > 3_000, "the first render failed");
+        });
+        std::panic::catch_unwind(|| drop(ComponentTree::new(root))).unwrap_err();
+    }
+    assert!(NodeId::interned_keys() < 4_096 + 100, "{} keys", NodeId::interned_keys());
+    assert!(idle.view().contains_id(NodeId::from_key("count")), "and it has its own");
+}
+
+/// Six trees that come and go, or whose first render fails, with more keys
+/// each than the table keeps.
+fn other_trees(fail: bool) {
+    for page in 0..6 {
+        let root = Does(move |_: &ComponentContext<'_, ()>| {
+            for row in 0..2_000 {
+                let _row = NodeId::from_key(&format!("row-{fail}-{page}-{row}"));
+            }
+            assert!(!fail, "the first render failed");
+        });
+        let built = std::panic::catch_unwind(|| drop(ComponentTree::new(root)));
+        assert_eq!(built.is_err(), fail);
+    }
+}
+
+/// What another tree on that thread has made for the nodes it is about to
+/// mount is not theirs to sweep: while it renders,
+#[test]
+fn other_trees_take_no_key_from_one_that_renders() {
+    for fail in [false, true] {
+        let root = Does(move |_: &ComponentContext<'_, ()>| {
+            // The key of the node that this render gives back.
+            let _own = NodeId::from_key("does");
+            other_trees(fail);
+            assert!(NodeId::interned_keys() > 12_000, "they wait for this one's commit");
+        });
+        let tree = ComponentTree::new(root);
+        assert_eq!(tree.view().id().local_key().as_deref(), Some("does"), "they fail: {fail}");
+    }
+}
+
+/// The keys of `node` and what it holds, as far as they still have a name.
+fn names(node: &Node) -> Vec<Option<String>> {
+    let mut names = Vec::new();
+    node.visit(&mut |node, _, _| names.push(node.id().local_key()));
+    names
+}
+
+/// A child that makes other trees as it ends: in an effect's cleanup, in its
+/// `unmounted` or in its drop.
+struct EndsBusy((&'static str, bool));
+
+impl EndsBusy {
+    fn ends(&self, moment: &str) {
+        if moment == self.0.0 {
+            other_trees(self.0.1);
+        }
+    }
+}
+
+impl Component for EndsBusy {
+    type Props = (&'static str, bool);
+    type Message = ();
+    fn new(props: Self::Props) -> Self {
+        Self(props)
+    }
+    fn props(&self) -> &Self::Props {
+        &self.0
+    }
+    fn set_props(&mut self, props: Self::Props) {
+        self.0 = props;
+    }
+    fn view(&self) -> Node {
+        Node::label("leaves", "leaves")
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let own = Self(self.0);
+        context.effect("ends", (), move |_| {
+            Box::new(move || {
+                own.ends("cleanup");
+                std::mem::forget(own);
+            })
+        });
+        self.view()
+    }
+    fn unmounted(&mut self) {
+        self.ends("unmounted");
+    }
+}
+
+impl Drop for EndsBusy {
+    fn drop(&mut self) {
+        self.ends("drop");
+    }
+}
+
+/// Shows that child, and then nodes of its own.
+struct LetsGo(crate::Store<bool>, (&'static str, bool));
+
+impl Component for LetsGo {
+    type Props = NoProps;
+    type Message = ();
+    fn new(_props: NoProps) -> Self {
+        unreachable!("only ever a root")
+    }
+    fn props(&self) -> &NoProps {
+        &NO_PROPS
+    }
+    fn set_props(&mut self, _props: NoProps) {}
+    fn view(&self) -> Node {
+        Node::column("after", [Node::label("new", "new")])
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if context.select(&self.0, |alone| *alone) {
+            return self.view();
+        }
+        Node::column("before", [context.child_with_props("leaves", self.1, EndsBusy::new)])
+    }
+}
+
+/// and as it lets a child go, whose end is the application's code.
+#[test]
+fn other_trees_take_no_key_from_one_that_lets_a_child_go() {
+    for moment in ["cleanup", "unmounted", "drop"] {
+        for fail in [false, true] {
+            let alone = crate::Store::new("alone", false);
+            let mut tree = ComponentTree::new(LetsGo(alone.clone(), (moment, fail)));
+            let trees = NodeId::interned_keys();
+            alone.set(true);
+            tree.pump_tasks();
+            assert_ne!(NodeId::interned_keys(), trees, "{moment}: the other trees were there");
+            let kept = ["after", "new"].map(|key| Some(key.to_owned()));
+            assert_eq!(names(&tree.view()), kept, "{moment}, they fail: {fail}");
+        }
+    }
+}
+
+/// Fails once its child has rendered, as often as it is told to.
+struct Above {
+    turn: crate::Store<u32>,
+    fails: Arc<std::sync::atomic::AtomicBool>,
+    /// Another child for each turn, or the same.
+    anew: bool,
+}
+
+/// Its one node has another key for each turn.
+struct Below(crate::Store<u32>);
+
+impl Component for Below {
+    type Props = crate::Store<u32>;
+    type Message = ();
+    fn new(turn: Self::Props) -> Self {
+        Self(turn)
+    }
+    fn props(&self) -> &Self::Props {
+        &self.0
+    }
+    fn set_props(&mut self, turn: Self::Props) {
+        self.0 = turn;
+    }
+    fn view(&self) -> Node {
+        Node::label("below", "below")
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let turn = context.select(&self.0, |turn| *turn);
+        let rows = (0..50).map(|row| Node::label(format!("turn-{turn}-{row}"), ""));
+        Node::column(format!("turn-{turn}"), rows.collect::<Vec<_>>())
+    }
+}
+
+impl Component for Above {
+    type Props = NoProps;
+    type Message = ();
+    fn new(_props: NoProps) -> Self {
+        unreachable!("only ever a root")
+    }
+    fn props(&self) -> &NoProps {
+        &NO_PROPS
+    }
+    fn set_props(&mut self, _props: NoProps) {}
+    fn view(&self) -> Node {
+        Node::label("above", "above")
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let turn = context.select(&self.turn, |turn| *turn);
+        let key = if self.anew { format!("below-{turn}") } else { "below".to_owned() };
+        let below = context.child_with_props(key, self.turn.clone(), Below::new);
+        assert!(!self.fails.load(Ordering::SeqCst), "the pass failed");
+        Node::column("above", [below])
+    }
+}
+
+/// One [`Above`], mounted in turn 0, and what it goes by.
+fn above(anew: bool) -> (ComponentTree, crate::Store<u32>, Arc<std::sync::atomic::AtomicBool>) {
+    let turn = crate::Store::new("turn", 0);
+    let fails = Arc::<std::sync::atomic::AtomicBool>::default();
+    let root = Above { turn: turn.clone(), fails: Arc::clone(&fails), anew };
+    (ComponentTree::new(root), turn, fails)
+}
+
+/// Nor between a pass that failed and the next one, which takes what had
+/// rendered in it as it is. What is still shown until then keeps its names,
+/// too.
+#[test]
+fn other_trees_take_no_key_from_one_whose_last_pass_failed() {
+    for fail in [false, true] {
+        let (mut tree, turn, fails) = above(false);
+        let shown = names(&tree.view());
+        turn.set(1);
+        fails.store(true, Ordering::SeqCst);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tree.pump_tasks())).unwrap_err();
+        other_trees(fail);
+        assert_eq!(names(&tree.view()), shown, "they fail: {fail}");
+        fails.store(false, Ordering::SeqCst);
+        tree.render_pass(false).unwrap();
+        assert_eq!(tree.render_log.len(), 1, "the child is taken as it is");
+        let names = names(&tree.view());
+        assert_eq!(names[..2], ["above", "turn-1"].map(|key| Some(key.to_owned())), "{fail}");
+        assert!(names.iter().all(Option::is_some), "they fail: {fail}: {names:?}");
+    }
+}
+
+/// And what it keeps so is what it still has: children that went with the
+/// pass that made them leave nothing behind, however often it fails.
+#[test]
+fn a_tree_that_goes_on_failing_keeps_no_key_of_what_is_gone() {
+    let (mut tree, turn, fails) = above(true);
+    let shown = names(&tree.view());
+    fails.store(true, Ordering::SeqCst);
+    let mut most_keys_of = |passes: std::ops::RangeInclusive<u32>| {
+        let counted = passes.map(|next| {
+            turn.set(next);
+            let pass = std::panic::AssertUnwindSafe(|| tree.pump_tasks());
+            std::panic::catch_unwind(pass).unwrap_err();
+            NodeId::interned_keys()
+        });
+        counted.max().unwrap()
+    };
+    // The table grows to where it is swept, give or take a pass.
+    let (first, later) = (most_keys_of(1..=1_000), most_keys_of(1_001..=3_000));
+    assert!(later <= first + 100, "at most {first} keys in 1,000 passes, {later} in 2,000 more");
+    assert_eq!(names(&tree.view()), shown, "what is shown keeps its names");
+}
+
+/// The same for a window: closed, or gone in the panic of its first render,
+/// it ends with that panic at most, and the application goes on.
+#[test]
+fn a_window_whose_tasks_panic_as_they_are_dropped_ends_alone() {
+    struct Panics(Arc<AtomicUsize>);
+    impl Drop for Panics {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            panic!("a task's drop failed");
+        }
+    }
+    let window = |name| crate::Window::new(name, crate::Size::new(100, 100));
+    let first = Arc::<AtomicUsize>::default();
+    let mut application = crate::Application::with_host(
+        Unending { dropped: Arc::clone(&first), fails: false },
+        window("first"),
+        crate::Services::default(),
+        crate::Theme::default(),
+        move |_| {
+            let clock = Arc::new(crate::ManualClock::new());
+            let executor = Arc::new(crate::HostExecutor::new(clock));
+            (executor as Arc<dyn crate::Executor>, Calls::default().host())
+        },
+    );
+    for fails in [false, true] {
+        let dropped = Arc::<AtomicUsize>::default();
+        let held = Arc::clone(&dropped);
+        let root = Does(move |context: &ComponentContext<'_, ()>| {
+            for _ in 0..2 {
+                let panics = Panics(Arc::clone(&held));
+                let hour = context.sleep(Duration::from_secs(3600));
+                context.spawn(async move {
+                    let _panics = panics;
+                    hour.await;
+                });
+            }
+            assert!(!fails, "the first render failed");
+        });
+        let closed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let id = application.open_window(root, window("second"), None);
+            let _changed = application.pump_tasks_for(id);
+            application.close_window(id)
+        }));
+        assert_eq!(closed.ok(), (!fails).then_some(true));
+        assert_eq!(dropped.load(Ordering::SeqCst), 2, "the first render fails: {fails}");
+        assert_eq!(first.load(Ordering::SeqCst), 0, "the other window's");
+    }
+    drop(application);
+    assert_eq!(first.load(Ordering::SeqCst), 2);
+}
+
+/// The same for a scheduler that nobody gave an executor, where there is no
+/// thread pool: its executor is out of anybody's reach. With a pool the tasks
+/// are dropped on its threads.
+#[test]
+fn a_tree_on_the_default_scheduler_leaves_no_task_behind() {
+    let dropped = Arc::<AtomicUsize>::default();
+    drop(ComponentTree::new(Unending { dropped: Arc::clone(&dropped), fails: false }));
+    for _ in 0..500 {
+        if dropped.load(Ordering::SeqCst) == 2 {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("{} of 2 tasks dropped", dropped.load(Ordering::SeqCst));
+}
+
+/// A manual executor may have more trees than the one that goes: that one's
+/// tasks are dropped, and nobody else's, nor is any of them polled.
+#[test]
+fn a_tree_that_goes_drops_its_tasks_on_a_shared_manual_executor() {
+    let executor = crate::ManualExecutor::new();
+    let [goes, stays] = [(); 2].map(|()| Arc::<AtomicUsize>::default());
+    let tree = |dropped: &Arc<AtomicUsize>| {
+        ComponentTree::with_scheduler(
+            Unending { dropped: Arc::clone(dropped), fails: false },
+            crate::Services::default(),
+            crate::Theme::default(),
+            crate::Scheduler::with_executor(Arc::new(executor.clone())),
+        )
+    };
+    let (first, second) = (tree(&goes), tree(&stays));
+    drop(first);
+    assert_eq!(goes.load(Ordering::SeqCst), 2, "with nobody driving it");
+    assert_eq!(stays.load(Ordering::SeqCst), 0, "the other tree's");
+    assert_eq!(executor.pending_task_count(), 2);
+    drop(second);
+    assert_eq!(stays.load(Ordering::SeqCst), 2);
+}
+
+/// They go in the order they were started in, on both executors: a drop may
+/// wake a task of another tree, and those then run in that order.
+#[test]
+fn a_tree_that_goes_drops_its_tasks_in_the_order_they_were_started_in() {
+    type Wakers = Arc<std::sync::Mutex<Vec<std::task::Waker>>>;
+    struct Wakes(usize, Wakers);
+    impl Drop for Wakes {
+        fn drop(&mut self) {
+            self.1.lock().unwrap()[self.0].wake_by_ref();
+        }
+    }
+    let manual = crate::ManualExecutor::new();
+    let host = crate::HostExecutor::new(Arc::new(crate::ManualClock::new()));
+    let schedulers = [
+        crate::Scheduler::with_executor(Arc::new(manual.clone())),
+        crate::Scheduler::with_host(Arc::new(host), Calls::default().host()),
+    ];
+    for scheduler in schedulers {
+        let (wakers, ran) = (Wakers::default(), Arc::<std::sync::Mutex<Vec<usize>>>::default());
+        let others = crate::Scheduler::with_executor(Arc::new(manual.clone()));
+        for task in 0..12 {
+            let (wakers, ran) = (Arc::clone(&wakers), Arc::clone(&ran));
+            let waits = std::future::poll_fn(move |context| {
+                let mut wakers = wakers.lock().unwrap();
+                if wakers.len() == task {
+                    wakers.push(context.waker().clone());
+                } else {
+                    ran.lock().unwrap().push(task);
+                }
+                std::task::Poll::<()>::Pending
+            });
+            let _task = others.spawn(ComponentId::ROOT, waits);
+        }
+        manual.run_until_stalled();
+        let root = Does(move |context: &ComponentContext<'_, ()>| {
+            for task in 0..12 {
+                let held = Wakes(task, Arc::clone(&wakers));
+                context.spawn(async move {
+                    let _held = held;
+                    std::future::pending::<()>().await;
+                });
+            }
+        });
+        drop(ComponentTree::with_scheduler(
+            root,
+            crate::Services::default(),
+            crate::Theme::default(),
+            scheduler,
+        ));
+        manual.run_until_stalled();
+        assert_eq!(*ran.lock().unwrap(), (0..12).collect::<Vec<_>>());
+    }
+}
+
+/// Renders nothing, and does as it is told while it does.
+struct Does<F>(F);
+
+impl<F: Fn(&ComponentContext<'_, ()>) + 'static> Component for Does<F> {
+    type Props = NoProps;
+    type Message = ();
+    fn new(_props: Self::Props) -> Self {
+        unreachable!("only ever a root")
+    }
+    fn props(&self) -> &Self::Props {
+        &NO_PROPS
+    }
+    fn set_props(&mut self, _props: Self::Props) {}
+    fn view(&self) -> Node {
+        Node::label("does", "does")
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        (self.0)(context);
+        self.view()
+    }
+}
+
+/// Waits for ever, and says when it is dropped.
+async fn waits(held: Held) {
+    let _held = held;
+    std::future::pending::<()>().await;
+}
+
+/// A task's drop reaches what is going: it starts tasks and ends them, wakes
+/// itself and asks for a resume, and one on the tree's own thread writes a
+/// store and starts a task of the scope that is ending. None of it blocks,
+/// and nothing of it stays.
+#[test]
+fn what_a_task_does_as_its_tree_drops_it_ends_there() {
+    struct Busy(Held, crate::Scheduler, crate::TaskHandle, std::task::Waker);
+    impl Drop for Busy {
+        fn drop(&mut self) {
+            self.1.spawn(ComponentId::ROOT, waits(Held(Arc::clone(&self.0.0)))).cancel();
+            self.2.cancel();
+            self.3.wake_by_ref();
+            self.1.request_resume();
+        }
+    }
+    struct Writes(Held, crate::Store<u32>, crate::TaskScope);
+    impl Drop for Writes {
+        fn drop(&mut self) {
+            self.1.set(self.1.get() + 1);
+            let _late = self.2.spawn(waits(Held(Arc::clone(&self.0.0))));
+        }
+    }
+    let tried = |host: bool| {
+        let dropped = Arc::<AtomicUsize>::default();
+        let clock = Arc::new(crate::ManualClock::new());
+        let (hosted, manual) = (crate::HostExecutor::new(clock), crate::ManualExecutor::new());
+        let scheduler = if host {
+            crate::Scheduler::with_host(Arc::new(hosted.clone()), Calls::default().host())
+        } else {
+            crate::Scheduler::with_executor(Arc::new(manual.clone()))
+        };
+        let (held, store) = (Arc::clone(&dropped), crate::Store::new("written", 0));
+        let written = store.clone();
+        let root = Does(move |context: &ComponentContext<'_, ()>| {
+            let held = || Held(Arc::clone(&held));
+            let other = context.spawn(waits(held()));
+            for _ in 0..2 {
+                let (hour, other) = (context.sleep(Duration::from_secs(3600)), other.clone());
+                let (held, scheduler) = (held(), context.task_scope().scheduler().clone());
+                context.spawn(async move {
+                    let waker =
+                        std::future::poll_fn(|task| std::task::Poll::Ready(task.waker().clone()));
+                    let _busy = Busy(held, scheduler, other, waker.await);
+                    hour.await;
+                });
+            }
+            let writes = Writes(held(), store.clone(), context.task_scope());
+            context.spawn_local(async move {
+                let _writes = writes;
+                std::future::pending::<()>().await;
+            });
+        });
+        let mut tree = ComponentTree::with_scheduler(
+            root,
+            crate::Services::default(),
+            crate::Theme::default(),
+            scheduler,
+        );
+        tree.pump_tasks();
+        manual.run_until_stalled();
+        assert_eq!(dropped.load(Ordering::SeqCst), 0, "all of them wait");
+        drop(tree);
+        assert_eq!(written.get(), 1);
+        assert_eq!(hosted.pending_task_count() + manual.pending_task_count(), 0);
+        assert_eq!(dropped.load(Ordering::SeqCst), 4 + 3, "and one more from three of them");
+    };
+    assert!(
+        crate::scheduler::returns_within(60, move || [true, false].into_iter().for_each(tried)),
+        "a task's drop blocked, or an assertion above failed"
+    );
+}
+
+/// A timer, a channel or another thread may keep a waker for longer than the
+/// tree is there. It keeps neither the task nor its executor, it wakes nobody,
+/// and what little it keeps goes with it.
+#[test]
+fn a_waker_kept_past_its_tree_wakes_nobody() {
+    let clock = Arc::new(crate::ManualClock::new());
+    let (executor, calls) = (Arc::downgrade(&clock), Calls::default());
+    let hosts = Arc::new(());
+    let (held_by_wake, counted) = (Arc::downgrade(&hosts), Arc::clone(&calls.wakes));
+    let host = crate::HostWake::new(
+        move || {
+            counted.fetch_add(Arc::strong_count(&hosts), Ordering::SeqCst);
+        },
+        || crate::Resumed::Queued,
+    );
+    let hosted = Arc::new(crate::HostExecutor::new(clock));
+    let manual = crate::ManualExecutor::new();
+    let schedulers = [
+        crate::Scheduler::with_host(hosted, host),
+        crate::Scheduler::with_executor(Arc::new(manual.clone())),
+    ];
+    for scheduler in schedulers {
+        let dropped = Arc::<AtomicUsize>::default();
+        let kept = Arc::new(std::sync::Mutex::new(None));
+        let (held, keeps) = (Arc::clone(&dropped), Arc::clone(&kept));
+        let root = Does(move |context: &ComponentContext<'_, ()>| {
+            let (held, keeps) = (Held(Arc::clone(&held)), Arc::clone(&keeps));
+            context.spawn(async move {
+                let _held = held;
+                let hands_out = std::future::poll_fn(move |task| {
+                    *keeps.lock().unwrap() = Some(task.waker().clone());
+                    std::task::Poll::<()>::Pending
+                });
+                hands_out.await;
+            });
+        });
+        let mut tree = ComponentTree::with_scheduler(
+            root,
+            crate::Services::default(),
+            crate::Theme::default(),
+            scheduler,
+        );
+        tree.pump_tasks();
+        manual.run_until_stalled();
+        drop(tree);
+        assert_eq!(dropped.load(Ordering::SeqCst), 1, "though its waker is out");
+        assert!(executor.upgrade().is_none(), "and so is its executor");
+        let (before, waker) = (calls.wakes(), kept.lock().unwrap().take().unwrap());
+        std::thread::spawn(move || {
+            waker.wake_by_ref();
+            waker.wake();
+        })
+        .join()
+        .unwrap();
+        manual.run_until_stalled();
+        assert_eq!((calls.wakes(), manual.pending_task_count()), (before, 0));
+        assert!(held_by_wake.upgrade().is_none(), "the host's wake went with the last waker");
+    }
+}
+
+/// Two windows on one manual executor: the one that closes takes its own
+/// tasks, and the other's go on in the order they were in.
+#[test]
+fn closing_a_window_keeps_the_order_of_anothers_tasks_on_a_shared_executor() {
+    let window = |name| crate::Window::new(name, crate::Size::new(100, 100));
+    let (executor, order) =
+        (crate::ManualExecutor::new(), Arc::new(std::sync::Mutex::new(Vec::new())));
+    let ran = Arc::clone(&order);
+    let root = Does(move |context: &ComponentContext<'_, ()>| {
+        for task in 0..3 {
+            let (ran, scheduler) = (Arc::clone(&ran), context.task_scope().scheduler().clone());
+            context.spawn(async move {
+                loop {
+                    ran.lock().unwrap().push(task);
+                    scheduler.sleep(Duration::from_secs(1)).await;
+                }
+            });
+        }
+    });
+    let mut application = crate::Application::with_executor(
+        root,
+        window("stays"),
+        crate::Services::default(),
+        crate::Theme::default(),
+        Arc::new(executor.clone()),
+    );
+    for seconds in 0..3 {
+        let dropped = Arc::<AtomicUsize>::default();
+        let root = Unending { dropped: Arc::clone(&dropped), fails: false };
+        let id = application.open_window(root, window("goes"), None);
+        assert!(application.close_window(id));
+        assert_eq!((dropped.load(Ordering::SeqCst), executor.pending_task_count()), (2, 3));
+        executor.advance(Duration::from_secs(seconds));
+    }
+    // At once, after one second, and in the two of the last step.
+    assert_eq!(*order.lock().unwrap(), [0, 1, 2].repeat(4));
+}
+
+thread_local! {
+    /// The tree that a task of its own drops ([`Leaves`]).
+    static LEFT: std::cell::RefCell<Option<ComponentTree>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Starts a task that drops the tree in its poll, and then waits for ever.
+struct Leaves(Arc<AtomicUsize>);
+
+impl Component for Leaves {
+    type Props = NoProps;
+    type Message = ();
+    fn new(_props: Self::Props) -> Self {
+        Self(Arc::default())
+    }
+    fn props(&self) -> &Self::Props {
+        &NO_PROPS
+    }
+    fn set_props(&mut self, _props: Self::Props) {}
+    fn view(&self) -> Node {
+        Node::label("leaves", "leaves")
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (held, delay) = (Held(Arc::clone(&self.0)), context.sleep(Duration::from_secs(3600)));
+        context.spawn(async move {
+            let _held = held;
+            drop(LEFT.take());
+            delay.await;
+        });
+        self.view()
+    }
+}
+
+/// The tree goes while the executor polls one of its tasks: that one is not in
+/// the queue then, and goes once it is back.
+#[test]
+fn a_task_whose_own_poll_drops_the_tree_is_dropped_too() {
+    let dropped = Arc::<AtomicUsize>::default();
+    let (host, manual) = (
+        crate::HostExecutor::new(Arc::new(crate::ManualClock::new())),
+        crate::ManualExecutor::new(),
+    );
+    let schedulers = [
+        crate::Scheduler::with_host(Arc::new(host.clone()), Calls::default().host()),
+        crate::Scheduler::with_executor(Arc::new(manual.clone())),
+    ];
+    for (scheduler, gone) in schedulers.into_iter().zip(1..) {
+        LEFT.set(Some(ComponentTree::with_scheduler(
+            Leaves(Arc::clone(&dropped)),
+            crate::Services::default(),
+            crate::Theme::default(),
+            scheduler,
+        )));
+        // The one that has nothing to do does nothing.
+        crate::Executor::run_ready(&host);
+        manual.run_until_stalled();
+        assert!(LEFT.take().is_none(), "the task ran");
+        assert_eq!(dropped.load(Ordering::SeqCst), gone);
+    }
+}
+
+/// A window that closes ends its own executor, and no other window's.
+#[test]
+fn closing_a_window_drops_its_tasks_and_leaves_the_other_windows_alone() {
+    let window = |name| crate::Window::new(name, crate::Size::new(100, 100));
+    let [first, second] = [(); 2].map(|()| Arc::<AtomicUsize>::default());
+    let calls = Calls::default();
+    let mut application = crate::Application::with_host(
+        Unending { dropped: Arc::clone(&first), fails: false },
+        window("first"),
+        crate::Services::default(),
+        crate::Theme::default(),
+        move |_| {
+            let clock = Arc::new(crate::ManualClock::new());
+            (Arc::new(crate::HostExecutor::new(clock)) as Arc<dyn crate::Executor>, calls.host())
+        },
+    );
+    let root = Unending { dropped: Arc::clone(&second), fails: false };
+    let id = application.open_window(root, window("second"), None);
+    let _changed = application.pump_tasks_for(id);
+    assert!(application.close_window(id));
+    assert_eq!(second.load(Ordering::SeqCst), 2, "the closed window's");
+    assert_eq!(first.load(Ordering::SeqCst), 0, "the other window's");
+    drop(application);
+    assert_eq!(first.load(Ordering::SeqCst), 2, "and the last one's with the application");
+}

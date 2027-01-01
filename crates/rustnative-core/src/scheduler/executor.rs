@@ -73,6 +73,10 @@ pub trait ExecutorHandle: Send + Sync {
 /// (`Self::sleep`) is part of the contract deliberately: a backend that
 /// controls both is one whose tests can control both, which is the whole
 /// point of [`ManualExecutor`].
+///
+/// [`ExecutorHandle::abort`] is called while a component is taken down, and
+/// also while a panic unwinds. A panic of its own is not contained there, and
+/// can end the process.
 pub trait Executor: Send + Sync + 'static {
     /// Runs `future` to completion (or abortion) without blocking the
     /// caller, returning a handle to observe/cancel it.
@@ -150,6 +154,30 @@ pub trait Executor: Send + Sync + 'static {
     /// it. Required, with no default (R12): an executor that forgot it
     /// would be built without a wake and its tasks would stall.
     fn driven_by_host(&self) -> bool;
+
+    /// Told as a tree on this executor is dropped: once for each tree, on the
+    /// tree's thread, after its components are gone and their tasks aborted,
+    /// and also while a panic unwinds.
+    ///
+    /// The default does nothing. That is right for an executor that drops an
+    /// aborted task by itself, as one with threads of its own does. One that
+    /// drops it only when it is driven has to override this, and drop here
+    /// every task that was aborted: nobody need drive it any more, and a task
+    /// that holds its scheduler or a delay keeps the executor that keeps the
+    /// task. Without that, both stay for as long as the process does.
+    ///
+    /// Drop them with no lock held: a task's drop is the application's code,
+    /// which may spawn, wake and abort. Tasks that were not aborted belong to
+    /// others where several trees share the executor. So [`ManualExecutor`]
+    /// drops the aborted ones and runs on, and [`super::HostExecutor`], which
+    /// is one tree's own, shuts down. Both drop them in the order they were
+    /// started in.
+    ///
+    /// An executor that wraps another passes this call on: the default hides
+    /// that it does not. A panic of it is contained: the rest of the tree goes
+    /// too, and the panic goes on from there, or is written to the error log
+    /// where another one unwinds already.
+    fn tree_dropped(&self) {}
 }
 
 #[cfg(feature = "threads")]
@@ -547,6 +575,10 @@ impl Executor for ManualExecutor {
 
     /// Its test drives it: there is no host to wake.
     fn bind_wake(&self, _wake: Arc<dyn Fn() + Send + Sync>) {}
+
+    fn tree_dropped(&self) {
+        self.inner.queue.drop_aborted();
+    }
 }
 
 struct ManualSleep {

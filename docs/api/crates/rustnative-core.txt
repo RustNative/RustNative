@@ -8965,6 +8965,7 @@ pub fn rustnative_core::HostExecutor::run_ready(&self)
 pub fn rustnative_core::HostExecutor::sleep(&self, core::time::Duration) -> rustnative_core::SleepFuture
 pub fn rustnative_core::HostExecutor::spawn(&self, rustnative_core::scheduler::BoxedTask) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
 pub fn rustnative_core::HostExecutor::spawn_blocking(&self, alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
+pub fn rustnative_core::HostExecutor::tree_dropped(&self)
 impl core::marker::Forget for rustnative_core::HostExecutor
 impl core::marker::Freeze for rustnative_core::HostExecutor
 impl core::marker::Move for rustnative_core::HostExecutor
@@ -9035,6 +9036,7 @@ pub fn rustnative_core::ManualExecutor::run_ready(&self)
 pub fn rustnative_core::ManualExecutor::sleep(&self, core::time::Duration) -> rustnative_core::SleepFuture
 pub fn rustnative_core::ManualExecutor::spawn(&self, rustnative_core::scheduler::BoxedTask) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
 pub fn rustnative_core::ManualExecutor::spawn_blocking(&self, alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
+pub fn rustnative_core::ManualExecutor::tree_dropped(&self)
 impl rustnative_core::clock::Clock for rustnative_core::ManualExecutor
 pub fn rustnative_core::ManualExecutor::now(&self) -> core::time::Duration
 impl core::marker::Forget for rustnative_core::ManualExecutor
@@ -9200,6 +9202,7 @@ pub fn rustnative_core::TokioExecutor::run_ready(&self)
 pub fn rustnative_core::TokioExecutor::sleep(&self, core::time::Duration) -> rustnative_core::SleepFuture
 pub fn rustnative_core::TokioExecutor::spawn(&self, rustnative_core::scheduler::BoxedTask) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
 pub fn rustnative_core::TokioExecutor::spawn_blocking(&self, alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
+pub fn rustnative_core::TokioExecutor::tree_dropped(&self)
 impl core::marker::Forget for rustnative_core::TokioExecutor
 impl core::marker::Freeze for rustnative_core::TokioExecutor
 impl core::marker::Move for rustnative_core::TokioExecutor
@@ -9218,6 +9221,7 @@ pub fn rustnative_core::scheduler::Executor::run_ready(&self)
 pub fn rustnative_core::scheduler::Executor::sleep(&self, core::time::Duration) -> rustnative_core::SleepFuture
 pub fn rustnative_core::scheduler::Executor::spawn(&self, rustnative_core::scheduler::BoxedTask) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
 pub fn rustnative_core::scheduler::Executor::spawn_blocking(&self, alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
+pub fn rustnative_core::scheduler::Executor::tree_dropped(&self)
 impl rustnative_core::Executor for rustnative_core::HostExecutor
 pub fn rustnative_core::HostExecutor::bind_wake(&self, alloc::rcs::arc::Arc<(dyn core::ops::function::Fn() + core::marker::Send + core::marker::Sync)>)
 pub fn rustnative_core::HostExecutor::driven_by_host(&self) -> bool
@@ -9227,6 +9231,7 @@ pub fn rustnative_core::HostExecutor::run_ready(&self)
 pub fn rustnative_core::HostExecutor::sleep(&self, core::time::Duration) -> rustnative_core::SleepFuture
 pub fn rustnative_core::HostExecutor::spawn(&self, rustnative_core::scheduler::BoxedTask) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
 pub fn rustnative_core::HostExecutor::spawn_blocking(&self, alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
+pub fn rustnative_core::HostExecutor::tree_dropped(&self)
 impl rustnative_core::Executor for rustnative_core::ManualExecutor
 pub fn rustnative_core::ManualExecutor::bind_wake(&self, alloc::rcs::arc::Arc<(dyn core::ops::function::Fn() + core::marker::Send + core::marker::Sync)>)
 pub fn rustnative_core::ManualExecutor::driven_by_host(&self) -> bool
@@ -9236,6 +9241,7 @@ pub fn rustnative_core::ManualExecutor::run_ready(&self)
 pub fn rustnative_core::ManualExecutor::sleep(&self, core::time::Duration) -> rustnative_core::SleepFuture
 pub fn rustnative_core::ManualExecutor::spawn(&self, rustnative_core::scheduler::BoxedTask) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
 pub fn rustnative_core::ManualExecutor::spawn_blocking(&self, alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
+pub fn rustnative_core::ManualExecutor::tree_dropped(&self)
 impl rustnative_core::Executor for rustnative_core::TokioExecutor
 pub fn rustnative_core::TokioExecutor::bind_wake(&self, alloc::rcs::arc::Arc<(dyn core::ops::function::Fn() + core::marker::Send + core::marker::Sync)>)
 pub fn rustnative_core::TokioExecutor::driven_by_host(&self) -> bool
@@ -9245,6 +9251,7 @@ pub fn rustnative_core::TokioExecutor::run_ready(&self)
 pub fn rustnative_core::TokioExecutor::sleep(&self, core::time::Duration) -> rustnative_core::SleepFuture
 pub fn rustnative_core::TokioExecutor::spawn(&self, rustnative_core::scheduler::BoxedTask) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
 pub fn rustnative_core::TokioExecutor::spawn_blocking(&self, alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
+pub fn rustnative_core::TokioExecutor::tree_dropped(&self)
 pub trait rustnative_core::scheduler::ExecutorHandle: core::marker::Send + core::marker::Sync
 pub fn rustnative_core::scheduler::ExecutorHandle::abort(&self)
 pub fn rustnative_core::scheduler::ExecutorHandle::is_finished(&self) -> bool
@@ -15536,6 +15543,7 @@ pub fn rustnative_core::HostExecutor::run_ready(&self)
 pub fn rustnative_core::HostExecutor::sleep(&self, core::time::Duration) -> rustnative_core::SleepFuture
 pub fn rustnative_core::HostExecutor::spawn(&self, rustnative_core::scheduler::BoxedTask) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
 pub fn rustnative_core::HostExecutor::spawn_blocking(&self, alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
+pub fn rustnative_core::HostExecutor::tree_dropped(&self)
 impl core::marker::Forget for rustnative_core::HostExecutor
 impl core::marker::Freeze for rustnative_core::HostExecutor
 impl core::marker::Move for rustnative_core::HostExecutor
@@ -16111,6 +16119,7 @@ pub fn rustnative_core::ManualExecutor::run_ready(&self)
 pub fn rustnative_core::ManualExecutor::sleep(&self, core::time::Duration) -> rustnative_core::SleepFuture
 pub fn rustnative_core::ManualExecutor::spawn(&self, rustnative_core::scheduler::BoxedTask) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
 pub fn rustnative_core::ManualExecutor::spawn_blocking(&self, alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
+pub fn rustnative_core::ManualExecutor::tree_dropped(&self)
 impl rustnative_core::clock::Clock for rustnative_core::ManualExecutor
 pub fn rustnative_core::ManualExecutor::now(&self) -> core::time::Duration
 impl core::marker::Forget for rustnative_core::ManualExecutor
@@ -17878,6 +17887,7 @@ pub fn rustnative_core::TokioExecutor::run_ready(&self)
 pub fn rustnative_core::TokioExecutor::sleep(&self, core::time::Duration) -> rustnative_core::SleepFuture
 pub fn rustnative_core::TokioExecutor::spawn(&self, rustnative_core::scheduler::BoxedTask) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
 pub fn rustnative_core::TokioExecutor::spawn_blocking(&self, alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
+pub fn rustnative_core::TokioExecutor::tree_dropped(&self)
 impl core::marker::Forget for rustnative_core::TokioExecutor
 impl core::marker::Freeze for rustnative_core::TokioExecutor
 impl core::marker::Move for rustnative_core::TokioExecutor
@@ -18625,6 +18635,7 @@ pub fn rustnative_core::Executor::run_ready(&self)
 pub fn rustnative_core::Executor::sleep(&self, core::time::Duration) -> rustnative_core::SleepFuture
 pub fn rustnative_core::Executor::spawn(&self, rustnative_core::scheduler::BoxedTask) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
 pub fn rustnative_core::Executor::spawn_blocking(&self, alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
+pub fn rustnative_core::Executor::tree_dropped(&self)
 impl rustnative_core::Executor for rustnative_core::HostExecutor
 pub fn rustnative_core::HostExecutor::bind_wake(&self, alloc::rcs::arc::Arc<(dyn core::ops::function::Fn() + core::marker::Send + core::marker::Sync)>)
 pub fn rustnative_core::HostExecutor::driven_by_host(&self) -> bool
@@ -18634,6 +18645,7 @@ pub fn rustnative_core::HostExecutor::run_ready(&self)
 pub fn rustnative_core::HostExecutor::sleep(&self, core::time::Duration) -> rustnative_core::SleepFuture
 pub fn rustnative_core::HostExecutor::spawn(&self, rustnative_core::scheduler::BoxedTask) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
 pub fn rustnative_core::HostExecutor::spawn_blocking(&self, alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
+pub fn rustnative_core::HostExecutor::tree_dropped(&self)
 impl rustnative_core::Executor for rustnative_core::ManualExecutor
 pub fn rustnative_core::ManualExecutor::bind_wake(&self, alloc::rcs::arc::Arc<(dyn core::ops::function::Fn() + core::marker::Send + core::marker::Sync)>)
 pub fn rustnative_core::ManualExecutor::driven_by_host(&self) -> bool
@@ -18643,6 +18655,7 @@ pub fn rustnative_core::ManualExecutor::run_ready(&self)
 pub fn rustnative_core::ManualExecutor::sleep(&self, core::time::Duration) -> rustnative_core::SleepFuture
 pub fn rustnative_core::ManualExecutor::spawn(&self, rustnative_core::scheduler::BoxedTask) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
 pub fn rustnative_core::ManualExecutor::spawn_blocking(&self, alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
+pub fn rustnative_core::ManualExecutor::tree_dropped(&self)
 impl rustnative_core::Executor for rustnative_core::TokioExecutor
 pub fn rustnative_core::TokioExecutor::bind_wake(&self, alloc::rcs::arc::Arc<(dyn core::ops::function::Fn() + core::marker::Send + core::marker::Sync)>)
 pub fn rustnative_core::TokioExecutor::driven_by_host(&self) -> bool
@@ -18652,6 +18665,7 @@ pub fn rustnative_core::TokioExecutor::run_ready(&self)
 pub fn rustnative_core::TokioExecutor::sleep(&self, core::time::Duration) -> rustnative_core::SleepFuture
 pub fn rustnative_core::TokioExecutor::spawn(&self, rustnative_core::scheduler::BoxedTask) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
 pub fn rustnative_core::TokioExecutor::spawn_blocking(&self, alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send)>) -> alloc::boxed::Box<dyn rustnative_core::ExecutorHandle>
+pub fn rustnative_core::TokioExecutor::tree_dropped(&self)
 pub trait rustnative_core::ExecutorHandle: core::marker::Send + core::marker::Sync
 pub fn rustnative_core::ExecutorHandle::abort(&self)
 pub fn rustnative_core::ExecutorHandle::is_finished(&self) -> bool

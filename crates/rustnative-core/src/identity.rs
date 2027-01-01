@@ -103,9 +103,10 @@ thread_local! {
 ///   a mounted component tree holds ([`KeyHolds`]) stays, as does every key
 ///   interned in the last two commits; any other unpinned key is dropped by
 ///   the next sweep, which runs after a commit once the table has doubled
-///   since the last one. So rendered keys made from data (`row-{id}`, a
-///   frame counter) cost what is on screen, not everything that ever was.
-///   Such a key that comes back after it was dropped gets a new id: its
+///   since the last one; a pass that fails counts as a commit, and none
+///   sweeps while a component renders. So rendered keys made from data
+///   (`row-{id}`, a frame counter) cost what is on screen, not everything
+///   that ever was. Such a key that comes back after it was dropped gets a new id: its
 ///   node is new to every backend, as a node that left the tree and came
 ///   back is anyway. Only an id a render obtained and smuggled out (into a
 ///   `RefCell`, say) or an event's target kept after its node unmounted can
@@ -316,10 +317,24 @@ impl KeyHolds {
         }
     }
 
+    /// Whether this tree holds `local`'s key.
+    pub(crate) fn holds(&self, local: NodeId) -> bool {
+        self.held.contains(&local.local_part())
+    }
+
     /// Ends a commit in this thread's interner, sweeping it if it has grown
-    /// enough: the tree calls it after a commit, when its holds are current.
+    /// enough: the tree calls it after a commit, when its holds are current,
+    /// and after a pass that failed, whose keys are nobody's. While a
+    /// component of another tree renders on this thread it does nothing: that
+    /// one's keys are about to be mounted, and its own commit sweeps these as
+    /// well.
     pub(crate) fn sweep() {
-        KEY_INTERNER.with(|interner| interner.borrow_mut().commit());
+        KEY_INTERNER.with(|interner| {
+            let mut interner = interner.borrow_mut();
+            if interner.rendering == 0 {
+                interner.commit();
+            }
+        });
     }
 }
 
@@ -831,26 +846,28 @@ mod tests {
 
     #[test]
     fn a_held_key_survives_sweeps_and_a_released_one_goes() {
-        let rendering = Rendering::enter();
+        let rendered = |key: &str| {
+            let _rendering = Rendering::enter();
+            NodeId::from_key(key)
+        };
         let mut holds = KeyHolds::default();
-        let held = NodeId::from_key("held");
+        let held = rendered("held");
         holds.hold(held);
-        let released = NodeId::from_key("released");
+        let released = rendered("released");
         holds.hold(released);
         holds.release(released);
         for round in 0..(4 * SWEEP_FLOOR) {
-            let _interned = NodeId::from_key(&format!("passing-{round}"));
+            let _interned = rendered(&format!("passing-{round}"));
             KeyHolds::sweep();
         }
         assert_eq!(held.local_key().as_deref(), Some("held"));
         assert_eq!(released.local_key(), None);
         drop(holds);
         for round in 0..(4 * SWEEP_FLOOR) {
-            let _interned = NodeId::from_key(&format!("later-{round}"));
+            let _interned = rendered(&format!("later-{round}"));
             KeyHolds::sweep();
         }
         assert_eq!(held.local_key(), None, "dropping the holds releases them");
-        drop(rendering);
     }
 
     // U32 fix round 1: looking a key up (as `update` comparing a target

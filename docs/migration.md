@@ -476,6 +476,13 @@ The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
   `Error::ComponentPanicked`, or what had failed before. After a `close` of your
   own, `close` says so, and `error` (Windows) or `take_error` (GTK).
 
+- **A `HostExecutor` ends with its tree.** `Scheduler::with_host` is for one tree:
+  as that is dropped, what still waits on the executor is dropped too, and it takes
+  no more work. Give each tree one of its own, and put work that is to outlive the
+  window on an executor with threads (`TokioExecutor::shared()`). An executor of
+  your own that drops an aborted task only when it is driven overrides
+  `Executor::tree_dropped`.
+
 ### How a page looks
 
 A child is capped at what its parent offers, text gives way in a row that is too

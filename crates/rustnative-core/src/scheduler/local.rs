@@ -61,7 +61,8 @@ pub trait LocalExecutor: sealed::Sealed {
     /// Drops every task, as aborted: the thread that owns them is done (a
     /// component tree was dropped). A task can hold its own executor (a
     /// `deferred` keeps a [`crate::scheduler::Background`]), so without this
-    /// it would never be dropped (M7). The default does nothing.
+    /// it would never be dropped (M7). [`LocalPool`] drops them in the order
+    /// they were started in. The default does nothing.
     ///
     /// An executor that shuts down is closed for good: a task spawned on it
     /// afterwards — from the drop of a task this shutdown drops, or from

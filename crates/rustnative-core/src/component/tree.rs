@@ -184,6 +184,13 @@ pub struct ComponentTree {
     /// The keys of `local_node_owners`, held live in the thread's key
     /// interner so its sweep keeps what this tree has mounted (U32).
     key_holds: crate::identity::KeyHolds,
+    /// The keys that `key_holds` lacks of each component's latest output:
+    /// before that takes them over, a child's end runs code of the
+    /// application, and for as long as passes over this tree fail, other trees
+    /// commit. A component's are replaced as it renders again, and go with it;
+    /// `rebuild_node_owners` empties it. `key_holds` still has those of what is
+    /// shown until then.
+    rendered: HashMap<ComponentId, crate::identity::KeyHolds>,
     /// The node ids each component has registered in `node_owners`, and
     /// the components whose registration is out of date: the owner maps
     /// are brought up to date for those alone after a render (L3-F30).
@@ -431,6 +438,7 @@ impl ComponentTree {
             node_owners: HashMap::new(),
             local_node_owners: HashMap::new(),
             key_holds: crate::identity::KeyHolds::default(),
+            rendered: HashMap::new(),
             owned: HashMap::new(),
             owners_changed: HashSet::new(),
             declaring: HashSet::new(),
@@ -581,7 +589,12 @@ impl ComponentTree {
         // Whatever a boundary contained in this pass has what went with it;
         // a panic that comes out here goes to the policy.
         self.removed.clear();
-        outcome.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+        outcome.unwrap_or_else(|payload| {
+            // It ends without a commit, and there may never be another: a
+            // thread can render nothing but what fails.
+            crate::identity::KeyHolds::sweep();
+            std::panic::resume_unwind(payload)
+        })
     }
 
     /// [`Self::render_pass`]'s own work.
@@ -3117,6 +3130,11 @@ impl ComponentTree {
         let mut node_ids = HashMap::new();
         let mut repeated = Vec::new();
         scope_component_node_ids(id, node, &mut node_ids, &mut repeated);
+        let mut holds = crate::identity::KeyHolds::default();
+        for local in node_ids.values().filter(|local| !self.key_holds.holds(**local)) {
+            holds.hold(*local);
+        }
+        self.rendered.insert(id, holds);
         for local in repeated {
             let component = self.path_of(id);
             let key = local.local_key().unwrap_or_default();
@@ -3371,6 +3389,7 @@ impl ComponentTree {
             }
             self.owned.insert(component, pairs);
         }
+        self.rendered = HashMap::new();
         crate::identity::KeyHolds::sweep();
     }
     fn prune_unused_children(&mut self, parent: ComponentId, generation: u64) {
@@ -3498,6 +3517,7 @@ impl ComponentTree {
     /// component.
     fn forget(&mut self, id: ComponentId) {
         self.owners_changed.insert(id);
+        self.rendered.remove(&id);
         self.declaring.remove(&id);
         self.set_breakpoints(id, Vec::new());
         self.above.remove(&id);
@@ -3592,6 +3612,10 @@ impl Drop for ComponentTree {
         // A task still in the pool can hold the pool itself (a `deferred`
         // keeps its `Background`), so nothing else would ever drop it (M7).
         self.local.shutdown();
+        // A task cancelled above may wait in its executor for a next pass to
+        // drop it, and nobody need drive that one any more.
+        // It may be an executor of the application's own.
+        failures.extend(crate::panic::catch(false, || self.scheduler.tree_dropped()).err());
         let first = self.first_of_teardown(&path, failures);
         crate::panic::conclude("a window", first);
     }

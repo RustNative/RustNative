@@ -122,6 +122,10 @@ impl HostExecutor {
     /// stopped: a delay, armed before or polled after, stays pending until
     /// its deadline passes on the clock, and nothing is armed. A tree using
     /// this executor must not be pumped after its shutdown.
+    ///
+    /// The tasks are dropped in the order they were started in. One whose drop
+    /// spawns a task with the same drop again recurses here, as that one is
+    /// dropped at once, and without an end it overflows the stack.
     pub fn shutdown(&self) {
         // Closed for good: a task spawned later, from a dropped task or
         // another thread, is dropped at once and its handle reads finished;
@@ -185,6 +189,10 @@ impl Executor for HostExecutor {
 
     fn driven_by_host(&self) -> bool {
         true
+    }
+
+    fn tree_dropped(&self) {
+        self.shutdown();
     }
 }
 

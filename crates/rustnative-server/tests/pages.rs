@@ -9,6 +9,7 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -1099,4 +1100,82 @@ fn a_new_version_renders_its_own_shells() {
     assert_eq!(render_of(address, "/numbered"), first, "its shell is kept");
     service.set_version("build-2");
     assert_ne!(render_of(address, "/numbered"), first, "the old build's shell");
+}
+
+/// The tasks a page's component started that are not dropped yet.
+static TASKS: AtomicUsize = AtomicUsize::new(0);
+
+/// What a task holds; its drop may panic.
+struct Task(bool);
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        TASKS.fetch_sub(1, Ordering::SeqCst);
+        assert!(!self.0, "a task's drop failed");
+    }
+}
+
+/// Starts two tasks that wait for an hour, and then panics if the first is
+/// set; the second is whether the tasks' drops panic.
+struct Starts((bool, bool));
+
+impl Component for Starts {
+    type Props = (bool, bool);
+    type Message = ();
+    fn new(fails: (bool, bool)) -> Self {
+        Self(fails)
+    }
+    fn props(&self) -> &(bool, bool) {
+        &self.0
+    }
+    fn set_props(&mut self, fails: (bool, bool)) {
+        self.0 = fails;
+    }
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        for _ in 0..2 {
+            TASKS.fetch_add(1, Ordering::SeqCst);
+            let (task, hour) = (Task(self.0.1), context.sleep(Duration::from_secs(3600)));
+            context.spawn(async move {
+                let _task = task;
+                hour.await;
+            });
+        }
+        assert!(!self.0.0, "a component that does not render");
+        self.view()
+    }
+}
+
+/// Each of them left its tasks in the server for good, for whoever asked
+/// again. They are dropped while the page's panic unwinds, where a panic of
+/// their own that got out would end the server.
+#[tokio::test]
+async fn a_page_that_panicked_as_it_rendered_leaves_no_task_in_the_server() {
+    for (fails, strategy, status) in [
+        ((false, false), Strategy::Server, 200),
+        ((true, false), Strategy::Server, 500),
+        ((true, false), Strategy::Streamed, 500),
+        ((false, true), Strategy::Server, 200),
+        ((false, true), Strategy::Streamed, 200),
+        ((true, true), Strategy::Server, 500),
+        ((true, true), Strategy::Streamed, 500),
+    ] {
+        let page = move || async move {
+            Page::new::<Starts>(head(), fails).strategy(strategy).budget(Duration::from_millis(1))
+        };
+        let service = unlimited().route("/", get(page).public()).into_service();
+        for _ in 0..5 {
+            let request = http::Request::get("/").body(Bytes::new()).unwrap();
+            assert_eq!(service.handle(request, None).await.status(), status, "{strategy:?}");
+        }
+        // A streamed page is answered before its render has unwound.
+        let since = Instant::now();
+        while TASKS.load(Ordering::SeqCst) > 0 && since.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(TASKS.load(Ordering::SeqCst), 0, "of 10, {strategy:?}, panicking: {fails:?}");
+    }
 }
