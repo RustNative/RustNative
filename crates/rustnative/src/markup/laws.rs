@@ -24,7 +24,7 @@ use rustnative_markup::ast::{AttrValue, Child, Element, ElseBranch, IfChild};
 use rustnative_markup::{lower, parse_markup};
 
 use super::tests::{comment_texts, lowered_calls, meaning};
-use super::{compile_rsx, format_text, is_rsx, macro_sites};
+use super::{compile_rsx, forget_lexed_text, format_text, is_rsx, macro_sites};
 
 /// One token as written, and what stands before it.
 #[derive(Debug, Clone)]
@@ -570,6 +570,19 @@ fn obeys_the_laws(name: &str, source: &str) {
     );
     let twice = format_text(path, &once).unwrap_or_else(|error| panic!("{error}:\n{once}"));
     assert_eq!(twice, once, "a fixed point, from:\n{source}");
+    // Between files, as `rustnative fmt` does: 100 000 cases in one thread
+    // keep gigabytes otherwise.
+    forget_lexed_text();
+}
+
+#[test]
+fn the_laws_keep_none_of_the_text_they_read() {
+    let earlier = "before".parse::<TokenStream>().expect("lexes").into_iter().next();
+    let earlier = earlier.expect("one token").span();
+    assert_eq!(earlier.start().line, 1);
+    obeys_the_laws("named.rs", "fn v() {\n    rsx! { in cx, <Row key=1 /> }\n}\n");
+    let kept = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| earlier.start()));
+    assert!(kept.is_err(), "this thread still holds what it has read");
 }
 
 proptest! {
