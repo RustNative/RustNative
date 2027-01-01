@@ -14,17 +14,19 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GW_ENABLEDPOPUP, GetWindow, MB_OK, MessageBoxW, PostMessageW, SW_MINIMIZE, SW_RESTORE,
-    ShowWindow, WM_CHAR, WM_CLOSE, WM_ENABLE, WM_KEYDOWN,
+    GW_ENABLEDPOPUP, GetForegroundWindow, GetWindow, MB_OK, MessageBoxW, PostMessageW, SW_MINIMIZE,
+    SW_RESTORE, SetForegroundWindow, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE,
+    WM_ENABLE, WM_KEYDOWN,
 };
 
 use super::context::{root_window, with_runtime};
 use super::harness::NativeHarness;
 use super::input::sync_focus;
 use super::test_support::{
-    OtherProgram, TestWindow, behind_another_program, come_back, who_has_what,
+    OtherProgram, TestWindow, behind_another_program, click_where_nobody_is_active, come_back,
+    in_front, nobody_came_yet, nobody_is_active, say, who_has_what,
 };
-use super::util::{active_window, focus_window, focused_window};
+use super::util::{active_window, focus_window, focused_window, loword};
 
 const FIELDS: [&str; 3] = ["first", "second", "third"];
 
@@ -156,10 +158,45 @@ fn with_form(test: impl FnOnce(&mut NativeHarness, &Shared)) {
     let mut application = Application::new(form, Window::new("form", Size::new(300, 200)));
     // SAFETY: `application` outlives `harness`.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    nobody_came_yet();
     focus_window(harness.expect_control(WindowId::PRIMARY, "second"));
     harness.pump();
+    let main = harness.hwnd(WindowId::PRIMARY);
+    come_back(&mut harness, main);
     shared.heard.borrow_mut().clear();
     test(&mut harness, &shared);
+}
+
+/// Whether another program's window is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Other {
+    Not,
+    /// As its window came, over this program's.
+    Above,
+    /// Right behind this program's window.
+    Behind,
+    /// The person went there and came back.
+    Visited,
+}
+
+const OTHERS: [Other; 4] = [Other::Not, Other::Above, Other::Behind, Other::Visited];
+
+impl Other {
+    /// Has it there, with the person in this program and the keyboard in the
+    /// second field: a new window may have taken both, where one is shown.
+    fn program(self, harness: &mut NativeHarness, shared: &Shared) -> Option<OtherProgram> {
+        let other = (self != Self::Not).then(OtherProgram::new)?;
+        match self {
+            Self::Behind => other.go_behind(harness.hwnd(WindowId::PRIMARY)),
+            Self::Visited => other.come_in_front(harness),
+            Self::Not | Self::Above => {}
+        }
+        harness.pump();
+        come_back(harness, harness.hwnd(WindowId::PRIMARY));
+        assert_eq!(keyboard(harness, WindowId::PRIMARY), Some("second"), "{}", who_has_what());
+        shared.heard.borrow_mut().clear();
+        Some(other)
+    }
 }
 
 /// Which field of `window` has the keyboard.
@@ -178,6 +215,40 @@ fn gained(shared: &Shared) -> Vec<&'static str> {
         _ => None,
     };
     heard.iter().filter_map(field).collect()
+}
+
+/// What a component was told of the keyboard, in this order.
+fn told(shared: &Shared) -> Vec<&'static str> {
+    let second = NodeId::from_key("second");
+    let heard = shared.heard.borrow();
+    let told = |event: &Event| match event {
+        Event::FocusLost { target } if *target == second => Some("lost"),
+        Event::FocusGained { target } if *target == second => Some("gained"),
+        Event::FocusLost { .. } | Event::FocusGained { .. } => Some("of another field"),
+        _ => None,
+    };
+    heard.iter().filter_map(told).collect()
+}
+
+thread_local! {
+    /// How often Windows made a window with [`counts_activations`] the active
+    /// one.
+    static ACTIVATED: Cell<usize> = const { Cell::new(0) };
+}
+
+unsafe extern "system" fn counts_activations(
+    hwnd: HWND,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+    _id: usize,
+    _data: usize,
+) -> isize {
+    if message == WM_ACTIVATE && u32::from(loword(wparam)) != WA_INACTIVE {
+        ACTIVATED.set(ACTIVATED.get() + 1);
+    }
+    // SAFETY: the message unchanged, to the next procedure of the chain.
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
 }
 
 /// Presses `key` where the keyboard is, and goes on until a dialog that it
@@ -199,19 +270,23 @@ fn dialog(owner: HWND) -> HWND {
     if over == owner { std::ptr::null_mut() } else { over }
 }
 
-/// Closes what is over `owner`, as a person does, and goes on until they have
-/// come back to `owner`.
+/// Closes the dialog of ours over `owner`, and goes on until the person has
+/// come back to `owner`: from another program too, if they went there with it
+/// open.
 fn close(harness: &mut NativeHarness, by_host: bool, owner: HWND) {
+    let elsewhere = behind_another_program();
     // SAFETY: a live window, or one that just closed; plain values.
     unsafe { PostMessageW(dialog(owner), WM_CLOSE, 0, 0) };
     NativeHarness::pump_until(by_host, || super::uia::reachable(owner).enabled);
     harness.pump();
+    assert!(!elsewhere || behind_another_program(), "taken there: {}", who_has_what());
     come_back(harness, owner);
+    click_where_nobody_is_active(harness, owner);
 }
 
 /// [`open`] for a dialog whose loop runs inside the key's callback, closed
-/// again from outside; the same for every kind.
-fn open_and_close(harness: &mut NativeHarness, by_host: bool, key: u16) {
+/// again from outside; the same for every kind. Returns the window it was over.
+fn opened_and_closed(by_host: bool, key: u16) -> HWND {
     let at = focused_window();
     let owner = root_window(at) as usize;
     let closer = std::thread::spawn(move || {
@@ -236,36 +311,81 @@ fn open_and_close(harness: &mut NativeHarness, by_host: bool, key: u16) {
     unsafe { PostMessageW(at, WM_KEYDOWN, usize::from(key), 0) };
     NativeHarness::pump_until(by_host, || closer.is_finished());
     assert!(closer.join().expect("the closer"), "it opened and closed");
+    owner as HWND
+}
+
+/// [`opened_and_closed`], until the window has the keyboard again: by itself,
+/// as the person comes back to it if another program came in front, or after a
+/// dialog of ours as they click it, where that leaves nobody active. The
+/// system's own never do.
+fn open_and_close(harness: &mut NativeHarness, by_host: bool, key: u16) {
+    let owner = opened_and_closed(by_host, key);
+    let nobody = || key == VK_F1 && nobody_is_active();
     // One of another thread is gone only after the window can be used.
-    let owner = owner as HWND;
     NativeHarness::pump_until(by_host, || {
         root_window(focused_window()) == owner
-            || dialog(owner).is_null() && behind_another_program()
+            || dialog(owner).is_null() && (behind_another_program() || nobody())
     });
     harness.pump();
     come_back(harness, owner);
+    if nobody() {
+        click_where_nobody_is_active(harness, owner);
+    }
 }
 
 /// Catches: the keyboard on the window itself after a dialog, so that a
-/// person starts again at the first field, also where they come back to the
-/// program only later: another was in front as the dialog closed.
+/// person starts again at the first field; nowhere at all, but after a dialog
+/// of ours where another program's window shows, which is known; and not where
+/// it was for a person who went to that program and comes back. And a component
+/// told that the keyboard came to a field it never left.
 // U51k review 6; red on CI, where another program most likely has a window.
 #[test]
 fn native_the_keyboard_is_back_where_it_was_after_any_dialog() {
     for (what, key) in DIALOGS {
-        for (by_host, behind) in [(false, false), (true, false), (false, true), (true, true)] {
-            let case = format!("{what}, in a host's loop: {by_host}, behind another: {behind}");
+        for (by_host, other) in [false, true].into_iter().flat_map(|by| OTHERS.map(|o| (by, o))) {
+            let case = format!("{what}, in a host's loop: {by_host}, another program: {other:?}");
             with_form(|harness, shared| {
-                let _other = behind.then(OtherProgram::new);
+                let program = other.program(harness, shared);
+                let main = harness.hwnd(WindowId::PRIMARY);
+                // SAFETY: a live window of this thread, and a procedure that
+                // outlives it.
+                let counts = unsafe { SetWindowSubclass(main, Some(counts_activations), 1, 0) };
+                assert_ne!(counts, 0);
+                ACTIVATED.set(0);
                 if key == VK_F4 {
                     let at = focused_window();
                     harness.post(at, WM_KEYDOWN, usize::from(key), 0);
                 } else {
                     open_and_close(harness, by_host, key);
                 }
+                // (Only if another came in front by itself meanwhile.)
+                come_back(harness, main);
                 let at = keyboard(harness, WindowId::PRIMARY);
                 assert_eq!(at, Some("second"), "{case}: {}", who_has_what());
-                assert_eq!(gained(shared), ["second"], "{case}: told once");
+                if let Some(program) = &program {
+                    program.come_in_front(harness);
+                    assert_eq!(keyboard(harness, WindowId::PRIMARY), None, "{case}: not taken");
+                    come_back(harness, main);
+                }
+                let at = keyboard(harness, WindowId::PRIMARY);
+                assert_eq!(at, Some("second"), "{case}, and back: {}", who_has_what());
+                let told = told(shared);
+                let times = told.len().div_ceil(2).max(1);
+                assert_eq!(
+                    told,
+                    ["lost", "gained"].repeat(times),
+                    "{case}: told in turn: {}",
+                    who_has_what()
+                );
+                // A window that was never left has it back as it is enabled.
+                let most = ACTIVATED.get() + usize::from(key == VK_F4);
+                let state = who_has_what();
+                assert!(times <= most, "{case}: told {times} times, {most} at most: {state}");
+                if in_front().is_null() {
+                    // Nobody comes or goes by themselves here.
+                    let times_left = 1 + usize::from(program.is_some());
+                    assert_eq!(times, times_left, "{case}: told as often as left: {state}");
+                }
                 harness.post(focused_window(), WM_CHAR, usize::from(b'a'), 0);
                 let heard = shared.heard.borrow();
                 let typed = |event: &Event| matches!(event, Event::TextChanged { .. });
@@ -275,13 +395,80 @@ fn native_the_keyboard_is_back_where_it_was_after_any_dialog() {
     }
 }
 
+/// Not a test that can be red: it says, past what the runner captures, where
+/// the keyboard is after each dialog on a desktop that is shown, with this
+/// program in front if Windows allows that, and before anybody helps. The
+/// other tests cannot know: where no desktop is shown, no program is in front.
+// `OWED.md`, "A dialog that closes while this program is in front".
+#[test]
+fn native_says_where_the_keyboard_is_after_a_dialog_on_a_shown_desktop() {
+    let say = |what: &str| say(&format!("keyboard after a dialog: {what}"));
+    let (_, ci) = super::harness::where_the_tests_run();
+    for (behind, (what, key)) in [false, true].into_iter().flat_map(|b| DIALOGS.map(|d| (b, d))) {
+        let mut shown = true;
+        with_form(|harness, shared| {
+            let main = harness.hwnd(WindowId::PRIMARY);
+            let other = behind.then(OtherProgram::new);
+            if let Some(other) = &other {
+                other.go_behind(main);
+            }
+            if ci {
+                // Nobody is at that desktop to have their window taken away.
+                // SAFETY: a live window of this thread.
+                unsafe { SetForegroundWindow(main) };
+            }
+            harness.pump();
+            let in_front = || {
+                // SAFETY: no arguments.
+                let front = unsafe { GetForegroundWindow() };
+                match front {
+                    _ if front.is_null() => "nobody",
+                    _ if front == main => "this program",
+                    _ => "another program",
+                }
+            };
+            shown = in_front() != "nobody";
+            if !shown {
+                return;
+            }
+            let before = format!("before, {} is in front, {}", in_front(), who_has_what());
+            shared.heard.borrow_mut().clear();
+            if keyboard(harness, WindowId::PRIMARY) != Some("second") {
+                say(&format!("{what}: not measured, the keyboard was not there: {before}"));
+                return;
+            }
+            if key == VK_F4 {
+                harness.post(focused_window(), WM_KEYDOWN, usize::from(key), 0);
+            } else {
+                opened_and_closed(false, key);
+            }
+            for _ in 0..30 {
+                harness.pump();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            say(&format!(
+                "{what}, another program's window right behind: {behind}: {before}; after, {} is \
+                 in front, {}, which is the field {:?}; told {:?}",
+                in_front(),
+                who_has_what(),
+                keyboard(harness, WindowId::PRIMARY),
+                told(shared)
+            ));
+        });
+        if !shown {
+            say("NOTHING WAS MEASURED: no program is in front on a desktop that is not shown");
+            return;
+        }
+    }
+}
+
 /// Catches: one remembered control for all windows, which a second dialog
 /// over the first overwrites.
 #[test]
 fn native_a_dialog_over_a_dialog_gives_the_keyboard_back_in_each() {
-    for behind in [false, true] {
-        with_form(|harness, _| {
-            let _other = behind.then(OtherProgram::new);
+    for other in OTHERS {
+        with_form(|harness, shared| {
+            let program = other.program(harness, shared);
             let main = harness.hwnd(WindowId::PRIMARY);
             open(false, VK_F1);
             harness.pump();
@@ -293,14 +480,17 @@ fn native_a_dialog_over_a_dialog_gives_the_keyboard_back_in_each() {
                 open_and_close(harness, false, key);
                 let at = keyboard(harness, over);
                 let state = who_has_what();
-                assert_eq!(at, Some("third"), "in the dialog, behind another: {behind}: {state}");
+                assert_eq!(at, Some("third"), "in the dialog, another program: {other:?}: {state}");
+            }
+            if let Some(program) = program.as_ref().filter(|_| other == Other::Visited) {
+                program.come_in_front(harness);
             }
             close(harness, false, main);
             let at = keyboard(harness, WindowId::PRIMARY);
             assert_eq!(
                 at,
                 Some("second"),
-                "in the window, behind another: {behind}: {}",
+                "in the window, another program: {other:?}: {}",
                 who_has_what()
             );
         });
@@ -312,11 +502,11 @@ fn native_a_dialog_over_a_dialog_gives_the_keyboard_back_in_each() {
 #[test]
 fn native_a_control_lost_during_a_dialog_leaves_what_it_leaves_without_one() {
     for (command, lost) in LOST {
-        let next = |dialog_open: bool, behind: bool| {
+        let next = |dialog_open: bool, other: Other| {
             let mut next = None;
-            let case = format!("{lost:?}, dialog: {dialog_open}, behind another: {behind}");
+            let case = format!("{lost:?}, dialog: {dialog_open}, another program: {other:?}");
             with_form(|harness, shared| {
-                let _other = behind.then(OtherProgram::new);
+                let program = other.program(harness, shared);
                 let main = harness.hwnd(WindowId::PRIMARY);
                 if dialog_open {
                     open(false, VK_F1);
@@ -326,19 +516,22 @@ fn native_a_control_lost_during_a_dialog_leaves_what_it_leaves_without_one() {
                     runtime.dispatch(Event::Command { id: command }).expect("it renders");
                 });
                 harness.pump();
+                if let Some(program) = program.as_ref().filter(|_| other == Other::Visited) {
+                    program.come_in_front(harness);
+                }
                 if dialog_open {
                     close(harness, false, main);
                 }
                 assert_eq!(focused_window(), main, "{case}: {}", who_has_what());
-                assert_eq!(gained(shared), [""; 0], "{case}");
+                assert_eq!(gained(shared), [""; 0], "{case}: {}", who_has_what());
                 harness.press_key(WindowId::PRIMARY, u32::from(VK_TAB));
                 next = keyboard(harness, WindowId::PRIMARY);
             });
             next
         };
-        let without = next(false, false);
-        for behind in [false, true] {
-            assert_eq!(next(true, behind), without, "{lost:?}, behind another: {behind}");
+        let without = next(false, Other::Not);
+        for other in OTHERS {
+            assert_eq!(next(true, other), without, "{lost:?}, another program: {other:?}");
         }
         if lost == Second::Gone {
             assert_eq!(without, Some("third"), "its neighbour");

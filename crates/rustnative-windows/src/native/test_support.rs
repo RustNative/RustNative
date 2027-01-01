@@ -23,6 +23,7 @@
 //! class name — a per-test unique name sidesteps that instead of requiring
 //! tests to coordinate a single shared registration.
 
+use std::cell::Cell;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -37,17 +38,18 @@ use windows_sys::Win32::System::LibraryLoader::{
     GetModuleFileNameW, GetModuleHandleExW, GetModuleHandleW,
 };
 use windows_sys::Win32::System::StationsAndDesktops::GetThreadDesktop;
-use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDNEXT, GW_OWNER,
     GetForegroundWindow, GetMessageW, GetTopWindow, GetWindow, GetWindowThreadProcessId,
-    HWND_MESSAGE, IsWindowVisible, MSG, PostThreadMessageW, RegisterClassW, WM_QUIT, WNDCLASSW,
-    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    HWND_MESSAGE, IsWindowVisible, MSG, PostThreadMessageW, RegisterClassW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WM_QUIT, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
+use super::context::{current_thread, window_thread};
 use super::harness::NativeHarness;
-use super::util::{active_window, focused_window, module_instance, wide};
+use super::util::{active_window, focus_window, focused_window, module_instance, wide};
 
 static CLASS_COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -199,17 +201,20 @@ impl Drop for TestWindow {
 }
 
 /// A window that is not this thread's, as another program's are: while one is
-/// there, a dialog of this thread that closes leaves the thread without an
-/// active window, unless the program is in front. So it most likely is on
-/// CI's runner.
+/// there, above this program's or below, Windows makes no window of this
+/// thread the active one as it destroys the one that is, unless the program is
+/// in front. So it most likely is on CI's runner.
 ///
 /// Not measured: this program in front, and another one's window right behind
 /// it. None is ever in front on a desktop that is not shown (`OWED.md`).
+/// Where one is shown, this one may come in front, or not, whenever Windows
+/// decides so: a test that needs to know has it [`Self::come_in_front`].
 ///
 /// Made while a harness is, which holds the lock.
 pub(crate) struct OtherProgram {
     thread: Option<std::thread::JoinHandle<()>>,
     id: u32,
+    hwnd: HWND,
 }
 
 impl OtherProgram {
@@ -227,7 +232,8 @@ impl OtherProgram {
             };
             assert!(!hwnd.is_null(), "a window of another thread");
             // SAFETY: no arguments.
-            tell.send(unsafe { GetCurrentThreadId() }).expect("the test waits");
+            let id = unsafe { GetCurrentThreadId() };
+            tell.send((id, hwnd as usize)).expect("the test waits");
             let mut message = MSG::default();
             // SAFETY: a writable message; this thread's windows have the
             // system's own procedures.
@@ -240,9 +246,44 @@ impl OtherProgram {
                 };
             }
         });
-        let id = told.recv().expect("the window is there");
+        let (id, hwnd) = told.recv().expect("the window is there");
         assert!(another_program_shows(), "it shows");
-        Self { thread: Some(thread), id }
+        Self { thread: Some(thread), id, hwnd: hwnd as HWND }
+    }
+
+    /// Has the person go to it, if they are in this program: this thread's
+    /// window is told that it is no longer the active one, and the keyboard is
+    /// nowhere here, until they [`come_back`].
+    pub(crate) fn come_in_front(&self, harness: &mut NativeHarness) {
+        harness.pump();
+        let (window, field) = (active_window(), focused_window());
+        if window.is_null() {
+            return;
+        }
+        // Only a thread's own window can be made the active one, so the two
+        // share their state for a moment.
+        // SAFETY: two threads that have windows, and live windows of theirs.
+        unsafe {
+            assert_ne!(AttachThreadInput(self.id, GetCurrentThreadId(), 1), 0, "joined");
+            // That alone made the other window the active one, and told nobody.
+            SetActiveWindow(window);
+            focus_window(field);
+            harness.pump();
+            SetActiveWindow(self.hwnd);
+            harness.pump();
+            assert_ne!(AttachThreadInput(self.id, GetCurrentThreadId(), 0), 0, "parted");
+        }
+        harness.pump();
+        MADE_TO_COME.set(true);
+        assert!(behind_another_program(), "it is in front: {}", who_has_what());
+    }
+
+    /// Puts it right behind `window`, where nothing of it is active.
+    pub(crate) fn go_behind(&self, window: HWND) {
+        let as_it_is = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+        // SAFETY: two live windows, and plain values.
+        let moved = unsafe { SetWindowPos(self.hwnd, window, 0, 0, 0, 0, as_it_is) };
+        assert_ne!(moved, 0, "behind");
     }
 }
 
@@ -273,10 +314,48 @@ fn another_program_shows() -> bool {
     false
 }
 
-/// Whether this thread has no active window and another program's window shows,
-/// which is reason enough for it.
+thread_local! {
+    /// What was in front as the test began, or as the person last came back.
+    static WAS_IN_FRONT: Cell<HWND> = const { Cell::new(std::ptr::null_mut()) };
+    /// Whether the test had another program come in front since: where no
+    /// desktop is shown, Windows knows of none that is.
+    static MADE_TO_COME: Cell<bool> = const { Cell::new(false) };
+    /// How often [`come_back`] did something in this test.
+    static CAME_BACK: Cell<usize> = const { Cell::new(0) };
+    /// And how often [`click_where_nobody_is_active`] did.
+    static CLICKED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The window in front, of whatever program; null where no desktop is shown.
+pub(crate) fn in_front() -> HWND {
+    // SAFETY: no arguments.
+    unsafe { GetForegroundWindow() }
+}
+
+/// From here on [`behind_another_program`] knows whether one came in front:
+/// for a test that has the person where it wants them.
+pub(crate) fn nobody_came_yet() {
+    WAS_IN_FRONT.set(in_front());
+    MADE_TO_COME.set(false);
+    CAME_BACK.set(0);
+    CLICKED.set(0);
+}
+
+/// Whether another program came in front since the test began or the person
+/// came back, and this thread has no active window for that reason. One that
+/// only shows is none, nor one that was in front all the time: a thread that
+/// lost its active window then lost it by its own doing.
 pub(crate) fn behind_another_program() -> bool {
-    active_window().is_null() && another_program_shows()
+    let front = in_front();
+    let came =
+        !front.is_null() && front != WAS_IN_FRONT.get() && window_thread(front) != current_thread();
+    active_window().is_null() && (MADE_TO_COME.get() || came)
+}
+
+/// Writes `what` past what the runner captures, into the log of a green run
+/// too: for what a test finds and cannot judge.
+pub(crate) fn say(what: &str) {
+    std::io::stderr().write_all(format!("{what}\n").as_bytes()).expect("the log");
 }
 
 /// Which window has what, for the message of a test that is red on a machine
@@ -287,21 +366,48 @@ pub(crate) fn who_has_what() -> String {
         unsafe { (GetForegroundWindow(), GetThreadDesktop(GetCurrentThreadId())) };
     format!(
         "in front {front:?}, active {:?}, the keyboard {:?}, another program's window shows: {}, \
-         desktop {:?}",
+         came back from one {} times, clicked where nobody was active {} times, desktop {:?}",
         active_window(),
         focused_window(),
         another_program_shows(),
+        CAME_BACK.get(),
+        CLICKED.get(),
         super::harness::station_name(desktop).ok(),
     )
 }
 
-/// Comes back to `window` as a person does, if this program is behind another:
-/// Windows makes the window active and gives it the keyboard.
+/// Whether nobody is active here while another program's window shows, in front
+/// or not.
+pub(crate) fn nobody_is_active() -> bool {
+    active_window().is_null() && another_program_shows()
+}
+
+/// Clicks `window` as a person has to where a dialog of ours leaves nobody
+/// active, which is a fault of the product's and not repaired (`OWED.md`,
+/// "Dialogs of ours after which nobody is active"). A test that wants to see
+/// the rest does this, and the message of a red one says how often. Also after
+/// a dialog whose thread ended, where the choice is Windows'. Not after a
+/// message box, which leaves the window active, unless one of ours closed too.
+pub(crate) fn click_where_nobody_is_active(harness: &mut NativeHarness, window: HWND) {
+    if nobody_is_active() {
+        // SAFETY: a live window, whose thread shares its state with this.
+        unsafe { SetActiveWindow(window) };
+        harness.pump();
+        CLICKED.set(CLICKED.get() + 1);
+    }
+}
+
+/// Comes back to `window` as a person does, if another program came in front
+/// ([`behind_another_program`]), and only then: Windows makes the window active
+/// and gives it the keyboard.
 pub(crate) fn come_back(harness: &mut NativeHarness, window: HWND) {
     if behind_another_program() {
         // SAFETY: a live window.
         unsafe { SetActiveWindow(window) };
         harness.pump();
+        WAS_IN_FRONT.set(in_front());
+        MADE_TO_COME.set(false);
+        CAME_BACK.set(CAME_BACK.get() + 1);
     }
 }
 

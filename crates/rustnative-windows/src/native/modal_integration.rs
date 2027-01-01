@@ -16,13 +16,16 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetActiveWin
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, FindWindowW, GW_OWNER, GetWindow, IsWindowVisible, MB_OK, MessageBoxW,
-    PostMessageW, WM_CLOSE, WM_ENABLE, WS_POPUP, WS_VISIBLE,
+    PostMessageW, SetForegroundWindow, WM_CLOSE, WM_ENABLE, WS_POPUP, WS_VISIBLE,
 };
 
-use super::context::{root_window, window_state};
+use super::context::{current_thread, root_window, window_state, window_thread};
 use super::harness::NativeHarness;
 use super::modal::Over;
-use super::test_support::{OtherProgram, behind_another_program, come_back, who_has_what};
+use super::test_support::{
+    OtherProgram, click_where_nobody_is_active, in_front, nobody_came_yet, nobody_is_active, say,
+    who_has_what,
+};
 use super::util::{active_window, enable_window, focus_window, focused_window, wide};
 
 /// What a [`Field`] opens windows with, once it was rendered.
@@ -75,6 +78,7 @@ fn with_field(test: impl FnOnce(&mut NativeHarness, &Requests, HWND)) {
     let mut application = Application::new(Field::new(requests.clone()), window);
     // SAFETY: `application` outlives `harness`.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    nobody_came_yet();
     focus_window(harness.expect_control(WindowId::PRIMARY, "field"));
     harness.pump();
     let main = harness.hwnd(WindowId::PRIMARY);
@@ -101,10 +105,10 @@ fn open(harness: &mut NativeHarness, requests: &Requests, parent: Option<WindowI
 }
 
 /// The window is the person's again, and the keyboard where it was, once they
-/// have come back to it.
+/// have clicked it where nobody is active.
 fn assert_back(harness: &mut NativeHarness, main: HWND, case: &str) {
     assert!(window_state(main).0, "{case}: the last is gone");
-    come_back(harness, main);
+    click_where_nobody_is_active(harness, main);
     let field = harness.expect_control(WindowId::PRIMARY, "field");
     let state = who_has_what();
     assert_eq!(focused_window(), field, "{case}: the keyboard; {state}, main {main:?}");
@@ -129,6 +133,61 @@ fn native_two_dialogs_give_the_window_back_with_the_last() {
             assert_eq!(root_window(focused_window()), other, "{case}: the keyboard is in it");
             harness.request_close(last);
             assert_back(harness, main, &case);
+        });
+    }
+}
+
+/// Two windows of ours, neither over the other: a dialog opens over one of them
+/// and closes, with the person in one of them before. Returns the field they
+/// were in, and the window that has the keyboard then.
+fn around_a_dialog(
+    harness: &mut NativeHarness,
+    requests: &Requests,
+    over_main: bool,
+    in_main: bool,
+) -> (HWND, HWND) {
+    let beside = open(harness, requests, None);
+    let [parent, theirs] =
+        [over_main, in_main].map(|main| if main { WindowId::PRIMARY } else { beside });
+    let was = harness.expect_control(theirs, "field");
+    focus_window(was);
+    harness.pump();
+    let dialog = open(harness, requests, Some(parent));
+    harness.request_close(dialog);
+    (was, focused_window())
+}
+
+/// Not a test that can be red: as
+/// `native_says_where_the_keyboard_is_after_a_dialog_on_a_shown_desktop`, with
+/// two windows of ours. Where no desktop is shown it goes to the window that
+/// the dialog was not over, whoever had it.
+// `OWED.md`, "A dialog of ours over one of two windows".
+#[test]
+fn native_says_which_of_two_windows_has_the_keyboard_after_a_dialog() {
+    let (_, ci) = super::harness::where_the_tests_run();
+    for (over_main, in_main) in [(true, false), (false, true), (true, true), (false, false)] {
+        with_field(|harness, requests, main| {
+            if ci {
+                // Nobody is at that desktop to have their window taken away.
+                // SAFETY: a live window of this thread.
+                unsafe { SetForegroundWindow(main) };
+                harness.pump();
+            }
+            let (was, is) = around_a_dialog(harness, requests, over_main, in_main);
+            let front = match window_thread(in_front()) {
+                0 => "nobody",
+                thread if thread == current_thread() => "this program",
+                _ => "another program",
+            };
+            let name = |main: bool| if main { "the first" } else { "the second" };
+            say(&format!(
+                "keyboard after a dialog: of two windows of ours, over {}, the keyboard before in \
+                 {}: {}; {front} is in front, {}",
+                name(over_main),
+                name(in_main),
+                if was == is { "right" } else { "wrong" },
+                who_has_what()
+            ));
         });
     }
 }
@@ -169,9 +228,9 @@ impl SystemDialog {
         let limit = Instant::now() + Duration::from_secs(3);
         let is_active = || active_window() == self.hwnd;
         NativeHarness::pump_until(false, || {
-            is_active() || behind_another_program() || Instant::now() >= limit
+            is_active() || nobody_is_active() || Instant::now() >= limit
         });
-        come_back(harness, self.hwnd);
+        click_where_nobody_is_active(harness, self.hwnd);
         let keyboard = focused_window();
         let there = format!("the keyboard: {keyboard:?}, main: {main:?}");
         assert_eq!(active_window(), self.hwnd, "{case}: the box; {there}");
