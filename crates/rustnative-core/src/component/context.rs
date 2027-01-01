@@ -795,7 +795,9 @@ impl<M: Send + 'static> ComponentContext<'_, M> {
     /// Provides `value` for `key` to every descendant of this component,
     /// overriding what the window or an ancestor provides. Provide before
     /// composing the children that read it; a reader composed earlier in
-    /// the same render is brought up to date by a second pass.
+    /// the same render has the value of the last time, and is brought up to
+    /// date by a second pass. An effect of its that depends on the value may
+    /// run for both.
     pub fn provide_env<T: crate::environment::EnvValue>(
         &mut self,
         key: &crate::environment::EnvKey<T>,

@@ -416,7 +416,9 @@ The minimum supported Rust version is 1.91. `rustnative doctor` checks it.
 - **What a parent sets on a child's output lasts** until the parent renders again:
   `context.child::<PayForm>("pay").disabled(self.sending)`. Before, the child's
   next render took it away. Who relied on that renders again and sets something
-  else.
+  else. Mind that `disabled(false)` lasts as well: on a child whose root is a button
+  that disables itself once it was pressed, it enables that button again
+  ([invalidation.md](invalidation.md), "What a parent sets on a child").
 - **A child's output that a component keeps in its state goes back** to what it was
   as soon as that component renders. Before, it did so when the page around it
   rendered, and was right until then:

@@ -146,14 +146,16 @@ impl ComponentTree {
     /// (L3-F30). The first render, a render of the root, and a background
     /// change walk everything.
     pub(super) fn update_visibility_of(&mut self, rendered: &[ComponentId]) {
-        // Not inside who asked for it, now or the last time.
-        let is_anywhere = !self.strays.is_empty();
-        let was_anywhere = std::mem::replace(&mut self.was_anywhere, is_anywhere);
+        // Who is not inside who asked for it, and who has it there, now or the
+        // last time.
+        let anywhere = self.strays.iter().flat_map(|(id, strays)| strays.iter().chain([id]));
+        let anywhere = anywhere.copied().collect::<HashSet<_>>();
+        let was_anywhere = std::mem::replace(&mut self.anywhere, anywhere.clone());
+        let anywhere = anywhere.union(&was_anywhere).copied().collect::<HashSet<_>>();
         if self.backgrounded
             || rendered.contains(&ComponentId::ROOT)
             || !self.above.contains_key(&ComponentId::ROOT)
-            || is_anywhere
-            || was_anywhere
+            || anywhere.iter().any(|id| !self.components.contains_key(id))
         {
             self.update_visibility();
             return;
@@ -180,45 +182,64 @@ impl ComponentTree {
             self.update_visibility();
             return;
         }
-        for id in tops {
+        let walks = tops.into_iter().map(|id| {
             // A component its parent leaves out of the assembled view (a
             // parent rendering another child's output as its own) is placed
             // nowhere: nothing of it is walked, and it shares the visibility
             // of its nearest placed ancestor.
             let recorded = self.above.get(&id).cloned();
             let above = recorded.or_else(|| self.above_where_spliced(id));
+            let scope = self.scope_of(id, above.as_ref());
+            (id, above, scope)
+        });
+        let walks = walks.collect::<Vec<_>>();
+        // Who stands elsewhere, or did, is not all where it is walked.
+        let is_elsewhere = |(_, _, scope): &(ComponentId, _, Vec<ComponentId>)| {
+            scope.iter().any(|id| anywhere.contains(id))
+        };
+        if walks.iter().any(is_elsewhere) {
+            self.update_visibility();
+            return;
+        }
+        for (id, above, scope) in walks {
             // Walked as it sits in the assembled view: its own output holds
             // content handed to it as it was handed, which the assembled
             // view has since replaced with the giver's current output.
             let Some(view) = self.output_at(id, above.as_ref()).cloned() else { continue };
-            // With the children its parent handed it (content given to a
-            // container), whose place is in its output, not their parent's,
-            // and what one further up handed to that one, and so on.
-            let mut scope = vec![id];
-            // Each one placed inside it last time, or placed nowhere.
-            let from = std::iter::successors(self.parents.get(&id), |id| self.parents.get(id));
-            for from in from.filter(|from| self.receivers.contains_key(from)) {
-                let inside = |child: &ComponentId| match (self.above.get(child), &above) {
-                    (None, _) => true,
-                    (Some(placed), Some(here)) => placed.path.starts_with(&here.path),
-                    (Some(_), None) => false,
-                };
-                let children = self.components.get(from).map(|entry| entry.children.values());
-                let children = children.into_iter().flatten().copied();
-                scope.extend(children.filter(|child| *child != id && inside(child)));
-            }
-            let mut index = 0;
-            while let Some(component) = scope.get(index).copied() {
-                index += 1;
-                if let Some(entry) = self.components.get(&component) {
-                    scope.extend(entry.children.values().copied());
-                }
-            }
             match above {
                 Some(above) => self.walk_visibility(Some(&view), &above, &scope),
                 None => self.walk_visibility(None, &Above::default(), &scope),
             }
         }
+    }
+
+    /// The components whose places a walk of component `id`'s output, which sits
+    /// as `above` says, finds: it and those below it.
+    fn scope_of(&self, id: ComponentId, above: Option<&Above>) -> Vec<ComponentId> {
+        // With the children its parent handed it (content given to a
+        // container), whose place is in its output, not their parent's,
+        // and what one further up handed to that one, and so on.
+        let mut scope = vec![id];
+        // Each one placed inside it last time, or placed nowhere.
+        let from = std::iter::successors(self.parents.get(&id), |id| self.parents.get(id));
+        for from in from.filter(|from| self.receivers.contains_key(from)) {
+            let inside = |child: &ComponentId| match (self.above.get(child), above) {
+                (None, _) => true,
+                (Some(placed), Some(here)) => placed.path.starts_with(&here.path),
+                (Some(_), None) => false,
+            };
+            let children = self.components.get(from).map(|entry| entry.children.values());
+            let children = children.into_iter().flatten().copied();
+            scope.extend(children.filter(|child| *child != id && inside(child)));
+        }
+        let mut index = 0;
+        while let Some(component) = scope.get(index).copied() {
+            index += 1;
+            if let Some(entry) = self.components.get(&component) {
+                scope.extend(entry.children.values().copied());
+            }
+        }
+        scope
     }
 
     /// Walks `view`, which sits under nodes that hide it and make it inert
@@ -314,7 +335,9 @@ impl ComponentTree {
         let was_outside = |(id, _): &(ComponentId, Above)| {
             self.above.get(id).is_some_and(|before| !before.path.starts_with(&above.path))
         };
-        self.was_anywhere |= placed.iter().any(was_outside);
+        let outside = placed.iter().filter(|one| was_outside(one)).map(|(owner, _)| *owner);
+        let outside = outside.collect::<Vec<_>>();
+        self.anywhere.extend(outside);
         for id in scope {
             if !placed_now.contains(id) {
                 self.above.remove(id);

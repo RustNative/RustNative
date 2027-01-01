@@ -489,20 +489,21 @@ fn a_screen_renders_for_its_form_only_where_it_has_to_set_it_again() {
     assert_eq!(rendered(&tree), and_screen);
 }
 
-/// Where a screen has set nothing it renders for a child all the same, and
-/// before it, where that has given the form it was handed as its own output:
-/// the form may stand there for its own sake, too. For a form that it handed
-/// to a card it renders after it, and only where the form has a root of another
-/// key: the card may have given the old one as its own.
+/// Where a screen has set nothing it renders after a child all the same, where
+/// that gave the form it was handed as its own output and now gives something
+/// else: the form may stand there for its own sake, too. So it does for a form
+/// that it handed to a card, but only where the form has a root of another key:
+/// the card may have given the old one as its own.
 #[test]
 fn a_screen_renders_for_a_card_that_gives_its_content_as_its_own() {
     let form = ("form", "environment(test.tick)");
     let card = ("card", "environment(test.cards)");
     let (screen, handed) = (("screen", "child"), ("card", "props"));
-    let given: &[_] = &[screen, card];
+    let after: &[_] = &[card, screen];
     for (changes, place, key, log) in [
-        (Changes::Below, Place::PassedAtFirst, &CARDS, given),
-        (Changes::Below, Place::Passed, &CARDS, given),
+        (Changes::Below, Place::PassedAtFirst, &CARDS, after),
+        // It gives the form as before.
+        (Changes::Below, Place::Passed, &CARDS, &[card]),
         (Changes::Kind, Place::Card, &TICK, &[form, screen, handed]),
         // Put where the old one stood.
         (Changes::Root, Place::Card, &TICK, &[form]),
@@ -1281,7 +1282,7 @@ impl Component for ShowsNobody {
 }
 
 /// The page renders for a card that has changed once the closed panel that has
-/// it changes, before that one, and then no more; and for each change of a form
+/// it changes, before that one, and then no more; and after each change of a form
 /// that it neither shows nor hands to anybody, as it may have given it away.
 #[test]
 fn a_page_renders_for_a_card_that_changed_unseen_once_its_panel_changes() {
@@ -1303,7 +1304,7 @@ fn a_page_renders_for_a_card_that_changed_unseen_once_its_panel_changes() {
     let mut tree = ComponentTree::new(ShowsNobody);
     for tick in 1..4 {
         tree.set_environment(&TICK, tick);
-        assert_eq!(names(&tree), ["main", "form"]);
+        assert_eq!(names(&tree), ["form", "main"]);
     }
 }
 

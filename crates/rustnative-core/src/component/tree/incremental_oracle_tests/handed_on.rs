@@ -114,6 +114,7 @@ const fn plain(from: Source) -> Shown {
 }
 
 #[derive(Clone, Debug, Default)]
+#[allow(clippy::struct_excessive_bools, reason = "each is drawn by itself")]
 struct Look {
     /// The children it asks for, in this order.
     asks: Vec<usize>,
@@ -127,6 +128,9 @@ struct Look {
     root: bool,
     /// What it provides to those below it; an odd one makes them dark, too.
     provides: Option<usize>,
+    /// Whether it provides that only once it has asked for its children, and as
+    /// another value each time it was pressed.
+    late: bool,
     /// Whether its button has a style for the dark.
     dark: bool,
     /// Whether a label is before its button.
@@ -217,10 +221,16 @@ impl Component for Hand {
         let number = context.env(&LOOKS[role.key]) % role.looks.len();
         let look = &role.looks[number];
         let says = format!("{number} {} {}", self.pressed, context.env(&SAID));
-        if let Some(said) = look.provides {
-            context.provide_env(&SAID, said);
-            let scheme = [ColorScheme::Light, ColorScheme::Dark][said % 2];
-            context.provide_env(&keys::COLOR_SCHEME, scheme);
+        let provide = |context: &mut ComponentContext<'_, ()>| {
+            if let Some(said) = look.provides {
+                let said = said + if look.late { self.pressed } else { 0 };
+                context.provide_env(&SAID, said);
+                let scheme = [ColorScheme::Light, ColorScheme::Dark][said % 2];
+                context.provide_env(&keys::COLOR_SCHEME, scheme);
+            }
+        };
+        if !look.late {
+            provide(context);
         }
         if *me == 0 {
             context.command(Command::new(COMMANDS[0], "command").enabled(number == 0));
@@ -262,6 +272,9 @@ impl Component for Hand {
                 context.child_with_props(key, props, Self::new)
             };
             given.insert(*at, node);
+        }
+        if look.late {
+            provide(context);
         }
         if let Some(up) = role.up {
             let goes_up = all(&given, &look.gives, format!("{me}-up"));
@@ -323,6 +336,8 @@ struct Trees {
     has_panicked: bool,
     /// Whether something has stood twice after that: nothing more is taken.
     is_over: bool,
+    /// The looks before the step, by key.
+    before: HashMap<usize, usize>,
 }
 
 impl Trees {
@@ -330,13 +345,23 @@ impl Trees {
         PAGE.set(Rc::new(page));
         let [live, whole, ahead] =
             [(); 3].map(|()| ComponentTree::new(Hand::new((0, Content::Own(Vec::new())))));
-        Self { live, whole, ahead, taken: 0, has_panicked: false, is_over: false }
+        assert_eq!(live.unsettled(), None, "the first render comes to rest");
+        Self {
+            live,
+            whole,
+            ahead,
+            taken: 0,
+            has_panicked: false,
+            is_over: false,
+            before: HashMap::new(),
+        }
     }
 
     /// Takes `step` if nothing stands in two places then, and compares.
     fn step(&mut self, step: &Step) -> Result<(), TestCaseError> {
         let before = step.looks.iter().map(|(key, _)| (*key, self.ahead.environment(&LOOKS[*key])));
         let before = before.collect::<Vec<_>>();
+        self.before = before.iter().copied().collect();
         if self.is_over {
             return Ok(());
         }
@@ -373,12 +398,29 @@ impl Trees {
         self.compare()?;
         if step.panics.is_none() {
             self.counts()?;
+            if let Some(one) = self.renders_alone(&step.looks).filter(|_| !self.has_panicked) {
+                let log = &self.live.render_log;
+                prop_assert!(log.len() <= 1, "only {} has changed: {:#?}", one, log);
+            }
         }
         if let Some(number) = step.presses {
             self.press(number)?;
             self.compare()?;
         }
         Ok(())
+    }
+
+    /// Takes the steps in one tree, and compares it once with one that has rendered
+    /// whole for where they end.
+    fn judge_last(&mut self, steps: &[(usize, usize)]) -> Result<(), TestCaseError> {
+        for look in steps {
+            set(&mut self.live, &[*look]);
+            prop_assert!(self.live.render_pass(false).is_ok(), "it comes to rest");
+            self.counts()?;
+        }
+        set(&mut self.whole, steps);
+        prop_assert!(carried_up::render_whole(&mut self.whole));
+        self.compare()
     }
 
     /// Gives the keys these looks in a tree that renders whole for them, as only
@@ -423,7 +465,7 @@ impl Trees {
                 || shown.any(|shown| shown.part)
         };
         if PAGE.with_borrow(|page| page.iter().any(provides)) {
-            return Ok(());
+            return self.counts_rounds();
         }
         for (at, record) in log.iter().enumerate() {
             let before = log[..at].iter().filter(|one| one.component == record.component);
@@ -435,6 +477,75 @@ impl Trees {
             prop_assert!(before.count() <= most, "{} too often: {:#?}", record.path, log);
         }
         Ok(())
+    }
+
+    /// The same where there are more rounds: one for each that gives something up
+    /// and for each that provides, and one for who has that from an effect or had
+    /// read it before.
+    fn counts_rounds(&self) -> Result<(), TestCaseError> {
+        let log = &self.live.render_log;
+        let rounds = PAGE.with_borrow(|page| {
+            let provides = |role: &&Role| role.looks.iter().any(|look| look.provides.is_some());
+            let up = page.iter().filter(|role| role.up.is_some()).count();
+            2 + 2 * up + page.iter().filter(provides).count()
+        });
+        let mut times = HashMap::new();
+        for record in log {
+            *times.entry(&record.path).or_insert(0) += 1;
+        }
+        for (path, times) in times {
+            let above = path.matches('/').count();
+            prop_assert!(times <= rounds * (1 + above), "{} {} times: {:#?}", path, times, log);
+        }
+        Ok(())
+    }
+
+    /// The component that alone is to render for `looks`, if there is one: it has
+    /// another text and nothing else, it is shown, and nobody on the page does what
+    /// the runtime cannot follow (docs/invalidation.md).
+    fn renders_alone(&self, looks: &[(usize, usize)]) -> Option<usize> {
+        let [(key, look)] = looks else { return None };
+        let page = PAGE.with_borrow(Rc::clone);
+        let number = |role: &Role| self.live.environment(&LOOKS[role.key]) % role.looks.len();
+        let mut all = page.iter().enumerate().filter(|(_, role)| role.key == *key);
+        let (one, role) = all.next().filter(|_| all.next().is_none())?;
+        let before = &role.looks[self.before.get(key)? % role.looks.len()];
+        let now = &role.looks[look % role.looks.len()];
+        let is_plain = |look: &Look| look.bare.is_none() && look.shows.is_empty();
+        let is_same = before.sets == now.sets && before.root == now.root;
+        // As in `counts`.
+        let gives_up = page.iter().any(|role| {
+            let looks = role.looks.iter().flat_map(|look| look.bare.iter().chain(&look.shows));
+            let hands = role.children.iter().flat_map(|(_, hands)| hands);
+            role.up.is_some() || looks.chain(hands).any(|shown| shown.part)
+        });
+        if gives_up || !role.children.is_empty() || !is_same || !is_plain(before) || !is_plain(now)
+        {
+            return None;
+        }
+        let root = self.live.root_of(hand(&self.live, one)?)?;
+        if !self.live.view().contains_id(root) {
+            return None;
+        }
+        // Nobody shows one that it hands on, too, of which it may have either.
+        let is_told = |role: &Role| {
+            let look = &role.looks[number(role)];
+            (0..role.children.len()).all(|place| {
+                let is_it = |shown: &Shown| matches!(shown.from, Child(one) if one == place);
+                let mut handed = look.asks.iter().flat_map(|at| &role.children[*at].1);
+                !look.bare.iter().chain(&look.shows).any(is_it) || !handed.any(is_it)
+            })
+        };
+        // Nor was one of those above it handed what it may have as it was.
+        let was_handed_nothing = |at: usize| {
+            let children = page.iter().flat_map(|role| &role.children);
+            children.filter(|(child, _)| *child == at).all(|(_, hands)| hands.is_empty())
+        };
+        let parent = |at: &usize| {
+            page.iter().position(|role| role.children.iter().any(|(child, _)| child == at))
+        };
+        let mut above = std::iter::successors(Some(one), parent);
+        (page.iter().all(is_told) && above.all(was_handed_nothing)).then_some(one)
     }
 
     fn compare(&self) -> Result<(), TestCaseError> {
@@ -555,6 +666,7 @@ impl Choices {
             sets: self.sets(may),
             root: self.one_in(6),
             provides: (may & PROVIDES != 0 && self.one_in(2)).then(|| self.below(3)),
+            late: false,
             dark: may & PROVIDES != 0 && self.one_in(2),
             label: false,
         }
@@ -796,10 +908,22 @@ fn text() -> Role {
     role(1, &[], &[shows(&[]), Look { sets: DISABLED, ..Look::default() }])
 }
 
+/// Whether a page made by hand is judged in the small: under Miri, where a text
+/// of a whole tree takes many seconds.
+const SMALL: bool = cfg!(miri);
+
 /// Takes the steps, each a key and its look, on many trees: what is walked first
-/// is another component in each.
+/// is another component in each. In the small, on one, which is compared after
+/// the last step alone: most lists of steps end where what was wrong is seen, and
+/// each of them runs the same code there as in full.
 fn holds(page: &[Role], steps: &[(usize, usize)]) {
-    for _ in 0..if cfg!(miri) { 1 } else { 20 } {
+    if SMALL {
+        let mut trees = Trees::new(page.to_vec());
+        let judged = trees.judge_last(steps);
+        assert!(judged.is_ok(), "{steps:?}: {judged:?}");
+        return;
+    }
+    for _ in 0..20 {
         let mut trees = Trees::new(page.to_vec());
         for look in steps {
             let step = Step { looks: vec![*look], ..Step::default() };
@@ -808,6 +932,13 @@ fn holds(page: &[Role], steps: &[(usize, usize)]) {
             }
         }
         assert_eq!(trees.taken, steps.len(), "nothing stands twice");
+    }
+}
+
+/// [`holds`], for more steps of a page that is judged by others: not in the small.
+fn holds_too(page: &[Role], steps: &[(usize, usize)]) {
+    if !SMALL {
+        holds(page, steps);
     }
 }
 
@@ -849,7 +980,7 @@ fn a_card_in_a_box_that_began_to_show_a_text_unseen_shows_it_as_it_is() {
 #[test]
 fn what_goes_from_one_tab_to_the_other_is_not_suspended() {
     // Under Miri one of the four.
-    let one = cfg!(miri);
+    let one = SMALL;
     for sets in [0, HIDDEN].into_iter().skip(usize::from(one)) {
         for first in 0..if one { 1 } else { 2 } {
             let tab = |mine: usize| {
@@ -882,10 +1013,7 @@ fn a_card_that_is_left_out_with_an_old_box_gives_nothing_of_it() {
         text(),
     ];
     holds(&page, &[(2, 1), (1, 1), (3, 1)]);
-    if cfg!(miri) {
-        return; // Another such page is a minute more.
-    }
-    holds(&page, &[(2, 1), (3, 1), (1, 1)]);
+    holds_too(&page, &[(2, 1), (3, 1), (1, 1)]);
     // From the start, with a box that is handed something itself.
     let page = [
         role(0, &[(4, &[]), (1, &[Child(0)]), (2, &[Child(1)])], &[classed(shows(&[Child(1)]))]),
@@ -894,7 +1022,55 @@ fn a_card_that_is_left_out_with_an_old_box_gives_nothing_of_it() {
         text(),
         role(4, &[], &[shows(&[])]),
     ];
-    holds(&page, &[(2, 1), (1, 1)]);
+    holds_too(&page, &[(2, 1), (1, 1)]);
+}
+
+/// A box gives what a card in it gives, which was handed another text and gives
+/// its own. Nobody shows the box but a panel, which the page leaves out. That
+/// other text costs the page one render, and the card none.
+#[test]
+fn a_text_that_goes_into_no_output_costs_its_page_one_render() {
+    let page = [
+        role(0, &[(1, &[]), (2, &[Child(0)])], &[shows(&[])]),
+        role(2, &[(3, &[]), (4, &[Child(0)])], &[gives(Child(1))]),
+        role(3, &[], &[shows(&[]), shows(&[Handed(0)])]),
+        text(),
+        role(4, &[(5, &[]), (6, &[Child(0)])], &[gives(Child(0))]),
+        role(5, &[], &[shows(&[])]),
+        role(6, &[], &[shows(&[])]),
+    ];
+    // Who rendered too often is red there.
+    holds(&page, &[(3, 1), (1, 1)]);
+}
+
+/// A text is handed to a box and to a panel, which shows it. The box gives a
+/// button of its own as its output, which another panel shows; a third one in the
+/// box shows the text, unseen. The text renders and says the same, and it alone
+/// renders: what the other panel has of the box is not made with it.
+#[test]
+#[cfg_attr(miri, ignore = "it counts renders, which are the same there")]
+fn what_is_shown_beside_a_text_has_nothing_to_do_with_it() {
+    let panel = |key| role(key, &[], &[shows(&[]), shows(&[Handed(0)])]);
+    let page = [
+        role(
+            0,
+            &[(1, &[]), (2, &[Child(0)]), (3, &[Child(1)]), (4, &[Child(0)])],
+            &[shows(&[Child(3)])],
+        ),
+        role(1, &[], &[shows(&[])]),
+        role(2, &[(5, &[]), (6, &[Handed(0)])], &[gives(Child(0))]),
+        panel(3),
+        panel(4),
+        role(5, &[], &[shows(&[])]),
+        Role { shared: true, ..panel(6) },
+    ];
+    // The two panels open in one turn.
+    let mut trees = Trees::new(page.to_vec());
+    for looks in [vec![(6, 1)], vec![(4, 1), (3, 1)], vec![(1, 1)]] {
+        let step = Step { looks, ..Step::default() };
+        trees.step(&step).expect("as a full render shows it, and by the text alone");
+    }
+    assert_eq!(trees.taken, 3, "nothing stands twice");
 }
 
 /// Two panels are handed one text, either of them in a shared list, which is
@@ -903,7 +1079,7 @@ fn a_card_that_is_left_out_with_an_old_box_gives_nothing_of_it() {
 fn a_text_that_is_handed_on_in_a_shared_list_is_shown_as_it_is() {
     // Under Miri one page, and the shorter way.
     let pages = [(2, 3, 3), (3, 3, 3), (2, 2, 3)];
-    for (shared, first, second) in pages.into_iter().take(if cfg!(miri) { 1 } else { 3 }) {
+    for (shared, first, second) in pages.into_iter().take(if SMALL { 1 } else { 3 }) {
         let turns = first == second;
         let (open, closed) = (shows(&[Handed(0)]), shows(&[]));
         let others =
@@ -920,8 +1096,6 @@ fn a_text_that_is_handed_on_in_a_shared_list_is_shown_as_it_is() {
         ];
         page[shared].shared = true;
         holds(&page, &[(1, 1), (first, 1)]);
-        if !cfg!(miri) {
-            holds(&page, &[(first, 1), (1, 1), (first, 0)]);
-        }
+        holds_too(&page, &[(first, 1), (1, 1), (first, 0)]);
     }
 }

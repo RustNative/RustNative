@@ -5,7 +5,7 @@
 //! their components give away what they would have shown.
 
 use super::*;
-use crate::{Preference, PreferenceKey, Store};
+use crate::{Preference, PreferenceKey, RenderError, Store};
 use std::collections::BTreeMap;
 
 /// What a component gives away, by the number of its preference.
@@ -97,10 +97,15 @@ pub(super) fn give(
 
 /// Renders `tree` whole, and where something goes up as often again as it takes
 /// until each has what those below it gave when all had rendered. Whether nobody
-/// showed two nodes of one key, as two columns are that went up as one.
+/// showed two nodes of one key, as two columns are that went up as one. That it
+/// comes to rest is no question of what is shown, so nobody takes it for one.
 pub(super) fn render_whole(tree: &mut ComponentTree) -> bool {
     let ups = PAGE.with_borrow(|page| page.iter().filter(|role| role.up.is_some()).count());
-    (0..=ups).all(|_| tree.render().is_ok())
+    (0..=ups).all(|_| match tree.render() {
+        Ok(()) => true,
+        Err(wrong @ RenderError::Unsettled { .. }) => panic!("{wrong:?}"),
+        Err(_) => false,
+    })
 }
 
 /// The numbers of component `of` and of those below it.
@@ -219,11 +224,26 @@ fn take_parts(choices: &mut Choices, page: &mut [Role]) {
     }
 }
 
-fn run_up(may: u8, choices: Vec<u8>, steps: &[Drawn]) -> Result<(usize, usize), TestCaseError> {
+/// Has some provide their value only once they have asked for who says it: one bit
+/// of `late` for each that does.
+fn provide_late(late: u32, page: &mut [Role]) {
+    let looks = page.iter_mut().flat_map(|role| &mut role.looks);
+    for (at, look) in looks.filter(|look| look.provides.is_some()).enumerate() {
+        look.late = late.rotate_right(u32::try_from(at % 32).unwrap_or(0)) & 1 == 1;
+    }
+}
+
+fn run_up(
+    may: u8,
+    choices: Vec<u8>,
+    late: u32,
+    steps: &[Drawn],
+) -> Result<(usize, usize), TestCaseError> {
     let mut choices = Choices(choices.into_iter());
     let mut page = choices.page(may);
     carry_up(&mut choices, &mut page);
     take_parts(&mut choices, &mut page);
+    provide_late(late, &mut page);
     take(&page, steps)
 }
 
@@ -232,9 +252,9 @@ proptest! {
 
     #[test]
     fn content_that_goes_up_is_shown_as_a_full_render_shows_it(
-        (may, choices, steps) in pages(),
+        ((may, choices, steps), late) in (pages(), any::<u32>()),
     ) {
-        run_up(may, choices, &steps)?;
+        run_up(may, choices, late, &steps)?;
     }
 }
 
@@ -249,7 +269,7 @@ const PREFERENCE: Way = Way::Preference { shared: false };
 
 /// Both ways; under Miri, where a page takes a minute, one.
 fn ways() -> impl Iterator<Item = Way> {
-    [PREFERENCE, Way::Store].into_iter().take(if cfg!(miri) { 1 } else { 2 })
+    [PREFERENCE, Way::Store].into_iter().take(if SMALL { 1 } else { 2 })
 }
 
 /// A box gives its text as its own output, and hands it to a card, which gives
@@ -266,9 +286,10 @@ fn what_a_box_gives_itself_and_its_card_gives_up_is_shown_as_it_is() {
         card(&[&[plain(Handed(0))], &[]]),
     ];
     // The text changes, and then the page renders for another reason.
-    holds(&page, &[(1, 1), (3, 1), (1, 0), (3, 0)]);
+    holds(&page, &[(1, 1)]);
+    holds_too(&page, &[(1, 1), (3, 1), (1, 0), (3, 0)]);
     // The box shows itself, and the text is the card's alone.
-    holds(&page, &[(2, 1), (1, 1), (2, 0), (1, 0)]);
+    holds_too(&page, &[(2, 1), (1, 1), (2, 0), (1, 0)]);
 }
 
 /// The same with who shows it in a panel beside the box, which the page hands it
@@ -283,7 +304,7 @@ fn what_a_box_gives_no_more_is_still_shown_from_its_card() {
         up((5, PREFERENCE), role(5, &[], &[shows(&[])]), &[&[plain(Handed(0))]]),
     ];
     holds(&page, &[(3, 1), (2, 1), (1, 1)]);
-    holds(&page, &[(3, 1), (1, 1), (2, 1), (1, 0)]);
+    holds_too(&page, &[(3, 1), (1, 1), (2, 1), (1, 0)]);
 }
 
 /// A card gives up a box that it made with the text it was handed. The text
@@ -298,8 +319,9 @@ fn a_box_that_went_up_unseen_has_its_text_as_it_is() {
         role(4, &[], &[shows(&[Handed(0)])]),
         role(5, &[], &[shows(&[]), shows(&[Handed(0)])]),
     ];
-    holds(&page, &[(1, 1), (5, 1), (1, 0)]);
-    holds(&page, &[(5, 1), (1, 1), (5, 0), (1, 0), (5, 1)]);
+    holds(&page, &[(1, 1), (5, 1)]);
+    holds_too(&page, &[(1, 1), (5, 1), (1, 0)]);
+    holds_too(&page, &[(5, 1), (1, 1), (5, 0), (1, 0), (5, 1)]);
 }
 
 /// A card hides or disables the text that it gives up, and then does not, while
@@ -308,7 +330,7 @@ fn a_box_that_went_up_unseen_has_its_text_as_it_is() {
 #[test]
 fn what_is_set_on_what_goes_up_is_told_apart_from_what_it_says() {
     for way in ways() {
-        for sets in [DISABLED, HIDDEN].into_iter().skip(usize::from(cfg!(miri))) {
+        for sets in [DISABLED, HIDDEN].into_iter().skip(usize::from(SMALL)) {
             let set = Shown { sets, ..plain(Handed(0)) };
             let page = [
                 role(0, &[(1, &[]), (2, &[Child(0)])], &[shows(&[Read(3)])]),
@@ -319,8 +341,9 @@ fn what_is_set_on_what_goes_up_is_told_apart_from_what_it_says() {
                     &[&[set], &[plain(Handed(0))]],
                 ),
             ];
-            holds(&page, &[(1, 1), (2, 1), (1, 0)]);
-            holds(&page, &[(1, 1), (2, 1), (2, 0), (1, 0), (2, 1)]);
+            holds(&page, &[(1, 1), (2, 1)]);
+            holds_too(&page, &[(1, 1), (2, 1), (1, 0)]);
+            holds_too(&page, &[(1, 1), (2, 1), (2, 0), (1, 0), (2, 1)]);
         }
     }
 }
@@ -339,7 +362,8 @@ fn what_went_up_is_not_told_as_a_card_that_is_not_shown_has_it() {
         role(3, &[], &[dialog]),
         text(),
     ];
-    holds(&page, &[(1, 1), (1, 0)]);
+    holds(&page, &[(1, 1)]);
+    holds_too(&page, &[(1, 1), (1, 0)]);
 }
 
 /// The same where a panel has it both from the page and from the card, so that
@@ -348,7 +372,8 @@ fn what_went_up_is_not_told_as_a_card_that_is_not_shown_has_it() {
 #[test]
 fn what_is_set_on_what_goes_up_lasts_in_a_panel_that_has_both() {
     let set = Shown { sets: HIDDEN, ..plain(Handed(0)) };
-    for (way, beside) in ways().flat_map(|way| [(way, Child(0)), (way, Child(1))]) {
+    let all = ways().flat_map(|way| [(way, Child(0)), (way, Child(1))]);
+    for (way, beside) in all.take(if SMALL { 1 } else { 4 }) {
         let page = [
             role(0, &[(1, &[]), (2, &[Child(0)]), (3, &[beside, Read(4)])], &[shows(&[Child(2)])]),
             role(1, &[], &[shows(&[]), Look { sets: HIDDEN, ..Look::default() }]),
@@ -365,7 +390,7 @@ fn what_is_set_on_what_goes_up_lasts_in_a_panel_that_has_both() {
 #[test]
 fn what_a_card_disabled_and_gave_up_stays_disabled() {
     let disabled = Shown { sets: DISABLED, ..plain(Handed(0)) };
-    for first in [gives(Child(0)), shows(&[])] {
+    for first in [gives(Child(0)), shows(&[])].into_iter().take(if SMALL { 1 } else { 2 }) {
         let other = Look { root: first.bare.is_none(), ..first.clone() };
         let card = role(3, &[], &[shows(&[]), shows(&[])]);
         let page = [
@@ -461,7 +486,7 @@ fn a_part_that_is_no_more_is_not_shown() {
     ];
     page[0].children[1].1[0].part = true;
     holds(&page, &[(1, 1), (2, 1)]);
-    holds(&page, &[(2, 1), (1, 1), (1, 0), (2, 0), (1, 1), (2, 1)]);
+    holds_too(&page, &[(2, 1), (1, 1), (1, 0), (2, 0), (1, 1), (2, 1)]);
 }
 
 /// What went up while nobody showed it has changed since, in itself.
@@ -476,8 +501,60 @@ fn what_went_up_unseen_is_shown_as_it_is() {
             role(4, &[], &[shows(&[]), shows(&[Handed(0)])]),
         ];
         holds(&page, &[(1, 1), (4, 1)]);
-        holds(&page, &[(4, 1), (1, 1), (4, 0), (1, 0), (4, 1)]);
+        holds_too(&page, &[(4, 1), (1, 1), (4, 0), (1, 0), (4, 1)]);
     }
+}
+
+/// A page provides a value only once it has asked for the text that says it, and
+/// that is not in its place: it went up, nobody has it, or a panel that says the
+/// value, too, was handed it, and shows it or not.
+#[test]
+fn a_value_provided_after_the_asking_is_said_wherever_the_text_went() {
+    let late =
+        |provides, shown: &[Source]| Look { provides: Some(provides), late: true, ..shows(shown) };
+    let screen = |children: &[(usize, &[Source])], shown: &[Source]| {
+        role(2, children, &[late(1, shown), late(2, shown)])
+    };
+    for way in ways() {
+        let page = [
+            role(0, &[(1, &[])], &[shows(&[Child(0), Read(1)])]),
+            up((1, way), screen(&[(2, &[])], &[]), &[&[plain(Child(0))], &[plain(Child(0))]]),
+            text(),
+        ];
+        holds(&page, &[(2, 1), (1, 1), (2, 0)]);
+    }
+    let page = [role(0, &[(1, &[])], &[shows(&[Child(0)])]), screen(&[(2, &[])], &[]), text()];
+    holds_too(&page, &[(2, 1), (1, 1), (2, 0)]);
+    let page = [
+        role(0, &[(1, &[])], &[shows(&[Child(0)])]),
+        screen(&[(2, &[]), (3, &[Child(0)])], &[Child(1)]),
+        text(),
+        role(3, &[], &[shows(&[]), shows(&[Handed(0)])]),
+    ];
+    holds_too(&page, &[(2, 1), (3, 1), (1, 1), (2, 0), (3, 0), (2, 1)]);
+}
+
+/// A card takes the button out of a text, disables it and gives it as its own
+/// output, which nobody shows. Another was handed the button as the text has it
+/// and gives it away: who shows it from there shows that one, and not the card's.
+#[test]
+fn a_part_that_was_given_away_is_not_as_the_card_has_it() {
+    let button = Shown { part: true, ..plain(Child(0)) };
+    let card = |sets| Look { bare: Some(Shown { sets, ..button }), ..Look::default() };
+    let unasked = Look { shows: vec![plain(Read(6))], ..Look::default() };
+    let mut first =
+        role(1, &[(3, &[]), (4, &[])], &[card(DISABLED), card(DISABLED | FADED), unasked]);
+    first.children[1].1 = vec![button];
+    first.looks[2].asks = Vec::new();
+    let page = [
+        role(0, &[(1, &[]), (2, &[Child(0), Read(6)])], &[shows(&[Child(1)])]),
+        first,
+        role(2, &[], &[shows(&[Handed(1)])]),
+        text(),
+        up((6, PREFERENCE), role(3, &[], &[shows(&[])]), &[&[plain(Handed(0))]]),
+    ];
+    holds(&page, &[(1, 2), (1, 0)]);
+    holds_too(&page, &[(1, 1), (1, 2), (1, 1), (1, 0)]);
 }
 
 /// A step that is not taken is not judged: most are.
@@ -487,8 +564,9 @@ fn most_steps_with_content_that_goes_up_are_taken() {
     let mut runner = TestRunner::deterministic();
     let (mut taken, mut all) = (0, 0);
     for _ in 0..64 {
-        let (may, choices, steps) = pages().new_tree(&mut runner).expect("a page").current();
-        let (here, of) = run_up(may, choices, &steps).expect("as a full render shows it");
+        let drawn = (pages(), any::<u32>()).new_tree(&mut runner).expect("a page");
+        let ((may, choices, steps), late) = drawn.current();
+        let (here, of) = run_up(may, choices, late, &steps).expect("as a full render shows it");
         (taken, all) = (taken + here, all + of);
     }
     assert!(taken * 10 > all * 7, "only {taken} of {all} steps were taken");

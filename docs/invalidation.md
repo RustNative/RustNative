@@ -22,11 +22,12 @@ the cause `Child` by `tests/placed_children.rs` beside it, against
 | The slice of a store that a component selected changes | that component | `Store` |
 | A failure below an error boundary is contained at it | the boundary | `Failure` |
 | *C* renders alone and gives another root, and its parent had set something on it | the parent too, after *C* | `Child` (*C* its own) |
-| *C* is to render, or a component inside it, and its props hold content that has changed since it was handed it, or that is to render in the same pass | the parent too, before *C*, which it hands the content as it is | `Child` (*C*: what it had to render for, else `Props`) |
-| *C* is to render, or a component inside it, and gives what it was handed as its own output | the parent too, before *C* | `Child` |
+| *C* is to render, or a component inside it, and its props hold content that has changed since it was handed it | the parent too, before *C*, which it hands the content as it is | `Child` (*C*: what it had to render for, else `Props`) |
+| The same, and the content changes only in this pass | the one that the content is of, then the parent, then *C* | `Child` (*C*: what it had to render for, else `Props`) |
+| *C* is to render, or a component inside it, and had given what it was handed as its own output | the parent too, after *C*, if *C* gives something else now | `Child` (*C* its own) |
 | *C* renders alone and gives a root of another key, and its parent had handed *C*'s output to another child | the parent too, after *C*: that child may give it as its own | `Child` (*C* its own) |
 | *C* renders alone and shows content that its props do not name (see "Content") | the parent too, after *C*, and so on, if need be, up to the one above them whose child the content is | `Child` |
-| *C* renders, or a component inside it, and its parent gave *C*'s output away by another way than props, or may have (see "Content that gets there by another way than props") | the parent too, before *C* | `Child` (*C*: what it had to render for) |
+| *C* renders, or a component inside it, and its parent gave *C*'s output away by another way than props, or may have (see "Content that gets there by another way than props") | the parent too, after *C*, if *C* gives something else now | `Child` (*C* its own) |
 | A component shows something that was given away before it last changed | who gave it, in the next round | `Child` |
 | `ComponentTree::render()` is called explicitly | every component | `Forced` |
 | A component is created | it | `Initial` |
@@ -69,6 +70,33 @@ itself, also where both said the same at first. What that costs:
 
 A parent that wants to be left alone puts the child into a container and
 sets it on that.
+
+**`disabled(false)` switches on what the child has switched off.** In the line
+above that is harmless: the form's root is a column, and the column says nothing
+of it. Where the child's root is the button itself, one that disables itself once
+it was pressed is enabled again as long as `self.sending` is false, and a second
+press pays twice. `hidden(false)` shows what the child has hidden. So set it only
+where it takes something away:
+
+```rust
+let pay = context.child::<PayButton>("pay");
+if self.sending { pay.disabled(true) } else { pay }
+```
+
+This is to change: from outside, `false` will then say nothing (OWED.md,
+"DECIDED").
+
+## A value that is provided after the asking
+
+Provide a value before you ask for the children that read it. After it, that works
+too, and costs more. A child that is asked for first renders with what the
+component provided the last time, and once more, in the next round, if that is
+another value now. The first time there is none, so it renders with what is
+provided further up, or with the key's default.
+
+An effect of the child's that depends on the value runs for both: for the one that
+was provided before, which then ends, and for the new one. Where the same is provided
+as the last time, it runs once.
 
 ## Content
 
@@ -147,7 +175,10 @@ stands: in the one that asked for it, in the hands of another child, or somewher
 else, and what is somewhere else was given away. What follows from it:
 
 - It costs who gave it one render, and who reads it one, for each time that the
-  content changes, however many components are between them.
+  content changes, however many components are between them. The one that the
+  content is of renders first: where it gives the same again, nobody else does.
+- A component that gives what it was handed as its own output, as one that only
+  provides a value does, has given nothing away: the form in it renders alone.
 - Where the runtime cannot tell, the component renders. So it does each time that
   a child of its has changed which it neither shows nor hands to anybody, or which
   it shows itself and has handed to another child that does not show it.
@@ -159,17 +190,29 @@ else, and what is somewhere else was given away. What follows from it:
 Four ways are not followed:
 
 - **Kept in state.** A component that copies content out of its props shows the
-  copy whenever it renders, and the content goes back to what it was. Keep in
-  state what decides the content, and not the content.
+  copy whenever it renders, and the content goes back to what it was. So it is with
+  a store that a click puts content in, and not an effect: nobody does that again
+  when the content changes, and a button in it that has disabled itself is enabled
+  again. Keep in state, or in the store, what decides the content, and not the
+  content.
 - **Out of a card.** A page hands a button to a card, takes the button out of the
   card's output again, and shows it without the card. What the button does itself
   is seen there: one that disables itself is shown disabled, and refuses the second
-  press. What the *card* does with it may not be seen: where the page has also
-  handed the card to a closed panel, or where the button goes on from a child of
-  the page's through a store, the card disables the button or shows something else
-  in its place, and the button is still shown enabled. A press on it goes through,
-  until the page renders. So show the card, or let the card itself give the button
-  away. (What the card made itself, and not another component, is followed.)
+  press. What the *card* does with it is not always seen. The card disables the
+  button, or shows something else in its place; the button is still shown enabled,
+  and a press on it goes through. So it may be
+  - where the page has also handed the card to somebody who does not show it, a
+    closed panel for example. The page may show the button itself, or give it to
+    another card, in a preference or in a store;
+  - where a component that the page does not show takes the button out, and a
+    child of that one puts it in a store;
+  - without any of this, where the page shows the card, and the button a second
+    time beside it: once the card shows something else in its place, the one beside
+    it takes the press.
+
+  Mostly that ends when the page renders; in another card it does not. So show the
+  card, or let the card itself give the button away. What the card made itself,
+  and not another component, is followed.
 - **In a scoped value** (`provide_scoped`). Its readers are not told that there is
   a new one, so it stays as it was until the giver has rendered and the reader
   after it. That is a fault of the runtime's, to be mended.

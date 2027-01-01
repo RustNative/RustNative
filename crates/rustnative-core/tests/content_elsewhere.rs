@@ -13,8 +13,8 @@
 use std::cell::Cell;
 
 use rustnative_core::{
-    Component, ComponentContext, ComponentTree, EnvKey, Event, Node, Preference, PreferenceKey,
-    Store,
+    ColorScheme, Component, ComponentContext, ComponentTree, EnvKey, Event, Node, Preference,
+    PreferenceKey, Store, keys,
 };
 
 /// What of a page is as it was, or not: each page says what it means to it.
@@ -24,6 +24,12 @@ const NOBODY: EnvKey<u32> = EnvKey::new("test.nobody", || 0);
 
 /// What a window puts in a card below it.
 const SLOT: EnvKey<Vec<Node>> = EnvKey::new("test.slot", Vec::new);
+
+/// What a screen provides, and two of its children say.
+const CHOSEN: EnvKey<u32> = EnvKey::new("test.chosen", || 0);
+const OTHER: EnvKey<u32> = EnvKey::new("test.other", || 0);
+/// A number that is not even equal to itself.
+const NEVER: EnvKey<f32> = EnvKey::new("test.never", || f32::NAN);
 
 /// What the screens want in the bar.
 #[derive(Debug, Clone, PartialEq)]
@@ -75,13 +81,15 @@ struct Part {
     props: Props,
     /// How often it was pressed.
     pressed: u32,
+    /// The most that it has read of something.
+    most: Cell<u32>,
 }
 
 impl Component for Part {
     type Props = Props;
     type Message = ();
     fn new(props: Props) -> Self {
-        Self { props, pressed: 0 }
+        Self { props, pressed: 0, most: Cell::new(0) }
     }
     fn props(&self) -> &Props {
         &self.props
@@ -159,6 +167,11 @@ fn press(tree: &mut ComponentTree, name: &str) -> bool {
         }
     });
     tree.dispatch(Event::Click { target: target.expect("the button") })
+}
+
+thread_local! {
+    /// A second store, beside the one in the props.
+    static FORMS: Store<Vec<Node>> = Store::new("test.forms", Vec::new());
 }
 
 /// A card that shows what it is handed.
@@ -290,24 +303,24 @@ fn two_screens(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
     Node::column("window", [Node::row("bar", shown), Node::row("screens", screens)])
 }
 
-/// Who gave the form renders, and who reads the preference, each once; nobody
-/// whose output goes on as it was.
+/// The form renders, then who gave it, and then who reads the preference, each
+/// once; nobody whose output goes on as it was.
 #[test]
 fn who_gave_it_renders_once_and_who_reads_it_once() {
     let mut tree = page(window_with_a_card);
     press(&mut tree, "form");
-    assert_eq!(rendered(&tree), ["screen", "form", "main", "card"]);
+    assert_eq!(rendered(&tree), ["form", "screen", "main", "card"]);
     // By a card, which the form goes through in the same round.
     let mut tree = page(window::<2>);
     press(&mut tree, "form");
-    assert_eq!(rendered(&tree), ["screen", "form", "hides", "main"]);
+    assert_eq!(rendered(&tree), ["form", "screen", "hides", "main"]);
     let mut tree = page(two_screens);
     assert_eq!(says(&tree), ["pay left 0", "pay right 0"]);
     press(&mut tree, "pay right");
-    assert_eq!(rendered(&tree), ["right", "pay right", "main"]);
+    assert_eq!(rendered(&tree), ["pay right", "right", "main"]);
     assert_eq!(says(&tree), ["pay left 0", "pay right 1 off"]);
     press(&mut tree, "pay left");
-    assert_eq!(rendered(&tree), ["left", "pay left", "main"]);
+    assert_eq!(rendered(&tree), ["pay left", "left", "main"]);
     assert_eq!(says(&tree), ["pay left 1 off", "pay right 1 off"]);
 }
 
@@ -337,7 +350,7 @@ fn a_screen_that_stops_giving_and_begins_again() {
         tree.set_environment(&NOBODY, turn + 1);
         assert_eq!(says(&tree), [format!("text {}", turn + 1)]);
         // Shown by itself, it is put where it was.
-        let all = if turn % 2 == 0 { vec!["screen", "form", "main"] } else { vec!["form"] };
+        let all = if turn % 2 == 0 { vec!["form", "screen", "main"] } else { vec!["form"] };
         assert_eq!(rendered(&tree), all);
     }
 }
@@ -410,7 +423,7 @@ fn many_between_cost_no_rounds() {
     let mut tree = page(main);
     press(&mut tree, "form");
     assert_eq!(says(&tree), ["form 1 off"]);
-    assert_eq!(rendered(&tree), ["l6", "form", "main"]);
+    assert_eq!(rendered(&tree), ["form", "l6", "main"]);
 }
 
 /// A form in a card that shows nothing of it.
@@ -582,6 +595,95 @@ fn page_with_a_store(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node
     Node::column("page", context.select(&store, Clone::clone))
 }
 
+/// A page that provides the button to its card, whose output is in a store. Who
+/// shows what is there was asked for before the card, and the page takes the card
+/// out of that one's output, or the `BUTTON` in it. There is no closed panel.
+fn page_that_takes_it_from_a_reader<const BUTTON: bool>(
+    own: &Part,
+    context: &mut ComponentContext<'_, ()>,
+) -> Node {
+    fn stored(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let store = own.props.store.clone().expect("a store");
+        Node::column("stored", context.select(&store, Clone::clone))
+    }
+    fn rules_below(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let props = Props { content: context.env(&SLOT), ..own.props.clone() };
+        rules(&Part { props, pressed: 0, most: Cell::new(0) }, context)
+    }
+    let form = part(context, "form", free, Vec::new());
+    context.provide_env(&SLOT, vec![form]);
+    let store = own.props.store.clone().expect("a store");
+    let to = store.clone();
+    let props = Props { name: "stored", render: stored, content: Vec::new(), store: Some(store) };
+    let stored = context.child_with_props("stored", props, Part::new);
+    let card = part(context, "card", rules_below, Vec::new());
+    context.effect("gives", card.clone(), move |_| {
+        to.set(vec![card]);
+        Box::new(|| {})
+    });
+    let card = taken_out_of(&stored);
+    Node::column("page", if BUTTON { card.iter().flat_map(taken_out_of).collect() } else { card })
+}
+
+/// A page that hands the button out of its card on to another card.
+fn page_with_another_card(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+    fn shows(own: &Part, _: &mut ComponentContext<'_, ()>) -> Node {
+        Node::column("other", own.props.content.clone())
+    }
+    let (all, panel) = opened(context, Some(free), rules);
+    Node::column("page", [part(context, "other", shows, all), panel])
+}
+
+/// A page that gives the button out of its card to the window's bar.
+fn page_with_a_bar(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+    fn screen(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (all, panel) = opened(context, Some(free), rules);
+        context.prefer(&BAR, Bar(all));
+        Node::column("screen", [panel])
+    }
+    let shown = bar(context);
+    Node::column("window", [Node::row("bar", shown), part(context, "screen", screen, vec![])])
+}
+
+/// A form whose output is in a store, and that gives what its own child shows to
+/// the page. The child shows the form's button, out of that output.
+#[test]
+fn a_button_that_the_forms_own_child_shows_is_as_it_is() {
+    fn inner(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let store = own.props.store.clone().expect("a store");
+        let form = context.select(&store, Clone::clone);
+        let button = form.iter().flat_map(taken_out_of).take(1);
+        Node::column("inner", button.collect::<Vec<_>>())
+    }
+    fn form(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let store = own.props.store.clone();
+        let props = Props { name: "inner", render: inner, content: Vec::new(), store };
+        let inner = context.child_with_props("inner", props, Part::new);
+        context.prefer(&BAR, Bar(vec![inner]));
+        Node::column("form", [Node::button("go", format!("form {}", own.pressed))])
+    }
+    fn main(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let shown = bar(context);
+        let store = own.props.store.clone().expect("a store");
+        let props =
+            Props { name: "form", render: form, content: Vec::new(), store: Some(store.clone()) };
+        let form = context.child_with_props("form", props, Part::new);
+        // Without this one the page would render for a form that is nowhere.
+        let panel = part(context, "panel", closed, vec![form.clone()]);
+        context.effect("gives", form.clone(), move |_| {
+            store.set(vec![form]);
+            Box::new(|| {})
+        });
+        Node::column("window", shown.into_iter().chain([panel]))
+    }
+    let mut tree = page(main);
+    assert_eq!(says(&tree), ["form 0"]);
+    for pressed in 1..4 {
+        assert!(press(&mut tree, "form"));
+        assert_eq!(says(&tree), [format!("form {pressed}")]);
+    }
+}
+
 /// THE KNOWN LIMIT, and no wish: OWED.md, "A button that is taken out of a card".
 /// The card disables the button, or shows something else in its place. Who has
 /// taken the button out of the card's output goes on showing it enabled, and a
@@ -589,14 +691,198 @@ fn page_with_a_store(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node
 /// what [`a_card_has_the_last_word_where_it_is_shown_or_gives_it_up`] says.
 #[test]
 fn known_limit_a_button_out_of_its_card_is_pressed_though_the_card_disabled_it() {
-    for render in [page_without_its_card as Render, page_with_a_store] {
-        for (turn, after) in [(1, "form 1 off"), (2, "closed")] {
+    let as_it_has_it = ["form 1 off", "closed"];
+    // The page does not render for a press, either.
+    let never = ["form 1", "form 1"];
+    let pages: [(&str, Render, _); 4] = [
+        ("in the page", page_without_its_card, as_it_has_it),
+        ("in a store", page_with_a_store, as_it_has_it),
+        ("in the bar", page_with_a_bar, as_it_has_it),
+        ("in another card", page_with_another_card, never),
+    ];
+    for (name, render, after) in pages {
+        for (turn, after) in (1..).zip(after) {
             let mut tree = page(render);
             tree.set_environment(&TURN, turn);
-            assert_eq!(says(&tree), ["form 0"], "as it was, turn {turn}");
-            assert!(press(&mut tree, "form"), "a press goes through, turn {turn}");
-            assert_eq!(says(&tree), [after], "the page has rendered for the press");
+            assert_eq!(says(&tree), ["form 0"], "{name}: as it was, turn {turn}");
+            assert!(press(&mut tree, "form"), "{name}: a press goes through, turn {turn}");
+            assert_eq!(says(&tree), [after], "{name}: after the press, turn {turn}");
         }
+    }
+}
+
+/// THE KNOWN LIMIT, where the card is shown and nobody else was handed it: the
+/// button is there a second time, beside it. A press on one that the card shows
+/// disabled is refused; one that the card does not show any more takes it.
+#[test]
+fn known_limit_a_button_beside_its_card_is_pressed_though_the_card_shows_it_no_more() {
+    fn twice(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let form = part(context, "form", free, Vec::new());
+        let card = part(context, "card", rules, vec![form]);
+        let beside = Node::column("beside", taken_out_of(&card));
+        Node::column("page", [card, beside])
+    }
+    let mut tree = page(twice);
+    tree.set_environment(&TURN, 1);
+    assert_eq!(says(&tree), ["form 0 off", "form 0"]);
+    assert!(!press(&mut tree, "form"));
+    tree.set_environment(&TURN, 2);
+    assert_eq!(says(&tree), ["closed", "form 0"]);
+    assert!(press(&mut tree, "form"), "a press goes through");
+    assert_eq!(says(&tree), ["closed", "closed"]);
+}
+
+/// A card that came by way of a store, out of the output of who shows it from
+/// there, is as it is, and so is the button out of it: that output changes with
+/// the card.
+#[test]
+fn a_button_out_of_who_shows_its_card_is_as_the_card_has_it() {
+    let pages = [
+        page_that_takes_it_from_a_reader::<true> as Render,
+        page_that_takes_it_from_a_reader::<false>,
+    ];
+    for render in pages {
+        let mut tree = page(render);
+        tree.set_environment(&TURN, 1);
+        assert_eq!(says(&tree), ["form 0 off"]);
+        assert!(!press(&mut tree, "form"));
+        tree.set_environment(&TURN, 2);
+        assert_eq!(says(&tree), ["closed"]);
+    }
+}
+
+/// A form stands in a hidden bar, which reads it from a store, and sleeps there.
+/// The bar goes, and the form is as awake as who asked for it.
+#[test]
+fn a_form_wakes_once_who_hid_it_is_gone() {
+    fn reads(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let store = own.props.store.clone().expect("a store");
+        Node::column("bar", context.select(&store, Clone::clone)).hidden(true)
+    }
+    fn top(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let is_open = context.env(&TURN).is_multiple_of(2);
+        let props = Props { name: "bar", render: reads, ..own.props.clone() };
+        let bar = is_open.then(|| context.child_with_props("bar", props, Part::new));
+        Node::column("top", bar)
+    }
+    fn screen(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let store = own.props.store.clone().expect("a store");
+        let form = part(context, "form", pay, Vec::new());
+        context.effect("gives", form.clone(), move |_| {
+            store.set(vec![form]);
+            Box::new(|| {})
+        });
+        Node::column("screen", [])
+    }
+    fn main(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let both = [("top", top as Render), ("screen", screen)].map(|(name, render)| {
+            let props = Props { name, render, ..own.props.clone() };
+            context.child_with_props(name, props, Part::new)
+        });
+        Node::column("window", both)
+    }
+    let mut tree = page(main);
+    for turn in 1..5 {
+        tree.set_environment(&TURN, turn);
+        assert_eq!(rendered(&tree)[0], "top");
+        let asleep = tree.suspended_components();
+        let is_asleep = asleep.iter().any(|path| path.ends_with("/form"));
+        assert_eq!(is_asleep, turn % 2 == 0, "turn {turn}: {asleep:?}");
+    }
+}
+
+/// A screen that is shown, and that a closed panel was handed too, makes what is
+/// below it dark. Its own output is the same then, and its label is drawn for the
+/// dark.
+#[test]
+fn what_only_looks_different_is_drawn_anew() {
+    fn says(_: &Part, _: &mut ComponentContext<'_, ()>) -> Node {
+        Node::label("text", "text").with_class(rustnative_core::classes!("dark:opacity-50"))
+    }
+    fn screen(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let is_dark = context.env(&TURN) % 2 == 1;
+        let scheme = if is_dark { ColorScheme::Dark } else { ColorScheme::Light };
+        context.provide_env(&keys::COLOR_SCHEME, scheme);
+        Node::column("screen", [part(context, "says", says, Vec::new())])
+    }
+    fn main(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let screen = part(context, "screen", screen, Vec::new());
+        let panel = part(context, "panel", closed, vec![screen.clone()]);
+        Node::column("window", [screen, panel])
+    }
+    let mut tree = page(main);
+    for turn in 1..4 {
+        tree.set_environment(&TURN, turn);
+        assert_eq!(rendered(&tree), ["screen"]);
+        let mut opacity = 0.0;
+        tree.view().visit(&mut |node, _, _| {
+            if matches!(node, Node::Label(_)) {
+                opacity = node.opacity();
+            }
+        });
+        let expected = if turn % 2 == 1 { 0.5 } else { 1.0 };
+        assert!((opacity - expected).abs() < 0.001, "turn {turn}: {opacity}");
+    }
+}
+
+/// A page takes a card out of the output of who reads it from a store, and the
+/// card reads its form from another. Both are filled in one round: what the page
+/// has of the first is empty until it renders once more.
+#[test]
+fn a_card_and_its_form_come_out_of_two_stores_at_once() {
+    fn reads(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let store = own.props.store.clone().expect("a store");
+        Node::column("reads", context.select(&store, Clone::clone))
+    }
+    fn main(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let cards = own.props.store.clone().expect("a store");
+        let forms = FORMS.with(Clone::clone);
+        let mut reader = |name, store: &Store<Vec<Node>>| {
+            let props =
+                Props { name, render: reads, content: Vec::new(), store: Some(store.clone()) };
+            context.child_with_props(name, props, Part::new)
+        };
+        let stored = reader("stored", &cards);
+        let card = reader("card", &forms);
+        let form = part(context, "form", pay, Vec::new());
+        for (name, store, node) in [("card", cards, card), ("form", forms, form)] {
+            context.effect(name, node.clone(), move |_| {
+                store.set(vec![node]);
+                Box::new(|| {})
+            });
+        }
+        Node::column("window", taken_out_of(&stored))
+    }
+    let mut tree = page(main);
+    assert_eq!(says(&tree), ["form 0"]);
+    assert!(press(&mut tree, "form"));
+    assert_eq!(says(&tree), ["form 1 off"]);
+    assert!(!press(&mut tree, "form"));
+}
+
+/// A form and the card that was handed it change in one pass: the form renders
+/// first, and each of the three once.
+#[test]
+fn what_is_handed_on_renders_before_who_was_handed_it() {
+    fn form(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        Node::label("form", format!("form {}", context.env(&TURN)))
+    }
+    fn card(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let turn = Node::label("turn", format!("card {}", context.env(&TURN)));
+        let handed = own.props.content.iter().cloned();
+        Node::column("card", [turn].into_iter().chain(handed).collect::<Vec<_>>())
+    }
+    // The card is there before the form, and is asked for after it from then on.
+    fn main(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let form = (context.env(&OTHER) > 0).then(|| part(context, "form", form, Vec::new()));
+        part(context, "card", card, form.into_iter().collect())
+    }
+    let mut tree = page(main);
+    tree.set_environment(&OTHER, 1);
+    for turn in 1..4 {
+        tree.set_environment(&TURN, turn);
+        assert_eq!(says(&tree), [format!("card {turn}"), format!("form {turn}")]);
+        assert_eq!(rendered(&tree), ["form", "main", "card"]);
     }
 }
 
@@ -626,5 +912,500 @@ fn a_card_has_the_last_word_where_it_is_shown_or_gives_it_up() {
         assert!(!press(&mut tree, "form"));
         tree.set_environment(&TURN, 2);
         assert_eq!(says(&tree), ["closed"]);
+    }
+}
+
+fn says_chosen(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+    Node::label("chosen", format!("chosen {}", context.env(&CHOSEN)))
+}
+
+fn says_other(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+    Node::label("other", format!("other {}", context.env(&OTHER)))
+}
+
+/// Says the same itself, and shows nothing of what it is handed.
+fn closed_and_says(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+    Node::column("closed", [says_chosen(own, context)])
+}
+
+/// The same, open.
+fn open_and_says(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+    let own_text = says_chosen(own, context);
+    let handed = own.props.content.iter().cloned();
+    Node::column("open", [own_text].into_iter().chain(handed).collect::<Vec<_>>())
+}
+
+/// Where a screen has the child that says the value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum To {
+    Preference,
+    /// Two children, and a value for each.
+    PreferenceOfTwo,
+    Store,
+    Nobody,
+    ClosedPanel,
+    ClosedPanelThatSays,
+    OpenPanelThatSays,
+}
+
+const WAYS: [To; 7] = [
+    To::Preference,
+    To::PreferenceOfTwo,
+    To::Store,
+    To::Nobody,
+    To::ClosedPanel,
+    To::ClosedPanelThatSays,
+    To::OpenPanelThatSays,
+];
+
+/// A screen that provides how often it was pressed, and one more: after it has
+/// asked for who says so, or before.
+fn provides<const WAY: usize, const AFTER: bool>(
+    own: &Part,
+    context: &mut ComponentContext<'_, ()>,
+) -> Node {
+    let provide = |context: &mut ComponentContext<'_, ()>| {
+        context.provide_env(&CHOSEN, own.pressed + 1);
+        context.provide_env(&OTHER, own.pressed + 11);
+    };
+    if !AFTER {
+        provide(context);
+    }
+    let child = part(context, "says", says_chosen, Vec::new());
+    let mut all = vec![Node::button("go", "go")];
+    match WAYS[WAY] {
+        To::Preference => context.prefer(&BAR, Bar(vec![child])),
+        To::PreferenceOfTwo => {
+            let other = part(context, "other", says_other, Vec::new());
+            context.prefer(&BAR, Bar(vec![child, other]));
+        }
+        To::Store => {
+            let store = own.props.store.clone().expect("a store");
+            context.effect("gives", child.clone(), move |_| {
+                store.set(vec![child]);
+                Box::new(|| {})
+            });
+        }
+        To::Nobody => {}
+        To::ClosedPanel => all.push(part(context, "panel", closed, vec![child])),
+        To::ClosedPanelThatSays => {
+            all.push(part(context, "panel", closed_and_says, vec![child]));
+        }
+        To::OpenPanelThatSays => all.push(part(context, "panel", open_and_says, vec![child])),
+    }
+    if AFTER {
+        provide(context);
+    }
+    Node::column("screen", all)
+}
+
+/// Shows what went up, in either way, and the screen.
+fn window_of<const WAY: usize, const AFTER: bool>(
+    own: &Part,
+    context: &mut ComponentContext<'_, ()>,
+) -> Node {
+    let store = own.props.store.clone().expect("a store");
+    let mut shown = bar(context);
+    shown.extend(context.select(&store, Clone::clone));
+    let render = provides::<WAY, AFTER>;
+    let props = Props { name: "screen", render, content: Vec::new(), store: Some(store) };
+    let screen = context.child_with_props("screen", props, Part::new);
+    Node::column("window", [Node::row("bar", shown), screen])
+}
+
+/// A screen asks for a child that says a value, and provides the value only after
+/// that. What the child says is right wherever the screen has it, at first and
+/// each time the value is another, and the window comes to rest.
+#[test]
+fn a_value_that_is_provided_after_its_reader_was_asked_for() {
+    fn pages<const WAY: usize>() -> [(To, Render); 2] {
+        [(WAYS[WAY], window_of::<WAY, true>), (WAYS[WAY], window_of::<WAY, false>)]
+    }
+    let pages = [
+        pages::<0>(),
+        pages::<1>(),
+        pages::<2>(),
+        pages::<3>(),
+        pages::<4>(),
+        pages::<5>(),
+        pages::<6>(),
+    ];
+    // Under Miri one that went up, provided after the asking.
+    let all = pages.into_iter().flatten().enumerate();
+    for (at, (way, render)) in all.take(if cfg!(miri) { 1 } else { 14 }) {
+        let name = format!("{way:?}, provided {}", ["after", "before"][at % 2]);
+        let mut tree = page(render);
+        for pressed in 0..if cfg!(miri) { 2 } else { 4 } {
+            assert_eq!(tree.last_render_error(), None, "{name}, pressed {pressed}");
+            let chosen = format!("chosen {}", pressed + 1);
+            let other = format!("other {}", pressed + 11);
+            let all: &[&str] = match way {
+                To::Preference | To::Store => &[&chosen, "go"],
+                To::PreferenceOfTwo => &[&chosen, &other, "go"],
+                To::Nobody | To::ClosedPanel => &["go"],
+                To::ClosedPanelThatSays => &["go", &chosen],
+                To::OpenPanelThatSays => &["go", &chosen, &chosen],
+            };
+            assert_eq!(says(&tree), all, "{name}, pressed {pressed}");
+            if pressed > 0 {
+                // The screen for the press, who says it, the screen, which gives
+                // that anew, and who shows it.
+                let renders = tree.last_render_log().len();
+                assert!(renders <= 5, "{name}, pressed {pressed}: {renders} renders");
+            }
+            press(&mut tree, "go");
+        }
+    }
+}
+
+/// A value that is another each time it is provided, as it equals nothing. Who
+/// says it gives the same after all, so the screen has nothing to give anew.
+#[test]
+fn a_value_that_equals_nothing_lets_the_window_rest() {
+    fn says_never(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        Node::label("never", format!("never {}", context.env(&NEVER)))
+    }
+    fn screen(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let child = part(context, "says", says_never, Vec::new());
+        context.prefer(&BAR, Bar(vec![child]));
+        context.provide_env(&NEVER, f32::NAN);
+        Node::column("screen", [Node::button("go", format!("go {}", own.pressed))])
+    }
+    fn main(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let shown = bar(context);
+        Node::column("window", [Node::row("bar", shown), part(context, "screen", screen, vec![])])
+    }
+    let mut tree = page(main);
+    for pressed in 0..3 {
+        assert_eq!(tree.last_render_error(), None, "pressed {pressed}");
+        assert_eq!(says(&tree), ["never NaN", &format!("go {pressed}")]);
+        press(&mut tree, "go");
+    }
+    assert_eq!(rendered(&tree), ["screen", "says"]);
+}
+
+/// A window whose bar shows what its screen gave, and the screen.
+fn with_a_bar(context: &mut ComponentContext<'_, ()>, screen: Render) -> Node {
+    let shown = bar(context);
+    Node::column("window", [Node::row("bar", shown), part(context, "screen", screen, Vec::new())])
+}
+
+/// A child for each turn: each is new, and reads while the screen renders.
+const EACH: [&str; 7] = ["t0", "t1", "t2", "t3", "t4", "t5", "t6"];
+
+/// A screen provides its value after the asking, before it, and not at all, in
+/// turn. Who was there says the right one, and so does who is asked for just then:
+/// that one reads what the screen provided the last time, where it has not
+/// provided yet, and is told.
+#[test]
+fn a_value_is_provided_after_before_and_not_at_all() {
+    fn screen(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let turn = context.env(&TURN);
+        if turn % 3 == 1 {
+            context.provide_env(&CHOSEN, turn + 50);
+        }
+        let old = part(context, "says", says_chosen, Vec::new());
+        let new = part(context, EACH[turn as usize], says_chosen, Vec::new());
+        context.prefer(&BAR, Bar(vec![old, new]));
+        if turn.is_multiple_of(3) {
+            context.provide_env(&CHOSEN, turn + 50);
+        }
+        Node::column("screen", [])
+    }
+    let mut tree = page(|_, context| with_a_bar(context, screen));
+    tree.set_environment(&CHOSEN, 1);
+    for turn in [0, 1, 2, 3, 5, 4, 6, 2, 0] {
+        tree.set_environment(&TURN, turn);
+        assert_eq!(tree.last_render_error(), None, "turn {turn}");
+        let says_it = format!("chosen {}", if turn % 3 == 2 { 1 } else { turn + 50 });
+        assert_eq!(says(&tree), [says_it.clone(), says_it], "turn {turn}");
+    }
+}
+
+/// A screen provides its value twice in each render, and asks between the two. The
+/// last one holds.
+#[test]
+fn a_value_that_is_provided_twice_is_the_last_one() {
+    fn screen<const PANEL: bool>(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.provide_env(&CHOSEN, 10 * own.pressed);
+        let child = part(context, "says", says_chosen, Vec::new());
+        let mut all = vec![Node::button("go", "go")];
+        if PANEL {
+            all.push(part(context, "panel", open_and_says, vec![child]));
+        } else {
+            context.prefer(&BAR, Bar(vec![child]));
+        }
+        context.provide_env(&CHOSEN, 10 * own.pressed + 1);
+        Node::column("screen", all)
+    }
+    let pages: [(Render, &[usize]); 2] = [
+        (|_, context| with_a_bar(context, screen::<false>), &[0]),
+        (|_, context| with_a_bar(context, screen::<true>), &[1, 2]),
+    ];
+    for (render, places) in pages {
+        let mut tree = page(render);
+        for pressed in 0..4 {
+            assert_eq!(tree.last_render_error(), None, "pressed {pressed}");
+            let all = says(&tree);
+            for place in places {
+                assert_eq!(all[*place], format!("chosen {}", 10 * pressed + 1), "{places:?}");
+            }
+            press(&mut tree, "go");
+        }
+    }
+}
+
+/// The value from further up changes in the same round as the screen's own, which
+/// the screen provides only in every other turn.
+#[test]
+fn a_value_and_the_one_above_it_change_in_one_round() {
+    fn screen(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let turn = context.env(&TURN);
+        let old = part(context, "says", says_chosen, Vec::new());
+        let new = part(context, EACH[turn as usize], says_chosen, Vec::new());
+        context.prefer(&BAR, Bar(vec![old, new]));
+        if turn.is_multiple_of(2) {
+            context.provide_env(&CHOSEN, turn);
+        }
+        Node::column("screen", [])
+    }
+    for after in [true, false] {
+        let mut tree = if after {
+            page(|_, context| {
+                let all = with_a_bar(context, screen);
+                let turn = context.env(&TURN);
+                context.provide_env(&CHOSEN, 100 + turn);
+                all
+            })
+        } else {
+            page(|_, context| {
+                let turn = context.env(&TURN);
+                context.provide_env(&CHOSEN, 100 + turn);
+                with_a_bar(context, screen)
+            })
+        };
+        for turn in [1, 2, 3, 5, 4, 6, 0, 3] {
+            tree.set_environment(&TURN, turn);
+            assert_eq!(tree.last_render_error(), None, "turn {turn}");
+            let chosen = if turn % 2 == 0 { turn } else { 100 + turn };
+            let says_it = format!("chosen {chosen}");
+            assert_eq!(says(&tree), [says_it.clone(), says_it], "turn {turn}");
+        }
+    }
+}
+
+thread_local! {
+    /// What effects did, in order.
+    static DID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn did() -> Vec<String> {
+    DID.with_borrow_mut(std::mem::take)
+}
+
+/// Notes `what` when it begins and when it ends.
+fn notes(context: &mut ComponentContext<'_, ()>, what: u32) {
+    context.effect("notes", what, move |_| {
+        DID.with_borrow_mut(|did| did.push(format!("+{what}")));
+        Box::new(move || DID.with_borrow_mut(|did| did.push(format!("-{what}"))))
+    });
+}
+
+/// An effect that goes by a value runs for what its component read in each round.
+/// Who is asked for before the value is provided has read the one from further up
+/// at first, and once the screen has rendered before, what it provided the last
+/// time: where that is the same, the effect runs once.
+#[test]
+fn an_effect_runs_first_for_what_was_provided_the_last_time() {
+    fn acts(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let chosen = context.env(&CHOSEN);
+        notes(context, chosen);
+        Node::label("acts", chosen.to_string())
+    }
+    fn screen(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let turn = context.env(&TURN);
+        let child = part(context, EACH[turn as usize], acts, Vec::new());
+        context.provide_env(&CHOSEN, 10 + turn / 2);
+        child
+    }
+    let mut tree = page(screen);
+    assert_eq!(did(), ["+0", "-0", "+10"], "nothing was provided before");
+    tree.set_environment(&TURN, 1);
+    assert_eq!(did(), ["-10", "+10"], "the same is provided");
+    tree.set_environment(&TURN, 2);
+    assert_eq!(did(), ["-10", "+10", "-10", "+11"], "another one is provided");
+    assert_eq!(says(&tree), ["11"]);
+}
+
+/// Who gave something away renders after it, and only if it is another.
+#[test]
+fn who_gave_it_renders_only_if_it_is_another() {
+    fn screen(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        fn halves(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+            Node::label("text", format!("text {}", context.env(&TURN) / 2))
+        }
+        let form = part(context, "form", halves, Vec::new());
+        context.prefer(&BAR, Bar(vec![form]));
+        Node::column("screen", [])
+    }
+    let mut tree = page(|_, context| with_a_bar(context, screen));
+    for turn in 1..5 {
+        tree.set_environment(&TURN, turn);
+        assert_eq!(says(&tree), [format!("text {}", turn / 2)]);
+        let all: &[&str] = if turn % 2 == 0 { &["form", "screen", "main"] } else { &["form"] };
+        assert_eq!(rendered(&tree), all);
+    }
+}
+
+/// Once it is pressed, the form says so to the screen, which renders after it and
+/// asks for it no more, or hands it something else. What the form did in its
+/// render before that leaves nothing behind.
+#[test]
+fn a_form_that_rendered_before_its_screen_may_be_let_go_by_it() {
+    fn form(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.prefer(&COUNT, Count(own.pressed));
+        notes(context, own.pressed);
+        let handed = own.props.content.len();
+        Node::button("go", format!("form {} {handed}", own.pressed))
+    }
+    fn screen<const KEEPS: bool>(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        // The form's number goes with the form.
+        let count = context.preference(&COUNT).map_or(0, |count| count.0).max(own.most.get());
+        own.most.set(count);
+        if count > 0 && !KEEPS {
+            return Node::column("screen", []);
+        }
+        let more = (0..count).map(|_| Node::label("more", "more")).collect();
+        let form = part(context, "form", form, more);
+        context.prefer(&BAR, Bar(vec![form]));
+        Node::column("screen", [])
+    }
+    let mut tree = page(|_, context| with_a_bar(context, screen::<true>));
+    assert_eq!(did(), ["+0"]);
+    press(&mut tree, "form");
+    assert_eq!(says(&tree), ["form 1 1"]);
+    assert_eq!(did(), ["-0", "+1"], "once for the press, and not for the new props");
+
+    let mut tree = page(|_, context| with_a_bar(context, screen::<false>));
+    let _first = did();
+    press(&mut tree, "form");
+    assert_eq!(says(&tree), [""; 0]);
+    assert_eq!(did(), ["-0"], "it ended, and did not begin anew");
+    tree.set_environment(&NOBODY, 1);
+    assert_eq!((rendered(&tree), did()), (Vec::new(), Vec::new()));
+}
+
+/// A form in one that only provides something, and gives the form as the whole of
+/// its own output, is in its place: a press costs its own render, and no more.
+#[test]
+fn a_form_in_a_provider_renders_alone() {
+    fn provider(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.provide_env(&OTHER, 1);
+        own.props.content[0].clone()
+    }
+    fn within<const MANY: usize>(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let mut inner = part(context, "form", free, Vec::new());
+        for name in &EACH[..MANY] {
+            inner = part(context, name, provider, vec![inner]);
+        }
+        inner
+    }
+    fn in_a_column(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        Node::column("page", [within::<2>(own, context).hidden(false)])
+    }
+    fn in_a_card(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let inner = within::<1>(own, context);
+        part(context, "card", card, vec![inner])
+    }
+    for render in [within::<1> as Render, within::<2>, in_a_column, in_a_card] {
+        let mut tree = page(render);
+        for pressed in 1..4 {
+            press(&mut tree, "form");
+            assert_eq!(says(&tree), [format!("form {pressed}")]);
+            assert_eq!(rendered(&tree), ["form"]);
+        }
+    }
+}
+
+/// KNOWN, and the same as before: what a click puts in a store is kept in state
+/// like any other, and is as it was when the component last rendered
+/// (`docs/invalidation.md`, "Kept in state").
+#[test]
+fn known_limit_what_a_click_puts_in_a_store_is_as_it_was() {
+    struct Keeps {
+        store: Shared,
+        kept: std::cell::RefCell<Vec<Node>>,
+    }
+    #[derive(Clone)]
+    struct Shared(Store<Vec<Node>>);
+    impl PartialEq for Shared {
+        fn eq(&self, _: &Self) -> bool {
+            true
+        }
+    }
+    impl Component for Keeps {
+        type Props = Shared;
+        type Message = ();
+        fn new(store: Shared) -> Self {
+            Self { store, kept: std::cell::RefCell::default() }
+        }
+        fn props(&self) -> &Shared {
+            &self.store
+        }
+        fn set_props(&mut self, store: Shared) {
+            self.store = store;
+        }
+        fn view(&self) -> Node {
+            unreachable!("rendered through `render`")
+        }
+        fn update(&mut self, event: Event) {
+            if matches!(event, Event::Click { .. }) {
+                self.store.0.set(self.kept.borrow().clone());
+            }
+        }
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            self.kept.replace(vec![part(context, "form", pay, Vec::new())]);
+            Node::column("page", [Node::button("open", "open")])
+        }
+    }
+    fn window(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let store = own.props.store.clone().expect("a store");
+        let shown = Node::row("bar", context.select(&store, Clone::clone));
+        let screen = context.child_with_props("screen", Shared(store), Keeps::new);
+        Node::column("window", [shown, screen])
+    }
+    let mut tree = page(window);
+    press(&mut tree, "open");
+    assert!(press(&mut tree, "form"));
+    assert!(press(&mut tree, "form"), "it disabled itself, and is shown as it was");
+}
+
+/// KNOWN, and the same as before: who says `disabled` of another component's
+/// button each time it renders, says with `false` that it is enabled, also where
+/// it has disabled itself. Who says it only where it is so lets the button be.
+#[test]
+fn known_limit_disabled_false_from_outside_switches_a_button_on() {
+    fn says_it(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let busy = context.env(&TURN) > 0;
+        let all = own.props.content.iter().cloned().map(|one| one.disabled(busy));
+        Node::column("card", all.collect::<Vec<_>>())
+    }
+    fn says_it_if_so(own: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let busy = context.env(&TURN) > 0;
+        let all = own.props.content.iter().cloned();
+        let all = all.map(|one| if busy { one.disabled(true) } else { one });
+        Node::column("card", all.collect::<Vec<_>>())
+    }
+    fn page_of<const SAFE: bool>(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let form = part(context, "form", pay, Vec::new());
+        part(context, "card", if SAFE { says_it_if_so } else { says_it }, vec![form])
+    }
+    for (render, is_safe) in [(page_of::<false> as Render, false), (page_of::<true>, true)] {
+        let mut tree = page(render);
+        tree.set_environment(&TURN, 1);
+        assert!(!press(&mut tree, "form"), "the card is busy");
+        tree.set_environment(&TURN, 0);
+        assert!(press(&mut tree, "form"));
+        assert_eq!(press(&mut tree, "form"), !is_safe);
     }
 }

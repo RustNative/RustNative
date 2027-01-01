@@ -13,6 +13,9 @@
 //! a root environment change that no style reads, a resize that crosses
 //! no breakpoint, and a provider changing a style key for its subtree.
 //!
+//! A long page with a button that it gave to the window's bar, where something
+//! else on the page is clicked, costs what it does with the button in its place.
+//!
 //! Last, the one shape that content handed on makes dear: a page of cards, each
 //! with a row in it, where a card and its row change in turn
 //! (docs/invalidation.md, "Content").
@@ -27,7 +30,8 @@
 use rustnative_core::environment::keys;
 use rustnative_core::{
     ColorScheme, Command, CommandId, Component, ComponentContext, ComponentTree, EnvKey, Event,
-    LayoutStyle, Node, NodeId, RowStyle, SizeMode, TreeSnapshot, classes, perf,
+    LayoutStyle, Node, NodeId, Preference, PreferenceKey, RowStyle, SizeMode, TreeSnapshot,
+    classes, perf,
 };
 
 /// The levels of the smaller of two trees: about a thousand nodes, or ten.
@@ -630,5 +634,109 @@ fn a_card_and_its_content_cost_their_page_a_render_only_in_turn() {
         }
         // A render of the page itself: five visits for each card.
         assert!(many[1].1 <= 6 * 10 * cards, "{many:?}");
+    }
+}
+
+/// Where a long page has its button.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Button {
+    InPlace,
+    /// In the window's bar, by a preference.
+    InTheBar,
+    /// Nowhere: the page asks for it and leaves it out.
+    LeftOut,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Bar(Vec<Node>);
+
+impl Preference for Bar {
+    fn reduce(mut self, next: Self) -> Self {
+        self.0.extend(next.0);
+        self
+    }
+}
+
+const BAR: PreferenceKey<Bar> = PreferenceKey::new("budget.bar");
+
+/// The window, its page with two counters and as many lines, or a counter.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Long {
+    Window(Button, usize),
+    Page(Button, usize),
+    Counter,
+}
+
+struct LongPart {
+    props: Long,
+    clicks: u32,
+}
+
+impl Component for LongPart {
+    type Props = Long;
+    type Message = ();
+    fn new(props: Self::Props) -> Self {
+        Self { props, clicks: 0 }
+    }
+    fn props(&self) -> &Self::Props {
+        &self.props
+    }
+    fn set_props(&mut self, props: Self::Props) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        Node::column("unused", [])
+    }
+    fn update(&mut self, _event: Event) {
+        self.clicks += 1;
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (place, lines) = match self.props {
+            Long::Window(place, lines) => {
+                let bar = context.preference(&BAR).map_or_else(Vec::new, |bar| bar.0);
+                let page = context.child_with_props("page", Long::Page(place, lines), Self::new);
+                return Node::column("window", [Node::row("bar", bar), page]);
+            }
+            Long::Page(place, lines) => (place, lines),
+            Long::Counter => {
+                return Node::column("counter", [Node::button("count", self.clicks.to_string())]);
+            }
+        };
+        let form = context.child_with_props("form", Long::Counter, Self::new);
+        let button = context.child_with_props("button", Long::Counter, Self::new);
+        let mut all = vec![form];
+        match place {
+            Button::InPlace => all.push(button),
+            Button::InTheBar => context.prefer(&BAR, Bar(vec![button])),
+            Button::LeftOut => {}
+        }
+        all.extend((0..lines).map(|line| Node::label(format!("line-{line}"), "line")));
+        Node::column("page", all)
+    }
+}
+
+/// The visits of the dearest of some clicks on the form of a page of `lines`
+/// lines, which has nothing to do with the button.
+fn one_click_in_a_long_page(lines: usize, button: Button) -> usize {
+    let mut tree = ComponentTree::new(LongPart::new(Long::Window(button, lines)));
+    let target = tree.find_node(Some("main/page/form"), "count").expect("the form's button");
+    let mut most = 0;
+    for _ in 0..TIMES {
+        let _before_this_click = perf::take_visits();
+        assert!(tree.dispatch(Event::Click { target }));
+        most = most.max(perf::take_visits());
+        assert_eq!(tree.last_render_log().len(), 1, "{button:?}: the form alone");
+    }
+    most
+}
+
+#[test]
+fn one_click_in_a_long_page_that_gave_a_button_away_visits_no_line_of_it() {
+    let lines = if cfg!(miri) { 30 } else { 3_000 };
+    let all = [Button::InPlace, Button::InTheBar, Button::LeftOut];
+    let all = all.map(|button| one_click_in_a_long_page(lines, button));
+    println!("{lines} lines: in place, in the bar and left out {all:?} visits");
+    if cfg!(debug_assertions) {
+        assert!(all.iter().all(|visits| (1..150).contains(visits)), "{lines} lines: {all:?}");
     }
 }
