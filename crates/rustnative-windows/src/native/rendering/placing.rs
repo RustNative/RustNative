@@ -15,12 +15,11 @@ use windows_sys::Win32::Graphics::Gdi::{
     RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BeginDeferWindowPos, DeferWindowPos, EndDeferWindowPos, GW_HWNDPREV, GetWindow,
-    SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
-    WM_SETREDRAW,
+    BeginDeferWindowPos, DeferWindowPos, EndDeferWindowPos, GW_HWNDPREV, SET_WINDOW_POS_FLAGS,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_SETREDRAW,
 };
 
-use super::super::util::is_window;
+use super::super::util::{is_window, related_window};
 use super::super::win32::{best_effort, informational};
 use super::native_controls::send;
 use super::realization::is_shown;
@@ -114,8 +113,7 @@ pub(super) fn put_all(windows: &[(HWND, Rect)]) -> bool {
 /// before all of them for `HWND_TOP`, from the first on. Asks nothing for one
 /// that is there, and once for all others. Reports whether Windows did.
 pub(super) fn put_all_behind(windows: &[(HWND, HWND)]) -> bool {
-    // SAFETY: live windows of this thread.
-    let is_there = |before, hwnd| unsafe { GetWindow(hwnd, GW_HWNDPREV) } == before;
+    let is_there = |before, hwnd| related_window(hwnd, GW_HWNDPREV) == before;
     let mut to_put: Vec<(HWND, HWND, Rect)> = Vec::new();
     for &(before, hwnd) in windows {
         // One that is there does not stay so when the one before it goes.
@@ -154,8 +152,8 @@ fn put_together(windows: &[(HWND, HWND, Rect)], how: SET_WINDOW_POS_FLAGS) -> Op
 #[cfg(test)]
 mod tests {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, GW_CHILD, GW_HWNDNEXT, WINDOW_STYLE, WS_CHILD, WS_POPUP,
-        WS_VISIBLE,
+        CreateWindowExW, DestroyWindow, GW_CHILD, GW_HWNDNEXT, GetWindow, WINDOW_STYLE, WS_CHILD,
+        WS_POPUP, WS_VISIBLE,
     };
 
     use super::*;

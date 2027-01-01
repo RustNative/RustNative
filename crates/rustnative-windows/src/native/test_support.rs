@@ -25,7 +25,9 @@
 
 use std::cell::Cell;
 use std::io::Write;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::Diagnostics::Debug::{
@@ -44,7 +46,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDNEXT, GW_OWNER,
     GetForegroundWindow, GetMessageW, GetTopWindow, GetWindow, GetWindowThreadProcessId,
     HWND_MESSAGE, IsWindowVisible, MSG, PostThreadMessageW, RegisterClassW, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WM_QUIT, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WM_APP, WM_QUIT, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    WS_VISIBLE,
 };
 
 use super::context::{current_thread, window_thread};
@@ -215,11 +218,19 @@ pub(crate) struct OtherProgram {
     thread: Option<std::thread::JoinHandle<()>>,
     id: u32,
     hwnd: HWND,
+    asleep: Arc<AtomicBool>,
 }
+
+/// How long an [`OtherProgram`] answers nothing once it was put to sleep, if
+/// nobody has it [`OtherProgram::wake_up`]: far longer than what a test does
+/// meanwhile, on a busy machine too.
+const ASLEEP: Duration = Duration::from_secs(30);
 
 impl OtherProgram {
     pub(crate) fn new() -> Self {
         let (tell, told) = std::sync::mpsc::channel();
+        let asleep = Arc::new(AtomicBool::new(false));
+        let sleeps = asleep.clone();
         let thread = std::thread::spawn(move || {
             let class = wide("STATIC");
             // SAFETY: a class of the system's and a text that outlive the
@@ -238,6 +249,14 @@ impl OtherProgram {
             // SAFETY: a writable message; this thread's windows have the
             // system's own procedures.
             while unsafe { GetMessageW(&raw mut message, std::ptr::null_mut(), 0, 0) } > 0 {
+                if message.hwnd.is_null() && message.message == WM_APP {
+                    let until = Instant::now() + ASLEEP;
+                    sleeps.store(true, Ordering::SeqCst);
+                    while sleeps.load(Ordering::SeqCst) && Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    sleeps.store(false, Ordering::SeqCst);
+                }
                 // SAFETY: a message just taken off this thread's queue.
                 unsafe {
                     windows_sys::Win32::UI::WindowsAndMessaging::DispatchMessageW(
@@ -248,7 +267,7 @@ impl OtherProgram {
         });
         let (id, hwnd) = told.recv().expect("the window is there");
         assert!(another_program_shows(), "it shows");
-        Self { thread: Some(thread), id, hwnd: hwnd as HWND }
+        Self { thread: Some(thread), id, hwnd: hwnd as HWND, asleep }
     }
 
     /// Has the person go to it, if they are in this program: this thread's
@@ -278,6 +297,27 @@ impl OtherProgram {
         assert!(behind_another_program(), "it is in front: {}", who_has_what());
     }
 
+    pub(crate) fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
+    /// Has it answer nothing from now on, until it is to [`Self::wake_up`].
+    pub(crate) fn fall_asleep(&self) {
+        // SAFETY: plain values; the thread has a queue, as it has a window.
+        assert_ne!(unsafe { PostThreadMessageW(self.id, WM_APP, 0, 0) }, 0, "told to");
+        while !self.is_asleep() {
+            std::thread::yield_now();
+        }
+    }
+
+    pub(crate) fn is_asleep(&self) -> bool {
+        self.asleep.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn wake_up(&self) {
+        self.asleep.store(false, Ordering::SeqCst);
+    }
+
     /// Puts it right behind `window`, where nothing of it is active.
     pub(crate) fn go_behind(&self, window: HWND) {
         let as_it_is = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
@@ -289,6 +329,7 @@ impl OtherProgram {
 
 impl Drop for OtherProgram {
     fn drop(&mut self) {
+        self.wake_up();
         // SAFETY: plain values; the thread has a queue, as it has a window.
         unsafe { PostThreadMessageW(self.id, WM_QUIT, 0, 0) };
         let ended = self.thread.take().map(std::thread::JoinHandle::join);
@@ -297,7 +338,7 @@ impl Drop for OtherProgram {
 }
 
 /// Whether a window over nothing, and not of this thread, shows here.
-fn another_program_shows() -> bool {
+pub(crate) fn another_program_shows() -> bool {
     // SAFETY: no arguments but null, the desktop.
     let mut at = unsafe { GetTopWindow(std::ptr::null_mut()) };
     // SAFETY: any handle values; one that is none is answered with null.
@@ -322,8 +363,6 @@ thread_local! {
     static MADE_TO_COME: Cell<bool> = const { Cell::new(false) };
     /// How often [`come_back`] did something in this test.
     static CAME_BACK: Cell<usize> = const { Cell::new(0) };
-    /// And how often [`click_where_nobody_is_active`] did.
-    static CLICKED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// The window in front, of whatever program; null where no desktop is shown.
@@ -338,7 +377,6 @@ pub(crate) fn nobody_came_yet() {
     WAS_IN_FRONT.set(in_front());
     MADE_TO_COME.set(false);
     CAME_BACK.set(0);
-    CLICKED.set(0);
 }
 
 /// Whether another program came in front since the test began or the person
@@ -366,35 +404,13 @@ pub(crate) fn who_has_what() -> String {
         unsafe { (GetForegroundWindow(), GetThreadDesktop(GetCurrentThreadId())) };
     format!(
         "in front {front:?}, active {:?}, the keyboard {:?}, another program's window shows: {}, \
-         came back from one {} times, clicked where nobody was active {} times, desktop {:?}",
+         came back from one {} times, desktop {:?}",
         active_window(),
         focused_window(),
         another_program_shows(),
         CAME_BACK.get(),
-        CLICKED.get(),
         super::harness::station_name(desktop).ok(),
     )
-}
-
-/// Whether nobody is active here while another program's window shows, in front
-/// or not.
-pub(crate) fn nobody_is_active() -> bool {
-    active_window().is_null() && another_program_shows()
-}
-
-/// Clicks `window` as a person has to where a dialog of ours leaves nobody
-/// active, which is a fault of the product's and not repaired (`OWED.md`,
-/// "Dialogs of ours after which nobody is active"). A test that wants to see
-/// the rest does this, and the message of a red one says how often. Also after
-/// a dialog whose thread ended, where the choice is Windows'. Not after a
-/// message box, which leaves the window active, unless one of ours closed too.
-pub(crate) fn click_where_nobody_is_active(harness: &mut NativeHarness, window: HWND) {
-    if nobody_is_active() {
-        // SAFETY: a live window, whose thread shares its state with this.
-        unsafe { SetActiveWindow(window) };
-        harness.pump();
-        CLICKED.set(CLICKED.get() + 1);
-    }
 }
 
 /// Comes back to `window` as a person does, if another program came in front

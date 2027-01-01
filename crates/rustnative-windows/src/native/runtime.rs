@@ -413,6 +413,20 @@ pub(super) fn sync_registry(registry: HostRef<WindowRegistry>) {
     });
 }
 
+/// Ends what the window of `runtime` holds as a dialog, as it goes, and hands
+/// on what that remembered to the dialogs that remember the window itself. (No
+/// runtime is borrowed by the caller.)
+pub(super) fn let_go(runtime: super::context::RuntimeRef) -> Option<super::modal::Over> {
+    let (registry, id) = runtime.with(|runtime| (runtime.registry, runtime.window_id))?;
+    with_registry(registry?, |registry| {
+        let over = registry.runtimes.get_mut(&id)?.over.take()?;
+        for other in registry.runtimes.values_mut().filter_map(|other| other.over.as_mut()) {
+            other.hand_on(id, &over);
+        }
+        Some(over)
+    })?
+}
+
 /// The windows of the application `hwnd` is one of, itself included: the
 /// primary first, and the rest in the order they were opened. None while a
 /// callback holds the framework's state.
@@ -594,6 +608,12 @@ impl WindowRegistry {
             // One whose parent has closed opens without a parent.
             .filter(|parent| parent.stage == Stage::Open)
             .map_or(std::ptr::null_mut(), |runtime| runtime.window);
+        // Where the person is, while the new window cannot have them yet.
+        let before = super::modal::Before::now(|hwnd| {
+            let mut open =
+                self.runtimes.values().filter(|runtime| runtime.stage != Stage::Destroyed);
+            open.find(|runtime| runtime.window == hwnd).map(|runtime| runtime.window_id)
+        });
         // The primary window of an embedded application is a child of the
         // host's window (`EmbeddedRoot`), not a top-level window.
         let embedded = id == WindowId::PRIMARY && !self.embed_parent.is_null();
@@ -767,7 +787,7 @@ impl WindowRegistry {
             ignored_by_contract(unsafe { ShowWindow(hwnd, SW_SHOW) });
         }
         if !owner.is_null() {
-            runtime.over = Some(super::modal::Over::window(owner));
+            runtime.over = Some(super::modal::Over::window(owner, before));
         }
 
         Ok(())

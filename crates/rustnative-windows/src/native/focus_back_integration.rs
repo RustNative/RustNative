@@ -23,8 +23,8 @@ use super::context::{root_window, with_runtime};
 use super::harness::NativeHarness;
 use super::input::sync_focus;
 use super::test_support::{
-    OtherProgram, TestWindow, behind_another_program, click_where_nobody_is_active, come_back,
-    in_front, nobody_came_yet, nobody_is_active, say, who_has_what,
+    OtherProgram, TestWindow, behind_another_program, come_back, in_front, nobody_came_yet, say,
+    who_has_what,
 };
 use super::util::{active_window, focus_window, focused_window, loword};
 
@@ -59,6 +59,10 @@ struct Shared {
     heard: RefCell<Vec<Event>>,
     /// Where the component puts the keyboard once its message box is closed.
     moves_to: Cell<usize>,
+    /// What it does once as it hears of the second field, and the dialog that
+    /// this is about.
+    answer: Cell<Answer>,
+    dialog: Cell<Option<WindowId>>,
 }
 
 /// Three fields, and the keys of [`DIALOGS`]. F5 opens a message box and then
@@ -138,6 +142,18 @@ impl Component for Form {
             Event::KeyDown { key: KeyCode::Function(5), .. } => {
                 message_box(owner);
                 focus_window(self.shared.moves_to.get() as HWND);
+            }
+            Event::FocusGained { target } if *target == NodeId::from_key("second") => {
+                let windows = self.windows.as_ref().expect("it was rendered");
+                match self.shared.answer.take() {
+                    Answer::Nothing => {}
+                    Answer::Opens => {
+                        let window = Window::new("dialog", Size::new(300, 200));
+                        windows.open(Self::with(Rc::default()), window, Some(WindowId::PRIMARY));
+                    }
+                    Answer::Closes => windows.close(self.shared.dialog.get().expect("a dialog")),
+                    Answer::Asks => message_box(owner),
+                }
             }
             Event::Command { id } => {
                 if let Some((_, second)) = LOST.iter().find(|(command, _)| command == id) {
@@ -270,9 +286,8 @@ fn dialog(owner: HWND) -> HWND {
     if over == owner { std::ptr::null_mut() } else { over }
 }
 
-/// Closes the dialog of ours over `owner`, and goes on until the person has
-/// come back to `owner`: from another program too, if they went there with it
-/// open.
+/// Closes what is over `owner`, and goes on until the person has come back to
+/// `owner`: from another program too, if they went there with it open.
 fn close(harness: &mut NativeHarness, by_host: bool, owner: HWND) {
     let elsewhere = behind_another_program();
     // SAFETY: a live window, or one that just closed; plain values.
@@ -281,7 +296,6 @@ fn close(harness: &mut NativeHarness, by_host: bool, owner: HWND) {
     harness.pump();
     assert!(!elsewhere || behind_another_program(), "taken there: {}", who_has_what());
     come_back(harness, owner);
-    click_where_nobody_is_active(harness, owner);
 }
 
 /// [`open`] for a dialog whose loop runs inside the key's callback, closed
@@ -315,29 +329,23 @@ fn opened_and_closed(by_host: bool, key: u16) -> HWND {
 }
 
 /// [`opened_and_closed`], until the window has the keyboard again: by itself,
-/// as the person comes back to it if another program came in front, or after a
-/// dialog of ours as they click it, where that leaves nobody active. The
-/// system's own never do.
+/// or as the person comes back to it if another program came in front.
 fn open_and_close(harness: &mut NativeHarness, by_host: bool, key: u16) {
     let owner = opened_and_closed(by_host, key);
-    let nobody = || key == VK_F1 && nobody_is_active();
     // One of another thread is gone only after the window can be used.
     NativeHarness::pump_until(by_host, || {
         root_window(focused_window()) == owner
-            || dialog(owner).is_null() && (behind_another_program() || nobody())
+            || dialog(owner).is_null() && behind_another_program()
     });
     harness.pump();
     come_back(harness, owner);
-    if nobody() {
-        click_where_nobody_is_active(harness, owner);
-    }
 }
 
 /// Catches: the keyboard on the window itself after a dialog, so that a
-/// person starts again at the first field; nowhere at all, but after a dialog
-/// of ours where another program's window shows, which is known; and not where
-/// it was for a person who went to that program and comes back. And a component
-/// told that the keyboard came to a field it never left.
+/// person starts again at the first field; nowhere at all, where another
+/// program's window shows; and not where it was for a person who went to that
+/// program and comes back. And a component told that the keyboard came to a
+/// field it never left.
 // U51k review 6; red on CI, where another program most likely has a window.
 #[test]
 fn native_the_keyboard_is_back_where_it_was_after_any_dialog() {
@@ -458,6 +466,119 @@ fn native_says_where_the_keyboard_is_after_a_dialog_on_a_shown_desktop() {
         if !shown {
             say("NOTHING WAS MEASURED: no program is in front on a desktop that is not shown");
             return;
+        }
+    }
+}
+
+/// What the component does as it hears that the keyboard is in the second
+/// field again.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Answer {
+    #[default]
+    Nothing,
+    /// Opens a window over its own.
+    Opens,
+    /// Closes the dialog that is closing.
+    Closes,
+    /// Shows a message box, whose loop runs inside the answer.
+    Asks,
+}
+
+/// Has the component told of the keyboard before the activation returns, as
+/// any loop that runs in there does.
+unsafe extern "system" fn tells_at_once(
+    hwnd: HWND,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+    _id: usize,
+    _data: usize,
+) -> isize {
+    super::message_loop::guarded(
+        "test subclass",
+        hwnd,
+        || 0,
+        || {
+            // SAFETY: the message unchanged, to the next procedure of the chain.
+            let answer = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+            if message == WM_ACTIVATE && u32::from(loword(wparam)) != WA_INACTIVE {
+                with_runtime(hwnd, sync_focus).expect("nothing is borrowed");
+            }
+            answer
+        },
+    )
+}
+
+/// Catches: the window made the active one while something is borrowed, and a
+/// component that opens or closes a window as it hears of that, with the
+/// dialog still there, harming the closing under way.
+#[test]
+fn native_a_component_may_answer_while_the_dialog_still_closes() {
+    for answer in [Answer::Opens, Answer::Closes, Answer::Asks] {
+        for other in [Other::Not, Other::Behind] {
+            let case = format!("{answer:?}, another program: {other:?}");
+            with_form(|harness, shared| {
+                let _program = other.program(harness, shared);
+                let main = harness.hwnd(WindowId::PRIMARY);
+                open(false, VK_F1);
+                harness.pump();
+                let first =
+                    harness.live_window_ids().into_iter().find(|id| *id != WindowId::PRIMARY);
+                let first = first.expect("the dialog");
+                let gone = harness.hwnd(first);
+                // SAFETY: a live window of this thread, and a procedure that
+                // outlives it.
+                let tells = unsafe { SetWindowSubclass(main, Some(tells_at_once), 1, 0) };
+                assert_ne!(tells, 0);
+                shared.dialog.set(Some(first));
+                shared.answer.set(answer);
+                let closer = (answer == Answer::Asks).then(|| {
+                    let (owner, first) = (main as usize, gone as usize);
+                    std::thread::spawn(move || {
+                        for _ in 0..4_000 {
+                            let over = dialog(owner as HWND);
+                            if !over.is_null() && over as usize != first {
+                                // SAFETY: a live window, or one that just closed.
+                                unsafe { PostMessageW(over, WM_CLOSE, 0, 0) };
+                                return true;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        false
+                    })
+                });
+                harness.request_close(first);
+                assert_eq!(shared.answer.get(), Answer::Nothing, "{case}: it answered");
+                if let Some(closer) = closer {
+                    assert!(closer.join().expect("the closer"), "{case}: it asked");
+                }
+                assert!(!NativeHarness::window_exists(gone), "{case}: the dialog went");
+                let left = harness.live_window_ids();
+                if answer == Answer::Opens {
+                    let second = left.into_iter().find(|id| *id != WindowId::PRIMARY);
+                    let second = second.expect("the other dialog");
+                    let over = harness.hwnd(second);
+                    // (Only if another came in front by itself meanwhile.)
+                    come_back(harness, over);
+                    assert_eq!(active_window(), over, "{case}: {}", who_has_what());
+                    assert!(!super::uia::reachable(main).enabled, "{case}: behind it");
+                    harness.request_close(second);
+                } else {
+                    assert_eq!(left, [WindowId::PRIMARY], "{case}");
+                }
+                if answer == Answer::Asks {
+                    // Windows leaves nobody active after a message box that
+                    // opens while a window is made the active one (`OWED.md`).
+                    activate(main);
+                    harness.pump();
+                }
+                come_back(harness, main);
+                let at = keyboard(harness, WindowId::PRIMARY);
+                assert_eq!(at, Some("second"), "{case}: {}", who_has_what());
+                let told = told(shared);
+                assert_eq!(told, ["lost", "gained"].repeat(told.len().div_ceil(2)), "{case}");
+                assert_eq!(harness.error_for(WindowId::PRIMARY), None, "{case}");
+            });
         }
     }
 }

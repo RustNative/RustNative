@@ -6,13 +6,13 @@ use std::cell::Cell;
 use rustnative_core::{Event, KeyCode, KeyModifiers, NodeId, NodeKind, TreeSnapshot};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GW_ENABLEDPOPUP, GetWindow, UIS_CLEAR, UISF_HIDEACCEL, UISF_HIDEFOCUS, WM_NULL,
+    GA_ROOT, GW_ENABLEDPOPUP, UIS_CLEAR, UISF_HIDEACCEL, UISF_HIDEFOCUS, WM_NULL,
 };
 
 use super::super::context::{ancestor, root_window, with_runtime_when_free};
 use super::super::runtime::Runtime;
 use super::super::uia::reachable;
-use super::super::util::{active_window, focus_window, focused_window, post};
+use super::super::util::{active_window, focus_window, focused_window, post, related_window};
 use super::super::win32::best_effort;
 
 thread_local! {
@@ -313,9 +313,9 @@ pub(crate) fn sync_focus(runtime: &mut Runtime) {
         if at != window {
             remember(runtime, at);
         }
-        // SAFETY: a live window; answers itself without a dialog, which
-        // takes no keyboard while it is disabled.
-        focus_window(unsafe { GetWindow(ancestor(window, GA_ROOT), GW_ENABLEDPOPUP) });
+        // (The window itself without a dialog, which takes no keyboard while it
+        // is disabled.)
+        focus_window(related_window(ancestor(window, GA_ROOT), GW_ENABLEDPOPUP));
     }
     let next = if behind { None } else { focused_node(runtime) };
     if next.is_some() || told_keyboard().is_some_and(|(at, _)| at == window) {

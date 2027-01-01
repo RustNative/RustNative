@@ -47,8 +47,8 @@ use super::{CONTAINER_CLASS_NAME, WINDOW_CLASS_NAME, WM_FRAMEWORK_SCHEDULE, WM_M
 use crate::Error;
 use crate::error::NativeContext;
 use crate::native::util::{
-    client_rect, destroy_window, enable_window, is_empty_in_minimized, kill_timer, post, post_quit,
-    window_text,
+    client_rect, destroy_window, enable_window, is_empty_in_minimized, is_window, kill_timer, post,
+    post_quit, window_text,
 };
 
 /// Whether the loop should keep going after a message, or stop because
@@ -1249,11 +1249,14 @@ fn close(hwnd: HWND) {
     // A window with no runtime published yet is still a real window that
     // asked to close, so honor it.
     if destroy.unwrap_or(true) {
-        // Before the dialog is gone: Windows then activates the window it was
-        // over, unless that is disabled, and otherwise another program's.
-        // (With another dialog open over it, that one.)
-        let over = with_runtime(hwnd, |runtime| runtime.over.take());
-        drop(over);
+        // Before the dialog is gone. Whoever hears of it may run the
+        // application, so nothing is borrowed here; or may destroy the window.
+        if let Some(over) = super::context::runtime_ref(hwnd).and_then(super::runtime::let_go) {
+            over.give_back(hwnd);
+            if !is_window(hwnd) {
+                return;
+            }
+        }
         // Best effort: the documented failure is `hwnd` not being a window
         // this thread owns, and there is nothing left to report a failure
         // to on a teardown path.
@@ -1273,7 +1276,7 @@ fn destroyed(hwnd: HWND, runtime: super::context::RuntimeRef) {
     if let Some(ready) = runtime.with(super::uia::release_window) {
         super::uia::raise(ready);
     }
-    drop(runtime.with(|runtime| runtime.over.take()));
+    drop(super::runtime::let_go(runtime));
     super::modal::forget(hwnd);
     runtime.with(|runtime| {
         runtime.stage = super::runtime::Stage::Destroyed;

@@ -10,12 +10,13 @@ use windows_sys::Win32::Foundation::{HINSTANCE, HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, InvalidateRect, ScreenToClient};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetActiveWindow, GetFocus, SetFocus,
+    EnableWindow, GetActiveWindow, GetFocus, SetActiveWindow, SetFocus,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, GA_ROOT, GetClientRect, GetCursorPos, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, IsChild, IsIconic, IsWindow, KillTimer, MB_ICONERROR, MB_OK, MB_SETFOREGROUND,
-    MessageBoxW, PostMessageW, PostQuitMessage, WindowFromPoint,
+    DestroyWindow, GA_ROOT, GET_WINDOW_CMD, GW_OWNER, GetClientRect, GetCursorPos, GetWindow,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsChild, IsIconic, IsWindow, KillTimer,
+    MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW, PostMessageW, PostQuitMessage,
+    WindowFromPoint,
 };
 
 use super::context::ancestor;
@@ -101,10 +102,30 @@ pub(crate) fn focused_window() -> HWND {
     unsafe { GetFocus() }
 }
 
+/// The window that is `which` to `hwnd`; null where there is none.
+pub(crate) fn related_window(hwnd: HWND, which: GET_WINDOW_CMD) -> HWND {
+    // SAFETY: any handle value; one that is none is answered with null.
+    unsafe { GetWindow(hwnd, which) }
+}
+
+/// The window that `hwnd` is over, as a dialog is; null for one over nothing.
+pub(crate) fn owner_of(hwnd: HWND) -> HWND {
+    related_window(hwnd, GW_OWNER)
+}
+
 /// The window of this thread that is active; null when none is.
 pub(crate) fn active_window() -> HWND {
     // SAFETY: `GetActiveWindow` takes no arguments.
     unsafe { GetActiveWindow() }
+}
+
+/// Makes `hwnd`, a top-level window of this thread, the active one. Where this
+/// program is in front, `hwnd` is then. Where it is not, it stays so, but
+/// `hwnd` may come above another program's window that was between it and the
+/// window that was active (measured where no desktop is shown).
+pub(crate) fn activate_window(hwnd: HWND) {
+    // SAFETY: any handle value; it answers the window that was active.
+    informational(unsafe { SetActiveWindow(hwnd) });
 }
 
 /// Gives the keyboard to `hwnd`, or to nothing where that is null.
