@@ -1,5 +1,8 @@
-//! Which windows a device shows, for the device suite to say when Android
-//! refuses a touch: read out of `dumpsys window -a`.
+//! What the device suite says when Android refuses a touch: which windows the
+//! device shows, read out of `dumpsys window -a`, and what the system wrote
+//! at the refusal, read out of `logcat`.
+
+use std::ops::RangeInclusive;
 
 /// Whose device it is, which decides what may be told of it.
 #[derive(Clone, Copy)]
@@ -171,9 +174,27 @@ impl Shown {
     }
 }
 
+/// What the system wrote as it refused the touch sent in the time `during`,
+/// in milliseconds since 1970: which window would have taken it, by name.
+/// `log` is what `logcat -v epoch` says. Not for a person's device.
+///
+/// One from another time is an earlier touch's, and is not told.
+pub(crate) fn refusal(log: &str, during: &RangeInclusive<u128>) -> Option<String> {
+    log.lines().rev().find_map(|line| {
+        let (head, said) = line.split_once(" InputDispatcher: ")?;
+        let (seconds, rest) = head.split_whitespace().next()?.split_once('.')?;
+        let at = seconds.parse::<u128>().ok()? * 1000 + rest.parse::<u128>().ok()?;
+        // The words of Android 8, and those of Android 17.
+        let refused = ["Permission denied: injecting event", "Dropping injected touch event"]
+            .iter()
+            .any(|words| said.starts_with(words));
+        (refused && during.contains(&at)).then(|| said.trim_end().to_owned())
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Device, told};
+    use super::{Device, refusal, told};
 
     // Cut down from what Android 17 says with the notification shade open.
     const NEW: &str = "\
@@ -300,6 +321,49 @@ the keyboard's window is {}
                 );
             }
         }
+    }
+
+    // The words of Android 8 by its source (`InputDispatcher.cpp`), those of
+    // Android 17 as it wrote them.
+    const LOG: &str = "\
+--------- beginning of main
+         1798780124.100   615   722 W InputDispatcher: Permission denied: injecting event from pid 9 uid 10030 to window Window{1 u0 Early} owned by uid 10013
+         1798780200.500   615   722 W InputDispatcher: Permission denied: injecting event from pid 9 uid 10030 to window Window{2 u0 InputMethod} owned by uid 10020
+         1798780200.501   615   722 W InputDispatcher: channel 'x' ~ Consumer closed input channel or an error occurred.  events=0x9
+         1798780300.000   615   722 W InputDispatcher: Dropping injected touch event: Injected event targeted at uid 10030 would be dispatched to window '3 NotificationShade' owned by uid 10199.
+";
+
+    #[test]
+    fn what_the_system_wrote_at_this_refusal_is_told() {
+        assert_eq!(
+            refusal(LOG, &(1_798_780_200_499..=1_798_780_200_502)).as_deref(),
+            Some(
+                "Permission denied: injecting event from pid 9 uid 10030 to window \
+                 Window{2 u0 InputMethod} owned by uid 10020"
+            )
+        );
+        assert_eq!(
+            refusal(LOG, &(1_798_780_300_000..=1_798_780_300_000)).as_deref(),
+            Some(
+                "Dropping injected touch event: Injected event targeted at uid 10030 would be \
+                 dispatched to window '3 NotificationShade' owned by uid 10199."
+            )
+        );
+    }
+
+    // The suite's first touches are refused too, until its window is there.
+    // A clock that was set back leaves older lines with a later time.
+    #[test]
+    fn an_earlier_refusal_is_not_taken_for_this_one() {
+        for during in [
+            1_798_780_124_101..=1_798_780_200_499,
+            1_798_780_200_501..=1_798_780_299_999,
+            1_798_780_300_001..=1_798_780_400_000,
+            1_798_780_000_000..=1_798_780_100_000,
+        ] {
+            assert_eq!(refusal(LOG, &during), None, "{during:?}");
+        }
+        assert_eq!(refusal("", &(0..=u128::MAX)), None);
     }
 
     #[test]

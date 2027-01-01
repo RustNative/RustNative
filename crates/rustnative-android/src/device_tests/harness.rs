@@ -12,6 +12,7 @@ use rustnative_core::{Application, NodeId, WindowId};
 
 use crate::backend::Backend;
 use crate::jni_host::{Arg, Class, JavaRef, Ret, call, call_static};
+use crate::on_screen;
 use crate::registry::WindowRegistry;
 
 thread_local! {
@@ -288,6 +289,11 @@ impl Harness {
     }
 }
 
+/// The time in milliseconds since 1970, as `logcat -v epoch` counts it.
+fn since_1970() -> u128 {
+    std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis()
+}
+
 /// Calls a static method of a host-library class (a test's probe).
 ///
 /// # Panics
@@ -505,21 +511,33 @@ impl Instrumentation {
 
     /// Touches `view`. Android refuses a touch that would fall on another
     /// application's window. Then this says which line of a test asked for
-    /// it, and what is on the screen by now: that window may have gone since.
-    /// Of a person's device it names no other program ([`crate::on_screen`]).
+    /// it, what the system wrote as it refused, and what is on the screen by
+    /// now: that window may have gone since. Of a person's device it names no
+    /// other program, and does not read the log ([`crate::on_screen`]).
     #[track_caller]
     fn touch(&self, view: &JavaRef, drag: bool) {
         let args = [Arg::Obj(view), Arg::Bool(drag)];
+        // Only the clock is read before the touch: a look at the log would
+        // give the window it may fall on the time to go.
+        let before = since_1970();
         if let Err(error) = call(&self.0, "tap", "(Landroid/view/View;Z)V", &args) {
-            let ours = super::services::package();
-            let device = if self.is_emulator() {
-                crate::on_screen::Device::Emulator
+            let during = before..=since_1970();
+            // The windows first, as they may change.
+            let dump = self.shell("dumpsys window -a");
+            let (wrote, windows) = if self.is_emulator() {
+                let log = self.shell("logcat -d -v epoch -s InputDispatcher");
+                let wrote = on_screen::refusal(&log, &during).map_or_else(
+                    || "the system's log has no line for it".to_owned(),
+                    |line| format!("the system wrote at the refusal: {line}"),
+                );
+                (wrote, on_screen::told(&dump, on_screen::Device::Emulator))
             } else {
-                crate::on_screen::Device::Persons { ours: &ours }
+                let ours = super::services::package();
+                let windows = on_screen::told(&dump, on_screen::Device::Persons { ours: &ours });
+                ("the system's log is not read on a person's device".to_owned(), windows)
             };
-            let windows = crate::on_screen::told(&self.shell("dumpsys window -a"), device);
             let (kind, place) = (if drag { "drag" } else { "tap" }, std::panic::Location::caller());
-            panic!("the {kind} at {place}: {error}\non the screen after it:\n{windows}");
+            panic!("the {kind} at {place}: {error}\n{wrote}\non the screen after it:\n{windows}");
         }
         self.wait_idle();
     }
