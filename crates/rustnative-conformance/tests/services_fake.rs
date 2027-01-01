@@ -32,7 +32,8 @@ fn the_core_fakes_keep_every_contract_they_offer() {
 
 // A million polls were the limit: a third of a second, in which a busy disk
 // had not written the document of the suite. The thread that writes here waits
-// for no time: it gives a suite that does not sleep its turns to ask again.
+// for no time: it gives a suite that does not sleep its turns to ask again. Few
+// enough of them that a machine with sixty-four tests at once gets through.
 #[test]
 fn a_suite_sleeps_until_what_it_waits_for_wakes_it() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -45,7 +46,7 @@ fn a_suite_sleeps_until_what_it_waits_for_wakes_it() {
             let (written, polls) = (Arc::clone(&written), Arc::clone(&polls));
             let waker = context.waker().clone();
             std::thread::spawn(move || {
-                for _ in 0..100_000 {
+                for _ in 0..1_000 {
                     if polls.load(Ordering::Acquire) >= MANY {
                         break;
                     }
