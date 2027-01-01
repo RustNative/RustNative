@@ -525,15 +525,21 @@ mod tests {
     use super::*;
 
     // L5-F1 (R8): the longest application id still makes a window class
-    // name Windows registers; one byte longer would not.
+    // name Windows registers; one byte longer is refused here, and would be
+    // by Windows.
     #[test]
     fn the_longest_app_id_names_a_registrable_listener_class() {
+        use rustnative_core::app_id::{AppIdError, MAX_LEN, check};
         use windows_sys::Win32::UI::WindowsAndMessaging::UnregisterClassW;
 
-        let longest = format!("a.{}", "b".repeat(rustnative_core::app_id::MAX_LEN - 2));
-        assert_eq!(rustnative_core::app_id::check(&longest), Ok(()));
-        // Under Application Verifier the program ended here (`OWED.md`).
-        let teller = crate::native::test_support::FaultTeller::new();
+        use crate::native::test_support::{FaultTeller, under_application_verifier};
+
+        let longest = format!("a.{}", "b".repeat(MAX_LEN - 2));
+        let longer = format!("{longest}b");
+        assert_eq!(check(&longest), Ok(()));
+        assert_eq!(check(&longer), Err(AppIdError::TooLong));
+        assert_eq!(listener_class(&longest).len(), 255 + 1, "units, and the NUL");
+        let teller = FaultTeller::new();
         let register = |app_id: &str, doing: [&'static str; 2]| {
             let class = listener_class(app_id);
             let definition = WNDCLASSW {
@@ -554,8 +560,19 @@ mod tests {
         };
         let longest_steps = ["registering 255 units", "unregistering 255 units"];
         assert!(register(&longest, longest_steps), "a {}-byte id", longest.len());
+        // Windows copies the name into a block of 256 units before it looks at
+        // its length. Of 256 and more the NUL is not among them, and the
+        // search for it reads on past the block. That goes unseen, and the
+        // name is refused, unless nothing may be read there: the verifier
+        // ended the process here with 0xC0000005, in `RtlInitUnicodeString`
+        // under user32's `ClassNameToVersion` and `RegisterClassW`, after the
+        // 255 units above had passed. Nothing else gives Windows such a name.
+        if under_application_verifier() {
+            println!("256 units are not tried under Application Verifier");
+            return;
+        }
         let longer_steps = ["registering 256 units", "after 256 units"];
-        assert!(!register(&format!("{longest}b"), longer_steps), "the bound is the atom's");
+        assert!(!register(&longer, longer_steps), "the bound is the atom's");
     }
 
     #[test]

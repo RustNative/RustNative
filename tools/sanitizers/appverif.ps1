@@ -109,7 +109,7 @@ foreach ($program in $programs) {
                 "$name : $begun once more, in the debugger"
                 # What happened, the registers, the code, the stack, the heap's
                 # block at the address of the fault, and the modules.
-                $ask = '.lastevent; .exr -1; r; ub @rip; u @rip L4; kv 60; !heap -p -a @$exr_param1; lm; q'
+                $ask = '.lastevent; .exr -1; r; ub @rip; u @rip L4; kv 60; !ext.heap -p -a @$exr_param1; lm; q'
                 $symbols = "srv*$(Join-Path (Split-Path -Parent $folder) 'symbols')*https://msdl.microsoft.com/download/symbols"
                 Push-Location $start.WorkingDirectory
                 try { $null | & $Debugger -g -G -y $symbols -c $ask $program.executable --test-threads 1 --nocapture --exact $begun }

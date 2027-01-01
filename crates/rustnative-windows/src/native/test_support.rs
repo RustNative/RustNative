@@ -34,7 +34,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 };
 use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-    GetModuleFileNameW, GetModuleHandleExW,
+    GetModuleFileNameW, GetModuleHandleExW, GetModuleHandleW,
 };
 use windows_sys::Win32::System::StationsAndDesktops::GetThreadDesktop;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -320,6 +320,13 @@ fn a_test_window_holds_the_user_object_lock() {
     .expect("the probing thread");
     assert!(held, "another thread took the lock while a test window was alive");
     drop(window);
+}
+
+/// Whether Application Verifier watches this process: its library is loaded
+/// before any of the program's own then, and never otherwise.
+pub(crate) fn under_application_verifier() -> bool {
+    // SAFETY: a NUL-terminated name.
+    !unsafe { GetModuleHandleW(windows_sys::w!("verifier.dll")) }.is_null()
 }
 
 /// While one is there, a fault of this process says on its standard error
