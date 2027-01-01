@@ -2593,6 +2593,10 @@ impl ComponentTree {
     /// alike; news about such a node (focus leaving it, an animation
     /// ending) still arrives.
     ///
+    /// So is a click, or an action of assistive technology, at a node that the
+    /// window does not show: of a component that is asked for and left out. Its
+    /// commands still count, as they are its own and not the button's.
+    ///
     /// Input-method composition is made whole here, for every host alike
     /// ([`crate::Composition`]'s contract): one event may reach components as
     /// several, or as none.
@@ -2611,7 +2615,7 @@ impl ComponentTree {
         }
         let routed = event.target().map(|target| self.route(target));
         if let Some(Some((_, global, _))) = routed {
-            if acts_on_target(&event) && self.is_inert(global) {
+            if self.is_refused(&event, global) {
                 self.say_refused(global, &event);
                 return false;
             }
@@ -2655,8 +2659,8 @@ impl ComponentTree {
         handled || had_messages
     }
 
-    /// In a development run, says that `event` was refused at the disabled
-    /// or hidden node `global`: the first time for each node. What was typed
+    /// In a development run, says that `event` was refused at the node `global`,
+    /// which is disabled, hidden or not shown: the first time for each node. What was typed
     /// or chosen stays out of the line.
     fn say_refused(&mut self, global: NodeId, event: &Event) {
         if !crate::dev::is_dev() || !self.refused_at.insert(global) {
@@ -2665,7 +2669,7 @@ impl ComponentTree {
         let node = global.local_key().unwrap_or_else(|| crate::wire::key_of(global));
         crate::log::error(&format!(
             "rustnative-core: {} at `{node}` reached nobody: the node, or what it lies in, is \
-             disabled or hidden (said once for each node)",
+             disabled or hidden, or the window does not show it (said once for each node)",
             crate::inspect::event_name(event)
         ));
     }
@@ -2692,10 +2696,14 @@ impl ComponentTree {
     /// [`Self::placed_output`] of a component that sits where `above` says.
     fn output_at(&self, id: ComponentId, above: Option<&Above>) -> Option<&Node> {
         let own = self.components.get(&id)?.view.as_deref()?;
-        let placed = above.and_then(|above| {
-            node_at(self.components.get(&ComponentId::ROOT)?.view.as_deref()?, &above.path)
-        });
-        Some(placed.filter(|placed| placed.id() == own.id()).unwrap_or(own))
+        Some(self.standing_at(own, above).unwrap_or(own))
+    }
+
+    /// What stands in the window where `above` says, if that is `own`, a
+    /// component's output.
+    fn standing_at(&self, own: &Node, above: Option<&Above>) -> Option<&Node> {
+        let window = self.components.get(&ComponentId::ROOT)?.view.as_deref()?;
+        node_at(window, &above?.path).filter(|placed| placed.id() == own.id())
     }
 
     /// Where component `id`'s output sits, as recorded the last time. One that
@@ -2740,6 +2748,28 @@ impl ComponentTree {
             node = &node.child_nodes()[index];
         }
         Some(node)
+    }
+
+    /// Whether `event`, something a person does at the node `global`, is not taken
+    /// there: that is inert, or it is a press, and the window does not show the node.
+    /// Only a press is asked that. The last text of a field, a last value and the end
+    /// of a press that had begun were done before the node went, and come after it.
+    fn is_refused(&self, event: &Event, global: NodeId) -> bool {
+        let is_press = matches!(event, Event::Click { .. } | Event::AccessibilityAction { .. });
+        acts_on_target(event) && (self.is_inert(global) || (is_press && !self.is_in_window(global)))
+    }
+
+    /// Whether the window shows the node `global`, which is not inert. So it is in
+    /// its component's output, and there is nothing to look for where that output
+    /// stands in the window. Else it may have been taken out of it, and somebody
+    /// shows it alone: only then the window is searched.
+    fn is_in_window(&self, global: NodeId) -> bool {
+        let stands = self.node_owners.get(&global).is_some_and(|(owner, _)| {
+            let own = self.components.get(owner).and_then(|entry| entry.view.as_deref());
+            own.is_some_and(|own| self.standing_at(own, self.above_of(*owner)).is_some())
+        });
+        let in_window = |root| path_to(root, global).is_some();
+        stands || self.root_view.as_ref().is_some_and(in_window)
     }
 
     /// Whether the rendered node `global` is disabled or hidden, itself or

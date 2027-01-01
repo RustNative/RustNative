@@ -67,6 +67,17 @@ confirms is disabled, Enter does nothing, in the dialog or under it. In a
 WebAssembly subtree no command's key works yet, nor do Enter and Escape in a
 `Dialog`: there its buttons answer it.
 
+A dialog that pays, sends or deletes turns its command off once it has done so:
+
+```rust
+context.command(Command::new(PAY, "Pay").shortcut(PAY_KEY).enabled(!self.paid));
+```
+
+To leave the dialog out of the page is not enough. Its button takes no press then.
+But as long as the page asks for the dialog (`context.child`), its commands are
+there: the shortcut, a menu and the command palette still pay. A dialog that the
+page does not ask for any more is gone with its commands.
+
 A key pressed while a drop-down's list, a calendar or a field's own menu is open
 is that one's alone, on Windows, GTK, Android and in a terminal: Escape closes the list and not the dialog
 under it, Enter chooses from it and confirms nothing. The component hears what was

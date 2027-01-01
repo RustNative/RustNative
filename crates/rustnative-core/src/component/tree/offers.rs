@@ -1,7 +1,7 @@
 //! What a node can have sent: the check for an event from another machine
 //! ([`ComponentTree::could_send`]).
 
-use super::{ComponentTree, acts_on_target, changes_value};
+use super::{ComponentTree, changes_value};
 use crate::control::Control;
 use crate::event::Event;
 use crate::input::Composition;
@@ -22,6 +22,7 @@ impl ComponentTree {
     /// - is not in the tree;
     /// - is disabled or hidden, itself or through a container, for what a
     ///   person does there;
+    /// - is not in the window, for a click or an action of assistive technology;
     /// - is of another kind: text comes from a text field, a tick from a
     ///   checkbox, a radio button or a toggle;
     /// - is read-only ([`crate::AccessibilityInfo::read_only`]), for a new
@@ -46,7 +47,7 @@ impl ComponentTree {
         if matches!(event, Event::KeyDown { .. } | Event::KeyUp { .. }) {
             return true;
         }
-        if acts_on_target(event) && self.is_inert(global) {
+        if self.is_refused(event, global) {
             return false;
         }
         let editable = || !self.is_read_only(node);
