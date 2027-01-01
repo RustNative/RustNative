@@ -63,7 +63,12 @@ impl Screen {
         self.output.extend_from_slice(bytes);
         self.emulator.feed(bytes);
         if let Some(path) = &self.notifications_to {
-            std::fs::write(path, self.emulator.notifications().join("\n")).expect("the file");
+            // In one step: a child that reads while it is written once more
+            // finds the list as it was, and not an empty one.
+            let unfinished = path.with_extension("unfinished");
+            std::fs::write(&unfinished, self.emulator.notifications().join("\n"))
+                .expect("the file");
+            std::fs::rename(&unfinished, path).expect("the file");
         }
         self.emulator.take_replies()
     }
