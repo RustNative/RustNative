@@ -114,6 +114,12 @@ thread_local! {
 /// run (`L6-F23`): `ui` is the proof of being there
 /// (`Application::ui_thread`). Register them in `main`, between building the
 /// application and `run`.
+///
+/// A mapper that gives a view a touch listener of its own has to make the view
+/// clickable too (`View.setClickable`), whatever the listener answers: a
+/// virtual list hands the view of a row that nobody can press on to another
+/// row, and a listener alone is not seen, so a finger that is down on the one
+/// row would go on in the other.
 pub fn register_mapper(
     _ui: &UiThread,
     target: MapperTarget,

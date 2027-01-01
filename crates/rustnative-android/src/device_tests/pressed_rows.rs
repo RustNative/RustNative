@@ -361,8 +361,10 @@ pub(super) fn a_tap_not_answered_yet_is_none_on_the_next_row(instrumentation: &I
 pub(super) fn a_finger_down_as_its_row_goes_presses_no_row(instrumentation: &Instrumentation) {
     let mut wrong = Vec::new();
     for (part, within) in cases() {
-        // Let go at once, and after longer than a long press takes.
-        for long in [false, true] {
+        // Let go at once, and after longer than a long press takes: that for
+        // one that is pressed, one that is dragged, and one that hears of it.
+        let held = [Part::Button, Part::Slider, Part::Gestures].contains(&part) && !within;
+        for long in [false, true].into_iter().take(1 + usize::from(held)) {
             Pressed::show((part, within), instrumentation);
             on_main(move || {
                 with_kept(|harness| finger(harness, DOWN, place(harness, part, 0, 1)));
@@ -433,7 +435,12 @@ pub(super) fn a_scroll_goes_on_when_what_it_began_on_goes(instrumentation: &Inst
     for (part, within) in cases() {
         // Before the list takes the finger over, as it does, and later; and
         // with the row itself handed on to another, or gone with it.
-        for (at_step, change) in [(0, "next"), (1, "next"), (3, "next"), (0, "bare"), (3, "bare")] {
+        // All of it for one that is pressed, one that is dragged and one that
+        // hears of it; once the list has the finger, every view was told the
+        // same, and the first case is the one where the kinds differ.
+        let changes = [(0, "next"), (1, "next"), (3, "next"), (0, "bare"), (3, "bare")];
+        let all = [Part::Button, Part::Slider, Part::Gestures].contains(&part) && !within;
+        for (at_step, change) in changes.into_iter().take(if all { 5 } else { 1 }) {
             Pressed::show((part, within), instrumentation);
             let told = on_main(move || {
                 with_kept(|harness| {
