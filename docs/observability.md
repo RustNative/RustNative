@@ -173,12 +173,13 @@ before capture is fully on. Then the process is ended, at once if only the
 dump is missing. If the report itself is not done it aborts, so that Windows'
 own error reporting may leave a trace of the crash, and the end can come
 later, as it is in Windows' hands. Of threads that crash at the same time the
-first one has the dump, and a second one usually its report too. A crash waits
-for a dump already being written, so one beside a dump that is stuck ends
-after ten seconds, not at once. A crash that used the stack up has a report
-without a backtrace and without the tree, and a dump, which has the stack.
-What a process leaves half-written when it ends in the middle is removed at a
-later start, once it is an hour old.
+first one has the dump, and a second one usually its report too, unless it
+used its stack up. A crash waits for a dump already being written, so one
+beside a dump that is stuck ends after ten seconds, not at once. A crash that
+used the stack up is reported by another thread, or after five seconds by
+itself, as too little is left there: its report has no backtrace and no tree,
+and the dump has the stack. What a process leaves half-written when it ends in
+the middle is removed at a later start, once it is an hour old.
 
 Where reports go, and what each host adds:
 

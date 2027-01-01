@@ -36,9 +36,19 @@
 //! the reporting of exceptions on, once it watches: until then, and
 //! where no thread can be had, Windows ends the process as it ends any
 //! other, without a report of ours.
+//!
+//! A thread that used its stack up has a few pages left, and how many of them
+//! Windows needs before it calls anything here depends on the processor, whose
+//! registers it saves there. So that thread only passes its failure on and
+//! waits. Another one, started beforehand too, writes the report and the
+//! dump, on a stack of its own. If there is no report after
+//! `HAND_OVER_TIME`, the thread that failed tries itself: it may hold the lock
+//! the other one waits for. This is for the first crash alone: a second one
+//! that used its stack up has no report.
 
+use std::cell::Cell;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Once, OnceLock, mpsc};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
@@ -78,6 +88,10 @@ pub(crate) fn log(line: &str) {
 /// How long reporting an unhandled exception may take.
 const REPORT_TIME: Duration = Duration::from_secs(10);
 
+/// How long a thread whose stack is used up waits for another one to have
+/// written its report, before it tries itself.
+const HAND_OVER_TIME: Duration = Duration::from_secs(5);
+
 /// How long a thread that panicked waits for its dump.
 const DUMP_TIME: Duration = Duration::from_secs(10);
 
@@ -88,6 +102,8 @@ const REPORTING: u8 = 1;
 /// The report is on disk, and the dump still to come.
 const WRITTEN: u8 = 2;
 const REPORTED: u8 = 3;
+/// The thread whose stack is used up reports itself after all.
+const TAKEN_BACK: u8 = 4;
 
 /// Whether an exception is being reported. The stage and the code are the
 /// first one's alone.
@@ -101,6 +117,20 @@ static CODE: AtomicU32 = AtomicU32::new(STATUS_STACK_BUFFER_OVERRUN.cast_unsigne
 /// before [`on_exception`] can run, which wakes it.
 static WATCHDOG: OnceLock<Thread> = OnceLock::new();
 
+/// The thread that reports for one whose stack is used up. It is set before
+/// [`on_exception`] can run, which wakes it.
+static REPORTER: OnceLock<Thread> = OnceLock::new();
+
+/// What a thread whose stack is used up passes on to it: the exception, and
+/// before that the thread's id.
+static OVERFLOW: AtomicPtr<EXCEPTION_POINTERS> = AtomicPtr::new(std::ptr::null_mut());
+static OVERFLOWED: AtomicU32 = AtomicU32::new(0);
+
+/// The stack of [`REPORTER`]. In a debug build a report and its dump use 18 KiB
+/// of it, and a crash of its own, with a backtrace, twice that. Only what is
+/// used of it costs memory.
+const REPORTER_STACK: usize = 256 * 1024;
+
 /// Done once [`start_watchdog`] was called.
 static STARTED: Once = Once::new();
 
@@ -112,11 +142,18 @@ static WATCHING: AtomicBool = AtomicBool::new(false);
 /// loads).
 const START_TIME: Duration = Duration::from_secs(1);
 
-/// Starts [`watch`], and returns once it watches, or after [`START_TIME`].
+/// Starts [`report_overflow`] and [`watch`], and returns once the second
+/// watches, or after [`START_TIME`].
 fn start_watchdog() {
     let installer = std::thread::current();
-    let started =
-        std::thread::Builder::new().name("crash watchdog".into()).spawn(move || watch(&installer));
+    let reporter = std::thread::Builder::new()
+        .name("crash reporter".into())
+        .stack_size(REPORTER_STACK)
+        .spawn(report_overflow);
+    let started = reporter.and_then(|reporter| {
+        REPORTER.get_or_init(|| reporter.thread().clone());
+        std::thread::Builder::new().name("crash watchdog".into()).spawn(move || watch(&installer))
+    });
     if let Err(error) = started {
         rustnative_core::log::error(&format!(
             "rustnative: only panics are reported, no other crash: no thread to watch over \
@@ -169,12 +206,14 @@ fn watch(installer: &Thread) {
     }
 }
 
-/// Moves reporting to `stage`, allocating nothing.
-fn stage(stage: u8) {
-    STAGE.store(stage, Ordering::Release);
+/// Moves reporting on from `from` to `to`, allocating nothing: not if another
+/// thread has moved it since.
+fn advance(from: u8, to: u8) -> bool {
+    let moved = STAGE.compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire).is_ok();
     if let Some(watchdog) = WATCHDOG.get() {
         watchdog.unpark();
     }
+    moved
 }
 
 /// Turns crash capture on for application `id` at `version`: the portable
@@ -214,7 +253,7 @@ unsafe extern "system" fn on_exception(pointers: *const EXCEPTION_POINTERS) -> i
     // Not called again for what fails in here: Windows ends the process then.
     let first = !REPORTS.swap(true, Ordering::AcqRel);
     if first {
-        stage(REPORTING);
+        advance(RUNNING, REPORTING);
     }
     // SAFETY: Windows passes a valid EXCEPTION_POINTERS to the filter.
     let code = unsafe {
@@ -223,13 +262,17 @@ unsafe extern "system" fn on_exception(pointers: *const EXCEPTION_POINTERS) -> i
             .and_then(|pointers| pointers.ExceptionRecord.as_ref())
             .map_or(0, |record| record.ExceptionCode)
     };
+    let overflow = code == STATUS_STACK_OVERFLOW;
     if !first {
-        write_report(code, None::<fn(&Path) -> bool>);
+        // One that failed again would end the process, and the first's report.
+        if !overflow {
+            write_report(code, None::<fn(&Path) -> bool>);
+        }
         // Once this returns Windows ends the process, and with it the dump of
         // the thread that was first. That one ends the process, or the thread
         // that watches over it does, before this has waited its time; and it
         // may itself wait for the dump that this thread was writing.
-        if !Turn::is_mine() {
+        if !Turn::is_of(current_thread()) {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         }
         return 0;
@@ -237,17 +280,72 @@ unsafe extern "system" fn on_exception(pointers: *const EXCEPTION_POINTERS) -> i
     if code != 0 {
         CODE.store(code.cast_unsigned(), Ordering::Release);
     }
+    let thread = current_thread();
+    if overflow {
+        OVERFLOWED.store(thread, Ordering::Relaxed);
+        OVERFLOW.store(pointers.cast_mut(), Ordering::Release);
+        if let Some(reporter) = REPORTER.get() {
+            reporter.unpark();
+        }
+        // No longer than the thread that watches lets the process live.
+        let started = Instant::now();
+        while STAGE.load(Ordering::Acquire) != REPORTED {
+            // The other one may wait for a lock that this one has: the heap's,
+            // if the stack ended in it. This one can take it again, and there
+            // is no report yet that a second failure would cost.
+            if started.elapsed() >= HAND_OVER_TIME && advance(REPORTING, TAKEN_BACK) {
+                report(code, Crash { thread, pointers }, deadline, TAKEN_BACK);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    } else {
+        report(code, Crash { thread, pointers }, deadline, REPORTING);
+    }
+    0 // EXCEPTION_CONTINUE_SEARCH: let Windows end the process as usual.
+}
+
+/// Waits for a thread to use its stack up, and reports it. It is still there,
+/// and so is what it points to: it waits in [`on_exception`].
+fn report_overflow() {
+    let pointers = loop {
+        let pointers = OVERFLOW.load(Ordering::Acquire);
+        if !pointers.is_null() {
+            break pointers;
+        }
+        std::thread::park();
+    };
+    let crash = Crash { thread: OVERFLOWED.load(Ordering::Relaxed), pointers };
+    report(STATUS_STACK_OVERFLOW, crash, Instant::now() + REPORT_TIME, REPORTING);
+}
+
+/// The thread that failed, which need not be the one that reports it, and how.
+#[derive(Clone, Copy)]
+struct Crash {
+    thread: u32,
+    pointers: *const EXCEPTION_POINTERS,
+}
+
+/// Writes the report of the first crash, and its dump, at stage `from`. Once
+/// that was taken back, whoever had it only ends the report it is at, which is
+/// one too many then. Not part of [`on_exception`], whose own stack is all
+/// that a used-up one has to carry.
+#[inline(never)]
+fn report(code: i32, crash: Crash, deadline: Instant, from: u8) {
+    let at = Cell::new(from);
     write_report(
         code,
         // Asked for once the report is on disk.
         Some(|path: &Path| {
-            stage(WRITTEN);
+            if !advance(from, WRITTEN) {
+                return false;
+            }
+            at.set(WRITTEN);
             // A panic's dump may be under way, which ends with the process.
-            Turn::wait(deadline).is_some_and(|_turn| write_dump(path, Some(pointers)))
+            Turn::wait(deadline, crash.thread).is_some_and(|_turn| write_dump(path, Some(crash)))
         }),
     );
-    stage(REPORTED);
-    0 // EXCEPTION_CONTINUE_SEARCH: let Windows end the process as usual.
+    advance(at.get(), REPORTED);
 }
 
 fn write_report(code: i32, dump: Option<impl FnOnce(&Path) -> bool>) {
@@ -275,19 +373,19 @@ impl Turn {
     }
 
     /// Waits for it until `deadline`, as the one before may be stuck or gone;
-    /// not at all on the thread that has it.
-    fn wait(deadline: Instant) -> Option<Self> {
+    /// not at all when `thread` has it, which failed and waits itself.
+    fn wait(deadline: Instant, thread: u32) -> Option<Self> {
         loop {
             let turn = Self::take();
-            if turn.is_some() || Self::is_mine() || Instant::now() >= deadline {
+            if turn.is_some() || Self::is_of(thread) || Instant::now() >= deadline {
                 return turn;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
     }
 
-    fn is_mine() -> bool {
-        DUMPING.load(Ordering::Acquire) == current_thread()
+    fn is_of(thread: u32) -> bool {
+        DUMPING.load(Ordering::Acquire) == thread
     }
 }
 
@@ -303,7 +401,8 @@ impl Drop for Turn {
 /// this one's end would be that dump's end too, so there it waits.
 fn dump_panic(path: &Path) -> bool {
     let deadline = Instant::now() + DUMP_TIME;
-    let turn = if cfg!(panic = "abort") { Turn::wait(deadline) } else { Turn::take() };
+    let turn =
+        if cfg!(panic = "abort") { Turn::wait(deadline, current_thread()) } else { Turn::take() };
     let Some(turn) = turn else { return false };
     let (done, written) = mpsc::sync_channel(1);
     let to = path.to_owned();
@@ -344,7 +443,7 @@ unsafe extern "system" fn is_a_snapshot(
 
 /// Writes a dump of this process at `path`, from a snapshot: none where
 /// Windows gives no snapshot, as it may refuse one more process to a job.
-fn write_dump(path: &Path, pointers: Option<*const EXCEPTION_POINTERS>) -> bool {
+fn write_dump(path: &Path, crash: Option<Crash>) -> bool {
     use std::os::windows::ffi::OsStrExt;
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     // SAFETY: `wide` is a NUL-terminated path alive for the call.
@@ -362,9 +461,9 @@ fn write_dump(path: &Path, pointers: Option<*const EXCEPTION_POINTERS>) -> bool 
     if file == INVALID_HANDLE_VALUE {
         return false;
     }
-    let information = pointers.map(|pointers| MINIDUMP_EXCEPTION_INFORMATION {
-        ThreadId: current_thread(),
-        ExceptionPointers: pointers.cast_mut(),
+    let information = crash.map(|crash| MINIDUMP_EXCEPTION_INFORMATION {
+        ThreadId: crash.thread,
+        ExceptionPointers: crash.pointers.cast_mut(),
         ClientPointers: 0,
     });
     let callback = MINIDUMP_CALLBACK_INFORMATION {
@@ -416,6 +515,9 @@ mod tests {
         JOBOBJECT_BASIC_LIMIT_INFORMATION, JobObjectBasicLimitInformation, SetInformationJobObject,
     };
     use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapLock, HeapUnlock};
+    use windows_sys::Win32::System::Threading::{
+        CreateThread, INFINITE, SetThreadStackGuarantee, WaitForSingleObject,
+    };
 
     use super::*;
 
@@ -612,6 +714,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         };
         let lived = started.elapsed();
+        // Seen if a test fails, also one that finds no report.
+        eprintln!("{name} {case}: {ended:?} after {lived:?}");
         let folder = directory_in(&appdata, APP_ID).unwrap();
         let reports = reports(&folder);
         let count = reports.len();
@@ -627,14 +731,26 @@ mod tests {
         if depth == u64::MAX { 0 } else { use_the_stack_up(depth + 1) + room[3] }
     }
 
+    fn said() -> std::path::PathBuf {
+        let appdata = std::env::var("LOCALAPPDATA").unwrap();
+        directory_in(Path::new(&appdata), APP_ID).unwrap().join("said")
+    }
+
+    /// A thread that is not Rust's, which keeps 20 KiB of its own threads'
+    /// stacks for a crash: of this one's less is left than a report takes.
+    unsafe extern "system" fn uses_its_stack_up(_: *mut std::ffi::c_void) -> u32 {
+        std::fs::write(said(), current_thread().to_string()).unwrap();
+        std::hint::black_box(use_the_stack_up(0));
+        0
+    }
+
     #[test]
     fn child_has_its_dump_held_up() {
         let Ok(case) = std::env::var(CHILD) else { return };
         // SAFETY: a setting of this process: Windows reports it to nobody.
         unsafe { SetErrorMode(SEM_NOGPFAULTERRORBOX) };
         install(APP_ID, "1.0.0");
-        let appdata = std::env::var("LOCALAPPDATA").unwrap();
-        let said = directory_in(Path::new(&appdata), APP_ID).unwrap().join("said");
+        let said = said();
         let (crash, held) = case.split_once(' ').unwrap();
         if crash == "stuck" {
             AT_DUMP.store(STUCK, Ordering::Release);
@@ -674,9 +790,30 @@ mod tests {
             "stuck" => AT_DUMP.store(STUCK, Ordering::Release),
             "heap" => hold_when_wanted(HEAP),
             "loader" => hold_when_wanted(LOADER),
+            "foreign" => {}
+            // A stack can end in the allocator. What is kept of this one is
+            // enough for a report on every processor.
+            "locked" => {
+                let mut kept = 64 * 1024;
+                // SAFETY: a number that outlives the call, and the process's
+                // own heap, locked for good by this thread, on purpose.
+                unsafe {
+                    SetThreadStackGuarantee(&raw mut kept);
+                    HeapLock(GetProcessHeap());
+                }
+            }
             _ => allow_no_other_process(),
         }
         assert_ne!(crash, "panic", "on purpose");
+        if held == "foreign" {
+            // SAFETY: a thread without an argument, which ends the process.
+            unsafe {
+                let own = Some(uses_its_stack_up as _);
+                let (security, argument) = (std::ptr::null(), std::ptr::null());
+                let thread = CreateThread(security, 0, own, argument, 0, std::ptr::null_mut());
+                WaitForSingleObject(thread, INFINITE);
+            }
+        }
         let thread = current_thread();
         std::fs::write(&said, thread.to_string()).unwrap();
         if crash == "overflow" {
@@ -752,16 +889,18 @@ mod tests {
         assert!(crashes.contains(&Some((thread, code))), "{crashes:?}, not {thread}");
     }
 
-    // The backtrace needs more stack than was left: neither report nor dump.
+    // The report needs more stack than may be left: neither report nor dump.
     #[test]
     fn a_stack_used_up_leaves_a_report_and_a_dump() {
-        let (status, lived, ()) =
-            crash_child("child_has_its_dump_held_up", "overflow deep", |folder, reports| {
-                assert_dumped(folder, &reports, 1, STATUS_STACK_OVERFLOW);
-                assert!(reports[0].backtrace.contains("the stack was used up"));
-                assert_eq!(reports[0].tree, None);
-            });
-        assert_eq!(status.code(), Some(STATUS_STACK_OVERFLOW), "after {lived:?}");
+        for case in ["overflow deep", "overflow foreign", "overflow locked"] {
+            let (status, lived, ()) =
+                crash_child("child_has_its_dump_held_up", case, |folder, reports| {
+                    assert_dumped(folder, &reports, 1, STATUS_STACK_OVERFLOW);
+                    assert!(reports[0].backtrace.contains("the stack was used up"), "{case}");
+                    assert_eq!(reports[0].tree, None, "{case}");
+                });
+            assert_eq!(status.code(), Some(STATUS_STACK_OVERFLOW), "{case}, after {lived:?}");
+        }
     }
 
     // It ended the process, and the first one's dump was half-written. After a
@@ -780,10 +919,11 @@ mod tests {
     }
 
     // Nobody waits for a dump that waits for them: a crash's is not reported
-    // again, and a panic's is a crash of its own.
+    // again, and a panic's is a crash of its own, as is one written for a
+    // thread whose stack is used up.
     #[test]
     fn a_dump_that_crashes_leaves_the_report() {
-        for (case, expected) in [("fault again", 1), ("panic again", 2)] {
+        for (case, expected) in [("fault again", 1), ("panic again", 2), ("overflow again", 2)] {
             let (status, lived, ()) =
                 crash_child("child_has_its_dump_held_up", case, |_, reports| {
                     assert_eq!(reports.len(), expected, "{case}: {reports:#?}");
@@ -797,13 +937,22 @@ mod tests {
     // It was aborted, and then Windows held it for a report of its own.
     #[test]
     fn a_crash_whose_dump_is_stuck_ends_with_its_own_code_once_it_is_reported() {
-        let (status, lived, ()) =
-            crash_child("child_has_its_dump_held_up", "fault stuck", |_, reports| {
-                assert_eq!(reports.len(), 1, "{reports:#?}");
-                assert_eq!(reports[0].dump, None);
-            });
-        assert_eq!(status.code(), Some(STATUS_ACCESS_VIOLATION), "after {lived:?}");
-        assert!(lived >= REPORT_TIME, "the dump was not stuck: {lived:?}");
+        std::thread::scope(|scope| {
+            for (case, code) in [
+                ("fault stuck", STATUS_ACCESS_VIOLATION),
+                ("overflow stuck", STATUS_STACK_OVERFLOW),
+            ] {
+                scope.spawn(move || {
+                    let (status, lived, ()) =
+                        crash_child("child_has_its_dump_held_up", case, |_, reports| {
+                            assert_eq!(reports.len(), 1, "{case}: {reports:#?}");
+                            assert_eq!(reports[0].dump, None, "{case}");
+                        });
+                    assert_eq!(status.code(), Some(code), "{case}, after {lived:?}");
+                    assert!(lived >= REPORT_TIME, "{case}: the dump was not stuck: {lived:?}");
+                });
+            }
+        });
     }
 
     // A panic may be one the application lives on after, and a crash after it
