@@ -283,8 +283,8 @@ jobs:
       RUSTDOCFLAGS: -Zsanitizer=address
       # Off: it moves locals to the heap, and the core measures the stack a
       # render has used by their addresses (`component/tree.rs`).
-      # 120 frames: with the usual thirty most stacks of the terminal's tests
-      # end before the test's name, which `tests.supp` looks for.
+      # 120 frames: `tests.supp` looks for the name of a test, and the usual
+      # thirty can end before it.
       ASAN_OPTIONS: detect_leaks=1:detect_stack_use_after_return=0:malloc_context_size=120
       LSAN_OPTIONS: suppressions=${{ github.workspace }}/tools/sanitizers/tests.supp
     steps:
