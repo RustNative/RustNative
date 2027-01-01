@@ -16,6 +16,45 @@ use crate::Error;
 /// message loop runs — see `native::context`'s module documentation for why
 /// that lifetime relationship is what makes the backend's raw-pointer
 /// bookkeeping sound.
+///
+/// # More than one run
+///
+/// Give each run in a process a thread of its own, which ends with it:
+///
+/// ```no_run
+/// use rustnative_core::{Application, Platform, Size, Window};
+/// use rustnative_windows::WindowsPlatform;
+/// # use rustnative_core::{Component, Event, Node};
+/// # struct Hello;
+/// # impl Component for Hello {
+/// #     type Props = ();
+/// #     type Message = ();
+/// #     fn new((): ()) -> Self { Self }
+/// #     fn props(&self) -> &() { &() }
+/// #     fn set_props(&mut self, (): ()) {}
+/// #     fn view(&self) -> Node { Node::label("hello", "Hello") }
+/// #     fn update(&mut self, _: Event) {}
+/// # }
+///
+/// for title in ["First", "Second"] {
+///     let run = std::thread::spawn(move || {
+///         let application = Application::new(Hello, Window::new(title, Size::new(320, 200)));
+///         WindowsPlatform::new().run(application).map_err(|error| error.to_string())
+///     });
+///     run.join().map_err(|_| "the run's thread panicked".to_owned())??;
+/// }
+/// # Ok::<(), String>(())
+/// ```
+///
+/// On a thread that had a run before, the controls can have no names, values
+/// or actions for a screen reader but those that Windows itself knows: COM
+/// goes with a run, and where a question of the screen reader's waits just
+/// then, Windows refuses what we say of every later window of that thread.
+/// The error log says so, once in a run. It is the same for the guests of
+/// [`Self::embed`] and [`Self::with_external`]; a host that has entered COM
+/// itself (`OleInitialize`) before the first and leaves it after the last does
+/// not meet it, but has to go on handling the thread's messages in between: a
+/// screen reader that asks then waits until it does.
 #[derive(Debug, Default, Clone)]
 pub struct WindowsPlatform {
     app_id: Option<String>,

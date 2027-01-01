@@ -74,6 +74,18 @@ WindowsPlatform::new().embed(host, &mut application, |root| {
 (The same loop, compiled, is the doctest in
 `crates/rustnative-windows/src/native/embed.rs`.)
 
+A host that has one guest after another on a thread enters COM there itself for
+all its life, here or in guest-runtime mode below: call `OleInitialize` before
+the first, and `OleUninitialize` once the last has gone, and go on handling the
+thread's messages in between, as a screen reader that asks then waits until you
+do. Without it COM goes with
+a guest, or with the host's last window. If a screen reader has a question
+waiting just then, every control of the guests that follow on that thread can say
+only what Windows itself knows of it, without our names, values and actions; the
+error log says so. Guests that each have a thread of their own, which ends with
+them, do not meet it, nor does a `run` that has one (`WindowsPlatform`'s
+documentation shows it).
+
 The host's loop runs inside the closure, which is lent the `EmbeddedRoot`;
 when it returns, the framework's windows are destroyed, and nothing of the
 host's. `close()`, on the root and on the `ExternalLoop` of guest-runtime mode
