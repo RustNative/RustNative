@@ -1146,7 +1146,7 @@ jobs:
     # `tools/gate/changed.sh`). Non-blocking for two weeks.
     name: coverage of changed lines (ubuntu)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     continue-on-error: true
     env:
       # As in `test-linux`: a test that was skipped covers nothing.

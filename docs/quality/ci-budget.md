@@ -35,12 +35,12 @@ first run's figure. A job's `timeout-minutes` caps it whatever the estimate says
 
 | Job | Minutes | Source |
 | --- | --- | --- |
-| build + test (windows), in two parts | 41.0, 38.2 | measured: run 53026212630 (2026-12-31), the command, web and server crates first; of the tests' steps 35.4 and 27.5, of the interactive ones 3.9 and 5.0. In one job it took 74.2 and 76.4 (runs 52991045952 and 53008590741) |
-| build + test (ubuntu) | 32.5–41.5 | measured |
+| build + test (windows), in two parts | 41.0, 38.2 | measured: run 53026212630 (2026-12-31), the command, web and server crates first; of the tests' steps 35.4 and 27.5, of the interactive ones 3.9 and 5.0. In one job it took 74.2 and 76.4 (runs 52991045952 and 53008590741). Run 53085036594 (2027-01-01) took longer, 33.4 and 51.1 |
+| build + test (ubuntu) | 32.5–47.5 | measured: the longest in run 53085036594 (2027-01-01), which went on past a red test; 40.9 of it the tests |
 | Android backend (emulator, API 35) | 23.8 | measured |
 | Android backend (emulator, API 26) | 11.8 | measured |
 | mutants on changed lines (11 parts, 8 at a time) | 0–120 | depends on the diff, which is that of all the commits pushed; the longest part took 21.7. Estimate: a minute a mutant without the browser tests, against the three measured with them (575 mutants, 2026-12-30). A part stops at 100 and says how many it did not reach: then divide its set into more |
-| coverage | 14.6–40.8 | measured: the first with a red test, the second in run 52991045952 |
+| coverage | 14.6–40.9 | measured: the first stopped at a red test, which it no longer does; the second in run 53085036594, 39.5 of it the tests. Its limit is 60, where it was 45: a run that the clock ends has no figure |
 | Windows cross + Wine | 13.1 | measured |
 | browser runtime in Safari, in Firefox (2 jobs, U41) | 12.1, 4.3 | measured |
 | Linux backend (Fedora, Ubuntu, Arch, Weston) | 10.6, 9.6, 7.7, 6.4 | measured |
@@ -50,7 +50,7 @@ first run's figure. A job's `timeout-minutes` caps it whatever the estimate says
 | deployment exports (U47) | 5.1 | measured |
 | fuzz smoke (20 legs, U23) | up to 4.9 | measured |
 | claimed targets (3 legs) | up to 4.8 | measured |
-| the core's tests without `threads` and `os-random`, a step of `headless` | 1.3 | measured on an Apple M6 (2027-01-01) from an empty build folder: 25 s to build, 52 s to run; no runner has run it yet |
+| the core's tests without `threads` and `os-random`, a step of `headless` | 1.7 | measured: run 53085036594 (2027-01-01) |
 | every other job | under 6 | measured |
 | public API snapshots (U26) | 3.4 | measured: run 52991045952 (2026-12-31) |
 
