@@ -1660,8 +1660,12 @@ impl Mutations {
             self.alone.store(alone, Ordering::SeqCst);
             claim(&mut self.queue, &key, &process.id, now);
         }
+        // One that another process sends is the front even without a handler
+        // here, as after a rename: it is `unhandled` then, and not held up.
         let waits = self.front(&self.queue, &held, now).is_some_and(|front| {
-            self.is_tried(&front.mutation) && self.holds(&held, &front.mutation.key)
+            self.is_tried(&front.mutation)
+                && self.holds(&held, &front.mutation.key)
+                && self.has_handler(&front.mutation)
         });
         done.passed = !waits && self.tried.take().is_some();
         if saved {

@@ -535,7 +535,11 @@ impl Cache {
     /// ([`Self::waiting`]), when sending it has failed: the ones after it
     /// wait. `None` again once it has left the queue: accepted, rejected,
     /// expired, [discarded](QueryClient::discard), or sent by another
-    /// process.
+    /// process. So it is, too, once another process has made it one of a kind
+    /// without a handler here ([`QueryClient::rename_mutation`]). It is
+    /// one of [`QueryClient::unhandled_mutations`] then, and if its handler is
+    /// registered here later, it is sent at once, without the delay that had
+    /// grown.
     ///
     /// It is as of the last look at the queue. While no window uses the
     /// client, registering a handler is not one: until a window uses it again,

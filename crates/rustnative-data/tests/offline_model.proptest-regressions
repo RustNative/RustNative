@@ -9,3 +9,4 @@ cc cb29dde72260b77d711f36d032f42db7a494fad2070e311d4361d760ecd8d95b # shrinks to
 cc b42a0face06a0ff365cab82515a60c6754da324797076ae85e66483c990b92a9 # shrinks to ops = [MutateLate(0, false, None), Mutate(1, Fine), MutateLate(0, true, None), MutateLate(1, false, Some(2)), MutateLate(0, false, Some(2))]
 cc ca1d5d2bf2fc4c6523adbd01adb5ff95f84e2594e017166d7b23e61bef27b1bc # shrinks to ops = [MutateLate(0, true, Some(1)), MutateLate(1, false, Some(2)), Network(Down), Settle, Close(0), Register(1)]
 cc 69abfc3ca4571159f1d713e5a50ce7c2cdae212d013feb554edb197efcf5de62 # shrinks to ops = [MutateLate(0, true, Some(2)), MutateLate(0, false, Some(2)), Network(Down), MutateLate(0, false, Some(1)), Mutate(1, Fine), Register(1), Settle]
+cc 076841badfff2147fd72951adc6860cf8eb5776f8e7ce53ef63fea541a3a1ab9 # shrinks to ops = [MutateLate(0, true, None), Network(Hangs), Register(0), Settle, MutateLate(0, false, None), Wait(3600), Rename(1)]

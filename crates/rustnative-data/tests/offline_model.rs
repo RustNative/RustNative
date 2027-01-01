@@ -1009,6 +1009,21 @@ fn what_waits_for_a_change_another_client_sends_is_not_the_one_held_up() {
 }
 
 #[test]
+fn what_another_process_renamed_and_sends_is_not_held_up_here() {
+    // Found by a long random run: the first was tried here, then the other
+    // process makes it one of a kind that has no handler here, and sends it.
+    crash_everywhere(&[
+        Op::MutateLate(0, true, None),
+        Op::Network(Network::Hangs),
+        Op::Register(0),
+        Op::Settle,
+        Op::MutateLate(0, false, None),
+        Op::Wait(HOUR),
+        Op::Rename(1),
+    ]);
+}
+
+#[test]
 fn a_mutation_being_sent_when_the_application_ends_is_not_lost() {
     // L8.5: made online, it was in memory alone until it was answered.
     crash_everywhere(&[Op::Mutate(0, Kind::Fine), Op::Settle]);
