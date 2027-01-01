@@ -289,8 +289,9 @@ pub fn installed() -> bool {
 /// `writer` writes one at the path it is handed and says whether it did.
 /// The report is on disk by then, and names the dump once that is whole;
 /// what `writer` leaves at the path when it did not write one is removed.
-/// It runs in the panic hook, so the thread that panicked waits for it. The
-/// first call wins.
+/// It runs where the report is written, and that thread waits for it: the one
+/// that panicked, in the panic hook, or for a task's panic the one that hears
+/// of it. The first call wins.
 pub fn set_dump_writer(writer: fn(&Path) -> bool) {
     #[expect(
         clippy::let_underscore_must_use,
@@ -399,6 +400,18 @@ pub fn write_report(message: &str, dump: Option<impl FnOnce(&Path) -> bool>) -> 
     SETTINGS.get()?.write(message, false, dump, None, last_tree)
 }
 
+/// [`write_report`] for a thread whose stack is used up: without what needs
+/// one, the backtrace and the tree. It would fail again there, and leave
+/// neither report nor dump.
+#[doc(hidden)]
+pub fn write_report_without_stack(
+    message: &str,
+    dump: Option<impl FnOnce(&Path) -> bool>,
+) -> Option<PathBuf> {
+    let none = "none: the stack was used up. A dump beside this report has the stack.";
+    SETTINGS.get()?.write(message, false, dump, Some(none.to_owned()), || None)
+}
+
 /// Writes the report the hook prepared for a deferred panic whose payload
 /// says `payload` — a task's, delivered to its component — now that its
 /// receiver knows whether it is `contained`: a boundary or the backend's
@@ -500,7 +513,7 @@ impl Capture {
                 let whole = path.with_extension("dmp");
                 report.dump = Some(whole.display().to_string());
                 let named =
-                    std::fs::rename(&unfinished, &whole).and_then(|()| replace(&path, &report));
+                    crate::fs::rename(&unfinished, &whole).and_then(|()| replace(&path, &report));
                 if let Err(error) = named {
                     remove_if_present(&whole).unwrap_or_default();
                     crate::log::error(&format!(
@@ -523,7 +536,7 @@ const UNFINISHED_DUMP: &str = "dmp.tmp";
 /// that one of the two is always whole.
 fn replace(path: &Path, report: &CrashReport) -> std::io::Result<()> {
     let whole = path.with_extension(UNFINISHED_REPORT);
-    let placed = write_new(&whole, report).and_then(|()| std::fs::rename(&whole, path));
+    let placed = write_new(&whole, report).and_then(|()| crate::fs::rename(&whole, path));
     if placed.is_err() {
         remove_if_present(&whole).unwrap_or_default();
     }
@@ -564,8 +577,9 @@ fn prune(directory: &Path, keep: usize) -> usize {
         match remove_if_present(report) {
             Ok(()) => {
                 left -= 1;
-                // Left by a process that ended in the middle of a report.
-                for unfinished in [UNFINISHED_REPORT, UNFINISHED_DUMP] {
+                // Left by a process that ended in the middle of a report;
+                // `part` by one of an older version.
+                for unfinished in [UNFINISHED_REPORT, UNFINISHED_DUMP, "part"] {
                     remove_if_present(&report.with_extension(unfinished)).unwrap_or_default();
                 }
                 if let Err(error) = remove_if_present(&report.with_extension("dmp")) {
@@ -795,12 +809,40 @@ mod tests {
         std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
     }
 
+    // Windows renames no file that somebody has open and does not share the
+    // deletion of: the whole dump was given up.
+    #[cfg(windows)]
+    #[test]
+    fn a_scanner_that_opens_a_finished_dump_does_not_cost_it() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let folder = scratch("scanned");
+        let capture = Capture::new(folder.clone(), "1");
+        let scanned = |unfinished: &Path| {
+            std::fs::write(unfinished, "a dump").unwrap();
+            let scan = |path: &Path| {
+                std::fs::OpenOptions::new().read(true).share_mode(1).open(path).unwrap()
+            };
+            let open =
+                [scan(unfinished), scan(&unfinished.with_extension("").with_extension("json"))];
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(30));
+                drop(open);
+            });
+            true
+        };
+        capture.write("fatal", false, Some(scanned), None, no_tree).unwrap();
+        let dump = reports(&folder).remove(0).dump.expect("the dump is kept");
+        assert_eq!(std::fs::read(dump).unwrap(), b"a dump");
+        assert_eq!(extensions(&folder), ["dmp", "json"]);
+        std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    }
+
     // What a process leaves that ends while it writes a dump.
     #[test]
     fn half_a_dump_goes_with_its_report() {
         let folder = scratch("half");
         std::fs::create_dir_all(&folder).unwrap();
-        for name in ["0000000001-1-0.json", "0000000001-1-0.dmp.tmp", "0000000002-1-0.json"] {
+        for name in ["1-1-0.json", "1-1-0.dmp.tmp", "1-1-0.part", "2-1-0.json"] {
             std::fs::write(folder.join(name), "{}").unwrap();
         }
         assert_eq!(prune(&folder, 1), 0);

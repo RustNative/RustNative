@@ -18,17 +18,19 @@
 //! libraries then, and waits without end when one of those threads holds the
 //! loader's lock or the heap's. The report is on disk before the dump is
 //! begun. A panic's dump is written on a thread of its own, and the thread
-//! that panicked waits for it, [`DUMP_TIME`] at most: then it goes on, with a
-//! report and no dump.
+//! that reports the panic waits for it, [`DUMP_TIME`] at most: then it goes on,
+//! with a report and no dump.
 //!
 //! An unhandled exception is reported from inside the process that failed,
 //! which may be unable to finish: the failure may have come while a lock the
 //! report needs was held (the heap's, for one). A thread started beforehand
 //! ends the process after `REPORT_TIME` if it has not, so such a crash
 //! costs its report, or the dump alone, and not a window that never closes.
-//! With the report on disk it ends the process itself, with the exception's
-//! code. Without one it aborts, so that Windows may write its own report, the
-//! only trace then: the end is in Windows' hands and may come later.
+//! When the report is done but for the dump it ends the process itself, with
+//! the exception's code. Before, it aborts, so that Windows may write its own
+//! report, which may be the only trace: the end is in Windows' hands then, and
+//! may come later. A second thread that fails meanwhile writes its report,
+//! without a dump, and waits for the first to end the process.
 //! Nothing here stops that thread, and it writes no dump itself, so the limit
 //! holds while a panic's dump is being written, or is stuck. It also turns
 //! the reporting of exceptions on, once it watches: until then, and
@@ -46,6 +48,7 @@ pub use rustnative_core::crash::{
 };
 use windows_sys::Win32::Foundation::{
     GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, S_FALSE, STATUS_STACK_BUFFER_OVERRUN,
+    STATUS_STACK_OVERFLOW,
 };
 use windows_sys::Win32::Storage::FileSystem::{CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL};
 use windows_sys::Win32::System::Diagnostics::Debug::{
@@ -85,6 +88,10 @@ const REPORTING: u8 = 1;
 /// The report is on disk, and the dump still to come.
 const WRITTEN: u8 = 2;
 const REPORTED: u8 = 3;
+
+/// Whether an exception is being reported. The stage and the code are the
+/// first one's alone.
+static REPORTS: AtomicBool = AtomicBool::new(false);
 
 /// What the process ends with when its dump is not finished in time: the
 /// exception's code, or what an abort ends with for one without.
@@ -203,7 +210,12 @@ fn report_exceptions() {
 }
 
 unsafe extern "system" fn on_exception(pointers: *const EXCEPTION_POINTERS) -> i32 {
-    stage(REPORTING);
+    let deadline = Instant::now() + REPORT_TIME;
+    // Not called again for what fails in here: Windows ends the process then.
+    let first = !REPORTS.swap(true, Ordering::AcqRel);
+    if first {
+        stage(REPORTING);
+    }
     // SAFETY: Windows passes a valid EXCEPTION_POINTERS to the filter.
     let code = unsafe {
         pointers
@@ -211,56 +223,100 @@ unsafe extern "system" fn on_exception(pointers: *const EXCEPTION_POINTERS) -> i
             .and_then(|pointers| pointers.ExceptionRecord.as_ref())
             .map_or(0, |record| record.ExceptionCode)
     };
+    if !first {
+        write_report(code, None::<fn(&Path) -> bool>);
+        // Once this returns Windows ends the process, and with it the dump of
+        // the thread that was first. That one ends the process, or the thread
+        // that watches over it does, before this has waited its time; and it
+        // may itself wait for the dump that this thread was writing.
+        if !Turn::is_mine() {
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        }
+        return 0;
+    }
     if code != 0 {
         CODE.store(code.cast_unsigned(), Ordering::Release);
     }
-    let _ = rustnative_core::crash::write_report(
-        &format!("unhandled exception 0x{code:08X}"),
+    write_report(
+        code,
         // Asked for once the report is on disk.
         Some(|path: &Path| {
             stage(WRITTEN);
-            Turn::take().is_some_and(|_turn| write_dump(path, Some(pointers)))
+            // A panic's dump may be under way, which ends with the process.
+            Turn::wait(deadline).is_some_and(|_turn| write_dump(path, Some(pointers)))
         }),
     );
     stage(REPORTED);
     0 // EXCEPTION_CONTINUE_SEARCH: let Windows end the process as usual.
 }
 
-/// Whether a dump is being written.
-static DUMPING: AtomicBool = AtomicBool::new(false);
+fn write_report(code: i32, dump: Option<impl FnOnce(&Path) -> bool>) {
+    let message = format!("unhandled exception 0x{code:08X}");
+    let _ = if code == STATUS_STACK_OVERFLOW {
+        rustnative_core::crash::write_report_without_stack(&message, dump)
+    } else {
+        rustnative_core::crash::write_report(&message, dump)
+    };
+}
+
+/// The thread that writes a dump now, 0 for none.
+static DUMPING: AtomicU32 = AtomicU32::new(0);
 
 /// The right to write a dump, which one thread at a time has: Windows'
-/// library for it takes no two callers. Who comes meanwhile does not wait,
-/// for the one before may be stuck.
+/// library for it takes no two callers.
 struct Turn;
 
 impl Turn {
     fn take() -> Option<Self> {
+        let thread = current_thread();
+        let free = DUMPING.compare_exchange(0, thread, Ordering::AcqRel, Ordering::Acquire);
         // Made only if it is free: one that is dropped here gives it back.
-        if DUMPING.swap(true, Ordering::AcqRel) { None } else { Some(Self) }
+        if free.is_ok() { Some(Self) } else { None }
+    }
+
+    /// Waits for it until `deadline`, as the one before may be stuck or gone;
+    /// not at all on the thread that has it.
+    fn wait(deadline: Instant) -> Option<Self> {
+        loop {
+            let turn = Self::take();
+            if turn.is_some() || Self::is_mine() || Instant::now() >= deadline {
+                return turn;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn is_mine() -> bool {
+        DUMPING.load(Ordering::Acquire) == current_thread()
     }
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        DUMPING.store(false, Ordering::Release);
+        DUMPING.store(0, Ordering::Release);
     }
 }
 
 /// Writes a panic's dump on a thread of its own and waits for it, no longer
-/// than [`DUMP_TIME`]: the application may live on after the panic.
+/// than [`DUMP_TIME`]: the application may live on after the panic. While
+/// another dump is written there is none, and no wait; where a panic aborts,
+/// this one's end would be that dump's end too, so there it waits.
 fn dump_panic(path: &Path) -> bool {
-    let Some(turn) = Turn::take() else { return false };
+    let deadline = Instant::now() + DUMP_TIME;
+    let turn = if cfg!(panic = "abort") { Turn::wait(deadline) } else { Turn::take() };
+    let Some(turn) = turn else { return false };
     let (done, written) = mpsc::sync_channel(1);
     let to = path.to_owned();
     let writer = std::thread::Builder::new().name("crash dump".into()).spawn(move || {
         let _turn = turn;
+        DUMPING.store(current_thread(), Ordering::Release);
         if done.send(write_dump(&to, None)).is_err() {
             // Nobody waits for it any more, and the report does not name it.
             std::fs::remove_file(&to).unwrap_or_default();
         }
     });
-    writer.is_ok() && written.recv_timeout(DUMP_TIME).unwrap_or(false)
+    let left = deadline.saturating_duration_since(Instant::now());
+    writer.is_ok() && written.recv_timeout(left).unwrap_or(false)
 }
 
 /// The registers a dump has of each thread.
@@ -351,7 +407,8 @@ fn write_dump(path: &Path, pointers: Option<*const EXCEPTION_POINTERS>) -> bool 
 mod tests {
     use std::process::{Command, ExitStatus, Stdio};
 
-    use rustnative_core::crash::CrashReport;
+    use rustnative_core::Node;
+    use rustnative_core::crash::record_view;
     use windows_sys::Win32::Foundation::STATUS_ACCESS_VIOLATION;
     use windows_sys::Win32::System::Diagnostics::Debug::{SEM_NOGPFAULTERRORBOX, SetErrorMode};
     use windows_sys::Win32::System::JobObjects::{
@@ -379,6 +436,9 @@ mod tests {
     const HEAP: u8 = 1;
     const LOADER: u8 = 2;
     const STUCK: u8 = 3;
+    /// Another thread fails while the dump is written, or the dump does.
+    const BESIDE: u8 = 4;
+    const FAILS: u8 = 5;
     /// Another thread is to take the lock, and has it.
     static WANTED: AtomicBool = AtomicBool::new(false);
     static TAKEN: AtomicBool = AtomicBool::new(false);
@@ -396,6 +456,11 @@ mod tests {
             STUCK => loop {
                 std::thread::park();
             },
+            BESIDE => {
+                WANTED.store(true, Ordering::Release);
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            FAILS => read_address_zero(),
             _ => {}
         }
     }
@@ -557,6 +622,11 @@ mod tests {
         (ended, lived, left.unwrap())
     }
 
+    fn use_the_stack_up(depth: u64) -> u64 {
+        let room = std::hint::black_box([depth; 64]);
+        if depth == u64::MAX { 0 } else { use_the_stack_up(depth + 1) + room[3] }
+    }
+
     #[test]
     fn child_has_its_dump_held_up() {
         let Ok(case) = std::env::var(CHILD) else { return };
@@ -580,6 +650,27 @@ mod tests {
             read_address_zero();
         }
         match held {
+            "beside" => {
+                AT_DUMP.store(BESIDE, Ordering::Release);
+                let wait = || {
+                    while !WANTED.load(Ordering::Acquire) {
+                        std::hint::spin_loop();
+                    }
+                };
+                if crash == "both" {
+                    std::thread::spawn(|| panic!("on a side thread"));
+                    wait();
+                } else {
+                    std::thread::spawn(move || {
+                        wait();
+                        read_address_zero();
+                    });
+                }
+            }
+            "again" => AT_DUMP.store(FAILS, Ordering::Release),
+            "deep" => record_view(&(0..2000).fold(Node::label("leaf", "leaf"), |node, depth| {
+                Node::column(format!("{depth}"), [node])
+            })),
             "stuck" => AT_DUMP.store(STUCK, Ordering::Release),
             "heap" => hold_when_wanted(HEAP),
             "loader" => hold_when_wanted(LOADER),
@@ -588,6 +679,9 @@ mod tests {
         assert_ne!(crash, "panic", "on purpose");
         let thread = current_thread();
         std::fs::write(&said, thread.to_string()).unwrap();
+        if crash == "overflow" {
+            std::hint::black_box(use_the_stack_up(0));
+        }
         read_address_zero();
     }
 
@@ -647,6 +741,59 @@ mod tests {
         }
     }
 
+    /// Whether one of `dumps` dumps that `reports` have names the thread the
+    /// child said and `code`.
+    fn assert_dumped(folder: &Path, reports: &[CrashReport], dumps: usize, code: i32) {
+        let dumped = reports.iter().filter_map(|report| report.dump.as_ref());
+        let crashes =
+            dumped.map(|dump| crash_in(&std::fs::read(dump).unwrap())).collect::<Vec<_>>();
+        assert_eq!(crashes.len(), dumps, "{reports:#?}");
+        let thread = std::fs::read_to_string(folder.join("said")).unwrap().parse().unwrap();
+        assert!(crashes.contains(&Some((thread, code))), "{crashes:?}, not {thread}");
+    }
+
+    // The backtrace needs more stack than was left: neither report nor dump.
+    #[test]
+    fn a_stack_used_up_leaves_a_report_and_a_dump() {
+        let (status, lived, ()) =
+            crash_child("child_has_its_dump_held_up", "overflow deep", |folder, reports| {
+                assert_dumped(folder, &reports, 1, STATUS_STACK_OVERFLOW);
+                assert!(reports[0].backtrace.contains("the stack was used up"));
+                assert_eq!(reports[0].tree, None);
+            });
+        assert_eq!(status.code(), Some(STATUS_STACK_OVERFLOW), "after {lived:?}");
+    }
+
+    // It ended the process, and the first one's dump was half-written. After a
+    // panic's dump, a crash takes its own.
+    #[test]
+    fn a_second_crash_leaves_the_first_its_dump() {
+        for (case, dumps) in [("fault beside", 1), ("both beside", 2)] {
+            let (status, lived, ()) =
+                crash_child("child_has_its_dump_held_up", case, |folder, reports| {
+                    assert_eq!(reports.len(), 2, "{case}: {reports:#?}");
+                    assert_dumped(folder, &reports, dumps, STATUS_ACCESS_VIOLATION);
+                });
+            assert_eq!(status.code(), Some(STATUS_ACCESS_VIOLATION), "{case}, after {lived:?}");
+            assert!(lived < REPORT_TIME, "{case}: one held it up: {lived:?}");
+        }
+    }
+
+    // Nobody waits for a dump that waits for them: a crash's is not reported
+    // again, and a panic's is a crash of its own.
+    #[test]
+    fn a_dump_that_crashes_leaves_the_report() {
+        for (case, expected) in [("fault again", 1), ("panic again", 2)] {
+            let (status, lived, ()) =
+                crash_child("child_has_its_dump_held_up", case, |_, reports| {
+                    assert_eq!(reports.len(), expected, "{case}: {reports:#?}");
+                    assert!(reports.iter().all(|report| report.dump.is_none()), "{case}");
+                });
+            assert_eq!(status.code(), Some(STATUS_ACCESS_VIOLATION), "{case}, after {lived:?}");
+            assert!(lived < REPORT_TIME, "{case}: {lived:?}");
+        }
+    }
+
     // It was aborted, and then Windows held it for a report of its own.
     #[test]
     fn a_crash_whose_dump_is_stuck_ends_with_its_own_code_once_it_is_reported() {
@@ -662,7 +809,7 @@ mod tests {
     // A panic may be one the application lives on after, and a crash after it
     // has its limit still.
     #[test]
-    fn a_dump_that_is_stuck_holds_up_one_panic_for_a_while_and_no_crash() {
+    fn a_dump_that_is_stuck_holds_up_no_panic_and_no_crash_for_good() {
         std::thread::scope(|scope| {
             // With the heap locked, the crash cannot be reported either,
             // and the watchdog aborts, which leaves the trace to Windows.

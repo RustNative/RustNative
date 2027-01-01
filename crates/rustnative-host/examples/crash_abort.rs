@@ -1,7 +1,7 @@
 //! `crash_abort <where>` turns crash capture on and panics: on the `main`
-//! thread, on another `thread`, in a `callback` the framework calls, or in a
-//! component's `task`. `tests/crash_abort.rs` builds it with
-//! `panic = "abort"`, where no panic is caught, and reads the report.
+//! thread, on another `thread`, on two at once (`twice`), in a `callback` the
+//! framework calls, or in a component's `task`. `tests/crash_abort.rs` builds
+//! it with `panic = "abort"`, where no panic is caught, and reads the report.
 //!
 //! It exits with 2 when a panic was caught or capture is off.
 
@@ -53,6 +53,17 @@ fn main() -> Result<(), rustnative_host::InvalidAppId> {
         match place.as_str() {
             "main" => fail("main"),
             "thread" => drop(std::thread::spawn(|| fail("thread")).join()),
+            "twice" => {
+                let both = std::sync::Barrier::new(2);
+                let at_once = || {
+                    both.wait();
+                    fail("twice");
+                };
+                std::thread::scope(|scope| {
+                    scope.spawn(at_once);
+                    scope.spawn(at_once);
+                });
+            }
             "callback" => drop(rustnative_core::panic::catch(true, || fail("callback"))),
             "task" => {
                 ComponentTree::new(Doomed::new(())).pump_tasks();

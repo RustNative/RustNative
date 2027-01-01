@@ -33,7 +33,7 @@ fn build() -> PathBuf {
 fn a_panic_that_aborts_leaves_its_report_whole() {
     let program = build();
     let state = std::env::temp_dir().join(format!("rustnative-crash-abort-{}", std::process::id()));
-    for place in ["main", "thread", "callback", "task"] {
+    for place in ["main", "thread", "twice", "callback", "task"] {
         #[expect(
             clippy::let_underscore_must_use,
             reason = "best-effort cleanup: the path may already be gone"
@@ -53,8 +53,11 @@ fn a_panic_that_aborts_leaves_its_report_whole() {
         let folder = crash::directory_in(&state, "dev.rustnative.crash-abort").unwrap();
         let files = std::fs::read_dir(&folder).unwrap().count();
         let reports = crash::reports(&folder);
-        assert_eq!(reports.len(), 1, "{place}: {files} files, {reports:#?}\n{said}");
-        let report = &reports[0];
+        // The first of two ends the process, perhaps before the second has a
+        // report, and not before a dump is whole.
+        let count = if place == "twice" { 1..=2 } else { 1..=1 };
+        assert!(count.contains(&reports.len()), "{place}: {files} files, {reports:#?}\n{said}");
+        let report = reports.iter().find(|report| report.dump.is_some()).unwrap_or(&reports[0]);
         assert!(report.message.contains(&format!("on purpose, in {place}")), "{}", report.message);
         assert!(!report.contained, "{place}: nothing contains it");
         assert_eq!(report.app_version, "1.2.3");

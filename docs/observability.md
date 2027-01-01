@@ -163,15 +163,22 @@ failures, not just panics); the report format and its reader are
 The report is on disk before its minidump is begun, and names it once it is
 whole: a report without one is a dump that could not be written, or not in
 time. Windows makes the dump from a snapshot of the process, so no other
-thread is stopped for it. After a panic the thread that panicked waits for the
-dump, ten seconds at most, and then goes on; if that is the thread of the
-user interface, its windows do not answer until then. A crash Windows itself
-raises has ten seconds to be reported in, except in the moment before capture
-is fully on. Then the process is ended, at once if the report is on disk and
-only its dump is missing. If there is no report it aborts, so that Windows'
+thread is stopped for it. After a panic the thread that reports it waits for
+the dump, ten seconds at most, and then goes on: the one that panicked, or for
+a task's panic the one that hears of it. If that is the thread of the user
+interface, its windows do not answer until then. An application that ends
+meanwhile is not held up: it keeps the report and loses the dump. A crash
+Windows itself raises has ten seconds to be reported in, except in the moment
+before capture is fully on. Then the process is ended, at once if only the
+dump is missing. If the report itself is not done it aborts, so that Windows'
 own error reporting may leave a trace of the crash, and the end can come
-later, as it is in Windows' hands. What a process leaves half-written when it
-ends in the middle is removed at a later start, once it is an hour old.
+later, as it is in Windows' hands. Of threads that crash at the same time the
+first one has the dump, and a second one usually its report too. A crash waits
+for a dump already being written, so one beside a dump that is stuck ends
+after ten seconds, not at once. A crash that used the stack up has a report
+without a backtrace and without the tree, and a dump, which has the stack.
+What a process leaves half-written when it ends in the middle is removed at a
+later start, once it is an hour old.
 
 Where reports go, and what each host adds:
 
