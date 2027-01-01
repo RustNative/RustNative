@@ -415,8 +415,9 @@ pub(super) fn every_key_android_feeds_arrives_in_the_window(instrumentation: &In
         drop(shared);
         keys.expect(&keys::WINDOW_MODE, &WindowMode::Full, "it had the screen to itself again");
     } else {
+        let ours = super::services::package();
         let tasks = instrumentation.shell("am stack list");
-        let tasks: Vec<&str> = tasks.lines().filter(|line| line.contains("askId=")).collect();
+        let tasks = crate::on_screen::tasks(&tasks, instrumentation.device(&ours));
         keys.missing.push(format!("the window does not share the screen: {tasks:#?}"));
     }
 

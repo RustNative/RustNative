@@ -1,6 +1,8 @@
-//! What the device suite says when Android refuses a touch: which windows the
-//! device shows, read out of `dumpsys window -a`, and what the system wrote
-//! at the refusal, read out of `logcat`.
+//! What a failure in the device suite says of the device: where Android
+//! refuses a touch, which windows are shown, read out of `dumpsys window -a`,
+//! and what the system wrote at the refusal, read out of `logcat`; why no
+//! keyboard came; and which tasks there are. Of a person's device none of it
+//! names another program.
 
 use std::ops::RangeInclusive;
 
@@ -28,19 +30,7 @@ pub(crate) fn told(dump: &str, device: Device<'_>) -> String {
     let windows = windows(dump);
     let mut told: Vec<String> = Vec::new();
     for word in ["mCurrentFocus=", "mFocusedApp="] {
-        let before = told.len();
-        for value in dump.lines().filter_map(|line| line.trim().strip_prefix(word)) {
-            let line = match device {
-                Device::Emulator => format!("{word}{value}"),
-                Device::Persons { ours } => format!("{word}{}", whose(value, &windows, ours)),
-            };
-            if !told.contains(&line) {
-                told.push(line);
-            }
-        }
-        if told.len() == before {
-            told.push(format!("{word}? (not told)"));
-        }
+        told.extend(focus(dump, word, &windows, device));
     }
     let shown: Vec<&Shown> = windows.iter().filter(|window| !window.hidden).collect();
     let keyboard = shown.iter().find(|window| window.is_keyboard());
@@ -69,6 +59,86 @@ pub(crate) fn told(dump: &str, device: Device<'_>) -> String {
         }
     }
     told.join("\n")
+}
+
+/// What decides whether Android shows a keyboard: which one is set (`set`,
+/// the setting), what has the focus (`window`, a dump), and what the keyboards'
+/// service says (`input`, its dump), with who had one shown and hidden last,
+/// where Android keeps that.
+pub(crate) fn about_the_keyboard(
+    set: &str,
+    window: &str,
+    input: &str,
+    device: Device<'_>,
+) -> String {
+    let line = |word: &str| {
+        let line = input.lines().map(str::trim).find(|line| line.contains(word));
+        line.map_or_else(|| format!("no {word}"), str::to_owned)
+    };
+    let focus = focus(window, "mCurrentFocus=", &windows(window), device).join(", ");
+    let (shown, served) = (line("mInputShown"), line("mServedView"));
+    let reasons = input.lines().map(str::trim).filter(|line| line.starts_with("reason="));
+    let reasons = reasons.rev().take(4);
+    match device {
+        Device::Emulator => {
+            let reasons = reasons.collect::<Vec<_>>().join(" after ");
+            format!("default_input_method {}; {focus}; {shown}; {served}; {reasons}", set.trim())
+        }
+        Device::Persons { .. } => {
+            let set = if ["", "null"].contains(&set.trim()) { "no keyboard" } else { "a keyboard" };
+            let shown = if shown.contains("mInputShown=true") { "shown" } else { "not shown" };
+            // It may be a view of the program that is in front.
+            let served = match served.split_once("mServedView=") {
+                Some((_, view)) if !view.starts_with("null") => "a view",
+                _ => "no view",
+            };
+            let reasons: Vec<_> = reasons.filter_map(|line| line.split(' ').next()).collect();
+            let reasons = reasons.join(" after ");
+            format!("{set} is set; {focus}; it is {shown}; {served} is served; {reasons}")
+        }
+    }
+}
+
+/// The tasks `am stack list` tells of, one a line.
+pub(crate) fn tasks(list: &str, device: Device<'_>) -> Vec<String> {
+    let tasks = list.lines().filter(|line| line.contains("askId="));
+    let told = |line: &str| {
+        let Device::Persons { ours } = device else {
+            return line.to_owned();
+        };
+        let mut packages = line
+            .split([' ', '=', '{', '}'])
+            .filter_map(|word| word.split_once('/'))
+            .map(|(package, _)| package)
+            .peekable();
+        if packages.peek().is_some() && packages.all(|package| package == ours) {
+            return line.to_owned();
+        }
+        let plain = line
+            .split(' ')
+            .filter(|word| ["bounds=", "visible="].iter().any(|start| word.starts_with(start)));
+        std::iter::once("another program's").chain(plain).collect::<Vec<_>>().join(" ")
+    };
+    tasks.map(told).collect()
+}
+
+/// The lines of `dump` that start with `word`, which say what has the focus:
+/// each once, and of a person's device only whose it is.
+fn focus(dump: &str, word: &str, windows: &[Shown], device: Device<'_>) -> Vec<String> {
+    let mut told: Vec<String> = Vec::new();
+    for value in dump.lines().filter_map(|line| line.trim().strip_prefix(word)) {
+        let line = match device {
+            Device::Emulator => format!("{word}{value}"),
+            Device::Persons { ours } => format!("{word}{}", whose(value, windows, ours)),
+        };
+        if !told.contains(&line) {
+            told.push(line);
+        }
+    }
+    if told.is_empty() {
+        told.push(format!("{word}? (not told)"));
+    }
+    told
 }
 
 /// Whose the window or the activity is that has the focus, without its name.
@@ -194,7 +264,7 @@ pub(crate) fn refusal(log: &str, during: &RangeInclusive<u128>) -> Option<String
 
 #[cfg(test)]
 mod tests {
-    use super::{Device, refusal, told};
+    use super::{Device, about_the_keyboard, refusal, tasks, told};
 
     // Cut down from what Android 17 says with the notification shade open.
     const NEW: &str = "\
@@ -364,6 +434,56 @@ the keyboard's window is {}
             assert_eq!(refusal(LOG, &during), None, "{during:?}");
         }
         assert_eq!(refusal("", &(0..=u128::MAX)), None);
+    }
+
+    // Cut down from what Android 17 says.
+    const INPUT: &str = "\
+  mInputShown=false
+      mFallbackInputConnection=RemoteInputConnectionImpl{mServedView=com.example.other.Note{1 VFE}}
+     reason=SHOW_SOFT_INPUT PHASE_CLIENT_VIEW_SERVED
+     reason=HIDE_SOFT_INPUT PHASE_IME_NOTIFY_IME_VISIBILITY_CHANGED
+";
+
+    #[test]
+    fn why_no_keyboard_came_names_no_program_of_a_persons_device() {
+        let set = "com.example.keyboard/.Keys\n";
+        assert_eq!(
+            about_the_keyboard(set, OLD, INPUT, Device::Emulator),
+            "default_input_method com.example.keyboard/.Keys; \
+             mCurrentFocus=Window{77aa88 u0 com.example.app/com.example.app.Main}; \
+             mInputShown=false; \
+             mFallbackInputConnection=RemoteInputConnectionImpl{mServedView=com.example.other.Note{1 VFE}}; \
+             reason=HIDE_SOFT_INPUT PHASE_IME_NOTIFY_IME_VISIBILITY_CHANGED after \
+             reason=SHOW_SOFT_INPUT PHASE_CLIENT_VIEW_SERVED"
+        );
+        assert_eq!(
+            about_the_keyboard(set, OLD, INPUT, Device::Persons { ours: "com.example.app" }),
+            "a keyboard is set; mCurrentFocus=ours; it is not shown; a view is served; \
+             reason=HIDE_SOFT_INPUT after reason=SHOW_SOFT_INPUT"
+        );
+        let (shown, none) = ("mInputShown=true\nmServedView=null", Device::Persons { ours: "" });
+        assert_eq!(
+            about_the_keyboard("null\n", NEW, shown, none),
+            "no keyboard is set; mCurrentFocus=another program's; it is shown; no view is served; "
+        );
+    }
+
+    #[test]
+    fn of_a_persons_tasks_only_ours_are_named() {
+        let list = "\
+RootTask id=1 bounds=[0,0][320,640] displayId=0 userId=0
+  taskId=7: com.example.app/com.example.app.Main bounds=[0,0][320,640] userId=0 visible=true topActivity=ComponentInfo{com.example.app/com.example.app.Main}
+  taskId=8: com.example.app/com.example.app.Main bounds=[0,0][320,640] userId=0 visible=false topActivity=ComponentInfo{com.example.other/.Secret}
+  taskId=9: com.example.other/.Secret bounds=[0,0][320,640] userId=0 visible=false
+  taskId=10: unknown bounds=[0,0][320,640] userId=0 visible=false
+";
+        let all: Vec<&str> = list.lines().skip(1).collect();
+        assert_eq!(tasks(list, Device::Emulator), all);
+        let other = "another program's bounds=[0,0][320,640] visible=false";
+        assert_eq!(
+            tasks(list, Device::Persons { ours: "com.example.app" }),
+            [all[0], other, other, other]
+        );
     }
 
     #[test]

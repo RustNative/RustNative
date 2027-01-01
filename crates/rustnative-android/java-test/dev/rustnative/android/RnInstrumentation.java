@@ -751,8 +751,9 @@ public class RnInstrumentation extends Instrumentation {
     }
 
     /**
-     * The root of this application's window: the active window may be
-     * another one (a screen reader's own tutorial over it, say).
+     * The root of this application's window, or null: the active window may
+     * be another one (a screen reader's own tutorial over it, say). A test
+     * says what it read, and what another program shows is not for its log.
      */
     android.view.accessibility.AccessibilityNodeInfo ourRoot() {
         android.app.UiAutomation automation = automation();
@@ -770,7 +771,9 @@ public class RnInstrumentation extends Instrumentation {
                 return root;
             }
         }
-        return automation.getRootInActiveWindow();
+        android.view.accessibility.AccessibilityNodeInfo active = automation.getRootInActiveWindow();
+        return active != null && ours.contentEquals(String.valueOf(active.getPackageName()))
+            ? active : null;
     }
 
     /**

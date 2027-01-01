@@ -524,18 +524,18 @@ impl Instrumentation {
             let during = before..=since_1970();
             // The windows first, as they may change.
             let dump = self.shell("dumpsys window -a");
-            let (wrote, windows) = if self.is_emulator() {
+            let ours = super::services::package();
+            let device = self.device(&ours);
+            let wrote = if let on_screen::Device::Emulator = device {
                 let log = self.shell("logcat -d -v epoch -s InputDispatcher");
-                let wrote = on_screen::refusal(&log, &during).map_or_else(
+                on_screen::refusal(&log, &during).map_or_else(
                     || "the system's log has no line for it".to_owned(),
                     |line| format!("the system wrote at the refusal: {line}"),
-                );
-                (wrote, on_screen::told(&dump, on_screen::Device::Emulator))
+                )
             } else {
-                let ours = super::services::package();
-                let windows = on_screen::told(&dump, on_screen::Device::Persons { ours: &ours });
-                ("the system's log is not read on a person's device".to_owned(), windows)
+                "the system's log is not read on a person's device".to_owned()
             };
+            let windows = on_screen::told(&dump, device);
             let (kind, place) = (if drag { "drag" } else { "tap" }, std::panic::Location::caller());
             panic!("the {kind} at {place}: {error}\n{wrote}\non the screen after it:\n{windows}");
         }
@@ -619,6 +619,16 @@ impl Instrumentation {
         ["ro.kernel.qemu", "ro.boot.qemu"]
             .iter()
             .any(|name| self.shell(&format!("getprop {name}")).trim() == "1")
+    }
+
+    /// Whose device it is, for a failure that tells of it. `ours` is the
+    /// package of the suite.
+    pub(crate) fn device<'a>(&self, ours: &'a str) -> on_screen::Device<'a> {
+        if self.is_emulator() {
+            on_screen::Device::Emulator
+        } else {
+            on_screen::Device::Persons { ours }
+        }
     }
 
     /// The API level of the device: 26 is Android 8.0.
