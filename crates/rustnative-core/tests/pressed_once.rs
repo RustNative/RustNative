@@ -22,6 +22,21 @@ use rustnative_core::{
 const TURN: EnvKey<u32> = EnvKey::new("test.turn", || 0);
 const OFF: EnvKey<bool> = EnvKey::new("test.off", || false);
 const SLOT: EnvKey<Vec<Node>> = EnvKey::new("test.slot", Vec::new);
+/// Whether who shows a button allows what its maker may not.
+const ALLOWS: EnvKey<bool> = EnvKey::new("test.allows", || false);
+
+/// What is given up to the page.
+#[derive(Debug, Clone, PartialEq)]
+struct Bar(Vec<Node>);
+
+impl Preference for Bar {
+    fn reduce(mut self, next: Self) -> Self {
+        self.0.extend(next.0);
+        self
+    }
+}
+
+const BAR: PreferenceKey<Bar> = PreferenceKey::new("test.bar");
 
 thread_local! {
     /// What the form gives, where it goes to its card through a store.
@@ -479,15 +494,6 @@ fn a_button_that_one_between_enables_is_pressed() {
 /// that one's while it is enabled, and none once its maker gives it disabled.
 #[test]
 fn a_button_that_is_nowhere_in_its_makers_output_is_pressed_where_it_is() {
-    #[derive(Debug, Clone, PartialEq)]
-    struct Bar(Vec<Node>);
-    impl Preference for Bar {
-        fn reduce(mut self, next: Self) -> Self {
-            self.0.extend(next.0);
-            self
-        }
-    }
-    const BAR: PreferenceKey<Bar> = PreferenceKey::new("test.bar");
     fn made(context: &mut ComponentContext<'_, ()>) -> Node {
         Node::button("go", "go").disabled(context.env(&TURN) > 0)
     }
@@ -638,6 +644,203 @@ fn two_cards_with_one_key_are_asked_each_by_itself() {
     assert_eq!([click(one), click(one), click(other), click(other)], [true, false, true, false]);
 }
 
+/// Who shows a button sets something on it each time, and allows it only now and
+/// then: that it is enabled, shown, or written in. That holds whatever way the button
+/// goes from there, and whoever speaks first.
+#[test]
+fn what_is_allowed_beside_something_else_holds() {
+    fn maker(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let is_off = context.env(&OFF);
+        let button = Node::button("go", "go");
+        match ONCE.get() {
+            Once::Hidden => button.hidden(is_off),
+            Once::ReadOnly => read_only(Node::text_input("go", ""), is_off),
+            _ => button.disabled(is_off),
+        }
+    }
+    fn read_only(field: Node, is_off: bool) -> Node {
+        let info = field.accessibility().clone().read_only(is_off);
+        field.with_accessibility(info)
+    }
+    fn allowed(context: &mut ComponentContext<'_, ()>) -> Node {
+        let node = part(context, "form", maker, Vec::new());
+        match ONCE.get() {
+            _ if !context.env(&ALLOWS) => node,
+            Once::Hidden => node.hidden(false),
+            Once::ReadOnly => read_only(node, false),
+            _ => node.disabled(false),
+        }
+    }
+    fn faded(context: &mut ComponentContext<'_, ()>) -> Vec<Node> {
+        let _ = context.env(&TURN);
+        vec![allowed(context).with_opacity(0.5)]
+    }
+    fn shows(own: &Part, _: &mut ComponentContext<'_, ()>) -> Node {
+        Node::column("shows", own.props.1.clone())
+    }
+    fn itself(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        Node::column("page", faded(context))
+    }
+    fn in_props(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let all = faded(context);
+        Node::column("page", [part(context, "shows", shows, all)])
+    }
+    fn provided(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let all = faded(context);
+        context.provide_env(&SLOT, all);
+        Node::column("page", [part(context, "card", card_below, Vec::new())])
+    }
+    fn in_a_store(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let all = faded(context);
+        set(context, FORMS.with(Clone::clone), all);
+        Node::column("page", [part(context, "card", card_with_a_store, Vec::new())])
+    }
+    fn preferred(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        fn prefers(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+            let all = faded(context);
+            context.prefer(&BAR, Bar(all));
+            Node::column("prefers", [])
+        }
+        part(context, "prefers", prefers, Vec::new());
+        Node::column("page", context.preference(&BAR).map_or_else(Vec::new, |bar| bar.0))
+    }
+    /// Nothing else is set, and who allows it gives it as its own output.
+    fn between(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        fn allows(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+            allowed(context)
+        }
+        let all = vec![part(context, "between", allows, Vec::new())];
+        set(context, FORMS.with(Clone::clone), all);
+        let _ = context.env(&TURN);
+        Node::column("page", context.select(&FORMS.with(Clone::clone), Clone::clone))
+    }
+    let pages: [(&str, Render); 6] = [
+        ("itself", itself),
+        ("in props", in_props),
+        ("provided", provided),
+        ("in a store", in_a_store),
+        ("preferred", preferred),
+        ("between", between),
+    ];
+    // Four steps, each of which who shows it allows it or no more, its maker stops it
+    // or no more, or the page renders for something else: every order of them.
+    let every = (0..81).step_by(if cfg!(miri) { 27 } else { 1 });
+    let mut wrong = Vec::new();
+    for once in [Once::Disabled, Once::Hidden, Once::ReadOnly] {
+        ONCE.set(once);
+        for ((name, render), steps) in
+            pages.iter().flat_map(|page| every.clone().map(move |all| (page, all)))
+        {
+            let mut tree = page(*render);
+            let mut said = String::new();
+            for at in 0..4 {
+                match steps / 3_u32.pow(at) % 3 {
+                    0 => {
+                        tree.set_environment(&ALLOWS, !tree.environment(&ALLOWS));
+                        said += " allows";
+                    }
+                    1 => {
+                        tree.set_environment(&OFF, !tree.environment(&OFF));
+                        said += " off";
+                    }
+                    _ => {
+                        tree.set_environment(&TURN, tree.environment(&TURN) + 1);
+                        said += " renders";
+                    }
+                }
+            }
+            // Pressed once in each page, as a press has the form render, and all that
+            // is old is given anew.
+            let must = tree.environment(&ALLOWS) || !tree.environment(&OFF);
+            if press(&mut tree) != Some(must) {
+                wrong.push(format!("{once:?}, {name},{said}: must be {must}"));
+            }
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+}
+
+/// Puts what it is handed in the store when it is clicked.
+struct Keeps(Vec<Node>);
+impl Component for Keeps {
+    type Props = Vec<Node>;
+    type Message = ();
+    fn new(all: Vec<Node>) -> Self {
+        Self(all)
+    }
+    fn props(&self) -> &Vec<Node> {
+        &self.0
+    }
+    fn set_props(&mut self, all: Vec<Node>) {
+        self.0 = all;
+    }
+    fn view(&self) -> Node {
+        Node::button("keep", "Keep")
+    }
+    fn update(&mut self, _: Event) {
+        FORMS.with(|store| store.set(self.0.clone()));
+    }
+}
+
+/// A click puts the form in a store, so the page shows it as it was then, however
+/// often it renders. What the form says now stops the second press all the same.
+#[test]
+fn a_form_that_is_shown_from_an_old_copy_hears_of_one_thing_only() {
+    fn main(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let _ = context.env(&TURN);
+        let form = part(context, "form", form, Vec::new());
+        let keeps = context.child_with_props("keeps", vec![form], Keeps::new);
+        let all = context.select(&FORMS.with(Clone::clone), Clone::clone);
+        Node::column("page", std::iter::once(keeps).chain(all))
+    }
+    let all = [Once::Disabled, Once::Hidden, Once::InARow, Once::Gone, Once::Field, Once::ReadOnly];
+    for once in all {
+        ONCE.set(once);
+        for renders in [false, true] {
+            let mut tree = page(main);
+            let keep = shown(&tree, "main/keeps", "keep").unwrap();
+            assert!(tree.dispatch(Event::Click { target: keep }));
+            let target = shown(&tree, "main/form", "go").unwrap();
+            assert_eq!(press(&mut tree), Some(true), "{once:?}");
+            for turn in 1..4 {
+                if renders {
+                    tree.set_environment(&TURN, turn);
+                }
+                assert!(tree.view().contains_id(target), "{once:?}: it is there as it was");
+                assert_ne!(press(&mut tree), Some(true), "{once:?}, renders {renders}");
+                assert_eq!(heard(&tree, "/form"), 1, "{once:?}, renders {renders}");
+            }
+        }
+    }
+}
+
+/// Who shows an old copy of a field gives it a name, and that says nothing of its
+/// being read only, which it is by now.
+#[test]
+fn a_field_that_is_only_named_in_an_old_copy_is_written_in_once() {
+    fn field(own: &Part, _: &mut ComponentContext<'_, ()>) -> Node {
+        let field = Node::text_input("go", "");
+        let info = field.accessibility().clone().read_only(own.heard > 0);
+        field.with_accessibility(info)
+    }
+    fn main(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let form = part(context, "form", field, Vec::new());
+        let keeps = context.child_with_props("keeps", vec![form], Keeps::new);
+        let all = context.select(&FORMS.with(Clone::clone), Clone::clone);
+        let named = |node: Node| {
+            let info = node.accessibility().clone().name("Your name");
+            node.with_accessibility(info)
+        };
+        Node::column("page", std::iter::once(keeps).chain(all.into_iter().map(named)))
+    }
+    ONCE.set(Once::ReadOnly);
+    let mut tree = page(main);
+    let keep = shown(&tree, "main/keeps", "keep").unwrap();
+    assert!(tree.dispatch(Event::Click { target: keep }));
+    let taken = [(); 3].map(|()| press(&mut tree));
+    assert_eq!((taken, heard(&tree, "/form")), ([Some(true), Some(false), Some(false)], 1));
+}
+
 /// THE KNOWN LIMIT, and no wish: OWED.md, "A button that is taken alone out of a
 /// box". Whoever mends that finds this test red.
 #[test]
@@ -645,19 +848,26 @@ fn known_limit_a_button_alone_out_of_a_box_that_is_off_takes_no_press() {
     fn off(_: &Part, _: &mut ComponentContext<'_, ()>) -> Node {
         Node::row("row", [Node::button("go", "form")]).disabled(true)
     }
-    fn main(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
-        let form = part(context, "form", off, Vec::new());
-        let Node::Row(row) = &form else { unreachable!("a form is a row") };
-        Node::column("page", row.children().iter().cloned())
+    /// The button is off itself, and the page enables the one that it took out.
+    fn off_itself(_: &Part, _: &mut ComponentContext<'_, ()>) -> Node {
+        Node::row("row", [Node::button("go", "form").disabled(true)])
     }
-    let mut tree = page(main);
-    let button = shown(&tree, "main/form", "go").unwrap();
-    let mut is_off = None;
-    tree.view().visit(&mut |node, _, _| {
-        if node.id() == button {
-            is_off = Some(node.is_disabled());
-        }
-    });
-    assert_eq!(is_off, Some(false), "it looks enabled");
-    assert_eq!(press(&mut tree), Some(false));
+    fn main<const ITSELF: bool>(_: &Part, context: &mut ComponentContext<'_, ()>) -> Node {
+        let form = part(context, "form", if ITSELF { off_itself } else { off }, Vec::new());
+        let Node::Row(row) = &form else { unreachable!("a form is a row") };
+        let all = row.children().iter().cloned();
+        Node::column("page", all.map(|one| if ITSELF { one.disabled(false) } else { one }))
+    }
+    for render in [main::<false> as Render, main::<true>] {
+        let mut tree = page(render);
+        let button = shown(&tree, "main/form", "go").unwrap();
+        let mut is_off = None;
+        tree.view().visit(&mut |node, _, _| {
+            if node.id() == button {
+                is_off = Some(node.is_disabled());
+            }
+        });
+        assert_eq!(is_off, Some(false), "it looks enabled");
+        assert_eq!(press(&mut tree), Some(false));
+    }
 }

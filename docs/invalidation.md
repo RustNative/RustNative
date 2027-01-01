@@ -199,9 +199,10 @@ else, and what is somewhere else was given away. What follows from it:
 that made the button showed it enabled when it last rendered. So a button that
 disables itself, hides or goes once it was pressed is pressed once, whatever way it
 went to where it is shown, and however old it is there. So it is with a field that
-is disabled or read only. What somebody else says of it from outside counts more,
-as [above](#what-a-parent-sets-on-a-child): `disabled(false)`, `hidden(false)`, or
-a command of theirs.
+is disabled or read only. If the button is the whole of what that component gives,
+what somebody else says of it from outside counts more, as
+[above](#what-a-parent-sets-on-a-child): `disabled(false)`, `hidden(false)`, that it
+is not read only, or a command of theirs.
 
 Some ways are not followed. In the first two **a field loses what is typed:** it
 shows the text that it had once, each letter wipes out the one before, and its
@@ -228,9 +229,11 @@ component has only the last one.
   the button away.
 - **Out of a box that is off.** A component disables or hides a row with a button in
   it, and somebody takes the button out of the row and shows it alone. It looks
-  enabled, and takes no press, as it is off for the component that made it. You see
-  that at the first press, as none counts. Take the whole row, or let the component
-  disable the button.
+  enabled, and takes no press, as it is off for the component that made it. So it is
+  where the button itself is off in there, and who took it out says
+  `disabled(false)`, `hidden(false)` or that it is not read only, or gives it another
+  command. You see that at the first press, as none counts. Take the whole row, or
+  let the component that made the button enable it.
 - **In a scoped value** (`provide_scoped`). Its readers are not told that there is
   a new one, so it stays as it was until the giver has rendered and the reader
   after it. That is a fault of the runtime's, to be mended.

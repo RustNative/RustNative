@@ -109,13 +109,13 @@ impl SinceGiven {
     const ITEM_INDEX: Self = Self(1 << 1);
     /// Anything else.
     const OTHER: Self = Self(1 << 2);
-    /// `.disabled(false)`, `.hidden(false)`, and that it is not read only.
+    /// `.disabled(false)`, `.hidden(false)`, and that it is read only no more.
     const ENABLED: Self = Self(1 << 3);
     const SHOWN: Self = Self(1 << 4);
     const EDITABLE: Self = Self(1 << 5);
     /// A command of somebody else's, whose state counts then.
     const BOUND: Self = Self(1 << 6);
-    /// Those, which a comparison leaves out: what is set is told by the others.
+    /// All that is allowed.
     const ALLOWED: Self = Self(Self::ENABLED.0 | Self::SHOWN.0 | Self::EDITABLE.0 | Self::BOUND.0);
 
     /// Notes all that `what` has, too.
@@ -130,7 +130,7 @@ impl SinceGiven {
 
 impl PartialEq for SinceGiven {
     fn eq(&self, other: &Self) -> bool {
-        !COMPARES_WHAT_WAS_SET.get() || (self.0 ^ other.0) & !Self::ALLOWED.0 == 0
+        !COMPARES_WHAT_WAS_SET.get() || self.0 == other.0
     }
 }
 
@@ -724,7 +724,8 @@ impl Node {
     #[must_use]
     pub fn with_accessibility(mut self, accessibility: AccessibilityInfo) -> Self {
         self.since_given_mut().add(SinceGiven::OTHER);
-        if !accessibility.is_read_only() {
+        // Who only gives it a name says nothing of that.
+        if self.accessibility().is_read_only() && !accessibility.is_read_only() {
             self.since_given_mut().add(SinceGiven::EDITABLE);
         }
         let accessibility =
