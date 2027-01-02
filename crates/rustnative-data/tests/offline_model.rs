@@ -987,6 +987,10 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
 }
 
 fn crash_everywhere(ops: &[Op]) {
+    // The data layer writes a line for each change a server refuses or a store
+    // loses, as it should, and here they are many: a night wrote 4 GB of them.
+    // What fails says itself what it was, and with which operations.
+    rustnative_core::log::set_error_log(|_| {});
     for apart in [false, true] {
         let survived = (0..2000).any(|steps| crash_after(steps, ops, apart));
         assert!(survived, "a run of a few operations ends");
