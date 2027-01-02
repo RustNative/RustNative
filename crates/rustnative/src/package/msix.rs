@@ -318,6 +318,7 @@ mod tests {
             update: None,
             web: None,
             android: None,
+            macos: None,
         }
     }
 

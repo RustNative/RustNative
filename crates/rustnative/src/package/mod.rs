@@ -18,6 +18,7 @@ pub mod android;
 pub mod depends;
 pub mod elf;
 pub mod linux;
+pub mod macos;
 pub mod msix;
 #[cfg(test)]
 mod readback;
@@ -46,7 +47,8 @@ pub enum AppKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 #[value(rename_all = "lower")]
 pub enum Format {
-    /// A reproducible portable archive with a `SHA256SUMS`.
+    /// A reproducible portable archive with a `SHA256SUMS` (Windows), or the
+    /// application bundle in a zip (macOS).
     Zip,
     /// An installable, optionally signed MSIX package.
     Msix,
@@ -61,6 +63,12 @@ pub enum Format {
     /// A self-contained AppImage (Linux; needs `appimagetool`).
     #[value(name = "appimage")]
     AppImage,
+    /// An application bundle alone (macOS).
+    App,
+    /// A disk image with the bundle (macOS).
+    Dmg,
+    /// An installer package (macOS, and its App Store).
+    Pkg,
     /// An Android APK, signed with the `[android.keystore]` when declared.
     Apk,
     /// An Android application bundle (for Play), with its asset packs.
@@ -90,6 +98,13 @@ impl Format {
     #[must_use]
     pub const fn is_android(self) -> bool {
         matches!(self, Self::Apk | Self::Aab | Self::All)
+    }
+
+    /// Whether this format is one of macOS' (`app`, `dmg`, `pkg`, `zip`, or
+    /// `all`).
+    #[must_use]
+    pub const fn is_macos(self) -> bool {
+        matches!(self, Self::App | Self::Dmg | Self::Pkg | Self::Zip | Self::All)
     }
 
     /// Whether this format is one of Linux's (`deb`, `rpm`, `pacman`,

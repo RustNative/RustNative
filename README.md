@@ -39,7 +39,7 @@ depth: its control sets — WinUI 3 by default, with WinUI 2 and the common
 controls as launch-time fallbacks (`PLAN.md` Milestone 71) — and a native ARM64
 build beside x86_64 (Milestone 72).
 
-Two notes on what "planned" means here. macOS, iOS, and iPadOS are fully planned platforms that this project has no hardware to build or verify on yet, so their milestones are specified and designed for but not started — order follows hardware, not priority. And a backend advertises a capability only once it genuinely realizes it, so "planned" never reaches an application as a claim of support.
+Two notes on what "planned" means here. macOS is being built and runs already ([`docs/macos.md`](docs/macos.md)); iOS and iPadOS are fully planned and not started. And a backend advertises a capability only once it genuinely realizes it, so "planned" never reaches an application as a claim of support.
 
 What each backend still owes against the definition of a finished backend
 (`PLAN.md` section 8) is listed, row by row, in
@@ -672,7 +672,7 @@ windows    macos     linux    android    ios      ipados     web       tui
                                                                display drivers
 ```
 
-**macOS** (Milestone 33) — `NSWindow`/`NSView` and AppKit controls, Core Text
+**macOS** (Milestone 33, being built: [`docs/macos.md`](docs/macos.md)) — `NSWindow`/`NSView` and AppKit controls, Core Text
 measurement, the responder chain, `NSAccessibility`, the macOS menu bar, and
 `.app` bundling with signing and notarization.
 
@@ -1514,11 +1514,9 @@ seam for single-threaded hosts, and time from the host clock rather than
 `std::time::Instant`. The markup syntax and the style spellings are core work of
 the same kind and are scheduled with them, in Tier 0 below.
 
-**Milestone 33 — the macOS backend** is next in numbering, but it needs a
-macOS machine to build and verify on and this project has none yet, so the
-order follows hardware availability rather than the numbers. macOS, iOS, and
-iPadOS stay fully planned regardless; nothing in the portable layer is
-designed as though they were optional. **Milestone 70 — the iPadOS backend** is
+**Milestone 33 — the macOS backend** is being built
+([`docs/macos.md`](docs/macos.md)); iOS and iPadOS follow it. Nothing in the
+portable layer is designed as though they were optional. **Milestone 70 — the iPadOS backend** is
 planned to be built together with Milestone 36, since the two share UIKit and
 one universal bundle; its portable widenings (pen tilt, hover, and coalesced
 samples in the pointer model, and an overlay window mode) need no Apple

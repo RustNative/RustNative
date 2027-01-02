@@ -132,6 +132,7 @@ impl Report {
                         }
                     }
                     _ if platform == Platform::Linux => linux_readiness(),
+                    _ if platform == Platform::Macos => macos_readiness(),
                     _ if platform == Platform::Android => android_readiness(),
                     // Cargo alone builds it, and it runs in the terminal it is
                     // started from: nothing more to have.
@@ -152,11 +153,15 @@ impl Report {
     }
 
     /// Whether this machine can build its own applications: every required
-    /// check passed, and on Linux, whose needs are its distribution's
-    /// packages, the platform is ready.
+    /// check passed, and on Linux and macOS, whose needs are the
+    /// distribution's packages and Apple's tools, the platform is ready.
     #[must_use]
     pub fn is_healthy(&self) -> bool {
-        let own = cfg!(target_os = "linux").then(|| Platform::Linux.to_string());
+        let own = if cfg!(target_os = "linux") {
+            Some(Platform::Linux.to_string())
+        } else {
+            cfg!(target_os = "macos").then(|| Platform::Macos.to_string())
+        };
         self.is_healthy_for(own.as_deref())
     }
 
@@ -291,6 +296,54 @@ fn web_readiness() -> (bool, String) {
     (true, detail)
 }
 
+/// Whether this machine builds the macOS backend: a Mac with Apple's command
+/// line tools or Xcode, and what it can sign. Every other tool that packaging
+/// runs is a part of the system.
+fn macos_readiness() -> (bool, String) {
+    use crate::package::macos::{ARCHITECTURES, OLDEST_SYSTEM};
+
+    if !cfg!(target_os = "macos") {
+        return (false, "build on a Mac".to_owned());
+    }
+    let said = |tool: &str, arguments: &[&str]| {
+        let output = std::process::Command::new(tool).args(arguments).output().ok()?;
+        let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        output.status.success().then_some(text)
+    };
+    let system = said("sw_vers", &["-productVersion"]).unwrap_or_default();
+    let major = system.split('.').next().and_then(|major| major.parse::<u32>().ok());
+    if major.is_some_and(|major| major < OLDEST_SYSTEM.0) {
+        return (false, format!("macOS {system} is older than {}", OLDEST_SYSTEM.0));
+    }
+    let sdk = said("xcrun", &["--sdk", "macosx", "--show-sdk-version"]);
+    let (Some(sdk), Some(tools)) = (sdk, said("xcode-select", &["-p"])) else {
+        let detail = "Apple's SDK is missing: `xcode-select --install` installs the command line \
+                      tools, and the App Store has Xcode";
+        return (false, detail.to_owned());
+    };
+    let other = ARCHITECTURES
+        .map(|architecture| format!("{architecture}-apple-darwin"))
+        .into_iter()
+        .find(|target| !toolchain::android::target_installed(target));
+    let processors = other.map_or_else(
+        || "packages for Apple's and Intel's processors".to_owned(),
+        |target| format!("packages for both processors need `rustup target add {target}`"),
+    );
+    let identities = said("security", &["find-identity", "-v", "-p", "codesigning"]);
+    let signs = if identities.is_some_and(|it| it.contains("Developer ID Application")) {
+        "a Developer ID to sign with"
+    } else {
+        "no Developer ID: packages run here, and elsewhere past a warning"
+    };
+    // `notarytool` and `stapler` are in Xcode, and not in the smaller tools.
+    let notary = if said("xcrun", &["--find", "stapler"]).is_some() {
+        "notarization tools present"
+    } else {
+        "notarization needs Xcode"
+    };
+    (true, format!("ready — SDK {sdk} in {tools}; {processors}; {signs}; {notary}"))
+}
+
 /// Whether this machine builds the Linux backend: a Linux host with GTK
 /// 4.14 or newer and libsoup 3's development files, as `pkg-config` finds
 /// them, and which packages it can make. What is missing is named in the
@@ -357,6 +410,11 @@ mod tests {
         assert_eq!(report.platforms.len(), <Platform as clap::ValueEnum>::value_variants().len());
         let windows = &report.platforms[0];
         assert_eq!(windows.platform, "windows");
+        let macos = &report.platforms[1];
+        assert_eq!(macos.platform, "macos");
+        if !cfg!(target_os = "macos") {
+            assert!(!macos.ready && macos.detail.contains("on a Mac"), "{}", macos.detail);
+        }
         let linux = &report.platforms[2];
         assert_eq!(linux.platform, "linux");
         if !cfg!(target_os = "linux") {
@@ -370,7 +428,7 @@ mod tests {
             android.detail
         );
         for platform in report.platforms.iter().filter(|p| {
-            !["windows", "linux", "android", "tui", "web"].contains(&p.platform.as_str())
+            !["windows", "macos", "linux", "android", "tui", "web"].contains(&p.platform.as_str())
         }) {
             assert!(!platform.ready, "{} has no backend yet", platform.platform);
             assert!(platform.detail.contains("no backend yet"));

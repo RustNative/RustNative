@@ -96,6 +96,91 @@ pub struct Config {
     /// The Android platform (`[android]`, Milestone 35).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub android: Option<Android>,
+    /// The macOS platform (`[macos]`, Milestone 33).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macos: Option<Macos>,
+}
+
+/// The `[macos]` table: what the application bundle declares beyond
+/// `[app]`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct Macos {
+    /// The bundle's identifier, when it is not `app.id` (by default it is
+    /// `app.id` with every `_` made `-`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
+    /// The oldest macOS it runs on (at least `14.0`, the default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_system: Option<String>,
+    /// What kind of application it is, as the Mac App Store names it
+    /// (`public.app-category.productivity`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// The processors it is built for (`aarch64`, `x86_64`); both by default,
+    /// in one file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub architectures: Vec<String>,
+    /// Whether it runs in the App Sandbox, which the Mac App Store asks for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandbox: bool,
+    /// Why it uses what the person is asked for (`camera = "To scan a
+    /// receipt"`), for `camera`, `microphone`, `location`, `contacts`,
+    /// `photos`, and `bluetooth`. The system shows the reason as it asks; an
+    /// application without one may not ask.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub usage: std::collections::BTreeMap<String, String>,
+    /// More entitlements, by Apple's names
+    /// (`"com.apple.security.network.client" = true`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub entitlements: std::collections::BTreeMap<String, serde_json::Value>,
+    /// More of `Info.plist`, by Apple's names: document types, say.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub info_plist: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+impl Macos {
+    fn validate(&self) -> Result<(), ConfigError> {
+        use crate::package::macos;
+
+        let part = |c: char| c.is_ascii_alphanumeric() || c == '-';
+        invalid_if(
+            self.bundle_id.as_ref().is_some_and(|id| {
+                !id.contains('.') || id.split('.').any(|it| it.is_empty() || !it.chars().all(part))
+            }),
+            "macos.bundle-id",
+            "must be two or more parts of ASCII letters, digits, and `-`, with a `.` between them",
+        )?;
+        let (major, minor) = macos::OLDEST_SYSTEM;
+        let runs = |system: &String| {
+            let numbers: Option<Vec<u32>> = system.split('.').map(|it| it.parse().ok()).collect();
+            numbers.is_some_and(|it| it.len() <= 3 && it >= vec![major, minor])
+        };
+        invalid_if(
+            self.minimum_system.as_ref().is_some_and(|system| !runs(system)),
+            "macos.minimum-system",
+            format!("must be a version of macOS, {major}.{minor} or newer"),
+        )?;
+        let known = |it: &String| macos::ARCHITECTURES.contains(&it.as_str());
+        invalid_if(
+            !self.architectures.iter().all(known),
+            "macos.architectures",
+            "names a processor that no Mac has: they are aarch64 and x86_64",
+        )?;
+        if let Some(name) = self.usage.keys().find(|it| macos::permissions().all(|one| one != *it))
+        {
+            let all = macos::permissions().collect::<Vec<_>>().join(", ");
+            return Err(ConfigError::Invalid {
+                field: "macos.usage",
+                problem: format!("`{name}` is no permission of macOS: they are {all}"),
+            });
+        }
+        invalid_if(
+            self.usage.values().any(|reason| reason.trim().is_empty()),
+            "macos.usage",
+            "holds an empty reason, which the person would be shown",
+        )
+    }
 }
 
 /// The `[android]` table: what the generated Android project declares
@@ -408,6 +493,7 @@ impl Config {
             "must be `major.minor.patch`, all numbers",
         )?;
         self.refuse_control_characters()?;
+        self.macos.as_ref().map_or(Ok(()), Macos::validate)?;
         for scheme in &app.url_schemes {
             invalid_if(
                 scheme.is_empty()
@@ -488,6 +574,7 @@ impl Config {
             update: None,
             web: None,
             android: None,
+            macos: None,
         }
     }
 }
@@ -544,6 +631,33 @@ url-schemes = ["demo"]
                 other => panic!("{to} should have been refused as {field}, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn what_macos_would_refuse_is_named() {
+        for (line, field) in [
+            ("bundle-id = \"demo\"", "macos.bundle-id"),
+            ("bundle-id = \"com..demo\"", "macos.bundle-id"),
+            ("bundle-id = \"com.example.my_app\"", "macos.bundle-id"),
+            ("minimum-system = \"13.6\"", "macos.minimum-system"),
+            ("minimum-system = \"14.\"", "macos.minimum-system"),
+            ("minimum-system = \"14.0.0.1\"", "macos.minimum-system"),
+            ("architectures = [\"arm64\"]", "macos.architectures"),
+            ("usage = { smell = \"To smell\" }", "macos.usage"),
+            ("usage = { camera = \" \" }", "macos.usage"),
+        ] {
+            match config(&format!("{GOOD}[macos]\n{line}\n")) {
+                Err(ConfigError::Invalid { field: named, .. }) => {
+                    assert_eq!(named, field, "{line}");
+                }
+                other => panic!("{line} should have been refused as {field}, got {other:?}"),
+            }
+        }
+        let good = "[macos]\nbundle-id = \"com.example.My-App\"\nminimum-system = \"15\"\n\
+                    architectures = [\"x86_64\"]\nusage = { camera = \"To scan a receipt\" }\n";
+        let macos = config(&format!("{GOOD}{good}")).unwrap().macos.unwrap();
+        assert_eq!(macos.minimum_system.as_deref(), Some("15"));
+        assert_eq!(macos.usage["camera"], "To scan a receipt");
     }
 
     // L10-F8, L10-F16 (3): one check for every text, whatever it is

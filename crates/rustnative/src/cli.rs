@@ -398,9 +398,20 @@ enum Command {
         /// Which package to produce (`web` has one).
         #[arg(long, value_enum, default_value = "all")]
         format: crate::package::Format,
-        /// A `.pfx` certificate to sign the MSIX with (`package windows`).
+        /// What to sign with: a `.pfx` certificate for the MSIX (`package
+        /// windows`), or the name of an identity in the keychain, `Developer
+        /// ID Application: …` (`package macos`).
         #[arg(long, value_name = "CERT")]
         sign: Option<PathBuf>,
+        /// Have Apple notarize what is signed, with the credentials that
+        /// `xcrun notarytool store-credentials <PROFILE>` put into the
+        /// keychain (`package macos`).
+        #[arg(long, value_name = "PROFILE", requires = "sign")]
+        notarize: Option<String>,
+        /// Also write a Homebrew formula for an archive published under this
+        /// URL, a folder (`package tui` on macOS).
+        #[arg(long, value_name = "URL")]
+        homebrew: Option<String>,
         /// The environment variable holding the certificate's password.
         #[arg(long, value_name = "VAR", requires = "sign")]
         password_env: Option<String>,
@@ -591,6 +602,12 @@ impl Cli {
                 let project = Project::find(&here)?;
                 crate::package::android::run(&project.root, &project.config, release, inspect)
             }
+            Command::Run { platform: Platform::Macos, release, .. } => {
+                own_host(Platform::Macos)?;
+                let project = Project::find(&here)?;
+                println!("run: {} for macos", project.config.app.display_name);
+                crate::package::macos::run(&project.root, &project.config, release)
+            }
             Command::Check { platform: Platform::Android } => {
                 let project = Project::find(&here)?;
                 let toolchain = crate::package::android::toolchain()?;
@@ -642,6 +659,7 @@ impl Cli {
                         milestone: platform.planned_milestone(),
                     });
                 }
+                own_host(platform)?;
                 let remote = match remote {
                     None => None,
                     Some(addr) => {
@@ -649,13 +667,7 @@ impl Cli {
                         Some(crate::dev::Remote { addr, token: crate::net::token_in(&token_env)? })
                     }
                 };
-                crate::dev::run(
-                    &here,
-                    remote,
-                    platform == Platform::Android,
-                    platform == Platform::Tui,
-                    once,
-                )
+                crate::dev::run(&here, remote, platform, once)
             }
             Command::DevAgent { listen, max_deployments } => {
                 crate::dev::agent(listen, max_deployments)
@@ -779,7 +791,7 @@ impl Cli {
                         "Linux packages are deb, rpm, pacman, tar, appimage, or all".to_owned(),
                     ));
                 }
-                linux_host(Platform::Linux)?;
+                own_host(Platform::Linux)?;
                 let project = Project::find(&here)?;
                 for path in crate::package::package_linux(
                     &project.root,
@@ -791,10 +803,34 @@ impl Cli {
                 }
                 Ok(())
             }
-            Command::Package { platform: Platform::Tui, format, .. } => {
+            Command::Package { platform: Platform::Macos, format, sign, notarize, .. } => {
+                if !format.is_macos() {
+                    return Err(Error::Usage(
+                        "macOS packages are app, dmg, pkg, zip, or all".to_owned(),
+                    ));
+                }
+                own_host(Platform::Macos)?;
+                let project = Project::find(&here)?;
+                let signing = sign.map(|identity| crate::package::macos::Signing {
+                    identity: identity.to_string_lossy().into_owned(),
+                    notarize,
+                });
+                let (root, config) = (&project.root, &project.config);
+                for path in crate::package::macos::package(root, config, format, signing.as_ref())?
+                {
+                    println!("Packaged {}", path.display());
+                }
+                Ok(())
+            }
+            Command::Package { platform: Platform::Tui, format, homebrew, .. } => {
                 // A terminal application is packaged in the host operating
                 // system's own formats (`PLAN.md` Milestone 38).
                 let project = Project::find(&here)?;
+                if homebrew.is_some() && !cfg!(target_os = "macos") {
+                    return Err(Error::Usage(
+                        "--homebrew describes an archive for macOS, which is made there".to_owned(),
+                    ));
+                }
                 let produced = if cfg!(target_os = "linux") {
                     if !format.is_linux() {
                         return Err(Error::Usage(
@@ -822,17 +858,33 @@ impl Cli {
                     )?
                     .0
                 } else {
-                    return Err(Error::Usage(
-                        "on macOS a terminal application is packaged as a Homebrew formula, which arrives with \n                         Milestone 33's toolchain; until then `rustnative build tui --release` builds it"
-                            .to_owned(),
-                    ));
+                    if !matches!(format, crate::package::Format::Tar | crate::package::Format::All)
+                    {
+                        return Err(Error::Usage(
+                            "terminal packages on macOS are tar, with a formula for --homebrew"
+                                .to_owned(),
+                        ));
+                    }
+                    crate::package::macos::package_terminal(
+                        &project.root,
+                        &project.config,
+                        homebrew.as_deref(),
+                    )?
                 };
                 for path in produced {
                     println!("Packaged {}", path.display());
                 }
                 Ok(())
             }
-            Command::Package { platform, format, sign, password_env, timestamp, appinstaller } => {
+            Command::Package {
+                platform,
+                format,
+                sign,
+                password_env,
+                timestamp,
+                appinstaller,
+                ..
+            } => {
                 if platform.backend().is_none() {
                     return Err(Error::NoBackend {
                         platform,
@@ -933,7 +985,7 @@ fn cargo_for(
     if platform.backend().is_none() {
         return Err(Error::NoBackend { platform, milestone: platform.planned_milestone() });
     }
-    linux_host(platform)?;
+    own_host(platform)?;
     let project = Project::find(here)?;
     println!("{subcommand}: {} for {platform}", project.config.app.display_name);
     let mut arguments = vec![subcommand.to_owned()];
@@ -953,16 +1005,20 @@ fn cargo_for(
     crate::diagnostics::run_cargo(&project.root, &arguments, &[])
 }
 
-/// A Linux application is built on Linux: GTK and its libraries are the
-/// host's. On Windows, WSL is a Linux host (`wsl rustnative run linux`).
-fn linux_host(platform: Platform) -> Result<()> {
-    if platform == Platform::Linux && !cfg!(target_os = "linux") {
-        return Err(Error::Usage(
+/// A Linux application is built on Linux (GTK and its libraries are the
+/// host's; on Windows, WSL is a Linux host: `wsl rustnative run linux`), and
+/// one for macOS on a Mac, where Apple's SDK and tools are.
+fn own_host(platform: Platform) -> Result<()> {
+    let message = match platform {
+        Platform::Linux if !cfg!(target_os = "linux") => {
             "build for Linux on Linux (from Windows, inside WSL: `wsl rustnative run linux`)"
-                .to_owned(),
-        ));
-    }
-    Ok(())
+        }
+        Platform::Macos if !cfg!(target_os = "macos") => {
+            "build for macOS on a Mac: Apple's SDK and its tools run nowhere else"
+        }
+        _ => return Ok(()),
+    };
+    Err(Error::Usage(message.to_owned()))
 }
 
 /// `rustnative serve`.

@@ -207,6 +207,74 @@ What belongs to the process stays the host's: its delegate, and so Quit and
 links; the answers to notifications; and the menu bar, which shows the menu of a
 window of the application's only while that window is in front.
 
+## The command line
+
+On a Mac with Apple's command line tools (`xcode-select --install`):
+
+```sh
+rustnative doctor              # what this Mac can build, sign, and notarize
+rustnative run macos           # builds, puts a bundle together, and runs it
+rustnative dev macos           # rebuilds and restarts on save, with the state restored
+rustnative package macos       # the bundle, a .zip, a .dmg, and a .pkg
+```
+
+`run` and `dev` start the application from a bundle too, in the build folder:
+the system gives notifications, the questions of a permission, the icon, and the
+name only to a program in one. `cargo run` has none of these.
+
+## Packaging
+
+| `--format` | What it is |
+|---|---|
+| `app` | The bundle, which every other format holds |
+| `zip` | The bundle in an archive |
+| `dmg` | A disk image with the bundle and a link to Applications |
+| `pkg` | An installer, which is also what the Mac App Store takes |
+
+Each holds one executable for Apple's and for Intel's processors. That needs both
+Rust targets (`rustup target add x86_64-apple-darwin`); `[macos] architectures`
+names one alone. They are written to `target/package`.
+
+`Info.plist` is made from `rustnative.toml`. What only macOS asks for is in a
+table of its own, all of it optional:
+
+```toml
+[macos]
+bundle-id = "com.example.notes"       # app.id, with `-` for `_`
+minimum-system = "14.0"               # the oldest there is
+category = "public.app-category.productivity"
+architectures = ["aarch64", "x86_64"]
+sandbox = true                        # the Mac App Store asks for it
+usage = { camera = "To scan a receipt" }
+
+[macos.entitlements]
+"com.apple.security.network.client" = true
+
+[macos.info-plist]                    # anything else, by Apple's names
+LSUIElement = true
+```
+
+`usage` gives the reason that the system shows as it asks for `camera`,
+`microphone`, `location`, `contacts`, `photos`, or `bluetooth`, and adds the
+entitlement that goes with it. macOS ends a program that asks without a reason.
+`app.icon` is an `.icns` file or a square picture, whose smaller sizes are made
+from it.
+
+Without `--sign` the signature names nobody: the bundle runs on the Mac that made
+it, and on another one only past a warning. To give it to other people:
+
+```sh
+xcrun notarytool store-credentials notes      # once: your account, into the keychain
+rustnative package macos --sign "Developer ID Application: You (TEAM)" --notarize notes
+```
+
+This signs for the hardened runtime, waits for Apple's answer, and staples the
+ticket to the bundle, the image, and the installer. An installer is signed by the
+`Developer ID Installer` identity of the same holder.
+
+A terminal application is packaged by `rustnative package tui` as a `.tar.gz`, and
+with `--homebrew URL` also as the formula that installs it from that folder.
+
 ## Testing
 
 ```sh
@@ -227,6 +295,6 @@ shows none of them while the screen is locked. They fail then, and say so.
 
 ## Not there yet
 
-- `rustnative run`, `dev`, `package`, `inspect`, and `doctor` for macOS;
 - updates, budgets, and the documented run of `rustnative bench`;
-- signing and notarizing, which need a paid developer account.
+- a trial of `--sign` and `--notarize`: they need a paid developer account, and
+  only the calls and the answers of Apple's tools are tested.

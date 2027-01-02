@@ -14,7 +14,7 @@ use clap::ValueEnum;
 pub enum Platform {
     /// Win32 desktop.
     Windows,
-    /// macOS (Milestone 33).
+    /// macOS desktop: `AppKit` (Milestone 33).
     Macos,
     /// Linux desktops: GTK 4 on Wayland or X11 (Milestone 34).
     Linux,
@@ -46,6 +46,7 @@ impl Platform {
     pub const fn backend(self) -> Option<&'static str> {
         match self {
             Self::Windows => Some("rustnative-windows"),
+            Self::Macos => Some("rustnative-macos"),
             Self::Linux => Some("rustnative-linux"),
             Self::Android => Some("rustnative-android"),
             Self::Tui => Some("rustnative-tui"),
@@ -61,8 +62,9 @@ impl Platform {
         match self {
             // The web target has a roadmap section rather than a numbered
             // milestone, so it names none either.
-            Self::Windows | Self::Linux | Self::Android | Self::Tui | Self::Web => None,
-            Self::Macos => Some(33),
+            Self::Windows | Self::Macos | Self::Linux | Self::Android | Self::Tui | Self::Web => {
+                None
+            }
             Self::Ios => Some(36),
             Self::EmbeddedLinux | Self::Embedded => Some(37),
             Self::Ipados => Some(70),
@@ -99,14 +101,12 @@ mod tests {
         assert_eq!(Platform::Tui.planned_milestone(), None);
         assert_eq!(Platform::Linux.backend(), Some("rustnative-linux"));
         assert_eq!(Platform::Android.backend(), Some("rustnative-android"));
+        assert_eq!(Platform::Macos.backend(), Some("rustnative-macos"));
+        assert_eq!(Platform::Macos.planned_milestone(), None);
         assert_eq!(Platform::Android.planned_milestone(), None);
-        for platform in [
-            Platform::Macos,
-            Platform::Ios,
-            Platform::Ipados,
-            Platform::EmbeddedLinux,
-            Platform::Embedded,
-        ] {
+        for platform in
+            [Platform::Ios, Platform::Ipados, Platform::EmbeddedLinux, Platform::Embedded]
+        {
             assert!(platform.backend().is_none(), "{platform} has no backend yet");
             assert!(platform.planned_milestone().is_some(), "{platform} names its milestone");
             assert_eq!(

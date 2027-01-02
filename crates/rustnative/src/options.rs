@@ -40,7 +40,7 @@ const fn only(
     Row { command, option, only: Some(targets), instead }
 }
 
-const DESKTOP: &[&str] = &["windows", "linux", "tui"];
+const DESKTOP: &[&str] = &["windows", "macos", "linux", "tui"];
 
 const ROWS: &[Row] = &[
     all("build", "release"),
@@ -63,11 +63,11 @@ const ROWS: &[Row] = &[
     only("dev", "remote", DESKTOP, &[]),
     only("dev", "token-env", DESKTOP, &[]),
     all("dev", "once"),
-    only("package", "format", &["windows", "linux", "android", "tui"], &[]),
+    only("package", "format", &["windows", "macos", "linux", "android", "tui"], &[]),
     only(
         "package",
         "sign",
-        &["windows"],
+        &["windows", "macos"],
         &[(
             "android",
             "an Android package is signed with the keystore that `[android.keystore]` names in \
@@ -75,7 +75,14 @@ const ROWS: &[Row] = &[
         )],
     ),
     only("package", "password-env", &["windows"], &[]),
-    only("package", "timestamp", &["windows"], &[]),
+    only(
+        "package",
+        "timestamp",
+        &["windows"],
+        &[("macos", "a signature with --sign is always stamped, by Apple")],
+    ),
+    only("package", "notarize", &["macos"], &[]),
+    only("package", "homebrew", &["tui"], &[]),
     only("package", "appinstaller", &["windows"], &[]),
     all("bench", "check"),
     only("bench", "low-end", &["windows", "linux", "headless", "tui"], &[]),
@@ -237,7 +244,7 @@ mod tests {
         for (line, expected) in [
             (
                 "rustnative build web --release --pgo",
-                "--pgo is for `build windows`, `build linux` and `build tui` only: leave it out",
+                "--pgo is for `build windows`, `build macos`, `build linux` and `build tui` only: leave it out",
             ),
             ("rustnative build android --cache", "--cache is for `build windows`,"),
             ("rustnative build windows --mode server", "--mode is for `build web` only"),
@@ -289,7 +296,8 @@ mod tests {
             "rustnative bench --check --low-end --build-times --unpaced-display",
             "rustnative deploy export all --port 80",
             // Refused for its platform, when it runs.
-            "rustnative build macos --release --pgo",
+            "rustnative build ios --release --pgo",
+            "rustnative package macos --sign me --notarize profile",
         ] {
             assert!(asked(line).is_ok(), "{line}: {}", asked(line).unwrap_err());
         }

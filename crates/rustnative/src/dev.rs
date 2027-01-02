@@ -52,6 +52,7 @@ use serde_json::Value;
 use crate::config::ResourceKind;
 use crate::error::{Error, Result};
 use crate::net;
+use crate::platform::Platform;
 use crate::project::Project;
 use crate::toolchain::cargo;
 use crate::watch::{Builds, Save, Watch};
@@ -317,6 +318,8 @@ enum Host {
     Local {
         child: Option<Child>,
         resources: Vec<(String, String)>,
+        /// The project, where it is started from a macOS bundle.
+        bundled: Option<Box<Project>>,
     },
     Remote {
         remote: Remote,
@@ -326,9 +329,7 @@ enum Host {
     },
     /// The attached Android device: the APK reinstalled and the activity
     /// restarted with the inspector attached.
-    Android {
-        apk: PathBuf,
-    },
+    Android { apk: PathBuf },
 }
 
 impl Host {
@@ -351,18 +352,25 @@ impl Host {
 
     fn start(&mut self, executable: &Path) -> Result<Endpoint> {
         match self {
-            Self::Local { child, resources } => {
+            Self::Local { child, resources, bundled } => {
                 // A copy runs, so the next build can replace the executable
                 // (Windows will not overwrite a running one).
-                let running = executable
+                let folder = executable
                     .parent()
                     .and_then(Path::parent)
                     .map_or_else(PathBuf::new, Path::to_path_buf)
-                    .join("rustnative-dev")
-                    .join(executable.file_name().unwrap_or_default());
-                std::fs::create_dir_all(running.parent().unwrap_or(Path::new(".")))
+                    .join("rustnative-dev");
+                std::fs::create_dir_all(&folder)
                     .map_err(|cause| Error::Io { what: "create rustnative-dev".into(), cause })?;
-                crate::files::copy(executable, &running)?;
+                let running = if let Some(project) = bundled {
+                    let Project { root, config } = &**project;
+                    let purpose = crate::package::macos::Purpose::Develop;
+                    crate::package::macos::develop(&folder, root, executable, config, purpose)?
+                } else {
+                    let running = folder.join(executable.file_name().unwrap_or_default());
+                    crate::files::copy(executable, &running)?;
+                    running
+                };
                 let mut process = Command::new(&running)
                     .env(rustnative_core::inspect::INSPECT_VARIABLE, "1")
                     .env(rustnative_core::dev::DEV_VARIABLE, "1")
@@ -661,18 +669,17 @@ fn restart(project: &Project, host: &mut Host, live: &mut Live, seen: Instant) -
 /// restart after start-up — the application's main file saved again —
 /// prints how it went as JSON, closes the application, and returns: what
 /// the budget harness measures.
-pub fn run(
-    here: &Path,
-    remote: Option<Remote>,
-    android: bool,
-    terminal: bool,
-    once: bool,
-) -> Result<()> {
+pub fn run(here: &Path, remote: Option<Remote>, platform: Platform, once: bool) -> Result<()> {
     let project = Project::find(here)?;
+    let terminal = platform == Platform::Tui;
     let mut host = match remote {
-        _ if android => Host::Android { apk: PathBuf::new() },
+        _ if platform == Platform::Android => Host::Android { apk: PathBuf::new() },
         Some(remote) => Host::Remote { remote, relay: None },
-        None => Host::Local { child: None, resources: resource_env(&provision(&project)?) },
+        None => Host::Local {
+            child: None,
+            resources: resource_env(&provision(&project)?),
+            bundled: (platform == Platform::Macos).then(|| Box::new(project.clone())),
+        },
     };
     println!("dev: building {}", project.config.app.display_name);
     // Before the build: a save during it is one the build may not have read.
@@ -1415,7 +1422,7 @@ mod tests {
             .spawn()
             .unwrap();
         child.wait().unwrap();
-        let mut local = Host::Local { child: Some(child), resources: Vec::new() };
+        let mut local = Host::Local { child: Some(child), resources: Vec::new(), bundled: None };
         assert!(!local.is_running(&gone));
     }
 }

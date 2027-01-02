@@ -135,6 +135,8 @@ fn shipped(platform: Option<Platform>, config: &Config) -> Result<(Vec<&'static 
         Some(Platform::Windows) => (vec!["x86_64-pc-windows-msvc"], false),
         Some(Platform::Linux) if cfg!(target_os = "linux") => (Vec::new(), false),
         Some(Platform::Linux) => (vec!["x86_64-unknown-linux-gnu"], false),
+        // Whatever this machine is: both processors' are the same crates.
+        Some(Platform::Macos) => (vec!["aarch64-apple-darwin", "x86_64-apple-darwin"], false),
         Some(Platform::Android) => (crate::package::android::targets(config, &[])?, false),
         Some(platform) => {
             let milestone = platform.planned_milestone();

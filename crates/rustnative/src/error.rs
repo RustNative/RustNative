@@ -159,9 +159,9 @@ mod tests {
 
     #[test]
     fn each_kind_of_failure_has_its_own_exit_code() {
-        let no_backend = Error::NoBackend { platform: Platform::Macos, milestone: Some(33) };
+        let no_backend = Error::NoBackend { platform: Platform::Ios, milestone: Some(36) };
         assert_eq!(no_backend.exit_code(), 3);
-        assert!(no_backend.to_string().contains("Milestone 33"));
+        assert!(no_backend.to_string().contains("Milestone 36"));
         assert_eq!(Error::Usage("nope".to_owned()).exit_code(), 2);
         assert_eq!(
             Error::ToolMissing { tool: "cargo", hint: String::new(), cause: None }.exit_code(),

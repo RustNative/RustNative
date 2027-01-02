@@ -44,8 +44,12 @@ A camera's picture is there too, but no camera was turned on. What macOS does
 differently is in `docs/macos.md`. An AppKit application can hold the tree as
 a view of its own and lend it its views (`examples/adoption-appkit`), and the
 inspector sees the views behind the nodes. Four of the tests read the windows
-as a screen reader does and need an unlocked screen. Not built yet: packaging,
-updates, budgets, the command line's support. macOS stays "planned" in `docs/status.toml`.
+as a screen reader does and need an unlocked screen. `rustnative build`, `run`,
+`dev`, `package`, and `doctor` know macOS: a bundle, zip, disk image, and
+installer for both processors were made of `gallery`, and it ran from its bundle
+(the Intel half was built and not run). Signing with an identity and notarizing
+were not tried, as there is no account. Not built yet: updates and budgets.
+macOS stays "planned" in `docs/status.toml`.
 
 **Rust 1.91 floor (2026-10-23).** `rust-version` is 1.91, the release that made
 `aarch64-pc-windows-msvc` Tier 1 (`PLAN.md` Milestone 72); the CI `msrv` job,

@@ -13,12 +13,14 @@ describes every command; the other pages here describe what each is for.
 
   | Option | Is for |
   |---|---|
-  | `build --pgo`, `--cache` | `windows`, `linux`, `tui` |
+  | `build --pgo`, `--cache` | `windows`, `macos`, `linux`, `tui` |
   | `build --mode` | `web`; `--host` only with `--mode serverless` |
   | `build --abi` | `android` |
   | `run --inspect` | `android`, and not with `--release`. Elsewhere start the application with `RUSTNATIVE_INSPECT=1`; a page is inspected through `rn-inspect.js` ([web.md](web.md)) |
-  | `dev --remote`, `--token-env` | `windows`, `linux`, `tui` |
+  | `dev --remote`, `--token-env` | `windows`, `macos`, `linux`, `tui` |
   | `package --format` | every platform but `web` |
+  | `package --notarize` | `macos`, with `--sign` |
+  | `package --homebrew` | `tui`, on macOS |
   | `bench --build-times`, `--unpaced-display` | `windows`, `linux` |
   | `bench --low-end` | `windows`, `linux`, `headless`, `tui` |
   | `deploy export --port` | `container`, `compose`, `kubernetes`, `all` |
@@ -64,9 +66,10 @@ describes every command; the other pages here describe what each is for.
   would have removed your key. A key that cannot be removed was one line of a warning:
   the command now fails at its end, the package being finished, and prints the
   store's name and the PowerShell commands that remove it.
-- `package` refuses `--sign`, `--password-env`, `--timestamp`, and `--appinstaller` where no
+- `package` refuses `--password-env`, `--timestamp`, and `--appinstaller` where no
   MSIX is made: for every platform but `windows`, and with `--format zip`. It
-  ignored them.
+  ignored them. `--sign` is for `windows`, where it names a certificate, and for
+  `macos`, where it names an identity in the keychain ([macos.md](macos.md)).
 
 **Checks**
 

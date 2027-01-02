@@ -137,7 +137,6 @@ fn a_new_project_has_a_valid_config_and_is_found_from_inside_it() {
 fn every_platform_without_a_backend_is_refused_by_name() {
     let project = new_project("no-backend");
     let expected = [
-        ("macos", "Milestone 33"),
         ("ios", "Milestone 36"),
         ("ipados", "Milestone 70"),
         ("embedded-linux", "Milestone 37"),
@@ -172,6 +171,22 @@ fn linux_is_built_on_linux_and_the_error_says_where() {
     assert!(message.contains("build for Linux on Linux") && message.contains("WSL"), "{message}");
 }
 
+/// And so has macOS, on a Mac.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn macos_is_built_on_a_mac_and_the_error_says_where() {
+    let project = new_project("macos-elsewhere");
+    for command in ["build", "run", "dev", "package"] {
+        let output = rustnative()
+            .current_dir(&project)
+            .args([command, "macos"])
+            .output()
+            .expect("rustnative runs");
+        assert_eq!(output.status.code(), Some(2), "{command}: {}", stderr(&output));
+        assert!(stderr(&output).contains("on a Mac"), "{command}: {}", stderr(&output));
+    }
+}
+
 // Found in the review of the command line, 15: `package linux --sign key.pfx`
 // made an unsigned package and ended well.
 #[test]
@@ -184,6 +199,9 @@ fn an_msix_s_options_are_refused_for_every_other_package() {
         assert_eq!(output.status.code(), Some(2), "{arguments:?}: {}", stderr(&output));
         stderr(&output)
     };
+    // (`--sign` is for macOS too, where it names an identity.)
+    assert!(package(&["macos", "--appinstaller", "https://example.com"]).contains("windows"));
+    assert!(package(&["macos", "--sign", "me", "--password-env", "PATH"]).contains("windows"));
     for platform in
         [&["linux"][..], &["android"], &["tui"], &["web"], &["windows", "--format", "zip"]]
     {
@@ -195,7 +213,8 @@ fn an_msix_s_options_are_refused_for_every_other_package() {
             let error = package(&[platform, option].concat());
             assert!(
                 error.contains(&format!("{} is for ", option[0]))
-                    && error.contains("`package windows` only"),
+                    && error.contains("`package windows`")
+                    && error.contains(" only"),
                 "{platform:?} {option:?}: {error}"
             );
         }
@@ -209,11 +228,11 @@ fn an_msix_s_options_are_refused_for_every_other_package() {
     // Where there is no package at all, that is what is said.
     let output = rustnative()
         .current_dir(&folder)
-        .args(["package", "macos", "--sign", "key.pfx"])
+        .args(["package", "ios", "--sign", "key.pfx"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
-    assert!(stderr(&output).contains("no backend for macos yet"), "{}", stderr(&output));
+    assert!(stderr(&output).contains("no backend for ios yet"), "{}", stderr(&output));
 }
 
 // Second pass, L1: `build web --release --pgo` built without a profile.
@@ -224,7 +243,7 @@ fn an_option_is_refused_before_anything_is_built() {
     for (line, expected) in [
         (
             "build web --release --pgo",
-            "--pgo is for `build windows`, `build linux` and `build tui`",
+            "--pgo is for `build windows`, `build macos`, `build linux` and `build tui`",
         ),
         ("dev web --remote 127.0.0.1:1", "--remote is for `dev windows`"),
         ("run windows --inspect", "RUSTNATIVE_INSPECT=1"),
@@ -236,7 +255,7 @@ fn an_option_is_refused_before_anything_is_built() {
     }
     // Where there is no such platform yet, that is what is said.
     let output =
-        rustnative().current_dir(&folder).args(["build", "macos", "--cache"]).output().unwrap();
+        rustnative().current_dir(&folder).args(["build", "ios", "--cache"]).output().unwrap();
     assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
 }
 
@@ -340,7 +359,7 @@ fn doctor_without_json_is_a_readable_table() {
     let count = text.split("Toolchains (").nth(1).and_then(|rest| rest.split(' ').next());
     assert!(count.is_some_and(|count| count.parse::<usize>().is_ok_and(|n| n > 0)), "{text}");
     assert!(text.contains("Platforms"), "{text}");
-    assert!(text.contains("no backend yet — Milestone 33"), "{text}");
+    assert!(text.contains("no backend yet — Milestone 36"), "{text}");
 }
 
 #[test]
