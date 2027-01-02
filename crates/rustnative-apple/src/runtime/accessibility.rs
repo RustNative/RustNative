@@ -8,17 +8,27 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityTree, AccessibleValue, CheckedState, Clock as _,
-    LiveAnnouncements, LiveRegion, NodeId, Relation, SystemClock, TreeDiff, TreeSnapshot, WindowId,
+    AccessibilityInfo, AccessibilityRole, AccessibilityTree, AccessibleActionKind, AccessibleValue,
+    CheckedState, Clock as _, LiveAnnouncements, LiveRegion, NodeId, Relation, SystemClock,
+    TreeDiff, TreeSnapshot, WindowId,
 };
 
 use super::{Objects, Toolkit, Work, post};
 use crate::run_loop::Timer;
 
-/// What is told of one node, beside its role, which its [`AccessibilityInfo`]
-/// has.
-#[derive(Debug, Clone, PartialEq, Default)]
+/// What is told of one node.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent semantic states, not a state machine"
+)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Exposed {
+    /// What it is.
+    pub role: AccessibilityRole,
+    /// Whether it can be used.
+    pub disabled: bool,
+    /// What can be done to it.
+    pub actions: Vec<AccessibleActionKind>,
     /// Its name, resolved from what names it.
     pub name: Option<String>,
     /// Its description.
@@ -52,10 +62,13 @@ pub struct Exposed {
 }
 
 /// What is told of a declared element, which no view realizes and which has
-/// no relations.
+/// no relations, of a node that can be used unless it is `disabled`.
 #[must_use]
-pub fn exposed_element(info: &AccessibilityInfo) -> Exposed {
+pub fn exposed_element(info: &AccessibilityInfo, disabled: bool) -> Exposed {
     Exposed {
+        role: info.role(),
+        disabled,
+        actions: info.actions().collect(),
         name: info.name_hint().map(str::to_owned),
         description: info.description_hint().map(str::to_owned),
         value: info.value().cloned(),
@@ -67,8 +80,10 @@ pub fn exposed_element(info: &AccessibilityInfo) -> Exposed {
         required: info.is_required(),
         level: info.stated_level(),
         position: info.position(),
+        labelled_by: Vec::new(),
+        described_by: Vec::new(),
+        controls: Vec::new(),
         automation_id: info.automation_id_hint().map(str::to_owned),
-        ..Exposed::default()
     }
 }
 
@@ -121,7 +136,7 @@ impl AccessibilityState {
                     labelled_by: tree.resolve(node.id, Relation::LabelledBy),
                     described_by: tree.resolve(node.id, Relation::DescribedBy),
                     controls: tree.resolve(node.id, Relation::Controls),
-                    ..exposed_element(&exposed.info)
+                    ..exposed_element(&exposed.info, node.disabled)
                 };
                 let previous = told.get(&node.id);
                 if previous != Some(&next) {

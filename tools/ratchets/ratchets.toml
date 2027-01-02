@@ -40,7 +40,7 @@ raw_catch = 2
 
 [crates."rustnative-apple"]
 unsafe = 10
-allow = 2
+allow = 4
 allow_bare = 0
 expect_attr = 0
 unwrap = 0
@@ -193,8 +193,8 @@ let_ignore = 45
 raw_catch = 0
 
 [crates."rustnative-macos"]
-unsafe = 153
-allow = 15
+unsafe = 220
+allow = 17
 allow_bare = 0
 expect_attr = 0
 unwrap = 0

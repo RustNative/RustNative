@@ -76,6 +76,8 @@ pub(crate) fn on_main<R: Send + 'static>(
             let main = MainThreadMarker::new().expect("the main thread");
             let native = NSApplication::sharedApplication(main);
             native.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+            // Until then it answers no screen reader.
+            native.finishLaunching();
             body(main)
         }));
         drop(reply.send(outcome));

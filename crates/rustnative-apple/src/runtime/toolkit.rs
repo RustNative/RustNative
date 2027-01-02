@@ -108,7 +108,9 @@ pub trait Toolkit: Sized + 'static {
     fn turn(&self, object: &Self::Object, direction: LayoutDirection);
     /// The size of what the root node is placed in, if it has one yet.
     fn size_of(&self, root: &Self::Container) -> Option<Size>;
-    /// Gives the content that `object` scrolls its size.
+    /// Gives the content that `object` scrolls its size: `size`, or as much
+    /// as shows of it where that is more. Right to left, what is in it is
+    /// placed from the right end of the larger of `size` and `object` itself.
     fn set_content(&self, object: &Self::Object, size: Size);
     /// How far `object`'s content is scrolled from its start: its left end,
     /// or its right one where it reads from right to left.
@@ -159,6 +161,9 @@ pub trait Toolkit: Sized + 'static {
     /// What was typed into the drawn text `object` is no longer what is
     /// before its caret.
     fn forget_typed(&self, object: &Self::Object);
+    /// What has the keyboard tells what a person typed that it holds back
+    /// until they are done: a number.
+    fn settle(&self, focus: &Self::Focus);
     /// What the clipboard holds to paste.
     fn pasted(&self) -> ClipboardAction;
 

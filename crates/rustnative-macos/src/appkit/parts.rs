@@ -28,7 +28,6 @@ use objc2_foundation::{
 };
 use rustnative_core::{Event, NodeId, WindowId};
 
-use super::view::RnView;
 use super::{Work, guarded, post};
 
 /// Whether a person can change a control.
@@ -103,12 +102,6 @@ fn opens_no_menu(cell: &NSCell) -> bool {
     menu
 }
 
-/// The box around `view`, if it has one.
-pub(crate) fn box_of(view: &NSView) -> Option<Retained<RnView>> {
-    // SAFETY: a view's superview is read on the main thread, where it lives.
-    unsafe { view.superview() }?.downcast().ok()
-}
-
 /// Whether the control that `cell` draws is read-only.
 fn is_held(cell: &NSCell) -> bool {
     // SAFETY: the view is read on the main thread, where it lives.
@@ -118,7 +111,7 @@ fn is_held(cell: &NSCell) -> bool {
 
 /// Whether `control` is read-only: it says so itself, or who it speaks to
 /// does.
-fn says_held(control: &NSControl) -> bool {
+pub(crate) fn says_held(control: &NSControl) -> bool {
     let asks = sel!(rustNativeIsReadOnly);
     // SAFETY: the method, where there is one, is this module's own, which
     // takes nothing.
@@ -160,16 +153,9 @@ macro_rules! held {
                         }
                         return;
                     }
-                    let around = box_of(self);
-                    if let Some(around) = &around {
-                        around.set_pressed(true);
-                    }
                     // SAFETY: the superclass's own method, given its own
                     // argument. It returns when the button is let go.
-                    let () = unsafe { msg_send![super(self), mouseDown: event] };
-                    if let Some(around) = &around {
-                        around.set_pressed(false);
-                    }
+                    unsafe { msg_send![super(self), mouseDown: event] }
                 }
 
                 #[unsafe(method(keyDown:))]
@@ -735,6 +721,13 @@ define_class!(
         }
     }
 );
+
+/// Who `field` tells what is typed in it.
+pub(crate) fn target_of(field: &NSTextField) -> Option<Retained<Target>> {
+    let delegate = field.delegate()?;
+    let object: &AnyObject = delegate.as_ref();
+    object.downcast_ref::<Target>().map(objc2::Message::retain)
+}
 
 fn field_of(notification: &NSNotification) -> Option<Retained<NSTextField>> {
     notification.object()?.downcast().ok()

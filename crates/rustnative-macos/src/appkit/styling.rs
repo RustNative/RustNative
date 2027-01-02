@@ -110,6 +110,12 @@ impl Looks {
             || self.others.iter().any(|(_, look)| !look.is_plain())
     }
 
+    /// Whether a view is to be around the system's own control: for its box,
+    /// or to hear the pointer and the keyboard, which the look depends on.
+    pub(crate) fn needs_view(&self) -> bool {
+        self.needs_box() || self.reacts()
+    }
+
     /// Whether anything is cast around the box in some state.
     pub(crate) fn casts(&self) -> bool {
         self.normal.casts() || self.others.iter().any(|(_, look)| look.casts())

@@ -7,6 +7,7 @@
 //! last what the key types. Tab follows the portable order
 //! (`TreeSnapshot::next_focus`) everywhere.
 
+mod drop;
 mod pointer;
 
 use std::collections::HashMap;
@@ -57,6 +58,15 @@ pub struct Press {
     pub types: Option<String>,
 }
 
+/// A key that is held down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Down {
+    /// The window it was pressed in.
+    pub(super) window: WindowId,
+    /// Whether the application heard of it.
+    pub(super) told: bool,
+}
+
 /// One window's input.
 pub struct InputState {
     pub(super) epoch: Instant,
@@ -84,6 +94,10 @@ pub struct InputState {
     pub(super) carets: HashMap<NodeId, Rect>,
     /// The answer to the drag in progress.
     pub drop_effect: DropEffect,
+    /// The node that something is dragged over.
+    pub(super) dragged_over: Option<NodeId>,
+    /// The node that is pinched, and the scale reached.
+    pub(super) pinched: Option<(NodeId, f64)>,
 }
 
 impl Default for InputState {
@@ -104,6 +118,8 @@ impl Default for InputState {
             typing: Typing::default(),
             carets: HashMap::new(),
             drop_effect: DropEffect::None,
+            dragged_over: None,
+            pinched: None,
         }
     }
 }
@@ -140,8 +156,8 @@ const fn commands(held: KeyModifiers) -> bool {
     held.ctrl || held.alt || held.meta
 }
 
-/// A key is pressed in `window`, and nothing is being composed there. Returns
-/// whether it is used up: the toolkit leaves it alone then.
+/// A key is pressed in `window`, and no input method took it for itself.
+/// Returns whether it is used up: the toolkit leaves it alone then.
 #[must_use]
 pub fn press<T: Toolkit>(window: WindowId, press: Press) -> bool {
     let Press { code, key, modifiers, repeated, types } = press;
@@ -155,9 +171,22 @@ pub fn press<T: Toolkit>(window: WindowId, press: Press) -> bool {
                 == Some(true);
         return moved;
     }
+    let types = types.filter(|_| !commands(modifiers));
+    if key == KeyCode::Enter {
+        // What it submits holds what was typed.
+        let settled = answer::<T, _>(window, |registry| {
+            registry.settle(window);
+            Ok(())
+        });
+        if settled.is_none() {
+            return true;
+        }
+    }
     let used = answer::<T, _>(window, |registry| {
-        // It may edit the text, or move the caret.
-        registry.caret_moves(window);
+        if types.is_none() {
+            // It may edit the text, or move the caret.
+            registry.caret_moves(window);
+        }
         Ok(registry.shortcut(window, key, modifiers, repeated)?
             || registry.group_key(window, key, modifiers, repeated)?)
     });
@@ -166,7 +195,7 @@ pub fn press<T: Toolkit>(window: WindowId, press: Press) -> bool {
     }
     let stroke = Stroke::press(repeated);
     post::<T>(Work::Key { window, key, modifiers, stroke });
-    if let Some(text) = types.filter(|_| !commands(modifiers))
+    if let Some(text) = types
         && let Some(Some(target)) = answer::<T, _>(window, |registry| {
             Ok(registry.types(window).then(|| registry.focused_node(window)))
         })
@@ -180,11 +209,20 @@ pub fn press<T: Toolkit>(window: WindowId, press: Press) -> bool {
         && answer::<T, _>(window, |registry| Ok(registry.key_acts(window))) == Some(true)
 }
 
+/// The key `code` is pressed in `window`, whoever is to hear it: an input
+/// method may keep it, and the application hears it once it is held on.
+pub fn down<T: Toolkit>(window: WindowId, code: u32) {
+    answer::<T, _>(window, |registry| {
+        registry.keys_down.insert(code, Down { window, told: false });
+        Ok(())
+    });
+}
+
 /// The key `code` is let go in `window`.
 pub fn release<T: Toolkit>(window: WindowId, code: u32, key: KeyCode, modifiers: KeyModifiers) {
     let heard = answer::<T, _>(window, |registry| Ok(registry.keys_down.remove(&code)));
     // One pressed in what was open over the window until then is not its own.
-    if heard == Some(Some(window)) && key != KeyCode::Tab {
+    if heard == Some(Some(Down { window, told: true })) && key != KeyCode::Tab {
         post::<T>(Work::Key { window, key, modifiers, stroke: Stroke::Released });
     }
 }
@@ -249,8 +287,17 @@ impl<T: Toolkit> Registry<T> {
         if repeated && !self.keys_down.contains_key(&code) {
             return false;
         }
-        self.keys_down.insert(code, window);
+        self.keys_down.insert(code, Down { window, told: true });
         true
+    }
+
+    /// Has what has the keyboard in `window` tell what was typed in it and
+    /// waits for the person to be done.
+    fn settle(&self, window: WindowId) {
+        let Some(runtime) = self.windows.get(&window) else { return };
+        if let Some(focus) = self.toolkit.focus(&runtime.root) {
+            self.toolkit.settle(&focus);
+        }
     }
 
     /// Moves the keyboard as Tab does. Whether it moved.
@@ -563,10 +610,11 @@ fn clipboard_shortcut(key: KeyCode, held: KeyModifiers) -> Option<ClipboardShort
     if held != (KeyModifiers { meta: true, ..KeyModifiers::default() }) {
         return None;
     }
-    match key {
-        KeyCode::Character('C') => Some(ClipboardShortcut::Copy),
-        KeyCode::Character('X') => Some(ClipboardShortcut::Cut),
-        KeyCode::Character('V') => Some(ClipboardShortcut::Paste),
+    let KeyCode::Character(letter) = key else { return None };
+    match letter.to_ascii_lowercase() {
+        'c' => Some(ClipboardShortcut::Copy),
+        'x' => Some(ClipboardShortcut::Cut),
+        'v' => Some(ClipboardShortcut::Paste),
         _ => None,
     }
 }
@@ -579,8 +627,11 @@ mod tests {
     fn the_clipboard_answers_to_command_alone() {
         let command = KeyModifiers { meta: true, ..KeyModifiers::default() };
         let control = KeyModifiers { ctrl: true, ..KeyModifiers::default() };
-        let c = KeyCode::Character('C');
+        // The system names a key by what it types without Shift.
+        let c = KeyCode::Character('c');
         assert_eq!(clipboard_shortcut(c, command), Some(ClipboardShortcut::Copy));
+        let capital = KeyCode::Character('C');
+        assert_eq!(clipboard_shortcut(capital, command), Some(ClipboardShortcut::Copy));
         assert_eq!(clipboard_shortcut(c, control), None);
         assert_eq!(clipboard_shortcut(c, KeyModifiers { shift: true, ..command }), None);
     }

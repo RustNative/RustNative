@@ -79,7 +79,7 @@ pub struct Registry<T: Toolkit> {
     /// The theme that stands for the system's own look.
     baseline: Theme,
     /// Who heard each key that is down pressed last.
-    pub(super) keys_down: HashMap<u32, WindowId>,
+    pub(super) keys_down: HashMap<u32, super::input::Down>,
     /// Whether visible-range changes are being reported.
     reporting_ranges: bool,
     saves: Timer,
@@ -504,7 +504,7 @@ impl<T: Toolkit> Registry<T> {
     fn destroy(&mut self, id: WindowId) {
         let Some(mut runtime) = self.windows.remove(&id) else { return };
         self.primary_gone |= id == WindowId::PRIMARY;
-        self.keys_down.retain(|_, window| *window != id);
+        self.keys_down.retain(|_, down| down.window != id);
         runtime.input.long_press.stop();
         runtime.animation = AnimationState::default();
         runtime.renderer.release();

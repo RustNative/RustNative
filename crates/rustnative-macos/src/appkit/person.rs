@@ -17,9 +17,10 @@ use objc2_foundation::{
     NSArray, NSDate, NSDefaultRunLoopMode, NSNotFound, NSPoint, NSProcessInfo, NSRange, NSRect,
     NSString,
 };
-use rustnative_core::{KeyCode, KeyModifiers};
+use rustnative_core::{Composition, KeyCode, KeyModifiers};
 
 use super::keys;
+use super::view::RnView;
 use super::window::RnWindow;
 
 fn now() -> f64 {
@@ -305,5 +306,29 @@ pub(crate) fn compose(client: &NSTextView, preedit: &str, commit: &str) -> Strin
         let shown = client.string().to_string();
         NSTextInputClient::insertText_replacementRange(client, &words(commit), NOWHERE);
         shown
+    }
+}
+
+/// Has the input method of `view`, a text the application draws, say `step`.
+/// It has no word for a beginning: the first text it shows is one.
+pub(crate) fn says(view: &RnView, step: &Composition) {
+    let words = |words: &str| -> Retained<AnyObject> { NSString::from_str(words).into() };
+    // SAFETY: an input method gives a string, and a range that is in it.
+    unsafe {
+        match step {
+            Composition::Started => {}
+            Composition::Updated { text, cursor } => {
+                let before: String = text.chars().take(*cursor).collect();
+                let caret = NSRange::new(before.encode_utf16().count(), 0);
+                view.setMarkedText_selectedRange_replacementRange(&words(text), caret, NOWHERE);
+            }
+            Composition::Committed { text } => {
+                view.insertText_replacementRange(&words(text), NOWHERE);
+            }
+            Composition::Cancelled => {
+                let none = NSRange::new(0, 0);
+                view.setMarkedText_selectedRange_replacementRange(&words(""), none, NOWHERE);
+            }
+        }
     }
 }

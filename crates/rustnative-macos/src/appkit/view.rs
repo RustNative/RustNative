@@ -9,20 +9,28 @@
 use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
-use objc2::runtime::NSObjectProtocol;
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{
     AllocAnyThread as _, DefinedClass, MainThreadMarker, MainThreadOnly, Message as _,
     define_class, msg_send,
 };
 use objc2_app_kit::{
-    NSCursor, NSEvent, NSGraphicsContext, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSAccessibilityLayoutChangedNotification, NSAccessibilityPostNotification, NSCursor,
+    NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent, NSGraphicsContext,
+    NSTextInputClient, NSTextInputContext, NSTrackingArea, NSTrackingAreaOptions, NSView,
 };
 use objc2_core_graphics::{CGContext, CGPathDrawingMode};
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{
+    NSArray, NSAttributedString, NSAttributedStringKey, NSNotFound, NSPoint, NSRange, NSRect,
+    NSSize,
+};
+use rustnative_apple::runtime::Pointer;
 use rustnative_core::{ControlState, Cursor, DrawList, Size, WindowId};
 
+use super::elements::{self, Actor as _, Acts, RnElement, tells};
 use super::styling::{Look, Looks, cg_color, shadow_path};
-use super::{canvas, guarded, post};
+use super::typing::Typing;
+use super::{answer, canvas, guarded, post};
 
 /// What a view tells when its size changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +55,11 @@ pub(crate) struct Ivars {
     focusable: Cell<bool>,
     cursor: Cell<Option<Cursor>>,
     list: RefCell<DrawList>,
+    typing: RefCell<Typing>,
+    /// What assistive technology may do to it.
+    acts: RefCell<Acts>,
+    /// What it has for assistive technology that no view realizes.
+    elements: RefCell<Vec<Retained<RnElement>>>,
 }
 
 define_class!(
@@ -72,6 +85,13 @@ define_class!(
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_first_responder(&self) -> bool {
             self.ivars().focusable.get()
+        }
+
+        #[unsafe(method(resignFirstResponder))]
+        fn resign_first_responder(&self) -> bool {
+            self.spoken(|| (), || self.stop_composing());
+            // SAFETY: the superclass's own method.
+            unsafe { msg_send![super(self), resignFirstResponder] }
         }
 
         #[unsafe(method(setFrameSize:))]
@@ -104,6 +124,12 @@ define_class!(
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _event: &NSEvent) {
             self.set_state(&self.ivars().hovered, false);
+            if self.ivars().tells.get() == Tells::Window {
+                let id = self.window_id();
+                guarded("the pointer's leaving", Some(id), || (), || {
+                    answer(id, |registry| registry.pointer(id, Pointer::Left));
+                });
+            }
         }
 
         #[unsafe(method(resetCursorRects))]
@@ -113,6 +139,204 @@ define_class!(
             if let Some(cursor) = self.ivars().cursor.get() {
                 self.addCursorRect_cursor(self.visibleRect(), &native_cursor(cursor));
             }
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            // The component has heard it. Only what scrolls goes on, to what
+            // it is in; the system would beep at the rest as at a mistake.
+            if super::keys::scrolls(event.keyCode()) && self.enclosingScrollView().is_some() {
+                // SAFETY: the superclass's own method, given its own argument.
+                unsafe { msg_send![super(self), keyDown: event] }
+            }
+        }
+
+        #[unsafe(method_id(accessibilityChildren))]
+        fn accessible_children(&self) -> Option<Retained<NSArray>> {
+            // SAFETY: the superclass's own method.
+            let views: Option<Retained<NSArray>> =
+                unsafe { msg_send![super(self), accessibilityChildren] };
+            let elements = self.ivars().elements.borrow();
+            if elements.is_empty() {
+                views
+            } else {
+                let elements = elements::listed(&elements);
+                Some(match views {
+                    Some(views) => elements.arrayByAddingObjectsFromArray(&views),
+                    None => elements,
+                })
+            }
+        }
+
+        #[unsafe(method_id(accessibilityHitTest:))]
+        fn accessible_at(&self, at: NSPoint) -> Option<Retained<AnyObject>> {
+            let place = self.window().map(|window| {
+                self.convertPoint_fromView(window.convertPointFromScreen(at), None)
+            });
+            let found = place
+                .and_then(|place| elements::element_at(&self.ivars().elements.borrow(), place));
+            match found {
+                Some(found) => Some(Retained::into_super(found).into()),
+                // SAFETY: the superclass's own method, given its own argument.
+                None => unsafe { msg_send![super(self), accessibilityHitTest: at] },
+            }
+        }
+
+        #[unsafe(method(accessibilityPerformPress))]
+        fn perform_press(&self) -> bool {
+            self.pressed()
+        }
+
+        #[unsafe(method(accessibilityPerformIncrement))]
+        fn perform_increment(&self) -> bool {
+            self.stepped(true)
+        }
+
+        #[unsafe(method(accessibilityPerformDecrement))]
+        fn perform_decrement(&self) -> bool {
+            self.stepped(false)
+        }
+
+        #[unsafe(method(setAccessibilityValue:))]
+        fn set_accessible_value(&self, value: Option<&AnyObject>) {
+            if tells() {
+                // SAFETY: the superclass's own method, given its own argument.
+                unsafe { msg_send![super(self), setAccessibilityValue: value] }
+            } else {
+                self.set(value);
+            }
+        }
+
+        #[unsafe(method(setAccessibilityExpanded:))]
+        fn set_accessible_expanded(&self, expanded: bool) {
+            if tells() {
+                // SAFETY: the superclass's own method, given its own argument.
+                unsafe { msg_send![super(self), setAccessibilityExpanded: expanded] }
+            } else {
+                self.turned(expanded);
+            }
+        }
+
+        #[unsafe(method(setAccessibilitySelected:))]
+        fn set_accessible_selected(&self, selected: bool) {
+            if tells() {
+                // SAFETY: the superclass's own method, given its own argument.
+                unsafe { msg_send![super(self), setAccessibilitySelected: selected] }
+            } else if selected {
+                self.chosen();
+            }
+        }
+
+        #[unsafe(method(isAccessibilitySelectorAllowed:))]
+        fn is_allowed(&self, method: Sel) -> bool {
+            self.allowed(method).unwrap_or_else(|| {
+                // SAFETY: the superclass's own method, given its own argument.
+                unsafe { msg_send![super(self), isAccessibilitySelectorAllowed: method] }
+            })
+        }
+
+        #[unsafe(method_id(inputContext))]
+        fn input_context(&self) -> Option<Retained<NSTextInputContext>> {
+            // No method opens over what takes no text.
+            self.takes_text()
+                // SAFETY: the superclass's own method.
+                .then(|| unsafe { msg_send![super(self), inputContext] })
+                .flatten()
+        }
+    }
+
+    // SAFETY: each method has the signature that the protocol gives it.
+    unsafe impl NSDraggingDestination for RnView {
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, drag: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            self.spoken(|| NSDragOperation::None, || self.dragged(drag))
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, drag: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            self.spoken(|| NSDragOperation::None, || self.dragged(drag))
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, _drag: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+            self.spoken(|| (), || self.drag_left());
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag(&self, drag: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            self.spoken(|| false, || self.dropped(drag))
+        }
+    }
+
+    // SAFETY: each method has the signature that the protocol gives it.
+    unsafe impl NSTextInputClient for RnView {
+        #[unsafe(method(insertText:replacementRange:))]
+        fn insert_text(&self, text: &AnyObject, range: NSRange) {
+            self.spoken(|| (), || self.insert(text, range));
+        }
+
+        #[unsafe(method(doCommandBySelector:))]
+        fn do_command(&self, _command: Sel) {
+            self.spoken(|| (), || self.command());
+        }
+
+        #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
+        fn set_marked(&self, text: &AnyObject, selected: NSRange, range: NSRange) {
+            self.spoken(|| (), || self.mark(text, selected, range));
+        }
+
+        #[unsafe(method(unmarkText))]
+        fn unmark_text(&self) {
+            self.spoken(|| (), || self.unmark());
+        }
+
+        #[unsafe(method(selectedRange))]
+        fn selected_range(&self) -> NSRange {
+            self.selected()
+        }
+
+        #[unsafe(method(markedRange))]
+        fn marked_range(&self) -> NSRange {
+            self.marked()
+        }
+
+        #[unsafe(method(hasMarkedText))]
+        fn has_marked_text(&self) -> bool {
+            self.composes()
+        }
+
+        #[unsafe(method_id(attributedSubstringForProposedRange:actualRange:))]
+        fn substring(
+            &self,
+            range: NSRange,
+            actual: *mut NSRange,
+        ) -> Option<Retained<NSAttributedString>> {
+            self.known(range).map(|(text, range)| {
+                if !actual.is_null() {
+                    // SAFETY: the caller's own place for the answer.
+                    unsafe { actual.write(range) };
+                }
+                text
+            })
+        }
+
+        #[unsafe(method_id(validAttributesForMarkedText))]
+        fn valid_attributes(&self) -> Retained<NSArray<NSAttributedStringKey>> {
+            NSArray::new()
+        }
+
+        #[unsafe(method(firstRectForCharacterRange:actualRange:))]
+        fn first_rect(&self, range: NSRange, actual: *mut NSRange) -> NSRect {
+            if !actual.is_null() {
+                // SAFETY: the caller's own place for the answer, if it has one.
+                unsafe { actual.write(range) };
+            }
+            self.caret_on_screen()
+        }
+
+        #[unsafe(method(characterIndexForPoint:))]
+        fn character_at(&self, _at: NSPoint) -> usize {
+            NSNotFound.cast_unsigned()
         }
     }
 );
@@ -130,9 +354,17 @@ impl RnView {
             focusable: Cell::new(false),
             cursor: Cell::new(None),
             list: RefCell::default(),
+            typing: RefCell::default(),
+            acts: RefCell::default(),
+            elements: RefCell::default(),
         }));
         // SAFETY: the superclass's own initializer.
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
+
+    /// Runs what the system calls of a typed text or a drag.
+    fn spoken<R>(&self, fallback: impl FnOnce() -> R, f: impl FnOnce() -> R) -> R {
+        guarded("a text or a drag", Some(self.window_id()), fallback, f)
     }
 
     /// The window it is in.
@@ -149,6 +381,37 @@ impl RnView {
                 super::post_later(super::Work::Own(super::Own::SurfaceResized(window)));
             }
         }
+    }
+
+    /// What assistive technology may do to it.
+    pub(super) fn accessible_acts(&self) -> &RefCell<Acts> {
+        &self.ivars().acts
+    }
+
+    /// Gives it `declared` for assistive technology, which no view realizes.
+    pub(crate) fn set_elements(
+        &self,
+        declared: &[rustnative_core::VirtualElement],
+        disabled: bool,
+    ) {
+        let before = self.ivars().elements.take();
+        let next = elements::telling(|| {
+            elements::elements(declared, &before, &self.retain(), self, disabled)
+        });
+        let same = before.len() == next.len()
+            && before.iter().zip(&next).all(|(a, b)| Retained::as_ptr(a) == Retained::as_ptr(b));
+        self.ivars().elements.replace(next);
+        if !same {
+            // SAFETY: a view is accessible, and the name is the framework's.
+            unsafe {
+                NSAccessibilityPostNotification(self, NSAccessibilityLayoutChangedNotification);
+            }
+        }
+    }
+
+    /// The text typed into what it draws.
+    pub(super) fn typing(&self) -> &RefCell<Typing> {
+        &self.ivars().typing
     }
 
     /// Whether it may have the keyboard.
@@ -233,12 +496,13 @@ impl RnView {
         }
     }
 
-    /// Hears the pointer come and go while its look depends on that.
+    /// Hears the pointer come and go while its look depends on that, or the
+    /// window's pointer leaves with it.
     fn follow_pointer(&self) {
         for area in self.trackingAreas() {
             self.removeTrackingArea(&area);
         }
-        if !self.ivars().looks.borrow().reacts() {
+        if self.ivars().tells.get() != Tells::Window && !self.ivars().looks.borrow().reacts() {
             return;
         }
         let options = NSTrackingAreaOptions::MouseEnteredAndExited

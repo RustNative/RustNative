@@ -34,8 +34,8 @@ pub use backend::{
 };
 pub use context::HostRef;
 pub use input::{
-    InputState, Pointer, Press, Sample, Scrolled, Stroke, draws_text, held_after, press, release,
-    takes_text,
+    InputState, Pointer, Press, Sample, Scrolled, Stroke, down, draws_text, held_after, press,
+    release, takes_text,
 };
 pub use objects::Objects;
 pub use registry::{Registry, WindowRuntime, WindowSpec};

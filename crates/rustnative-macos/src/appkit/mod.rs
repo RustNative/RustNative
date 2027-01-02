@@ -4,8 +4,12 @@
 mod accessibility;
 pub(crate) mod app;
 mod canvas;
+#[cfg(test)]
+mod changes;
 mod controls;
 mod date;
+mod drop;
+mod elements;
 mod events;
 mod focus;
 mod frames;
@@ -15,9 +19,14 @@ mod parts;
 mod shadow;
 mod styling;
 mod traits;
+mod typing;
 mod view;
 mod window;
 
+#[cfg(test)]
+mod drawn_text;
+#[cfg(test)]
+mod gestures;
 #[cfg(test)]
 mod guarantees;
 #[cfg(test)]
@@ -26,6 +35,10 @@ mod integration;
 mod looks;
 #[cfg(test)]
 mod person;
+#[cfg(test)]
+mod reader;
+#[cfg(test)]
+mod spoken;
 #[cfg(test)]
 pub(crate) mod testing;
 
@@ -133,6 +146,8 @@ pub(crate) struct AppKit {
     presence: Presence,
     fonts: Fonts,
     prototypes: Prototypes,
+    /// The person's own, or a test's.
+    pasteboard: Retained<NSPasteboard>,
     /// Hear the system fall asleep and wake.
     _watches: [Watch; 2],
 }
@@ -152,6 +167,10 @@ impl AppKit {
             presence,
             fonts: Fonts::default(),
             prototypes: Prototypes::default(),
+            pasteboard: match presence {
+                Presence::Seen => NSPasteboard::generalPasteboard(),
+                Presence::Unseen => NSPasteboard::pasteboardWithUniqueName(),
+            },
             _watches: [
                 tells(sleeps, || Lifecycle::Suspending),
                 tells(wakes, || Lifecycle::Resuming),
@@ -295,9 +314,17 @@ impl Toolkit for AppKit {
     }
 
     fn set_content(&self, object: &HostObject, size: Size) {
-        if let Part::Scroll(_, content) = &object.part {
-            content.setFrameSize(NSSize::new(f64::from(size.width), f64::from(size.height)));
-        }
+        let Part::Scroll(scroll, content) = &object.part else { return };
+        let size = NSSize::new(f64::from(size.width), f64::from(size.height));
+        // The bars come and go with it, and leave more room or less.
+        content.setFrameSize(size);
+        let shown = scroll.contentView().bounds().size;
+        let whole = NSSize::new(size.width.max(shown.width), size.height.max(shown.height));
+        content.setFrameSize(whole);
+        // Right to left, a bar stands where the layout counts from.
+        let beside = scroll.bounds().size.width.max(size.width) - whole.width;
+        let beside = if object.is_rtl() { beside.max(0.0) } else { 0.0 };
+        content.setBoundsOrigin(NSPoint::new(beside, 0.0));
     }
 
     fn scroll_offset(&self, object: &HostObject) -> ScrollOffset {
@@ -385,22 +412,11 @@ impl Toolkit for AppKit {
     }
 
     fn is_tab_stop(&self, node: &TreeNode) -> bool {
-        if node.disabled || node.hidden || !node.accessibility.is_focusable() {
-            return false;
-        }
-        // Without "Keyboard navigation" in the settings, Tab goes from one
-        // text to the next, as in every application of the system.
-        let text = node.kind == NodeKind::TextInput
-            || runtime::takes_text(node)
-            || matches!(
-                node.control,
-                Some(
-                    rustnative_core::Control::MultilineText { .. }
-                        | rustnative_core::Control::Spinner { .. }
-                )
-            );
-        text || self.presence == Presence::Unseen
-            || NSApplication::sharedApplication(self.main).isFullKeyboardAccessEnabled()
+        is_tab_stop(
+            node,
+            self.presence == Presence::Unseen
+                || NSApplication::sharedApplication(self.main).isFullKeyboardAccessEnabled(),
+        )
     }
 
     fn is_native_text(&self, focus: &Focus) -> bool {
@@ -412,22 +428,44 @@ impl Toolkit for AppKit {
     }
 
     fn end_composition(&self, root: &Retained<NSView>) {
-        if let Some(context) = root.window().and_then(|window| {
-            let responder = window.firstResponder()?;
-            responder.downcast_ref::<NSView>()?.inputContext()
-        }) {
+        let Some(responder) = root.window().and_then(|window| window.firstResponder()) else {
+            return;
+        };
+        if let Some(drawn) = responder.downcast_ref::<RnView>() {
+            drawn.stop_composing();
+        } else if let Some(context) =
+            responder.downcast_ref::<NSView>().and_then(NSView::inputContext)
+        {
             context.discardMarkedText();
         }
     }
 
-    fn set_caret(&self, _object: &HostObject, _area: Rect) {}
+    fn set_caret(&self, object: &HostObject, area: Rect) {
+        if let Some(drawn) = object.part.content() {
+            let at = NSPoint::new(f64::from(area.x), f64::from(area.y));
+            let size = NSSize::new(f64::from(area.width), f64::from(area.height));
+            drawn.set_caret(objc2_foundation::NSRect::new(at, size));
+        }
+    }
 
-    fn forget_typed(&self, _object: &HostObject) {}
+    fn forget_typed(&self, object: &HostObject) {
+        if let Some(drawn) = object.part.content() {
+            drawn.forget_typed();
+        }
+    }
+
+    fn settle(&self, focus: &Focus) {
+        let object: &AnyObject = focus.view.as_ref();
+        if let Some(field) = object.downcast_ref::<objc2_app_kit::NSTextField>()
+            && let Some(target) = parts::target_of(field)
+        {
+            target.done(field);
+        }
+    }
 
     fn pasted(&self) -> ClipboardAction {
         // SAFETY: the type is the framework's constant.
-        let text =
-            unsafe { NSPasteboard::generalPasteboard().stringForType(NSPasteboardTypeString) };
+        let text = unsafe { self.pasteboard.stringForType(NSPasteboardTypeString) };
         ClipboardAction::Paste { text: text.map(|text| text.to_string()) }
     }
 
@@ -457,16 +495,19 @@ impl Toolkit for AppKit {
         next: &Exposed,
         objects: &Objects<Self>,
     ) {
-        accessibility::expose(object, node, next, objects);
+        elements::telling(|| accessibility::expose(object, node, next, objects));
     }
 
     fn expose_elements(
         &self,
-        _object: &HostObject,
-        _node: &TreeNode,
-        _elements: &[VirtualElement],
+        object: &HostObject,
+        node: &TreeNode,
+        elements: &[VirtualElement],
         _window: WindowId,
     ) {
+        if let Some(host) = object.part.content() {
+            host.set_elements(elements, node.disabled);
+        }
     }
 
     fn announce(&self, object: &HostObject, text: &str, assertive: bool) {
@@ -614,6 +655,46 @@ fn note_node(view: &NSView, node: Option<NodeId>) {
     });
 }
 
+/// Whether Tab stops at `node`. Unless "Keyboard navigation" is on in the
+/// settings, so that it stops at `everything`, it goes from one text, list, or
+/// date to the next, as in every application of the system.
+fn is_tab_stop(node: &TreeNode, everything: bool) -> bool {
+    use rustnative_core::Control;
+    let always = || {
+        node.kind == NodeKind::TextInput
+            || runtime::takes_text(node)
+            || matches!(
+                node.control,
+                Some(
+                    Control::MultilineText { .. }
+                        | Control::Spinner { .. }
+                        | Control::ListBox { .. }
+                        | Control::DatePicker { .. }
+                )
+            )
+    };
+    let usable = !node.disabled && !node.hidden && node.accessibility.is_focusable();
+    usable && (everything || always())
+}
+
+/// The view that shows the look of the node that `view` is in, if it has one.
+fn face_of(view: &NSView) -> Option<Retained<RnView>> {
+    let node = node_of(view)?;
+    let (mut at, mut face) = (Some(objc2::Message::retain(view)), None);
+    while let Some(view) = at {
+        // The outermost of the node's own views: a control is in its box.
+        match NODES.with(|nodes| nodes.borrow().get(&address(&view)).copied()) {
+            Some(noted) if noted == node => {
+                face = view.downcast_ref::<RnView>().map(objc2::Message::retain);
+            }
+            Some(_) => break,
+            None => {}
+        }
+        at = parent_of(&view);
+    }
+    face
+}
+
 /// The node that `view`, or the nearest view around it, realizes.
 fn node_of(view: &NSView) -> Option<NodeId> {
     let mut at = Some(objc2::Message::retain(view));
@@ -633,4 +714,43 @@ fn node_of(view: &NSView) -> Option<NodeId> {
 )]
 const fn points(place: u64) -> f64 {
     place as f64
+}
+
+#[cfg(test)]
+mod tests {
+    use rustnative_core::{AccessibilityInfo, AccessibilityRole, CalendarDate, Node, TreeSnapshot};
+
+    use super::*;
+
+    #[test]
+    fn tab_stops_at_texts_lists_and_dates_unless_the_person_wants_everything() {
+        let text = AccessibilityInfo::new(AccessibilityRole::TextInput).focusable(true);
+        let date = CalendarDate::new(2027, 1, 2).expect("a day");
+        let tree = Node::column(
+            "root",
+            [
+                Node::text_input("field", "x"),
+                Node::multiline_text("text", "x"),
+                Node::spinner("number", 1, 0, 9),
+                Node::list_box("list", ["a", "b"], Some(0)),
+                Node::date_picker("date", date),
+                Node::column("drawn", []).with_accessibility(text),
+                Node::button("button", "B"),
+                Node::checkbox("check", "C", false),
+                Node::label("label", "L"),
+                Node::text_input("off", "x").disabled(true),
+            ],
+        );
+        let snapshot = TreeSnapshot::from_node(&tree).expect("a tree");
+        let stops = |everything| -> Vec<String> {
+            let nodes = snapshot.nodes().filter(|node| is_tab_stop(node, everything));
+            nodes.filter_map(|node| node.id.local_key()).collect()
+        };
+        let mut always = stops(false);
+        always.sort();
+        assert_eq!(always, ["date", "drawn", "field", "list", "number", "text"]);
+        let mut all = stops(true);
+        all.sort();
+        assert_eq!(all, ["button", "check", "date", "drawn", "field", "list", "number", "text"]);
+    }
 }

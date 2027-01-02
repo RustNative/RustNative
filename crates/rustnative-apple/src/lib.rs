@@ -10,6 +10,7 @@
 //! - [`runtime`]: the queue every callback goes through, the windows of one
 //!   run, and the renderer, each over a [`runtime::Toolkit`] that a backend
 //!   implements with its own views.
+//! - [`typed`]: what an input method typed into a text the application draws.
 //! - [`Error`]: why a backend of the group could not run, and where.
 //!
 //! An application never names this crate: it names a backend, or
@@ -22,5 +23,7 @@ mod error;
 pub mod run_loop;
 #[cfg(target_vendor = "apple")]
 pub mod runtime;
+#[cfg(target_vendor = "apple")]
+pub mod typed;
 
 pub use error::{Error, NativeContext};

@@ -451,12 +451,8 @@ impl<T: Toolkit> Renderer<T> {
             if let Some(offset) = kept.get(id) {
                 let output = self.layout_cache.result();
                 let content = output.host_size(*id, output.origin(*id));
-                let shown = rect.size();
                 let Some(object) = self.objects.get(*id) else { continue };
-                self.toolkit.set_content(
-                    object,
-                    Size::new(content.width.max(shown.width), content.height.max(shown.height)),
-                );
+                self.toolkit.set_content(object, content);
                 self.scroll_to(*id, *offset);
             }
         }

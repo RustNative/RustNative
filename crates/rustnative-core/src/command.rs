@@ -268,10 +268,28 @@ impl Shortcut {
         modifiers: KeyModifiers { shift: false, ctrl: false, alt: false, meta: false },
     };
 
-    /// Ctrl (the host's primary modifier on Windows and Linux) plus `key`.
+    /// Ctrl plus `key`, also on an Apple system, whose own shortcuts have
+    /// Command: see [`Self::primary`].
     #[must_use]
     pub const fn ctrl(key: KeyCode) -> Self {
         Self::new(key, KeyModifiers { shift: false, ctrl: true, alt: false, meta: false })
+    }
+
+    /// `key` with the modifier that this host's own shortcuts have: Command
+    /// on an Apple system, Ctrl elsewhere. The host is the machine this code
+    /// runs on.
+    ///
+    /// ```
+    /// use rustnative_core::{KeyCode, Shortcut};
+    ///
+    /// let save = Shortcut::primary(KeyCode::Character('s'));
+    /// assert_eq!(save.modifiers.meta, cfg!(target_vendor = "apple"));
+    /// assert_eq!(save.modifiers.ctrl, !save.modifiers.meta);
+    /// ```
+    #[must_use]
+    pub const fn primary(key: KeyCode) -> Self {
+        let apple = cfg!(target_vendor = "apple");
+        Self::new(key, KeyModifiers { shift: false, ctrl: !apple, alt: false, meta: apple })
     }
 
     /// Whether a key press matches, comparing letters case-insensitively

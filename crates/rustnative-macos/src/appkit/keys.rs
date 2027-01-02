@@ -3,6 +3,21 @@
 use objc2_app_kit::{NSEvent, NSEventModifierFlags};
 use rustnative_core::KeyCode;
 
+/// Whether the key `code` scrolls what the keyboard is in, by itself.
+pub(crate) const fn scrolls(code: u16) -> bool {
+    // Home, Page Up, End, Page Down, and the arrows.
+    matches!(code, 115 | 116 | 119 | 121 | 123..=126)
+}
+
+/// What `event` types, if it is a character.
+pub(crate) fn typed_by(event: &NSEvent) -> Option<String> {
+    let typed = event.characters()?.to_string();
+    // `AppKit` has characters of its own for the arrows and their like.
+    let named =
+        |character: char| character.is_control() || ('\u{f700}'..='\u{f8ff}').contains(&character);
+    (!typed.is_empty() && !typed.contains(named)).then_some(typed)
+}
+
 /// The function keys, `F1` first, by the number the keyboard gives them.
 const FUNCTIONS: [u16; 20] =
     [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90];

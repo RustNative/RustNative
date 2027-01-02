@@ -29,8 +29,9 @@ use rustnative_core::{
 
 use super::controls::{HostObject, Part};
 use super::testing::{Harness, on_main, pump_for};
+use super::view::RnView;
 use super::window::RnWindow;
-use super::{Work, focus, node_of, person, post};
+use super::{focus, node_of, person};
 
 pub(crate) struct Host(MainThreadMarker);
 
@@ -447,8 +448,8 @@ impl Driver for Mac<'_> {
     }
 
     fn input_method(&mut self, key: &str, step: Composition) -> Result<(), Unsupported> {
-        let target = Some(self.id(key));
-        post(Work::Composition { window: WindowId::PRIMARY, target, composition: step });
+        let view = self.harness.outer(key).downcast::<RnView>().map_err(|_| Unsupported)?;
+        person::says(&view, &step);
         self.settle();
         Ok(())
     }

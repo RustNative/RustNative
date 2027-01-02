@@ -3,11 +3,13 @@
 //! It hears every event before a view does, which is where the framework's
 //! pointers, keys, and shortcuts come in ([`super::events`]).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
-use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send};
+use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject, Sel};
+use objc2::{
+    DefinedClass, MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send, sel,
+};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSEvent, NSEventType, NSResponder, NSScreen, NSView,
     NSWindow, NSWindowDelegate, NSWindowStyleMask,
@@ -16,9 +18,8 @@ use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize, NSString};
 use rustnative_apple::runtime::WindowSpec;
 use rustnative_core::{WindowId, WindowPresentation};
 
-use super::parts::box_of;
 use super::view::{RnView, Tells};
-use super::{Presence, Work, guarded, post};
+use super::{Presence, Work, face_of, guarded, post};
 
 #[derive(Debug)]
 pub(crate) struct Ivars {
@@ -29,6 +30,13 @@ pub(crate) struct Ivars {
     key: Cell<bool>,
     /// Whether the keyboard is being given to someone.
     moving: Cell<bool>,
+    /// When the key was pressed that it heard as a shortcut: it may be given
+    /// the same event again, as a key that is none.
+    heard: Cell<f64>,
+    /// Whether the press of the mouse that goes on only brings it forward.
+    raises: Cell<bool>,
+    /// What looks pressed while the mouse is.
+    pressed: RefCell<Vec<Retained<RnView>>>,
 }
 
 define_class!(
@@ -88,8 +96,8 @@ define_class!(
             let after = super::focus::Focus::of(self).map(|focus| focus.view);
             if before != after {
                 for (view, focused) in [(&before, false), (&after, true)] {
-                    if let Some(around) = view.as_ref().and_then(|view| box_of(view)) {
-                        around.set_focused(focused);
+                    if let Some(face) = view.as_ref().and_then(|view| face_of(view)) {
+                        face.set_focused(focused);
                     }
                 }
                 // What the keyboard came to is seen. (What the mouse is at is.)
@@ -108,6 +116,16 @@ define_class!(
         fn is_key_window(&self) -> bool {
             // SAFETY: the superclass's own method.
             self.ivars().key.get() || unsafe { msg_send![super(self), isKeyWindow] }
+        }
+
+        #[unsafe(method(noResponderFor:))]
+        fn no_responder(&self, selector: Sel) {
+            // The application has heard the key, and the system would beep at
+            // it as at a mistake.
+            if selector != sel!(keyDown:) {
+                // SAFETY: the superclass's own method, given its own argument.
+                unsafe { msg_send![super(self), noResponderFor: selector] }
+            }
         }
 
         #[unsafe(method(constrainFrameRect:toScreen:))]
@@ -142,6 +160,9 @@ impl RnWindow {
             presence,
             key: Cell::new(false),
             moving: Cell::new(false),
+            heard: Cell::new(0.0),
+            raises: Cell::new(false),
+            pressed: RefCell::default(),
         });
         // SAFETY: the superclass's own initializer.
         let window: Retained<Self> = unsafe {
@@ -160,7 +181,9 @@ impl RnWindow {
         window.setAnimationBehavior(objc2_app_kit::NSWindowAnimationBehavior::Default);
         let root = RnView::new(id, Tells::Window, mtm);
         root.setFrame(NSRect::new(NSPoint::ZERO, size));
+        root.take_drops();
         window.setContentView(Some(&root));
+        root.updateTrackingAreas();
         // The system would give the first field the keyboard as it shows the
         // window; the framework says who has it.
         window.setAutorecalculatesKeyViewLoop(false);
@@ -176,6 +199,48 @@ impl RnWindow {
     /// The window's id.
     pub(crate) fn id(&self) -> WindowId {
         self.ivars().id
+    }
+
+    /// Notes that it has heard `event`, a key that is pressed.
+    pub(crate) fn hears(&self, event: &NSEvent) {
+        self.ivars().heard.set(event.timestamp());
+    }
+
+    /// Whether it has heard `event` already.
+    pub(crate) fn has_heard(&self, event: &NSEvent) -> bool {
+        self.ivars().heard.get().to_bits() == event.timestamp().to_bits()
+    }
+
+    /// Notes whether the press of the mouse that begins only brings it
+    /// forward. Returns what was noted before.
+    pub(crate) fn set_raises(&self, raises: bool) -> bool {
+        self.ivars().raises.replace(raises)
+    }
+
+    /// Whether the press that goes on only brought it forward.
+    pub(crate) fn raises(&self) -> bool {
+        self.ivars().raises.get()
+    }
+
+    /// Has `faces` look pressed, and nothing else.
+    pub(crate) fn set_pressed(&self, faces: Vec<Retained<RnView>>) {
+        for face in &faces {
+            face.set_pressed(true);
+        }
+        let mut before = self.ivars().pressed.replace(Vec::new());
+        before.retain(|face| {
+            !faces.iter().any(|now| Retained::as_ptr(now) == Retained::as_ptr(face))
+        });
+        self.ivars().pressed.replace(faces);
+        for face in before {
+            face.set_pressed(false);
+        }
+    }
+
+    /// Takes the keyboard from it, as another window does that comes forward.
+    #[cfg(test)]
+    pub(crate) fn lose_key(&self) {
+        self.ivars().key.set(false);
     }
 
     /// Shows it, with the keyboard.

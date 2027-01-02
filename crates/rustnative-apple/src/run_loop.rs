@@ -49,12 +49,18 @@ pub fn defer_from_anywhere(f: impl FnOnce() + Send + 'static) {
 }
 
 /// Runs `f` on the main thread once the main run loop has nothing else to do
-/// and is about to wait: after the input and the drawing that are due.
+/// and is about to wait: after the input and the drawing that are due. What
+/// `f` changes of the views is drawn at once.
 pub fn when_idle(_main: MainThreadMarker, f: impl FnOnce() + 'static) {
     let f = Cell::new(Some(f));
     let block = RcBlock::new(move |_: *mut CFRunLoopObserver, _: CFRunLoopActivity| {
         if let Some(f) = f.take() {
             f();
+            // What is drawn went out before this, as the loop was about to
+            // wait. It goes out again only on another turn.
+            if let Some(main) = CFRunLoop::main() {
+                main.wake_up();
+            }
         }
     });
     let Some(main) = CFRunLoop::main() else { return };

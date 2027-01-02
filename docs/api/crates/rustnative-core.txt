@@ -1590,6 +1590,7 @@ pub fn rustnative_core::command::Shortcut::label(&self) -> alloc::string::String
 pub fn rustnative_core::command::Shortcut::label_for(&self, rustnative_core::command::KeyNames) -> alloc::string::String
 pub fn rustnative_core::command::Shortcut::matches(&self, rustnative_core::KeyCode, rustnative_core::KeyModifiers) -> bool
 pub const fn rustnative_core::command::Shortcut::new(rustnative_core::KeyCode, rustnative_core::KeyModifiers) -> Self
+pub const fn rustnative_core::command::Shortcut::primary(rustnative_core::KeyCode) -> Self
 impl core::clone::Clone for rustnative_core::command::Shortcut
 pub fn rustnative_core::command::Shortcut::clone(&self) -> Self
 impl core::cmp::Eq for rustnative_core::command::Shortcut
@@ -17281,6 +17282,7 @@ pub fn rustnative_core::command::Shortcut::label(&self) -> alloc::string::String
 pub fn rustnative_core::command::Shortcut::label_for(&self, rustnative_core::command::KeyNames) -> alloc::string::String
 pub fn rustnative_core::command::Shortcut::matches(&self, rustnative_core::KeyCode, rustnative_core::KeyModifiers) -> bool
 pub const fn rustnative_core::command::Shortcut::new(rustnative_core::KeyCode, rustnative_core::KeyModifiers) -> Self
+pub const fn rustnative_core::command::Shortcut::primary(rustnative_core::KeyCode) -> Self
 impl core::clone::Clone for rustnative_core::command::Shortcut
 pub fn rustnative_core::command::Shortcut::clone(&self) -> Self
 impl core::cmp::Eq for rustnative_core::command::Shortcut

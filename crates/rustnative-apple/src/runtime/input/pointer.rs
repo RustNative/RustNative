@@ -10,9 +10,9 @@
 use std::time::Duration;
 
 use rustnative_core::{
-    Event, Gesture, GestureConflict, GestureRecognizer, InputInterest, InputRequest, KeyModifiers,
-    NodeId, Point, PointerButton, PointerButtons, PointerEvent, PointerKind, PointerPhase,
-    WheelDelta, WheelRemainder, WindowId, Winner,
+    Event, Gesture, GestureConflict, GesturePhase, GestureRecognizer, InputInterest, InputRequest,
+    KeyModifiers, NodeId, Point, PointerButton, PointerButtons, PointerEvent, PointerKind,
+    PointerPhase, Scalar, WheelDelta, WheelRemainder, WindowId, Winner,
 };
 
 use super::super::{Registry, Toolkit, WindowRuntime, Work, post, scrolls};
@@ -79,6 +79,18 @@ pub enum Pointer {
         /// How far.
         by: Scrolled,
     },
+    /// Two fingers on a trackpad pinched at a place, where the system itself
+    /// tells the two apart from a scroll.
+    Pinch {
+        /// Where, across.
+        x: f64,
+        /// Where, down.
+        y: f64,
+        /// How far the pinch has come.
+        phase: GesturePhase,
+        /// By how much of its size the content grew since the last one.
+        by: f64,
+    },
 }
 
 /// A scroll in reading direction (positive y scrolls down), as fine as the
@@ -128,7 +140,7 @@ pub fn held_after(
 
 impl<T: Toolkit> WindowRuntime<T> {
     /// The nearest node at or above `start` whose interest satisfies `wants`.
-    fn interested(
+    pub(super) fn interested(
         &self,
         start: Option<NodeId>,
         wants: impl Fn(InputInterest) -> bool,
@@ -140,12 +152,12 @@ impl<T: Toolkit> WindowRuntime<T> {
     }
 
     /// The node realized by the deepest view at `(x, y)` in the root.
-    fn node_at(&self, x: f64, y: f64) -> Option<NodeId> {
+    pub(super) fn node_at(&self, x: f64, y: f64) -> Option<NodeId> {
         self.renderer.toolkit.hit(&self.root, (x, y), &self.renderer.objects)
     }
 
     /// `(x, y)` in the root, in `node`'s own coordinates.
-    fn local(&self, node: NodeId, x: f64, y: f64) -> Point {
+    pub(super) fn local(&self, node: NodeId, x: f64, y: f64) -> Point {
         let object = self.renderer.objects.get(node);
         let (x, y) =
             object.map_or((x, y), |it| self.renderer.toolkit.local(&self.root, it, (x, y)));
@@ -174,6 +186,8 @@ impl<T: Toolkit> WindowRuntime<T> {
         input.recognizers.retain(|id, _| snapshot.contains(*id));
         input.carets.retain(|id, _| snapshot.contains(*id));
         input.hover = input.hover.filter(|id| snapshot.contains(*id));
+        input.dragged_over = input.dragged_over.filter(|id| snapshot.contains(*id));
+        input.pinched = input.pinched.filter(|(id, _)| snapshot.contains(*id));
         input.focused = input.focused.filter(|id| snapshot.contains(*id));
     }
 }
@@ -207,8 +221,38 @@ impl<T: Toolkit> Registry<T> {
                 }
                 Ok(true)
             }
+            Pointer::Pinch { x, y, phase, by } => {
+                self.pinch(window, (x, y), phase, by).map(|()| false)
+            }
             Pointer::Sample(sample) => self.sample(window, sample).map(|()| false),
         }
+    }
+
+    /// A pinch is the node's that it began over, until it ends.
+    fn pinch(
+        &mut self,
+        window: WindowId,
+        (x, y): (f64, f64),
+        phase: GesturePhase,
+        by: f64,
+    ) -> Result<(), Error> {
+        let Some(runtime) = self.windows.get_mut(&window) else { return Ok(()) };
+        if phase == GesturePhase::Began {
+            let under = runtime.node_at(x, y);
+            let target = runtime.interested(under, InputInterest::wants_gestures);
+            runtime.input.pinched = target.map(|target| (target, 1.0));
+        }
+        let Some((target, scale)) = &mut runtime.input.pinched else { return Ok(()) };
+        *scale = (*scale * (1.0 + by)).max(0.01);
+        let (target, scale) = (*target, *scale);
+        if matches!(phase, GesturePhase::Ended | GesturePhase::Cancelled) {
+            runtime.input.pinched = None;
+        }
+        let center = runtime.local(target, x, y);
+        #[allow(clippy::cast_possible_truncation, reason = "a scale between two fingers")]
+        let scale = Scalar::new(scale as f32);
+        let gesture = Gesture::Pinch { phase, scale, center };
+        self.dispatch(window, Event::Gesture { target, gesture })
     }
 
     fn sample(&mut self, window: WindowId, sample: Sample) -> Result<(), Error> {

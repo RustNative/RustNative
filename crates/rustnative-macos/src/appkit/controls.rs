@@ -41,7 +41,7 @@ use objc2_foundation::{
     NSAttributedString, NSCalendar, NSCalendarIdentifierGregorian, NSDictionary, NSIndexSet,
     NSPoint, NSRect, NSSize, NSString, NSTimeZone,
 };
-use rustnative_apple::runtime::{Painted, overflow_of, scrolls};
+use rustnative_apple::runtime::{Painted, overflow_of, scrolls, takes_text};
 use rustnative_core::{
     Control, ControlState, LayoutDirection, NodeId, NodeKind, Overflow, Rect, Size, TreeNode,
     WindowId,
@@ -196,6 +196,8 @@ pub(crate) struct HostObject {
     pub(crate) part: Part,
     /// The box around the part, if its style needs one.
     boxed: Option<Retained<RnView>>,
+    /// Whether the part has the system's own box.
+    bezel: bool,
     /// What the box casts around itself, behind it.
     shadow: Option<Retained<Shadow>>,
     /// Who the part tells what a person does.
@@ -203,6 +205,12 @@ pub(crate) struct HostObject {
     looks: Looks,
     /// Which way it reads.
     direction: std::cell::Cell<LayoutDirection>,
+    /// Where it was placed last.
+    placed: std::cell::Cell<Option<Rect>>,
+    disabled: bool,
+    /// What assistive technology was told that the system's control does not
+    /// say by itself.
+    told: std::cell::Cell<super::accessibility::Told>,
     /// Hears the part scroll.
     _watch: Option<super::Watch>,
 }
@@ -273,10 +281,14 @@ pub(crate) fn create(
         shape: shape_of(node),
         part,
         boxed: None,
+        bezel: true,
         shadow: None,
         target: Some(target),
         looks: Looks::default(),
         direction: std::cell::Cell::new(LayoutDirection::Ltr),
+        placed: std::cell::Cell::default(),
+        disabled: false,
+        told: std::cell::Cell::default(),
     };
     object.dress(fonts);
     object.update(node);
@@ -337,7 +349,7 @@ pub(crate) fn control_part(control: &Control, target: &Target, mtm: MainThreadMa
             row.addSubview(&switch);
             row.addSubview(&label);
             // A switch has no words: the label beside it is its name.
-            label.setAccessibilityElement(false);
+            super::accessibility::element_of(&label).setAccessibilityElement(false);
             Part::Toggle { row, switch, label }
         }
         Control::Slider { .. } => {
@@ -512,7 +524,10 @@ impl HostObject {
     pub(crate) fn needs_replacement(&self, node: &TreeNode) -> bool {
         let same = |kind| matches!(kind, NodeKind::Column | NodeKind::Row);
         let kinds = self.kind == node.kind || (same(self.kind) && same(node.kind));
-        !kinds || self.shape != shape_of(node) || node.foreign.is_some()
+        !kinds
+            || self.shape != shape_of(node)
+            || node.foreign.is_some()
+            || self.told.get().is_gone(node)
     }
 
     /// Runs `change`, which changes the control for the framework: what the
@@ -524,8 +539,30 @@ impl HostObject {
         target.set_quiet(before);
     }
 
+    /// Notes what assistive technology was told of it.
+    pub(crate) fn note_told(&self, told: super::accessibility::Told) {
+        self.told.set(told);
+    }
+
+    /// The words on it, if it is a button or a link.
+    fn title(&self) -> Option<Retained<NSString>> {
+        match &self.part {
+            Part::Button(button) | Part::Link(button) | Part::Check(button) => Some(button.title()),
+            _ => None,
+        }
+    }
+
     /// Shows `node`'s content.
     pub(crate) fn update(&self, node: &TreeNode) {
+        let title = self.title();
+        self.show(node);
+        if self.title() != title {
+            // The colour went with the words that had it.
+            self.dress_colour(self.looks.of(self.state()));
+        }
+    }
+
+    fn show(&self, node: &TreeNode) {
         super::note_node(&self.part.view(), Some(node.id));
         if let Some(around) = &self.boxed {
             super::note_node(around, Some(node.id));
@@ -573,16 +610,25 @@ impl HostObject {
     pub(crate) fn paint(&mut self, node: &TreeNode, painted: &Painted<'_>, fonts: &Fonts) {
         let looks = super::styling::looks_of(node, painted);
         let container = matches!(self.part, Part::Layout(_) | Part::Canvas(_) | Part::Surface(_));
-        let needs = !container && looks.needs_box();
+        let bare = !container && looks.needs_box();
+        let needs = !container && (looks.needs_view() || node.cursor.is_some());
+        let moves = needs != self.boxed.is_some()
+            || bare == self.bezel
+            || self.looks.padding != looks.padding;
         if needs != self.boxed.is_some() {
             self.set_boxed(needs, node.id);
+        }
+        if bare == self.bezel {
+            self.bezel = !bare;
+            self.set_bezel(!bare);
         }
         let casts = looks.casts();
         if casts != self.shadow.is_some() {
             self.set_shadow(casts);
         }
-        let changed = self.looks != looks;
+        let changed = self.looks != looks || self.disabled != node.disabled;
         self.looks = looks.clone();
+        self.disabled = node.disabled;
         for control in self.part.controls() {
             if control.isEnabled() == node.disabled {
                 control.setEnabled(!node.disabled);
@@ -607,9 +653,22 @@ impl HostObject {
         }
         if let Some(content) = self.part.content() {
             content.set_focusable(node.accessibility.is_focusable() && !node.disabled);
+            content.set_takes_text(takes_text(node) && !node.disabled && !node.hidden);
         }
         self.show_hidden(node.hidden);
         self.set_opacity(f64::from(painted.opacity.get()));
+        if let Some(rect) = self.placed.get().filter(|_| moves) {
+            self.place(rect);
+        }
+    }
+
+    /// The state its look is for.
+    fn state(&self) -> ControlState {
+        match self.face() {
+            Some(face) => face.state(),
+            None if self.disabled => ControlState::Disabled,
+            None => ControlState::Normal,
+        }
     }
 
     fn show_hidden(&self, hidden: bool) {
@@ -647,6 +706,10 @@ impl HostObject {
                 container.replaceSubview_with(&before, &around);
             }
             around.addSubview(&part);
+            around.set_focused(inside.is_some());
+            // The box says these for both.
+            part.setAlphaValue(1.0);
+            part.setHidden(false);
             super::note_node(&around, Some(node));
             Some(around)
         } else {
@@ -657,7 +720,6 @@ impl HostObject {
             }
             None
         };
-        self.set_bezel(!boxed);
         if let (Some(window), Some(focus)) = (window, inside) {
             focus.give_back(&window);
         }
@@ -711,8 +773,7 @@ impl HostObject {
 
     /// Shows the look of the state it is in now.
     pub(crate) fn dress(&self, fonts: &Fonts) {
-        let state = self.face().map_or(ControlState::Normal, |face| face.state());
-        let look = self.looks.of(state);
+        let look = self.looks.of(self.state());
         if let Some(shadow) = &self.shadow {
             shadow.set_look(look);
             shadow.surround(self.view().frame());
@@ -764,6 +825,7 @@ impl HostObject {
 
     /// Places it at `rect` in its container.
     pub(crate) fn place(&self, rect: Rect) {
+        self.placed.set(Some(rect));
         let frame = NSRect::new(
             NSPoint::new(f64::from(rect.x), f64::from(rect.y)),
             NSSize::new(f64::from(rect.width), f64::from(rect.height)),
@@ -800,7 +862,9 @@ impl HostObject {
             );
         }
         // One line of text is in the middle of its box, as in the system's.
-        if let Part::Field(field) = &self.part {
+        if let Part::Field(field) = &self.part
+            && !self.bezel
+        {
             let height = field.intrinsicContentSize().height.min(inner.size.height);
             inner.origin.y += ((inner.size.height - height) / 2.0).floor();
             inner.size.height = height;
@@ -1003,7 +1067,6 @@ pub(crate) fn update_part(
         (Part::Link(link), Control::Link { text }) => {
             if link.title().to_string() != *text {
                 link.setTitle(&NSString::from_str(text));
-                colour_title(link, Some(&NSColor::linkColor()));
             }
         }
         (Part::Text(_, view), Control::MultilineText { value }) => {
