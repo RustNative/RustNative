@@ -122,9 +122,22 @@ impl Turns {
         self.moved.notify_all();
     }
 
+    /// Ends the turn of a thread that ends and never gave it back, and answers
+    /// what to say of it.
+    pub(crate) fn pass_on_forgotten(&self) -> String {
+        let holder = self.line().all.front().map_or_else(String::new, |first| first.1.clone());
+        self.pass_on();
+        format!("`{holder}` ended and had not given the harness lock back; the next has it")
+    }
+
     /// Whether a thread has its turn now.
     pub(crate) fn is_taken(&self) -> bool {
         !self.line().all.is_empty()
+    }
+
+    /// Whether the thread of this name has its turn or waits for it.
+    pub(crate) fn has_in_line(&self, name: &str) -> bool {
+        self.line().all.iter().any(|one| one.1 == name)
     }
 }
 
@@ -168,6 +181,16 @@ mod tests {
         }
         now += LONGEST;
         line.left(LONGEST, now).expect_err("the same one for too long");
+    }
+
+    #[test]
+    fn a_turn_that_is_forgotten_goes_on_and_is_told_with_its_name() {
+        static TURNS: Turns = Turns::new(LONGEST);
+        let forgets = std::thread::Builder::new().name("the one that forgets".to_owned());
+        forgets.spawn(|| TURNS.take()).expect("a thread").join().expect("its turn");
+        let told = TURNS.pass_on_forgotten();
+        assert!(told.starts_with("`the one that forgets` ended"), "{told}");
+        assert!(!TURNS.is_taken(), "nobody else was in the line");
     }
 
     #[test]

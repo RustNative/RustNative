@@ -440,6 +440,20 @@ fn a_test_window_holds_the_user_object_lock() {
     drop(window);
 }
 
+// As where a test forgets its window for what it tests to destroy. Else every
+// test after it waits for ten minutes, and gives up.
+#[test]
+fn a_turn_that_is_forgotten_ends_with_its_thread() {
+    const NAME: &str = "the one that forgets";
+    let forgets = std::thread::Builder::new().name(NAME.to_owned());
+    let forgets = forgets.spawn(|| {
+        std::mem::forget(super::harness::exclusive());
+        super::harness::TURNS.has_in_line(NAME)
+    });
+    assert!(forgets.expect("a thread").join().expect("it forgets"), "it had its turn");
+    assert!(!super::harness::TURNS.has_in_line(NAME), "it has its turn for good");
+}
+
 /// Whether Application Verifier watches this process: its library is loaded
 /// before any of the program's own then, and never otherwise.
 pub(crate) fn under_application_verifier() -> bool {

@@ -48,6 +48,7 @@
 //! of the suite parallel.
 
 use std::cell::Cell;
+use std::io::Write as _;
 use std::time::Duration;
 
 use rustnative_core::{Application, NodeId, WindowId};
@@ -96,7 +97,34 @@ pub(crate) static TURNS: Turns = Turns::new(Duration::from_secs(600));
 
 thread_local! {
     /// How many [`Exclusive`]s this thread holds.
-    static HELD: Cell<usize> = const { Cell::new(0) };
+    static HELD: Held = const { Held(Cell::new(0)) };
+}
+
+/// A turn ends with its thread at the latest. A test that hands its window to
+/// what it tests forgets the [`super::test_support::TestWindow`], and the
+/// [`Exclusive`] in it.
+///
+/// What windows the thread still has go after that: Windows destroys them once
+/// the thread has run to its end. So a test that forgets one sees to it that
+/// it is destroyed.
+struct Held(Cell<usize>);
+
+impl Held {
+    /// Counts `by` more, and answers how many there are then.
+    fn change(by: isize) -> usize {
+        HELD.with(|held| {
+            held.0.set(held.0.get().checked_add_signed(by).expect("as many taken as given back"));
+            held.0.get()
+        })
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if self.0.get() != 0 {
+            drop(writeln!(std::io::stderr(), "{}", TURNS.pass_on_forgotten()));
+        }
+    }
 }
 
 /// The harness lock, held by this thread until dropped. Re-entrant on one
@@ -107,8 +135,7 @@ pub(crate) struct Exclusive(std::marker::PhantomData<*const ()>);
 
 impl Drop for Exclusive {
     fn drop(&mut self) {
-        HELD.set(HELD.get() - 1);
-        if HELD.get() == 0 {
+        if Held::change(-1) == 0 {
             TURNS.pass_on();
         }
     }
@@ -120,10 +147,10 @@ impl Drop for Exclusive {
 /// count), and for every test that creates or destroys USER objects (menus)
 /// some other way, so that such a measurement sees none of them.
 pub(crate) fn exclusive() -> Exclusive {
-    if HELD.get() == 0 {
+    if Held::change(0) == 0 {
         TURNS.take();
     }
-    HELD.set(HELD.get() + 1);
+    Held::change(1);
     Exclusive(std::marker::PhantomData)
 }
 
