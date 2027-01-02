@@ -812,7 +812,11 @@ jobs:
         if: matrix.each == '--exclude'
         shell: bash
         run: python -I tools/win_probes/compositor.py begin "$RUNNER_TEMP/compositor.txt"
+      # A limit of its own for each step of tests: a test that hangs while it
+      # has the windows' turn is ended by nothing else, and would take the
+      # steps after it along. The longest took 43 minutes, the other step 6.
       - name: cargo test
+        timeout-minutes: 80
         shell: bash
         run: python -I tools/gate/ran.py -- cargo test $CRATES --no-fail-fast
         env:
@@ -838,6 +842,7 @@ jobs:
       # real-cursor hover is there) and the three Android packaging tests,
       # which need the SDK and run in the `android` job.
       - name: cargo test (interactive-desktop tests)
+        timeout-minutes: 20
         if: "!cancelled()"
         shell: bash
         run: python -I tools/gate/ran.py -- cargo test $CRATES --no-fail-fast -- --ignored $(python -I tools/ratchets/quarantine.py --skip) --skip an_unsigned_release_is_an_apk --skip a_release_with_a_keystore_is_signed --skip a_release_library_holds_the_inspector
