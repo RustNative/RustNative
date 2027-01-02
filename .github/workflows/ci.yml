@@ -1165,6 +1165,12 @@ jobs:
       # As in `test-linux`: a test that was skipped covers nothing.
       RUSTNATIVE_BROWSER_REQUIRED: "1"
       RUSTNATIVE_NODE_REQUIRED: "1"
+      # For every property test here; most draw 256 cases or more by themselves.
+      # This job asks which lines are reached, and had less than a quarter of
+      # its time left; `test-linux` draws 1 024 on the same push. Should a
+      # changed line be reached in one run and not in another, take this out
+      # and give the job 75 minutes.
+      PROPTEST_CASES: 64
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

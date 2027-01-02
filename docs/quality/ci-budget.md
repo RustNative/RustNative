@@ -40,7 +40,7 @@ first run's figure. A job's `timeout-minutes` caps it whatever the estimate says
 | Android backend (emulator, API 35) | 23.8 | measured |
 | Android backend (emulator, API 26) | 11.8 | measured |
 | mutants on changed lines (11 parts, 8 at a time) | 0–120 | depends on the diff, which is that of all the commits pushed; the longest part took 21.7. Estimate: a minute a mutant without the browser tests, against the three measured with them (575 mutants, 2026-12-30). A part stops at 100 and says how many it did not reach: then divide its set into more |
-| coverage | 14.6–40.9 | measured: the first stopped at a red test, which it no longer does; the second in run 53085036594, 39.5 of it the tests. Its limit is 60, where it was 45: a run that the clock ends has no figure |
+| coverage | 14.6–46.0 | measured: the first stopped at a red test, which it no longer does; the second in run 53222409219 (2027-01-02), 44.5 of it the tests, with each property test's own number of cases; it draws 64 since. Its limit is 60, where it was 45: a run that the clock ends has no figure |
 | Windows cross + Wine | 13.1 | measured |
 | browser runtime in Safari, in Firefox (2 jobs, U41) | 12.1, 4.3 | measured |
 | Linux backend (Fedora, Ubuntu, Arch, Weston) | 10.6, 9.6, 7.7, 6.4 | measured |
