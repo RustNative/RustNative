@@ -17,14 +17,15 @@ use rustnative_core::{
 };
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    COMPLEXREGION, ClientToScreen, CreateCompatibleDC, CreateRectRgn, DeleteDC, DeleteObject,
-    GetBkColor, GetObjectW, GetTextColor, GetWindowRgn, HGDIOBJ, LOGFONTW,
+    COMPLEXREGION, ClientToScreen, CreateCompatibleDC, DeleteDC, GetBkColor, GetObjectW,
+    GetTextColor, HGDIOBJ, LOGFONTW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowRect, WM_CTLCOLORSTATIC, WM_GETFONT,
 };
 
 use super::harness::NativeHarness;
+use super::rendering::shape::region_kind;
 use super::user_data::BackgroundColorSlot;
 
 struct Styled;
@@ -90,16 +91,6 @@ fn font(harness: &mut NativeHarness, control: HWND) -> LOGFONTW {
     let written = unsafe { GetObjectW(font as HGDIOBJ, size, (&raw mut logfont).cast()) };
     assert_eq!(written, size);
     logfont
-}
-
-fn region_kind(hwnd: HWND) -> i32 {
-    // SAFETY: a scratch region, filled by `GetWindowRgn` and deleted.
-    unsafe {
-        let region = CreateRectRgn(0, 0, 0, 0);
-        let kind = GetWindowRgn(hwnd, region);
-        DeleteObject(region as HGDIOBJ);
-        kind
-    }
 }
 
 #[test]

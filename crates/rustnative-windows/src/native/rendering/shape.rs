@@ -19,19 +19,15 @@
 //! every place in it that anybody is told.
 
 use rustnative_core::Rect;
-use windows_sys::Win32::Foundation::{COLORREF, HANDLE, HWND, RECT};
+use windows_sys::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateRoundRectRgn, DeleteObject, FrameRect, HDC, HRGN, SetWindowRgn,
+    CreateRoundRectRgn, DeleteObject, FrameRect, GDI_REGION_TYPE, GetWindowRgnBox, HDC, HRGN,
+    RGN_ERROR, SetWindowRgn,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetPropW, RemovePropW, SetPropW};
 
-use super::super::util::{client_rect, invalidate};
+use super::super::util::{client_rect, invalidate, property, set_property};
 use super::styling::dc_brush;
 use crate::native::win32::{best_effort, informational};
-
-fn name(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
-}
 
 const BORDER: &str = "RustNative.Border";
 const RADIUS: &str = "RustNative.Radius";
@@ -39,32 +35,6 @@ const RADIUS: &str = "RustNative.Radius";
 /// of it is, in device pixels.
 const BOX: [&str; 4] =
     ["RustNative.CutLeft", "RustNative.CutTop", "RustNative.Width", "RustNative.Height"];
-
-/// Stored as `value + 1` so that "no property" (a null handle) means "none".
-fn set(hwnd: HWND, property: &str, value: Option<usize>) {
-    let key = name(property);
-    match value {
-        // SAFETY: `hwnd` is a live window owned by the caller; `key` is a
-        // NUL-terminated UTF-16 string that outlives the call; the handle
-        // is an integer tag, never dereferenced by Windows or by us.
-        Some(value) => best_effort(
-            unsafe { SetPropW(hwnd, key.as_ptr(), (value + 1) as HANDLE) } != 0,
-            "SetPropW",
-            "the container keeps its previous border or shape",
-        ),
-        // SAFETY: as above; removing an absent property is a documented
-        // no-op returning null.
-        None => informational(unsafe { RemovePropW(hwnd, key.as_ptr()) }),
-    }
-}
-
-fn get(hwnd: HWND, property: &str) -> Option<usize> {
-    let key = name(property);
-    // SAFETY: `hwnd` is the window whose procedure is running; `key` is a
-    // NUL-terminated UTF-16 string that outlives the call.
-    let value = unsafe { GetPropW(hwnd, key.as_ptr()) } as usize;
-    value.checked_sub(1)
-}
 
 /// Records that the container on `hwnd` lies at `all`, and its window at
 /// `window`, both from one place; and reports whether its window is another
@@ -74,15 +44,15 @@ pub(crate) fn set_box(hwnd: HWND, all: Rect, window: Rect) -> bool {
     let cut = [left, top, all.width, all.height];
     let cut = cut.map(|length| usize::try_from(length).unwrap_or(0));
     let kept = (all != window).then_some(cut);
-    let before = get(hwnd, BOX[0]);
+    let before = property(hwnd, BOX[0]);
     if kept.is_none() && before.is_none() {
         return false;
     }
     let mut changed = false;
-    for (axis, property) in BOX.into_iter().enumerate() {
+    for (axis, name) in BOX.into_iter().enumerate() {
         let value = kept.map(|cut| cut[axis]);
-        if get(hwnd, property) != value {
-            set(hwnd, property, value);
+        if property(hwnd, name) != value {
+            set_property(hwnd, name, value);
             changed = true;
         }
     }
@@ -99,7 +69,7 @@ pub(crate) fn box_of(hwnd: HWND) -> Option<RECT> {
 
 /// [`box_of`], of a container whose window is a part of it alone.
 pub(crate) fn cut_box(hwnd: HWND) -> Option<RECT> {
-    let length = |property| get(hwnd, property).and_then(|length| i32::try_from(length).ok());
+    let length = |name| property(hwnd, name).and_then(|length| i32::try_from(length).ok());
     let [Some(left), Some(top), Some(width), Some(height)] = BOX.map(length) else {
         return None;
     };
@@ -109,7 +79,7 @@ pub(crate) fn cut_box(hwnd: HWND) -> Option<RECT> {
 /// Draws the border and the corners again, whose place in the window
 /// [`set_box`] changed.
 pub(crate) fn redraw(hwnd: HWND) {
-    if get(hwnd, RADIUS).is_some() {
+    if property(hwnd, RADIUS).is_some() {
         apply_region(hwnd);
     }
     let drawn = invalidate(hwnd, true);
@@ -119,17 +89,19 @@ pub(crate) fn redraw(hwnd: HWND) {
 /// Records a container's resolved border colour and radius, and applies
 /// the radius to its current size.
 pub(crate) fn set_shape(hwnd: HWND, border: Option<COLORREF>, radius: u16) {
-    set(hwnd, BORDER, border.map(|color| color as usize));
+    set_property(hwnd, BORDER, border.map(|color| color as usize));
     // The radius is logical; the region is cut in device pixels.
     let radius = crate::native::dpi::to_device(i32::from(radius), crate::native::dpi::dpi_of(hwnd));
-    set(hwnd, RADIUS, usize::try_from(radius).ok().filter(|radius| *radius > 0));
+    set_property(hwnd, RADIUS, usize::try_from(radius).ok().filter(|radius| *radius > 0));
     apply_region(hwnd);
 }
 
-/// Clips the container to its rounded rectangle (or removes the clip), at
-/// its current size. Called again on every `WM_SIZE`.
+/// Clips the container to its rounded rectangle, at its current size, or
+/// removes the clip it had while its corners were round. Called again on
+/// every `WM_SIZE`, where most containers have neither: Windows is asked for
+/// nothing then, as it draws the whole window again each time it is.
 pub(crate) fn apply_region(hwnd: HWND) {
-    let radius = get(hwnd, RADIUS).and_then(|radius| i32::try_from(radius).ok());
+    let radius = property(hwnd, RADIUS).and_then(|radius| i32::try_from(radius).ok());
     let region = match radius {
         Some(radius) => {
             let Some(all) = box_of(hwnd) else { return };
@@ -147,7 +119,8 @@ pub(crate) fn apply_region(hwnd: HWND) {
                 )
             }
         }
-        None => std::ptr::null_mut(),
+        None if region_kind(hwnd) != RGN_ERROR => std::ptr::null_mut(),
+        None => return,
     };
     if radius.is_some() && region.is_null() {
         return;
@@ -155,9 +128,27 @@ pub(crate) fn apply_region(hwnd: HWND) {
     clip(hwnd, region);
 }
 
+/// What kind of region `hwnd` has: `RGN_ERROR` is none. Windows is asked, so
+/// that there is no second account of it to keep: a region it refused was
+/// never there.
+pub(crate) fn region_kind(hwnd: HWND) -> GDI_REGION_TYPE {
+    let mut bounds = RECT::default();
+    // SAFETY: `bounds` is an exclusively borrowed `RECT`; a window that is
+    // gone, as one without a region, is answered with an error.
+    unsafe { GetWindowRgnBox(hwnd, &raw mut bounds) }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread gave a window a region, or took its region away.
+    pub(crate) static CLIPPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Clips `hwnd` to `region`, or removes its clip when that is null. A
 /// region the window does not take is freed here.
 fn clip(hwnd: HWND, region: HRGN) {
+    #[cfg(test)]
+    CLIPPED.set(CLIPPED.get() + 1);
     // SAFETY: `SetWindowRgn` answers 0 for a window that is gone; `region`
     // is null (remove the clip) or the caller's own, whose ownership passes
     // to the system on success — it must not be used or freed afterwards,
@@ -173,7 +164,8 @@ fn clip(hwnd: HWND, region: HRGN) {
 /// Draws the container's border, if it has one, over the background just
 /// erased into `hdc`.
 pub(crate) fn paint_border(hwnd: HWND, hdc: HDC) {
-    let Some(color) = get(hwnd, BORDER).and_then(|color| COLORREF::try_from(color).ok()) else {
+    let Some(color) = property(hwnd, BORDER).and_then(|color| COLORREF::try_from(color).ok())
+    else {
         return;
     };
     let Some(all) = box_of(hwnd) else { return };
@@ -187,16 +179,16 @@ pub(crate) fn paint_border(hwnd: HWND, hdc: HDC) {
 /// The container's recorded border colour, if any.
 #[cfg(test)]
 pub(crate) fn border_of(hwnd: HWND) -> Option<COLORREF> {
-    get(hwnd, BORDER).and_then(|color| COLORREF::try_from(color).ok())
+    property(hwnd, BORDER).and_then(|color| COLORREF::try_from(color).ok())
 }
 
 /// Removes the properties before the window is destroyed, as `SetPropW`
 /// requires.
 pub(crate) fn forget(hwnd: HWND) {
-    set(hwnd, BORDER, None);
-    set(hwnd, RADIUS, None);
-    for property in BOX {
-        set(hwnd, property, None);
+    set_property(hwnd, BORDER, None);
+    set_property(hwnd, RADIUS, None);
+    for name in BOX {
+        set_property(hwnd, name, None);
     }
 }
 

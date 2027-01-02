@@ -4,12 +4,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use rustnative_core::environment::keys;
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, Application, Component, ComponentStyle, Composition,
-    Control, ControlState, Event, InputInterest, ItemExtent, LayoutStyle, Node, NodeId, Size,
-    SizeMode, Theme, VirtualListStyle, Window, WindowId, classes,
+    AccessibilityInfo, AccessibilityRole, Application, ColorScheme, ColumnStyle, Component,
+    ComponentStyle, Composition, Control, ControlState, Event, InputInterest, ItemExtent,
+    LayoutStyle, Node, NodeId, Size, SizeMode, Theme, VirtualListStyle, Window, WindowId, classes,
 };
 use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Graphics::Gdi::{COMPLEXREGION, GetUpdateRect, RGN_ERROR};
 use windows_sys::Win32::UI::Controls::{EM_CANUNDO, EM_GETPASSWORDCHAR};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -18,7 +20,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::harness::NativeHarness;
-use super::util::{focus_window, focused_window, is_window, window_text};
+use super::rendering::shape::{CLIPPED, region_kind};
+use super::user_data::BackgroundColorSlot;
+use super::util::{client_rect, focus_window, focused_window, is_window, window_text};
 
 /// A component that shows `view` of a stage, and moves on by one at each
 /// click of its button.
@@ -131,6 +135,99 @@ fn a_recycled_control_is_written_by_its_text_mapper() {
         assert!(before.contains(&label), "the row's window is recycled");
         assert_eq!(window_text(label), format!("[{row}]"));
     }
+}
+
+/// A column with a text in it, `height` high, with round corners or without.
+fn card(key: String, height: u32, round: bool) -> Node {
+    let layout = LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(height));
+    let text = Node::label(format!("{key}-text"), "Card");
+    let card = Node::column_with_layout(key, [text], layout, ColumnStyle::default());
+    if round { card.with_class(classes!("rounded-lg")) } else { card }
+}
+
+// Each time a container was styled and each time its size changed, Windows was
+// told to take away a region it never had.
+#[test]
+fn only_a_container_that_was_round_has_its_region_taken_away() {
+    let (mut application, _) = application(|stage| {
+        let (height, round) =
+            [(40, false), (60, false), (60, true), (60, false), (80, false)][stage];
+        card("card".to_owned(), height, round)
+    });
+    CLIPPED.set(0);
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let card = control(&harness, "card");
+    let height = || client_rect(card).expect("a live window").bottom;
+    let first = height();
+    assert_eq!((CLIPPED.get(), region_kind(card)), (0, RGN_ERROR), "made without");
+
+    next(&mut harness);
+    assert!(height() > first, "its size changed");
+    assert_eq!((CLIPPED.get(), region_kind(card)), (0, RGN_ERROR), "another size");
+
+    next(&mut harness);
+    assert_eq!(region_kind(card), COMPLEXREGION, "round corners");
+
+    CLIPPED.set(0);
+    next(&mut harness);
+    assert_eq!((CLIPPED.get(), region_kind(card)), (1, RGN_ERROR), "its corners are square again");
+
+    CLIPPED.set(0);
+    let second = height();
+    next(&mut harness);
+    assert!(height() > second, "its size changed");
+    assert_eq!((CLIPPED.get(), region_kind(card)), (0, RGN_ERROR), "and it has none to lose");
+    assert_eq!(control(&harness, "card"), card, "the same window all the time");
+}
+
+#[test]
+fn a_recycled_container_has_the_corners_its_row_asks_for() {
+    let (mut application, _) =
+        application(|stage| rows(stage, |key, index| card(key, 20, index / 3 % 2 == 0)));
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let before: Vec<HWND> = (0..3).map(|row| control(&harness, &format!("row-{row}"))).collect();
+    for (stage, kind) in [(0, COMPLEXREGION), (1, RGN_ERROR), (2, COMPLEXREGION)] {
+        if stage > 0 {
+            CLIPPED.set(0);
+            next(&mut harness);
+        }
+        for row in stage * 3..stage * 3 + 3 {
+            let card = control(&harness, &format!("row-{row}"));
+            assert!(before.contains(&card), "the row's window is recycled");
+            assert_eq!(region_kind(card), kind, "row {row}");
+        }
+        if kind == RGN_ERROR {
+            assert_eq!(CLIPPED.get(), 3, "each row's region is taken away once");
+        }
+    }
+}
+
+// A container is seen through its content's window. Taking a region away that
+// was not there may have been all that had it drawn in its new colour.
+#[test]
+fn a_container_of_another_colour_is_drawn_in_it() {
+    let (mut application, _) = application(|_| {
+        Node::column("box", [Node::label("text", "Text")])
+            .with_class(classes!("bg-white dark:bg-black"))
+    });
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    harness.pump();
+    harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+        let object = runtime.renderer.registry.get(NodeId::from_key("box")).expect("the box");
+        let content = object.content_hwnd().expect("a container");
+        // SAFETY: a live window; no rectangle is asked for.
+        let waits = || unsafe { GetUpdateRect(content, std::ptr::null_mut(), 0) != 0 };
+        assert!(!waits(), "it is drawn");
+        runtime.with_application(|application| {
+            application.set_environment(&keys::COLOR_SCHEME, ColorScheme::Dark);
+        });
+        runtime.render().expect("it renders");
+        assert_eq!(BackgroundColorSlot::get(content), 0, "it is black now");
+        assert!(waits(), "what is seen of it is to be drawn again");
+    });
 }
 
 // L6-F27: the font a control was given is freed with the last style that

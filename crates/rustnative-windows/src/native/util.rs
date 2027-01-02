@@ -6,21 +6,21 @@ use std::ffi::OsStr;
 use std::iter::once;
 use std::os::windows::ffi::OsStrExt;
 
-use windows_sys::Win32::Foundation::{HINSTANCE, HWND, POINT, RECT};
+use windows_sys::Win32::Foundation::{HANDLE, HINSTANCE, HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, InvalidateRect, ScreenToClient};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetActiveWindow, GetFocus, SetActiveWindow, SetFocus,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, GA_ROOT, GET_WINDOW_CMD, GW_OWNER, GetClientRect, GetCursorPos, GetWindow,
-    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsChild, IsIconic, IsWindow, KillTimer,
-    MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW, PostMessageW, PostQuitMessage, WM_APP,
-    WindowFromPoint,
+    DestroyWindow, GA_ROOT, GET_WINDOW_CMD, GW_OWNER, GetClientRect, GetCursorPos, GetPropW,
+    GetWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsChild, IsIconic, IsWindow,
+    KillTimer, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW, PostMessageW, PostQuitMessage,
+    RemovePropW, SetPropW, WM_APP, WindowFromPoint,
 };
 
 use super::context::ancestor;
-use super::win32::{ignored_by_contract, informational};
+use super::win32::{best_effort, ignored_by_contract, informational};
 
 pub(crate) fn module_instance() -> HINSTANCE {
     // SAFETY: a null `lpModuleName` is `GetModuleHandleW`'s documented
@@ -242,6 +242,33 @@ pub(crate) fn destroy_window(hwnd: HWND) -> bool {
 pub(crate) fn post_quit(code: i32) {
     // SAFETY: a number.
     unsafe { PostQuitMessage(code) };
+}
+
+/// Keeps a number on a window under `name` (`SetPropW`), or takes it away.
+/// It is kept as `value + 1`, so that no property (a null handle) is none.
+/// Whoever keeps one takes it away before the window is gone.
+pub(crate) fn set_property(hwnd: HWND, name: &str, value: Option<usize>) {
+    let key = wide(name);
+    match value {
+        // SAFETY: `key` is NUL-terminated and outlives the call, which answers
+        // 0 for a window that is gone; the handle is a number, never
+        // dereferenced by Windows or by us.
+        Some(value) => best_effort(
+            unsafe { SetPropW(hwnd, key.as_ptr(), (value + 1) as HANDLE) } != 0,
+            "SetPropW",
+            "the window keeps its previous border, shape or inset",
+        ),
+        // SAFETY: as above; taking an absent property away does nothing.
+        None => informational(unsafe { RemovePropW(hwnd, key.as_ptr()) }),
+    }
+}
+
+/// What [`set_property`] keeps on `hwnd` under `name`.
+pub(crate) fn property(hwnd: HWND, name: &str) -> Option<usize> {
+    let key = wide(name);
+    // SAFETY: as in [`set_property`].
+    let value = unsafe { GetPropW(hwnd, key.as_ptr()) } as usize;
+    value.checked_sub(1)
 }
 
 pub(crate) fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {

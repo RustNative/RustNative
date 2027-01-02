@@ -15,19 +15,18 @@
 //! them at `WM_NCDESTROY`.
 
 use rustnative_core::{EdgeInsets, Margin};
-use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     ExcludeClipRect, FillRect, GetWindowDC, HBRUSH, HDC, ReleaseDC,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetParent, GetPropW, GetWindowLongPtrW, HTNOWHERE, RemovePropW, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetPropW, SetWindowPos,
-    WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT,
-    WS_EX_LAYOUTRTL,
+    GWL_EXSTYLE, GetParent, GetWindowLongPtrW, HTNOWHERE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_CTLCOLOREDIT,
+    WM_CTLCOLORSTATIC, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WS_EX_LAYOUTRTL,
 };
 
-use super::super::util::{client_rect, client_to_screen, window_rect};
+use super::super::util::{client_rect, client_to_screen, property, set_property, window_rect};
 use crate::native::win32::{best_effort, informational};
 
 /// `BCM_SETTEXTMARGIN` and `BCM_GETTEXTMARGIN` (comctl32 6).
@@ -38,10 +37,6 @@ const BCM_GETTEXTMARGIN: u32 = 0x1605;
 const SUBCLASS_ID: usize = 0x0050_4144;
 const HORIZONTAL: &str = "RustNative.PaddingH";
 const VERTICAL: &str = "RustNative.PaddingV";
-
-fn name(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
-}
 
 fn pack(low: i32, high: i32) -> usize {
     let half = |value: i32| u16::try_from(value.max(0)).unwrap_or(u16::MAX) as usize;
@@ -58,8 +53,8 @@ pub(crate) fn set(hwnd: HWND, padding: Option<EdgeInsets>, is_edit: bool) {
     }
     match padding {
         Some(padding) => {
-            put(hwnd, HORIZONTAL, Some(pack(padding.start, padding.end)));
-            put(hwnd, VERTICAL, Some(pack(padding.top, padding.bottom)));
+            set_property(hwnd, HORIZONTAL, Some(pack(padding.start, padding.end)));
+            set_property(hwnd, VERTICAL, Some(pack(padding.top, padding.bottom)));
             // SAFETY: `hwnd` is a live control this thread created;
             // `subclass_proc` has the signature `SetWindowSubclass` requires
             // and outlives the window. Installing it again only updates its
@@ -110,8 +105,8 @@ pub(crate) fn set_button(hwnd: HWND, padding: Option<EdgeInsets>) {
     }
     if let Some(padding) = padding {
         shift(&mut margin, padding, 1);
-        put(hwnd, HORIZONTAL, Some(pack(padding.start, padding.end)));
-        put(hwnd, VERTICAL, Some(pack(padding.top, padding.bottom)));
+        set_property(hwnd, HORIZONTAL, Some(pack(padding.start, padding.end)));
+        set_property(hwnd, VERTICAL, Some(pack(padding.top, padding.bottom)));
     } else {
         forget(hwnd);
     }
@@ -130,7 +125,7 @@ pub(crate) fn button_margin(hwnd: HWND) -> RECT {
 
 /// `hwnd`'s recorded padding, if any.
 pub(crate) fn padding_of(hwnd: HWND) -> Option<Margin> {
-    let (horizontal, vertical) = (get(hwnd, HORIZONTAL)?, get(hwnd, VERTICAL)?);
+    let (horizontal, vertical) = (property(hwnd, HORIZONTAL)?, property(hwnd, VERTICAL)?);
     let half = |value: usize, shift: u32| i32::try_from((value >> shift) & 0xffff).unwrap_or(0);
     Some(Margin {
         top: half(vertical, 0),
@@ -141,31 +136,8 @@ pub(crate) fn padding_of(hwnd: HWND) -> Option<Margin> {
 }
 
 fn forget(hwnd: HWND) {
-    put(hwnd, HORIZONTAL, None);
-    put(hwnd, VERTICAL, None);
-}
-
-/// Stored as `value + 1` so that "no property" (a null handle) means "none".
-fn put(hwnd: HWND, property: &str, value: Option<usize>) {
-    let key = name(property);
-    match value {
-        // SAFETY: `hwnd` is live; `key` is NUL-terminated and outlives the
-        // call; the handle is an integer tag, never dereferenced.
-        Some(value) => best_effort(
-            unsafe { SetPropW(hwnd, key.as_ptr(), (value + 1) as HANDLE) } != 0,
-            "SetPropW",
-            "the control keeps its previous inset",
-        ),
-        // SAFETY: as above; removing an absent property is a no-op.
-        None => informational(unsafe { RemovePropW(hwnd, key.as_ptr()) }),
-    }
-}
-
-fn get(hwnd: HWND, property: &str) -> Option<usize> {
-    let key = name(property);
-    // SAFETY: as in `put`.
-    let value = unsafe { GetPropW(hwnd, key.as_ptr()) } as usize;
-    value.checked_sub(1)
+    set_property(hwnd, HORIZONTAL, None);
+    set_property(hwnd, VERTICAL, None);
 }
 
 fn is_rtl(hwnd: HWND) -> bool {

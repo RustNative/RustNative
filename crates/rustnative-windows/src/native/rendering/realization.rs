@@ -1228,13 +1228,17 @@ impl Renderer {
         }
 
         set_enabled(hwnd, !node.disabled);
-        // Best effort: a missed invalidation means the control keeps its
-        // current pixels until something else repaints it.
-        best_effort(
-            invalidate(hwnd, true),
-            "InvalidateRect",
-            "the control repaints on the next paint",
-        );
+        // A container is seen through its content's window, which lies over
+        // all of it and is left out when the container alone is invalidated
+        // (`WS_CLIPCHILDREN`). Best effort: a missed invalidation means the
+        // control keeps its current pixels until something else repaints it.
+        for hwnd in std::iter::once(hwnd).chain(content_hwnd) {
+            best_effort(
+                invalidate(hwnd, true),
+                "InvalidateRect",
+                "the control repaints on the next paint",
+            );
+        }
     }
 
     /// Moves the window of `id` to where it is laid out, and what is in it.
