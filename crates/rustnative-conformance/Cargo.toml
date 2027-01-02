@@ -71,4 +71,4 @@ trybuild = "1"
 # test-only items dropped by their `cfg`, lines from spans.
 proc-macro2 = { version = "1", features = ["span-locations"] }
 quote = "1"
-syn = { version = "2", features = ["full", "visit", "visit-mut"] }
+syn = { version = "3", features = ["full", "visit", "visit-mut"] }

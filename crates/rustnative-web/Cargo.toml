@@ -32,7 +32,7 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 # the text they set. Pure Rust, so the crate still builds for the browser.
 image-webp = "0.2"
 subsetter = "0.2"
-skrifa = "0.42"
+skrifa = "0.50"
 
 # A WebAssembly subtree's services, bridged to the browser.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -53,5 +53,5 @@ rustnative-web-testing.workspace = true
 # translates each program itself.
 proptest = "1"
 rustnative-webgen.workspace = true
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }
 quote = "1"

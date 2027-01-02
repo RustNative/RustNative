@@ -44,7 +44,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The inspection server's and the development agent's tokens: the operating
 # system's cryptographic random number generator (`os-random`).
-getrandom = { version = "0.3", optional = true }
+getrandom = { version = "0.4", optional = true }
 # The stream contract `TaskScope::collect` accepts (Milestone 47).
 futures-core = "0.3"
 # `secret::constant_time_eq`: the token comparison the inspection server,
@@ -107,4 +107,4 @@ name = "core_benchmarks"
 harness = false
 
 [dev-dependencies.criterion]
-version = "0.5"
+version = "0.8"

@@ -22,7 +22,7 @@ rustnative-style.workspace = true
 # What an image's header says of its size, and the pictures in an SVG
 # (`desktop::picture`): read before gdk-pixbuf has the image.
 rustnative-data.workspace = true
-quick-xml = "0.41"
+quick-xml = "0.43"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The service contracts are async (`async-trait`), and a service awaits its

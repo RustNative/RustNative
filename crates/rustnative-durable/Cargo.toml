@@ -27,7 +27,7 @@ local = ["rustnative-server/default", "rustnative-core/default", "dep:rusqlite",
 rustnative-core = { path = "../rustnative-core", version = "0.1.0", default-features = false, features = ["markup"] }
 rustnative-server = { path = "../rustnative-server", version = "0.1.0", default-features = false, features = ["web"] }
 async-trait.workspace = true
-rusqlite = { version = "0.41", default-features = false, features = ["bundled"], optional = true }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 http = "1"
