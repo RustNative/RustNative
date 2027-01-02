@@ -66,7 +66,7 @@ fn key_down(window: &RnWindow, event: &NSEvent) -> bool {
 pub(crate) fn heard(window: &RnWindow, event: &NSEvent) -> bool {
     let id = window.id();
     match event.r#type() {
-        NSEventType::KeyDown => key_down(window, event),
+        NSEventType::KeyDown => key_down(window, event) || super::menu::edits(window, event),
         NSEventType::KeyUp => {
             let (key, held) = (keys::key_of(event), modifiers(event.modifierFlags()));
             runtime::release::<AppKit>(id, u32::from(event.keyCode()), key, held);

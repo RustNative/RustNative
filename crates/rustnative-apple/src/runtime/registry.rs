@@ -78,6 +78,8 @@ pub struct Registry<T: Toolkit> {
     pub(super) motion: MotionPreference,
     /// The theme that stands for the system's own look.
     baseline: Theme,
+    /// The system's settings as they were last read.
+    traits: Option<super::HostTraits>,
     /// Who heard each key that is down pressed last.
     pub(super) keys_down: HashMap<u32, super::input::Down>,
     /// Whether visible-range changes are being reported.
@@ -105,6 +107,7 @@ impl<T: Toolkit> Registry<T> {
             embedded,
             motion: MotionPreference::Full,
             baseline: Theme::default(),
+            traits: None,
             keys_down: HashMap::new(),
             reporting_ranges: false,
             saves: Timer::default(),
@@ -234,9 +237,14 @@ impl<T: Toolkit> Registry<T> {
     /// A window could not be rendered.
     pub fn refresh_host_traits(&mut self) -> Result<(), Error> {
         let traits = self.toolkit.host_traits();
+        // One change is told of in several ways.
+        if self.traits.as_ref() == Some(&traits) {
+            return Ok(());
+        }
         self.baseline = Theme::default().with_host_palette(&traits.palette);
         self.with_application(|application| traits.apply(application));
         self.set_motion_preference(traits.motion);
+        self.traits = Some(traits);
         let windows: Vec<WindowId> = self.windows.keys().copied().collect();
         for window in windows {
             // The system's fonts and colours decide how controls look and how

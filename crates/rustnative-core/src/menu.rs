@@ -9,6 +9,19 @@
 
 use crate::identity::NodeId;
 
+/// What an item is to every application, where a system has a place of its own
+/// for that ([`MenuItem::role`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum MenuRole {
+    /// Says what the application is.
+    About,
+    /// Opens the application's settings.
+    Settings,
+    /// Ends the application.
+    Quit,
+}
+
 /// A single entry in a native [`MenuBar`]. Leaf items (those with no
 /// children) dispatch `Event::MenuAction { item, .. }` when selected, using
 /// the same stable [`NodeId::from_key`] identity already used to target UI
@@ -23,6 +36,7 @@ pub struct MenuItem {
     separator: bool,
     children: Vec<MenuItem>,
     command: Option<crate::command::CommandId>,
+    role: Option<MenuRole>,
 }
 
 impl MenuItem {
@@ -37,6 +51,7 @@ impl MenuItem {
             separator: false,
             children: Vec::new(),
             command: None,
+            role: None,
         }
     }
 
@@ -55,6 +70,7 @@ impl MenuItem {
             separator: false,
             children: children.into_iter().collect(),
             command: None,
+            role: None,
         }
     }
 
@@ -69,6 +85,7 @@ impl MenuItem {
             separator: true,
             children: Vec::new(),
             command: None,
+            role: None,
         }
     }
 
@@ -105,6 +122,23 @@ impl MenuItem {
         let mut item = Self::action(key, label);
         item.command = Some(command);
         item
+    }
+
+    /// Says what the item is to every application. macOS then has it in the
+    /// application's own menu, under the system's name for it and with the
+    /// system's shortcut, rather than where it is declared. Windows, Linux,
+    /// and the web have no such place, and show it as it is declared.
+    #[must_use]
+    pub const fn role(mut self, role: MenuRole) -> Self {
+        self.role = Some(role);
+        self
+    }
+
+    /// What the item is to every application, if it says so
+    /// ([`Self::role`]).
+    #[must_use]
+    pub const fn declared_role(&self) -> Option<MenuRole> {
+        self.role
     }
 
     /// The command this item is bound to.
@@ -269,5 +303,13 @@ mod tests {
         assert_eq!(menu.items()[0].children().len(), 2);
         assert!(menu.items()[0].children()[1].is_separator());
         assert!(!menu.items()[1].is_enabled());
+    }
+
+    #[test]
+    fn an_item_has_the_role_it_declares_and_none_otherwise() {
+        let quit = MenuItem::action("quit", "Leave").role(MenuRole::Quit);
+        assert_eq!(quit.declared_role(), Some(MenuRole::Quit));
+        assert_eq!((quit.label(), quit.is_enabled()), ("Leave", true));
+        assert_eq!(MenuItem::action("quit", "Quit").declared_role(), None);
     }
 }

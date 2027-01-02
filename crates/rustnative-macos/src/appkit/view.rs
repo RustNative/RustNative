@@ -24,8 +24,8 @@ use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSNotFound, NSPoint, NSRange, NSRect,
     NSSize,
 };
-use rustnative_apple::runtime::Pointer;
-use rustnative_core::{ControlState, Cursor, DrawList, Size, WindowId};
+use rustnative_apple::runtime::{Pointer, Toolkit};
+use rustnative_core::{ClipboardAction, ControlState, Cursor, DrawList, Event, Size, WindowId};
 
 use super::elements::{self, Actor as _, Acts, RnElement, tells};
 use super::styling::{Look, Looks, cg_color, shadow_path};
@@ -114,6 +114,15 @@ define_class!(
             // SAFETY: the superclass's own method.
             unsafe { msg_send![super(self), updateTrackingAreas] }
             self.follow_pointer();
+        }
+
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn did_change_appearance(&self) {
+            // SAFETY: the superclass's own method.
+            unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] }
+            if self.ivars().tells.get() == Tells::Window {
+                post(super::Work::HostTraitsChanged);
+            }
         }
 
         #[unsafe(method(mouseEntered:))]
@@ -235,6 +244,23 @@ define_class!(
             })
         }
 
+        // What the Edit menu asks of whoever has the keyboard. The keys for it
+        // come as keys do.
+        #[unsafe(method(copy:))]
+        fn copy(&self, _sender: Option<&AnyObject>) {
+            self.clipboard(|_| ClipboardAction::Copy);
+        }
+
+        #[unsafe(method(cut:))]
+        fn cut(&self, _sender: Option<&AnyObject>) {
+            self.clipboard(|_| ClipboardAction::Cut);
+        }
+
+        #[unsafe(method(paste:))]
+        fn paste(&self, _sender: Option<&AnyObject>) {
+            self.clipboard(Toolkit::pasted);
+        }
+
         #[unsafe(method_id(inputContext))]
         fn input_context(&self) -> Option<Retained<NSTextInputContext>> {
             // No method opens over what takes no text.
@@ -342,6 +368,25 @@ define_class!(
 );
 
 impl RnView {
+    /// Has the application do `action` with the clipboard, for the node that
+    /// has the keyboard.
+    fn clipboard(&self, action: fn(&super::AppKit) -> ClipboardAction) {
+        let window = self.ivars().window.get();
+        guarded(
+            "the Edit menu",
+            Some(window),
+            || (),
+            || {
+                answer(window, |registry| {
+                    let focused = registry.windows.get(&window);
+                    let target = focused.and_then(|runtime| runtime.input.focused);
+                    let action = action(registry.toolkit());
+                    registry.dispatch(window, Event::Clipboard { target, action })
+                });
+            },
+        );
+    }
+
     pub(crate) fn new(window: WindowId, tells: Tells, mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(Box::new(Ivars {
             window: Cell::new(window),

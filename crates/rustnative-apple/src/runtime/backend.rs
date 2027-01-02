@@ -545,6 +545,24 @@ impl<T: Toolkit> Backend<T> {
         }
     }
 
+    /// Tells the application that it ends, for a toolkit that ends the process
+    /// by itself: nobody who started the run comes to do so.
+    pub fn terminating(&self) {
+        if self.busy.get() {
+            return;
+        }
+        let told = rustnative_core::panic::guarded("the end of the process", true, || {
+            self.enter(|registry| {
+                registry
+                    .with_application(|application| application.lifecycle(Lifecycle::Terminating))
+            })
+        });
+        // (A panic in answer was said where it was caught.)
+        if let Ok(saved) = told {
+            super::best_effort(saved, "flushing state at exit", "the last changes are lost");
+        }
+    }
+
     /// Saves what a run that is over still has in memory.
     pub fn save_finished(&self) {
         if self.finished.get() && !self.busy.get() {

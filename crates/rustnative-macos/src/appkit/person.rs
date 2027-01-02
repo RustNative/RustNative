@@ -231,6 +231,16 @@ pub(crate) fn press(
     true
 }
 
+/// `key` as it is pressed in `window` with `modifiers`, given to nobody.
+pub(crate) fn key_event(
+    window: &RnWindow,
+    key: KeyCode,
+    modifiers: KeyModifiers,
+) -> Retained<NSEvent> {
+    let types = typed_by(key).expect("a key of the keyboard");
+    stroke(window, NSEventType::KeyDown, &types, modifiers, false)
+}
+
 /// The text that has the keyboard in `window`.
 pub(crate) fn editor(window: &NSWindow) -> Option<Retained<NSTextView>> {
     window.firstResponder()?.downcast().ok()

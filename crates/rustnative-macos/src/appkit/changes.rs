@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
+use objc2::sel;
 use objc2_app_kit::{
     NSButton, NSColor, NSControlSize, NSEvent, NSEventModifierFlags, NSEventType,
     NSForegroundColorAttributeName, NSScrollView, NSScroller, NSScrollerStyle, NSTextField,
@@ -407,6 +408,20 @@ fn a_command_key_is_told_once_and_reaches_the_clipboard() {
                 told.iter().any(
                     |event| matches!(event, Event::Clipboard { action, .. } if *action == wanted)
                 ),
+                "{key}: {told:?}"
+            );
+            // The Edit menu asks for the same.
+            let asks = match key {
+                'c' => sel!(copy:),
+                'x' => sel!(cut:),
+                _ => sel!(paste:),
+            };
+            let first = stage.window().firstResponder().expect("somebody");
+            // SAFETY: nobody reads the sender.
+            assert!(unsafe { first.tryToPerform_with(asks, None) });
+            let told = stage.told();
+            assert!(
+                matches!(&told[..], [Event::Clipboard { action, target: Some(_) }] if *action == wanted),
                 "{key}: {told:?}"
             );
         }

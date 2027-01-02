@@ -6687,6 +6687,30 @@ pub fn rustnative_core::log::error(&str)
 pub fn rustnative_core::log::set_error_log(fn(&str))
 pub fn rustnative_core::log::standard_error(&str)
 pub mod rustnative_core::menu
+#[non_exhaustive] pub enum rustnative_core::menu::MenuRole
+pub rustnative_core::menu::MenuRole::About
+pub rustnative_core::menu::MenuRole::Quit
+pub rustnative_core::menu::MenuRole::Settings
+impl core::clone::Clone for rustnative_core::menu::MenuRole
+pub fn rustnative_core::menu::MenuRole::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_core::menu::MenuRole
+impl core::cmp::PartialEq for rustnative_core::menu::MenuRole
+pub fn rustnative_core::menu::MenuRole::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_core::menu::MenuRole
+pub fn rustnative_core::menu::MenuRole::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_core::menu::MenuRole
+pub fn rustnative_core::menu::MenuRole::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_core::menu::MenuRole
+impl core::marker::StructuralPartialEq for rustnative_core::menu::MenuRole
+impl core::marker::Forget for rustnative_core::menu::MenuRole
+impl core::marker::Freeze for rustnative_core::menu::MenuRole
+impl core::marker::Move for rustnative_core::menu::MenuRole
+impl core::marker::Send for rustnative_core::menu::MenuRole
+impl core::marker::Sync for rustnative_core::menu::MenuRole
+impl core::marker::Unpin for rustnative_core::menu::MenuRole
+impl core::marker::UnsafeUnpin for rustnative_core::menu::MenuRole
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::menu::MenuRole
+impl core::panic::unwind_safe::UnwindSafe for rustnative_core::menu::MenuRole
 pub struct rustnative_core::menu::MenuBar
 impl rustnative_core::menu::MenuBar
 pub fn rustnative_core::menu::MenuBar::find(&self, rustnative_core::identity::NodeId) -> core::option::Option<&rustnative_core::menu::MenuItem>
@@ -6718,6 +6742,7 @@ pub const fn rustnative_core::menu::MenuItem::bound_command(&self) -> core::opti
 pub const fn rustnative_core::menu::MenuItem::checked(self, bool) -> Self
 pub fn rustnative_core::menu::MenuItem::children(&self) -> &[rustnative_core::menu::MenuItem]
 pub fn rustnative_core::menu::MenuItem::command(impl core::convert::AsRef<str>, impl core::convert::Into<alloc::string::String>, rustnative_core::command::CommandId) -> Self
+pub const fn rustnative_core::menu::MenuItem::declared_role(&self) -> core::option::Option<rustnative_core::menu::MenuRole>
 pub const fn rustnative_core::menu::MenuItem::enabled(self, bool) -> Self
 pub fn rustnative_core::menu::MenuItem::find(&self, rustnative_core::identity::NodeId) -> core::option::Option<&rustnative_core::menu::MenuItem>
 pub fn rustnative_core::menu::MenuItem::id(&self) -> rustnative_core::identity::NodeId
@@ -6726,6 +6751,7 @@ pub fn rustnative_core::menu::MenuItem::is_enabled(&self) -> bool
 pub fn rustnative_core::menu::MenuItem::is_separator(&self) -> bool
 pub fn rustnative_core::menu::MenuItem::is_submenu(&self) -> bool
 pub fn rustnative_core::menu::MenuItem::label(&self) -> &str
+pub const fn rustnative_core::menu::MenuItem::role(self, rustnative_core::menu::MenuRole) -> Self
 pub fn rustnative_core::menu::MenuItem::separator() -> Self
 pub fn rustnative_core::menu::MenuItem::submenu(impl core::convert::AsRef<str>, impl core::convert::Into<alloc::string::String>, impl core::iter::traits::collect::IntoIterator<Item = rustnative_core::menu::MenuItem>) -> Self
 impl core::clone::Clone for rustnative_core::menu::MenuItem
@@ -12696,6 +12722,30 @@ impl core::marker::Unpin for rustnative_core::LiveRegion
 impl core::marker::UnsafeUnpin for rustnative_core::LiveRegion
 impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::LiveRegion
 impl core::panic::unwind_safe::UnwindSafe for rustnative_core::LiveRegion
+#[non_exhaustive] pub enum rustnative_core::MenuRole
+pub rustnative_core::MenuRole::About
+pub rustnative_core::MenuRole::Quit
+pub rustnative_core::MenuRole::Settings
+impl core::clone::Clone for rustnative_core::menu::MenuRole
+pub fn rustnative_core::menu::MenuRole::clone(&self) -> Self
+impl core::cmp::Eq for rustnative_core::menu::MenuRole
+impl core::cmp::PartialEq for rustnative_core::menu::MenuRole
+pub fn rustnative_core::menu::MenuRole::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rustnative_core::menu::MenuRole
+pub fn rustnative_core::menu::MenuRole::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rustnative_core::menu::MenuRole
+pub fn rustnative_core::menu::MenuRole::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rustnative_core::menu::MenuRole
+impl core::marker::StructuralPartialEq for rustnative_core::menu::MenuRole
+impl core::marker::Forget for rustnative_core::menu::MenuRole
+impl core::marker::Freeze for rustnative_core::menu::MenuRole
+impl core::marker::Move for rustnative_core::menu::MenuRole
+impl core::marker::Send for rustnative_core::menu::MenuRole
+impl core::marker::Sync for rustnative_core::menu::MenuRole
+impl core::marker::Unpin for rustnative_core::menu::MenuRole
+impl core::marker::UnsafeUnpin for rustnative_core::menu::MenuRole
+impl core::panic::unwind_safe::RefUnwindSafe for rustnative_core::menu::MenuRole
+impl core::panic::unwind_safe::UnwindSafe for rustnative_core::menu::MenuRole
 #[non_exhaustive] pub enum rustnative_core::Method
 pub rustnative_core::Method::Delete
 pub rustnative_core::Method::Get
@@ -16289,6 +16339,7 @@ pub const fn rustnative_core::menu::MenuItem::bound_command(&self) -> core::opti
 pub const fn rustnative_core::menu::MenuItem::checked(self, bool) -> Self
 pub fn rustnative_core::menu::MenuItem::children(&self) -> &[rustnative_core::menu::MenuItem]
 pub fn rustnative_core::menu::MenuItem::command(impl core::convert::AsRef<str>, impl core::convert::Into<alloc::string::String>, rustnative_core::command::CommandId) -> Self
+pub const fn rustnative_core::menu::MenuItem::declared_role(&self) -> core::option::Option<rustnative_core::menu::MenuRole>
 pub const fn rustnative_core::menu::MenuItem::enabled(self, bool) -> Self
 pub fn rustnative_core::menu::MenuItem::find(&self, rustnative_core::identity::NodeId) -> core::option::Option<&rustnative_core::menu::MenuItem>
 pub fn rustnative_core::menu::MenuItem::id(&self) -> rustnative_core::identity::NodeId
@@ -16297,6 +16348,7 @@ pub fn rustnative_core::menu::MenuItem::is_enabled(&self) -> bool
 pub fn rustnative_core::menu::MenuItem::is_separator(&self) -> bool
 pub fn rustnative_core::menu::MenuItem::is_submenu(&self) -> bool
 pub fn rustnative_core::menu::MenuItem::label(&self) -> &str
+pub const fn rustnative_core::menu::MenuItem::role(self, rustnative_core::menu::MenuRole) -> Self
 pub fn rustnative_core::menu::MenuItem::separator() -> Self
 pub fn rustnative_core::menu::MenuItem::submenu(impl core::convert::AsRef<str>, impl core::convert::Into<alloc::string::String>, impl core::iter::traits::collect::IntoIterator<Item = rustnative_core::menu::MenuItem>) -> Self
 impl core::clone::Clone for rustnative_core::menu::MenuItem

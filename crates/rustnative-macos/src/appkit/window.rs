@@ -11,12 +11,13 @@ use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send, sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSEvent, NSEventType, NSResponder, NSScreen, NSView,
-    NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSAccessibility as _, NSApplication, NSBackingStoreType, NSEvent, NSEventType, NSResponder,
+    NSScreen, NSView, NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowDelegate,
+    NSWindowOrderingMode, NSWindowStyleMask, NSWindowTabbingMode,
 };
 use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize, NSString};
 use rustnative_apple::runtime::WindowSpec;
-use rustnative_core::{WindowId, WindowPresentation};
+use rustnative_core::{Event, Point, WindowId, WindowPresentation};
 
 use super::view::{RnView, Tells};
 use super::{Presence, Work, face_of, guarded, post};
@@ -37,6 +38,11 @@ pub(crate) struct Ivars {
     raises: Cell<bool>,
     /// What looks pressed while the mouse is.
     pressed: RefCell<Vec<Retained<RnView>>>,
+    /// The windows that are modal to it, the last one opened last. It answers
+    /// nobody while there are any.
+    over: RefCell<Vec<Retained<RnWindow>>>,
+    /// Its frame before it took the whole screen.
+    usual: Cell<Option<NSRect>>,
 }
 
 define_class!(
@@ -55,6 +61,9 @@ define_class!(
     impl RnWindow {
         #[unsafe(method(sendEvent:))]
         fn send_event(&self, event: &NSEvent) {
+            if guarded("an event", Some(self.ivars().id), || false, || self.holds_back(event)) {
+                return;
+            }
             if !guarded("an event", Some(self.ivars().id), || false, || super::events::heard(self, event)) {
                 // SAFETY: the superclass's own method, given its own argument.
                 unsafe { msg_send![super(self), sendEvent: event] }
@@ -118,6 +127,11 @@ define_class!(
             self.ivars().key.get() || unsafe { msg_send![super(self), isKeyWindow] }
         }
 
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key(&self) -> bool {
+            !self.is_under()
+        }
+
         #[unsafe(method(noResponderFor:))]
         fn no_responder(&self, selector: Sel) {
             // The application has heard the key, and the system would beep at
@@ -163,6 +177,8 @@ impl RnWindow {
             heard: Cell::new(0.0),
             raises: Cell::new(false),
             pressed: RefCell::default(),
+            over: RefCell::default(),
+            usual: Cell::new(None),
         });
         // SAFETY: the superclass's own initializer.
         let window: Retained<Self> = unsafe {
@@ -179,6 +195,12 @@ impl RnWindow {
         window.setTitle(&NSString::from_str(&spec.title));
         window.setAcceptsMouseMovedEvents(true);
         window.setAnimationBehavior(objc2_app_kit::NSWindowAnimationBehavior::Default);
+        if spec.modal_parent.is_some() {
+            window.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenAuxiliary);
+            window.setTabbingMode(NSWindowTabbingMode::Disallowed);
+        } else {
+            window.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenPrimary);
+        }
         let root = RnView::new(id, Tells::Window, mtm);
         root.setFrame(NSRect::new(NSPoint::ZERO, size));
         root.take_drops();
@@ -238,7 +260,6 @@ impl RnWindow {
     }
 
     /// Takes the keyboard from it, as another window does that comes forward.
-    #[cfg(test)]
     pub(crate) fn lose_key(&self) {
         self.ivars().key.set(false);
     }
@@ -252,6 +273,119 @@ impl RnWindow {
                 self.orderFrontRegardless();
             }
         }
+    }
+
+    /// Whether it is the one that the menu bar is for.
+    pub(crate) fn is_in_front(&self) -> bool {
+        self.ivars().key.get() || self.isMainWindow()
+    }
+
+    /// Whether a window that is modal to it is open.
+    pub(crate) fn is_under(&self) -> bool {
+        !self.ivars().over.borrow().is_empty()
+    }
+
+    /// Whether it does not answer to `event`, which the person meant for it
+    /// while a window that is modal to it is open. A press shows them that one.
+    fn holds_back(&self, event: &NSEvent) -> bool {
+        let Some(over) = self.ivars().over.borrow().last().cloned() else { return false };
+        let kind = event.r#type();
+        let pressed = matches!(
+            kind,
+            NSEventType::LeftMouseDown | NSEventType::RightMouseDown | NSEventType::OtherMouseDown
+        );
+        let at = event.locationInWindow();
+        // Its title bar is the system's, and moves it still.
+        let in_title = !matches!(kind, NSEventType::KeyDown | NSEventType::KeyUp)
+            && at.y > self.contentLayoutRect().size.height;
+        if in_title
+            || !(pressed
+                || matches!(
+                    kind,
+                    NSEventType::KeyDown
+                        | NSEventType::KeyUp
+                        | NSEventType::LeftMouseUp
+                        | NSEventType::RightMouseUp
+                        | NSEventType::OtherMouseUp
+                        | NSEventType::LeftMouseDragged
+                        | NSEventType::RightMouseDragged
+                        | NSEventType::OtherMouseDragged
+                        | NSEventType::MouseMoved
+                        | NSEventType::ScrollWheel
+                        | NSEventType::Magnify
+                ))
+        {
+            return false;
+        }
+        if pressed && self.ivars().presence == Presence::Seen {
+            over.appear();
+            objc2_app_kit::NSBeep();
+        }
+        true
+    }
+
+    /// Has `over`, which is modal to it, be in front of it and move with it,
+    /// and it answer nobody until [`Self::uncover`].
+    pub(crate) fn cover(&self, over: &Retained<Self>) {
+        self.ivars().over.borrow_mut().push(over.clone());
+        self.lose_key();
+        self.set_pressed(Vec::new());
+        self.set_buttons(false);
+        over.setAccessibilityModal(true);
+        // Its place is over the middle of this one, a little higher.
+        if self.ivars().presence == Presence::Seen {
+            let (under, size) = (self.frame(), over.frame().size);
+            over.setFrameOrigin(NSPoint::new(
+                under.origin.x + (under.size.width - size.width) / 2.0,
+                under.origin.y + (under.size.height - size.height) * 2.0 / 3.0,
+            ));
+        }
+        // SAFETY: both are windows of this application, and neither is in the
+        // other yet.
+        unsafe { self.addChildWindow_ordered(over, NSWindowOrderingMode::Above) };
+    }
+
+    /// Ends [`Self::cover`] as `over` closes: the person is in it again, if
+    /// nothing else is modal to it.
+    pub(crate) fn uncover(&self, over: &Self) {
+        self.removeChildWindow(over);
+        self.ivars().over.borrow_mut().retain(|other| !std::ptr::eq(&raw const **other, over));
+        if !self.is_under() {
+            self.set_buttons(true);
+            if over.isKeyWindow() {
+                over.lose_key();
+                self.appear();
+            }
+        }
+    }
+
+    /// Whether its title bar's buttons can be used.
+    fn set_buttons(&self, enabled: bool) {
+        for button in [
+            NSWindowButton::CloseButton,
+            NSWindowButton::MiniaturizeButton,
+            NSWindowButton::ZoomButton,
+        ] {
+            if let Some(button) = self.standardWindowButton(button) {
+                button.setEnabled(enabled);
+            }
+        }
+    }
+
+    /// Where its content is, from the upper left of the screen with the menu
+    /// bar, as the other systems count.
+    pub(crate) fn position(&self) -> Option<Point> {
+        let content = self.contentRectForFrameRect(self.frame());
+        let screen = NSScreen::screens(self.mtm()).firstObject()?.frame();
+        let top = screen.size.height - (content.origin.y + content.size.height);
+        #[allow(clippy::cast_possible_truncation, reason = "a screen is not so large")]
+        let whole = |part: f64| part.round() as i32;
+        Some(Point::new(whole(content.origin.x), whole(top)))
+    }
+
+    /// Its frame, also while it has the whole screen: the one before that.
+    pub(crate) fn usual_frame(&self) -> NSRect {
+        self.ivars().usual.get().unwrap_or_else(|| self.frame())
     }
 
     /// How it is presented.
@@ -282,6 +416,11 @@ fn reveal(view: &NSView) {
         );
         at = Retained::into_super(scroll);
     }
+}
+
+/// The window that `notification` is from.
+fn window_of(notification: &NSNotification) -> Option<Retained<RnWindow>> {
+    notification.object()?.downcast().ok()
 }
 
 /// What a window tells of itself.
@@ -322,19 +461,43 @@ define_class!(
             self.presented();
         }
 
+        #[unsafe(method(windowWillEnterFullScreen:))]
+        fn will_enter_full_screen(&self, notification: &NSNotification) {
+            if let Some(window) = window_of(notification) {
+                window.ivars().usual.set(Some(window.frame()));
+            }
+        }
+
         #[unsafe(method(windowDidEnterFullScreen:))]
         fn did_enter_full_screen(&self, _: &NSNotification) {
             self.presented();
         }
 
         #[unsafe(method(windowDidExitFullScreen:))]
-        fn did_exit_full_screen(&self, _: &NSNotification) {
+        fn did_exit_full_screen(&self, notification: &NSNotification) {
+            if let Some(window) = window_of(notification) {
+                window.ivars().usual.set(None);
+            }
             self.presented();
         }
 
         #[unsafe(method(windowDidResize:))]
         fn did_resize(&self, _: &NSNotification) {
             self.presented();
+        }
+
+        #[unsafe(method(windowDidMove:))]
+        fn did_move(&self, notification: &NSNotification) {
+            if let Some(position) = window_of(notification).and_then(|window| window.position()) {
+                let window = self.ivars().id;
+                post(Work::Event(window, Event::WindowMoved { window, position }));
+            }
+        }
+
+        #[unsafe(method(windowDidBecomeMain:))]
+        fn did_become_main(&self, _: &NSNotification) {
+            // The menu bar is its own now.
+            post(Work::Own(super::Own::InFront));
         }
 
         #[unsafe(method(windowDidResignKey:))]

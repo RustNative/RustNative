@@ -1090,7 +1090,7 @@ pub use layout::{
     LayoutResult, MeasuredItem,
 };
 pub use lifecycle::{Lifecycle, WindowLifecycle, WindowPresentation};
-pub use menu::{MenuBar, MenuItem};
+pub use menu::{MenuBar, MenuItem, MenuRole};
 pub use motion::{
     AnimatedProperty, AnimatedValue, Animation, AnimationId, AnimationOwner, Easing, Fill,
     MotionPreference, ReducedMotion, Repeat, Transition,

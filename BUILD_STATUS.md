@@ -24,10 +24,13 @@ one of them as a declared gap (`docs/conformance/divergences.md`), and every row
 style table is read back from AppKit or from pixels. Text is typed and composed
 into what an application draws, files and words are dropped on it, and what a
 screen reader gets is read back through the system's accessibility interface,
-elements that no view realizes included (VoiceOver itself was not run). Not
-built yet: the menu bar, services, surfaces, host content, packaging. No
-application can be made for it yet, so macOS stays "planned" in
-`docs/status.toml`.
+elements that no view realizes included (VoiceOver itself was not run). The
+menu bar has the application's own menu and the system's Edit and Window menus
+beside what is declared, a window over another holds it back, and the primary
+window opens where it was left; log-out, sleep, and short memory were told to
+the handlers by the tests, not by the system. Not built yet: services,
+surfaces, host content, packaging. No application can be made for it yet, so
+macOS stays "planned" in `docs/status.toml`.
 
 **Rust 1.91 floor (2026-10-23).** `rust-version` is 1.91, the release that made
 `aarch64-pc-windows-msvc` Tier 1 (`PLAN.md` Milestone 72); the CI `msrv` job,

@@ -52,6 +52,12 @@ impl Platform for MacosPlatform {
         Some(rustnative_style::MACOS_UNITS)
     }
 
+    #[cfg(target_os = "macos")]
+    fn capabilities(&self) -> PlatformCapabilities {
+        crate::appkit::capabilities()
+    }
+
+    #[cfg(not(target_os = "macos"))]
     fn capabilities(&self) -> PlatformCapabilities {
         PlatformCapabilities::default()
     }

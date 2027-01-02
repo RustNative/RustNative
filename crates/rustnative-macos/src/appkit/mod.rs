@@ -8,6 +8,7 @@ mod canvas;
 mod changes;
 mod controls;
 mod date;
+mod delegate;
 mod drop;
 mod elements;
 mod events;
@@ -15,7 +16,9 @@ mod focus;
 mod frames;
 mod keys;
 mod measure;
+mod menu;
 mod parts;
+mod placement;
 mod shadow;
 mod styling;
 mod traits;
@@ -24,6 +27,8 @@ mod view;
 mod window;
 
 #[cfg(test)]
+mod bar;
+#[cfg(test)]
 mod drawn_text;
 #[cfg(test)]
 mod gestures;
@@ -31,6 +36,8 @@ mod gestures;
 mod guarantees;
 #[cfg(test)]
 mod integration;
+#[cfg(test)]
+mod life;
 #[cfg(test)]
 mod looks;
 #[cfg(test)]
@@ -50,17 +57,23 @@ use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, Message as _};
 use objc2_app_kit::{
     NSApplication, NSEvent, NSEventModifierFlags, NSEventSubtype, NSEventType, NSPasteboard,
-    NSPasteboardTypeString, NSTextView, NSView, NSViewBoundsDidChangeNotification, NSWorkspace,
-    NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification,
+    NSPasteboardTypeString, NSSystemColorsDidChangeNotification, NSTextView, NSView,
+    NSViewBoundsDidChangeNotification, NSWorkspace,
+    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, NSWorkspaceDidWakeNotification,
+    NSWorkspaceWillSleepNotification,
 };
-use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSPoint, NSSize};
+use objc2_foundation::{
+    NSArray, NSCurrentLocaleDidChangeNotification, NSNotification, NSNotificationCenter, NSPoint,
+    NSSize,
+};
 use rustnative_apple::runtime::{
     self, Backend, Exposed, HostTraits, Objects, Painted, Registry, Slot, Toolkit, WindowRuntime,
     WindowSpec,
 };
 use rustnative_core::{
-    ClipboardAction, LayoutDirection, Lifecycle, NodeId, NodeKind, Rect, Scalar, ScrollOffset,
-    Size, TreeNode, VirtualElement, WindowId, WindowPresentation,
+    Capability, ClipboardAction, Event, LayoutDirection, Lifecycle, NodeId, NodeKind,
+    PlatformCapabilities, Rect, Scalar, ScrollOffset, Size, TreeNode, VirtualElement, WindowId,
+    WindowPresentation,
 };
 
 use self::controls::{HostObject, Part};
@@ -81,6 +94,40 @@ pub(crate) enum Own {
     SurfaceResized(WindowId),
     /// The pointer or the keyboard came to a box, or left it.
     StateChanged(Retained<RnView>),
+    /// Another window came to the front, and the menu bar is for that one.
+    InFront,
+}
+
+/// What this backend realizes, on every Mac.
+///
+/// There is no `Touch`: a trackpad moves the pointer and scrolls, and no Mac
+/// has a touch screen.
+pub(crate) fn capabilities() -> PlatformCapabilities {
+    PlatformCapabilities::new([
+        Capability::MultipleWindows,
+        Capability::WindowManagement,
+        Capability::WindowPlacement,
+        Capability::ServerSideDecorations,
+        // The bar at the top of the screen (`menu`).
+        Capability::Menus,
+        Capability::GlobalMenuBar,
+        // `delegate`, and the watches of [`AppKit`].
+        Capability::Lifecycle,
+        Capability::DeepLinks,
+        Capability::HostTraits,
+        Capability::SystemAppearance,
+        Capability::ReducedMotionPreference,
+        Capability::RightToLeft,
+        // `events`, `typing`, `drop`, and the shared engine's input.
+        Capability::CommandShortcuts,
+        Capability::DragAndDrop,
+        Capability::Pen,
+        Capability::Ime,
+        Capability::Cursors,
+        Capability::Hover,
+        Capability::Animations,
+        Capability::CustomDrawing,
+    ])
 }
 
 /// Whether the person sees the windows.
@@ -136,6 +183,8 @@ fn parent_of(view: &NSView) -> Option<Retained<NSView>> {
 #[derive(Debug)]
 pub(crate) struct HostWindow {
     pub(crate) window: Retained<RnWindow>,
+    /// Whether its place may be kept as it closes: what is kept could be read.
+    keeps_place: bool,
     _delegate: Retained<Delegate>,
 }
 
@@ -148,8 +197,10 @@ pub(crate) struct AppKit {
     prototypes: Prototypes,
     /// The person's own, or a test's.
     pasteboard: Retained<NSPasteboard>,
-    /// Hear the system fall asleep and wake.
-    _watches: [Watch; 2],
+    menus: menu::Menus,
+    /// Hear the system fall asleep and wake, and its settings change.
+    _watches: [Watch; 5],
+    _memory: delegate::MemoryWatch,
 }
 
 impl AppKit {
@@ -158,6 +209,18 @@ impl AppKit {
         // SAFETY: the framework's constants.
         let (sleeps, wakes) =
             unsafe { (NSWorkspaceWillSleepNotification, NSWorkspaceDidWakeNotification) };
+        // (A view says that the appearance changed: `RnView`.)
+        // SAFETY: as above.
+        let (display, colors, locale) = unsafe {
+            (
+                NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+                NSSystemColorsDidChangeNotification,
+                NSCurrentLocaleDidChangeNotification,
+            )
+        };
+        let changes = |center: &NSNotificationCenter, name| {
+            Watch::of(center, name, None, || post(Work::HostTraitsChanged))
+        };
         // Handled before the system goes on: it sleeps when all have heard.
         let tells = |name, lifecycle: fn() -> Lifecycle| {
             Watch::of(&center, name, None, move || post(Work::Lifecycle(lifecycle())))
@@ -171,10 +234,15 @@ impl AppKit {
                 Presence::Seen => NSPasteboard::generalPasteboard(),
                 Presence::Unseen => NSPasteboard::pasteboardWithUniqueName(),
             },
+            menus: menu::Menus::default(),
             _watches: [
                 tells(sleeps, || Lifecycle::Suspending),
                 tells(wakes, || Lifecycle::Resuming),
+                changes(&center, display),
+                changes(&NSNotificationCenter::defaultCenter(), colors),
+                changes(&NSNotificationCenter::defaultCenter(), locale),
             ],
+            _memory: delegate::MemoryWatch::start(main),
         }
     }
 }
@@ -521,19 +589,38 @@ impl Toolkit for AppKit {
     ) -> Result<(HostWindow, Retained<NSView>), Error> {
         let (main, presence) = (registry.toolkit().main, registry.toolkit().presence);
         let (window, root) = RnWindow::open(id, spec, presence, main);
+        let mut keeps_place = id == WindowId::PRIMARY;
+        if keeps_place {
+            match placement::saved(registry) {
+                placement::Saved::At(frame) => placement::restore(&window, frame, presence, main),
+                placement::Saved::Never => {}
+                placement::Saved::Unread => keeps_place = false,
+            }
+        }
         let delegate = Delegate::of(&window, main);
-        Ok((HostWindow { window, _delegate: delegate }, Retained::into_super(root)))
+        Ok((HostWindow { window, keeps_place, _delegate: delegate }, Retained::into_super(root)))
     }
 
     fn show(registry: &mut Registry<Self>, id: WindowId) {
-        let window = registry.windows.get(&id).and_then(|runtime| runtime.window.as_ref());
-        if let Some(window) = window {
-            window.window.appear();
+        let Some(runtime) = registry.windows.get(&id) else { return };
+        let Some(window) = &runtime.window else { return };
+        if let Some(under) = window_under(registry, runtime) {
+            under.cover(&window.window);
+        }
+        window.window.appear();
+        if let Some(position) = window.window.position() {
+            post(Work::Event(id, Event::WindowMoved { window: id, position }));
         }
     }
 
-    fn close(_registry: &mut Registry<Self>, runtime: WindowRuntime<Self>) {
+    fn close(registry: &mut Registry<Self>, runtime: WindowRuntime<Self>) {
+        if let (Some(window), Some(under)) = (&runtime.window, window_under(registry, &runtime)) {
+            under.uncover(&window.window);
+        }
         if let Some(window) = runtime.window {
+            if window.keeps_place {
+                placement::save(registry, &window.window);
+            }
             window.window.setDelegate(None);
             window.window.close();
         }
@@ -554,6 +641,7 @@ impl Toolkit for AppKit {
     fn handle(registry: &mut Registry<Self>, work: Own) -> Result<(), Error> {
         match work {
             Own::SurfaceResized(..) => {}
+            Own::InFront => registry.toolkit().menus.follow(registry),
             Own::StateChanged(face) => {
                 let toolkit = Rc::clone(registry.toolkit());
                 for runtime in registry.windows.values() {
@@ -574,19 +662,32 @@ impl Toolkit for AppKit {
     fn window_of(work: &Own) -> Option<WindowId> {
         match work {
             Own::SurfaceResized(window) => Some(*window),
-            Own::StateChanged(_) => None,
+            Own::StateChanged(_) | Own::InFront => None,
         }
     }
 
     fn rendered(_registry: &mut Registry<Self>, _window: WindowId) {}
 
-    fn synced(_registry: &mut Registry<Self>) {}
+    fn synced(registry: &mut Registry<Self>) {
+        registry.toolkit().menus.follow(registry);
+    }
 
     fn next_typed(&self) -> Option<Work> {
         None
     }
 
-    fn release(&self) {}
+    fn release(&self) {
+        self.menus.release(self.main);
+    }
+}
+
+/// The window that `runtime`'s is modal to, while both are open.
+fn window_under<'a>(
+    registry: &'a Registry<AppKit>,
+    runtime: &WindowRuntime<AppKit>,
+) -> Option<&'a RnWindow> {
+    let under = registry.windows.get(&runtime.modal_parent?)?;
+    under.window.as_ref().map(|under| &*under.window)
 }
 
 /// What hears a notification, until it is dropped.
