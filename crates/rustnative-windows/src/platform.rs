@@ -51,7 +51,7 @@ use crate::Error;
 /// goes with a run, and where a question of the screen reader's waits just
 /// then, Windows refuses what we say of every later window of that thread.
 /// The error log says so, once in a run. It is the same for the guests of
-/// [`Self::embed`] and [`Self::with_external`]; a host that has entered COM
+/// `embed` and `with_external`; a host that has entered COM
 /// itself (`OleInitialize`) before the first and leaves it after the last does
 /// not meet it, but has to go on handling the thread's messages in between: a
 /// screen reader that asks then waits until it does.
