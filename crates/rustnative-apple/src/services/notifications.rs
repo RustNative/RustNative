@@ -3,6 +3,7 @@
 //! build started from a terminal) has no name to show them under, and every
 //! call says so.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use block2::{DynBlock, RcBlock};
@@ -181,6 +182,9 @@ pub async fn post(notice: Notice) -> Result<(), ServiceError> {
              system's settings",
         ));
     }
+    if !notice.actions.is_empty() {
+        recall().await;
+    }
     match hand_over(&notice)?.await.map_err(|_| silent())? {
         None => Ok(()),
         Some(error) => Err(ServiceError::new(format!("the notification was refused: {error}"))),
@@ -257,19 +261,64 @@ unsafe impl Send for Known {}
 /// The most sets of buttons the system is told of.
 const SETS: usize = 32;
 
+/// The sets that the system was told of, the last one last.
+static KNOWN: Mutex<Known> = Mutex::new(Known(Vec::new()));
+
+impl Known {
+    fn has(&self, category: &UNNotificationCategory) -> bool {
+        self.0.iter().any(|other| other.identifier().isEqualToString(&category.identifier()))
+    }
+
+    /// Adds `category`, in place of the one with its name.
+    fn learn(&mut self, category: Retained<UNNotificationCategory>) {
+        let name = category.identifier();
+        self.0.retain(|other| !other.identifier().isEqualToString(&name));
+        self.0.push(category);
+        if self.0.len() > SETS {
+            self.0.remove(0);
+        }
+    }
+
+    /// Adds what an earlier run told of, where there is room.
+    fn recall(&mut self, earlier: Self) {
+        for category in earlier.0 {
+            if self.0.len() < SETS && !self.has(&category) {
+                self.0.insert(0, category);
+            }
+        }
+    }
+}
+
+/// Recalls, once in a run, the buttons that an earlier one told the system
+/// of: its notifications may still be there, and have none otherwise.
+async fn recall() {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    if ASKED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let Ok(answer) = told_before() else { return };
+    if let Ok(earlier) = answer.await {
+        KNOWN.lock().unwrap_or_else(PoisonError::into_inner).recall(earlier);
+    }
+}
+
+/// The sets of buttons that the system knows.
+fn told_before() -> Result<oneshot::Receiver<Known>, ServiceError> {
+    let (reply, answer) = oneshot::channel();
+    let heard = once(reply, |known: std::ptr::NonNull<NSSet<UNNotificationCategory>>| {
+        // SAFETY: the set that the center hands over, for this call.
+        Known(unsafe { known.as_ref() }.to_vec())
+    });
+    center()?.getNotificationCategoriesWithCompletionHandler(&heard);
+    Ok(answer)
+}
+
 /// Has `center` know `category` beside the ones it was told of before: it
 /// takes them all at once.
 fn learn(center: &UNUserNotificationCenter, category: Retained<UNNotificationCategory>) {
-    static KNOWN: Mutex<Known> = Mutex::new(Known(Vec::new()));
     let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-    let known = &mut known.0;
-    let name = category.identifier();
-    known.retain(|other| !other.identifier().isEqualToString(&name));
-    known.push(category);
-    if known.len() > SETS {
-        known.remove(0);
-    }
-    center.setNotificationCategories(&NSSet::from_retained_slice(known));
+    known.learn(category);
+    center.setNotificationCategories(&NSSet::from_retained_slice(&known.0));
 }
 
 /// What hears a choice: the button's id, or [`NOTIFICATION`].
@@ -404,6 +453,30 @@ mod tests {
         let plain = Notice { actions: Vec::new(), ..notice };
         assert!(super::category(&plain).is_none());
         assert_eq!(super::content(&plain).categoryIdentifier().to_string(), "");
+    }
+
+    // A notification of an earlier run lost its buttons with the first one of
+    // this run that had any.
+    #[test]
+    fn the_buttons_of_an_earlier_run_stay_known() {
+        let set = |id: usize| {
+            let actions = vec![TrayMenuItem::new(&id.to_string(), "Undo")];
+            category(&Notice { actions, ..Notice::default() }).expect("it has buttons")
+        };
+        let names = |known: &Known| -> Vec<String> {
+            known.0.iter().map(|it| it.identifier().to_string()).collect()
+        };
+        let (one, two, three) = (set(1), set(2), set(3));
+        let wanted = [&three, &one, &two].map(|it| it.identifier().to_string());
+        let mut known = Known(vec![one.clone(), two]);
+        known.recall(Known(vec![one, three]));
+        assert_eq!(names(&known), wanted);
+        for id in 4..60 {
+            known.learn(set(id));
+        }
+        assert_eq!(known.0.len(), SETS);
+        known.recall(Known(vec![set(1)]));
+        assert!(known.0.len() == SETS && !known.has(&set(1)), "the newer ones come first");
     }
 
     #[test]

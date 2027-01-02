@@ -133,6 +133,8 @@ struct Entry {
 pub(crate) struct Ivars {
     window: Cell<WindowId>,
     entries: RefCell<Vec<Entry>>,
+    /// The item that quits, unless the application's own stands for it.
+    quit: RefCell<Option<Retained<NSMenuItem>>>,
 }
 
 define_class!(
@@ -208,8 +210,11 @@ impl Target {
     }
 
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm)
-            .set_ivars(Ivars { window: Cell::new(WindowId::PRIMARY), entries: RefCell::default() });
+        let this = Self::alloc(mtm).set_ivars(Ivars {
+            window: Cell::new(WindowId::PRIMARY),
+            entries: RefCell::default(),
+            quit: RefCell::default(),
+        });
         // SAFETY: the superclass's own initializer.
         unsafe { msg_send![super(this), init] }
     }
@@ -416,6 +421,12 @@ impl Menus {
         let Some(runtime) = registry.windows.get(&window) else { return };
         let answers = runtime.window.as_ref().is_some_and(|window| !window.window.is_under());
         let focused = runtime.input.focused;
+        if let Some(quit) = &*target.ivars().quit.borrow() {
+            // It asks the primary window to close.
+            let primary = registry.windows.get(&WindowId::PRIMARY);
+            let window = primary.and_then(|primary| primary.window.as_ref());
+            quit.setEnabled(window.is_none_or(|window| !window.window.is_under()));
+        }
         for entry in target.ivars().entries.borrow().iter() {
             let mut enabled = entry.enabled && answers;
             if let Some(command) = entry.command {
@@ -478,8 +489,8 @@ impl Target {
     }
 
     /// The system's item for `item`; `None` for one with a role, which is in
-    /// the application's own menu. `within` is whether the menu it is in can
-    /// be used.
+    /// the application's own menu, and for a menu of nothing but those.
+    /// `within` is whether the menu it is in can be used.
     fn realize(
         &self,
         item: &MenuItem,
@@ -499,7 +510,8 @@ impl Target {
             menu.setAutoenablesItems(false);
             native.setEnabled(enabled);
             self.fill(&menu, item.children(), enabled, mtm);
-            return Some(native);
+            let went = menu.numberOfItems() == 0 && !item.children().is_empty();
+            return (!went).then_some(native);
         }
         let native = titled_item(&title, None, "", NSEventModifierFlags::empty(), mtm);
         native.setAllowsAutomaticKeyEquivalentLocalization(false);
@@ -536,6 +548,26 @@ fn with_role(items: &[MenuItem], role: MenuRole) -> Option<(&MenuItem, bool)> {
     })
 }
 
+/// The item with the menu of services, which the system fills. It may keep to
+/// the first menu that it was given for that, so every menu bar has the same
+/// one in turn.
+fn services_item(native: &NSApplication) -> Retained<NSMenuItem> {
+    let (item, new) = menu_with(&word("Services"), native.mtm());
+    let Some(list) = native.servicesMenu() else {
+        native.setServicesMenu(Some(&new));
+        return item;
+    };
+    // A menu is in one item at a time.
+    // SAFETY: read on the main thread, and not kept.
+    if let Some(around) = unsafe { list.supermenu() }
+        && let Some(before) = around.itemAtIndex(around.indexOfItemWithSubmenu(Some(&list)))
+    {
+        before.setSubmenu(None);
+    }
+    item.setSubmenu(Some(&list));
+    item
+}
+
 /// The menu with the application's name, which every application has.
 fn application_menu(
     items: &[MenuItem],
@@ -569,9 +601,7 @@ fn application_menu(
         add(&settings);
         line();
     }
-    let (services, list) = menu_with(&word("Services"), mtm);
-    native.setServicesMenu(Some(&list));
-    add(&services);
+    add(&services_item(native));
     line();
     add(&titled_item(&named("Hide %@"), Some(sel!(hide:)), "h", COMMAND, mtm));
     let others = COMMAND | NSEventModifierFlags::Option;
@@ -579,7 +609,9 @@ fn application_menu(
     add(&system_item("Show All", Some(sel!(unhideAllApplications:)), "", none, mtm));
     line();
     let quit = titled_item(&named("Quit %@"), Some(sel!(terminate:)), "q", COMMAND, mtm);
-    let _has_its_own = own(&quit, MenuRole::Quit);
+    if !own(&quit, MenuRole::Quit) {
+        target.ivars().quit.replace(Some(quit.clone()));
+    }
     add(&quit);
     item
 }

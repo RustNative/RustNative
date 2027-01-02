@@ -167,8 +167,9 @@ pub fn press<T: Toolkit>(window: WindowId, press: Press) -> bool {
     }
     if key == KeyCode::Tab {
         let moved = !commands(modifiers)
-            && answer::<T, _>(window, |registry| Ok(registry.tab(window, modifiers.shift)))
-                == Some(true);
+            && answer::<T, _>(window, |registry| {
+                Ok(!registry.leaves_tab(window) && registry.tab(window, modifiers.shift))
+            }) == Some(true);
         return moved;
     }
     let types = types.filter(|_| !commands(modifiers));
@@ -300,6 +301,12 @@ impl<T: Toolkit> Registry<T> {
         }
     }
 
+    /// Whether what has the keyboard in `window` hears Tab itself.
+    fn leaves_tab(&self, window: WindowId) -> bool {
+        let focus = self.windows.get(&window).and_then(|it| self.toolkit.focus(&it.root));
+        focus.is_some_and(|focus| self.toolkit.hears_tab(&focus))
+    }
+
     /// Moves the keyboard as Tab does. Whether it moved.
     pub fn tab(&mut self, window: WindowId, backwards: bool) -> bool {
         let Some(runtime) = self.windows.get(&window) else { return false };
@@ -314,7 +321,7 @@ impl<T: Toolkit> Registry<T> {
         let next = renderer.snapshot.next_focus(
             &runtime.input.focus_place,
             backwards,
-            |node| renderer.objects.get(node.id).is_some() && toolkit.is_tab_stop(node),
+            |node| renderer.objects.get(node.id).is_some_and(|it| toolkit.is_tab_stop(it, node)),
             |node| renderer.in_view(node.id),
         );
         next.and_then(|next| renderer.objects.get(next))
@@ -378,9 +385,6 @@ impl<T: Toolkit> Registry<T> {
         self.key(window, key, modifiers, stroke)?;
         // Asked now: what the component did may have changed it, or taken the
         // keyboard elsewhere, as to a dialog.
-        let dialog = |registry: &Self| {
-            registry.with_application(|application| application.has_dialog(window))
-        };
         let now = self.focused_node(window);
         // The system itself takes the keyboard from what is hidden, and the
         // arrow goes on from there.
@@ -388,7 +392,7 @@ impl<T: Toolkit> Registry<T> {
             && self.windows.get(&window).is_some_and(|runtime| {
                 runtime.renderer.snapshot.get(pressed_on).is_some_and(|node| node.hidden)
             });
-        if (now != Some(pressed_on) && !hidden) || dialog(self) {
+        if (now != Some(pressed_on) && !hidden) || self.is_covered(window) {
             return Ok(true);
         }
         let direction = self.with_application(|application| application.layout_direction(window));
@@ -409,7 +413,7 @@ impl<T: Toolkit> Registry<T> {
             // Told now, and not after this key as other moves of the focus
             // are: nothing is chosen behind a dialog that is opened on it.
             self.focus_changed(window)?;
-            if let Some(chosen) = chosen.filter(|_| !dialog(self)) {
+            if let Some(chosen) = chosen.filter(|_| !self.is_covered(window)) {
                 self.reported(window, chosen)?;
             }
         }

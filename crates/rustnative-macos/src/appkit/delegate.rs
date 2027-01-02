@@ -2,7 +2,7 @@
 //!
 //! | The system says | The application hears |
 //! |---|---|
-//! | Quit, from the menu, the Dock, or a script | the primary window is asked to close, as by its own button; the run ends if it does |
+//! | Quit, from the menu, the Dock, or a script | the primary window is asked to close, as by its own button; the run ends if it does. Under a dialog nothing: the person is shown that |
 //! | the person logs out, restarts, or shuts down | the same, and the system waits: an application that keeps its window open keeps the person logged in, as every application of the system's does |
 //! | a link or a file to open | `Event::DeepLink` |
 //! | the Dock opens its menu | nothing: the menu has the tasks of the jump list ([`super::surfaces`]) |
@@ -22,7 +22,8 @@ use objc2_foundation::{
 use rustnative_apple::runtime::current;
 use rustnative_core::{Event, Lifecycle, WindowId};
 
-use super::{AppKit, Work, guarded, post};
+use super::window::RnWindow;
+use super::{AppKit, Work, answer, guarded, post};
 
 define_class!(
     // SAFETY: `NSObject` asks nothing of a subclass, and this one has no
@@ -92,15 +93,26 @@ impl Delegate {
 /// Whether the application is asked to quit because the person's session
 /// ends: the system then says why.
 fn session_ends() -> bool {
-    // `kAEQuitReason`, of the framework's Apple events.
-    const WHY: u32 = u32::from_be_bytes(*b"why?");
-    NSAppleEventManager::sharedAppleEventManager().currentAppleEvent().is_some_and(|event| {
-        // SAFETY: the method takes a keyword and returns a descriptor, or
-        // nothing.
-        let why: Option<Retained<NSAppleEventDescriptor>> =
-            unsafe { msg_send![&event, attributeDescriptorForKeyword: WHY] };
-        why.is_some()
-    })
+    let event = NSAppleEventManager::sharedAppleEventManager().currentAppleEvent();
+    event.is_some_and(|event| says_why(&event))
+}
+
+/// `kAEQuitReason`, of the framework's Apple events.
+pub(crate) const WHY: u32 = u32::from_be_bytes(*b"why?");
+
+/// Whether `event`, which asks to quit, has the reason with it.
+pub(crate) fn says_why(event: &NSAppleEventDescriptor) -> bool {
+    // SAFETY: the method takes a keyword and returns a descriptor, or nothing.
+    let why: Option<Retained<NSAppleEventDescriptor>> =
+        unsafe { msg_send![event, attributeDescriptorForKeyword: WHY] };
+    why.is_some()
+}
+
+fn primary() -> Option<Retained<RnWindow>> {
+    answer(WindowId::PRIMARY, |registry| {
+        let runtime = registry.windows.get(&WindowId::PRIMARY);
+        Ok(runtime.and_then(|runtime| Some(runtime.window.as_ref()?.window.clone())))
+    })?
 }
 
 /// Asks the application to end, as the person does who closes its primary
@@ -111,6 +123,11 @@ pub(crate) fn asked_to_quit(session_ends: bool) -> NSApplicationTerminateReply {
         return NSApplicationTerminateReply::TerminateNow;
     };
     if !backend.is_finished() {
+        // The person answers a dialog first, as in the system's applications:
+        // neither Quit nor the end of the session goes past one.
+        if primary().is_some_and(|window| window.show_what_is_over()) {
+            return NSApplicationTerminateReply::TerminateCancel;
+        }
         post(Work::CloseRequested(WindowId::PRIMARY));
     }
     // By itself the run ends by returning to who started it. The system would

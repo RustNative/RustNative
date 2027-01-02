@@ -11,11 +11,12 @@ use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send, sel,
 };
 use objc2_app_kit::{
-    NSAccessibility as _, NSApplication, NSBackingStoreType, NSEvent, NSEventType, NSResponder,
-    NSScreen, NSView, NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowDelegate,
-    NSWindowOrderingMode, NSWindowStyleMask, NSWindowTabbingMode,
+    NSAccessibility as _, NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSEvent,
+    NSEventType, NSResponder, NSScreen, NSView, NSWindow, NSWindowButton,
+    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask,
+    NSWindowTabbingMode,
 };
-use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString};
 use rustnative_apple::runtime::WindowSpec;
 use rustnative_core::{Event, Point, WindowId, WindowPresentation};
 
@@ -41,6 +42,8 @@ pub(crate) struct Ivars {
     /// The windows that are modal to it, the last one opened last. It answers
     /// nobody while there are any.
     over: RefCell<Vec<Retained<RnWindow>>>,
+    /// What lies over its content while there are any.
+    shield: RefCell<Option<Retained<NSView>>>,
     /// Its frame before it took the whole screen.
     usual: Cell<Option<NSRect>>,
 }
@@ -121,6 +124,18 @@ define_class!(
             made
         }
 
+        /// A page or a text of the application's own is at its end, and the
+        /// keyboard goes on as Tab has it do.
+        #[unsafe(method(selectKeyViewFollowingView:))]
+        fn select_following(&self, _view: &NSView) {
+            super::answer(self.ivars().id, |registry| Ok(registry.tab(self.ivars().id, false)));
+        }
+
+        #[unsafe(method(selectKeyViewPrecedingView:))]
+        fn select_preceding(&self, _view: &NSView) {
+            super::answer(self.ivars().id, |registry| Ok(registry.tab(self.ivars().id, true)));
+        }
+
         #[unsafe(method(isKeyWindow))]
         fn is_key_window(&self) -> bool {
             // SAFETY: the superclass's own method.
@@ -177,6 +192,7 @@ impl RnWindow {
             heard: Cell::new(0.0),
             raises: Cell::new(false),
             pressed: RefCell::default(),
+            shield: RefCell::default(),
             over: RefCell::default(),
             usual: Cell::new(None),
         });
@@ -288,7 +304,9 @@ impl RnWindow {
     /// Whether it does not answer to `event`, which the person meant for it
     /// while a window that is modal to it is open. A press shows them that one.
     fn holds_back(&self, event: &NSEvent) -> bool {
-        let Some(over) = self.ivars().over.borrow().last().cloned() else { return false };
+        if !self.is_under() {
+            return false;
+        }
         let kind = event.r#type();
         let pressed = matches!(
             kind,
@@ -317,11 +335,44 @@ impl RnWindow {
         {
             return false;
         }
-        if pressed && self.ivars().presence == Presence::Seen {
-            over.appear();
+        if pressed {
+            self.show_what_is_over();
+        }
+        true
+    }
+
+    /// Shows the person the window that they have to answer first, if one is
+    /// modal to this one. Whether there is one.
+    pub(crate) fn show_what_is_over(&self) -> bool {
+        let over = |window: &Self| window.ivars().over.borrow().last().cloned();
+        let Some(mut last) = over(self) else { return false };
+        while let Some(next) = over(&last) {
+            last = next;
+        }
+        if self.ivars().presence == Presence::Seen {
+            last.appear();
             objc2_app_kit::NSBeep();
         }
         true
+    }
+
+    /// Lays a view over all that is in it, or takes it away. What is dragged
+    /// over a field of the system's is then over that, which takes nothing.
+    fn set_shielded(&self, shielded: bool) {
+        if let Some(shield) = self.ivars().shield.take() {
+            shield.removeFromSuperview();
+        }
+        let Some(root) = self.contentView().filter(|_| shielded) else { return };
+        let shield = NSView::initWithFrame(self.mtm().alloc(), root.bounds());
+        shield.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        let mut types = Vec::new();
+        dragged_types(&root, &mut types);
+        shield.registerForDraggedTypes(&NSArray::from_retained_slice(&types));
+        root.addSubview(&shield);
+        self.ivars().shield.replace(Some(shield));
     }
 
     /// Has `over`, which is modal to it, be in front of it and move with it,
@@ -331,6 +382,7 @@ impl RnWindow {
         self.lose_key();
         self.set_pressed(Vec::new());
         self.set_buttons(false);
+        self.set_shielded(true);
         over.setAccessibilityModal(true);
         // Its place is over the middle of this one, a little higher.
         if self.ivars().presence == Presence::Seen {
@@ -352,6 +404,7 @@ impl RnWindow {
         self.ivars().over.borrow_mut().retain(|other| !std::ptr::eq(&raw const **other, over));
         if !self.is_under() {
             self.set_buttons(true);
+            self.set_shielded(false);
             if over.isKeyWindow() {
                 over.lose_key();
                 self.appear();
@@ -399,6 +452,18 @@ impl RnWindow {
         } else {
             WindowPresentation::Normal
         }
+    }
+}
+
+/// Adds the kinds of what can be dropped on `view`, or on what is in it.
+fn dragged_types(view: &NSView, types: &mut Vec<Retained<NSString>>) {
+    for kind in view.registeredDraggedTypes() {
+        if !types.contains(&kind) {
+            types.push(kind);
+        }
+    }
+    for child in view.subviews() {
+        dragged_types(&child, types);
     }
 }
 
@@ -465,6 +530,13 @@ define_class!(
         fn will_enter_full_screen(&self, notification: &NSNotification) {
             if let Some(window) = window_of(notification) {
                 window.ivars().usual.set(Some(window.frame()));
+            }
+        }
+
+        #[unsafe(method(windowDidFailToEnterFullScreen:))]
+        fn did_fail_to_enter_full_screen(&self, window: &NSWindow) {
+            if let Some(window) = window.downcast_ref::<RnWindow>() {
+                window.ivars().usual.set(None);
             }
         }
 

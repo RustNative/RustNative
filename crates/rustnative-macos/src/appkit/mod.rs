@@ -13,10 +13,12 @@ mod drop;
 mod elements;
 mod events;
 mod focus;
+pub(crate) mod foreign;
 mod frames;
 mod keys;
 mod measure;
 mod menu;
+pub(crate) mod metal;
 mod parts;
 mod placement;
 mod shadow;
@@ -27,6 +29,8 @@ mod typing;
 mod view;
 mod window;
 
+#[cfg(test)]
+mod adopted;
 #[cfg(test)]
 mod bar;
 #[cfg(test)]
@@ -54,12 +58,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, Message as _};
+use objc2::runtime::{AnyObject, NSObjectProtocol as _};
+use objc2::{MainThreadMarker, Message as _, ProtocolType};
 use objc2_app_kit::{
     NSApplication, NSEvent, NSEventModifierFlags, NSEventSubtype, NSEventType, NSPasteboard,
-    NSPasteboardTypeString, NSSystemColorsDidChangeNotification, NSTextView, NSView,
-    NSViewBoundsDidChangeNotification, NSWindow, NSWorkspace,
+    NSPasteboardTypeString, NSSystemColorsDidChangeNotification, NSTextInputClient, NSTextView,
+    NSView, NSViewBoundsDidChangeNotification, NSWindow, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, NSWorkspaceDidWakeNotification,
     NSWorkspaceWillSleepNotification,
 };
@@ -67,6 +71,7 @@ use objc2_foundation::{
     NSArray, NSCurrentLocaleDidChangeNotification, NSNotification, NSNotificationCenter, NSPoint,
     NSSize,
 };
+use rustnative_apple::mappers::MappedProperty;
 use rustnative_apple::runtime::{
     self, Backend, Exposed, HostTraits, Objects, Painted, Registry, Slot, Toolkit, WindowRuntime,
     WindowSpec,
@@ -91,8 +96,8 @@ pub(crate) type Work = runtime::Work<AppKit>;
 /// Work only this toolkit has.
 #[derive(Debug)]
 pub(crate) enum Own {
-    /// What holds a surface has another size.
-    SurfaceResized(WindowId),
+    /// A surface has another size, or is on another display.
+    SurfaceResized(Retained<metal::RnSurface>),
     /// The pointer or the keyboard came to a box, or left it.
     StateChanged(Retained<RnView>),
     /// Another window came to the front, and the menu bar is for that one.
@@ -128,6 +133,12 @@ pub(crate) fn capabilities() -> PlatformCapabilities {
         Capability::Hover,
         Capability::Animations,
         Capability::CustomDrawing,
+        // `metal`, and `foreign` with the content that Apple's systems share.
+        Capability::NativeSurfaces,
+        Capability::WebContent,
+        Capability::MediaPlayback,
+        // There, whether a camera is connected now or not.
+        Capability::CameraPreview,
         // `crate::services`, and those that it shares.
         Capability::Clipboard,
         Capability::FileDialogs,
@@ -352,7 +363,10 @@ impl Toolkit for AppKit {
 
     fn is_reusable(&self, object: &HostObject) -> bool {
         // What scrolls remembers where to, and a surface is the application's.
-        !matches!(object.part, Part::Scroll(..) | Part::Surface(_) | Part::Text(..))
+        !matches!(
+            object.part,
+            Part::Scroll(..) | Part::Surface(..) | Part::Foreign(_) | Part::Text(..)
+        )
     }
 
     fn update(&self, object: &HostObject, node: &TreeNode) {
@@ -379,10 +393,7 @@ impl Toolkit for AppKit {
     }
 
     fn detach(&self, object: &HostObject) {
-        if let Some(shadow) = object.shadow() {
-            shadow.removeFromSuperview();
-        }
-        object.view().removeFromSuperview();
+        object.detach();
     }
 
     fn is_in(&self, container: &Retained<NSView>, object: &HostObject) -> bool {
@@ -393,7 +404,8 @@ impl Toolkit for AppKit {
         let mut views: Vec<Retained<NSView>> = Vec::with_capacity(objects.len());
         for object in objects {
             views.extend(object.shadow().map(|shadow| Retained::into_super(shadow.clone())));
-            views.push(object.view());
+            // (The system refuses a view that is named twice.)
+            views.extend((!object.is_empty()).then(|| object.view()));
         }
         let now = container.subviews();
         if now.len() == views.len() && now.iter().zip(&views).all(|(now, view)| now == *view) {
@@ -506,7 +518,11 @@ impl Toolkit for AppKit {
     }
 
     fn take_focus(&self, object: &HostObject) -> bool {
-        let view = object.part.speaker();
+        let view = match &object.part {
+            Part::Foreign(foreign) => foreign::key_views(&foreign.view, None).into_iter().next(),
+            part => Some(part.speaker()),
+        };
+        let Some(view) = view else { return false };
         view.window().is_some_and(|window| {
             view.acceptsFirstResponder() && window.makeFirstResponder(Some(&view))
         })
@@ -518,7 +534,24 @@ impl Toolkit for AppKit {
         }
     }
 
-    fn is_tab_stop(&self, node: &TreeNode) -> bool {
+    fn tab_inside(&self, focus: &Focus, object: &HostObject, backwards: bool) -> bool {
+        let Part::Foreign(foreign) = &object.part else { return false };
+        let views = foreign::key_views(&foreign.view, Some(&focus.view));
+        let Some(now) = views.iter().position(|view| *view == focus.view) else { return false };
+        let next = if backwards { now.checked_sub(1) } else { now.checked_add(1) };
+        let (next, window) = (next.and_then(|next| views.get(next)), focus.view.window());
+        next.zip(window).is_some_and(|(next, window)| window.makeFirstResponder(Some(next)))
+    }
+
+    fn hears_tab(&self, focus: &Focus) -> bool {
+        foreign::is_page(&focus.view)
+    }
+
+    fn is_tab_stop(&self, object: &HostObject, node: &TreeNode) -> bool {
+        if let Part::Foreign(foreign) = &object.part {
+            let usable = !node.disabled && !node.hidden;
+            return usable && !foreign::key_views(&foreign.view, None).is_empty();
+        }
         is_tab_stop(
             node,
             self.presence == Presence::Unseen
@@ -532,6 +565,10 @@ impl Toolkit for AppKit {
             || object
                 .downcast_ref::<objc2_app_kit::NSTextField>()
                 .is_some_and(objc2_app_kit::NSTextField::isEditable)
+            // A view of the application's, or a page, that types by itself.
+            || (object.downcast_ref::<RnView>().is_none()
+                && <dyn NSTextInputClient as ProtocolType>::protocol()
+                    .is_some_and(|typed| focus.view.conformsToProtocol(typed)))
     }
 
     fn end_composition(&self, root: &Retained<NSView>) {
@@ -602,7 +639,12 @@ impl Toolkit for AppKit {
         next: &Exposed,
         objects: &Objects<Self>,
     ) {
-        elements::telling(|| accessibility::expose(object, node, next, objects));
+        let view = object.part.speaker();
+        elements::telling(|| {
+            crate::mappers::apply(&view, node, MappedProperty::Accessibility, || {
+                accessibility::expose(object, node, next, objects);
+            });
+        });
     }
 
     fn expose_elements(
@@ -679,17 +721,19 @@ impl Toolkit for AppKit {
 
     fn handle(registry: &mut Registry<Self>, work: Own) -> Result<(), Error> {
         match work {
-            Own::SurfaceResized(..) => {}
+            Own::SurfaceResized(surface) => return resized(registry, &surface),
             Own::InFront => registry.toolkit().menus.follow(registry),
             Own::StateChanged(face) => {
                 let toolkit = Rc::clone(registry.toolkit());
                 for runtime in registry.windows.values() {
-                    for (_, object) in runtime.renderer.objects.iter() {
+                    let renderer = &runtime.renderer;
+                    for (id, object) in renderer.objects.iter() {
                         if object
                             .face()
                             .is_some_and(|its| Retained::as_ptr(its) == Retained::as_ptr(&face))
+                            && let Some(node) = renderer.snapshot.get(id)
                         {
-                            object.dress(&toolkit.fonts);
+                            object.styled(node, || object.dress(&toolkit.fonts));
                         }
                     }
                 }
@@ -700,7 +744,7 @@ impl Toolkit for AppKit {
 
     fn window_of(work: &Own) -> Option<WindowId> {
         match work {
-            Own::SurfaceResized(window) => Some(*window),
+            Own::SurfaceResized(surface) => Some(surface.window_id()),
             Own::StateChanged(_) | Own::InFront => None,
         }
     }
@@ -720,6 +764,25 @@ impl Toolkit for AppKit {
         self.menus.release(self.main);
         self.surfaces.release(self.main);
     }
+}
+
+/// Tells the component of `surface` how large it is, if it did not know.
+fn resized(registry: &mut Registry<AppKit>, surface: &metal::RnSurface) -> Result<(), Error> {
+    let window = surface.window_id();
+    let found = node_of(surface).and_then(|target| {
+        match &registry.windows.get(&window)?.renderer.objects.get(target)?.part {
+            Part::Surface(_, drawable)
+                if std::ptr::eq(Retained::as_ptr(&drawable.view), surface) =>
+            {
+                Some((target, drawable.id()?))
+            }
+            _ => None,
+        }
+    });
+    let Some(((target, surface), (size, scale_factor))) = found.zip(surface.fit()) else {
+        return Ok(());
+    };
+    registry.dispatch(window, Event::SurfaceResized { target, surface, size, scale_factor })
 }
 
 /// The window that `runtime`'s is modal to, while both are open.
@@ -795,6 +858,11 @@ fn note_node(view: &NSView, node: Option<NodeId>) {
             None => nodes.remove(&address(view)),
         };
     });
+}
+
+/// The node that was noted of `view` itself.
+fn noted(view: &NSView) -> Option<NodeId> {
+    NODES.with(|nodes| nodes.borrow().get(&address(view)).copied())
 }
 
 /// Whether Tab stops at `node`. Unless "Keyboard navigation" is on in the

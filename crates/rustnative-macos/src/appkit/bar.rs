@@ -135,6 +135,26 @@ fn heard(harness: &Harness) -> String {
     harness.native::<NSTextField>("heard").stringValue().to_string()
 }
 
+// The system went on filling the first bar's, and the services were empty in
+// every later one.
+#[test]
+fn the_services_are_in_the_menu_bar_that_is_shown() {
+    on_main(|main| {
+        let native = NSApplication::sharedApplication(main);
+        for run in 0..4 {
+            let mut application = application(None);
+            // SAFETY: the application is declared before the harness.
+            let _harness = unsafe { Harness::attach(&mut application, main) };
+            let menu = item(main, &[""]).submenu().expect("the application's menu");
+            let list = menu.itemArray().objectAtIndex(2).submenu();
+            assert!(list.is_some() && native.servicesMenu() == list, "run {run}");
+            assert_eq!(native.windowsMenu(), item(main, &["Window"]).submenu(), "run {run}");
+            // The system looks at it once the loop runs.
+            super::testing::pump_for(std::time::Duration::from_millis(50));
+        }
+    });
+}
+
 #[test]
 fn the_application_menu_follows_the_hosts_conventions() {
     on_main(|main| {
@@ -198,7 +218,16 @@ fn an_item_with_a_role_is_in_the_applications_own_menu() {
             MenuItem::submenu(
                 "help",
                 "Help",
-                [MenuItem::action("about", "About this").role(MenuRole::About).enabled(false)],
+                [
+                    MenuItem::action("about", "About this").role(MenuRole::About).enabled(false),
+                    MenuItem::action("open", "Guide"),
+                ],
+            ),
+            // All that is in it is in the application's own menu.
+            MenuItem::submenu(
+                "tools",
+                "Tools",
+                [MenuItem::command("options", "Options", SETTINGS).role(MenuRole::Settings)],
             ),
         ]);
         let mut application = application(Some(menu));
@@ -222,6 +251,25 @@ fn an_item_with_a_role_is_in_the_applications_own_menu() {
         assert_eq!(heard(&harness), "0 settings quit");
         assert!(!harness.finished(), "what the application does about it is its own");
         assert!(!item(main, &["", &format!("About {name}")]).isEnabled());
+    });
+}
+
+#[test]
+fn nothing_is_chosen_under_a_dialog_and_nothing_quits() {
+    on_main(|main| {
+        let mut application = application(Some(MenuBar::new([file()])));
+        let dialog = Window::new("Dialog", Size::new(150, 90));
+        let dialog = application.open_window(Refresher::default(), dialog, Some(WindowId::PRIMARY));
+        // SAFETY: as above.
+        let harness = unsafe { Harness::attach(&mut application, main) };
+        let quit = format!("Quit {}", application_name());
+        let enabled = || {
+            harness.pump();
+            [&["File", "Open"][..], &["", &quit]].map(|path| item(main, path).isEnabled())
+        };
+        assert_eq!(enabled(), [false, false]);
+        harness.window(dialog).expect("it is open").performClose(None);
+        assert_eq!(enabled(), [true, true]);
     });
 }
 

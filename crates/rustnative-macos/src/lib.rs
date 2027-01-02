@@ -11,16 +11,25 @@
 
 #[cfg(target_os = "macos")]
 mod appkit;
+#[cfg(target_os = "macos")]
+mod mappers;
 mod platform;
 #[cfg(target_os = "macos")]
 mod services;
 
+#[cfg(target_os = "macos")]
+pub use appkit::foreign::register_foreign;
+#[cfg(target_os = "macos")]
+pub use mappers::{MapperContext, active_mappers, clear_mappers, register_mapper};
 pub use platform::MacosPlatform;
+pub use rustnative_apple::mappers::{MappedProperty, MapperInfo, MapperMode, MapperTarget};
 #[cfg(target_os = "macos")]
 pub use rustnative_apple::services::{
     AppleHttp, AppleLocale, ApplePermissions, ApplePush, AppleStore, FileStateStore,
     ImageIoDecoder, Keychain,
 };
+#[cfg(target_os = "macos")]
+pub use rustnative_apple::surface::{SurfaceHandle, native_surface};
 pub use rustnative_apple::{Error, NativeContext};
 #[cfg(target_os = "macos")]
 pub use services::{

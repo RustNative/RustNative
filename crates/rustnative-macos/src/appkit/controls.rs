@@ -20,7 +20,9 @@
 //! | Link | `NSButton` without a border, in the link colour |
 //! | `MultilineText` | `NSTextView` in an `NSScrollView` |
 //! | Image | `NSImageView` |
-//! | Canvas, Surface | `RnView` |
+//! | Canvas | `RnView` |
+//! | Surface | an `RnSurface`, with a Metal layer, in an `RnView` |
+//! | Foreign | the application's own view, or the system's content (`super::foreign`) |
 //!
 //! Each is a control of the system in its own look. A style that the control
 //! cannot show puts it, without its bezel, into an `RnView` that does.
@@ -41,12 +43,15 @@ use objc2_foundation::{
     NSAttributedString, NSCalendar, NSCalendarIdentifierGregorian, NSDictionary, NSIndexSet,
     NSPoint, NSRect, NSSize, NSString, NSTimeZone,
 };
+use rustnative_apple::mappers::MappedProperty;
 use rustnative_apple::runtime::{Painted, overflow_of, scrolls, takes_text};
 use rustnative_core::{
     Control, ControlState, LayoutDirection, NodeId, NodeKind, Overflow, Rect, Size, TreeNode,
     WindowId,
 };
 
+use super::foreign::Foreign;
+use super::metal::Drawable;
 use super::parts::{
     RnButton, RnField, RnSecret, RnSelect, RnSlider, RnStepper, RnSwitch, RnTable, RnTabs, RnText,
     Target, date_picker, says,
@@ -54,7 +59,7 @@ use super::parts::{
 use super::shadow::Shadow;
 use super::styling::{Fonts, Look, Looks, ns_color};
 use super::view::{RnView, Tells};
-use crate::{Error, NativeContext};
+use crate::{Error, mappers};
 
 /// The space between a control and the label or the arrows beside it.
 const BESIDE: f64 = 6.0;
@@ -81,7 +86,8 @@ pub(crate) enum Part {
     Text(Retained<NSScrollView>, Retained<NSTextView>),
     Image(Retained<NSImageView>),
     Canvas(Retained<RnView>),
-    Surface(Retained<RnView>),
+    Surface(Retained<RnView>, Drawable),
+    Foreign(Foreign),
 }
 
 /// `view` as the plain view it is.
@@ -93,7 +99,8 @@ impl Part {
     /// The view that all of it is in.
     pub(crate) fn view(&self) -> Retained<NSView> {
         match self {
-            Self::Layout(view) | Self::Canvas(view) | Self::Surface(view) => plain(view),
+            Self::Layout(view) | Self::Canvas(view) | Self::Surface(view, _) => plain(view),
+            Self::Foreign(foreign) => plain(&foreign.view),
             Self::Scroll(view, _) | Self::List(view, _) | Self::Text(view, _) => plain(view),
             Self::Label(view) | Self::Field(view) => plain(view),
             Self::Button(view) | Self::Check(view) | Self::Link(view) => plain(view),
@@ -117,6 +124,14 @@ impl Part {
             Self::Toggle { switch, .. } => plain(switch),
             Self::Number { field, .. } => plain(field),
             _ => self.view(),
+        }
+    }
+
+    /// What makes another kind of foreign view another object.
+    fn foreign(&self) -> Option<&str> {
+        match self {
+            Self::Foreign(foreign) => Some(&foreign.kind),
+            _ => None,
         }
     }
 
@@ -217,7 +232,9 @@ pub(crate) struct HostObject {
 
 impl Drop for HostObject {
     fn drop(&mut self) {
-        super::note_node(&self.part.view(), None);
+        if self.has_part() {
+            super::note_node(&self.part.view(), None);
+        }
         if let Some(around) = &self.boxed {
             super::note_node(around, None);
         }
@@ -231,13 +248,6 @@ pub(crate) fn create(
     fonts: &Fonts,
     mtm: MainThreadMarker,
 ) -> Result<HostObject, Error> {
-    if let Some(kind) = &node.foreign {
-        return Err(Error::ForeignUnavailable {
-            kind: kind.clone(),
-            reason: "nothing makes a view of it",
-            context: NativeContext::none().with_node(node.id),
-        });
-    }
     let target = Target::new(window, node.id, mtm);
     let part = match node.kind {
         NodeKind::Column | NodeKind::Row if scrolls(node) => scrolling(window, mtm),
@@ -269,7 +279,18 @@ pub(crate) fn create(
             control_part(node.control.as_ref().unwrap_or(&Control::Separator), &target, mtm)
         }
         NodeKind::Canvas => Part::Canvas(RnView::new(window, Tells::Nothing, mtm)),
-        NodeKind::Surface => Part::Surface(RnView::new(window, Tells::Surface, mtm)),
+        NodeKind::Surface => {
+            if let Some(kind) = &node.foreign {
+                let foreign = super::foreign::create(kind, node.id, mtm)?;
+                // From now on it is this node's, if it was another's.
+                super::note_node(&foreign.view, Some(node.id));
+                Part::Foreign(foreign)
+            } else {
+                let around = RnView::new(window, Tells::Nothing, mtm);
+                let drawable = Drawable::within(&around, window, mtm);
+                Part::Surface(around, drawable)
+            }
+        }
     };
     let watch = match &part {
         Part::Scroll(scroll, _) => Some(super::watch_scrolling(scroll, window)),
@@ -507,10 +528,36 @@ impl HostObject {
         self.shadow.as_ref()
     }
 
+    /// Whether the part is still its own: a view that the application keeps may
+    /// by now be another node's, the last one that it was given to.
+    fn has_part(&self) -> bool {
+        let Part::Foreign(foreign) = &self.part else { return true };
+        let node = self.target.as_ref().map(|target| target.node());
+        node.is_some() && super::noted(&foreign.view) == node
+    }
+
+    /// Whether another node shows all that there was of it.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.boxed.is_none() && !self.has_part()
+    }
+
+    /// Takes it out of its container.
+    pub(crate) fn detach(&self) {
+        if let Some(shadow) = &self.shadow {
+            shadow.removeFromSuperview();
+        }
+        if let Some(around) = &self.boxed {
+            around.removeFromSuperview();
+        }
+        if self.has_part() {
+            self.part.view().removeFromSuperview();
+        }
+    }
+
     /// The view that shows the look of the box.
     pub(crate) fn face(&self) -> Option<&Retained<RnView>> {
         match &self.part {
-            Part::Layout(view) | Part::Canvas(view) | Part::Surface(view) => Some(view),
+            Part::Layout(view) | Part::Canvas(view) | Part::Surface(view, _) => Some(view),
             _ => self.boxed.as_ref(),
         }
     }
@@ -526,7 +573,7 @@ impl HostObject {
         let kinds = self.kind == node.kind || (same(self.kind) && same(node.kind));
         !kinds
             || self.shape != shape_of(node)
-            || node.foreign.is_some()
+            || self.part.foreign() != node.foreign.as_deref()
             || self.told.get().is_gone(node)
     }
 
@@ -555,21 +602,38 @@ impl HostObject {
     /// Shows `node`'s content.
     pub(crate) fn update(&self, node: &TreeNode) {
         let title = self.title();
-        self.show(node);
+        self.note(node);
+        // What a mapper writes is no person's doing either.
+        self.quietly(|| {
+            let view = self.part.speaker();
+            mappers::apply(&view, node, MappedProperty::Text, || self.show(node));
+        });
         if self.title() != title {
             // The colour went with the words that had it.
-            self.dress_colour(self.looks.of(self.state()));
+            self.styled(node, || self.dress_colour(self.looks.of(self.state())));
         }
     }
 
-    fn show(&self, node: &TreeNode) {
-        super::note_node(&self.part.view(), Some(node.id));
+    /// Does `dress`, or what the application's mappers do in its place or
+    /// after it.
+    pub(crate) fn styled(&self, node: &TreeNode, dress: impl FnOnce()) {
+        mappers::apply(&self.part.speaker(), node, MappedProperty::Style, dress);
+    }
+
+    /// Notes which node its views and what they say are of.
+    fn note(&self, node: &TreeNode) {
+        if self.has_part() {
+            super::note_node(&self.part.view(), Some(node.id));
+        }
         if let Some(around) = &self.boxed {
             super::note_node(around, Some(node.id));
         }
         if let Some(target) = &self.target {
             target.speak_for(node.id);
         }
+    }
+
+    fn show(&self, node: &TreeNode) {
         let text = node.text.as_deref().unwrap_or_default();
         let read_only = node.accessibility.is_read_only();
         match &self.part {
@@ -595,7 +659,7 @@ impl HostObject {
             }
             _ => {
                 if let Some(control) = &node.control {
-                    self.quietly(|| self.update_control(control, read_only));
+                    self.update_control(control, read_only);
                 }
             }
         }
@@ -608,8 +672,50 @@ impl HostObject {
 
     /// Shows `node`'s look, whether it is there, and whether it can be used.
     pub(crate) fn paint(&mut self, node: &TreeNode, painted: &Painted<'_>, fonts: &Fonts) {
+        let changed = std::mem::replace(&mut self.disabled, node.disabled) != node.disabled;
+        self.set_usable(node, changed);
+        let view = self.part.speaker();
+        mappers::apply(&view, node, MappedProperty::Style, || {
+            self.paint_look(node, painted, fonts, changed);
+        });
+        if let Some(overflow) = overflow_of(node) {
+            self.view().setClipsToBounds(overflow != Overflow::Visible);
+        }
+        mappers::apply(&view, node, MappedProperty::Visibility, || self.show_hidden(node.hidden));
+        self.set_opacity(f64::from(painted.opacity.get()));
+    }
+
+    /// Lets a person use it, or not.
+    fn set_usable(&self, node: &TreeNode, changed: bool) {
+        for control in self.part.controls() {
+            if control.isEnabled() == node.disabled {
+                control.setEnabled(!node.disabled);
+            }
+        }
+        match &self.part {
+            Part::Text(_, text) => {
+                text.setEditable(!node.disabled && !node.accessibility.is_read_only());
+                text.setSelectable(!node.disabled);
+            }
+            // (The application may have said otherwise of its own.)
+            Part::Foreign(foreign) if changed => {
+                if let Some(control) = foreign.view.downcast_ref::<NSControl>() {
+                    control.setEnabled(!node.disabled);
+                }
+            }
+            _ => {}
+        }
+        if let Some(content) = self.part.content() {
+            content.set_focusable(node.accessibility.is_focusable() && !node.disabled);
+            content.set_takes_text(takes_text(node) && !node.disabled && !node.hidden);
+        }
+    }
+
+    /// Shows the look that `node`'s style says, which has `changed` if it can
+    /// no longer be used as before.
+    fn paint_look(&mut self, node: &TreeNode, painted: &Painted<'_>, fonts: &Fonts, changed: bool) {
         let looks = super::styling::looks_of(node, painted);
-        let container = matches!(self.part, Part::Layout(_) | Part::Canvas(_) | Part::Surface(_));
+        let container = matches!(self.part, Part::Layout(_) | Part::Canvas(_) | Part::Surface(..));
         let bare = !container && looks.needs_box();
         let needs = !container && (looks.needs_view() || node.cursor.is_some());
         let moves = needs != self.boxed.is_some()
@@ -626,18 +732,8 @@ impl HostObject {
         if casts != self.shadow.is_some() {
             self.set_shadow(casts);
         }
-        let changed = self.looks != looks || self.disabled != node.disabled;
+        let changed = self.looks != looks || changed;
         self.looks = looks.clone();
-        self.disabled = node.disabled;
-        for control in self.part.controls() {
-            if control.isEnabled() == node.disabled {
-                control.setEnabled(!node.disabled);
-            }
-        }
-        if let Part::Text(_, text) = &self.part {
-            text.setEditable(!node.disabled && !node.accessibility.is_read_only());
-            text.setSelectable(!node.disabled);
-        }
         if let Some(face) = self.face() {
             face.set_disabled(node.disabled);
             face.set_looks(looks);
@@ -648,15 +744,6 @@ impl HostObject {
         } else {
             self.dress_font(fonts, &Look::default());
         }
-        if let Some(overflow) = overflow_of(node) {
-            self.view().setClipsToBounds(overflow != Overflow::Visible);
-        }
-        if let Some(content) = self.part.content() {
-            content.set_focusable(node.accessibility.is_focusable() && !node.disabled);
-            content.set_takes_text(takes_text(node) && !node.disabled && !node.hidden);
-        }
-        self.show_hidden(node.hidden);
-        self.set_opacity(f64::from(painted.opacity.get()));
         if let Some(rect) = self.placed.get().filter(|_| moves) {
             self.place(rect);
         }
@@ -826,6 +913,9 @@ impl HostObject {
     /// Places it at `rect` in its container.
     pub(crate) fn place(&self, rect: Rect) {
         self.placed.set(Some(rect));
+        if self.is_empty() {
+            return;
+        }
         let frame = NSRect::new(
             NSPoint::new(f64::from(rect.x), f64::from(rect.y)),
             NSSize::new(f64::from(rect.width), f64::from(rect.height)),
@@ -850,6 +940,9 @@ impl HostObject {
 
     /// Places the part in its box.
     fn place_within(&self, bounds: NSRect) {
+        if !self.has_part() {
+            return;
+        }
         let mut inner = bounds;
         if let Some(padding) = self.looks.padding {
             let [top, end, bottom, start] =

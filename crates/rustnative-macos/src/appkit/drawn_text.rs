@@ -7,9 +7,9 @@ use std::rc::Rc;
 use objc2_app_kit::NSTextInputClient;
 use objc2_foundation::{NSNotFound, NSPoint, NSRange, NSRect, NSSize, NSString};
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, Application, Component, ComponentContext, Composition,
-    Event, InputRequests, KeyCode, KeyModifiers, LayoutStyle, Node, NodeId, Rect, Size, SizeMode,
-    Window, WindowId,
+    AccessibilityInfo, AccessibilityRole, Application, Command, CommandId, Component,
+    ComponentContext, Composition, Event, InputRequests, KeyCode, KeyModifiers, LayoutStyle, Node,
+    NodeId, Rect, Shortcut, Size, SizeMode, Window, WindowId,
 };
 
 use super::person;
@@ -47,6 +47,8 @@ impl Component for Editor {
     }
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         self.input = Some(context.input());
+        let shortcut = Shortcut::new(KeyCode::Character('j'), KeyModifiers::default());
+        context.command(Command::new(CommandId::new("jump"), "Jump").shortcut(shortcut));
         self.view()
     }
     fn update(&mut self, event: Event) {
@@ -65,6 +67,7 @@ impl Component for Editor {
                 Composition::Committed { .. } => "committed".to_owned(),
                 Composition::Cancelled => "cancelled".to_owned(),
             },
+            Event::Command { id } => id.name().to_owned(),
             _ => return,
         };
         self.log.borrow_mut().push(said);
@@ -186,6 +189,19 @@ fn the_accent_chosen_for_a_held_letter_replaces_it() {
         // After an arrow nobody knows what is before the caret.
         typist.press(KeyCode::ArrowLeft, KeyModifiers::default());
         assert_eq!(view.selectedRange(), NSRange::new(0, 0));
+    });
+}
+
+// The method was told that it is before the caret, and had it replaced.
+#[test]
+fn a_letter_that_is_a_shortcut_is_not_typed() {
+    typing(|typist| {
+        let view = typist.focus("first");
+        typist.press(KeyCode::Character('a'), KeyModifiers::default());
+        typist.log.take();
+        typist.press(KeyCode::Character('j'), KeyModifiers::default());
+        assert_eq!(typist.heard(), ["jump"]);
+        assert_eq!(view.selectedRange(), NSRange::new(1, 0), "only the first letter is there");
     });
 }
 

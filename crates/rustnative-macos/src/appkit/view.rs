@@ -39,8 +39,6 @@ pub(crate) enum Tells {
     Nothing,
     /// The window, whose tree is laid out again.
     Window,
-    /// The surface drawn in it.
-    Surface,
 }
 
 #[derive(Debug)]
@@ -422,9 +420,6 @@ impl RnView {
         match self.ivars().tells.get() {
             Tells::Nothing => {}
             Tells::Window => post(super::Work::Resized(window, size_of(self.bounds().size))),
-            Tells::Surface => {
-                super::post_later(super::Work::Own(super::Own::SurfaceResized(window)));
-            }
         }
     }
 

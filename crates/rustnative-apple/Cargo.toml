@@ -31,6 +31,8 @@ objc2-security = { version = "0.3.2", default-features = false, features = [
   "std", "SecBase", "SecCertificate", "SecItem", "SecPolicy", "SecTrust", "bitflags", "objc2",
 ] }
 dispatch2 = "0.3.0"
+# The handle a renderer draws through (`surface`).
+raw-window-handle = "0.6"
 objc2-user-notifications = "0.3.2"
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
   "std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGDataConsumer",

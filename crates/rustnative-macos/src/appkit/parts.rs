@@ -758,7 +758,7 @@ impl Target {
         unsafe { msg_send![super(this), init] }
     }
 
-    fn node(&self) -> NodeId {
+    pub(crate) fn node(&self) -> NodeId {
         self.ivars().node.get()
     }
 

@@ -4,7 +4,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use objc2::rc::Retained;
+use objc2::{msg_send, sel};
+use objc2_app_kit::{NSAccessibility as _, NSAccessibilityElement};
 use objc2_core_foundation::CGPoint;
+use objc2_foundation::NSArray;
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, AccessibleAction, AccessibleActionKind, Application,
     ColumnStyle, Component, Event, LayoutStyle, Node, NodeId, Rect, Size, SizeMode, VirtualElement,
@@ -90,6 +94,52 @@ fn chart(test: impl FnOnce(&Harness, &Log) + Send + 'static) {
         // SAFETY: the application is declared before the harness.
         let harness = unsafe { Harness::attach(&mut application, main) };
         test(&harness, &log);
+    });
+}
+
+#[test]
+fn nothing_is_done_to_what_is_drawn_under_a_dialog() {
+    on_main(|main| {
+        let log = Log::default();
+        let window = Window::new("Chart", Size::new(320, 480));
+        let mut application = Application::new(Chart::new(Rc::clone(&log)), window);
+        let dialog = Window::new("Dialog", Size::new(150, 90));
+        let over = Chart::new(Log::default());
+        let dialog = application.open_window(over, dialog, Some(WindowId::PRIMARY));
+        // SAFETY: as above.
+        let harness = unsafe { Harness::attach(&mut application, main) };
+        let (go, chart) = (harness.outer("go"), harness.outer("chart"));
+        // SAFETY: an element among the children of the one the framework made.
+        let march: Retained<NSAccessibilityElement> = unsafe {
+            let elements: Retained<NSArray> = msg_send![&chart, accessibilityChildren];
+            Retained::cast_unchecked(elements.objectAtIndex(1))
+        };
+        let (press, more) = (sel!(accessibilityPerformPress), sel!(accessibilityPerformIncrement));
+        let act = || {
+            // SAFETY: methods that both have.
+            let can = unsafe {
+                (
+                    go.isAccessibilitySelectorAllowed(press),
+                    march.isAccessibilitySelectorAllowed(more),
+                )
+            };
+            assert_eq!(
+                (go.accessibilityPerformPress(), march.accessibilityPerformIncrement()),
+                can
+            );
+            harness.pump();
+            (
+                can,
+                log.take()
+                    .iter()
+                    .filter(|it| matches!(it, Event::AccessibilityAction { .. }))
+                    .count(),
+            )
+        };
+        assert_eq!(act(), ((false, false), 0));
+        harness.window(dialog).expect("it is open").performClose(None);
+        harness.pump();
+        assert_eq!(act(), ((true, true), 2));
     });
 }
 

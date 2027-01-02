@@ -5,17 +5,20 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
+use objc2::{ClassType as _, msg_send};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization as _, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSApplication, NSApplicationDelegate, NSApplicationTerminateReply, NSButton, NSEventType,
-    NSSystemColorsDidChangeNotification, NSWindowButton, NSWorkspace,
+    NSAccessibility as _, NSAppearance, NSAppearanceCustomization as _, NSAppearanceNameAqua,
+    NSAppearanceNameDarkAqua, NSApplication, NSApplicationDelegate, NSApplicationTerminateReply,
+    NSButton, NSEventType, NSSystemColorsDidChangeNotification, NSWindowButton,
+    NSWindowDelegate as _, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, NSWorkspaceDidWakeNotification,
     NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{
-    NSArray, NSCurrentLocaleDidChangeNotification, NSNotificationCenter, NSPoint, NSSize, NSURL,
-    ns_string,
+    NSArray, NSCurrentLocaleDidChangeNotification, NSNotification, NSNotificationCenter, NSPoint,
+    NSRect, NSSize, NSURL, ns_string,
 };
 use rustnative_apple::runtime::current;
 use rustnative_core::{
@@ -24,7 +27,7 @@ use rustnative_core::{
     WindowRequests, keys,
 };
 
-use super::delegate::{Delegate, asked_to_quit, memory_is_short};
+use super::delegate::{Delegate, WHY, asked_to_quit, memory_is_short, says_why};
 use super::testing::{Harness, on_main};
 
 /// What a draft heard, and whether it keeps its window open.
@@ -269,6 +272,7 @@ fn a_window_under_a_modal_one_answers_nobody_until_that_closes() {
             harness.pump();
         };
         assert!(window.is_under() && !window.canBecomeKeyWindow() && !close.isEnabled());
+        assert!(above.isAccessibilityModal(), "a screen reader stays in it");
         assert_eq!(above.parentWindow().as_deref().map(std::ptr::from_ref), {
             let window: &objc2_app_kit::NSWindow = &window;
             Some(std::ptr::from_ref(window))
@@ -276,7 +280,16 @@ fn a_window_under_a_modal_one_answers_nobody_until_that_closes() {
         press();
         let tab = super::person::key_event(&window, KeyCode::Tab, KeyModifiers::default());
         window.sendEvent(&tab);
+        // Assistive technology goes past the window's events.
+        harness.native::<NSButton>("press").accessibilityPerformPress();
+        harness.pump();
         assert_eq!(told.clicks.get(), 0, "it does not answer");
+        // Nor does it end: the person answers the dialog first.
+        for session_ends in [false, true] {
+            assert_eq!(asked_to_quit(session_ends), NSApplicationTerminateReply::TerminateCancel);
+            harness.pump();
+            assert!(!harness.finished() && harness.window(dialog).is_some());
+        }
 
         above.performClose(None);
         harness.pump();
@@ -285,6 +298,65 @@ fn a_window_under_a_modal_one_answers_nobody_until_that_closes() {
         assert!(window.isKeyWindow(), "the person is in it again");
         press();
         assert_eq!(told.clicks.get(), 1);
+        harness.native::<NSButton>("press").accessibilityPerformPress();
+        harness.pump();
+        assert_eq!(told.clicks.get(), 2);
+        asked_to_quit(false);
+        assert!(harness.finished());
+    });
+}
+
+#[test]
+fn the_end_of_the_session_is_told_from_quit() {
+    use objc2_foundation::NSAppleEventDescriptor;
+    let word = |word: &[u8; 4]| u32::from_be_bytes(*word);
+    // SAFETY: an event of this class and with this name, for nobody, with the
+    // number that the framework picks (-1) and in no transaction.
+    let event: Retained<NSAppleEventDescriptor> = unsafe {
+        msg_send![
+            NSAppleEventDescriptor::class(),
+            appleEventWithEventClass: word(b"aevt"),
+            eventID: word(b"quit"),
+            targetDescriptor: None::<&NSAppleEventDescriptor>,
+            returnID: -1_i16,
+            transactionID: 0_i32
+        ]
+    };
+    assert!(!says_why(&event), "the person chose Quit");
+    let logs_out = NSAppleEventDescriptor::descriptorWithEnumCode(word(b"logo"));
+    // SAFETY: an event, which takes an attribute by its keyword.
+    let () = unsafe { msg_send![&event, setAttributeDescriptor: &*logs_out, forKeyword: WHY] };
+    assert!(says_why(&event));
+}
+
+// The system tells of each step; no window takes this screen.
+#[test]
+fn the_frame_before_the_whole_screen_is_kept_for_the_next_run() {
+    on_main(|main| {
+        let (told, store) = (Rc::new(Told::default()), MemoryStateStore::new());
+        let mut application = draft(&told, &store);
+        // SAFETY: as above.
+        let harness = unsafe { Harness::attach(&mut application, main) };
+        let window = harness.window(WindowId::PRIMARY).expect("a window");
+        let delegate = window.delegate().expect("its delegate");
+        // SAFETY: the framework's constant.
+        let name = unsafe { objc2_app_kit::NSWindowWillEnterFullScreenNotification };
+        // SAFETY: of the window, as the system's is.
+        let news = unsafe { NSNotification::notificationWithName_object(name, Some(&window)) };
+        let usual = window.frame();
+        let wide = NSRect::new(usual.origin, NSSize::new(900.0, 700.0));
+        for fails in [false, true] {
+            window.setFrame_display(usual, false);
+            delegate.windowWillEnterFullScreen(&news);
+            window.setFrame_display(wide, false);
+            assert_eq!(window.usual_frame(), usual);
+            if fails {
+                delegate.windowDidFailToEnterFullScreen(&window);
+            } else {
+                delegate.windowDidExitFullScreen(&news);
+            }
+            assert_eq!(window.usual_frame(), wide, "it is its own again: {fails}");
+        }
     });
 }
 

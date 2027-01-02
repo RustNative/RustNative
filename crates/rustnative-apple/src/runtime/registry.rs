@@ -287,9 +287,32 @@ impl<T: Toolkit> Registry<T> {
         self.after_change(window)
     }
 
+    /// Whether a window that is modal to `window` is open: until it closes, a
+    /// person reaches nothing in this one.
+    pub(super) fn is_covered(&self, window: WindowId) -> bool {
+        self.with_application(|application| application.has_dialog(window))
+    }
+
     /// Delivers what a control reports. By then the toolkit has changed the
     /// control, and one that is read only shows again what the component says.
+    /// So does one under a dialog, where assistive technology still gets to.
     pub(super) fn reported(&mut self, window: WindowId, event: Event) -> Result<(), Error> {
+        let used = matches!(
+            event,
+            Event::Click { .. }
+                | Event::Toggled { .. }
+                | Event::ValueChanged { .. }
+                | Event::SelectionChanged { .. }
+                | Event::TabSelected { .. }
+                | Event::DateChanged { .. }
+                | Event::AccessibilityAction { .. }
+        );
+        if used && self.is_covered(window) {
+            if let (Some(node), Some(runtime)) = (event.target(), self.windows.get(&window)) {
+                runtime.renderer.show_again(node);
+            }
+            return Ok(());
+        }
         let read_only = |node: &NodeId| {
             let runtime = self.windows.get(&window);
             let node = runtime.and_then(|runtime| runtime.renderer.snapshot.get(*node));

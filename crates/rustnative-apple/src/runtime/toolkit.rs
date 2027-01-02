@@ -145,12 +145,18 @@ pub trait Toolkit: Sized + 'static {
     fn tab_inside(&self, _focus: &Self::Focus, _object: &Self::Object, _backwards: bool) -> bool {
         false
     }
+    /// Whether Tab is for what has the keyboard as `focus` says to hear: a web
+    /// page goes among its own links, and asks for the next view at its end.
+    fn hears_tab(&self, _focus: &Self::Focus) -> bool {
+        false
+    }
     /// Gives `object` the keyboard; whether it took it.
     fn take_focus(&self, object: &Self::Object) -> bool;
     /// Takes the keyboard from whatever has it in the window of `root`.
     fn clear_focus(&self, root: &Self::Container);
-    /// Whether the person reaches `node` with Tab, by the system's setting.
-    fn is_tab_stop(&self, node: &TreeNode) -> bool;
+    /// Whether the person reaches `node`, which `object` realizes, with Tab,
+    /// by the system's setting.
+    fn is_tab_stop(&self, object: &Self::Object, node: &TreeNode) -> bool;
     /// Whether what has the keyboard as `focus` says edits its own text.
     fn is_native_text(&self, focus: &Self::Focus) -> bool;
     /// Ends what is being composed in the window of `root`.

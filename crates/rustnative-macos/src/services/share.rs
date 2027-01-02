@@ -9,6 +9,7 @@ use objc2_app_kit::{
     NSSharingService, NSSharingServicePicker, NSSharingServicePickerDelegate, NSView,
 };
 use objc2_foundation::{NSArray, NSRectEdge, NSString, NSURL};
+use rustnative_apple::run_loop::defer;
 use rustnative_apple::services::on_main;
 use rustnative_core::services::{ShareRequest, ShareService};
 use rustnative_core::{ServiceError, WindowId};
@@ -86,6 +87,20 @@ impl Shown {
         picker.setDelegate(Some(ProtocolObject::from_ref(&*chooser)));
         Ok(Self { picker, _chooser: chooser })
     }
+
+    /// Opens the menu below `beside`.
+    fn open(self, beside: &NSView) {
+        let picker = self.picker.clone();
+        SHOWN.replace(Some(self));
+        // A test's would be on the person's screen.
+        if !cfg!(test) {
+            picker.showRelativeToRect_ofView_preferredEdge(
+                beside.bounds(),
+                beside,
+                NSRectEdge::MinY,
+            );
+        }
+    }
 }
 
 /// What the menu opens beside: the node that `request` names, or else the
@@ -105,13 +120,9 @@ impl ShareService for MacosShare {
             let shown = Shown::of(&request, main)?;
             let beside = beside(&request)
                 .ok_or_else(|| ServiceError::new("no window is open to share from"))?;
-            let picker = shown.picker.clone();
-            SHOWN.replace(Some(shown));
-            picker.showRelativeToRect_ofView_preferredEdge(
-                beside.bounds(),
-                &beside,
-                NSRectEdge::MinY,
-            );
+            // The menu has a loop of its own, and while that runs in here no
+            // other service would be served.
+            defer(main, move || shown.open(&beside));
             Ok(())
         })
         .await

@@ -18,9 +18,15 @@
 //! session hands over instead of following. A caller that drops the request's
 //! future cancels it.
 //!
+//! The system sends no body with a `GET` or a `HEAD`, and such a request is an
+//! error here.
+//!
 //! The system's newer loader, from macOS 15.4 and iOS 18.4 on, tells an answer
 //! in chunks that breaks off between two of them from a whole one. Before
-//! those, nothing does.
+//! those, nothing does, and the answer of a server that hangs up with it, before
+//! it has read the whole request, may be lost. There, too, a body without a `Content-Type` goes
+//! out as `application/octet-stream`, which says as little: the older loader
+//! would call it a form.
 //!
 //! An application in a bundle reaches only `https` by the system's own rule
 //! (App Transport Security), unless its `Info.plist` says otherwise.
@@ -43,7 +49,7 @@ use objc2_foundation::{
     NSURLCredential, NSURLRequest, NSURLRequestCachePolicy, NSURLResponse, NSURLSession,
     NSURLSessionAuthChallengeDisposition, NSURLSessionConfiguration, NSURLSessionDataDelegate,
     NSURLSessionDataTask, NSURLSessionDelegate, NSURLSessionResponseDisposition, NSURLSessionTask,
-    NSURLSessionTaskDelegate, NSURLSessionTaskMetrics,
+    NSURLSessionTaskDelegate, NSURLSessionTaskMetrics, ns_string,
 };
 use objc2_security::{SecCertificate, SecTrust};
 use rustnative_core::services::Redirects;
@@ -103,6 +109,17 @@ impl AppleHttp {
         request: &HttpRequest,
     ) -> Result<(oneshot::Receiver<Heard>, Session), ServiceError> {
         let (url, host) = parse(request.url())?;
+        // The session fails such a request at best, and the newer loader ends
+        // the process.
+        let bare =
+            ["GET", "HEAD"].iter().any(|it| it.eq_ignore_ascii_case(request.method().as_str()));
+        if bare && !request.body_bytes().is_empty() {
+            return Err(ServiceError::new(format!(
+                "this system sends no body with a {}; send it with another method, or say it in \
+                 the address",
+                request.method().as_str()
+            )));
+        }
         let pins = match self.pins.lookup(&host) {
             HostPins::Pinned(_) if !is_secure(&url) => {
                 return Err(ServiceError::new(format!(
@@ -129,6 +146,15 @@ impl AppleHttp {
             bench: self.bench.clone(),
         });
         let native = self::request(&url, request);
+        if has_body(request) && self.calls_bodies_forms() {
+            let name = ns_string!("Content-Type");
+            if native.valueForHTTPHeaderField(name).is_none() {
+                native.setValue_forHTTPHeaderField(
+                    Some(ns_string!("application/octet-stream")),
+                    name,
+                );
+            }
+        }
         let task: Retained<NSURLSessionTask> = if has_body(request) {
             let body = NSData::with_bytes(request.body_bytes());
             let task = session.native.uploadTaskWithRequest_fromData(&native, &body);
@@ -139,6 +165,19 @@ impl AppleHttp {
         task.setDelegate(Some(ProtocolObject::from_ref(&*hop)));
         flight.carry(task);
         Ok((answer, session))
+    }
+
+    /// Whether the loader says of a body without a type that it is a form.
+    #[cfg_attr(
+        not(test),
+        expect(clippy::unused_self, reason = "the tests have sessions of their own")
+    )]
+    fn calls_bodies_forms(&self) -> bool {
+        #[cfg(test)]
+        if self.bench.classic {
+            return true;
+        }
+        !has_newer_loader()
     }
 
     /// The session for a request: the one all share, or, `alone`, one of the
@@ -647,18 +686,33 @@ impl Hop {
             let mut hearing = locked(&ivars.heard);
             (std::mem::take(&mut hearing.body), hearing.sent)
         };
-        let expected = match expected_length(ivars.request.method(), &head) {
-            Ok(expected) => expected,
-            Err(error) => return Heard::Failed(error),
-        };
-        let encoded = values(&head, "content-encoding").next().is_some();
-        let came = if encoded { sent } else { u64::try_from(body.len()).unwrap_or(u64::MAX) };
-        if let Some(length) = expected.filter(|length| came < *length) {
-            return Heard::Failed(ServiceError::new(format!(
-                "the response stopped: {came} of its {length} bytes came"
-            )));
+        if let Err(error) = is_whole(ivars.request.method(), &head, body.len(), sent) {
+            return Heard::Failed(error);
         }
         Heard::Answer(HttpResponse::new(head.status(), head.headers().to_vec(), body))
+    }
+}
+
+/// Whether the `read` bytes of the body of `head`, the answer to a request of
+/// `method`, are all of it, as far as it says; `sent` is how many the server
+/// sent, which the session may have decompressed.
+///
+/// # Errors
+///
+/// They are not, or its length is none.
+fn is_whole(
+    method: &Method,
+    head: &HttpResponse,
+    read: usize,
+    sent: u64,
+) -> Result<(), ServiceError> {
+    let encoded = values(head, "content-encoding").next().is_some();
+    let came = if encoded { sent } else { u64::try_from(read).unwrap_or(u64::MAX) };
+    match expected_length(method, head)?.filter(|length| came < *length) {
+        None => Ok(()),
+        Some(length) => Err(ServiceError::new(format!(
+            "the response stopped: {came} of its {length} bytes came"
+        ))),
     }
 }
 

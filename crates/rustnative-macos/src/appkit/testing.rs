@@ -98,7 +98,8 @@ pub(crate) fn on_main<R: Send + 'static>(
 }
 
 /// Runs `body` on the test's own thread, as a caller of a service is on any,
-/// while the main one works for it as in a running application.
+/// while the main one works for it as in a running application: no other
+/// test has a window then.
 pub(crate) fn serving<R: Send>(body: impl FnOnce() -> R + Send) -> R {
     /// Ends the work, also where `body` panics.
     struct Done<'a>(&'a AtomicBool);
@@ -111,15 +112,18 @@ pub(crate) fn serving<R: Send>(body: impl FnOnce() -> R + Send) -> R {
     static DONE: AtomicBool = AtomicBool::new(false);
     let _one_at_a_time = BUSY.lock().unwrap_or_else(PoisonError::into_inner);
     DONE.store(false, Ordering::Release);
+    let (ready, serves) = channel();
     std::thread::scope(|scope| {
-        scope.spawn(|| {
-            on_main(|_| {
+        scope.spawn(move || {
+            on_main(move |_| {
+                ready.send(()).expect("who waits for it");
                 while !DONE.load(Ordering::Acquire) {
                     turn(Duration::from_millis(1));
                 }
             });
         });
         let _done = Done(&DONE);
+        serves.recv().expect("the main thread serves");
         body()
     })
 }

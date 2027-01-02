@@ -97,7 +97,28 @@ fn serve(
     serve_heard(count, move |port, _| answer(port))
 }
 
-/// [`serve`], whose `answer` also gets the request's head.
+/// Reads a request from `stream`, with its body; its head.
+fn read_request(stream: &mut TcpStream) -> String {
+    let mut request = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    let mut wanted = None;
+    while wanted.is_none_or(|wanted| request.len() < wanted) {
+        let read = stream.read(&mut buffer).unwrap_or(0);
+        if read == 0 {
+            break;
+        }
+        request.extend_from_slice(&buffer[..read]);
+        let end = request.windows(4).position(|window| window == b"\r\n\r\n");
+        if let (None, Some(end)) = (wanted, end) {
+            let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+            let length = head.lines().find_map(|line| line.strip_prefix("content-length: "));
+            wanted = Some(end + 4 + length.map_or(0, |it| it.parse().expect("a length")));
+        }
+    }
+    String::from_utf8_lossy(&request).into_owned()
+}
+
+/// [`serve`], whose `answer` also gets the request.
 fn serve_heard(
     count: usize,
     answer: impl Fn(u16, &str) -> Vec<u8> + Send + 'static,
@@ -108,15 +129,7 @@ fn serve_heard(
         let mut seen = 0;
         for _ in 0..count {
             let Ok((mut stream, _)) = listener.accept() else { break };
-            let mut request = Vec::new();
-            let mut buffer = [0_u8; 1024];
-            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-                let read = stream.read(&mut buffer).unwrap_or(0);
-                if read == 0 {
-                    break;
-                }
-                request.extend_from_slice(&buffer[..read]);
-            }
+            let request = read_request(&mut stream);
             if !request.is_empty() {
                 seen += 1;
             }
@@ -124,7 +137,7 @@ fn serve_heard(
                 clippy::let_underscore_must_use,
                 reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
             )]
-            let _ = stream.write_all(&answer(port, &String::from_utf8_lossy(&request)));
+            let _ = stream.write_all(&answer(port, &request));
         }
         seen
     });
@@ -284,22 +297,124 @@ fn an_answer_is_whole_where_its_length_says_nothing_of_a_body() {
 // The session says a form is sent where a request has a body and no type.
 #[test]
 fn a_body_goes_out_whole_and_with_no_type_of_the_clients_own() {
-    let (sent, heard) = std::sync::mpsc::channel();
-    let (port, server) = serve_heard(2, move |_, head| {
-        sent.send(head.to_ascii_lowercase()).expect("the test waits");
-        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
-    });
-    let url = format!("http://127.0.0.1:{port}/");
-    let plain = HttpRequest::new(Method::Post, &url).body(b"{}".to_vec());
-    let typed = plain.clone().header("Content-Type", "application/json").expect("a header");
-    for request in [plain, typed] {
-        run(AppleHttp::new().execute(request)).expect("an answer");
+    for (loader, http) in clients() {
+        let (sent, heard) = std::sync::mpsc::channel();
+        let (port, server) = serve_heard(2, move |_, request| {
+            sent.send(request.to_ascii_lowercase()).expect("the test waits");
+            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+        });
+        let url = format!("http://127.0.0.1:{port}/");
+        let plain = HttpRequest::new(Method::Post, &url).body(b"{}".to_vec());
+        let typed = plain.clone().header("Content-Type", "application/json").expect("a header");
+        for request in [plain, typed] {
+            run(http.execute(request)).expect("an answer");
+        }
+        finish(port, 0, server);
+        let all: Vec<String> = heard.iter().collect();
+        assert!(all.iter().all(|it| it.contains("content-length: 2\r\n")), "{loader}: {all:?}");
+        assert!(all.iter().all(|it| it.ends_with("\r\n\r\n{}")), "{loader}: {all:?}");
+        // The older loader says something in any case; this says nothing.
+        let said = all[0].lines().find(|line| line.starts_with("content-type"));
+        let wanted = (loader == "older").then_some("content-type: application/octet-stream");
+        assert_eq!(said, wanted, "{loader}");
+        assert!(all[1].contains("content-type: application/json\r\n"), "{loader}: {all:?}");
     }
-    finish(port, 0, server);
-    let heads: Vec<String> = heard.iter().collect();
-    assert!(heads[0].contains("content-length: 2\r\n"), "{heads:?}");
-    assert!(!heads[0].contains("content-type"), "{heads:?}");
-    assert!(heads[1].contains("content-type: application/json\r\n"), "{heads:?}");
+}
+
+// The newer loader ended the process, in a queue of its own.
+#[test]
+fn a_body_goes_with_every_method_that_the_system_sends_one_with() {
+    let other = Method::parse("PROPFIND").expect("a verb");
+    for (loader, http) in clients() {
+        let of = |port: u16, method: &Method| {
+            HttpRequest::new(method.clone(), format!("http://127.0.0.1:{port}/"))
+                .body(b"body".to_vec())
+        };
+        for method in [
+            Method::Post,
+            Method::Put,
+            Method::Patch,
+            Method::Delete,
+            Method::Options,
+            other.clone(),
+        ] {
+            let (port, server) = serve_heard(1, |_, request| {
+                let status = if request.ends_with("\r\n\r\nbody") { 200 } else { 400 };
+                format!("HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .into()
+            });
+            let answer = run(http.execute(of(port, &method))).expect("an answer");
+            assert_eq!(answer.status(), 200, "{loader}: {method:?}");
+            finish(port, 0, server);
+        }
+        let small = Method::parse("get").expect("a verb");
+        for method in [Method::Get, Method::Head, small] {
+            let refused = run(http.execute(of(9, &method))).expect_err("the system sends none");
+            assert!(refused.to_string().contains(method.as_str()), "{loader}: {refused}");
+        }
+    }
+}
+
+// (One that hangs up at once is lost on the older loader, now and then.)
+#[test]
+fn an_answer_that_comes_before_the_whole_request_was_read_counts() {
+    for (loader, http) in clients() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = listener.local_addr().map_or(0, |address| address.port());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("a connection");
+            let mut buffer = [0_u8; 1024];
+            let read = stream.read(&mut buffer).expect("the start of the request");
+            assert!(read > 0);
+            stream
+                .write_all(b"HTTP/1.1 413 Too Large\r\nContent-Length: 5\r\nConnection: close\r\n\r\nlarge")
+                .expect("the client reads");
+            // It is read before the connection is reset.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        });
+        let request = HttpRequest::new(Method::Post, format!("http://127.0.0.1:{port}/"));
+        let request =
+            request.body(vec![b'x'; 20_000_000]).timeout(std::time::Duration::from_secs(5));
+        let answer = run(http.execute(request));
+        server.join().expect("the server");
+        let answer = answer.unwrap_or_else(|error| panic!("{loader}: {error}"));
+        assert_eq!((answer.status(), answer.body_bytes()), (413, &b"large"[..]), "{loader}");
+    }
+}
+
+// The system's loaders refuse most of these by themselves; this is for what
+// one of them lets through.
+#[test]
+fn an_answer_says_itself_whether_it_is_whole() {
+    let whole = |method: &Method, status, headers: &[(&str, &str)], read, sent| {
+        let owned = |(name, value): &(&str, &str)| ((*name).to_owned(), (*value).to_owned());
+        let head = HttpResponse::new(status, headers.iter().map(owned).collect(), Vec::new());
+        is_whole(method, &head, read, sent).map_err(|error| error.to_string())
+    };
+    let (get, five) = (Method::Get, ("Content-Length", "5"));
+    let zipped = ("Content-Encoding", "gzip");
+    assert_eq!(whole(&get, 200, &[five], 5, 5), Ok(()));
+    let short = whole(&get, 200, &[five], 4, 4).expect_err("a part");
+    assert!(short.contains("4 of its 5 bytes"), "{short}");
+    assert_eq!(whole(&get, 200, &[], 5, 5), Ok(()), "it says nothing");
+    assert_eq!(whole(&get, 200, &[five, ("Transfer-Encoding", "chunked")], 2, 9), Ok(()));
+    assert_eq!(whole(&get, 200, &[five, zipped], 50, 5), Ok(()));
+    whole(&get, 200, &[five, zipped], 50, 4).expect_err("a part of what was sent");
+    assert_eq!(whole(&Method::Head, 200, &[five], 0, 0), Ok(()));
+}
+
+#[test]
+fn the_systems_refusal_of_plain_http_says_what_to_do() {
+    let error = |code| {
+        // SAFETY: no information goes with it.
+        unsafe {
+            NSError::errorWithDomain_code_userInfo(ns_string!("NSURLErrorDomain"), code, None)
+        }
+    };
+    let refused = failed("host.example", &error(-1022)).to_string();
+    assert!(refused.contains("host.example") && refused.contains("Info.plist"), "{refused}");
+    let other = failed("host.example", &error(-1004)).to_string();
+    assert!(other.contains("-1004") && !other.contains("Info.plist"), "{other}");
 }
 
 #[test]
@@ -792,6 +907,33 @@ fn what_a_proxy_answers_itself_is_not_the_pinned_hosts_answer() {
         }
         assert_eq!(finish(port, 0, proxy), 1, "{status}: the proxy was asked");
     }
+}
+
+// The system hands over no such answer by itself today; this is for the day
+// that it does.
+#[test]
+fn an_answer_over_a_connection_that_showed_no_pinned_key_is_refused() {
+    let hop = Hop::new(Ivars {
+        flight: Weak::new(),
+        request: HttpRequest::get("https://pinned.example/"),
+        host: "pinned.example".to_owned(),
+        pins: Some(vec![[0; 32]]),
+        heard: Mutex::default(),
+        bench: Bench::default(),
+    });
+    let url = NSURL::URLWithString(ns_string!("https://pinned.example/")).expect("a URL");
+    let answer = NSHTTPURLResponse::initWithURL_statusCode_HTTPVersion_headerFields(
+        NSHTTPURLResponse::alloc(),
+        &url,
+        200,
+        None,
+        None,
+    );
+    let answer = answer.expect("an answer");
+    let Some(Heard::Failed(error)) = hop.ends_with(&answer) else { panic!("it went on") };
+    assert!(error.to_string().contains("pinned.example"), "{error}");
+    locked(&hop.ivars().heard).checked = true;
+    assert!(hop.ends_with(&answer).is_none(), "its key was looked at");
 }
 
 // Decided by the client, since a pinned host is one with a certificate.

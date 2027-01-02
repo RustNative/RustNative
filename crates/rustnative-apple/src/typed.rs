@@ -20,7 +20,7 @@ const LONGEST: usize = 100;
 /// Text that the component refuses is kept too, until it next changes its text
 /// by itself: one that shows what was typed only later, after a task, looks the
 /// same from here, and must not lose its corrections.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Typed(Vec<u16>);
 
 /// What a deletion of an input method's is to the component.

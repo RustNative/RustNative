@@ -9,7 +9,9 @@ use std::cell::{Cell, RefCell};
 
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, NSObjectProtocol, Sel};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{
+    DefinedClass, MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send, sel,
+};
 use objc2_app_kit::{NSAccessibility, NSAccessibilityElement, NSView};
 use objc2_foundation::{NSArray, NSNumber, NSPoint, NSRect, NSSize, NSString};
 use rustnative_core::{
@@ -18,6 +20,7 @@ use rustnative_core::{
 };
 
 use super::view::RnView;
+use super::window::RnWindow;
 use super::{Work, accessibility, guarded, node_of, post};
 
 thread_local! {
@@ -177,6 +180,15 @@ pub(crate) trait Actor {
     fn acts(&self) -> &RefCell<Acts>;
     /// The window it is in, its node, and which of the node's elements it is.
     fn place(&self) -> Option<(WindowId, NodeId, Option<NodeId>)>;
+    /// The view that it is, or is in.
+    fn host(&self) -> Option<Retained<RnView>>;
+
+    /// Whether a window is open that is modal to its own.
+    fn is_under(&self) -> bool {
+        let window = self.host().and_then(|host| host.window());
+        window
+            .is_some_and(|window| window.downcast_ref::<RnWindow>().is_some_and(RnWindow::is_under))
+    }
 
     /// Has the component do what `which` says, if it can be done.
     fn ask(&self, which: impl FnOnce(&Acts) -> Option<AccessibleAction>) -> bool {
@@ -185,6 +197,9 @@ pub(crate) trait Actor {
             None,
             || false,
             || {
+                if self.is_under() {
+                    return false;
+                }
                 let action = which(&self.acts().borrow());
                 let (Some(action), Some((window, target, element))) = (action, self.place()) else {
                     return false;
@@ -223,6 +238,9 @@ pub(crate) trait Actor {
     }
 
     fn allowed(&self, method: Sel) -> Option<bool> {
+        if self.is_under() {
+            return Acts::default().allows(method);
+        }
         self.acts().borrow().allows(method)
     }
 }
@@ -328,6 +346,10 @@ impl Actor for RnElement {
         let host = self.ivars().host.load()?;
         Some((host.window_id(), node_of(&host)?, Some(self.ivars().id)))
     }
+
+    fn host(&self) -> Option<Retained<RnView>> {
+        self.ivars().host.load()
+    }
 }
 
 impl Actor for RnView {
@@ -337,6 +359,10 @@ impl Actor for RnView {
 
     fn place(&self) -> Option<(WindowId, NodeId, Option<NodeId>)> {
         Some((self.window_id(), node_of(self)?, None))
+    }
+
+    fn host(&self) -> Option<Retained<RnView>> {
+        Some(self.retain())
     }
 }
 

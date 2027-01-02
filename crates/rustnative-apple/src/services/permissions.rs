@@ -19,7 +19,7 @@
 //! uses none of this does not start more slowly for it.
 
 use std::cell::RefCell;
-use std::ffi::{CStr, CString, c_char, c_void};
+use std::ffi::CStr;
 use std::sync::{Mutex, PoisonError};
 
 use block2::RcBlock;
@@ -47,23 +47,9 @@ impl ApplePermissions {
     }
 }
 
-/// The class `name` of `framework`, which is loaded if it is not.
+/// The class `name` of `framework`.
 fn class(framework: &str, name: &CStr) -> Result<&'static AnyClass, ServiceError> {
-    unsafe extern "C" {
-        fn dlopen(path: *const c_char, mode: i32) -> *mut c_void;
-    }
-    /// `RTLD_LAZY`
-    const LAZY: i32 = 1;
-    if let Some(class) = AnyClass::get(name) {
-        return Ok(class);
-    }
-    let path = format!("/System/Library/Frameworks/{framework}.framework/{framework}");
-    if let Ok(path) = CString::new(path) {
-        // SAFETY: a path that ends in a zero. The framework is the system's,
-        // and stays loaded.
-        unsafe { dlopen(path.as_ptr(), LAZY) };
-    }
-    AnyClass::get(name)
+    crate::framework::class(framework, name)
         .ok_or_else(|| ServiceError::unavailable(format!("this system has no {framework}")))
 }
 

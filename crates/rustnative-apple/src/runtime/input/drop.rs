@@ -18,9 +18,10 @@ impl<T: Toolkit> Registry<T> {
         at: (f64, f64),
         data: DragData,
     ) -> Result<DropEffect, Error> {
+        let covered = self.is_covered(window);
         let Some(runtime) = self.windows.get_mut(&window) else { return Ok(DropEffect::None) };
         let under = runtime.node_at(at.0, at.1);
-        let target = runtime.interested(under, InputInterest::wants_drop);
+        let target = runtime.interested(under, InputInterest::wants_drop).filter(|_| !covered);
         let before = std::mem::replace(&mut runtime.input.dragged_over, target);
         runtime.input.drop_effect = DropEffect::None;
         if let Some(before) = before.filter(|before| Some(*before) != target) {
@@ -62,7 +63,7 @@ impl<T: Toolkit> Registry<T> {
     ) -> Result<bool, Error> {
         let over = self.windows.get_mut(&window).and_then(|it| it.input.dragged_over.take());
         let Some(target) = over else { return Ok(false) };
-        if data.is_empty() {
+        if data.is_empty() || self.is_covered(window) {
             self.dispatch(window, Event::DragLeave { target })?;
             return Ok(false);
         }

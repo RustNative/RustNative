@@ -206,12 +206,19 @@ impl RnView {
     /// wrote is reported, unless `press` says that the key is used up.
     pub(crate) fn hear_key(&self, event: &NSEvent, press: impl FnOnce() -> bool) {
         let composed = self.composes();
+        let before = self.typing().borrow().typed.clone();
         self.typing().borrow_mut().hearing = Some(Vec::new());
         let handled = self.inputContext().is_some_and(|context| context.handleEvent(event));
         let said = self.typing().borrow_mut().hearing.take().unwrap_or_default();
         match use_of(&said, handled, composed) {
             Use::Pressed => {
+                let after = self.typing().borrow().typed.clone();
                 if press() {
+                    // What the method wrote with it is nowhere.
+                    let typed = &mut self.typing().borrow_mut().typed;
+                    if *typed == after {
+                        *typed = before;
+                    }
                     return;
                 }
                 self.tell(said);

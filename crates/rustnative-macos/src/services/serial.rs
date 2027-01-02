@@ -31,6 +31,25 @@ fn failed(what: &str) -> ServiceError {
     ServiceError::new(format!("{what}: {error}")).with_source(error)
 }
 
+/// Has `options` frame each byte as `settings` say.
+fn frame(options: &mut libc::termios, settings: SerialSettings) {
+    options.c_cflag &= !(libc::CSIZE | libc::CSTOPB | libc::PARENB | libc::PARODD);
+    options.c_cflag |= libc::CLOCAL
+        | libc::CREAD
+        | match settings.data_bits {
+            5 => libc::CS5,
+            6 => libc::CS6,
+            7 => libc::CS7,
+            _ => libc::CS8,
+        };
+    if settings.two_stop_bits {
+        options.c_cflag |= libc::CSTOPB;
+    }
+    if settings.even_parity {
+        options.c_cflag |= libc::PARENB;
+    }
+}
+
 /// Raw mode with `settings`, reads waiting up to half a second (as on the
 /// other systems).
 fn configure(file: &File, settings: SerialSettings) -> Result<(), ServiceError> {
@@ -55,21 +74,7 @@ fn configure(file: &File, settings: SerialSettings) -> Result<(), ServiceError> 
     if !taken {
         return Err(failed("set the speed"));
     }
-    options.c_cflag &= !(libc::CSIZE | libc::CSTOPB | libc::PARENB | libc::PARODD);
-    options.c_cflag |= libc::CLOCAL
-        | libc::CREAD
-        | match settings.data_bits {
-            5 => libc::CS5,
-            6 => libc::CS6,
-            7 => libc::CS7,
-            _ => libc::CS8,
-        };
-    if settings.two_stop_bits {
-        options.c_cflag |= libc::CSTOPB;
-    }
-    if settings.even_parity {
-        options.c_cflag |= libc::PARENB;
-    }
+    frame(&mut options, settings);
     // A read returns what has arrived, or nothing after 0.5 s.
     options.c_cc[libc::VMIN] = 0;
     options.c_cc[libc::VTIME] = 5;
@@ -167,6 +172,31 @@ mod tests {
         assert!(refused.to_string().contains("921600 baud"), "{refused}");
         let ports = MacosSerial.ports().expect("listed");
         assert!(ports.iter().all(|port| port.starts_with("/dev/cu.")), "{ports:?}");
+    }
+
+    // (A pseudo-terminal keeps to eight bits, whatever it is told.)
+    #[test]
+    fn a_byte_is_framed_as_the_settings_say() {
+        // SAFETY: plain data, for which zeroes are valid.
+        let mut options: libc::termios = unsafe { std::mem::zeroed() };
+        let all = libc::CSIZE | libc::CSTOPB | libc::PARENB | libc::PARODD;
+        let mut framed = |data_bits, two_stop_bits, even_parity| {
+            // What the one before left is no part of it.
+            options.c_cflag |= all;
+            let settings = SerialSettings {
+                data_bits,
+                two_stop_bits,
+                even_parity,
+                ..SerialSettings::default()
+            };
+            frame(&mut options, settings);
+            assert!(options.c_cflag & libc::CREAD != 0 && options.c_cflag & libc::CLOCAL != 0);
+            options.c_cflag & all
+        };
+        assert_eq!(framed(8, false, false), libc::CS8);
+        assert_eq!(framed(7, false, true), libc::CS7 | libc::PARENB);
+        assert_eq!(framed(6, true, false), libc::CS6 | libc::CSTOPB);
+        assert_eq!(framed(5, true, true), libc::CS5 | libc::CSTOPB | libc::PARENB);
     }
 
     #[test]

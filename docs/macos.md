@@ -1,0 +1,198 @@
+# The macOS backend
+
+`PLAN.md` Milestone 33. A Rust Native application runs on a Mac with the
+same components, events, and state as on Windows and Linux. Its nodes become
+AppKit's own controls, its text is the system's, its accessibility tree is
+the one that VoiceOver reads, and its services are the system's frameworks.
+
+| | |
+|---|---|
+| Crates | `rustnative-macos` (`MacosPlatform`); `rustnative-apple`, which holds what every Apple backend shares |
+| Toolkit | AppKit |
+| Oldest system | macOS 14 |
+| Tested on | macOS 27.3, on an Apple M6. No older system and no Intel Mac has been tried |
+| Status | being built: [what is not there yet](#not-there-yet) |
+
+## Start
+
+Xcode or its command-line tools are needed (`xcode-select --install`). An
+application starts as on every system:
+
+```rust
+use rustnative_macos::MacosPlatform;
+
+MacosPlatform::new().with_app_id("com.example.Notes")?.run(application)?;
+```
+
+`rustnative-host` picks the backend of the system that it is built for, so the
+same `main.rs` runs on all of them. The id names the folder that state is saved
+in and the service that secrets are kept under. `run` has to be called on the
+main thread, and returns when the application ends.
+
+A program that is started from a terminal has no bundle, and some of the
+system's frameworks ask for one: notifications answer `Unavailable` there, and
+so does a permission whose reason is not in an `Info.plist`.
+
+## How the tree is realized
+
+| Node | AppKit |
+|---|---|
+| Column, Row | `RnView` (the portable layout engine places what is in it); in an `NSScrollView` when it scrolls |
+| Label | `NSTextField`, as a label that wraps |
+| Button | `NSButton` |
+| Text input | `NSTextField`; `NSSecureTextField` when masked |
+| Multi-line text | `NSTextView` in an `NSScrollView` |
+| Tab bar | `NSSegmentedControl` |
+| Check box, radio | `NSButton` of that type |
+| Toggle | `NSSwitch` beside its label |
+| Slider | `NSSlider` |
+| Progress | `NSProgressIndicator` |
+| Select | `NSPopUpButton` |
+| List box | `NSTableView` in an `NSScrollView` |
+| Date picker | `NSDatePicker`, a field with a calendar |
+| Spinner | `NSTextField` beside an `NSStepper` |
+| Separator | `NSBox` |
+| Link | `NSButton` without a border, in the link colour |
+| Image | `NSImageView` |
+| Canvas | `RnView`, drawn with Core Graphics |
+| A native surface | a view with a `CAMetalLayer` |
+| Web, media, camera (host content) | `WKWebView`, `AVPlayerView`, a camera's own layer |
+| Foreign | the application's own view (`register_foreign`) |
+
+Layout is the portable engine's: AppKit measures text and controls, the engine
+places them, and there is no Auto Layout in between. One logical pixel is one
+point.
+
+A control keeps the system's look as long as its style says nothing that the
+look cannot show. Otherwise it goes, without its bezel, into an `RnView` that
+draws the background, border, corners and shadow. What is realized of each
+property is in `rustnative_style`'s table for macOS, and each row was read back
+from AppKit or from pixels ([`styling.md`](styling.md)).
+
+## Input
+
+A window hears every event before its views do. Shortcuts come first, by the
+portable rules, so one works from anywhere in the window; `Shortcut::primary`
+is the Command key. A menu only shows a shortcut, so nothing is done twice.
+
+Where the application draws a text itself, the view with the keyboard is the
+input method's client: what is composed, the accent chosen for a held letter,
+and dictated words arrive as the portable composition.
+
+Tab goes from one text, list, or date to the next, and to every control if the
+person turned "Keyboard navigation" on in the settings, as everywhere on
+macOS. It goes through the views inside a foreign node that says it is
+focusable, and a web page goes among its links by itself.
+
+## Windows and dialogs
+
+The primary window opens where it was last, and its frame before it took the
+whole screen is what is kept. A window that is modal to another stays over it,
+moves with it, and is the only one that answers:
+
+- keys, clicks and drops do nothing in the window under it, and a click there
+  shows the person the dialog;
+- a screen reader stays in the dialog, and a press that still reaches what is
+  under it does nothing;
+- the menus of the window under it cannot be chosen;
+- Quit does nothing but show the dialog, and a log-out waits for it, as in the
+  system's own applications.
+
+Without a dialog, Quit asks the primary window to close, so an application that
+keeps its window open (`WindowRequests::keep_open`) stays, and holds up a
+log-out as well.
+
+## The menu bar
+
+The menus that the window in front declares stand between the application's own
+menu and the system's Edit and Window menus; a window without menus leaves the
+primary window's. An item with a `MenuRole` (About, Settings, Quit) is in the
+application's menu rather than where it was declared, and a menu with nothing
+but such items is left out. The system's words for its own items are in the
+person's language.
+
+A tray icon is an item in the menu bar, the jump list is the top of the Dock's
+menu while the application runs, and progress is a bar on its icon in the Dock.
+
+## Accessibility
+
+A control of the system tells its own role, value and actions, and is told only
+what the node says beside them. What the framework draws, and the virtual
+elements of a canvas, are accessible elements of their own. The tests read the
+tree back through the system's accessibility interface, as a screen reader
+does. VoiceOver itself has not been tried.
+
+## Services
+
+| Service | macOS |
+|---|---|
+| `AppleHttp` | `NSURLSession`: the system's trust store, proxies, HTTP/2 and HTTP/3; certificate pins are checked at the TLS handshake, before a byte is sent |
+| `MacosClipboard` | the general pasteboard |
+| `MacosFileDialogs` | `NSOpenPanel` and `NSSavePanel`, as sheets of the window that asks |
+| `MacosSystem` | `NSWorkspace` for links that the core's `UrlPolicy` allows; the notification center |
+| `MacosShare` | the system's share menu |
+| `AppleLocale` | Foundation's formats, collation and casing |
+| `Keychain` | the login keychain. Any application can use that one, and the person is asked when another program wants a secret, so `isolated_per_app` is `false` |
+| `ApplePermissions` | each framework's own authorization. What the system ends an application for, asking without a reason in its `Info.plist`, is refused before it is asked |
+| `MacosPrinting` | the printers of the system's settings, or a PDF file |
+| `MacosSerial` | termios on `/dev/cu.*` |
+| `MacosConditions`, `ImageIoDecoder` | the Network framework and the power sources; Image I/O |
+| `ApplePush`, `AppleStore` | unavailable, and say why |
+| `FileStateStore` | crash-safe files under `~/Library/Application Support/<app-id>/state` |
+
+What the HTTP client cannot do because the system does not:
+
+- **A `GET` or `HEAD` with a body is an error.** The session sends none, and
+  its newer loader ends the process over one.
+- **Plain `http` from a bundle** is refused by the system unless the
+  `Info.plist` allows the host (`NSAppTransportSecurity`).
+- **Before macOS 15.4**, an answer in chunks that breaks off exactly between two
+  of them looks whole, and nothing tells. The answer of a server that hangs up
+  with it, before it has read the whole request, may be lost. And a body without
+  a `Content-Type` is sent as `application/octet-stream`.
+
+## Your own views and the system's
+
+`register_foreign` has a function of the application's make the `NSView` of a
+foreign node. A view that the application keeps can be given to another node;
+if two nodes have it at once, it is where it was given last.
+
+A web page goes nowhere but to `http` and `https` addresses, whether by a link,
+a redirect or a script, and a link that wants a new window opens in place. Media
+waits for the person to start it and stops with its node. A camera is turned on
+once the person lets the application use it; this has not been tried with a real
+camera.
+
+A native surface is a `CAMetalLayer` in device pixels. `native_surface` gives a
+handle that implements `raw-window-handle`, which `wgpu` and others take. Its
+view lives as long as the handle, so a render thread never draws into one that
+is gone.
+
+`register_mapper`, given the application's `ui_thread()`, extends or replaces
+how a node's text, style, accessibility, or visibility is applied, with the
+AppKit view in hand.
+
+## Testing
+
+```sh
+cargo test -p rustnative-apple -p rustnative-macos
+```
+
+AppKit works on the main thread alone, and Rust's test harness keeps that for
+itself. So `build.rs` has the test binary start at a function that runs the
+harness on a second thread and serves the tests on the main one.
+
+The tests are made to leave the person at the Mac alone. The application never
+comes to the front, its windows are off every screen, events are made and given
+to a window rather than typed, and no panel, menu, notification, or question of
+a permission is opened. The person's clipboard and keychain are not touched.
+
+Four tests read the windows through the system's accessibility interface, which
+shows none of them while the screen is locked. They fail then, and say so.
+
+## Not there yet
+
+- `rustnative run`, `dev`, `package`, `inspect`, and `doctor` for macOS;
+- embedding in an AppKit application;
+- updates, budgets, and the documented run of `rustnative bench`;
+- signing and notarizing, which need a paid developer account.

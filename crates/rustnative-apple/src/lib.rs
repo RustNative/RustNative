@@ -12,6 +12,11 @@
 //!   implements with its own views.
 //! - [`services`]: the services that Foundation and its neighbours give alike
 //!   everywhere.
+//! - [`surface`]: the Metal layers an application's own renderer draws in.
+//! - [`foreign`] and [`content`]: views the framework did not write, and the
+//!   system's own for web pages, media, and cameras.
+//! - [`mappers`]: what an application changes of how a property is applied.
+//! - [`framework`]: frameworks that are loaded when they are first used.
 //! - [`typed`]: what an input method typed into a text the application draws.
 //! - [`Error`]: why a backend of the group could not run, and where.
 //!
@@ -20,13 +25,22 @@
 //! them.
 #![deny(missing_docs)]
 
+#[cfg(target_vendor = "apple")]
+pub mod content;
 mod error;
+#[cfg(target_vendor = "apple")]
+pub mod foreign;
+#[cfg(target_vendor = "apple")]
+pub mod framework;
+pub mod mappers;
 #[cfg(target_vendor = "apple")]
 pub mod run_loop;
 #[cfg(target_vendor = "apple")]
 pub mod runtime;
 #[cfg(target_vendor = "apple")]
 pub mod services;
+#[cfg(target_vendor = "apple")]
+pub mod surface;
 #[cfg(target_vendor = "apple")]
 pub mod typed;
 

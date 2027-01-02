@@ -31,13 +31,15 @@ const SAVE: CommandId = CommandId::new("save");
 struct Desk {
     log: Log,
     input: Option<InputRequests>,
+    /// What a drop on the tray does.
+    does: DropEffect,
 }
 
 impl Component for Desk {
     type Props = Log;
     type Message = ();
     fn new(log: Log) -> Self {
-        Self { log, input: None }
+        Self { log, input: None, does: DropEffect::Copy }
     }
     fn props(&self) -> &Log {
         &self.log
@@ -73,7 +75,7 @@ impl Component for Desk {
         let said = match event {
             Event::DragEnter { data, position, .. } => {
                 if let Some(input) = &self.input {
-                    input.set_drop_effect(DropEffect::Copy);
+                    input.set_drop_effect(self.does);
                 }
                 format!("enter {:?} at {},{}", data.text(), position.x, position.y)
             }
@@ -137,10 +139,21 @@ impl Drag {
 }
 
 fn desk(test: impl FnOnce(&Harness, &Log, MainThreadMarker) + Send + 'static) {
+    desk_that(DropEffect::Copy, |_| (), test);
+}
+
+/// A desk whose tray does `does`, once `before` was done to the application.
+fn desk_that(
+    does: DropEffect,
+    before: impl FnOnce(&mut Application) + Send + 'static,
+    test: impl FnOnce(&Harness, &Log, MainThreadMarker) + Send + 'static,
+) {
     on_main(move |main| {
         let log = Log::default();
         let window = Window::new("Desk", Size::new(320, 200));
-        let mut application = Application::new(Desk::new(Rc::clone(&log)), window);
+        let desk = Desk { does, ..Desk::new(Rc::clone(&log)) };
+        let mut application = Application::new(desk, window);
+        before(&mut application);
         // SAFETY: the application is declared before the harness.
         let harness = unsafe { Harness::attach(&mut application, main) };
         test(&harness, &log, main);
@@ -152,15 +165,75 @@ fn root_of(harness: &Harness) -> Retained<RnView> {
     window.contentView().and_then(|root| root.downcast().ok()).expect("the framework's view")
 }
 
+/// A pasteboard of the test's own with a text on it.
+fn words() -> Retained<NSPasteboard> {
+    let board = NSPasteboard::pasteboardWithUniqueName();
+    // SAFETY: the type is the framework's constant.
+    unsafe {
+        board.declareTypes_owner(&NSArray::from_slice(&[NSPasteboardTypeString]), None);
+        board.setString_forType(&NSString::from_str("words"), NSPasteboardTypeString);
+    }
+    board
+}
+
+fn forget(board: &NSPasteboard) {
+    // SAFETY: the method takes nothing and answers nothing.
+    unsafe { msg_send![board, releaseGlobally] }
+}
+
+#[test]
+fn a_drop_does_nothing_that_its_source_does_not_allow() {
+    desk_that(
+        DropEffect::Move,
+        |_| (),
+        |harness, log, main| {
+            let board = words();
+            let tray = harness.outer("tray");
+            let at = tray.convertPoint_toView(NSPoint::new(7.0, 9.0), None);
+            // (It allows a copy and a link.)
+            let drag = Drag::of(&board, at, main);
+            assert_eq!(root_of(harness).draggingEntered(drag.info()), NSDragOperation::None);
+            assert_eq!(log.take().len(), 1, "the tray was asked");
+            forget(&board);
+        },
+    );
+}
+
+#[test]
+fn nothing_is_dropped_on_a_window_under_a_dialog() {
+    let opens = |application: &mut Application| {
+        let window = Window::new("Dialog", Size::new(150, 90));
+        application.open_window(Desk::new(Log::default()), window, Some(WindowId::PRIMARY));
+    };
+    desk_that(DropEffect::Copy, opens, |harness, log, main| {
+        let (root, tray) = (root_of(harness), harness.outer("tray"));
+        let board = words();
+        let at = tray.convertPoint_toView(NSPoint::new(7.0, 9.0), None);
+        let drag = Drag::of(&board, at, main);
+        assert_eq!(root.draggingEntered(drag.info()), NSDragOperation::None);
+        assert!(!root.performDragOperation(drag.info()));
+        assert_eq!(log.take(), [""; 0]);
+        // A field of the system's would take it by itself: what the mouse is
+        // over is not the field.
+        let over = root.hitTest(tray.convertPoint_toView(NSPoint::new(7.0, 9.0), Some(&root)));
+        let over = over.expect("a view");
+        assert!(super::node_of(&over).is_none() && over != tray, "{over:?}");
+        let wanted = root.registeredDraggedTypes();
+        let taken = over.registeredDraggedTypes();
+        assert!(!wanted.is_empty() && wanted.iter().all(|kind| taken.containsObject(&kind)));
+        // Nor does the framework ask, were that not there.
+        over.removeFromSuperview();
+        assert_eq!(root.draggingEntered(drag.info()), NSDragOperation::None);
+        assert!(!root.performDragOperation(drag.info()));
+        assert_eq!(log.take(), [""; 0]);
+        forget(&board);
+    });
+}
+
 #[test]
 fn what_is_dragged_over_a_node_asks_it_and_is_dropped_there() {
     desk(|harness, log, main| {
-        let board = NSPasteboard::pasteboardWithUniqueName();
-        // SAFETY: the type is the framework's constant.
-        unsafe {
-            board.declareTypes_owner(&NSArray::from_slice(&[NSPasteboardTypeString]), None);
-            board.setString_forType(&NSString::from_str("words"), NSPasteboardTypeString);
-        }
+        let board = words();
         let root = root_of(harness);
         let (tray, other) = (harness.outer("tray"), harness.outer("board"));
         let over = |view: &objc2_app_kit::NSView, at: NSPoint| {
@@ -192,8 +265,7 @@ fn what_is_dragged_over_a_node_asks_it_and_is_dropped_there() {
         root.performDragOperation(inside.info());
         let files = paths.map(PathBuf::from);
         assert_eq!(log.take()[1], format!("drop None {files:?}"));
-        // SAFETY: the method takes nothing and answers nothing.
-        let () = unsafe { msg_send![&*board, releaseGlobally] };
+        forget(&board);
     });
 }
 

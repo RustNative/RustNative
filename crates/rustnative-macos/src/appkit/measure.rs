@@ -193,6 +193,10 @@ impl IntrinsicMeasurer for Measurer<'_> {
         self.prototypes.remembered(key, || self.text(kind, text, width, &self.fonts.of(typography)))
     }
 
+    fn measure_foreign(&self, kind: &str) -> Size {
+        super::foreign::preferred_size(kind).unwrap_or(Size::new(0, 0))
+    }
+
     fn measure_tabs(
         &self,
         labels: &[String],
