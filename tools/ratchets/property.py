@@ -36,9 +36,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 WHERE = ("crates", "examples", "tools")
 NIGHTLY = ".github/workflows/nightly.yml"
 TAKES_THEM = ("tools/ratchets/property.py --filters", "tools/ratchets/property.py --fewer")
-# What takes too long with the number of cases the others have at night: 100 000
-# take 26 to 53 minutes each, where the next longest takes 9. The laws of pages
-# whose content goes up, and that are pressed and typed in.
+# These have fewer cases at night than the others. The job took 196 of its 300
+# minutes before it had them, and 100 000 of each, 26 to 53 minutes side by
+# side, would leave it too little. The laws of pages whose content goes up, and
+# that are pressed and typed in. They are not the longest there: one of
+# formatting takes 88 minutes, and the offline model about an hour.
 FEWER = (
     "a_button_that_can_be_pressed_once_counts_once",
     "a_button_that_is_enabled_is_pressed",

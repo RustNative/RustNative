@@ -87,8 +87,8 @@ must not share the Windows build's target directory.
 - `tools/ratchets/property.py` fails on a property test that the night, which
   runs each by its name with 100 000 cases, cannot name, or that does not
   follow `PROPTEST_CASES`. A `proptest!` block of `#[test]` functions does
-  both, with any `proptest_config`. One that takes more than about 20 minutes
-  with so many goes into its list `FEWER`, whose tests have 40 000.
+  both, with any `proptest_config`. Where a new one brings the
+  job near its limit, it goes into the list `FEWER`, whose tests have 40 000.
 - `tools/ratchets/writers.py` fails when a function outside its list calls
   `Db::blocking_writer`, which holds the thread until its turn to write, or
   an `async fn` does.

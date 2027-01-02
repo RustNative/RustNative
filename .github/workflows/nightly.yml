@@ -148,7 +148,7 @@ jobs:
         run: python3 -I tools/gate/features.py --every-depth --except rustnative-windows rustnative-android
 
   property-nightly:
-    # Plan task 1.5: every property test at 100 000 cases (the longest at
+    # Plan task 1.5: every property test at 100 000 cases (four at
     # 40 000, in a step of their own), by its name:
     # `tools/ratchets/property.py` lists them, so none has to be called or
     # placed in a certain way. What the longest take: docs/quality/ci-budget.md.
@@ -173,9 +173,9 @@ jobs:
           # the command it would name nothing, and so every test there is.
           tests="$(python3 -I tools/ratchets/property.py --filters)"
           python3 -I tools/gate/ran.py $tests -- cargo test --workspace --exclude rustnative-linux --release --no-fail-fast -- $tests
-      # Those that take too long at 100 000 (`FEWER` in property.py says why):
+      # For these 100 000 would take too long (`FEWER` in property.py says why):
       # 11 to 21 minutes each, side by side. The same build as above.
-      - name: the longest property tests, 40 000 cases
+      - name: the laws of pages that are pressed, 40 000 cases
         if: "!cancelled()"
         env:
           PROPTEST_CASES: 40000
