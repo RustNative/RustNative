@@ -7,8 +7,8 @@
 //! services by hand:
 //!
 //! - [`HostPlatform`] is the backend for this target: `WindowsPlatform`,
-//!   `LinuxPlatform`, or `AndroidPlatform`. On a target whose backend is
-//!   planned but not built (macOS, iOS, iPadOS, embedded) it is
+//!   `LinuxPlatform`, `MacosPlatform`, or `AndroidPlatform`. On a target
+//!   whose backend is planned but not built (iOS, iPadOS, embedded) it is
 //!   [`NoBackend`], which compiles and fails at [`Platform::run`] naming the
 //!   milestone that brings it — never a different platform's backend. This is
 //!   deliberate (Task 4.3): a workspace that holds a desktop application
@@ -67,6 +67,12 @@
 //! - `HostPlatform::with_app_id` returns a `Result`, as `AppIdentity::new`
 //!   does (L6-F56): add `?`. [`platform`] and [`run`] take an identity that
 //!   was checked already.
+//!
+//! # Migration (macOS, 2027-01)
+//!
+//! - On macOS `HostPlatform` is `rustnative_macos::MacosPlatform`, where it was
+//!   [`NoBackend`], and [`run`] fails with that crate's `Error` in place of
+//!   [`NoBackendError`]. [`services`] gives all but background work.
 //!
 //! The browser is not a host here: a web application is pages and islands
 //! served by `rustnative-server`, and its capabilities are the browser's
@@ -127,6 +133,9 @@ pub use rustnative_windows::WindowsPlatform as HostPlatform;
 #[cfg(target_os = "linux")]
 pub use rustnative_linux::LinuxPlatform as HostPlatform;
 
+#[cfg(target_os = "macos")]
+pub use rustnative_macos::MacosPlatform as HostPlatform;
+
 #[cfg(target_os = "android")]
 pub use rustnative_android::AndroidPlatform as HostPlatform;
 
@@ -137,7 +146,12 @@ pub use rustnative_android::AndroidPlatform as HostPlatform;
 #[cfg(target_os = "android")]
 pub use rustnative_android::export_main;
 
-#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
+#[cfg(not(any(
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android"
+)))]
 pub use NoBackend as HostPlatform;
 
 /// The platform for a target with no backend yet: it compiles, so a
@@ -175,9 +189,7 @@ impl NoBackend {
     /// What this target is, and the milestone that brings its backend.
     #[must_use]
     pub const fn missing() -> &'static str {
-        if cfg!(target_os = "macos") {
-            "macOS: its AppKit backend is Milestone 33"
-        } else if cfg!(target_os = "ios") {
+        if cfg!(target_os = "ios") {
             "iOS and iPadOS: their UIKit backends are Milestones 36 and 70"
         } else if cfg!(target_family = "wasm") {
             "the browser: a web application is served by rustnative-server, not run as a native host"
@@ -355,6 +367,7 @@ pub fn conditions() -> Arc<dyn rustnative_data::Conditions> {
 /// |---|---|---|
 /// | Windows | report and minidump | unhandled exceptions: report and minidump |
 /// | Linux | report | none: a native signal or `abort` leaves no report |
+/// | macOS | report | none here: the system keeps its own, which Console shows |
 /// | Android | report, in `getFilesDir()/crashes` | none, as Linux |
 /// | no backend | report | none |
 ///
@@ -548,7 +561,69 @@ mod host {
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
+#[cfg(target_os = "macos")]
+mod host {
+    use std::sync::Arc;
+
+    use rustnative_core::{ServiceError, Services};
+    use rustnative_macos as backend;
+
+    pub(super) fn windowless(app: &super::AppIdentity, services: Services) -> Services {
+        services
+            .with_http(Arc::new(backend::AppleHttp::new()))
+            .with_secure_storage(Arc::new(backend::Keychain::new(&app.id)))
+            .with_locale_service(Arc::new(backend::AppleLocale))
+    }
+
+    pub(super) fn services(app: &super::AppIdentity) -> Result<Services, ServiceError> {
+        Ok(Services::default()
+            .with_http(Arc::new(backend::AppleHttp::new()))
+            .with_clipboard(Arc::new(backend::MacosClipboard))
+            .with_file_dialogs(Arc::new(backend::MacosFileDialogs))
+            .with_documents(Arc::new(rustnative_core::services::FileDocuments))
+            .with_system(Arc::new(backend::MacosSystem::default()))
+            .with_share(Arc::new(backend::MacosShare))
+            .with_state_store(Arc::new(backend::FileStateStore::for_app(&app.id)?))
+            .with_permissions(Arc::new(backend::permissions()))
+            .with_locale_service(Arc::new(backend::AppleLocale))
+            .with_printing(Arc::new(backend::MacosPrinting))
+            .with_serial(Arc::new(backend::MacosSerial))
+            .with_secure_storage(Arc::new(backend::Keychain::new(&app.id)))
+            .with_push(Arc::new(backend::ApplePush))
+            .with_commerce(Arc::new(backend::AppleStore)))
+    }
+
+    pub(super) fn conditions() -> Arc<dyn rustnative_data::Conditions> {
+        Arc::new(backend::MacosConditions)
+    }
+
+    pub(super) fn image_decoder() -> Arc<dyn rustnative_data::ImageDecoder> {
+        Arc::new(backend::ImageIoDecoder)
+    }
+
+    pub(super) fn install_crash_capture(app: &super::AppIdentity, version: &str) -> bool {
+        // `~/.local/state/<id>/crashes`, where `rustnative crash` looks.
+        let on = rustnative_core::crash::install(&app.id, version);
+        if let Err(error) = &on {
+            rustnative_core::log::error(&format!("rustnative: crash capture is off: {error}"));
+        }
+        on.is_ok()
+    }
+
+    pub(super) fn run_catalogue(
+        previews: Vec<rustnative_core::preview::Preview>,
+        first: &str,
+    ) -> Result<(), backend::Error> {
+        backend::run_catalogue(previews, first)
+    }
+}
+
+#[cfg(not(any(
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android"
+)))]
 mod host {
     use std::sync::Arc;
 
@@ -599,11 +674,16 @@ mod tests {
     }
 
     // Without a backend it reads the error's text and does not call `run`. CI
-    // checks this crate for macOS and iOS and runs none of its tests there.
+    // checks this crate for iOS and runs none of its tests there.
     #[test]
     fn this_target_has_its_own_backend_or_says_which_milestone_brings_it() {
         let platform = platform(&identity("com.example.host"));
-        if cfg!(any(target_os = "windows", target_os = "linux", target_os = "android")) {
+        if cfg!(any(
+            target_os = "windows",
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "android"
+        )) {
             assert!(!std::any::type_name_of_val(&platform).contains("NoBackend"));
         } else {
             assert!(NoBackendError.to_string().contains("Milestone"));
@@ -628,8 +708,14 @@ mod tests {
     /// does not list fails the test, so a new `Services` field is decided
     /// here for every host (L5-F4).
     fn expected_kinds() -> Vec<(&'static str, Result<(), &'static str>)> {
-        let backend = cfg!(any(target_os = "windows", target_os = "linux", target_os = "android"));
+        let backend = cfg!(any(
+            target_os = "windows",
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "android"
+        ));
         let android = cfg!(target_os = "android");
+        let macos = cfg!(target_os = "macos");
         let no_backend = "no backend on this target";
         let on = |provided: bool, why: &'static str| if provided { Ok(()) } else { Err(why) };
         vec![
@@ -650,13 +736,17 @@ mod tests {
             ("commerce", on(backend, no_backend)),
             (
                 "share",
-                on(android, "not built yet for Windows (DataTransferManager) or Linux (portal)"),
+                on(
+                    android || macos,
+                    "not built yet for Windows (DataTransferManager) or Linux (portal)",
+                ),
             ),
             (
                 "work",
                 on(
                     android,
-                    "not built yet for Windows (background tasks) or Linux (systemd timers)",
+                    "not built yet for Windows (background tasks), Linux (systemd timers), or \
+                     macOS (NSBackgroundActivityScheduler)",
                 ),
             ),
             ("documents", Ok(())),
@@ -735,7 +825,7 @@ mod tests {
     fn crash_capture_says_whether_it_is_on() {
         let on = install_crash_capture(&identity("dev.rustnative.host-crash-tests"), "0.0.0");
         assert_eq!(on, rustnative_core::crash::installed());
-        if cfg!(any(target_os = "windows", target_os = "linux")) {
+        if cfg!(any(target_os = "windows", target_os = "linux", target_os = "macos")) {
             assert!(on, "a desktop with a state home has a crash directory");
         }
     }

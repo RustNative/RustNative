@@ -28,9 +28,17 @@ elements that no view realizes included (VoiceOver itself was not run). The
 menu bar has the application's own menu and the system's Edit and Window menus
 beside what is declared, a window over another holds it back, and the primary
 window opens where it was left; log-out, sleep, and short memory were told to
-the handlers by the tests, not by the system. Not built yet: services,
-surfaces, host content, packaging. No application can be made for it yet, so
-macOS stays "planned" in `docs/status.toml`.
+the handlers by the tests, not by the system. The services are there, chosen by
+`rustnative-host`: HTTP with certificate pins, the keychain, the clipboard,
+panels for files, links, notifications, sharing, printing, serial ports,
+permissions, formats, state files, and images; and so are the menu-bar extra,
+the Dock's menu, and progress on its icon. `hello-label`, `gallery`, and
+`reference-app` start and end through it (a debug build is interactive in 123
+to 144 ms). Not tried, as it would show on the person's screen or ask them
+something: a panel, the share menu, a notification, a permission's question, a
+job on paper, a serial device; the tests check what is handed to the system up
+to there. Not built yet: surfaces for a renderer, host content, packaging, the
+command line's support. macOS stays "planned" in `docs/status.toml`.
 
 **Rust 1.91 floor (2026-10-23).** `rust-version` is 1.91, the release that made
 `aarch64-pc-windows-msvc` Tier 1 (`PLAN.md` Milestone 72); the CI `msrv` job,

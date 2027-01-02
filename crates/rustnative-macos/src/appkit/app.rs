@@ -40,6 +40,7 @@ pub(crate) fn run(
     let native = NSApplication::sharedApplication(main);
     native.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     let _delegate = Delegate::of(&native);
+    super::surfaces::listen();
     let toolkit = Rc::new(AppKit::new(main, Presence::Seen));
     // SAFETY: `application` is borrowed for this whole function, and the
     // backend is dropped, and so detached, before the borrow is used again or

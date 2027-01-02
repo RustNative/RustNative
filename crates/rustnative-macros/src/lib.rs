@@ -23,7 +23,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::{quote, quote_spanned};
-use rustnative_style::{ANDROID, LINUX, StyleSupport, StyleValue, Vocabulary, WINDOWS};
+use rustnative_style::{ANDROID, LINUX, MACOS, StyleSupport, StyleValue, Vocabulary, WINDOWS};
 
 /// The markup syntax, delimited, inside any `.rs` file (`PLAN.md` 2.9).
 ///
@@ -169,11 +169,12 @@ fn project_in(root: &Path) -> Result<Project, String> {
 }
 
 /// Targets with a shipped backend and capability table.
-const SHIPPED_TARGETS: &[&str] = &["windows", "linux", "android", "web", "headless", "tui"];
+const SHIPPED_TARGETS: &[&str] =
+    &["windows", "linux", "macos", "android", "web", "headless", "tui"];
 
 /// Targets on the roadmap with no backend yet: accepted in `[style]
 /// targets` beside a shipped one, and checked once their tables exist.
-const PLANNED_TARGETS: &[&str] = &["macos", "ios", "ipados", "embedded"];
+const PLANNED_TARGETS: &[&str] = &["ios", "ipados", "embedded"];
 
 /// One backend a style is checked against: its table, the operating system
 /// whose `cfg` the error is emitted under (`None`: unconditionally, for a
@@ -189,6 +190,7 @@ fn checked_targets(declared: Option<&[String]>) -> Result<Vec<CheckedTarget>, St
         return Ok(vec![
             (WINDOWS, Some("windows"), "WINDOWS".to_owned()),
             (LINUX, Some("linux"), "LINUX".to_owned()),
+            (MACOS, Some("macos"), "MACOS".to_owned()),
             (ANDROID, Some("android"), "ANDROID".to_owned()),
         ]);
     };
@@ -225,6 +227,7 @@ fn table_for(target: &str) -> Option<rustnative_style::StyleCapabilities> {
     match target {
         "windows" => Some(WINDOWS),
         "linux" => Some(LINUX),
+        "macos" => Some(MACOS),
         "android" => Some(ANDROID),
         "web" => Some(rustnative_style::WEB),
         "headless" => Some(rustnative_style::HEADLESS),
@@ -547,7 +550,8 @@ mod tests {
     // L2-F33: each of these was checked against no backend at all.
     #[test]
     fn targets_that_check_nothing_are_refused() {
-        for declared in [vec![], vec!["macos".to_owned()], vec!["ios".to_owned(), "ipados".into()]]
+        for declared in
+            [vec![], vec!["embedded".to_owned()], vec!["ios".to_owned(), "ipados".into()]]
         {
             let message = checked_targets(Some(&declared)).unwrap_err();
             assert!(message.contains("no style would be checked"), "{declared:?}: {message}");
@@ -559,7 +563,12 @@ mod tests {
         let targets = checked_targets(None).unwrap();
         assert_eq!(
             names(&targets),
-            [("Windows", Some("windows")), ("Linux", Some("linux")), ("Android", Some("android"))]
+            [
+                ("Windows", Some("windows")),
+                ("Linux", Some("linux")),
+                ("macOS", Some("macos")),
+                ("Android", Some("android")),
+            ]
         );
     }
 

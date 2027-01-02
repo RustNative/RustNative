@@ -10,6 +10,8 @@
 //! - [`runtime`]: the queue every callback goes through, the windows of one
 //!   run, and the renderer, each over a [`runtime::Toolkit`] that a backend
 //!   implements with its own views.
+//! - [`services`]: the services that Foundation and its neighbours give alike
+//!   everywhere.
 //! - [`typed`]: what an input method typed into a text the application draws.
 //! - [`Error`]: why a backend of the group could not run, and where.
 //!
@@ -23,6 +25,8 @@ mod error;
 pub mod run_loop;
 #[cfg(target_vendor = "apple")]
 pub mod runtime;
+#[cfg(target_vendor = "apple")]
+pub mod services;
 #[cfg(target_vendor = "apple")]
 pub mod typed;
 

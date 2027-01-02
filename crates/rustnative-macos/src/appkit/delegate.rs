@@ -5,6 +5,7 @@
 //! | Quit, from the menu, the Dock, or a script | the primary window is asked to close, as by its own button; the run ends if it does |
 //! | the person logs out, restarts, or shuts down | the same, and the system waits: an application that keeps its window open keeps the person logged in, as every application of the system's does |
 //! | a link or a file to open | `Event::DeepLink` |
+//! | the Dock opens its menu | nothing: the menu has the tasks of the jump list ([`super::surfaces`]) |
 //! | it sleeps, and wakes | `Lifecycle::Suspending`, `Lifecycle::Resuming` ([`super::AppKit`]) |
 //! | memory is short | `Lifecycle::LowMemory` ([`MemoryWatch`]) |
 //!
@@ -14,7 +15,7 @@ use dispatch2::{DispatchObject as _, DispatchQueue, DispatchRetained, DispatchSo
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSApplication, NSApplicationDelegate, NSApplicationTerminateReply};
+use objc2_app_kit::{NSApplication, NSApplicationDelegate, NSApplicationTerminateReply, NSMenu};
 use objc2_foundation::{
     NSAppleEventDescriptor, NSAppleEventManager, NSArray, NSNotification, NSURL,
 };
@@ -63,6 +64,11 @@ define_class!(
                     post(Work::Event(WindowId::PRIMARY, Event::DeepLink { url }));
                 }
             }
+        }
+
+        #[unsafe(method_id(applicationDockMenu:))]
+        fn dock_menu(&self, _application: &NSApplication) -> Option<Retained<NSMenu>> {
+            super::surfaces::dock_menu()
         }
 
         #[unsafe(method(applicationSupportsSecureRestorableState:))]

@@ -2003,6 +2003,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-core-location"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca347214e24bc973fc025fd0d36ebb179ff30536ed1f80252706db19ee452009"
+dependencies = [
+ "objc2",
+ "objc2-foundation",
+]
+
+[[package]]
 name = "objc2-core-text"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2054,6 +2064,30 @@ dependencies = [
  "objc2",
  "objc2-core-foundation",
  "objc2-core-graphics",
+ "objc2-foundation",
+]
+
+[[package]]
+name = "objc2-security"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "709fe137109bd1e8b5a99390f77a7d8b2961dafc1a1c5db8f2e60329ad6d895a"
+dependencies = [
+ "bitflags",
+ "objc2",
+ "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-user-notifications"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
+dependencies = [
+ "bitflags",
+ "block2",
+ "objc2",
+ "objc2-core-location",
  "objc2-foundation",
 ]
 
@@ -2690,11 +2724,22 @@ dependencies = [
 name = "rustnative-apple"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "block2",
+ "dispatch2",
  "objc2",
  "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-text",
  "objc2-foundation",
+ "objc2-security",
+ "objc2-user-notifications",
+ "p256",
+ "rustnative-conformance",
  "rustnative-core",
+ "rustnative-data",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -2896,6 +2941,7 @@ dependencies = [
  "rustnative-core",
  "rustnative-data",
  "rustnative-linux",
+ "rustnative-macos",
  "rustnative-tui",
  "rustnative-windows",
 ]
@@ -2947,8 +2993,10 @@ dependencies = [
 name = "rustnative-macos"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "block2",
  "dispatch2",
+ "libc",
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",
@@ -2959,7 +3007,9 @@ dependencies = [
  "rustnative-apple",
  "rustnative-conformance",
  "rustnative-core",
+ "rustnative-data",
  "rustnative-style",
+ "tokio",
 ]
 
 [[package]]

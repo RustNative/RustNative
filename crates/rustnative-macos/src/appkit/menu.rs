@@ -236,7 +236,7 @@ fn system_item(
     titled_item(&word(title), action, key, held, mtm)
 }
 
-fn titled_item(
+pub(super) fn titled_item(
     title: &NSString,
     action: Option<Sel>,
     key: &str,

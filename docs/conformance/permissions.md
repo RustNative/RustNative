@@ -97,13 +97,31 @@ The Permissions API's states through `fx.permission` and
 
 `FixedPermissions`: configured per test.
 
+## macOS
+
+Each framework's own authorization (`rustnative_apple::services::ApplePermissions`),
+loaded when it is first asked.
+
+| The system says | `PermissionState` |
+|---|---|
+| not determined | `NotAsked` |
+| denied, or restricted by a parent or a company | `PermanentlyDenied`: it asks once, and only the system's settings change the answer |
+| authorized | `Granted` |
+| limited (photos, contacts); provisional (notifications) | `Limited` |
+
+`Denied` does not occur. A request goes to the system only if the
+application's `Info.plist` says why (`NSCameraUsageDescription` and its like):
+the system ends an application that asks without, so the request fails and
+names the line that is missing. Notifications need no such line, and an
+application in a bundle: a program started from a terminal is told that it has
+none. `open_settings` opens the permission's own page. Tests:
+`rustnative_apple::services::permissions::tests`; that a person is asked, and
+what they answer, is not tried by any.
+
 ## Owed
 
-iOS (36), iPadOS (70), and macOS (33) — hosts where `NotAsked`, `Limited`,
-and `Denied` are real — document their mappings here when they land:
-macOS's privacy consent (TCC) per service, with `NotAsked` until the first
-request and only System Settings changing a refusal (`PermanentlyDenied`);
-iOS's authorization status per framework, with `Limited` for a partial
+iOS (36) and iPadOS (70) — hosts where `NotAsked` and `Limited`
+are real — document their mappings here when they land: iOS's authorization status per framework, with `Limited` for a partial
 photo library and approximate location. iPadOS reads the same host permission APIs as iOS
 through the shared UIKit group crate, so its section states only where an
 iPad answers differently — and a permission for hardware a given iPad lacks

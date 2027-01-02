@@ -21,6 +21,7 @@ mod parts;
 mod placement;
 mod shadow;
 mod styling;
+pub(crate) mod surfaces;
 mod traits;
 mod typing;
 mod view;
@@ -58,7 +59,7 @@ use objc2::{MainThreadMarker, Message as _};
 use objc2_app_kit::{
     NSApplication, NSEvent, NSEventModifierFlags, NSEventSubtype, NSEventType, NSPasteboard,
     NSPasteboardTypeString, NSSystemColorsDidChangeNotification, NSTextView, NSView,
-    NSViewBoundsDidChangeNotification, NSWorkspace,
+    NSViewBoundsDidChangeNotification, NSWindow, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, NSWorkspaceDidWakeNotification,
     NSWorkspaceWillSleepNotification,
 };
@@ -72,8 +73,8 @@ use rustnative_apple::runtime::{
 };
 use rustnative_core::{
     Capability, ClipboardAction, Event, LayoutDirection, Lifecycle, NodeId, NodeKind,
-    PlatformCapabilities, Rect, Scalar, ScrollOffset, Size, TreeNode, VirtualElement, WindowId,
-    WindowPresentation,
+    PlatformCapabilities, Rect, Scalar, ScrollOffset, Size, SurfaceKind, TreeNode, VirtualElement,
+    WindowId, WindowPresentation,
 };
 
 use self::controls::{HostObject, Part};
@@ -127,6 +128,22 @@ pub(crate) fn capabilities() -> PlatformCapabilities {
         Capability::Hover,
         Capability::Animations,
         Capability::CustomDrawing,
+        // `crate::services`, and those that it shares.
+        Capability::Clipboard,
+        Capability::FileDialogs,
+        Capability::UrlLaunch,
+        Capability::Notifications,
+        Capability::SystemShare,
+        Capability::Http,
+        Capability::Storage,
+        Capability::StatePersistence,
+        Capability::Permissions,
+        Capability::Printing,
+        Capability::SerialPorts,
+        // `surfaces`.
+        Capability::Surface(SurfaceKind::TrayExtra),
+        Capability::Surface(SurfaceKind::JumpList),
+        Capability::Surface(SurfaceKind::TaskbarProgress),
     ])
 }
 
@@ -173,6 +190,26 @@ pub(crate) fn guarded<R>(
     runtime::guarded::<AppKit, R>(entry, window, fallback, f)
 }
 
+/// The window `id` of the application that runs, for a service to show
+/// something over. `None` too while the application is being worked on.
+pub(crate) fn window_of(id: WindowId) -> Option<Retained<NSWindow>> {
+    runtime::current::<AppKit>()?;
+    let window = answer(id, |registry| {
+        let runtime = registry.windows.get(&id);
+        Ok(runtime.and_then(|it| Some(it.window.as_ref()?.window.clone())))
+    })??;
+    Some(Retained::into_super(window))
+}
+
+/// What realizes `node` in window `id`, likewise.
+pub(crate) fn view_of(id: WindowId, node: NodeId) -> Option<Retained<NSView>> {
+    runtime::current::<AppKit>()?;
+    answer(id, |registry| {
+        let runtime = registry.windows.get(&id);
+        Ok(runtime.and_then(|it| Some(it.renderer.objects.get(node)?.view())))
+    })?
+}
+
 /// The container `view` is in.
 fn parent_of(view: &NSView) -> Option<Retained<NSView>> {
     // SAFETY: read on the main thread, where every view lives.
@@ -198,6 +235,7 @@ pub(crate) struct AppKit {
     /// The person's own, or a test's.
     pasteboard: Retained<NSPasteboard>,
     menus: menu::Menus,
+    surfaces: surfaces::Surfaces,
     /// Hear the system fall asleep and wake, and its settings change.
     _watches: [Watch; 5],
     _memory: delegate::MemoryWatch,
@@ -235,6 +273,7 @@ impl AppKit {
                 Presence::Unseen => NSPasteboard::pasteboardWithUniqueName(),
             },
             menus: menu::Menus::default(),
+            surfaces: surfaces::Surfaces::default(),
             _watches: [
                 tells(sleeps, || Lifecycle::Suspending),
                 tells(wakes, || Lifecycle::Resuming),
@@ -670,6 +709,7 @@ impl Toolkit for AppKit {
 
     fn synced(registry: &mut Registry<Self>) {
         registry.toolkit().menus.follow(registry);
+        registry.toolkit().surfaces.follow(registry);
     }
 
     fn next_typed(&self) -> Option<Work> {
@@ -678,6 +718,7 @@ impl Toolkit for AppKit {
 
     fn release(&self) {
         self.menus.release(self.main);
+        self.surfaces.release(self.main);
     }
 }
 

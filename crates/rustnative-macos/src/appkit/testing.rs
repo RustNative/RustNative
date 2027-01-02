@@ -14,6 +14,7 @@ use std::any::Any;
 use std::cell::Cell;
 use std::ffi::{c_char, c_int};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -94,6 +95,33 @@ pub(crate) fn on_main<R: Send + 'static>(
             std::panic::resume_unwind(panic)
         }
     }
+}
+
+/// Runs `body` on the test's own thread, as a caller of a service is on any,
+/// while the main one works for it as in a running application.
+pub(crate) fn serving<R: Send>(body: impl FnOnce() -> R + Send) -> R {
+    /// Ends the work, also where `body` panics.
+    struct Done<'a>(&'a AtomicBool);
+    impl Drop for Done<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    static BUSY: Mutex<()> = Mutex::new(());
+    static DONE: AtomicBool = AtomicBool::new(false);
+    let _one_at_a_time = BUSY.lock().unwrap_or_else(PoisonError::into_inner);
+    DONE.store(false, Ordering::Release);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            on_main(|_| {
+                while !DONE.load(Ordering::Acquire) {
+                    turn(Duration::from_millis(1));
+                }
+            });
+        });
+        let _done = Done(&DONE);
+        body()
+    })
 }
 
 /// Lets the run loop work for `duration`.

@@ -1,5 +1,6 @@
 //! The `Platform` entry point this backend gives an application.
 
+use rustnative_core::app_id::InvalidAppId;
 use rustnative_core::{Application, Platform, PlatformCapabilities, RunError};
 
 use crate::Error;
@@ -13,14 +14,36 @@ use crate::Error;
 /// `AppKit` works on.
 #[derive(Debug, Default, Clone)]
 pub struct MacosPlatform {
-    _private: (),
+    app_id: Option<String>,
 }
 
 impl MacosPlatform {
     /// The backend, as the system has it.
     #[must_use]
     pub const fn new() -> Self {
-        Self { _private: () }
+        Self { app_id: None }
+    }
+
+    /// Says which application it is.
+    ///
+    /// There is one copy of an application in a bundle at a time, and a link
+    /// reaches the one that runs: the system sees to both, by the identifier
+    /// in the bundle. This id is what the application's own state is kept by
+    /// ([`FileStateStore`](crate::FileStateStore)).
+    ///
+    /// # Errors
+    ///
+    /// `app_id` is not a reverse domain name of ASCII letters, digits, `-`,
+    /// and `_` ([`rustnative_core::app_id::check`]).
+    pub fn with_app_id(mut self, app_id: impl Into<String>) -> Result<Self, InvalidAppId> {
+        self.app_id = Some(rustnative_core::app_id::checked(app_id)?);
+        Ok(self)
+    }
+
+    /// The application id, if one was set.
+    #[must_use]
+    pub fn app_id(&self) -> Option<&str> {
+        self.app_id.as_deref()
     }
 }
 
@@ -34,7 +57,8 @@ impl Platform for MacosPlatform {
             Err(error) => return Err(RunError::refused(application, error)),
         };
         application.set_environment(&rustnative_core::keys::CAPABILITIES, self.capabilities());
-        crate::appkit::app::run(&mut application, main, None).map_err(RunError::from)
+        let url = crate::appkit::surfaces::launch_url(std::env::args_os());
+        crate::appkit::app::run(&mut application, main, url).map_err(RunError::from)
     }
 
     #[cfg(not(target_os = "macos"))]

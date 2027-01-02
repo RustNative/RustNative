@@ -55,8 +55,8 @@ triple = "thumbv7em-none-eabihf"
 runner = "ubuntu"
 check = ["-p", "rustnative-types"]
 
-# The macOS backend is being built (Milestone 33) and no application can be
-# made with it yet: `rustnative-host` builds to its "no backend" placeholder.
+# The macOS backend is being built (Milestone 33): `rustnative-host` runs an
+# application on it, and nothing packages one yet.
 [[target]]
 triple = "aarch64-apple-darwin"
 runner = "macos"

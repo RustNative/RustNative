@@ -72,6 +72,11 @@ are the most likely place for a third member to share a host-level
 algorithm (menu diffing against a live native menu, say) with one of the
 other two.
 
+**Revisited with macOS (2027-01-02): still not created.** The status item and
+the Dock's menu are two `NSMenu`s made anew when they change, with nothing to
+diff; the progress bar is a view in the Dock's tile. Nothing of it is an
+algorithm that Windows or Linux has too.
+
 **The Web, decided (2026-10-14, recorded by the 2026-10-12 review).** The
 browser is the only host that realizes the tree as DOM and CSS and runs the
 client in JavaScript; no other target shares its runtime, its event model, or

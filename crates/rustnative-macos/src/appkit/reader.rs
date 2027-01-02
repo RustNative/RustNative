@@ -87,7 +87,12 @@ impl Element {
             let id = i32::try_from(std::process::id()).expect("a process's number");
             let element = AXUIElementCreateApplication(id);
             AXUIElementSetMessagingTimeout(element, 5.0);
-            Self::owned(element).expect("this process")
+            let this = Self::owned(element).expect("this process");
+            // It names the application in place of its windows then, and
+            // whoever looks for one in there never comes to an end.
+            let itself = this.inside().iter().any(|it| it.says("AXRole") == "AXApplication");
+            assert!(!itself, "the screen is locked: the system tells a reader of no window");
+            this
         }
     }
 

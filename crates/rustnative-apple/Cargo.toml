@@ -17,9 +17,35 @@ workspace = true
 
 [dependencies]
 rustnative-core.workspace = true
+# The image loader's decoder (`services::image`).
+rustnative-data.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = "0.6.4"
 block2 = "0.6.2"
 objc2-foundation = "0.3.2"
 objc2-core-foundation = "0.3.2"
+objc2-security = { version = "0.3.2", default-features = false, features = [
+  "std", "SecBase", "SecCertificate", "SecItem", "SecPolicy", "SecTrust", "bitflags", "objc2",
+] }
+dispatch2 = "0.3.0"
+objc2-user-notifications = "0.3.2"
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+  "std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGDataConsumer",
+  "CGDataProvider", "CGImage", "CGPDFContext", "CGPDFDocument", "CGPath", "bitflags", "objc2",
+] }
+objc2-core-text = { version = "0.3.2", default-features = false, features = [
+  "std", "CTFont", "CTFontDescriptor", "CTFrame", "CTFramesetter", "CTLine", "CTStringAttributes",
+  "bitflags", "objc2", "objc2-core-graphics",
+] }
+
+[dev-dependencies]
+# The shared guarantee suites (Milestone 41).
+rustnative-conformance.workspace = true
+# A TLS server for the pins to be tried on (`services::http`). It is a test's
+# only: the product has the system's TLS.
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
+# That server's keys, as in the Linux backend's tests.
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem"] }
