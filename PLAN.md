@@ -232,7 +232,7 @@ Background work must never mutate component state directly from a worker. Result
 
 ### 2.13 Hardware availability changes the order, not the plan
 
-The project does not currently have a macOS machine, an iPhone, or an iPad, so Milestones 33, 36, and 70 cannot be built and verified here yet. That is a scheduling fact, not a scope decision: macOS, iOS, and iPadOS remain fully planned platforms, specified at the same depth as the rest, and the core contracts are designed against their documented APIs (AppKit/UIKit view hierarchies, UIKit scenes, Core Text measurement, `NSAccessibility`/`UIAccessibility`, the Apple toolchains) so that nothing in the portable layer has to be renegotiated when the hardware arrives. Where a platform's plan needs the portable layer widened — as iPadOS's pen and window-mode needs do — the widening is specified with the milestone and can be built and tested on the backends that exist before the hardware does, because a portable contract is verified on the hosts that fill it.
+The project has a Mac (Apple silicon, since 2026-12), and no iPhone, iPad, Apple TV, Apple Watch, Vision Pro, car, or paid Apple developer account. So Milestone 33 can be built and verified on its own hardware, while Milestones 36, 70, and 74 to 77 can be built and run only in the host's simulators, and are recorded as run there and nowhere else. That is a scheduling fact, not a scope decision: all of them remain fully planned platforms, specified at the same depth as the rest, and the core contracts are designed against their documented APIs (AppKit/UIKit view hierarchies, UIKit scenes, Core Text measurement, `NSAccessibility`/`UIAccessibility`, the Apple toolchains) so that nothing in the portable layer has to be renegotiated when the hardware arrives. The order they are built in, and the decisions behind it, are in `docs/superpowers/plans/2027-01-02-apple-and-device-backends.md`. Where a platform's plan needs the portable layer widened — as iPadOS's pen and window-mode needs do — the widening is specified with the milestone and can be built and tested on the backends that exist before the hardware does, because a portable contract is verified on the hosts that fill it.
 
 Two rules keep that honest, and they apply to every platform the project cannot exercise on the machine in front of it:
 
@@ -1072,7 +1072,7 @@ onward, and they are part of this definition rather than separate work:
 
 The Windows backend is one backend with three control sets and two architectures, and none of them makes a second backend. Its shell — Win32 top-level windows, the message loop, per-monitor scale, the shell's dialogs, tray, jump list, and single-instance handoff, and the canvas and native-surface paths — is shared. Inside each window the tree is realized as WinUI 3 controls by default, as WinUI 2 controls where the Windows App SDK runtime cannot run, and as the common controls where no XAML framework can (Milestone 71), and every part of it is built, tested, and shipped natively for x86_64 and for ARM64 (Milestone 72). Each control set keeps its own capability table, style table, conformance column, and budgets, as iOS and iPadOS do on their shared toolkit, and the fallbacks are held to section 8 as fully as the default; the two architectures share all of those and differ in what is measured and where it is verified. Milestones 71 and 72 are placed here, ahead of the other backends, because they are the Windows backend's own; numbers are identities, not an order.
 
-Three of these — macOS, iOS, and iPadOS — cannot be verified on the project's current hardware (2.13). They remain fully planned, and each is finished when it runs on its own Apple hardware, not before: a Mac for macOS, an iPhone for iOS, an iPad for iPadOS. An iPad running the iOS backend does not verify iPadOS, and a Mac running an iPad application does not verify macOS.
+Of the Apple targets, only macOS can be verified on the project's current hardware (2.13). The others are built and run in simulators, and each is finished when it runs on its own Apple hardware, not before: a Mac for macOS, an iPhone for iOS, an iPad for iPadOS. An iPad running the iOS backend does not verify iPadOS, and a Mac running an iPad application does not verify macOS.
 
 The three Apple targets share code only through platform-group crates (Milestone 39, `C65`), never by one backend depending on another: an **Apple** group (the Objective-C runtime bindings and the host's memory-management convention, Core Text measurement, accessibility role mapping, the Apple toolchain driver) for all three, and inside it a **UIKit** group (the view and control realization, scenes, `UITextInput`, `UIAccessibility`, the touch and gesture bridge) for iOS and iPadOS. Each backend keeps its own capability table, style table, unit mapping, conformance column, budgets, and verification. Milestones 36 and 70 share a toolkit and ship as one universal bundle, so they are planned to be built together, as one track with two targets; neither is finished by the other's tests. (Milestone 70 is numbered after the production-parity milestones because it was specified after them; it sits beside Milestone 36 because that is where it belongs.)
 
@@ -1485,6 +1485,7 @@ Native UIKit interoperability, sharing the Objective-C interop and Core Text wor
 - the style capability table and unit mapping of its own (Milestone 58): one logical pixel is one UIKit point, `rem` follows Dynamic Type, positions round to the screen's pixel grid half away from zero; framework-owned boxes realize the extended range through their layers, native controls per control (Milestone 67, 2.2);
 - keyboard avoidance through the keyboard layout guide, the edge-swipe back gesture as the portable `BACK` command, and the host's text editing surface as Milestone 61's interaction conformance;
 - its own checklist column, the inspection protocol, the developer loop on a paired iPhone, and `budgets/ios.toml` on a low-end and a high-end iPhone (Milestones 41–44) — none of which an iPad result stands in for;
+- iPhone Duo, the phone with two displays and a hinge, is this backend's: the window moves between displays while it runs with its state kept, and the hinge and the regions the host reserves around it feed the portable posture (`keys::POSTURE`), which layout follows;
 - verification requires an iPhone and a developer account (2.13), and includes the lifecycle conformance suite of Milestone 45. Implementation plan: `docs/superpowers/plans/2026-10-13-ios-milestone-36.md`, built together with Milestone 70's.
 
 ## Milestone 70 — iPadOS backend
@@ -1519,6 +1520,58 @@ Satisfies: `M-TB-1`–`M-TB-10`; with Milestone 36, `M-OB-1`–`M-OB-4`, `M-FP-1
 - **budgets of its own** (Milestone 42): startup, memory under multitasking (the host grants less to an application sharing the display), frame time during a live window resize, and input latency for pencil and pointer, on a low-end iPad profile and a high-end one;
 - the style capability table and unit mapping (Milestone 58): one logical pixel is one UIKit point, `rem` follows the person's text size, and positions round to the display's pixel grid half away from zero; framework-owned boxes realize the extended range through their layers, native controls answer it per control (Milestone 67, 2.2);
 - verification requires iPad hardware and a developer account (2.13): at least one iPad that runs the host's resizable-window mode with an external display, a pencil that reports pressure, tilt, and hover, a keyboard with a trackpad, and a low-end iPad for the budgets. The simulator is a test host for most of the milestone, but pencil, trackpad, external-display, and on-device VoiceOver results are verified on hardware or recorded as unverified. Verification includes the lifecycle conformance suite of Milestone 45 with the scene cases above.
+
+## Milestone 74 — tvOS backend
+
+The television is driven from across a room with a remote, so focus is the whole of its input. tvOS shares UIKit with Milestones 36 and 70 and leaves out a good part of it: it has no switch, slider, stepper, picker view, pointer, drag, or document picker. Its backend is a crate of its own over the UIKit group:
+
+- the host's focus engine moves focus, and the backend reports it through the portable focus model; the remote's select, menu, play/pause, and swipes arrive as portable keys, commands, and gestures;
+- a control the host has not got is realized with the host's own convention for it — a toggle as a button that states its value, a select as a list that is presented, a slider that adjusts while it is focused — and is answered as an approximation, never drawn to look like a phone's;
+- text input through the host's full-screen keyboard, Top Shelf content as a surface (Milestone 57), and the host's limits on local storage as capability answers;
+- its own capability table, style table, unit mapping, conformance column, and budgets (section 8);
+- verification requires an Apple TV (2.13); until then, what ran is recorded as run in the simulator.
+
+## Milestone 75 — watchOS backend
+
+A watch application is looked at for a few seconds at a time. The host offers one toolkit to new applications, SwiftUI, which has no retained objects a caller can hold, so this is the one Apple target whose realization is described to the host rather than built on it (2.2):
+
+- a Swift shell, generated by the CLI and never written by the author, hosts the interface; the tree reaches it as a typed and versioned snapshot and then as differences, and events return through the same boundary;
+- a node keeps its identity across updates, so focus, scroll position, and the crown survive a render;
+- the Digital Crown as a value and as scrolling, haptics, complications and widgets through a generated WidgetKit extension, and the connection to the paired phone, each from the portable vocabulary;
+- its own capability table, style table, unit mapping, conformance column, and budgets;
+- verification requires an Apple Watch (2.13).
+
+## Milestone 76 — Car surfaces: CarPlay, Android Auto, and Android Automotive
+
+A car's screen is drawn by the host, from a template, for a person who is driving. It is not the node tree on another display, and it is not pretended to be. The portable layer gains a typed model of it, and each host realizes that model:
+
+- **templates as types** — list, grid, tab bar, pane, message, search, sign-in, now playing, a place list with a map, and navigation — holding only what both hosts accept; the host's own limits (rows, actions, depth of the stack) are read from it and applied before it refuses, and what was left out is reported to the application;
+- **a declared category** in `rustnative.toml` decides at build time which templates an application may use, its entitlement, and its manifest entries;
+- **navigation** draws its map through the portable draw list, with trips, maneuvers, and travel estimates as types;
+- an action returns as the component's own typed message, as a button's does;
+- CarPlay is a scene of an iOS application (Milestone 36); Android Auto and Android Automotive share one library over `androidx.car.app`, linked only into an application that declares a car target;
+- verification requires a car or its head unit, and for CarPlay an entitlement Apple grants by request (2.13); until then, what ran is recorded as run in the host's simulator, the desktop head unit, or the emulator.
+
+## Milestone 77 — visionOS backend
+
+- the UIKit group in a window with the host's own background, where a look and a pinch arrive as portable pointer input; the host does not say where a person looks, so hover is the host's to draw and is answered so;
+- ornaments for an application's toolbar, several windows as Milestone 70's scenes, and an immersive space as a native surface the application fills;
+- its own capability table, style table, unit mapping, conformance column, and budgets;
+- verification requires an Apple Vision Pro (2.13).
+
+## Milestone 78 — Android TV and Google TV
+
+- the Android backend (Milestone 35) without a touch screen: a directional pad moves focus, which is always visible, in the tree's order; back is the command it is elsewhere;
+- a banner and a launcher entry for the television, the host's recommendations as a surface, and a manifest that requires no touch;
+- its own conformance column and budgets, since a television's processor is a slow one;
+- verification on the emulator and on a television (2.13).
+
+## Milestone 79 — Wear OS
+
+- the Android backend on a round screen: safe-area insets from its shape, rotary input as scrolling and as a value, and an interface that leaves with a swipe;
+- tiles, complications, and ongoing activities as surfaces (Milestone 57), and the connection to the paired phone;
+- its own conformance column and budgets;
+- verification on the emulator and on a watch (2.13).
 
 ## Milestone 37 — Embedded backends
 

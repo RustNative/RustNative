@@ -2,7 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan phase-by-phase. Steps use checkbox (`- [ ]`) syntax for tracking.
 >
-> **Status: planned, not started, and not executable on this project's current hardware.** Every phase after Phase 0 needs a Mac with Xcode (`PLAN.md` 2.13). Nothing below is a record of work done; `BUILD_STATUS.md` is where work done is recorded.
+> **Status: started 2027-01-02** on a Mac with Apple silicon, macOS 27.3 and Xcode 27.3, as the first target of `2027-01-02-apple-and-device-backends.md`. Nothing below is a record of work done; `BUILD_STATUS.md` is where work done is recorded.
+>
+> Decided at the start: the minimum version is macOS 14 (the first with `NSView.displayLink`); `objc2` 0.6 with the 0.3 framework crates; `rustnative-apple` is created with this backend, its first member. There is no developer account, so signing with a Developer ID, notarization, the Mac App Store, and the Intel slice on an Intel Mac stay owed.
 
 **Goal:** Build the macOS backend — `PLAN.md` "Milestone 33 — macOS backend" — to the definition of a complete backend in `PLAN.md` §8, including every §11 gate that exists when the work starts, and every macOS half another milestone records as owed.
 
