@@ -185,7 +185,7 @@ FAKE
     names="$(grep -o -- '--skip [^ ]*' <<< "$said" | sort -u | cut -d' ' -f2)"
     [ -n "$names" ] || fail "windows-cross-test: leaves nothing out"
     for name in $names; do
-        file="${name%::tests::*}" file="src/${file//:://}.rs"
+        file="${name%::*}" file="${file%::tests}" file="src/${file//:://}.rs"
         git grep -qw "fn ${name##*::}" -- "crates/rustnative-core/$file" ||
             fail "windows-cross-test: leaves out $name, which is no test"
     done

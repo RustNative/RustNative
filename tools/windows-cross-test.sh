@@ -178,8 +178,17 @@ WINE_DIFFERS=(
     # was opened ("can't replace an opened file").
     services::hosted::tests::writing_a_document_replaces_it_instead_of_rewriting_it_in_place
 )
+# Laws of pages drawn at random that are pressed and typed in. They ask nothing
+# of Windows, and are slow here, the first 397 s where a Mac takes 37 s: in run
+# 53222409219 they had more than eleven of the program's 15 minutes. The test jobs on
+# Windows and on Ubuntu run them. The law of what such pages show stays here.
+LONG_UNDER_WINE=(
+    component::tree::incremental_oracle_tests::handed_on::carried_up::a_button_that_can_be_pressed_once_counts_once
+    component::tree::incremental_oracle_tests::handed_on::carried_up::a_button_that_is_enabled_is_pressed
+    component::tree::incremental_oracle_tests::handed_on::carried_up::what_is_typed_last_stays
+)
 skips=()
-for name in "${WINE_DIFFERS[@]}"; do
+for name in "${WINE_DIFFERS[@]}" "${LONG_UNDER_WINE[@]}"; do
     skips+=(--skip "$name")
 done
 echo "--- $core ---"
