@@ -1,0 +1,50 @@
+name: UI Automation rounds
+run-name: UI Automation rounds on ${{ inputs.ref }}${{ inputs.patch && ', with a patch' || '' }}
+
+# The tests that ask a window by UI Automation, up to 240 times on one commit
+# of master, started by hand alone. What for, which arms there are and what
+# each outcome means is in `tools/win_probes/uia_rounds.py`, decided before
+# the first run. The arms are started one after another: one has six runners.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: The full id of a commit on master
+        required: true
+      patch:
+        description: "Optional, a patch over it, as `uia_rounds.py pack COMMIT` prints it"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  rounds:
+    name: rounds, leg ${{ matrix.leg }} of 6
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        leg: [1, 2, 3, 4, 5, 6]
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # To see that the commit is on master. What is built is a patch's.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - name: rounds
+        # Never in the text of a script: both are whatever somebody typed.
+        env:
+          TESTED_REF: ${{ inputs.ref }}
+          TESTED_PATCH: ${{ inputs.patch }}
+          LEG: ${{ matrix.leg }}
+        run: python -I tools/win_probes/uia_rounds.py leg
