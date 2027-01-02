@@ -1,0 +1,36 @@
+name: Contacts
+
+# In which order Windows tells a window of a finger or a pen, started by hand
+# alone. Windows sends `WM_POINTERCAPTURECHANGED` where it takes a contact away
+# from a window. If it did so for a finger that is simply lifted, too, before
+# the loop takes its `WM_POINTERUP` off the queue, whoever answers the message
+# would make a cancel of each tap. Microsoft's pages leave that open.
+#
+# It builds nothing. A red job has no answer: the runner refused synthetic
+# input, or not each tap was heard to its end.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  order:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # The last is a Windows for people's computers and not for servers.
+        os: [windows-latest, windows-2022, windows-11-arm]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: a finger, by InjectTouchInput
+        run: python -I tools/win_probes/contact_order.py touch
+      - name: a finger, by a synthetic device
+        if: always()
+        run: python -I tools/win_probes/contact_order.py device
+      - name: a pen
+        if: always()
+        run: python -I tools/win_probes/contact_order.py pen
