@@ -34,5 +34,5 @@ proptest = "1"
 rustnative-web.workspace = true
 rustnative-web-testing.workspace = true
 rustnative-webgen.workspace = true
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }
 quote = "1"

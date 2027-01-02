@@ -34,10 +34,10 @@ rustnative-i18n.workspace = true
 rustnative-build.workspace = true
 # `db` generates, applies, and squashes migrations (Milestone 49).
 rustnative-server.workspace = true
-prettyplease = "0.2"
+prettyplease = "0.3"
 proc-macro2 = { version = "1", features = ["span-locations"] }
 quote = "1"
-syn = { version = "2", features = ["full", "visit", "extra-traits"] }
+syn = { version = "3", features = ["full", "visit", "extra-traits"] }
 # Packaging: a reproducible ZIP needs CRC-32 per entry, and `SHA256SUMS`
 # needs SHA-256. Both are small, dependency-free, and widely audited.
 crc32fast = "1"
@@ -46,14 +46,14 @@ crc32fast = "1"
 # self-updating host reads.
 tokio = { workspace = true, features = ["rt-multi-thread", "net"] }
 rustnative-update.workspace = true
-getrandom = "0.2"
+getrandom = "0.4"
 sha2 = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
 # `serve wagi`: the edge emulator runs a `wasm32-wasip1` module per request,
 # metered in fuel, under a memory ceiling. An interpreter: small, pure Rust.
-wasmi = { version = "0.46", default-features = false, features = ["std"] }
+wasmi = { version = "2.0", default-features = false, features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]
 # One flag of our own output's handles (`src/output.rs`).

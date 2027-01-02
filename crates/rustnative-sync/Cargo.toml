@@ -28,11 +28,11 @@ async-trait = { workspace = true, optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { workspace = true, optional = true, features = ["sync", "rt", "time", "net", "io-util", "macros"] }
-tokio-tungstenite = { version = "0.24", optional = true }
+tokio-tungstenite = { version = "0.30", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"], optional = true }
 # Live session ids and secrets; already in the tree through the core's
 # `os-random`.
-getrandom = { version = "0.3", optional = true }
+getrandom = { version = "0.4", optional = true }
 rustnative-server = { workspace = true, optional = true }
 # Mounting live sessions on a server application's own listener.
 hyper = { version = "1", features = ["server", "http1"], optional = true }

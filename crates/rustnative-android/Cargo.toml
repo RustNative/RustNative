@@ -47,7 +47,7 @@ serde_json = "1"
 [target.'cfg(target_os = "android")'.dependencies]
 # The JNI boundary (`jni_host`, the one module that names it). 0.21 is the
 # release whose API the backend is written against; its MSRV is 1.65.
-jni = "0.21.1"
+jni = "0.22.5"
 # The service contracts are async (`async-trait`), and a service awaits its
 # main-thread half on a Tokio channel.
 async-trait.workspace = true
