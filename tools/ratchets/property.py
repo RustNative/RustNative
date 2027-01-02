@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """The night runs every property test, with its own number of cases.
 
-Usage: python3 -I tools/ratchets/property.py [--filters | --self-test]
+Usage: python3 -I tools/ratchets/property.py [--filters | --fewer | --self-test]
 
 `--filters` prints the name of each `#[test]` in a `proptest!` block, for
 `cargo test -- ...`: `nightly.yml` runs those, so a test has not to be called
 or placed in a certain way. (It chose them by the word "property", and 18 of
 74 had it neither in their name nor in their module's.)
+`--fewer` prints those of `FEWER` instead, which have a step of their own.
 
 With no option, the check (CI's lint job) fails on
 
@@ -15,7 +16,10 @@ With no option, the check (CI's lint job) fails on
 - a number of cases outside `#![proptest_config(...)]`, as for a `TestRunner`:
   it does not follow `PROPTEST_CASES`. Within, any number does: the macro
   puts the variable over it (proptest 1.11, `contextualize_config`);
-- a nightly workflow that does not take its tests from `--filters`.
+- a nightly workflow that does not take its tests from `--filters` and from
+  `--fewer`;
+- a name in `FEWER` that is no property test, or that the filters of the others
+  would run too.
 
 A file counts when it says `proptest` outside comments and strings.
 
@@ -31,7 +35,16 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WHERE = ("crates", "examples", "tools")
 NIGHTLY = ".github/workflows/nightly.yml"
-TAKES_THEM = "tools/ratchets/property.py --filters"
+TAKES_THEM = ("tools/ratchets/property.py --filters", "tools/ratchets/property.py --fewer")
+# What takes too long with the number of cases the others have at night: 100 000
+# take 26 to 53 minutes each, where the next longest takes 9. The laws of pages
+# whose content goes up, and that are pressed and typed in.
+FEWER = (
+    "a_button_that_can_be_pressed_once_counts_once",
+    "a_button_that_is_enabled_is_pressed",
+    "content_that_goes_up_is_shown_as_a_full_render_shows_it",
+    "what_is_typed_last_stays",
+)
 STRING_OR_COMMENT = re.compile(r'\bb?r(#*)".*?"\1|"(?:\\.|[^"\\])*"|\'(?:\\.[^\']*|[^\'\\])\'|//[^\n]*|/\*.*?\*/', re.S)
 BLOCK = re.compile(r"\bproptest\s*!\s*(.)", re.S)
 CONFIG = re.compile(r"\bproptest_config\s*(\()")
@@ -76,9 +89,15 @@ def read(files):
 
 def workflow_problems(text):
     lines = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
-    if any(TAKES_THEM in line for line in lines):
-        return []
-    return [f"{NIGHTLY}: does not run the tests of `{TAKES_THEM}`"]
+    return [f"{NIGHTLY}: does not run the tests of `{call}`" for call in TAKES_THEM if not any(call in line for line in lines)]
+
+
+def fewer_problems(names, fewer):
+    """`cargo test` runs each test that has a filter in its name."""
+    problems = [f"FEWER: no property test is called {name}" for name in fewer if name not in names]
+    for name in fewer:
+        problems += [f"FEWER: {name} runs with the others too, as {other} is in its name" for other in sorted(names - set(fewer)) if other in name]
+    return problems
 
 
 def sources():
@@ -114,29 +133,39 @@ def self_test():
         wrong += ["the planted files", *problems]
     if names != set("fgh"):
         wrong.append(f"the names: {sorted(names)}")
-    if workflow_problems(f"run: |\n  names=$(python3 -I {TAKES_THEM})\n") or not workflow_problems(f"# {TAKES_THEM}\n"):
-        wrong.append("the workflow")
+    both = "".join(f"  names=$(python3 -I {call})\n" for call in TAKES_THEM)
+    if workflow_problems(f"run: |\n{both}"):
+        wrong.append("the workflow in order")
+    for call in TAKES_THEM:
+        if len(workflow_problems(both.replace(f"  names=$(python3 -I {call})", f"  # {call}"))) != 1:
+            wrong.append(f"the workflow without {call}")
+    if fewer_problems({"a_law", "a_law_of_two"}, ("a_law",)):
+        wrong.append("the names of FEWER in order")
+    if [len(fewer_problems(*planted)) for planted in (({"b"}, ("a",)), ({"a_law", "a_law_of_two"}, ("a_law_of_two",)))] != [1, 1]:
+        wrong.append("the names of FEWER")
     if wrong:
         print("SELF-TEST FAILED", *wrong, sep="\n  ")
         return 1
-    print("self-test ok: 2 tests without a name and 3 numbers of a test's own were rejected, 4 files in order were not")
+    print("self-test ok: 2 tests without a name and 3 numbers of a test's own were rejected, 4 files in order were not; a step or a name that is missing was, and a name that runs twice")
     return 0
 
 
 def main(argv):
     if argv == ["--self-test"]:
         return self_test()
-    if argv not in ([], ["--filters"]):
+    if argv not in ([], ["--filters"], ["--fewer"]):
         print(__doc__)
         return 2
     problems, names = read(sources())
     problems += workflow_problems((ROOT / NIGHTLY).read_text(encoding="utf-8"))
+    problems += fewer_problems(names, FEWER)
     if not names:
         problems.append("no property test found at all")
     if problems:
         print(*problems, sep="\n", file=sys.stderr)
         return 1
-    print(*sorted(names), sep="\n") if argv else print(f"property: the night runs each of the {len(names)} property tests")
+    asked = FEWER if argv == ["--fewer"] else sorted(names - set(FEWER))
+    print(*asked, sep="\n") if argv else print(f"property: the night runs each of the {len(names)} property tests")
     return 0
 
 

@@ -148,7 +148,8 @@ jobs:
         run: python3 -I tools/gate/features.py --every-depth --except rustnative-windows rustnative-android
 
   property-nightly:
-    # Plan task 1.5: every property test at 100 000 cases, by its name:
+    # Plan task 1.5: every property test at 100 000 cases (the longest at
+    # 40 000, in a step of their own), by its name:
     # `tools/ratchets/property.py` lists them, so none has to be called or
     # placed in a certain way. What the longest take: docs/quality/ci-budget.md.
     # Then the vendored data's staleness (E8).
@@ -171,6 +172,15 @@ jobs:
           # On its own line: a list that fails stops the step, where inside
           # the command it would name nothing, and so every test there is.
           tests="$(python3 -I tools/ratchets/property.py --filters)"
+          python3 -I tools/gate/ran.py $tests -- cargo test --workspace --exclude rustnative-linux --release --no-fail-fast -- $tests
+      # Those that take too long at 100 000 (`FEWER` in property.py says why):
+      # 11 to 21 minutes each, side by side. The same build as above.
+      - name: the longest property tests, 40 000 cases
+        if: "!cancelled()"
+        env:
+          PROPTEST_CASES: 40000
+        run: |
+          tests="$(python3 -I tools/ratchets/property.py --fewer)"
           python3 -I tools/gate/ran.py $tests -- cargo test --workspace --exclude rustnative-linux --release --no-fail-fast -- $tests
       # Plan task 5.2 (L7-F4): generated client-subset programs, each run
       # in Rust and as JavaScript under Node, must mean the same.
