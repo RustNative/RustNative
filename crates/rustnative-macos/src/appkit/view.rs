@@ -15,9 +15,10 @@ use objc2::{
     define_class, msg_send,
 };
 use objc2_app_kit::{
-    NSAccessibilityLayoutChangedNotification, NSAccessibilityPostNotification, NSCursor,
-    NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent, NSGraphicsContext,
-    NSTextInputClient, NSTextInputContext, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSAccessibilityLayoutChangedNotification, NSAccessibilityPostNotification, NSApplication,
+    NSCursor, NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventType,
+    NSGraphicsContext, NSTextInputClient, NSTextInputContext, NSTrackingArea,
+    NSTrackingAreaOptions, NSView,
 };
 use objc2_core_graphics::{CGContext, CGPathDrawingMode};
 use objc2_foundation::{
@@ -39,6 +40,8 @@ pub(crate) enum Tells {
     Nothing,
     /// The window, whose tree is laid out again.
     Window,
+    /// Likewise, where the window is a host's ([`super::embed`]).
+    Host,
 }
 
 #[derive(Debug)]
@@ -83,6 +86,27 @@ define_class!(
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_first_responder(&self) -> bool {
             self.ivars().focusable.get()
+                || (self.ivars().tells.get() == Tells::Host && !self.is_pressed_on())
+        }
+
+        #[unsafe(method(viewDidMoveToWindow))]
+        fn did_move_to_window(&self) {
+            // SAFETY: the superclass's own method.
+            unsafe { msg_send![super(self), viewDidMoveToWindow] }
+            if let Some(attachment) = self.attachment() {
+                attachment.moved();
+            }
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, event: &NSEvent) {
+            if let Some(attachment) = self.attachment() {
+                let id = self.window_id();
+                guarded("an event", Some(id), || (), || attachment.mouse_moved(event));
+            } else {
+                // SAFETY: the superclass's own method, given its own argument.
+                unsafe { msg_send![super(self), mouseMoved: event] }
+            }
         }
 
         #[unsafe(method(resignFirstResponder))]
@@ -118,7 +142,7 @@ define_class!(
         fn did_change_appearance(&self) {
             // SAFETY: the superclass's own method.
             unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] }
-            if self.ivars().tells.get() == Tells::Window {
+            if self.is_root() {
                 post(super::Work::HostTraitsChanged);
             }
         }
@@ -131,7 +155,7 @@ define_class!(
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _event: &NSEvent) {
             self.set_state(&self.ivars().hovered, false);
-            if self.ivars().tells.get() == Tells::Window {
+            if self.is_root() {
                 let id = self.window_id();
                 guarded("the pointer's leaving", Some(id), || (), || {
                     answer(id, |registry| registry.pointer(id, Pointer::Left));
@@ -417,10 +441,33 @@ impl RnView {
 
     fn resized(&self) {
         let window = self.window_id();
-        match self.ivars().tells.get() {
-            Tells::Nothing => {}
-            Tells::Window => post(super::Work::Resized(window, size_of(self.bounds().size))),
+        if self.is_root() {
+            post(super::Work::Resized(window, size_of(self.bounds().size)));
         }
+    }
+
+    /// Whether a window's whole tree is in it.
+    fn is_root(&self) -> bool {
+        self.ivars().tells.get() != Tells::Nothing
+    }
+
+    /// Tells nobody anything any more: its application is gone.
+    pub(crate) fn retire(&self) {
+        self.ivars().tells.set(Tells::Nothing);
+        self.unregisterDraggedTypes();
+        self.follow_pointer();
+    }
+
+    /// What hears the host's window for it, if it is in one.
+    fn attachment(&self) -> Option<std::rc::Rc<super::embed::Attachment>> {
+        (self.ivars().tells.get() == Tells::Host).then(super::embed::attached)?
+    }
+
+    /// Whether the mouse is being pressed: what it is pressed on may have the
+    /// keyboard, and not all that this is around.
+    fn is_pressed_on(&self) -> bool {
+        let event = NSApplication::sharedApplication(self.mtm()).currentEvent();
+        event.is_some_and(|event| event.r#type() == NSEventType::LeftMouseDown)
     }
 
     /// What assistive technology may do to it.
@@ -542,12 +589,16 @@ impl RnView {
         for area in self.trackingAreas() {
             self.removeTrackingArea(&area);
         }
-        if self.ivars().tells.get() != Tells::Window && !self.ivars().looks.borrow().reacts() {
+        if !self.is_root() && !self.ivars().looks.borrow().reacts() {
             return;
         }
-        let options = NSTrackingAreaOptions::MouseEnteredAndExited
+        let mut options = NSTrackingAreaOptions::MouseEnteredAndExited
             | NSTrackingAreaOptions::ActiveInActiveApp
             | NSTrackingAreaOptions::InVisibleRect;
+        if self.ivars().tells.get() == Tells::Host {
+            // Its own window says so of itself.
+            options |= NSTrackingAreaOptions::MouseMoved;
+        }
         // SAFETY: the owner is this view, which the area does not outlive:
         // it is one of the view's own.
         let area = unsafe {

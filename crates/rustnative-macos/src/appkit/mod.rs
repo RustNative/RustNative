@@ -11,6 +11,7 @@ mod date;
 mod delegate;
 mod drop;
 mod elements;
+pub(crate) mod embed;
 mod events;
 mod focus;
 pub(crate) mod foreign;
@@ -19,6 +20,7 @@ mod keys;
 mod measure;
 mod menu;
 pub(crate) mod metal;
+mod overlay;
 mod parts;
 mod placement;
 mod shadow;
@@ -36,9 +38,13 @@ mod bar;
 #[cfg(test)]
 mod drawn_text;
 #[cfg(test)]
+mod embedded;
+#[cfg(test)]
 mod gestures;
 #[cfg(test)]
 mod guarantees;
+#[cfg(test)]
+mod inspected;
 #[cfg(test)]
 mod integration;
 #[cfg(test)]
@@ -69,15 +75,15 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     NSArray, NSCurrentLocaleDidChangeNotification, NSNotification, NSNotificationCenter, NSPoint,
-    NSSize,
+    NSRect, NSSize,
 };
 use rustnative_apple::mappers::MappedProperty;
 use rustnative_apple::runtime::{
-    self, Backend, Exposed, HostTraits, Objects, Painted, Registry, Slot, Toolkit, WindowRuntime,
-    WindowSpec,
+    self, Backend, Described, Exposed, HostTraits, Objects, Painted, Registry, Slot, Tables,
+    Toolkit, WindowRuntime, WindowSpec,
 };
 use rustnative_core::{
-    Capability, ClipboardAction, Event, LayoutDirection, Lifecycle, NodeId, NodeKind,
+    Capability, ClipboardAction, DrawList, Event, LayoutDirection, Lifecycle, NodeId, NodeKind,
     PlatformCapabilities, Rect, Scalar, ScrollOffset, Size, SurfaceKind, TreeNode, VirtualElement,
     WindowId, WindowPresentation,
 };
@@ -169,6 +175,31 @@ pub(crate) enum Presence {
     Unseen,
 }
 
+impl Presence {
+    /// That of an application in another program.
+    const fn of_guests() -> Self {
+        if cfg!(test) { Self::Unseen } else { Self::Seen }
+    }
+}
+
+/// Where the application is in its process.
+#[derive(Debug)]
+pub(crate) enum Place {
+    /// The process is its own.
+    Alone,
+    /// Another program runs the process, and its windows are beside that
+    /// one's.
+    Beside,
+    /// Likewise, and its primary window is in one of that program's.
+    In(Rc<embed::Attachment>),
+}
+
+impl Place {
+    const fn attachment(&self) -> Option<&Rc<embed::Attachment>> {
+        if let Self::In(attachment) = self { Some(attachment) } else { None }
+    }
+}
+
 thread_local! {
     static SLOT: RefCell<Option<Rc<Backend<AppKit>>>> = const { RefCell::new(None) };
 }
@@ -205,11 +236,13 @@ pub(crate) fn guarded<R>(
 /// something over. `None` too while the application is being worked on.
 pub(crate) fn window_of(id: WindowId) -> Option<Retained<NSWindow>> {
     runtime::current::<AppKit>()?;
-    let window = answer(id, |registry| {
-        let runtime = registry.windows.get(&id);
-        Ok(runtime.and_then(|it| Some(it.window.as_ref()?.window.clone())))
-    })??;
-    Some(Retained::into_super(window))
+    answer(id, |registry| {
+        let Some(runtime) = registry.windows.get(&id) else { return Ok(None) };
+        Ok(match &runtime.window {
+            Some(window) => Some(Retained::into_super(window.window.clone())),
+            None => runtime.root.window(),
+        })
+    })?
 }
 
 /// What realizes `node` in window `id`, likewise.
@@ -241,6 +274,7 @@ pub(crate) struct HostWindow {
 pub(crate) struct AppKit {
     main: MainThreadMarker,
     presence: Presence,
+    place: Place,
     fonts: Fonts,
     prototypes: Prototypes,
     /// The person's own, or a test's.
@@ -253,7 +287,22 @@ pub(crate) struct AppKit {
 }
 
 impl AppKit {
+    /// The toolkit of an application that has the process to itself.
     pub(crate) fn new(main: MainThreadMarker, presence: Presence) -> Self {
+        Self::in_place(main, presence, Place::Alone)
+    }
+
+    /// Whether another program runs the process.
+    const fn is_guest(&self) -> bool {
+        !matches!(self.place, Place::Alone)
+    }
+
+    /// The host's window around the primary one's tree.
+    const fn attachment(&self) -> Option<&Rc<embed::Attachment>> {
+        self.place.attachment()
+    }
+
+    fn in_place(main: MainThreadMarker, presence: Presence, place: Place) -> Self {
         let center = NSWorkspace::sharedWorkspace().notificationCenter();
         // SAFETY: the framework's constants.
         let (sleeps, wakes) =
@@ -277,6 +326,7 @@ impl AppKit {
         Self {
             main,
             presence,
+            place,
             fonts: Fonts::default(),
             prototypes: Prototypes::default(),
             pasteboard: match presence {
@@ -310,7 +360,7 @@ fn furthest(view: &objc2_app_kit::NSScrollView) -> NSSize {
 }
 
 impl Toolkit for AppKit {
-    const NAME: &'static str = "macOS";
+    const NAME: &'static str = "macos-appkit";
 
     type Container = Retained<NSView>;
     type Object = HostObject;
@@ -319,7 +369,7 @@ impl Toolkit for AppKit {
     type Measurer<'a> = Measurer<'a>;
     type Frames = frames::Frames;
     type Work = Own;
-    type WindowState = ();
+    type Overlay = Retained<overlay::RnOverlay>;
 
     fn slot() -> &'static Slot<Self> {
         &SLOT
@@ -528,8 +578,14 @@ impl Toolkit for AppKit {
         })
     }
 
+    fn leave(&self, _root: &Retained<NSView>, backwards: bool) -> bool {
+        self.attachment().is_some_and(|attachment| attachment.leave(backwards))
+    }
+
     fn clear_focus(&self, root: &Retained<NSView>) {
-        if let Some(window) = root.window() {
+        // (In a host's window it may be at something of the host's.)
+        let here = |window: &NSWindow| Focus::of(window).is_none_or(|focus| focus.is_in(root));
+        if let Some(window) = root.window().filter(|window| here(window)) {
             window.makeFirstResponder(None);
         }
     }
@@ -572,9 +628,11 @@ impl Toolkit for AppKit {
     }
 
     fn end_composition(&self, root: &Retained<NSView>) {
-        let Some(responder) = root.window().and_then(|window| window.firstResponder()) else {
+        let Some(window) = root.window() else { return };
+        if Focus::of(&window).is_none_or(|focus| !focus.is_in(root)) {
             return;
-        };
+        }
+        let Some(responder) = window.firstResponder() else { return };
         if let Some(drawn) = responder.downcast_ref::<RnView>() {
             drawn.stop_composing();
         } else if let Some(context) =
@@ -639,6 +697,9 @@ impl Toolkit for AppKit {
         next: &Exposed,
         objects: &Objects<Self>,
     ) {
+        if !object.has_part() {
+            return;
+        }
         let view = object.part.speaker();
         elements::telling(|| {
             crate::mappers::apply(&view, node, MappedProperty::Accessibility, || {
@@ -685,8 +746,10 @@ impl Toolkit for AppKit {
     fn show(registry: &mut Registry<Self>, id: WindowId) {
         let Some(runtime) = registry.windows.get(&id) else { return };
         let Some(window) = &runtime.window else { return };
-        if let Some(under) = window_under(registry, runtime) {
-            under.cover(&window.window);
+        match window_under(registry, runtime) {
+            Some(Under::Own(under)) => under.cover(&window.window),
+            Some(Under::Host(under)) => under.cover(&window.window),
+            None => {}
         }
         window.window.appear();
         if let Some(position) = window.window.position() {
@@ -695,8 +758,12 @@ impl Toolkit for AppKit {
     }
 
     fn close(registry: &mut Registry<Self>, runtime: WindowRuntime<Self>) {
-        if let (Some(window), Some(under)) = (&runtime.window, window_under(registry, &runtime)) {
-            under.uncover(&window.window);
+        if let Some(window) = &runtime.window {
+            match window_under(registry, &runtime) {
+                Some(Under::Own(under)) => under.uncover(&window.window),
+                Some(Under::Host(under)) => under.uncover(&window.window),
+                None => {}
+            }
         }
         if let Some(window) = runtime.window {
             if window.keeps_place {
@@ -749,7 +816,45 @@ impl Toolkit for AppKit {
         }
     }
 
-    fn rendered(_registry: &mut Registry<Self>, _window: WindowId) {}
+    fn describe(&self, object: &HostObject) -> Described {
+        let view = object.view();
+        let speaker = object.part.speaker();
+        Described {
+            class: speaker.class().name().to_string_lossy().into_owned(),
+            address: address(&speaker),
+            rect: parent_of(&view).map(|_| rect_of(view.frame())),
+        }
+    }
+
+    fn rect_within(&self, root: &Retained<NSView>, object: &HostObject) -> Option<Rect> {
+        let view = object.view();
+        view.isDescendantOf(root)
+            .then(|| rect_of(view.convertRect_toView(view.bounds(), Some(root))))
+    }
+
+    fn tables(&self) -> Tables {
+        Tables {
+            capabilities: capabilities(),
+            styles: rustnative_style::MACOS,
+            units: rustnative_style::MACOS_UNITS,
+            mappers: crate::mappers::active_mappers(),
+        }
+    }
+
+    fn show_overlay(
+        &self,
+        root: &Retained<NSView>,
+        shown: Option<&Retained<overlay::RnOverlay>>,
+        list: &DrawList,
+    ) -> Retained<overlay::RnOverlay> {
+        let overlay = shown.cloned().unwrap_or_else(|| overlay::RnOverlay::over(root, self.main));
+        overlay.show(list);
+        overlay
+    }
+
+    fn hide_overlay(&self, overlay: &Retained<overlay::RnOverlay>) {
+        overlay.removeFromSuperview();
+    }
 
     fn synced(registry: &mut Registry<Self>) {
         registry.toolkit().menus.follow(registry);
@@ -764,6 +869,14 @@ impl Toolkit for AppKit {
         self.menus.release(self.main);
         self.surfaces.release(self.main);
     }
+}
+
+/// `rect` in whole points.
+fn rect_of(rect: NSRect) -> Rect {
+    #[allow(clippy::cast_possible_truncation, reason = "`as` holds a place at the range's end")]
+    let whole = |length: f64| length.round() as i32;
+    let NSRect { origin, size } = rect;
+    Rect::new(whole(origin.x), whole(origin.y), whole(size.width), whole(size.height))
 }
 
 /// Tells the component of `surface` how large it is, if it did not know.
@@ -785,13 +898,38 @@ fn resized(registry: &mut Registry<AppKit>, surface: &metal::RnSurface) -> Resul
     registry.dispatch(window, Event::SurfaceResized { target, surface, size, scale_factor })
 }
 
-/// The window that `runtime`'s is modal to, while both are open.
+/// What a window can be modal to.
+enum Under<'a> {
+    /// A window of the application's own.
+    Own(&'a RnWindow),
+    /// The tree in a host's window.
+    Host(&'a embed::Attachment),
+}
+
+/// What `runtime`'s window is modal to, while both are open.
 fn window_under<'a>(
     registry: &'a Registry<AppKit>,
     runtime: &WindowRuntime<AppKit>,
-) -> Option<&'a RnWindow> {
+) -> Option<Under<'a>> {
     let under = registry.windows.get(&runtime.modal_parent?)?;
-    under.window.as_ref().map(|under| &*under.window)
+    match &under.window {
+        Some(window) => Some(Under::Own(&window.window)),
+        None => registry.toolkit().attachment().map(|attachment| Under::Host(attachment)),
+    }
+}
+
+/// Whether `view` answers nobody: a window is open that is modal to what it is
+/// in.
+fn is_under(view: &NSView) -> bool {
+    let Some(window) = view.window() else { return false };
+    window.downcast_ref::<RnWindow>().map_or_else(
+        || {
+            embed::attached().is_some_and(|attachment| {
+                attachment.is_under() && view.isDescendantOf(attachment.root())
+            })
+        },
+        RnWindow::is_under,
+    )
 }
 
 /// What hears a notification, until it is dropped.

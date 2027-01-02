@@ -20,6 +20,7 @@ use objc2_foundation::{NSArray, NSNotification, NSPoint, NSRect, NSSize, NSStrin
 use rustnative_apple::runtime::WindowSpec;
 use rustnative_core::{Event, Point, WindowId, WindowPresentation};
 
+use super::events::{Memory, Seat};
 use super::view::{RnView, Tells};
 use super::{Presence, Work, face_of, guarded, post};
 
@@ -32,13 +33,8 @@ pub(crate) struct Ivars {
     key: Cell<bool>,
     /// Whether the keyboard is being given to someone.
     moving: Cell<bool>,
-    /// When the key was pressed that it heard as a shortcut: it may be given
-    /// the same event again, as a key that is none.
-    heard: Cell<f64>,
-    /// Whether the press of the mouse that goes on only brings it forward.
-    raises: Cell<bool>,
-    /// What looks pressed while the mouse is.
-    pressed: RefCell<Vec<Retained<RnView>>>,
+    /// What its events leave behind for the next ones.
+    memory: Memory,
     /// The windows that are modal to it, the last one opened last. It answers
     /// nobody while there are any.
     over: RefCell<Vec<Retained<RnWindow>>>,
@@ -67,7 +63,7 @@ define_class!(
             if guarded("an event", Some(self.ivars().id), || false, || self.holds_back(event)) {
                 return;
             }
-            if !guarded("an event", Some(self.ivars().id), || false, || super::events::heard(self, event)) {
+            if !guarded("an event", Some(self.ivars().id), || false, || self.seated(|seat| super::events::heard(seat, event))) {
                 // SAFETY: the superclass's own method, given its own argument.
                 unsafe { msg_send![super(self), sendEvent: event] }
             }
@@ -79,7 +75,7 @@ define_class!(
                 && last.timestamp() >= event.timestamp()
             {
                 guarded("an event", Some(self.ivars().id), || false, || {
-                    super::events::heard(self, &last)
+                    self.seated(|seat| super::events::heard(seat, &last))
                 });
             }
         }
@@ -87,7 +83,7 @@ define_class!(
         #[unsafe(method(performKeyEquivalent:))]
         fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
             guarded("a shortcut", Some(self.ivars().id), || false, || {
-                super::events::shortcut(self, event)
+                self.seated(|seat| super::events::shortcut(seat, event))
             })
             // SAFETY: the superclass's own method, given its own argument.
             || unsafe { msg_send![super(self), performKeyEquivalent: event] }
@@ -107,19 +103,7 @@ define_class!(
             self.ivars().moving.set(false);
             let after = super::focus::Focus::of(self).map(|focus| focus.view);
             if before != after {
-                for (view, focused) in [(&before, false), (&after, true)] {
-                    if let Some(face) = view.as_ref().and_then(|view| face_of(view)) {
-                        face.set_focused(focused);
-                    }
-                }
-                // What the keyboard came to is seen. (What the mouse is at is.)
-                let clicked = NSApplication::sharedApplication(self.mtm())
-                    .currentEvent()
-                    .is_some_and(|event| event.r#type() == NSEventType::LeftMouseDown);
-                if let Some(view) = after.filter(|_| !clicked) {
-                    reveal(&view);
-                }
-                post(Work::FocusChanged(self.ivars().id));
+                keyboard_went(self.ivars().id, before.as_deref(), after.as_deref(), self.mtm());
             }
             made
         }
@@ -189,9 +173,7 @@ impl RnWindow {
             presence,
             key: Cell::new(false),
             moving: Cell::new(false),
-            heard: Cell::new(0.0),
-            raises: Cell::new(false),
-            pressed: RefCell::default(),
+            memory: Memory::default(),
             shield: RefCell::default(),
             over: RefCell::default(),
             usual: Cell::new(None),
@@ -239,40 +221,10 @@ impl RnWindow {
         self.ivars().id
     }
 
-    /// Notes that it has heard `event`, a key that is pressed.
-    pub(crate) fn hears(&self, event: &NSEvent) {
-        self.ivars().heard.set(event.timestamp());
-    }
-
-    /// Whether it has heard `event` already.
-    pub(crate) fn has_heard(&self, event: &NSEvent) -> bool {
-        self.ivars().heard.get().to_bits() == event.timestamp().to_bits()
-    }
-
-    /// Notes whether the press of the mouse that begins only brings it
-    /// forward. Returns what was noted before.
-    pub(crate) fn set_raises(&self, raises: bool) -> bool {
-        self.ivars().raises.replace(raises)
-    }
-
-    /// Whether the press that goes on only brought it forward.
-    pub(crate) fn raises(&self) -> bool {
-        self.ivars().raises.get()
-    }
-
-    /// Has `faces` look pressed, and nothing else.
-    pub(crate) fn set_pressed(&self, faces: Vec<Retained<RnView>>) {
-        for face in &faces {
-            face.set_pressed(true);
-        }
-        let mut before = self.ivars().pressed.replace(Vec::new());
-        before.retain(|face| {
-            !faces.iter().any(|now| Retained::as_ptr(now) == Retained::as_ptr(face))
-        });
-        self.ivars().pressed.replace(faces);
-        for face in before {
-            face.set_pressed(false);
-        }
+    /// Runs `f` for its events, with its content.
+    pub(crate) fn seated(&self, f: impl FnOnce(Seat<'_>) -> bool) -> bool {
+        let Some(root) = self.contentView() else { return false };
+        f(Seat { id: self.id(), window: self, root: &root, memory: &self.ivars().memory })
     }
 
     /// Takes the keyboard from it, as another window does that comes forward.
@@ -349,30 +301,41 @@ impl RnWindow {
         while let Some(next) = over(&last) {
             last = next;
         }
-        if self.ivars().presence == Presence::Seen {
-            last.appear();
-            objc2_app_kit::NSBeep();
-        }
+        last.demand();
         true
     }
 
-    /// Lays a view over all that is in it, or takes it away. What is dragged
-    /// over a field of the system's is then over that, which takes nothing.
+    /// Comes forward, for a person who wants something that is under it.
+    pub(crate) fn demand(&self) {
+        if self.is_seen() {
+            self.appear();
+            objc2_app_kit::NSBeep();
+        }
+    }
+
+    /// Whether the person sees it.
+    pub(crate) fn is_seen(&self) -> bool {
+        self.ivars().presence == Presence::Seen
+    }
+
+    /// Goes over the middle of `under`, a little higher.
+    pub(crate) fn stand_over(&self, under: &NSWindow) {
+        self.setAccessibilityModal(true);
+        if self.is_seen() {
+            let (under, size) = (under.frame(), self.frame().size);
+            self.setFrameOrigin(NSPoint::new(
+                under.origin.x + (under.size.width - size.width) / 2.0,
+                under.origin.y + (under.size.height - size.height) * 2.0 / 3.0,
+            ));
+        }
+    }
+
     fn set_shielded(&self, shielded: bool) {
         if let Some(shield) = self.ivars().shield.take() {
             shield.removeFromSuperview();
         }
-        let Some(root) = self.contentView().filter(|_| shielded) else { return };
-        let shield = NSView::initWithFrame(self.mtm().alloc(), root.bounds());
-        shield.setAutoresizingMask(
-            NSAutoresizingMaskOptions::ViewWidthSizable
-                | NSAutoresizingMaskOptions::ViewHeightSizable,
-        );
-        let mut types = Vec::new();
-        dragged_types(&root, &mut types);
-        shield.registerForDraggedTypes(&NSArray::from_retained_slice(&types));
-        root.addSubview(&shield);
-        self.ivars().shield.replace(Some(shield));
+        let root = self.contentView().filter(|_| shielded);
+        self.ivars().shield.replace(root.map(|root| shield_over(&root)));
     }
 
     /// Has `over`, which is modal to it, be in front of it and move with it,
@@ -380,18 +343,10 @@ impl RnWindow {
     pub(crate) fn cover(&self, over: &Retained<Self>) {
         self.ivars().over.borrow_mut().push(over.clone());
         self.lose_key();
-        self.set_pressed(Vec::new());
+        self.ivars().memory.set_pressed(Vec::new());
         self.set_buttons(false);
         self.set_shielded(true);
-        over.setAccessibilityModal(true);
-        // Its place is over the middle of this one, a little higher.
-        if self.ivars().presence == Presence::Seen {
-            let (under, size) = (self.frame(), over.frame().size);
-            over.setFrameOrigin(NSPoint::new(
-                under.origin.x + (under.size.width - size.width) / 2.0,
-                under.origin.y + (under.size.height - size.height) * 2.0 / 3.0,
-            ));
-        }
+        over.stand_over(self);
         // SAFETY: both are windows of this application, and neither is in the
         // other yet.
         unsafe { self.addChildWindow_ordered(over, NSWindowOrderingMode::Above) };
@@ -453,6 +408,42 @@ impl RnWindow {
             WindowPresentation::Normal
         }
     }
+}
+
+/// Lays a view over all that is in `root`. What is dragged over a field of
+/// the system's is then over that, which takes nothing.
+pub(crate) fn shield_over(root: &NSView) -> Retained<NSView> {
+    let shield = NSView::initWithFrame(root.mtm().alloc(), root.bounds());
+    shield.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
+    let mut types = Vec::new();
+    dragged_types(root, &mut types);
+    shield.registerForDraggedTypes(&NSArray::from_retained_slice(&types));
+    root.addSubview(&shield);
+    shield
+}
+
+/// The keyboard went from `before` to `after` in the window `id`.
+pub(crate) fn keyboard_went(
+    id: WindowId,
+    before: Option<&NSView>,
+    after: Option<&NSView>,
+    main: MainThreadMarker,
+) {
+    for (view, focused) in [(before, false), (after, true)] {
+        if let Some(face) = view.and_then(face_of) {
+            face.set_focused(focused);
+        }
+    }
+    // What the keyboard came to is seen. (What the mouse is at is.)
+    let clicked = NSApplication::sharedApplication(main)
+        .currentEvent()
+        .is_some_and(|event| event.r#type() == NSEventType::LeftMouseDown);
+    if let Some(view) = after.filter(|_| !clicked) {
+        reveal(view);
+    }
+    post(Work::FocusChanged(id));
 }
 
 /// Adds the kinds of what can be dropped on `view`, or on what is in it.
@@ -569,6 +560,12 @@ define_class!(
         #[unsafe(method(windowDidBecomeMain:))]
         fn did_become_main(&self, _: &NSNotification) {
             // The menu bar is its own now.
+            post(Work::Own(super::Own::InFront));
+        }
+
+        #[unsafe(method(windowDidResignMain:))]
+        fn did_resign_main(&self, _: &NSNotification) {
+            // A host has its own again.
             post(Work::Own(super::Own::InFront));
         }
 

@@ -51,8 +51,8 @@ pub struct WindowRuntime<T: Toolkit> {
     pub input: InputState,
     /// What animates in it.
     pub animation: AnimationState<T>,
-    /// What the toolkit keeps for it.
-    pub state: T::WindowState,
+    /// The inspector's overlay, while it is shown.
+    pub overlay: Option<T::Overlay>,
 }
 
 impl<T: Toolkit> std::fmt::Debug for WindowRuntime<T> {
@@ -173,6 +173,7 @@ impl<T: Toolkit> Registry<T> {
                 if let Some(runtime) = self.windows.get_mut(&window) {
                     runtime.renderer.update_visible_ranges();
                 }
+                self.follow_overlay(window);
                 self.report_ranges(window)?;
             }
             Work::ClosePanicked(window) => {
@@ -340,7 +341,7 @@ impl<T: Toolkit> Registry<T> {
         if let Some(runtime) = self.windows.get(&window) {
             runtime.wake_pending.store(false, Ordering::Release);
         }
-        let inspected = T::woken(self, window);
+        let inspected = self.inspect(window);
         if self.with_application(|application| application.pump_tasks_for(window)) || inspected {
             self.render(window)?;
         }
@@ -431,7 +432,7 @@ impl<T: Toolkit> Registry<T> {
         self.report_container_sizes(window)?;
         self.after_animation_change(window);
         self.report_ranges(window)?;
-        T::rendered(self, window);
+        self.follow_overlay(window);
         rustnative_core::perf::realized();
         Ok(())
     }
@@ -489,6 +490,7 @@ impl<T: Toolkit> Registry<T> {
         }
         self.report_container_sizes(window)?;
         self.after_animation_change(window);
+        self.follow_overlay(window);
         Ok(())
     }
 
@@ -573,7 +575,7 @@ impl<T: Toolkit> Registry<T> {
             wake_pending: Arc::clone(&wake_pending),
             input: InputState::default(),
             animation: AnimationState::default(),
-            state: T::WindowState::default(),
+            overlay: None,
         };
         self.windows.insert(id, runtime);
         self.set_motion_preference(self.motion);

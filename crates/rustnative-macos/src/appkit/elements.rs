@@ -20,7 +20,6 @@ use rustnative_core::{
 };
 
 use super::view::RnView;
-use super::window::RnWindow;
 use super::{Work, accessibility, guarded, node_of, post};
 
 thread_local! {
@@ -185,9 +184,7 @@ pub(crate) trait Actor {
 
     /// Whether a window is open that is modal to its own.
     fn is_under(&self) -> bool {
-        let window = self.host().and_then(|host| host.window());
-        window
-            .is_some_and(|window| window.downcast_ref::<RnWindow>().is_some_and(RnWindow::is_under))
+        self.host().is_some_and(|host| super::is_under(&host))
     }
 
     /// Has the component do what `which` says, if it can be done.

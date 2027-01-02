@@ -16,6 +16,7 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_core_foundation::{
     CFIndex, CFRunLoop, CFRunLoopActivity, CFRunLoopObserver, kCFRunLoopCommonModes,
+    kCFRunLoopDefaultMode,
 };
 use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes, NSTimer};
 
@@ -36,6 +37,22 @@ pub fn defer(_main: MainThreadMarker, f: impl FnOnce() + 'static) {
             f();
         }
     }));
+}
+
+/// Runs `f` on the main thread once no menu, no panel, and no control that
+/// follows the mouse holds the main run loop.
+pub fn defer_to_outermost(_main: MainThreadMarker, f: impl FnOnce() + 'static) {
+    let Some(main) = CFRunLoop::main() else { return };
+    let f = Cell::new(Some(f));
+    let block: RcBlock<dyn Fn()> = RcBlock::new(move || {
+        if let Some(f) = f.take() {
+            f();
+        }
+    });
+    // SAFETY: as in `perform`, in the mode that the loop is in while nothing
+    // holds it.
+    unsafe { main.perform_block(kCFRunLoopDefaultMode.map(AsRef::as_ref), Some(&block)) };
+    main.wake_up();
 }
 
 /// [`defer`], from any thread.

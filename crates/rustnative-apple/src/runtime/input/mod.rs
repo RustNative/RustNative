@@ -235,6 +235,17 @@ impl<T: Toolkit> WindowRuntime<T> {
         toolkit.focus_node(&toolkit.focus(&self.root)?, &self.renderer.objects)
     }
 
+    /// Whether Tab begins anew as it goes on to `next` from where the
+    /// keyboard is, or has nowhere to go.
+    fn is_last_stop(&self, next: Option<NodeId>, backwards: bool) -> bool {
+        let Some(next) = next else { return true };
+        let nodes = self.renderer.snapshot.ordered_nodes();
+        let at = |id| nodes.iter().position(|node| node.id == id);
+        let now = self.focused_node().and_then(at);
+        now.zip(at(next))
+            .is_some_and(|(now, next)| if backwards { next >= now } else { next <= now })
+    }
+
     /// Notes where the keyboard is after a render.
     pub(super) fn follow_focus(&mut self) {
         let focused = self.focused_node().or(self.input.focused);
@@ -324,7 +335,28 @@ impl<T: Toolkit> Registry<T> {
             |node| renderer.objects.get(node.id).is_some_and(|it| toolkit.is_tab_stop(it, node)),
             |node| renderer.in_view(node.id),
         );
+        // A host that the tree is embedded in has more to go to.
+        if runtime.window.is_none()
+            && runtime.is_last_stop(next, backwards)
+            && toolkit.leave(&runtime.root, backwards)
+        {
+            return true;
+        }
         next.and_then(|next| renderer.objects.get(next))
+            .is_some_and(|object| toolkit.take_focus(object))
+    }
+
+    /// Gives the keyboard to the first node of `window` that Tab stops at, or
+    /// to the last one. Whether there is one.
+    pub fn tab_into(&self, window: WindowId, backwards: bool) -> bool {
+        let Some(runtime) = self.windows.get(&window) else { return false };
+        let (renderer, toolkit) = (&runtime.renderer, &self.toolkit);
+        let stops = renderer.snapshot.tab_order(
+            |node| renderer.objects.get(node.id).is_some_and(|it| toolkit.is_tab_stop(it, node)),
+            |node| renderer.in_view(node.id),
+        );
+        let stop = if backwards { stops.last() } else { stops.first() };
+        stop.and_then(|stop| renderer.objects.get(*stop))
             .is_some_and(|object| toolkit.take_focus(object))
     }
 

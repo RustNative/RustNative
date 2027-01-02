@@ -11,14 +11,14 @@ use objc2::{ClassType as _, msg_send};
 use objc2_app_kit::{
     NSAccessibility as _, NSAppearance, NSAppearanceCustomization as _, NSAppearanceNameAqua,
     NSAppearanceNameDarkAqua, NSApplication, NSApplicationDelegate, NSApplicationTerminateReply,
-    NSButton, NSEventType, NSSystemColorsDidChangeNotification, NSWindowButton,
-    NSWindowDelegate as _, NSWorkspace,
+    NSButton, NSEventType, NSSystemColorsDidChangeNotification, NSTextField, NSTextView,
+    NSWindowButton, NSWindowDelegate as _, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, NSWorkspaceDidWakeNotification,
     NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{
     NSArray, NSCurrentLocaleDidChangeNotification, NSNotification, NSNotificationCenter, NSPoint,
-    NSRect, NSSize, NSURL, ns_string,
+    NSRect, NSSize, NSString, NSURL, ns_string,
 };
 use rustnative_apple::runtime::current;
 use rustnative_core::{
@@ -303,6 +303,94 @@ fn a_window_under_a_modal_one_answers_nobody_until_that_closes() {
         assert_eq!(told.clicks.get(), 2);
         asked_to_quit(false);
         assert!(harness.finished());
+    });
+}
+
+#[test]
+fn nothing_ends_past_a_dialog_over_another_window() {
+    on_main(|main| {
+        let told = Rc::new(Told::default());
+        let mut application = draft(&told, &MemoryStateStore::new());
+        let size = Size::new(150, 90);
+        let second = Window::new("Second", size);
+        let second = application.open_window(Draft::of(&Rc::default()), second, None);
+        let dialog = Window::new("Dialog", size);
+        let dialog = application.open_window(Draft::of(&Rc::default()), dialog, Some(second));
+        // SAFETY: as above.
+        let harness = unsafe { Harness::attach(&mut application, main) };
+        for session_ends in [false, true] {
+            assert_eq!(asked_to_quit(session_ends), NSApplicationTerminateReply::TerminateCancel);
+            assert!(!harness.finished());
+        }
+        harness.window(dialog).expect("it is open").performClose(None);
+        harness.pump();
+        assert_eq!(asked_to_quit(true), NSApplicationTerminateReply::TerminateNow);
+    });
+}
+
+/// Two texts, and how often either was told to have changed.
+#[derive(Default)]
+struct Texts(Rc<RefCell<Vec<String>>>);
+
+impl Component for Texts {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self::default()
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("root", [Node::text_input("line", "a"), Node::multiline_text("lines", "a")])
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::TextChanged { value, .. } = event {
+            self.0.borrow_mut().push(value);
+        }
+    }
+}
+
+#[test]
+fn assistive_technology_writes_nothing_under_a_dialog() {
+    on_main(|main| {
+        let told = Rc::new(RefCell::default());
+        let mut application =
+            Application::new(Texts(Rc::clone(&told)), Window::new("Texts", Size::new(200, 200)));
+        let dialog = application.open_window(
+            Draft::of(&Rc::default()),
+            Window::new("Dialog", Size::new(150, 90)),
+            Some(WindowId::PRIMARY),
+        );
+        // SAFETY: as above.
+        let harness = unsafe { Harness::attach(&mut application, main) };
+        let (line, lines) =
+            (harness.native::<NSTextField>("line"), harness.native::<NSTextView>("lines"));
+        let write = |words: &str| {
+            let words = NSString::from_str(words);
+            // SAFETY: a string, as the value of a text.
+            unsafe {
+                lines.setAccessibilityValue(Some(&words));
+                let cell = line.cell().expect("its cell");
+                let () = msg_send![
+                    &cell,
+                    accessibilitySetValue: &*words,
+                    forAttribute: ns_string!("AXValue")
+                ];
+            }
+            harness.pump();
+        };
+        write("under");
+        assert_eq!(
+            (line.stringValue().to_string(), lines.string().to_string()),
+            ("a".into(), "a".into())
+        );
+        assert!(told.borrow().is_empty());
+        harness.window(dialog).expect("it is open").performClose(None);
+        harness.pump();
+        write("after");
+        assert_eq!(*told.borrow(), ["after", "after"]);
     });
 }
 

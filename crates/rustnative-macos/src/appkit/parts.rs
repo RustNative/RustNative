@@ -286,6 +286,11 @@ macro_rules! fields {
                 // tells nobody.
                 #[unsafe(method(accessibilitySetValue:forAttribute:))]
                 fn set_value(&self, value: Option<&AnyObject>, attribute: &NSString) {
+                    // SAFETY: read on the main thread, where the view lives.
+                    let view = unsafe { self.controlView() };
+                    if view.is_some_and(|view| super::is_under(&view)) {
+                        return;
+                    }
                     let before = self.stringValue();
                     // SAFETY: the superclass's own method, given its own
                     // arguments.
@@ -371,14 +376,20 @@ define_class!(
     pub(crate) struct RnText;
 
     impl RnText {
-        // As of a field's cell.
+        // (Unlike a field's cell, it says itself that the text changed.)
         #[unsafe(method(setAccessibilityValue:))]
         fn set_accessibility_value(&self, value: Option<&AnyObject>) {
-            let before = self.string().to_string();
-            // SAFETY: the superclass's own method, given its own argument.
-            let () = unsafe { msg_send![super(self), setAccessibilityValue: value] };
-            if self.string().to_string() != before {
-                self.didChangeText();
+            if !super::is_under(self) {
+                // SAFETY: the superclass's own method, given its own argument.
+                unsafe { msg_send![super(self), setAccessibilityValue: value] }
+            }
+        }
+
+        #[unsafe(method(setAccessibilitySelectedText:))]
+        fn set_accessibility_selected_text(&self, text: Option<&NSString>) {
+            if !super::is_under(self) {
+                // SAFETY: the superclass's own method, given its own argument.
+                unsafe { msg_send![super(self), setAccessibilitySelectedText: text] }
             }
         }
     }

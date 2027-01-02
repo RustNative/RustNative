@@ -20,7 +20,9 @@ mod accessibility;
 mod animation;
 mod backend;
 mod context;
+mod guest;
 mod input;
+mod inspect;
 mod objects;
 mod registry;
 mod renderer;
@@ -33,10 +35,12 @@ pub use backend::{
     Backend, Call, Flow, Running, Work, answer, current, guarded, post, post_later, quit_later,
 };
 pub use context::HostRef;
+pub use guest::Guest;
 pub use input::{
     InputState, Pointer, Press, Sample, Scrolled, Stroke, down, draws_text, held_after, press,
     release, takes_text,
 };
+pub use inspect::{Described, Inspected, Tables};
 pub use objects::Objects;
 pub use registry::{Registry, WindowRuntime, WindowSpec};
 pub use renderer::{Renderer, is_radio, overflow_of, scrolls};

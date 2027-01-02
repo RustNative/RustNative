@@ -26,6 +26,8 @@
 )]
 
 // The screens of the examples that are binaries alone.
+#[path = "../../../examples/adoption-appkit/src/screens.rs"]
+mod adoption_appkit;
 #[path = "../../../examples/adoption-foreign/src/screens.rs"]
 mod adoption_foreign;
 #[path = "../../../examples/adoption-gtk/src/screens.rs"]
@@ -404,6 +406,7 @@ fn every_window_of_hello_label_can_be_announced() {
 #[test]
 fn the_small_examples_can_be_announced() {
     root::<adoption_android::Counter>("adoption-android", ());
+    root::<adoption_appkit::Planner>("adoption-appkit", ());
     root::<adoption_foreign::Planner>("adoption-foreign", ());
     root::<adoption_gtk::Planner>("adoption-gtk", ());
     root::<counter::CounterModel>("adoption-library", 0);

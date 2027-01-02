@@ -1,5 +1,7 @@
 //! What a person does, as the window hears it before its views.
 
+use std::cell::{Cell, RefCell};
+
 use objc2::rc::Retained;
 use objc2_app_kit::{
     NSControl, NSEvent, NSEventModifierFlags, NSEventPhase, NSEventSubtype, NSEventType,
@@ -7,13 +9,59 @@ use objc2_app_kit::{
 };
 use objc2_foundation::NSPoint;
 use rustnative_apple::runtime::{self, Pointer, Press, Sample, Scrolled};
-use rustnative_core::{GesturePhase, KeyModifiers, PointerButton, PointerKind, PointerPhase};
+use rustnative_core::{
+    GesturePhase, KeyModifiers, PointerButton, PointerKind, PointerPhase, WindowId,
+};
 
 use super::keys;
 use super::parts::{changes, held_date, says_held};
 use super::view::RnView;
-use super::window::RnWindow;
 use super::{AppKit, answer};
+
+/// Where events are for one window of the application: the system's window,
+/// which may be a host's, and the part of it that is the application's.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Seat<'a> {
+    pub(crate) id: WindowId,
+    pub(crate) window: &'a NSWindow,
+    pub(crate) root: &'a NSView,
+    pub(crate) memory: &'a Memory,
+}
+
+/// What is remembered from one event to the next.
+#[derive(Debug, Default)]
+pub(crate) struct Memory {
+    /// When the key was pressed that was heard as a shortcut: the same event
+    /// may come again, as a key that is none.
+    heard: Cell<f64>,
+    /// Whether the press of the mouse that goes on only brings the window
+    /// forward.
+    raises: Cell<bool>,
+    /// What looks pressed while the mouse is.
+    pressed: RefCell<Vec<Retained<RnView>>>,
+}
+
+impl Memory {
+    /// Whether `event`, a key that is pressed, was heard already.
+    fn has_heard(&self, event: &NSEvent) -> bool {
+        self.heard.get().to_bits() == event.timestamp().to_bits()
+    }
+
+    /// Has `faces` look pressed, and nothing else.
+    pub(crate) fn set_pressed(&self, faces: Vec<Retained<RnView>>) {
+        for face in &faces {
+            face.set_pressed(true);
+        }
+        let mut before = self.pressed.replace(Vec::new());
+        before.retain(|face| {
+            !faces.iter().any(|now| Retained::as_ptr(now) == Retained::as_ptr(face))
+        });
+        self.pressed.replace(faces);
+        for face in before {
+            face.set_pressed(false);
+        }
+    }
+}
 
 /// The modifiers of a portable event.
 pub(crate) fn modifiers(flags: NSEventModifierFlags) -> KeyModifiers {
@@ -38,17 +86,17 @@ fn drawn_text(window: &NSWindow) -> Option<Retained<RnView>> {
 }
 
 /// Hears a key that is pressed. Whether it is used up.
-fn key_down(window: &RnWindow, event: &NSEvent) -> bool {
-    let id = window.id();
-    if window.has_heard(event) {
+fn key_down(seat: Seat<'_>, event: &NSEvent) -> bool {
+    let id = seat.id;
+    if seat.memory.has_heard(event) {
         return false;
     }
     if !event.isARepeat() {
         runtime::down::<AppKit>(id, u32::from(event.keyCode()));
     }
-    let Some(text) = drawn_text(window) else {
-        return !composes(window)
-            && (runtime::press::<AppKit>(id, press(event)) || holds_key_back(window, event));
+    let Some(text) = drawn_text(seat.window) else {
+        return !composes(seat.window)
+            && (runtime::press::<AppKit>(id, press(event)) || holds_key_back(seat, event));
     };
     let KeyModifiers { ctrl, alt, meta, .. } = modifiers(event.modifierFlags());
     if (ctrl || alt || meta) && !text.composes() {
@@ -63,64 +111,64 @@ fn key_down(window: &RnWindow, event: &NSEvent) -> bool {
 }
 
 /// Hears `event`. Whether it is used up.
-pub(crate) fn heard(window: &RnWindow, event: &NSEvent) -> bool {
-    let id = window.id();
+pub(crate) fn heard(seat: Seat<'_>, event: &NSEvent) -> bool {
+    let id = seat.id;
     match event.r#type() {
-        NSEventType::KeyDown => key_down(window, event) || super::menu::edits(window, event),
+        NSEventType::KeyDown => key_down(seat, event) || super::menu::edits(seat.window, event),
         NSEventType::KeyUp => {
             let (key, held) = (keys::key_of(event), modifiers(event.modifierFlags()));
             runtime::release::<AppKit>(id, u32::from(event.keyCode()), key, held);
             false
         }
         _ => {
-            if only_raises(window, event) {
+            if only_raises(seat, event) {
                 return false;
             }
-            show_pressed(window, event);
-            pointer_of(window, event)
+            show_pressed(seat, event);
+            pointer_of(seat.root, event)
                 .and_then(|pointer| answer(id, |registry| registry.pointer(id, pointer)))
                 .unwrap_or(false)
-                || holds_mouse_back(window, event)
+                || holds_mouse_back(seat, event)
         }
     }
 }
 
 /// Whether `event` would change a date that is read-only.
-fn holds_key_back(window: &RnWindow, event: &NSEvent) -> bool {
-    let focus = super::focus::Focus::of(window).map(|focus| focus.view);
+fn holds_key_back(seat: Seat<'_>, event: &NSEvent) -> bool {
+    let focus = super::focus::Focus::of(seat.window).map(|focus| focus.view);
     changes(event.keyCode()) && focus.is_some_and(|view| held_date(&view).is_some())
 }
 
 /// The view that `event` of the mouse is at.
-fn view_at(window: &RnWindow, event: &NSEvent) -> Option<Retained<NSView>> {
-    let root = window.contentView()?;
-    let around = super::parent_of(&root)?;
+pub(crate) fn view_at(root: &NSView, event: &NSEvent) -> Option<Retained<NSView>> {
+    let around = super::parent_of(root)?;
     root.hitTest(around.convertPoint_fromView(event.locationInWindow(), None))
 }
 
 /// Whether `event` is of a press that does nothing but bring the window
 /// forward, as the first one in a window behind another does, unless the
 /// control that it is on takes it.
-fn only_raises(window: &RnWindow, event: &NSEvent) -> bool {
+fn only_raises(seat: Seat<'_>, event: &NSEvent) -> bool {
     match event.r#type() {
         NSEventType::LeftMouseDown => {
-            let raises = !window.isKeyWindow()
-                && !view_at(window, event).is_some_and(|view| view.acceptsFirstMouse(Some(event)));
-            window.set_raises(raises);
+            let raises = !seat.window.isKeyWindow()
+                && !view_at(seat.root, event)
+                    .is_some_and(|view| view.acceptsFirstMouse(Some(event)));
+            seat.memory.raises.set(raises);
             raises
         }
-        NSEventType::LeftMouseUp => window.set_raises(false),
-        NSEventType::LeftMouseDragged => window.raises(),
+        NSEventType::LeftMouseUp => seat.memory.raises.replace(false),
+        NSEventType::LeftMouseDragged => seat.memory.raises.get(),
         _ => false,
     }
 }
 
 /// Has what the mouse is pressed on look so, with all that it is in, until it
 /// is let go.
-fn show_pressed(window: &RnWindow, event: &NSEvent) {
+fn show_pressed(seat: Seat<'_>, event: &NSEvent) {
     let faces = match event.r#type() {
         NSEventType::LeftMouseDown => {
-            let mut at = view_at(window, event).filter(|view| {
+            let mut at = view_at(seat.root, event).filter(|view| {
                 // One that is read-only is not pressed.
                 !view.downcast_ref::<NSControl>().is_some_and(says_held)
             });
@@ -135,18 +183,18 @@ fn show_pressed(window: &RnWindow, event: &NSEvent) {
         NSEventType::LeftMouseUp | NSEventType::MouseMoved => Vec::new(),
         _ => return,
     };
-    window.set_pressed(faces);
+    seat.memory.set_pressed(faces);
 }
 
 /// As [`holds_key_back`] of a press of the mouse, which gives the date the
 /// keyboard.
-fn holds_mouse_back(window: &RnWindow, event: &NSEvent) -> bool {
+fn holds_mouse_back(seat: Seat<'_>, event: &NSEvent) -> bool {
     if event.r#type() != NSEventType::LeftMouseDown {
         return false;
     }
-    let date = view_at(window, event).and_then(|view| held_date(&view));
+    let date = view_at(seat.root, event).and_then(|view| held_date(&view));
     date.is_some_and(|date| {
-        window.makeFirstResponder(Some(&date));
+        seat.window.makeFirstResponder(Some(&date));
         true
     })
 }
@@ -164,21 +212,20 @@ fn press(event: &NSEvent) -> Press {
 
 /// A key with Command, before the menu bar hears it. Whether it was the
 /// application's own.
-pub(crate) fn shortcut(window: &RnWindow, event: &NSEvent) -> bool {
+pub(crate) fn shortcut(seat: Seat<'_>, event: &NSEvent) -> bool {
     if event.r#type() != NSEventType::KeyDown
         || !modifiers(event.modifierFlags()).meta
-        || composes(window)
-        || window.has_heard(event)
+        || composes(seat.window)
+        || seat.memory.has_heard(event)
     {
         return false;
     }
-    window.hears(event);
-    runtime::press::<AppKit>(window.id(), press(event))
+    seat.memory.heard.set(event.timestamp());
+    runtime::press::<AppKit>(seat.id, press(event))
 }
 
 /// `event` as what the pointer did, if it is the pointer's.
-fn pointer_of(window: &RnWindow, event: &NSEvent) -> Option<Pointer> {
-    let root = window.contentView()?;
+fn pointer_of(root: &NSView, event: &NSEvent) -> Option<Pointer> {
     let NSPoint { x, y } = root.convertPoint_fromView(event.locationInWindow(), None);
     let (phase, button) = match event.r#type() {
         NSEventType::LeftMouseDown => (PointerPhase::Down, Some(PointerButton::Primary)),

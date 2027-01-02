@@ -39,7 +39,7 @@ let_ignore = 24
 raw_catch = 2
 
 [crates."rustnative-apple"]
-unsafe = 122
+unsafe = 126
 allow = 5
 allow_bare = 0
 expect_attr = 0
@@ -193,8 +193,8 @@ let_ignore = 45
 raw_catch = 0
 
 [crates."rustnative-macos"]
-unsafe = 314
-allow = 19
+unsafe = 353
+allow = 20
 allow_bare = 0
 expect_attr = 0
 unwrap = 0
@@ -370,6 +370,17 @@ raw_catch = 0
 
 [examples."adoption-android"]
 unsafe = 0
+allow = 0
+allow_bare = 0
+expect_attr = 0
+unwrap = 0
+expect = 0
+panic = 0
+let_ignore = 0
+raw_catch = 0
+
+[examples."adoption-appkit"]
+unsafe = 5
 allow = 0
 allow_bare = 0
 expect_attr = 0

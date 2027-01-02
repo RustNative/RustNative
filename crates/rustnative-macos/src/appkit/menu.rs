@@ -23,7 +23,7 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventModifierFlags,
-    NSMenu, NSMenuItem, NSRunningApplication,
+    NSMenu, NSMenuItem, NSRunningApplication, NSWindow,
 };
 use objc2_foundation::{NSBundle, NSString, ns_string};
 use rustnative_apple::runtime::Registry;
@@ -133,8 +133,6 @@ struct Entry {
 pub(crate) struct Ivars {
     window: Cell<WindowId>,
     entries: RefCell<Vec<Entry>>,
-    /// The item that quits, unless the application's own stands for it.
-    quit: RefCell<Option<Retained<NSMenuItem>>>,
 }
 
 define_class!(
@@ -210,11 +208,8 @@ impl Target {
     }
 
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(Ivars {
-            window: Cell::new(WindowId::PRIMARY),
-            entries: RefCell::default(),
-            quit: RefCell::default(),
-        });
+        let this = Self::alloc(mtm)
+            .set_ivars(Ivars { window: Cell::new(WindowId::PRIMARY), entries: RefCell::default() });
         // SAFETY: the superclass's own initializer.
         unsafe { msg_send![super(this), init] }
     }
@@ -328,15 +323,23 @@ struct Shown {
 pub(crate) struct Menus {
     shown: RefCell<Option<Shown>>,
     target: RefCell<Option<Retained<Target>>>,
+    /// What was there before, of a program that the application is in.
+    before: RefCell<Option<Before>>,
+}
+
+/// The menus of a program, and which of them the system adds to.
+#[derive(Debug)]
+struct Before {
+    bar: Option<Retained<NSMenu>>,
+    windows: Option<Retained<NSMenu>>,
+    help: Option<Retained<NSMenu>>,
 }
 
 impl Menus {
     /// Has the menu bar show what the window in front declares, and every
     /// item that is bound to a command follow that.
     pub(crate) fn follow(&self, registry: &Registry<AppKit>) {
-        let primary = registry.windows.get(&WindowId::PRIMARY);
-        // (A host that the application is embedded in has menus of its own.)
-        if primary.is_none_or(|primary| primary.window.is_none()) {
+        if !registry.windows.contains_key(&WindowId::PRIMARY) {
             return;
         }
         let front = registry.windows.values().find_map(|runtime| {
@@ -349,13 +352,16 @@ impl Menus {
             })
         };
         let own = front.and_then(|id| Some((id, bar_of(id)?)));
+        let guest = registry.toolkit().is_guest();
         let (window, bar) = match own {
             Some((id, bar)) => (id, Some(bar)),
+            // The program that it is in has menus of its own.
+            None if guest => return self.release(registry.toolkit().main),
             None => (WindowId::PRIMARY, bar_of(WindowId::PRIMARY)),
         };
         let next = Shown { window, bar };
         if self.shown.borrow().as_ref() != Some(&next) {
-            self.show(&next, registry.toolkit().main);
+            self.show(&next, guest, registry.toolkit().main);
             self.shown.replace(Some(next));
         }
         self.refresh(registry, window);
@@ -363,20 +369,34 @@ impl Menus {
 
     /// Takes the application's menus down.
     pub(crate) fn release(&self, mtm: MainThreadMarker) {
-        if self.shown.take().is_some() {
-            NSApplication::sharedApplication(mtm).setMainMenu(None);
-        }
         self.target.take();
+        if self.shown.take().is_none() {
+            return;
+        }
+        let native = NSApplication::sharedApplication(mtm);
+        let before = self.before.take();
+        // (Whoever put up another since then has theirs.)
+        if native.mainMenu().is_some_and(|bar| bar.isKindOfClass(Bar::class())) {
+            let Before { bar, windows, help } =
+                before.unwrap_or(Before { bar: None, windows: None, help: None });
+            native.setMainMenu(bar.as_deref());
+            native.setWindowsMenu(windows.as_deref());
+            native.setHelpMenu(help.as_deref());
+        }
     }
 
-    fn show(&self, shown: &Shown, mtm: MainThreadMarker) {
+    fn show(&self, shown: &Shown, guest: bool, mtm: MainThreadMarker) {
         let native = NSApplication::sharedApplication(mtm);
+        if guest && self.before.borrow().is_none() {
+            let (windows, help) = (native.windowsMenu(), native.helpMenu());
+            self.before.replace(Some(Before { bar: native.mainMenu(), windows, help }));
+        }
         let target = Target::new(mtm);
         target.ivars().window.set(shown.window);
         let items = shown.bar.as_ref().map_or(&[][..], MenuBar::items);
 
         let main = Bar::new(&target);
-        main.addItem(&application_menu(items, &target, &native));
+        main.addItem(&application_menu(items, &target, &native, guest));
         let has = |english| items.iter().any(|item| is_titled(item.label(), english));
         let (has_edit, has_window) = (has("Edit"), has("Window"));
         let (mut usual, mut windows) =
@@ -421,12 +441,6 @@ impl Menus {
         let Some(runtime) = registry.windows.get(&window) else { return };
         let answers = runtime.window.as_ref().is_some_and(|window| !window.window.is_under());
         let focused = runtime.input.focused;
-        if let Some(quit) = &*target.ivars().quit.borrow() {
-            // It asks the primary window to close.
-            let primary = registry.windows.get(&WindowId::PRIMARY);
-            let window = primary.and_then(|primary| primary.window.as_ref());
-            quit.setEnabled(window.is_none_or(|window| !window.window.is_under()));
-        }
         for entry in target.ivars().entries.borrow().iter() {
             let mut enabled = entry.enabled && answers;
             if let Some(command) = entry.command {
@@ -573,6 +587,7 @@ fn application_menu(
     items: &[MenuItem],
     target: &Target,
     native: &NSApplication,
+    guest: bool,
 ) -> Retained<NSMenuItem> {
     let mtm = target.mtm();
     let name = application_name();
@@ -601,17 +616,19 @@ fn application_menu(
         add(&settings);
         line();
     }
-    add(&services_item(native));
-    line();
+    // (There is one menu of services, and it stays with the host.)
+    if !guest {
+        add(&services_item(native));
+        line();
+    }
     add(&titled_item(&named("Hide %@"), Some(sel!(hide:)), "h", COMMAND, mtm));
     let others = COMMAND | NSEventModifierFlags::Option;
     add(&system_item("Hide Others", Some(sel!(hideOtherApplications:)), "h", others, mtm));
     add(&system_item("Show All", Some(sel!(unhideAllApplications:)), "", none, mtm));
     line();
     let quit = titled_item(&named("Quit %@"), Some(sel!(terminate:)), "q", COMMAND, mtm);
-    if !own(&quit, MenuRole::Quit) {
-        target.ivars().quit.replace(Some(quit.clone()));
-    }
+    // (Under a dialog it can be chosen still, and shows the person that.)
+    let _has_its_own = own(&quit, MenuRole::Quit);
     add(&quit);
     item
 }
@@ -619,7 +636,7 @@ fn application_menu(
 /// Does what the Edit menu's shortcut `event` does, where no menu did: the
 /// application has an Edit menu of its own, which says nothing of a field's
 /// text. Whether anybody did it.
-pub(crate) fn edits(window: &RnWindow, event: &NSEvent) -> bool {
+pub(crate) fn edits(window: &NSWindow, event: &NSEvent) -> bool {
     let held = super::events::modifiers(event.modifierFlags());
     let KeyModifiers { shift, ctrl: false, alt: false, meta: true } = held else { return false };
     let action = match (super::keys::key_of(event), shift) {

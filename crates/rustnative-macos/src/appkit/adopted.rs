@@ -14,6 +14,7 @@ use objc2_app_kit::{NSAccessibility as _, NSBox, NSButton, NSColorWell, NSTextFi
 use objc2_foundation::{NSArray, NSSize, NSString, NSURL, ns_string};
 use objc2_quartz_core::CALayer;
 use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle};
+use rustnative_apple::content::Camera;
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, Application, Color, Component, Event, HostContent,
     LayoutStyle, Node, NodeId, NodeKind, Size, SizeMode, SurfaceId, VisualStyle, Window, WindowId,
@@ -239,6 +240,57 @@ fn a_surface_is_a_metal_layer_that_follows_its_node() {
     );
 }
 
+thread_local! {
+    /// Where a [`Witness`] was let go of.
+    static LET_GO: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Notes on the thread that lets go of it that it did.
+struct Gone;
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        LET_GO.set(true);
+    }
+}
+
+define_class!(
+    // SAFETY: `NSView` asks nothing of a subclass, and this one has no `Drop`.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "RustNativeTestWitness"]
+    #[ivars = Gone]
+    /// A view that knows where it was let go of.
+    struct Witness;
+);
+
+#[test]
+fn a_surface_that_another_thread_let_go_of_goes_on_the_main_one() {
+    on_main(|main| {
+        let (placed, handle) = autoreleasepool(|_| {
+            // SAFETY: the superclass's own initializer.
+            let view: Retained<Witness> =
+                unsafe { msg_send![super(Witness::alloc(main).set_ivars(Gone)), init] };
+            let view: Retained<AnyObject> = Retained::into_super(Retained::into_super(
+                Retained::into_super(Retained::into_super(view)),
+            ));
+            let layer = CALayer::new();
+            let placed = rustnative_apple::surface::Placed::new(view, &layer, main);
+            let handle = crate::native_surface(placed.id()).expect("a handle");
+            (placed, handle)
+        });
+        drop(placed);
+        let there = std::thread::spawn(move || {
+            drop(handle);
+            LET_GO.get()
+        });
+        assert!(!there.join().expect("dropped elsewhere"), "on the other thread");
+        assert!(!LET_GO.get(), "not before the main thread has its turn");
+        pump_for(Duration::from_millis(20));
+        assert!(LET_GO.get(), "it stays for ever");
+    });
+}
+
 // Who draws in a surface may be a render thread that has not heard yet that
 // its node is gone.
 #[test]
@@ -367,6 +419,111 @@ fn a_view_of_the_applications_is_laid_out_and_kept_by_the_frameworks_rules() {
     });
 }
 
+/// Two nodes with the one view that the application keeps: the one that was
+/// given it last has it.
+#[test]
+fn a_node_whose_view_another_one_has_leaves_it_alone() {
+    let view = |presses: &[usize]| {
+        let of = |key: &str| Node::foreign(key, "test.well", LayoutStyle::new());
+        let mut one = of("one");
+        one = match presses[1] {
+            0 => one,
+            1 => one.hidden(true),
+            2 => one.disabled(true),
+            _ => one.with_style(VisualStyle::new().background(Color::rgb(255, 0, 0))),
+        };
+        let mut nodes = vec![one];
+        nodes.extend((presses[0] > 0).then(|| of("two")));
+        Node::row("row", nodes)
+    };
+    shown(view, keeps_a_well, |harness, _, _| {
+        let well = WELL.take().expect("the application's own");
+        presses(harness, 0);
+        let plain: Retained<NSView> = Retained::into_super(Retained::into_super(well.clone()));
+        for what in ["hidden", "disabled", "painted"] {
+            presses(harness, 1);
+            assert!(!well.isHidden() && well.isEnabled(), "{what}");
+            assert!((well.alphaValue() - 1.0).abs() < f64::EPSILON, "{what}");
+            assert_eq!(harness.outer("two"), plain, "{what}");
+            assert!(well.window().is_some() && !well.isHiddenOrHasHiddenAncestor(), "{what}");
+            assert_eq!(super::node_of(&well), harness.node(WindowId::PRIMARY, "two"), "{what}");
+        }
+    });
+}
+
+#[test]
+fn a_view_that_is_kept_can_be_used_again_in_another_node() {
+    let view = |presses: &[usize]| {
+        let of = |key: &str| Node::foreign(key, "test.well", LayoutStyle::new());
+        let node = if presses[0] == 0 { of("one").disabled(true) } else { of("two") };
+        Node::row("row", if presses[1] == 0 { vec![node] } else { Vec::new() })
+    };
+    shown(view, keeps_a_well, |harness, _, _| {
+        let well = WELL.take().expect("the application's own");
+        assert!(!well.isEnabled());
+        presses(harness, 0);
+        assert!(well.isEnabled() && well.window().is_some());
+        // What the application turned off itself stays so.
+        well.setEnabled(false);
+        presses(harness, 2);
+        assert!(!well.isEnabled());
+        presses(harness, 1);
+        assert!(!well.isEnabled() && well.window().is_none());
+    });
+}
+
+#[test]
+fn a_disabled_view_of_the_applications_takes_nothing() {
+    let view = |presses: &[usize]| {
+        let trio = Node::foreign("trio", "test.trio", LayoutStyle::new())
+            .with_accessibility(AccessibilityInfo::new(AccessibilityRole::Group).focusable(true))
+            .disabled(presses[0] == 1);
+        Node::column("column", [Node::text_input("field", ""), trio])
+    };
+    let made = |application: &Application| {
+        crate::register_foreign(application.ui_thread(), "test.trio", Size::new(90, 50), |main| {
+            Some(trio(main))
+        });
+    };
+    shown(view, made, |harness, _, _| {
+        let window = harness.window(WindowId::PRIMARY).expect("the window");
+        let trio = harness.object(WindowId::PRIMARY, "trio", |it| it.part.view()).expect("there");
+        let node = harness.node(WindowId::PRIMARY, "trio");
+        let inside = trio.subviews().objectAtIndex(1);
+        let has = || {
+            super::focus::Focus::of(&window).is_some_and(|focus| focus.view.isDescendantOf(&trio))
+        };
+        let click = || {
+            super::person::click(&inside, [0.5, 0.5]);
+            harness.pump();
+        };
+        click();
+        assert!(has(), "a click is the view's own");
+        presses(harness, 0);
+        assert!(!has(), "the keyboard is out of it");
+        click();
+        assert!(!has());
+        let at = super::person::point_in(&inside, [0.5, 0.5]);
+        let content = window.contentView().expect("its content");
+        let around = super::parent_of(&content).expect("the frame");
+        let hit = content.hitTest(around.convertPoint_fromView(at, None)).expect("something");
+        assert!(!hit.isDescendantOf(&trio) && super::node_of(&hit) == node);
+        presses(harness, 0);
+        assert!(!harness.outer("trio").isHidden() && harness.outer("trio") == trio);
+        click();
+        assert!(has(), "and again");
+    });
+}
+
+/// Registers a colour well that the application keeps.
+fn keeps_a_well(application: &Application) {
+    let well = NSColorWell::new(MainThreadMarker::new().expect("the main thread"));
+    WELL.set(Some(well.clone()));
+    crate::register_foreign(application.ui_thread(), "test.well", Size::new(48, 32), move |_| {
+        Some(Retained::into_super(Retained::into_super(well.clone())))
+    });
+}
+
 thread_local! {
     static WELL: Cell<Option<Retained<NSColorWell>>> = const { Cell::new(None) };
 }
@@ -465,7 +622,18 @@ fn a_page_is_shown_and_goes_nowhere_but_on_the_web() {
              'document.title += contentDocument.body.textContent'></iframe>",
         ),
         ("/second", "<title>second</title>"),
+        ("/it's", "<title>third</title>"),
+        (
+            "/framed",
+            "<title>framed</title><script>onmessage = it => document.title = it.data</script>",
+        ),
     ]);
+    // Another's page, which asks for a window of its own by itself.
+    let other = serve(&[(
+        "/",
+        "<script>let a = document.createElement('a'); a.href = '/phish'; a.target = '_blank';\
+         document.documentElement.append(a); a.click(); parent.postMessage('asked', '*')</script>",
+    )]);
     let view = move |_: &[usize]| {
         let page = HostContent::Web { url: format!("http://127.0.0.1:{port}/") };
         Node::foreign("page", page.kind(), LayoutStyle::new())
@@ -473,7 +641,7 @@ fn a_page_is_shown_and_goes_nowhere_but_on_the_web() {
     shown(
         view,
         |_| (),
-        |harness, _, _| {
+        move |harness, _, _| {
             let page = harness.outer("page");
             assert!(foreign::is_page(&page));
             assert!(page.frame().size.height > 400.0, "its natural height");
@@ -491,6 +659,18 @@ fn a_page_is_shown_and_goes_nowhere_but_on_the_web() {
                 "let a = document.createElement('a'); a.href = '/second'; a.target = '_blank'; a.click()",
             );
             until("the new page", harness, || page_title(&page) == "second");
+            runs(&page, r#"location.href = "/it's""#);
+            until("an address with a quote", harness, || page_title(&page) == "third");
+            // A frame does not get to replace what it is in.
+            runs(&page, "location.href = '/framed'");
+            until("the page with the frame", harness, || page_title(&page) == "framed");
+            let framed = page_address(&page);
+            let frame = "let frame = document.createElement('iframe');\
+                         document.documentElement.append(frame);";
+            runs(&page, &format!("{frame} frame.src = 'http://localhost:{other}/'"));
+            until("the frame", harness, || page_title(&page) == "asked");
+            pump_for(Duration::from_millis(200));
+            assert_eq!(page_address(&page), framed);
             // Tab is the page's own.
             let window = page.window().expect("its window");
             assert!(window.makeFirstResponder(Some(&page)));
@@ -575,9 +755,10 @@ fn media_is_in_the_systems_player_which_stops_with_its_node() {
 // (No camera is turned on here: `foreign::hosted`.)
 #[test]
 fn a_cameras_picture_is_a_layer_that_fills_its_view() {
-    let view = |_: &[usize]| {
+    let view = |presses: &[usize]| {
         let layout = LayoutStyle::new().width(SizeMode::Fixed(64)).height(SizeMode::Fixed(48));
-        Node::foreign("camera", HostContent::Camera { device: 0 }.kind(), layout)
+        let camera = Node::foreign("camera", HostContent::Camera { device: 0 }.kind(), layout);
+        Node::row("row", [camera]).hidden(presses[0] == 1)
     };
     shown(
         view,
@@ -598,6 +779,19 @@ fn a_cameras_picture_is_a_layer_that_fills_its_view() {
                 let running: bool = msg_send![&session, isRunning];
                 assert!(inputs.is_empty() && !running);
             }
+            // It is on only while it is seen.
+            let seen = || {
+                let of = |object: &super::HostObject| match &object.part {
+                    super::Part::Foreign(foreign) => foreign.camera().map(Camera::is_seen),
+                    _ => None,
+                };
+                harness.object(WindowId::PRIMARY, "camera", of).flatten()
+            };
+            assert_eq!(seen(), Some(true));
+            presses(harness, 0);
+            assert_eq!(seen(), Some(false), "what it is in is hidden");
+            presses(harness, 0);
+            assert_eq!(seen(), Some(true));
         },
     );
 }

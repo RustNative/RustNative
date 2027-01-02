@@ -45,6 +45,56 @@ impl MacosPlatform {
     pub fn app_id(&self) -> Option<&str> {
         self.app_id.as_deref()
     }
+
+    /// Runs `application` under a loop that is not the framework's: its
+    /// windows come up, and `run` is lent the guest while the host's own
+    /// `AppKit` loop runs in it. See [`ExternalLoop`](crate::ExternalLoop).
+    ///
+    /// ```no_run
+    /// # // (Not run: see `Cargo.toml`, `doctest`.)
+    /// MacosPlatform::new().with_external(&mut application, |guest| {
+    ///     // The host's `NSApplication::run`, or its own turns of the run
+    ///     // loop, until `guest.finished()`.
+    /// })?;
+    /// ```
+    ///
+    /// The guest cannot be returned, stored, or leaked past the borrow of
+    /// `application` (`tests/ui`).
+    ///
+    /// # Errors
+    ///
+    /// This is not the main thread, another application already runs on it, or
+    /// the first windows could not be realized. After `run`: a component
+    /// panicked as it heard of the end ([`Error::ComponentPanicked`]), where
+    /// nothing had failed before and `run` had not closed the application
+    /// itself.
+    #[cfg(target_os = "macos")]
+    pub fn with_external<'a, R>(
+        &self,
+        application: &'a mut Application,
+        run: impl FnOnce(&mut crate::ExternalLoop<'a>) -> R,
+    ) -> Result<R, Error> {
+        application.set_environment(&rustnative_core::keys::CAPABILITIES, self.capabilities());
+        crate::appkit::embed::ExternalLoop::run(application, run)
+    }
+
+    /// Realizes `application`'s primary window as a view and lends it to
+    /// `run`, in which the host places it among its own views and runs its own
+    /// loop. See [`EmbeddedRoot`](crate::EmbeddedRoot). The view is released,
+    /// and nothing of the host's, when `run` returns or unwinds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::with_external`].
+    #[cfg(target_os = "macos")]
+    pub fn embed<'a, R>(
+        &self,
+        application: &'a mut Application,
+        run: impl FnOnce(&mut crate::EmbeddedRoot<'a>) -> R,
+    ) -> Result<R, Error> {
+        application.set_environment(&rustnative_core::keys::CAPABILITIES, self.capabilities());
+        crate::appkit::embed::EmbeddedRoot::run(application, run)
+    }
 }
 
 impl Platform for MacosPlatform {

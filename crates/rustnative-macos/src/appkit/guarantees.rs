@@ -243,7 +243,7 @@ impl Mac<'_> {
                 let window = self.window();
                 let at = person::point_in(&arrows, [0.5, 0.75]);
                 let press = person::mouse(&window, NSEventType::LeftMouseDown, at);
-                if !super::events::heard(&window, &press) {
+                if !window.seated(|seat| super::events::heard(seat, &press)) {
                     // SAFETY: nobody reads the sender.
                     unsafe { arrows.performClick(None) };
                 }

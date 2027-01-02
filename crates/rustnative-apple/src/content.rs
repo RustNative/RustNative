@@ -41,11 +41,20 @@ pub const fn preferred_size(content: &HostContent) -> Size {
     }
 }
 
-/// Whether `address` is one of the web.
-fn is_web(address: &str) -> bool {
-    let web = |scheme: &str| ["http", "https"].iter().any(|it| scheme.eq_ignore_ascii_case(it));
-    address.split_once(':').is_some_and(|(scheme, _)| web(scheme))
-        && UrlPolicy::standard().check(address).is_ok()
+/// Whether `url` is at a host of the web.
+fn is_web(url: &NSURL) -> bool {
+    let scheme = url.scheme().map(|scheme| scheme.to_string());
+    let web = |scheme: String| ["http", "https"].iter().any(|it| scheme.eq_ignore_ascii_case(it));
+    scheme.is_some_and(web) && url.host().is_some_and(|host| !host.is_empty())
+}
+
+/// `address`, which the application gives, as one of the web.
+fn web_url(address: &str) -> Option<Retained<NSURL>> {
+    // The policy is for what a program of the system reads, where a quote may
+    // end an address. To a web server this one is the same as its escape.
+    let address = address.replace('\'', "%27");
+    UrlPolicy::standard().check(&address).ok()?;
+    NSURL::URLWithString(&NSString::from_str(&address)).filter(|url| is_web(url))
 }
 
 fn class(framework: &str, name: &CStr) -> Result<&'static AnyClass, NoView> {
@@ -63,10 +72,10 @@ fn media_url(source: &str) -> Result<Retained<NSURL>, NoView> {
     match scheme {
         None if source.is_empty() => Err(REFUSED),
         None => Ok(NSURL::fileURLWithPath(&words)),
-        Some(scheme) if scheme.eq_ignore_ascii_case("file") || is_web(source) => {
+        Some(scheme) if scheme.eq_ignore_ascii_case("file") => {
             NSURL::URLWithString(&words).ok_or(REFUSED)
         }
-        Some(_) => Err(REFUSED),
+        Some(_) => web_url(source).ok_or(REFUSED),
     }
 }
 
@@ -83,18 +92,21 @@ define_class!(
     impl Guard {
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
         fn decide(&self, view: &AnyObject, action: &AnyObject, decision: &DynBlock<dyn Fn(isize)>) {
-            // SAFETY: an action has a request and the frame it is for, which
-            // is none for a new window; each method takes nothing.
-            let (request, main) = unsafe {
+            // SAFETY: an action has a request, the frame that asked, and the
+            // one it is for, which is none for a new window; each method takes
+            // nothing.
+            let (request, asked, main) = unsafe {
                 let request: Retained<NSURLRequest> = msg_send![action, request];
+                let source: Option<Retained<AnyObject>> = msg_send![action, sourceFrame];
+                let asked: Option<bool> = source.map(|frame| msg_send![&frame, isMainFrame]);
                 let frame: Option<Retained<AnyObject>> = msg_send![action, targetFrame];
                 let main: Option<bool> = frame.map(|frame| msg_send![&frame, isMainFrame]);
-                (request, main)
+                (request, asked, main)
             };
-            let address = request.URL().and_then(|url| url.absoluteString());
-            let goes = address.is_some_and(|address| is_web(&address.to_string()));
-            if main.is_none() && goes {
-                // There is no other window: it opens here.
+            let goes = request.URL().is_some_and(|url| is_web(&url));
+            if main.is_none() && goes && asked == Some(true) {
+                // There is no other window: it opens here. (A frame, which may
+                // be another's, does not get to replace what it is in.)
                 // SAFETY: a view of WebKit's, and a request.
                 let _: Option<Retained<AnyObject>> =
                     unsafe { msg_send![view, loadRequest: &*request] };
@@ -121,9 +133,7 @@ impl Page {
     /// It is no address of the web.
     pub fn open(address: &str, kept: bool, main: MainThreadMarker) -> Result<Self, NoView> {
         const REFUSED: NoView = NoView::because("a page is at an http or https URL");
-        let url = Some(address).filter(|address| is_web(address));
-        let url =
-            url.and_then(|it| NSURL::URLWithString(&NSString::from_str(it))).ok_or(REFUSED)?;
+        let url = web_url(address).ok_or(REFUSED)?;
         let web_view = class("WebKit", c"WKWebView")?;
         let configuration = class("WebKit", c"WKWebViewConfiguration")?;
         let store = class("WebKit", c"WKWebsiteDataStore")?;
@@ -198,9 +208,9 @@ struct Session(Retained<AnyObject>);
 unsafe impl Send for Session {}
 
 impl Session {
-    /// Shows camera `device`, by the order the system lists them in: 0 is the
-    /// one the person prefers.
-    fn start(&self, device: u32) -> Result<(), NoView> {
+    /// Takes camera `device`, by the order the system lists them in: 0 is the
+    /// one the person prefers. It is off still.
+    fn take(&self, device: u32) -> Result<(), NoView> {
         let devices = class("AVFoundation", c"AVCaptureDevice")?;
         let inputs = class("AVFoundation", c"AVCaptureDeviceInput")?;
         let video = ns_string!("vide");
@@ -234,14 +244,26 @@ impl Session {
                 let () = msg_send![&self.0, addInput: &*input];
             }
             let () = msg_send![&self.0, commitConfiguration];
-            let () = msg_send![&self.0, startRunning];
         }
         Ok(())
     }
 
-    fn stop(&self) {
-        // SAFETY: the method takes nothing.
-        unsafe { msg_send![&self.0, stopRunning] }
+    /// Turns the camera that it has on or off.
+    fn run(&self, on: bool) {
+        // SAFETY: the methods take nothing.
+        unsafe {
+            if !on {
+                let () = msg_send![&self.0, stopRunning];
+            } else if self.has_camera() {
+                let () = msg_send![&self.0, startRunning];
+            }
+        }
+    }
+
+    fn has_camera(&self) -> bool {
+        // SAFETY: a session's inputs are an array.
+        let inputs: Retained<NSArray<AnyObject>> = unsafe { msg_send![&self.0, inputs] };
+        !inputs.is_empty()
     }
 
     fn is_running(&self) -> bool {
@@ -256,8 +278,9 @@ pub struct Camera {
     session: Session,
     layer: Retained<AnyObject>,
     queue: DispatchRetained<DispatchQueue>,
-    /// Whether it is still to be shown.
+    /// Whether it is still to be shown, and seen now.
     wanted: Arc<AtomicBool>,
+    seen: Arc<AtomicBool>,
     started: Cell<bool>,
 }
 
@@ -281,6 +304,7 @@ impl Camera {
             layer,
             queue: DispatchQueue::new("dev.rustnative.camera", None),
             wanted: Arc::new(AtomicBool::new(true)),
+            seen: Arc::new(AtomicBool::new(true)),
             started: Cell::new(false),
         })
     }
@@ -299,7 +323,7 @@ impl Camera {
             return;
         }
         let (session, queue) = (self.session.clone(), Queue(self.queue.clone()));
-        let wanted = Arc::clone(&self.wanted);
+        let (wanted, seen) = (Arc::clone(&self.wanted), Arc::clone(&self.seen));
         detach(async move {
             let may = ApplePermissions::new(|_| false).request(Permission::Camera).await;
             let refused = match may {
@@ -311,13 +335,32 @@ impl Camera {
                 return rustnative_core::log::error(&format!("no camera is shown: {why}"));
             }
             queue.0.exec_async(move || {
-                if wanted.load(Ordering::Acquire)
-                    && let Err(why) = session.start(device)
-                {
-                    rustnative_core::log::error(&format!("no camera is shown: {why}"));
+                if !wanted.load(Ordering::Acquire) {
+                    return;
+                }
+                match session.take(device) {
+                    Ok(()) => session.run(seen.load(Ordering::Acquire)),
+                    Err(why) => {
+                        rustnative_core::log::error(&format!("no camera is shown: {why}"));
+                    }
                 }
             });
         });
+    }
+
+    /// Takes note whether anybody can see the picture: the camera, and its
+    /// light, is on only while somebody can.
+    pub fn set_seen(&self, seen: bool) {
+        if self.seen.swap(seen, Ordering::AcqRel) != seen {
+            let (session, latest) = (self.session.clone(), Arc::clone(&self.seen));
+            self.queue.exec_async(move || session.run(latest.load(Ordering::Acquire)));
+        }
+    }
+
+    /// Whether somebody can see it, as far as it was told.
+    #[must_use]
+    pub fn is_seen(&self) -> bool {
+        self.seen.load(Ordering::Acquire)
     }
 
     /// Whether the camera is on.
@@ -334,7 +377,7 @@ impl Drop for Camera {
     fn drop(&mut self) {
         self.wanted.store(false, Ordering::Release);
         let session = self.session.clone();
-        self.queue.exec_async(move || session.stop());
+        self.queue.exec_async(move || session.run(false));
     }
 }
 
@@ -353,14 +396,16 @@ mod tests {
             ("clips/a:b.mp4", false, true),
             ("file:///Users/someone/clip.mp4", false, true),
             ("", false, false),
+            ("https://example.com/wiki/Hobson's_choice", true, true),
             ("https://", false, false),
+            ("https://example.com/a b", false, false),
             ("javascript:alert(1)", false, false),
             ("data:text/html,x", false, false),
             ("about:blank", false, false),
             ("smb://host/share", false, false),
             ("mailto:a@example.com", false, false),
         ] {
-            assert_eq!(is_web(source), page, "{source}");
+            assert_eq!(web_url(source).is_some(), page, "{source}");
             assert_eq!(media_url(source).is_ok(), media, "{source}");
         }
     }

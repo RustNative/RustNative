@@ -479,7 +479,7 @@ fn a_key_held_past_the_end_of_a_composition_goes_on() {
             let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
                 kind, NSPoint::ZERO, NSEventModifierFlags::empty(), 0.5, window.windowNumber(), None, &typed, &typed, repeated, 51,
             );
-            super::events::heard(&window, &event.expect("a key"))
+            window.seated(|seat| super::events::heard(seat, &event.expect("a key")))
         };
         marks("k", 1);
         stage.told();

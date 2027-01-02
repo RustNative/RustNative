@@ -157,11 +157,15 @@ What the HTTP client cannot do because the system does not:
 foreign node. A view that the application keeps can be given to another node;
 if two nodes have it at once, it is where it was given last.
 
+A foreign node that is disabled takes nothing from the mouse, the keyboard, or a
+screen reader: a control is disabled itself, and any other view is covered.
+
 A web page goes nowhere but to `http` and `https` addresses, whether by a link,
-a redirect or a script, and a link that wants a new window opens in place. Media
-waits for the person to start it and stops with its node. A camera is turned on
-once the person lets the application use it; this has not been tried with a real
-camera.
+a redirect or a script. A link that wants a new window opens in place; one in a
+frame of the page does nothing, so that an advertisement cannot replace the
+page. Media waits for the person to start it and stops with its node. A camera
+is on only while its view can be seen and the person lets the application use
+it; this has not been tried with a real camera.
 
 A native surface is a `CAMetalLayer` in device pixels. `native_surface` gives a
 handle that implements `raw-window-handle`, which `wgpu` and others take. Its
@@ -172,10 +176,41 @@ is gone.
 how a node's text, style, accessibility, or visibility is applied, with the
 AppKit view in hand.
 
+## Inspection
+
+What `rustnative_core::inspect` shows of a window here are the class and the
+address of each node's view, its frame, its style as AppKit realizes it, and the
+mappers that took part. The overlay draws the nodes' frames over the window and
+lets every click through.
+
+## Embedding
+
+An AppKit application adopts Rust Native without being rewritten:
+
+- `MacosPlatform::with_external(&mut app, |guest| …)` runs the application
+  under the host's run loop, which the host runs inside the closure;
+- `MacosPlatform::embed(&mut app, |root| …)` gives the closure the primary
+  window as an `NSView` that the host places among its own;
+- `close()` on either ends the application and returns what saving its last
+  state said; returning from the closure ends it too, and can only log that;
+- `register_foreign` adopts the host's views as leaves of the tree.
+
+The `adoption-appkit` example embeds and adopts.
+
+The view is as large as the host makes it. Tab goes from the host's controls
+into the tree and on again, if the window has an order of views. The application
+hears keys only while the keyboard is in its tree, and the mouse only over it.
+A window that is modal to the tree covers the tree, and the host's own views
+beside it still answer.
+
+What belongs to the process stays the host's: its delegate, and so Quit and
+links; the answers to notifications; and the menu bar, which shows the menu of a
+window of the application's only while that window is in front.
+
 ## Testing
 
 ```sh
-cargo test -p rustnative-apple -p rustnative-macos
+cargo test -p rustnative-apple -p rustnative-macos -p adoption-appkit
 ```
 
 AppKit works on the main thread alone, and Rust's test harness keeps that for
@@ -193,6 +228,5 @@ shows none of them while the screen is locked. They fail then, and say so.
 ## Not there yet
 
 - `rustnative run`, `dev`, `package`, `inspect`, and `doctor` for macOS;
-- embedding in an AppKit application;
 - updates, budgets, and the documented run of `rustnative bench`;
 - signing and notarizing, which need a paid developer account.

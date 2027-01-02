@@ -19,6 +19,7 @@ use objc2_foundation::{
 };
 use rustnative_core::{Composition, KeyCode, KeyModifiers};
 
+use super::embed::attached;
 use super::keys;
 use super::view::RnView;
 use super::window::RnWindow;
@@ -48,16 +49,40 @@ pub(crate) fn mouse(window: &NSWindow, kind: NSEventType, at: NSPoint) -> Retain
     .expect("an event of the mouse")
 }
 
+/// Gives `window` an event of the mouse. One of a host's gets it from the
+/// application, where the framework hears of it first.
+fn give(window: &NSWindow, event: &NSEvent) {
+    if window.downcast_ref::<RnWindow>().is_some() {
+        window.sendEvent(event);
+    } else {
+        application(window).sendEvent(event);
+    }
+}
+
+/// Gives `window` a key, as `NSApplication` does: what listens before it, then
+/// everything that may have a shortcut if Command or Control is `held`, then
+/// the view with the keyboard. (The application itself gives a key only to the
+/// window in front of the program in front, which no test has.)
+fn give_key(window: &NSWindow, event: &NSEvent, held: bool) {
+    let listens = window.downcast_ref::<RnWindow>().is_none();
+    let used = listens && attached().is_some_and(|attachment| attachment.heard(event));
+    if !(used || held && window.performKeyEquivalent(event)) {
+        window.sendEvent(event);
+    }
+}
+
 /// Presses the mouse at the first of `along`, moves it through the others, and
 /// lets go at the last.
 pub(crate) fn drag(window: &NSWindow, along: &[NSPoint]) {
     let application = application(window);
     let (first, last) = (along[0], along[along.len() - 1]);
+    // (First, and so the earliest by its own clock too.)
+    let press = mouse(window, NSEventType::LeftMouseDown, first);
     for at in &along[1..] {
         application.postEvent_atStart(&mouse(window, NSEventType::LeftMouseDragged, *at), false);
     }
     application.postEvent_atStart(&mouse(window, NSEventType::LeftMouseUp, last), false);
-    window.sendEvent(&mouse(window, NSEventType::LeftMouseDown, first));
+    give(window, &press);
     // What no control took in a loop of its own, the window hears.
     let all = NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp;
     // SAFETY: the mode is the framework's constant.
@@ -68,7 +93,7 @@ pub(crate) fn drag(window: &NSWindow, along: &[NSPoint]) {
         mode,
         true,
     ) {
-        window.sendEvent(&event);
+        give(window, &event);
     }
 }
 
@@ -211,7 +236,7 @@ fn stroke(
 /// Presses `key` and lets go of it once it was told `repeats` times again.
 /// Whether there is such a key on the keyboard.
 pub(crate) fn press(
-    window: &RnWindow,
+    window: &NSWindow,
     key: KeyCode,
     modifiers: KeyModifiers,
     repeats: usize,
@@ -220,14 +245,9 @@ pub(crate) fn press(
     let Some(types) = typed_by(key) else { return false };
     for pressed in 0..=repeats {
         let event = stroke(window, NSEventType::KeyDown, &types, modifiers, pressed > 0);
-        // As `NSApplication` does with a key that Command or Control is held
-        // with: everything that may have a shortcut is asked before.
-        let asked = modifiers.meta || modifiers.ctrl;
-        if !(asked && window.performKeyEquivalent(&event)) {
-            window.sendEvent(&event);
-        }
+        give_key(window, &event, modifiers.meta || modifiers.ctrl);
     }
-    window.sendEvent(&stroke(window, NSEventType::KeyUp, &types, modifiers, false));
+    give_key(window, &stroke(window, NSEventType::KeyUp, &types, modifiers, false), false);
     true
 }
 

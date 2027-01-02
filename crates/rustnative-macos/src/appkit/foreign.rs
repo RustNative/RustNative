@@ -7,17 +7,24 @@
 //! | Media | `AVPlayerView`, with the system's controls |
 //! | Camera | a view of the camera's own layer, once the person lets the application use it |
 
+use std::cell::{OnceCell, RefCell};
+use std::rc::{Rc, Weak};
+
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol as _};
-use objc2::{MainThreadMarker, msg_send};
-use objc2_app_kit::{NSColor, NSControl, NSView};
-use objc2_foundation::NSRect;
+use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol};
+use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{
+    NSColor, NSControl, NSView, NSWindowDidDeminiaturizeNotification,
+    NSWindowDidMiniaturizeNotification,
+};
+use objc2_foundation::{NSNotificationCenter, NSRect};
 use objc2_quartz_core::CALayer;
 use rustnative_apple::content::{self, Camera, Page, Player};
 use rustnative_apple::foreign::{Factories, NoView};
 use rustnative_apple::framework;
 use rustnative_core::{HostContent, NodeId, Size, UiThread};
 
+use super::Watch;
 use crate::{Error, NativeContext};
 
 thread_local! {
@@ -51,10 +58,11 @@ pub fn register_foreign(
 
 /// What a view of the system's own content needs as long as it is there.
 #[derive(Debug)]
+#[cfg_attr(not(test), expect(dead_code, reason = "the tests alone look at the camera"))]
 enum Hosted {
     Page { _page: Page },
     Player { _player: Player },
-    Camera { _camera: Camera },
+    Camera(Rc<Camera>),
 }
 
 /// A view that the framework did not write.
@@ -62,7 +70,98 @@ enum Hosted {
 pub(crate) struct Foreign {
     pub(crate) view: Retained<NSView>,
     pub(crate) kind: String,
-    _hosted: Option<Hosted>,
+    #[cfg_attr(not(test), expect(dead_code, reason = "kept for as long as the view"))]
+    hosted: Option<Hosted>,
+}
+
+impl Foreign {
+    /// The camera it shows, if it does.
+    #[cfg(test)]
+    pub(crate) fn camera(&self) -> Option<&Camera> {
+        match &self.hosted {
+            Some(Hosted::Camera(camera)) => Some(camera),
+            _ => None,
+        }
+    }
+}
+
+/// What a camera's view knows: the camera goes with its node, which the view
+/// may outlive.
+#[derive(Debug, Default)]
+pub(crate) struct Filmed {
+    camera: OnceCell<Weak<Camera>>,
+    window: RefCell<Option<[Watch; 2]>>,
+}
+
+define_class!(
+    // SAFETY: `NSView` asks nothing of a subclass that this one does not do,
+    // and it has no `Drop`.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "RustNativeCamera"]
+    #[ivars = Filmed]
+    #[derive(Debug)]
+    /// The view of a camera, which is on only while it can be seen.
+    struct RnCamera;
+
+    // SAFETY: nothing is asked of an implementation.
+    unsafe impl NSObjectProtocol for RnCamera {}
+
+    impl RnCamera {
+        #[unsafe(method(viewDidHide))]
+        fn did_hide(&self) {
+            // SAFETY: the superclass's own method.
+            unsafe { msg_send![super(self), viewDidHide] }
+            self.look();
+        }
+
+        #[unsafe(method(viewDidUnhide))]
+        fn did_unhide(&self) {
+            // SAFETY: the superclass's own method.
+            unsafe { msg_send![super(self), viewDidUnhide] }
+            self.look();
+        }
+
+        #[unsafe(method(viewDidMoveToWindow))]
+        fn did_move_to_window(&self) {
+            // SAFETY: the superclass's own method.
+            unsafe { msg_send![super(self), viewDidMoveToWindow] }
+            // SAFETY: the framework's constants.
+            let names = unsafe {
+                [NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification]
+            };
+            let watches = self.window().map(|window| {
+                names.map(|name| {
+                    let this = objc2::rc::Weak::from(self);
+                    let center = NSNotificationCenter::defaultCenter();
+                    Watch::of(&center, name, Some(&window), move || {
+                        if let Some(this) = this.load() {
+                            this.look();
+                        }
+                    })
+                })
+            });
+            self.ivars().window.replace(watches);
+            self.look();
+        }
+    }
+);
+
+impl RnCamera {
+    fn new(main: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(main).set_ivars(Filmed::default());
+        // SAFETY: the superclass's own initializer.
+        unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
+
+    /// Tells the camera whether it can be seen.
+    fn look(&self) {
+        let seen = !self.isHiddenOrHasHiddenAncestor()
+            && self.window().is_some_and(|window| !window.isMiniaturized());
+        if let Some(camera) = self.ivars().camera.get().and_then(Weak::upgrade) {
+            camera.set_seen(seen);
+        }
+    }
 }
 
 /// The natural size of a foreign kind, if it is known.
@@ -82,13 +181,13 @@ pub(crate) fn create(kind: &str, node: NodeId, main: MainThreadMarker) -> Result
             None => Err(NoView::because("no factory is registered")),
         },
     };
-    made.map(|(view, hosted)| Foreign { view, kind: kind.to_owned(), _hosted: hosted }).map_err(
-        |refused| Error::ForeignUnavailable {
+    made.map(|(view, hosted)| Foreign { view, kind: kind.to_owned(), hosted }).map_err(|refused| {
+        Error::ForeignUnavailable {
             kind: kind.to_owned(),
             reason: refused.reason(),
             context: NativeContext::none().with_node(node),
-        },
-    )
+        }
+    })
 }
 
 fn hosted(
@@ -117,8 +216,9 @@ fn hosted(
             Ok((view, Hosted::Player { _player: player }))
         }
         HostContent::Camera { device } => {
-            let camera = Camera::new(main)?;
-            let view = NSView::initWithFrame(main.alloc(), NSRect::ZERO);
+            let camera = Rc::new(Camera::new(main)?);
+            let view = RnCamera::new(main);
+            drop(view.ivars().camera.set(Rc::downgrade(&camera)));
             // SAFETY: a preview layer is a layer. (Its class cannot be asked:
             // it answers in a way that `objc2` does not read.)
             let layer: Retained<CALayer> =
@@ -127,11 +227,12 @@ fn hosted(
             // In this order the layer is the view's to place, and not to draw.
             view.setLayer(Some(&layer));
             view.setWantsLayer(true);
+            view.look();
             // A test would turn the person's camera on.
             if !cfg!(test) {
                 camera.start(*device);
             }
-            Ok((view, Hosted::Camera { _camera: camera }))
+            Ok((Retained::into_super(view), Hosted::Camera(camera)))
         }
     }
 }

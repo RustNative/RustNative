@@ -18,6 +18,8 @@ mod platform;
 mod services;
 
 #[cfg(target_os = "macos")]
+pub use appkit::embed::{EmbeddedRoot, ExternalLoop};
+#[cfg(target_os = "macos")]
 pub use appkit::foreign::register_foreign;
 #[cfg(target_os = "macos")]
 pub use mappers::{MapperContext, active_mappers, clear_mappers, register_mapper};

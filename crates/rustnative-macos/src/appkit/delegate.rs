@@ -108,10 +108,11 @@ pub(crate) fn says_why(event: &NSAppleEventDescriptor) -> bool {
     why.is_some()
 }
 
-fn primary() -> Option<Retained<RnWindow>> {
+/// A window that a dialog is open over, if there is one.
+fn covered() -> Option<Retained<RnWindow>> {
     answer(WindowId::PRIMARY, |registry| {
-        let runtime = registry.windows.get(&WindowId::PRIMARY);
-        Ok(runtime.and_then(|runtime| Some(runtime.window.as_ref()?.window.clone())))
+        let mut windows = registry.windows.values().filter_map(|it| it.window.as_ref());
+        Ok(windows.find(|it| it.window.is_under()).map(|it| it.window.clone()))
     })?
 }
 
@@ -124,8 +125,9 @@ pub(crate) fn asked_to_quit(session_ends: bool) -> NSApplicationTerminateReply {
     };
     if !backend.is_finished() {
         // The person answers a dialog first, as in the system's applications:
-        // neither Quit nor the end of the session goes past one.
-        if primary().is_some_and(|window| window.show_what_is_over()) {
+        // neither Quit nor the end of the session goes past one, whichever
+        // window it is over.
+        if covered().is_some_and(|window| window.show_what_is_over()) {
             return NSApplicationTerminateReply::TerminateCancel;
         }
         post(Work::CloseRequested(WindowId::PRIMARY));

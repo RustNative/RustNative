@@ -80,5 +80,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
 [dev-dependencies]
 # The shared guarantee suites (Milestone 41), run here over the AppKit harness.
 rustnative-conformance.workspace = true
+# `tests/ui`: what a host is lent cannot be kept.
+trybuild = "1"
 # What a renderer takes a surface by.
 raw-window-handle = "0.6"

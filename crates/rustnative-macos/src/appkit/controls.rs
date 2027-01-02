@@ -27,6 +27,9 @@
 //! Each is a control of the system in its own look. A style that the control
 //! cannot show puts it, without its bezel, into an `RnView` that does.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
+
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{ClassType as _, DefinedClass as _, MainThreadMarker, Message as _, msg_send};
@@ -135,6 +138,12 @@ impl Part {
         }
     }
 
+    /// Whether it is the application's or the system's own and no control, and
+    /// so cannot be told that it is not to be used.
+    fn needs_seal(&self) -> bool {
+        matches!(self, Self::Foreign(foreign) if foreign.view.downcast_ref::<NSControl>().is_none())
+    }
+
     /// Where the children of a container go.
     pub(crate) fn content(&self) -> Option<&Retained<RnView>> {
         match self {
@@ -211,6 +220,8 @@ pub(crate) struct HostObject {
     pub(crate) part: Part,
     /// The box around the part, if its style needs one.
     boxed: Option<Retained<RnView>>,
+    /// What lies over the part in its box, while it is not to be used.
+    seal: Option<Retained<NSView>>,
     /// Whether the part has the system's own box.
     bezel: bool,
     /// What the box casts around itself, behind it.
@@ -234,10 +245,35 @@ impl Drop for HostObject {
     fn drop(&mut self) {
         if self.has_part() {
             super::note_node(&self.part.view(), None);
+            if let Part::Foreign(foreign) = &self.part
+                && let Some(control) = foreign.view.downcast_ref::<NSControl>()
+            {
+                hold(control, false);
+            }
         }
         if let Some(around) = &self.boxed {
             super::note_node(around, None);
         }
+    }
+}
+
+thread_local! {
+    /// The application's own controls that cannot be used because their node
+    /// says so, by address. One that the application itself turned off is not
+    /// the framework's to turn on.
+    static HELD: RefCell<HashSet<usize>> = RefCell::default();
+}
+
+/// Keeps a person from using `control`, which the application made, or lets
+/// them again.
+fn hold(control: &NSControl, held: bool) {
+    let address = super::address(control);
+    let changes = HELD.try_with(|all| {
+        let mut all = all.borrow_mut();
+        if held { control.isEnabled() && all.insert(address) } else { all.remove(&address) }
+    });
+    if changes == Ok(true) {
+        control.setEnabled(!held);
     }
 }
 
@@ -302,6 +338,7 @@ pub(crate) fn create(
         shape: shape_of(node),
         part,
         boxed: None,
+        seal: None,
         bezel: true,
         shadow: None,
         target: Some(target),
@@ -530,7 +567,7 @@ impl HostObject {
 
     /// Whether the part is still its own: a view that the application keeps may
     /// by now be another node's, the last one that it was given to.
-    fn has_part(&self) -> bool {
+    pub(crate) fn has_part(&self) -> bool {
         let Part::Foreign(foreign) = &self.part else { return true };
         let node = self.target.as_ref().map(|target| target.node());
         node.is_some() && super::noted(&foreign.view) == node
@@ -603,6 +640,9 @@ impl HostObject {
     pub(crate) fn update(&self, node: &TreeNode) {
         let title = self.title();
         self.note(node);
+        if !self.has_part() {
+            return;
+        }
         // What a mapper writes is no person's doing either.
         self.quietly(|| {
             let view = self.part.speaker();
@@ -617,6 +657,9 @@ impl HostObject {
     /// Does `dress`, or what the application's mappers do in its place or
     /// after it.
     pub(crate) fn styled(&self, node: &TreeNode, dress: impl FnOnce()) {
+        if !self.has_part() {
+            return;
+        }
         mappers::apply(&self.part.speaker(), node, MappedProperty::Style, dress);
     }
 
@@ -672,8 +715,11 @@ impl HostObject {
 
     /// Shows `node`'s look, whether it is there, and whether it can be used.
     pub(crate) fn paint(&mut self, node: &TreeNode, painted: &Painted<'_>, fonts: &Fonts) {
+        if !self.has_part() {
+            return;
+        }
         let changed = std::mem::replace(&mut self.disabled, node.disabled) != node.disabled;
-        self.set_usable(node, changed);
+        self.set_usable(node);
         let view = self.part.speaker();
         mappers::apply(&view, node, MappedProperty::Style, || {
             self.paint_look(node, painted, fonts, changed);
@@ -683,10 +729,31 @@ impl HostObject {
         }
         mappers::apply(&view, node, MappedProperty::Visibility, || self.show_hidden(node.hidden));
         self.set_opacity(f64::from(painted.opacity.get()));
+        self.set_sealed(node.disabled);
+    }
+
+    /// Lays a view over one of the application's or the system's own, which
+    /// cannot be told that it is not to be used, and takes the keyboard out of
+    /// it; or takes that away. (A control can: [`Self::set_usable`].)
+    fn set_sealed(&mut self, sealed: bool) {
+        let around = self.boxed.as_ref().filter(|_| sealed && self.part.needs_seal());
+        if around.is_some() == self.seal.is_some() {
+            return;
+        }
+        if let Some(seal) = self.seal.take() {
+            seal.removeFromSuperview();
+        }
+        let Some(around) = around else { return };
+        self.seal = Some(super::window::shield_over(around));
+        if let Some(window) = around.window()
+            && super::focus::Focus::of(&window).is_some_and(|focus| focus.is_in(around))
+        {
+            window.makeFirstResponder(None);
+        }
     }
 
     /// Lets a person use it, or not.
-    fn set_usable(&self, node: &TreeNode, changed: bool) {
+    fn set_usable(&self, node: &TreeNode) {
         for control in self.part.controls() {
             if control.isEnabled() == node.disabled {
                 control.setEnabled(!node.disabled);
@@ -697,10 +764,9 @@ impl HostObject {
                 text.setEditable(!node.disabled && !node.accessibility.is_read_only());
                 text.setSelectable(!node.disabled);
             }
-            // (The application may have said otherwise of its own.)
-            Part::Foreign(foreign) if changed => {
+            Part::Foreign(foreign) => {
                 if let Some(control) = foreign.view.downcast_ref::<NSControl>() {
-                    control.setEnabled(!node.disabled);
+                    hold(control, node.disabled);
                 }
             }
             _ => {}
@@ -717,7 +783,10 @@ impl HostObject {
         let looks = super::styling::looks_of(node, painted);
         let container = matches!(self.part, Part::Layout(_) | Part::Canvas(_) | Part::Surface(..));
         let bare = !container && looks.needs_box();
-        let needs = !container && (looks.needs_view() || node.cursor.is_some());
+        let needs = !container
+            && (looks.needs_view()
+                || node.cursor.is_some()
+                || (node.disabled && self.part.needs_seal()));
         let moves = needs != self.boxed.is_some()
             || bare == self.bezel
             || self.looks.padding != looks.padding;
@@ -769,6 +838,9 @@ impl HostObject {
     }
 
     pub(crate) fn set_opacity(&self, opacity: f64) {
+        if !self.has_part() {
+            return;
+        }
         let view = self.view();
         if (view.alphaValue() - opacity).abs() > f64::EPSILON {
             view.setAlphaValue(opacity);
@@ -780,6 +852,7 @@ impl HostObject {
 
     /// Puts the part into a box of its own, or takes it out.
     fn set_boxed(&mut self, boxed: bool, node: NodeId) {
+        self.seal = None;
         let (before, part) = (self.view(), self.part.view());
         let container = super::parent_of(&before);
         let window = part.window();
@@ -974,6 +1047,9 @@ impl HostObject {
         } else {
             (NSUserInterfaceLayoutDirection::LeftToRight, NSWritingDirection::LeftToRight)
         };
+        if !self.has_part() {
+            return;
+        }
         let view = self.part.view();
         if view.userInterfaceLayoutDirection() != reads {
             view.setUserInterfaceLayoutDirection(reads);

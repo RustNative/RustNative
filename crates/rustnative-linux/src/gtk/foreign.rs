@@ -116,9 +116,12 @@ fn media_file(source: &str) -> Result<gtk::gio::File, &'static str> {
     if !["file", "http", "https"].iter().any(|allowed| scheme.eq_ignore_ascii_case(allowed)) {
         return Err(REFUSED);
     }
+    // The policy is for what a shell reads, where a quote may end an address.
+    // Here it is the same as its escape.
+    let source = source.replace('\'', "%27");
     UrlPolicy::standard()
         .allow_scheme("file")
-        .and_then(|policy| policy.check(source).map(gtk::gio::File::for_uri))
+        .and_then(|policy| policy.check(&source).map(gtk::gio::File::for_uri))
         .map_err(|_| REFUSED)
 }
 
@@ -176,6 +179,8 @@ mod tests {
         }
         let https = media_file("https://example.com/clip.mp4").expect("allowed");
         assert_eq!(https.uri(), "https://example.com/clip.mp4");
+        let quoted = media_file("https://example.com/it's.mp4").expect("allowed");
+        assert_eq!(quoted.uri(), "https://example.com/it%27s.mp4");
         let kind = HostContent::Media { source: "smb://host/clip.mp4".into() }.kind();
         assert!(create(&kind, NodeId::from_key("clip")).is_err());
     }

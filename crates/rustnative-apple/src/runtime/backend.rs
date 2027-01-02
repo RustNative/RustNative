@@ -372,10 +372,22 @@ impl<T: Toolkit> Backend<T> {
         self.looping.set(false);
     }
 
+    /// The toolkit of this run.
+    #[must_use]
+    pub const fn toolkit(&self) -> &Rc<T> {
+        &self.toolkit
+    }
+
     /// Whether the application has ended.
     #[must_use]
     pub fn is_finished(&self) -> bool {
         self.finished.get()
+    }
+
+    /// Whether a failure ended the run that nobody took yet, and that `is`.
+    #[must_use]
+    pub fn failed(&self, is: impl FnOnce(&Error) -> bool) -> bool {
+        self.error.borrow().as_ref().is_some_and(is)
     }
 
     /// The failure that ended the run, if one did.

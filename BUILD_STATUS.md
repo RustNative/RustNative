@@ -41,10 +41,11 @@ to there. A renderer of the application's own draws into a Metal layer, which a
 test did and read back; a web page, the system's player, and the application's
 own views are leaves of the tree, and mappers reach the views behind the nodes.
 A camera's picture is there too, but no camera was turned on. What macOS does
-differently is in `docs/macos.md`. Four tests that read the windows as a screen
-reader does need an unlocked screen: they passed before the surfaces were
-added, and wait for one since. Not built yet: packaging, updates, embedding,
-the command line's support. macOS stays "planned" in `docs/status.toml`.
+differently is in `docs/macos.md`. An AppKit application can hold the tree as
+a view of its own and lend it its views (`examples/adoption-appkit`), and the
+inspector sees the views behind the nodes. Four of the tests read the windows
+as a screen reader does and need an unlocked screen. Not built yet: packaging,
+updates, budgets, the command line's support. macOS stays "planned" in `docs/status.toml`.
 
 **Rust 1.91 floor (2026-10-23).** `rust-version` is 1.91, the release that made
 `aarch64-pc-windows-msvc` Tier 1 (`PLAN.md` Milestone 72); the CI `msrv` job,

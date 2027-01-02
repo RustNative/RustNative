@@ -6,11 +6,14 @@ use std::thread::LocalKey;
 
 use objc2::MainThreadMarker;
 use rustnative_core::{
-    ClipboardAction, Color, IntrinsicMeasurer, LayoutDirection, NodeId, Rect, Scalar, ScrollOffset,
-    Size, Theme, TreeNode, VirtualElement, WindowId, WindowPresentation,
+    ClipboardAction, Color, DrawList, IntrinsicMeasurer, LayoutDirection, NodeId, Rect, Scalar,
+    ScrollOffset, Size, Theme, TreeNode, VirtualElement, WindowId, WindowPresentation,
 };
 
-use super::{Backend, Exposed, HostTraits, Objects, Registry, WindowRuntime, WindowSpec, Work};
+use super::{
+    Backend, Described, Exposed, HostTraits, Objects, Registry, Tables, WindowRuntime, WindowSpec,
+    Work,
+};
 use crate::Error;
 
 /// Where a backend keeps the one that runs on the main thread: a
@@ -59,8 +62,8 @@ pub trait Toolkit: Sized + 'static {
     type Frames;
     /// Work only this toolkit has.
     type Work;
-    /// What the toolkit keeps for each window.
-    type WindowState: Default;
+    /// What the inspector's overlay is drawn in.
+    type Overlay;
 
     /// Where the running backend is kept.
     fn slot() -> &'static Slot<Self>;
@@ -150,6 +153,11 @@ pub trait Toolkit: Sized + 'static {
     fn hears_tab(&self, _focus: &Self::Focus) -> bool {
         false
     }
+    /// Gives the keyboard to what comes after all that is in `root`, or before
+    /// it, where the window has more than that. Whether there is something.
+    fn leave(&self, _root: &Self::Container, _backwards: bool) -> bool {
+        false
+    }
     /// Gives `object` the keyboard; whether it took it.
     fn take_focus(&self, object: &Self::Object) -> bool;
     /// Takes the keyboard from whatever has it in the window of `root`.
@@ -234,13 +242,22 @@ pub trait Toolkit: Sized + 'static {
     fn handle(registry: &mut Registry<Self>, work: Self::Work) -> Result<(), Error>;
     /// The window a piece of this toolkit's work is for.
     fn window_of(work: &Self::Work) -> Option<WindowId>;
-    /// A task, or a tool that looks into the application, woke `window`.
-    /// Returns whether it is to be rendered whatever its tasks did.
-    fn woken(_registry: &mut Registry<Self>, _window: WindowId) -> bool {
-        false
-    }
-    /// A render of `window` is done: what the toolkit does beside the tree.
-    fn rendered(registry: &mut Registry<Self>, window: WindowId);
+    /// What `object` is, for the inspector.
+    fn describe(&self, object: &Self::Object) -> Described;
+    /// Where `object` is in `root`, from its top left.
+    fn rect_within(&self, root: &Self::Container, object: &Self::Object) -> Option<Rect>;
+    /// What this backend can do.
+    fn tables(&self) -> Tables;
+    /// Draws `list` over all that is in `root`, in `shown` if that is there.
+    /// What is under it is used as without it.
+    fn show_overlay(
+        &self,
+        root: &Self::Container,
+        shown: Option<&Self::Overlay>,
+        list: &DrawList,
+    ) -> Self::Overlay;
+    /// Takes the overlay away.
+    fn hide_overlay(&self, overlay: &Self::Overlay);
     /// The windows follow the application again: menus, and what it asked of
     /// the system's surfaces.
     fn synced(registry: &mut Registry<Self>);

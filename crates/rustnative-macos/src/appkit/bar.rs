@@ -255,19 +255,20 @@ fn an_item_with_a_role_is_in_the_applications_own_menu() {
 }
 
 #[test]
-fn nothing_is_chosen_under_a_dialog_and_nothing_quits() {
+fn nothing_of_the_applications_is_chosen_under_a_dialog() {
     on_main(|main| {
         let mut application = application(Some(MenuBar::new([file()])));
         let dialog = Window::new("Dialog", Size::new(150, 90));
         let dialog = application.open_window(Refresher::default(), dialog, Some(WindowId::PRIMARY));
         // SAFETY: as above.
         let harness = unsafe { Harness::attach(&mut application, main) };
+        // Quit can be, and shows the person the dialog (`life`).
         let quit = format!("Quit {}", application_name());
         let enabled = || {
             harness.pump();
             [&["File", "Open"][..], &["", &quit]].map(|path| item(main, path).isEnabled())
         };
-        assert_eq!(enabled(), [false, false]);
+        assert_eq!(enabled(), [false, true]);
         harness.window(dialog).expect("it is open").performClose(None);
         assert_eq!(enabled(), [true, true]);
     });

@@ -1,0 +1,28 @@
+[package]
+name = "adoption-appkit"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The adoption ladder on macOS: an existing AppKit application hosting a Rust Native subtree that itself adopts one of the host's views"
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+rustnative-core.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rustnative-macos.workspace = true
+# The host is an ordinary AppKit application; these are the versions that
+# `rustnative-macos` itself uses.
+objc2 = "0.6.4"
+block2 = "0.6.2"
+objc2-foundation = "0.3.2"
+objc2-app-kit = "0.3.2"
