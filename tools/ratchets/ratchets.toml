@@ -38,6 +38,17 @@ panic = 1
 let_ignore = 24
 raw_catch = 2
 
+[crates."rustnative-apple"]
+unsafe = 10
+allow = 2
+allow_bare = 0
+expect_attr = 0
+unwrap = 0
+expect = 0
+panic = 0
+let_ignore = 0
+raw_catch = 0
+
 [crates."rustnative-build"]
 unsafe = 1
 allow = 1
@@ -179,6 +190,17 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 45
+raw_catch = 0
+
+[crates."rustnative-macos"]
+unsafe = 153
+allow = 15
+allow_bare = 0
+expect_attr = 0
+unwrap = 0
+expect = 0
+panic = 0
+let_ignore = 0
 raw_catch = 0
 
 [crates."rustnative-macros"]

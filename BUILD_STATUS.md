@@ -16,6 +16,16 @@ fallback; the common controls built today are the last; Milestone 71) and its
 native ARM64 build (Milestone 72). Everything verified on Windows so far ran
 under the common controls on x86_64.
 
+**macOS, begun (2027-01-02).** `rustnative-apple` holds what every Apple
+backend shares (the run loop, reconciling, layout, input, animation), and
+`rustnative-macos` realizes the tree with AppKit's own controls. On a Mac
+(M6, macOS 27.3) all 41 shared guarantee suites were run over real windows,
+one of them as a declared gap (`docs/conformance/divergences.md`), and every row of the
+style table is read back from AppKit or from pixels. Not built yet: text input
+into drawn text, the accessibility of virtual elements, the menu bar, services,
+surfaces, host content, packaging. No application can be made for it yet, so
+macOS stays "planned" in `docs/status.toml`.
+
 **Rust 1.91 floor (2026-10-23).** `rust-version` is 1.91, the release that made
 `aarch64-pc-windows-msvc` Tier 1 (`PLAN.md` Milestone 72); the CI `msrv` job,
 the project templates, and `doctor` follow it. The lints the higher floor

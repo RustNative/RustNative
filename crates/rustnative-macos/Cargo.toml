@@ -1,0 +1,75 @@
+[package]
+name = "rustnative-macos"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The macOS backend for Rust Native: AppKit controls, Core Text, the accessibility protocols, and the system's services"
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+exclude.workspace = true
+keywords = ["gui", "macos", "appkit", "native", "framework"]
+categories = ["gui", "os::macos-apis"]
+
+[lints]
+workspace = true
+
+[lib]
+# The tests start at a function of their own (`build.rs`), which the linker
+# would look for in a documentation test too.
+doctest = false
+
+[dependencies]
+rustnative-core.workspace = true
+rustnative-apple.workspace = true
+# The style capability table and unit mapping this backend answers with.
+rustnative-style.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.4"
+block2 = "0.6.2"
+objc2-foundation = "0.3.2"
+objc2-core-foundation = "0.3.2"
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+  "std", "CGAffineTransform", "CGBitmapContext", "CGColor", "CGColorSpace", "CGContext",
+  "CGDataProvider", "CGDirectDisplay", "CGEvent", "CGEventTypes", "CGFont", "CGGeometry",
+  "CGGradient", "CGImage", "CGPath", "CGPattern", "CGRemoteOperation", "CGShading", "bitflags",
+  "objc2",
+] }
+objc2-core-text = { version = "0.3.2", default-features = false, features = [
+  "std", "CTFont", "CTFontDescriptor", "CTFontTraits", "CTFrame", "CTFramesetter", "CTLine",
+  "CTParagraphStyle", "CTRun", "CTStringAttributes", "CTTypesetter", "bitflags", "objc2",
+  "objc2-core-graphics",
+] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
+  "std", "CAAnimation", "CABase", "CADisplayLink", "CAFrameRateRange", "CAGradientLayer",
+  "CALayer", "CAMediaTiming", "CAMediaTimingFunction", "CAShapeLayer", "CATextLayer",
+  "CATransaction", "CATransform3D", "bitflags", "objc2-core-foundation", "objc2-core-graphics",
+] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+  "std", "NSAccessibility", "NSAccessibilityConstants", "NSAccessibilityElement",
+  "NSAccessibilityProtocols", "NSActionCell", "NSAlert", "NSAnimationContext", "NSAppearance",
+  "NSApplication", "NSAttributedString", "NSBezierPath", "NSBitmapImageRep", "NSBox",
+  "NSButton", "NSButtonCell", "NSCell", "NSClipView", "NSColor", "NSColorSpace", "NSColorWell",
+  "NSComboBox", "NSControl", "NSCursor", "NSDatePicker", "NSDatePickerCell", "NSDockTile",
+  "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSEvent", "NSFont", "NSFontDescriptor",
+  "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageCell", "NSImageRep", "NSImageView",
+  "NSKeyValueBinding", "NSLayoutConstraint", "NSLayoutManager", "NSLevelIndicator", "NSMenu",
+  "NSMenuItem", "NSSegmentedCell", "NSMenuItemCell", "NSOpenPanel", "NSPanel", "NSParagraphStyle", "NSPasteboard", "NSPopUpButton",
+  "NSPopUpButtonCell", "NSPrintInfo", "NSPrintOperation", "NSProgressIndicator", "NSResponder",
+  "NSRunningApplication", "NSSavePanel", "NSScreen", "NSScrollView", "NSScroller",
+  "NSSearchField", "NSSecureTextField", "NSSegmentedControl", "NSSharingService", "NSSlider",
+  "NSSliderCell", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSStepper",
+  "NSStepperCell", "NSStringDrawing", "NSSwitch", "NSTableColumn", "NSTableHeaderView",
+  "NSTableView", "NSText", "NSTextCheckingClient", "NSTextContainer", "NSTextContent",
+  "NSTextField", "NSTextFieldCell", "NSTextInputClient", "NSTextInputContext", "NSTextStorage",
+  "NSTextView", "NSTouch", "NSTrackingArea", "NSUserInterfaceItemIdentification",
+  "NSUserInterfaceLayout", "NSUserInterfaceValidation", "NSView", "NSVisualEffectView",
+  "NSWindow", "NSWindowController", "NSWorkspace", "bitflags", "block2",
+  "objc2-core-foundation", "objc2-core-graphics", "objc2-core-text", "objc2-quartz-core",
+] }
+
+[dev-dependencies]
+# The shared guarantee suites (Milestone 41), run here over the AppKit harness.
+rustnative-conformance.workspace = true

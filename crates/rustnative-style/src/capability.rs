@@ -148,6 +148,28 @@ table!(LINUX, "Linux", [
     Display => StyleSupport::Realized,
 ]);
 
+table!(MACOS, "macOS", [
+    // `AppKit`'s own controls take a text colour and a font. What a style
+    // says of the box (background, border, corners, shadow, padding) is a
+    // layer's under the control, which is then drawn without the system's
+    // bezel (`rustnative_macos`'s styling module): the way an application of
+    // the system gives a control a look of its own.
+    Foreground => StyleSupport::Realized,
+    Background => StyleSupport::Realized,
+    BorderColor => StyleSupport::Realized,
+    BorderRadius => StyleSupport::Realized,
+    FontSize => StyleSupport::Realized,
+    FontWeight => StyleSupport::Realized,
+    FontFamily => StyleSupport::Approximated(
+        "the first family in the list is used, or the system's font where it is not installed; `system-ui` and \
+         `sans-serif` are San Francisco, `serif` is New York, `monospace` is SF Mono, and `ui-rounded` is SF Rounded"
+    ),
+    Shadow => StyleSupport::Realized,
+    Overflow => StyleSupport::Realized,
+    Opacity => StyleSupport::Realized,
+    Display => StyleSupport::Realized,
+]);
+
 table!(ANDROID, "Android", [
     // Every property is applied to the real platform widget through the
     // host's own mechanisms (`rustnative_android`'s styling module): a
@@ -287,6 +309,18 @@ pub const LINUX_UNITS: UnitMapping = UnitMapping {
     rounding: "half away from zero, once, where a length becomes whole application pixels",
 };
 
+/// The macOS backend's unit mapping.
+pub const MACOS_UNITS: UnitMapping = UnitMapping {
+    backend: "macOS",
+    host_unit: "points",
+    pixel: "one logical pixel is one point; `AppKit` scales points to device pixels by the screen's backing scale \
+            (2 on a Retina display), and a native surface reports that as its `scale_factor`",
+    rem: "16 points × the text-scale factor (`keys::TEXT_SCALE`) for lengths; the system has no text size of its \
+          own for every application, so the factor is 1 unless the application sets another, and then every font \
+          is realized at its size × the factor",
+    rounding: "half away from zero, once, where a length becomes whole points",
+};
+
 /// The Android backend's unit mapping.
 pub const ANDROID_UNITS: UnitMapping = UnitMapping {
     backend: "Android",
@@ -331,7 +365,7 @@ mod tests {
     #[test]
     fn no_capability_text_has_a_run_of_spaces() {
         let mut texts = Vec::new();
-        for table in [WINDOWS, LINUX, ANDROID, HEADLESS, WEB, TUI] {
+        for table in [WINDOWS, LINUX, MACOS, ANDROID, HEADLESS, WEB, TUI] {
             assert_eq!(table.rows().count(), StyleProperty::ALL.len());
             for (_, support) in table.rows() {
                 if let StyleSupport::Approximated(text) | StyleSupport::Unavailable(text) = support
@@ -340,9 +374,15 @@ mod tests {
                 }
             }
         }
-        for units in
-            [WEB_UNITS, WINDOWS_UNITS, LINUX_UNITS, ANDROID_UNITS, HEADLESS_UNITS, TUI_UNITS]
-        {
+        for units in [
+            WEB_UNITS,
+            WINDOWS_UNITS,
+            LINUX_UNITS,
+            MACOS_UNITS,
+            ANDROID_UNITS,
+            HEADLESS_UNITS,
+            TUI_UNITS,
+        ] {
             texts.extend([units.host_unit, units.pixel, units.rem, units.rounding]);
         }
         for text in texts {
@@ -352,7 +392,7 @@ mod tests {
 
     #[test]
     fn every_shipped_table_answers_every_property() {
-        for table in [WINDOWS, LINUX, ANDROID, HEADLESS, WEB, TUI] {
+        for table in [WINDOWS, LINUX, MACOS, ANDROID, HEADLESS, WEB, TUI] {
             for property in StyleProperty::ALL {
                 assert!(
                     table.entries.iter().any(|(entry, _)| entry == property),

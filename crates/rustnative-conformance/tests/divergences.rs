@@ -9,7 +9,7 @@ use rustnative_conformance::host::Means;
 use rustnative_conformance::suites;
 use rustnative_conformance::suites::read_only;
 
-const BACKENDS: &[&str] = &["android", "headless", "linux", "terminal", "windows"];
+const BACKENDS: &[&str] = &["android", "headless", "linux", "macos", "terminal", "windows"];
 
 fn page() -> Option<String> {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -130,6 +130,7 @@ fn the_gaps_are_exactly_these() {
         ("android", "arrows_choose_among_radio_buttons", Kind::Platform),
         ("android", "arrows_go_along_tabs_and_tools", Kind::Platform),
         ("android", "arrows_stay_among_the_rows_in_view", Kind::Platform),
+        ("macos", "an_open_list_takes_the_keys_before_its_dialog", Kind::Platform),
         ("terminal", "a_composition_commits_into_the_field", Kind::Platform),
         ("terminal", "a_disabled_or_hidden_node_takes_no_accessibility_action", Kind::Platform),
         ("terminal", "a_focus_move_commits_what_was_composed", Kind::Platform),
@@ -181,6 +182,8 @@ fn the_differences_are_exactly_these() {
         ("android", "save"),
         ("linux", "tab to the name"),
         ("linux", "type the name"),
+        ("macos", "cancel"),
+        ("macos", "save"),
         ("terminal", "type the name"),
         ("terminal", "type the address"),
         ("terminal", "close"),

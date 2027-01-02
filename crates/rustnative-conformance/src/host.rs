@@ -30,6 +30,7 @@
 //! | Windows | `the_text_scale_scales_every_font_and_the_layout_follows` | `layout_is_logical_and_controls_are_scaled_at_every_scale_windows_offers` |
 //! | GTK | `a_declared_font_grows_with_the_text_scale_and_the_layout_follows` | `layout_is_logical_and_surfaces_are_scaled_on_a_display_of_twice_the_scale` |
 //! | Android | `font_scale_reaches_the_environment_and_remeasures` | `elements_keep_their_place_when_the_density_changes` |
+//! | `AppKit` | `a_declared_font_grows_with_the_text_scale_and_the_layout_follows` | `layout_is_in_points_and_drawn_sharp_on_a_display_of_twice_the_scale` |
 //! | terminal | none: the emulator's own font, which it does not tell | none: a cell is the unit, and a larger font is a resize |
 
 use std::time::Duration;

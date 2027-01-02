@@ -40,9 +40,11 @@ categories = ["gui"]
 # `rustnative-server` to them (OWED.md).
 # `tools/release/publish.py` holds each such crate to it, at every version.
 rustnative-build = { path = "crates/rustnative-build", version = "=0.1.0" }
+rustnative-apple = { path = "crates/rustnative-apple", version = "0.1.0" }
 rustnative-core = { path = "crates/rustnative-core", version = "0.1.0" }
 rustnative-windows = { path = "crates/rustnative-windows", version = "0.1.0" }
 rustnative-linux = { path = "crates/rustnative-linux", version = "0.1.0" }
+rustnative-macos = { path = "crates/rustnative-macos", version = "0.1.0" }
 rustnative-android = { path = "crates/rustnative-android", version = "0.1.0" }
 rustnative-file-access = { path = "crates/rustnative-file-access", version = "0.1.0" }
 rustnative-types = { path = "crates/rustnative-types", version = "0.1.0" }

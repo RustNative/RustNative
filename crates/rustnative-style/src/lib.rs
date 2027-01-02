@@ -131,8 +131,9 @@ pub mod vocabulary;
 pub mod web;
 
 pub use capability::{
-    ANDROID, ANDROID_UNITS, HEADLESS, HEADLESS_UNITS, LINUX, LINUX_UNITS, StyleCapabilities,
-    StyleSupport, TUI, TUI_UNITS, UnitMapping, WEB, WEB_UNITS, WINDOWS, WINDOWS_UNITS,
+    ANDROID, ANDROID_UNITS, HEADLESS, HEADLESS_UNITS, LINUX, LINUX_UNITS, MACOS, MACOS_UNITS,
+    StyleCapabilities, StyleSupport, TUI, TUI_UNITS, UnitMapping, WEB, WEB_UNITS, WINDOWS,
+    WINDOWS_UNITS,
 };
 pub use model::{
     Color, Condition, ConditionEnv, ConditionalDeclaration, Declaration, DeclarationSet, Direction,

@@ -55,12 +55,12 @@ triple = "thumbv7em-none-eabihf"
 runner = "ubuntu"
 check = ["-p", "rustnative-types"]
 
-# No Apple backend exists yet: the portable crates build there, and
-# `rustnative-host` builds to its "no backend" placeholder.
+# The macOS backend is being built (Milestone 33) and no application can be
+# made with it yet: `rustnative-host` builds to its "no backend" placeholder.
 [[target]]
 triple = "aarch64-apple-darwin"
 runner = "macos"
-check = ["-p", "rustnative-core", "-p", "rustnative-host", "-p", "rustnative-headless", "-p", "rustnative-components", "-p", "rustnative-data", "-p", "rustnative-update", "-p", "rustnative-server", "-p", "rustnative-sync", "-p", "rustnative-tui", "-p", "rustnative-drawlist"]
+check = ["-p", "rustnative-core", "-p", "rustnative-host", "-p", "rustnative-headless", "-p", "rustnative-components", "-p", "rustnative-data", "-p", "rustnative-update", "-p", "rustnative-server", "-p", "rustnative-sync", "-p", "rustnative-tui", "-p", "rustnative-drawlist", "-p", "rustnative-macos"]
 
 [[target]]
 triple = "aarch64-apple-ios"

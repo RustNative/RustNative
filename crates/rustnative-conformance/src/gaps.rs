@@ -79,6 +79,12 @@ pub const GAPS: &[Gap] = &[
         reason: "Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`)",
     },
     Gap {
+        backend: "macos",
+        suite: "an_open_list_takes_the_keys_before_its_dialog",
+        kind: Kind::Platform,
+        reason: "an open menu of the system runs a loop of its own and takes every key before a window hears of one; a harness could only open it over what the person at the Mac is doing",
+    },
+    Gap {
         backend: "terminal",
         suite: "a_composition_commits_into_the_field",
         kind: Kind::Platform,
@@ -188,6 +194,20 @@ pub const DIFFERENCES: &[Difference] = &[
         ],
         renders: 4,
         reason: "the field gets the keyboard only now, as Tab was still among the tabs before (owed: OWED.md)",
+    },
+    Difference {
+        backend: "macos",
+        step: "cancel",
+        heard: &["Click cancel"],
+        renders: 1,
+        reason: "a click gives a button no focus on a Mac, so what had it keeps it and the component hears the click alone",
+    },
+    Difference {
+        backend: "macos",
+        step: "save",
+        heard: &["Click save"],
+        renders: 1,
+        reason: "a click gives a button no focus on a Mac, so what had it keeps it and the component hears the click alone",
     },
     Difference {
         backend: "terminal",
