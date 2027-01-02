@@ -1,0 +1,85 @@
+name: Compositor
+
+# What gives Windows' compositor (`dwm.exe`) its work, one kind of it on a
+# machine of its own, started by hand alone. On one PC the compositor used one
+# to two processor cores for a while after runs of the Windows tests, and why
+# is not known. Each job writes its cores every ten seconds: a minute before,
+# while the group runs, and three minutes after. `nothing` is what to compare
+# the others with.
+#
+# A group with much more than `nothing` is a lead. If all stay low, that does
+# not clear these tests: a runner has another Windows, no driver of a graphics
+# card, and no screen that is switched off.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Asking for a frame may be work, too.
+  COMPOSITOR_FLUSH: "0"
+
+jobs:
+  group:
+    name: ${{ matrix.group }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include:
+          - group: nothing
+          - group: windows shown and destroyed
+            work: windows
+          - group: the same without Windows' animation
+            work: windows --still
+          - group: a desktop for each program
+            work: desktops
+          - group: a desktop and a window for each program
+            work: desktops --window
+          # 4000 by 3000, with up to a thousand buttons.
+          - group: tests with large windows
+            tests: native::budget_integration
+          # Each of the three has one kind of test more than the one before.
+          - group: tests with lists
+            tests: queued_press virtual_list stages_integration
+          - group: the same and those of rows that rest
+            tests: queued_press virtual_list stages_integration resting_rows
+          - group: the same and the large windows
+            tests: queued_press virtual_list stages_integration resting_rows native::budget_integration
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        if: matrix.tests
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: matrix.tests
+      # Before the samples begin: a build is no work of the compositor's.
+      - name: build the tests
+        if: matrix.tests
+        run: cargo test --locked -p rustnative-windows --lib --no-run
+      - name: a minute before
+        shell: bash
+        run: |
+          python -I tools/win_probes/compositor_groups.py facts
+          python -I tools/win_probes/compositor.py begin "$RUNNER_TEMP/compositor.txt" 60
+      - name: windows or desktops
+        if: matrix.work
+        shell: bash
+        env:
+          WORK: ${{ matrix.work }}
+        run: python -I tools/win_probes/compositor_groups.py $WORK
+      - name: tests
+        if: matrix.tests
+        shell: bash
+        env:
+          TESTS: ${{ matrix.tests }}
+        run: python -I tools/gate/ran.py $TESTS -- cargo test --locked -p rustnative-windows --lib -- $TESTS --test-threads=2
+      - name: three minutes after
+        if: always()
+        shell: bash
+        run: python -I tools/win_probes/compositor.py end "$RUNNER_TEMP/compositor.txt" 180

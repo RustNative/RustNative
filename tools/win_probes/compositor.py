@@ -1,8 +1,10 @@
 """What Windows' compositor does beside a test run. Reads only: it sends no
 input, opens no window and ends no process.
 
-usage: python -I compositor.py begin FILE   starts the samples in the background
-       python -I compositor.py end FILE     lets them stop, and prints them
+usage: python -I compositor.py begin FILE [SECONDS]  starts the samples in the background
+       python -I compositor.py end FILE [SECONDS]    lets them stop, and prints them
+SECONDS go by without tests after the begin and before the end. With
+COMPOSITOR_FLUSH=0 no `DwmFlush` is asked for.
 
 Every window of a session goes through its one `dwm.exe`. On one PC it
 used one to two processor cores for a while after runs of these tests; why is
@@ -25,7 +27,7 @@ import traceback
 
 EVERY = 10  # seconds
 PATIENCE = 5  # for an answer of the compositor
-BEFORE, AFTER = 30, 60  # without tests, to compare with
+BEFORE, AFTER = 30, 60  # without tests, to compare with, unless SECONDS are given
 LONGEST = 110 * 60
 A_TEST = re.compile(r'-[0-9a-f]{16}\.exe$')
 HEAD = 'UTC       cores  handles  GDI  USER     MB  csrss  DwmFlush        test programs'
@@ -114,7 +116,7 @@ def sample(path):
                 csrss = sum(one[3] for one in every if one[0].lower() == 'csrss.exe')
                 tests = ' '.join(sorted({one[0] for one in every if A_TEST.search(one[0])}))
                 gdi, user = objects(pid) if pid else ('-', '-')
-                took = flush.answer()
+                took = flush.answer() if os.environ.get('COMPOSITOR_FLUSH') != '0' else '-'
                 now = time.strftime('%H:%M:%S', time.gmtime())
                 if pid:
                     line = (f'{now}  {cores:>5}  {handles:>7}  {gdi!s:>3}  {user!s:>4}  {memory >> 20:>5}  {csrss:>5}  {took:<14}  {tests}')
@@ -130,6 +132,7 @@ def sample(path):
 
 def main():
     what, path = sys.argv[1], os.path.abspath(sys.argv[2])
+    seconds = int(sys.argv[3]) if len(sys.argv) > 3 else None
     if what == 'sample':
         sample(path)
     elif what == 'begin':
@@ -137,10 +140,10 @@ def main():
         quiet = subprocess.DEVNULL
         subprocess.Popen([sys.executable, '-I', os.path.abspath(__file__), 'sample', path],
                          creationflags=alone, stdin=quiet, stdout=quiet, stderr=quiet, close_fds=True)
-        time.sleep(BEFORE)
+        time.sleep(BEFORE if seconds is None else seconds)
         print(f'samples go to {path}')
     elif what == 'end':
-        time.sleep(AFTER)
+        time.sleep(AFTER if seconds is None else seconds)
         open(path + '.stop', 'w').close()
         time.sleep(PATIENCE + 2)
         with open(path, encoding='utf-8') as file:
