@@ -804,6 +804,14 @@ jobs:
           ALL: ${{ matrix.all }}
           EACH: ${{ matrix.each }}
         run: echo "CRATES=$ALL$(printf " $EACH %s" $APART)" | tee -a "$GITHUB_ENV"
+      # What Windows' compositor does while the tests open their windows, a line
+      # each ten seconds, printed after the last test. It is never red. A runner
+      # has no driver of a graphics card: if its numbers stay low, that does not
+      # clear these tests, it only says that the driver has a part in it.
+      - name: the compositor, from before the first test
+        if: matrix.each == '--exclude'
+        shell: bash
+        run: python -I tools/win_probes/compositor.py begin "$RUNNER_TEMP/compositor.txt"
       - name: cargo test
         shell: bash
         run: python -I tools/gate/ran.py -- cargo test $CRATES --no-fail-fast
@@ -833,6 +841,10 @@ jobs:
         if: "!cancelled()"
         shell: bash
         run: python -I tools/gate/ran.py -- cargo test $CRATES --no-fail-fast -- --ignored $(python -I tools/ratchets/quarantine.py --skip) --skip an_unsigned_release_is_an_apk --skip a_release_with_a_keystore_is_signed --skip a_release_library_holds_the_inspector
+      - name: the compositor, until a minute after the last test
+        if: always() && matrix.each == '--exclude'
+        shell: bash
+        run: python -I tools/win_probes/compositor.py end "$RUNNER_TEMP/compositor.txt"
       # The whole workspace, once: in the part whose tests take less.
       - name: cargo check (native backend included)
         if: "!cancelled() && matrix.each == '--exclude'"
