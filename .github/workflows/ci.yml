@@ -1240,7 +1240,9 @@ jobs:
           - { set: server, part: 6/7 }
           - { set: translator, part: 0/2 }
           - { set: translator, part: 1/2 }
-          - { set: rest, part: 0/1 }
+          - { set: rest, part: 0/3 }
+          - { set: rest, part: 1/3 }
+          - { set: rest, part: 2/3 }
     env:
       UPDATE: crates/rustnative-update
       SERVER: crates/rustnative-server/src/auth crates/rustnative-server/src/security.rs crates/rustnative-server/src/cache.rs
@@ -1293,6 +1295,13 @@ jobs:
             # another package. Without it, a wrong translation is not noticed.
             export TESTS="--package=rustnative-web --lib --test refusals --test templates --test client_subset_generated"
             export RUSTNATIVE_NODE_REQUIRED=1 RUSTNATIVE_SUBSET_CASES=16
+          else
+            # Every mutant meets all property tests of its crate, and the
+            # core's took most of the time with the numbers they have: 38 of
+            # 207 mutants were reached. Fewer cases have a price: a mutant that
+            # only many of them notice is told as missed here, though the
+            # `ubuntu` job or the night would be red.
+            export PROPTEST_CASES=64
           fi
           tools/gate/mutants.sh ${{ matrix.set }} ${{ matrix.part }} 100 --in-diff changed.diff
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -11,8 +11,8 @@ each by how it ended. Several directories are the parts of one run, and
 `--parts` says how many there have to be. The score is the share that the tests
 noticed, of those that built: a mutant whose tests hang was noticed. So was one
 that ran out of the memory `mutants.sh` gives a test program; how many did is
-told beside it. Prints a Markdown table row, how many mutants were not reached,
-and the missed ones.
+told beside it. Prints a Markdown table row, how many of how many mutants were
+reached and of which part, and the missed ones.
 Fails when one was not reached: half a run has no score. Fails too where the
 machine broke, for a full disk ends a build or a test like a mutant does: when
 a log in `log/` says so, and when most of ten or more did not build. With
@@ -81,7 +81,11 @@ def judge(name, directories, least=None, none_missed=False, parts=None):
         wrong.append(f"{score} is under {least} %")
     if none_missed and found["missed"]:
         wrong.append(f"the tests do not notice {len(found['missed'])} of them")
+    # So that nobody reads a part as the whole.
+    of = re.search(r" \d+/(\d+)$", name)
+    share = f", one of {of[1]} parts that are counted apart" if of and int(of[1]) > 1 else ""
     lines += [f"{name}: {what}" for what in wrong]
+    lines.append(f"{name}: {planned - unreached} of {planned} mutants reached{share}")
     return lines + [f"missed: {mutant}" for mutant in found["missed"]], not wrong
 
 
@@ -104,6 +108,10 @@ def self_test():
     # Planted: each must fail.
     lines, passed = run(10, 90, caught=8, missed=2)
     assert not passed and lines[-1].startswith("missed: src/missed.rs"), lines
+    with tempfile.TemporaryDirectory() as folder:
+        directory = part(pathlib.Path(folder) / "a", 20, caught=11)
+        for name, said in (("a 0/1", ""), ("a 2/3", ", one of 3 parts that are counted apart")):
+            assert f"{name}: 11 of 20 mutants reached{said}" in judge(name, [directory])[0], name
     assert not run(1000, 90, caught=899, missed=101)[1], "89.9 % is not 90 %"
     lines, passed = run(20, 90, caught=10, missed=1)
     assert not passed and "9 not reached" in lines[0] and "9 of 20 mutants were not reached" in lines[1], lines
