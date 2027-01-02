@@ -32,7 +32,10 @@
 //! Windows gives a touch or pen contact to the window it went down in until it
 //! ends, whoever has that window by then: a row of a virtual list may have
 //! gone and handed it on. So once a contact is down, what comes of it without
-//! a capture goes to the node that heard it go down, and else to nobody.
+//! a capture goes to the node that heard it go down, and else to nobody. That
+//! node hears it while the window is in it and it wants to, also where another
+//! that wants to has come to be nearer: nobody else was told that the contact
+//! is down, and it would wait for the end for ever.
 //!
 //! # Capture and reentrancy
 //!
@@ -52,7 +55,8 @@ use std::time::Instant;
 
 use rustnative_core::{
     Event, GestureRecognizer, InputInterest, InputRequest, NodeId, Point, PointerButton,
-    PointerButtons, PointerEvent, PointerKind, PointerPhase, WheelDelta, WheelRemainder,
+    PointerButtons, PointerEvent, PointerKind, PointerPhase, TreeNode, TreeSnapshot, WheelDelta,
+    WheelRemainder,
 };
 use windows_sys::Win32::Foundation::{HWND, POINT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
@@ -196,6 +200,11 @@ pub(crate) fn interested_ancestor(
     hwnd: HWND,
     wants: impl Fn(InputInterest) -> bool,
 ) -> Option<NodeId> {
+    nearest(&runtime.renderer.snapshot, node_at(runtime, hwnd), |node| wants(node.input))
+}
+
+/// The node whose window `hwnd` is, or is in.
+fn node_at(runtime: &Runtime, hwnd: HWND) -> Option<NodeId> {
     let mut start = None;
     let mut current = hwnd;
     while !current.is_null() && current != runtime.window {
@@ -207,14 +216,50 @@ pub(crate) fn interested_ancestor(
         // any window handle and returns null at the top of the chain.
         current = unsafe { GetParent(current) };
     }
-    let mut id = start;
-    while let Some(node) = id.and_then(|id| runtime.renderer.snapshot.get(id)) {
-        if wants(node.input) {
+    start
+}
+
+/// The nearest node at or above `from` that `is` holds for.
+fn nearest(
+    snapshot: &TreeSnapshot,
+    from: Option<NodeId>,
+    is: impl Fn(&TreeNode) -> bool,
+) -> Option<NodeId> {
+    let mut id = from;
+    while let Some(node) = id.and_then(|id| snapshot.get(id)) {
+        if is(node) {
             return Some(node.id);
         }
         id = node.parent;
     }
     None
+}
+
+/// A touch or pen contact, as a sample of it comes.
+#[derive(Debug, Clone, Copy)]
+enum Contact {
+    /// It goes down now, or is a pen that is only near, which hears like the
+    /// mouse.
+    New,
+    /// It is down, and this node heard it go down, or none.
+    Down(Option<NodeId>),
+}
+
+/// Who hears of a contact at `from` that nobody has captured: once it is down
+/// the node that heard it go down, and else the nearest that wants to.
+fn hears_contact(
+    snapshot: &TreeSnapshot,
+    from: Option<NodeId>,
+    contact: Contact,
+) -> Option<NodeId> {
+    nearest(snapshot, from, |node| {
+        let wants = node.input.wants_pointer() || node.input.wants_gestures();
+        wants
+            && match contact {
+                Contact::New => true,
+                Contact::Down(heard) => heard == Some(node.id),
+            }
+    })
 }
 
 /// `screen` in `id`'s local coordinates (the client area of the node's own
@@ -495,11 +540,12 @@ pub(crate) fn touch_or_pen(
         _ if ends => runtime.input.pointer.contacts.remove(&pointer_id),
         _ => runtime.input.pointer.contacts.get(&pointer_id).copied(),
     };
-    let target = runtime.input.pointer.captured(pointer_id).or_else(|| {
-        let here = interested_ancestor(runtime, hwnd, |i| i.wants_pointer() || i.wants_gestures());
-        // A pen that is only near is not down, and hears like the mouse.
-        here.filter(|here| began.is_none_or(|began| began == Some(*here)))
-    });
+    let contact = began.map_or(Contact::New, Contact::Down);
+    let target = runtime
+        .input
+        .pointer
+        .captured(pointer_id)
+        .or_else(|| hears_contact(&runtime.renderer.snapshot, node_at(runtime, hwnd), contact));
     if phase == PointerPhase::Down {
         runtime.input.pointer.contacts.insert(pointer_id, target);
     }
@@ -558,14 +604,19 @@ pub(crate) fn touch_or_pen(
 
 /// `WM_POINTERCAPTURECHANGED`: a touch or pen contact was taken away from
 /// the window it was implicitly captured to (a system edge gesture, another
-/// window capturing it). The node it was routed to gets a cancel.
+/// window capturing it). The node it was routed to gets a cancel, or else the
+/// one that heard it go down.
 pub(crate) fn pointer_capture_changed(runtime: &mut Runtime, message: &MSG) {
     let pointer_id = u32::from(loword(message.wParam));
     if pointer_id == MOUSE_POINTER_ID {
         return;
     }
-    runtime.input.pointer.contacts.remove(&pointer_id);
-    let Some(capture) = runtime.input.pointer.captures.remove(&pointer_id) else {
+    // Never as a new one: after its end it is down no more, and nobody's.
+    let contact = Contact::Down(runtime.input.pointer.contacts.remove(&pointer_id).flatten());
+    let captured = runtime.input.pointer.captures.remove(&pointer_id).map(|capture| capture.node);
+    let heard =
+        || hears_contact(&runtime.renderer.snapshot, node_at(runtime, message.hwnd), contact);
+    let Some(node) = captured.or_else(heard) else {
         return;
     };
     let mut info = POINTER_INFO::default();
@@ -574,13 +625,10 @@ pub(crate) fn pointer_capture_changed(runtime: &mut Runtime, message: &MSG) {
     let known = unsafe { GetPointerInfo(pointer_id, &raw mut info) } != 0;
     let kind =
         if known && info.pointerType == PT_PEN { PointerKind::Pen } else { PointerKind::Touch };
-    let position = if known {
-        local_point(runtime, capture.node, info.ptPixelLocation)
-    } else {
-        Point::new(0, 0)
-    };
+    let position =
+        if known { local_point(runtime, node, info.ptPixelLocation) } else { Point::new(0, 0) };
     let sample = PointerEvent::new(pointer_id, kind, position, now(runtime));
-    deliver(runtime, capture.node, PointerPhase::Cancel, &sample);
+    deliver(runtime, node, PointerPhase::Cancel, &sample);
 }
 
 /// Delivers one sample to `target`: as a pointer event if it wants
@@ -872,10 +920,44 @@ pub(crate) fn prune(runtime: &mut Runtime) {
 
 #[cfg(test)]
 mod tests {
+    use rustnative_core::Node;
+
     use super::*;
 
     fn message(kind: u32, wparam: WPARAM) -> MSG {
         MSG { message: kind, wParam: wparam, ..MSG::default() }
+    }
+
+    // Found in review: with another that wants to hear it nearer than the one
+    // that heard it go down, a contact ended for nobody.
+    #[test]
+    fn a_contact_that_is_down_is_its_own_nodes_whoever_is_nearer() {
+        let [page, card, sheet, text] = ["page", "card", "sheet", "text"].map(NodeId::from_key);
+        let hearing = |who: &[&str]| {
+            let around = |key: &str, child| {
+                let node = Node::column(key, [child]);
+                if who.contains(&key) {
+                    node.with_input(InputInterest::new().pointer())
+                } else {
+                    node
+                }
+            };
+            let text = Node::label("text", "Text");
+            TreeSnapshot::from_node(&around("page", around("card", around("sheet", text)))).unwrap()
+        };
+        let both = hearing(&["card", "sheet"]);
+        for (contact, heard, case) in [
+            (Contact::Down(Some(card)), Some(card), "it heard it go down"),
+            (Contact::Down(Some(sheet)), Some(sheet), "the nearest did"),
+            (Contact::Down(None), None, "nobody did"),
+            (Contact::Down(Some(page)), None, "who did wants to hear no more"),
+            (Contact::Down(Some(NodeId::from_key("gone"))), None, "who did is gone, or elsewhere"),
+            (Contact::New, Some(sheet), "it is not down yet, or only near"),
+        ] {
+            assert_eq!(hears_contact(&both, Some(text), contact), heard, "{case}");
+        }
+        assert_eq!(hears_contact(&hearing(&["card"]), Some(text), Contact::New), Some(card));
+        assert_eq!(hears_contact(&hearing(&[]), Some(text), Contact::New), None);
     }
 
     #[test]

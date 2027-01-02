@@ -1484,6 +1484,117 @@ fn native_touch_contacts_are_implicitly_captured_and_pinch() {
     });
 }
 
+/// A card that lets go of a contact as it goes down on the text in it, and has
+/// something nearer to that text hear contacts from then on: a sheet that it
+/// puts around it, or the text itself.
+struct Card {
+    props: CardProps,
+    touched: bool,
+    input: Option<InputRequests>,
+}
+
+#[derive(Clone, PartialEq)]
+struct CardProps {
+    sheet: bool,
+    log: Log,
+}
+
+impl Component for Card {
+    type Props = CardProps;
+    type Message = ();
+
+    fn new(props: CardProps) -> Self {
+        Self { props, touched: false, input: None }
+    }
+    fn props(&self) -> &CardProps {
+        &self.props
+    }
+    fn set_props(&mut self, props: CardProps) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        let hears = |node: Node| node.with_input(InputInterest::new().pointer());
+        let text = Node::label("text", "Text");
+        let inside = match (self.touched, self.props.sheet) {
+            (false, _) => text,
+            (true, true) => hears(Node::column("sheet", [text])),
+            (true, false) => hears(text),
+        };
+        hears(Node::column("card", [inside]))
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.input = Some(context.input());
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        let (what, target) = match &event {
+            Event::PointerDown { target, pointer } => {
+                let input = self.input.as_ref().expect("rendered before any event");
+                input.release_pointer("card", pointer.pointer_id());
+                self.touched = true;
+                ("down", target)
+            }
+            Event::PointerMove { target, .. } => ("move", target),
+            Event::PointerUp { target, .. } => ("up", target),
+            Event::PointerCancel { target, .. } => ("cancel", target),
+            _ => return,
+        };
+        let key =
+            ["card", "sheet", "text"].into_iter().find(|key| NodeId::from_key(key) == *target);
+        self.props.log.borrow_mut().push(format!("{what}:{}", key.expect("a node of its own")));
+    }
+}
+
+/// Found in review: what had become nearer was told nothing of a contact that it
+/// had not heard go down, and neither was the one that had.
+#[test]
+fn a_contact_let_go_of_ends_for_the_one_that_heard_it_go_down() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::MSG;
+    const PT_TOUCH: i32 = 2;
+    for (sheet, lost) in [(true, false), (true, true), (false, false), (false, true)] {
+        let case = format!("a sheet: {sheet}, taken by Windows: {lost}");
+        let log = Log::default();
+        let card = Card::new(CardProps { sheet, log: log.clone() });
+        let mut application = Application::new(card, Window::new("card", Size::new(320, 240)));
+        // SAFETY: `application` outlives `harness`.
+        let mut harness = unsafe { NativeHarness::attach(&mut application) };
+        let text = harness.expect_control(WindowId::PRIMARY, "text");
+        let step = |harness: &mut NativeHarness, phase| {
+            let info = POINTER_INFO { pointerType: PT_TOUCH, ..POINTER_INFO::default() };
+            harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+                pointer::touch_or_pen(runtime, text, 7, phase, &info, None);
+            });
+        };
+        // Windows lets nobody post this one.
+        let lose = |harness: &mut NativeHarness| {
+            harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+                let message = MSG { hwnd: text, wParam: 7, ..MSG::default() };
+                pointer::pointer_capture_changed(runtime, &message);
+            });
+        };
+        step(&mut harness, PointerPhase::Down);
+        harness.with_runtime(WindowId::PRIMARY, |runtime| {
+            assert_eq!(runtime.input.pointer.captured(7), None, "{case}: the card let go of it");
+            let nearest = pointer::interested_ancestor(runtime, text, InputInterest::wants_pointer);
+            let nearer = NodeId::from_key(if sheet { "sheet" } else { "text" });
+            assert_eq!(nearest, Some(nearer), "{case}: another is nearer");
+        });
+        let now = harness.expect_control(WindowId::PRIMARY, "text");
+        assert_eq!(now, text, "{case}: the text kept its window");
+        step(&mut harness, PointerPhase::Move);
+        if lost {
+            lose(&mut harness);
+        } else {
+            step(&mut harness, PointerPhase::Up);
+        }
+        let end = if lost { "cancel:card" } else { "up:card" };
+        assert_eq!(log.take(), ["down:card", "move:card", end], "{case}");
+        // It is over, and nobody's.
+        lose(&mut harness);
+        assert_eq!(log.take(), [""; 0], "{case}");
+    }
+}
+
 /// A pen contact's tilt and barrel rotation, as `POINTER_PEN_INFO` reports
 /// them, reach the component as altitude, azimuth, and roll.
 ///
