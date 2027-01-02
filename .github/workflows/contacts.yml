@@ -25,7 +25,7 @@ jobs:
         # The last is a Windows for people's computers and not for servers.
         os: [windows-latest, windows-2022, windows-11-arm]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: a finger, by InjectTouchInput
         run: python -I tools/win_probes/contact_order.py touch
       - name: a finger, by a synthetic device
